@@ -282,6 +282,18 @@ fn fallback_towards(
     })
 }
 
+/// `PoiCompetitorScan.selectWinner`: больше опыта побеждает; при равенстве
+/// побеждает конкурент, как во втором аргументе `selectWinner`.
+fn poi_competitor_winner(id: i32, xp: i32, competitors: &[(i32, i32)]) -> i32 {
+    let mut winner = (id, xp);
+    for &(other, other_xp) in competitors {
+        if other != id && other_xp >= winner.1 {
+            winner = (other, other_xp);
+        }
+    }
+    winner.0
+}
+
 /// `ReactToBell`: звон слышен в 32 блоках (сенсор `HEARD_BELL_TIME`).
 fn bell_alert_range(pos: [f64; 3], bell: [f64; 3]) -> bool {
     crate::mobs::dist2(pos, bell) <= 32.0 * 32.0
@@ -339,6 +351,8 @@ type VillagerRef = (i32, u128, [f64; 3]);
 type VillagerPath = (i32, [f64; 3], [i32; 3], [i32; 3]);
 /// Профессия и голод жителя для `TradeWithVillager`.
 type VillagerProfile = (i32, String, bool);
+/// Группы `PoiCompetitorScan`: (точка, профессия) → (id, Xp).
+type PoiCompetitorGroups = std::collections::HashMap<([i32; 3], String), Vec<(i32, i32)>>;
 
 /// Отправка движения жителя: id, позиция, yaw, прошлая позиция, on_ground.
 type VillagerMove = (i32, [f64; 3], f32, [i64; 3], bool);
@@ -1372,6 +1386,50 @@ impl PlayPlan {
     /// `PoiManager.release`: освободить рабочую точку.
     pub(crate) fn release_poi(&self, pos: [i32; 3]) {
         self.dim_state().poi_claims.lock().unwrap().remove(&pos);
+    }
+
+    fn poi_claim_owner(&self, pos: [i32; 3]) -> Option<i32> {
+        self.dim_state()
+            .poi_claims
+            .lock()
+            .unwrap()
+            .get(&pos)
+            .copied()
+    }
+
+    /// `PoiCompetitorScan`: жители с одинаковой профессией, претендующие на
+    /// одну рабочую точку, сравниваются по `Xp`; проигравший теряет
+    /// `JOB_SITE`, победитель удерживает claim.
+    fn resolve_poi_competitions(&self) {
+        let mut villagers = self.sim().villagers.lock().unwrap();
+        let mut groups = PoiCompetitorGroups::new();
+        for (&id, v) in villagers.iter() {
+            if let Some(site) = v.job_site {
+                groups
+                    .entry((site, v.profession.clone()))
+                    .or_default()
+                    .push((id, v.xp));
+            }
+        }
+        for ((site, _), list) in groups {
+            if list.len() < 2 {
+                continue;
+            }
+            let (first, xp) = list[0];
+            let others: Vec<(i32, i32)> = list[1..].to_vec();
+            let winner = poi_competitor_winner(first, xp, &others);
+            for (id, _) in &list {
+                if *id != winner
+                    && let Some(v) = villagers.get_mut(id)
+                    && v.job_site == Some(site)
+                {
+                    v.job_site = None;
+                }
+            }
+            if self.poi_claim_owner(site) != Some(winner) {
+                self.claim_poi(site, winner);
+            }
+        }
     }
 
     /// Случайная точка в направлении цели для `SetWalkTargetFromBlockMemory`.
@@ -4349,6 +4407,9 @@ impl PlayPlan {
             return;
         }
         let now = self.game_time();
+        if now.rem_euclid(20) == 0 {
+            self.resolve_poi_competitions();
+        }
         let day = self.day_time.load(Ordering::Relaxed);
         let mut moves: Vec<VillagerMove> = Vec::new();
         let ids: Vec<i32> = self
@@ -5899,6 +5960,14 @@ mod tests {
         v.maybe_decay_gossip(48_002);
         assert_eq!(v.gossips[&target][GossipType::Trading.id()], 21);
         assert_eq!(v.gossips[&target][GossipType::MinorNegative.id()], 0);
+    }
+
+    #[test]
+    fn poi_competitor_wins_by_xp_and_ties_to_competitor() {
+        assert_eq!(poi_competitor_winner(1, 10, &[(2, 5)]), 1);
+        assert_eq!(poi_competitor_winner(1, 10, &[(2, 20)]), 2);
+        assert_eq!(poi_competitor_winner(1, 10, &[(2, 10)]), 2);
+        assert_eq!(poi_competitor_winner(1, 10, &[(2, 5), (3, 7), (4, 3)]), 1);
     }
 
     #[test]
