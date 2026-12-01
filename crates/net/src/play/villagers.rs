@@ -1697,12 +1697,11 @@ impl PlayPlan {
             v.pos,
             [bell[0] as f64 + 0.5, bell[1] as f64, bell[2] as f64 + 0.5],
         );
-        if dist <= 16.0 * 16.0
-            && self
-                .block(bell)
-                .and_then(|s| poi::of_block(self.state_name(s)))
-                != Some("minecraft:meeting")
-        {
+        let exists = self
+            .block(bell)
+            .and_then(|s| poi::of_block(self.state_name(s)))
+            == Some("minecraft:meeting");
+        if validate_poi(dist, exists, false, false, false) != PoiValidation::Keep {
             v.meeting_point = None;
         }
     }
@@ -4420,20 +4419,22 @@ impl PlayPlan {
             return None;
         }
         if let Some(site) = v.job_site {
-            // `ValidateNearbyPoi(JOB_SITE)`: дальше 16 — память не трогаем.
+            // `ValidateNearbyPoi(JOB_SITE)`: дальше 16 — память не трогаем;
+            // POI исчез/сменил тип — стираем memory, освобождаем claim и
+            // сбрасываем профессию/сделки (`Villager.releasePoi`).
             let dist = crate::mobs::dist2(
                 v.pos,
                 [site[0] as f64 + 0.5, site[1] as f64, site[2] as f64 + 0.5],
             );
-            if dist > 16.0 * 16.0 {
-                return None;
+            let exists = self
+                .block(site)
+                .and_then(|s| poi::of_block(self.state_name(s)))
+                == Some(v.profession.as_str());
+            match validate_poi(dist, exists, false, false, false) {
+                PoiValidation::Keep => return None,
+                PoiValidation::Erase => {}
+                PoiValidation::EraseAndRelease => self.release_poi(site),
             }
-            let state = self.block(site)?;
-            let kind = poi::of_block(self.state_name(state));
-            if kind == Some(v.profession.as_str()) {
-                return None;
-            }
-            self.release_poi(site);
             v.job_site = None;
             v.profession = "minecraft:none".into();
             v.xp = 0;
@@ -6629,6 +6630,20 @@ mod tests {
         assert!((look_yaw([0.0; 3], [1.0, 0.0, 0.0]) + 90.0).abs() < 0.001);
         assert!((look_yaw([0.0; 3], [-1.0, 0.0, 0.0]) - 90.0).abs() < 0.001);
         assert!((look_yaw([0.0; 3], [0.0, 0.0, -1.0]).abs() - 180.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn validate_job_and_meeting_poi_missing() {
+        // Потерянный POI в 16 блоках стирается и освобождается.
+        assert_eq!(
+            validate_poi(4.0, false, false, false, false),
+            PoiValidation::EraseAndRelease
+        );
+        // Дальше 16 память не трогается даже при потере блока.
+        assert_eq!(
+            validate_poi(17.0 * 17.0, false, false, false, false),
+            PoiValidation::Keep
+        );
     }
 
     #[test]
