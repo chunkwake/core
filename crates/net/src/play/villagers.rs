@@ -294,6 +294,42 @@ fn poi_competitor_winner(id: i32, xp: i32, competitors: &[(i32, i32)]) -> i32 {
     winner.0
 }
 
+/// `GoToClosestVillage`: до 5 случайных точек в 15×7, ближе к деревне.
+fn village_towards(
+    pos: [i32; 3],
+    target: [i32; 3],
+    passable: impl Fn([i32; 3]) -> bool,
+    mut rng: impl FnMut() -> f64,
+) -> Option<[f64; 3]> {
+    let (tx, tz) = (target[0] - pos[0], target[2] - pos[2]);
+    let current = i64::from(tx) * i64::from(tx) + i64::from(tz) * i64::from(tz);
+    let mut best: Option<([i32; 3], i64)> = None;
+    for _ in 0..5 {
+        let ox = (rng() * 31.0) as i32 - 15;
+        let oy = (rng() * 15.0) as i32 - 7;
+        let oz = (rng() * 31.0) as i32 - 15;
+        let p = [pos[0] + ox, pos[1] + oy, pos[2] + oz];
+        if !passable(p) {
+            continue;
+        }
+        let (dx, dz) = (target[0] - p[0], target[2] - p[2]);
+        let d = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
+        if d >= current {
+            continue;
+        }
+        if best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((p, d));
+        }
+    }
+    best.map(|(p, _)| {
+        [
+            f64::from(p[0]) + 0.5,
+            f64::from(p[1]),
+            f64::from(p[2]) + 0.5,
+        ]
+    })
+}
+
 /// `SetWalkTargetAwayFrom`: точка считается уходом от угрозы, только если
 /// она дальше текущей позиции.
 fn away_from_target(candidate: [f64; 3], pos: [f64; 3], threat: [f64; 3]) -> bool {
@@ -2248,14 +2284,10 @@ impl PlayPlan {
                     v.goal_timer = 0;
                 }
                 RestGoal::ClosestVillage => {
-                    let types = std::collections::HashSet::from(["minecraft:meeting".to_owned()]);
-                    let origin = [
-                        v.pos[0].floor() as i32,
-                        v.pos[1].floor() as i32,
-                        v.pos[2].floor() as i32,
-                    ];
-                    let bell = self.nearest_poi(&types, origin, 48);
-                    if let Some(target) = bell.and_then(|b| self.stand_near(b, v.pos))
+                    if v.move_target.is_none() {
+                        v.move_target = self.closest_village_point(v.pos);
+                    }
+                    if let Some(target) = v.move_target
                         && let Some(step) = self.walk_step(v, target, 0.14)
                     {
                         return Some(step);
@@ -3686,6 +3718,30 @@ impl PlayPlan {
         v.tag_target = Some(candidate);
         v.yaw = look_yaw(v.pos, *pos);
         self.walk_step(v, [pos[0], v.pos[1], pos[2]], 0.17)
+    }
+
+    /// `GoToClosestVillage`: если житель вне деревни, идёт к ближайшей
+    /// деревенской точке (колокол/дом/рабочий блок).
+    fn closest_village_point(&self, pos: [f64; 3]) -> Option<[f64; 3]> {
+        let mut types: std::collections::HashSet<String> = poi::job_types();
+        types.insert("minecraft:home".into());
+        types.insert("minecraft:meeting".into());
+        let base = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        let target = self.nearest_poi(&types, base, 48)?;
+        let center = [
+            f64::from(target[0]) + 0.5,
+            f64::from(target[1]),
+            f64::from(target[2]) + 0.5,
+        ];
+        // `isVillage`: в пределах 16 блоков от POI деревни уже не уходим.
+        if crate::mobs::dist2(pos, center) <= 16.0 * 16.0 {
+            return None;
+        }
+        village_towards(base, target, |p| self.nav_passable(p), rand::random)
     }
 
     /// `SetWalkTargetAwayFrom`/`LandRandomPos.getPosAway`: случайная точка
@@ -6058,6 +6114,24 @@ mod tests {
         v.maybe_decay_gossip(48_002);
         assert_eq!(v.gossips[&target][GossipType::Trading.id()], 21);
         assert_eq!(v.gossips[&target][GossipType::MinorNegative.id()], 0);
+    }
+
+    #[test]
+    fn village_towards_moves_closer_to_the_target() {
+        let target = [10, 0, 0];
+        let passable = |p: [i32; 3]| p[1] == 0 && p[0] > 0 && p[0] < 10;
+        let vals = [20.0 / 31.0, 7.0 / 15.0, 15.0 / 31.0];
+        let mut i = 0;
+        let mut rng = || {
+            let v = vals[i % vals.len()];
+            i += 1;
+            v
+        };
+        assert_eq!(
+            village_towards([0, 0, 0], target, passable, &mut rng),
+            Some([5.5, 0.0, 0.5])
+        );
+        assert_eq!(village_towards([0, 0, 0], target, |_| false, || 0.5), None);
     }
 
     #[test]
