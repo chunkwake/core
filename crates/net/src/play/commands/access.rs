@@ -987,7 +987,10 @@ impl PlayPlan {
         if let Some(v) = &villager {
             // `Villager.die` -> `releaseAllPois`: HOME, JOB_SITE,
             // POTENTIAL_JOB_SITE, MEETING_POINT.
-            for poi in [v.home, v.job_site, v.meeting_point].into_iter().flatten() {
+            for poi in [v.home, v.job_site, v.potential_job_site, v.meeting_point]
+                .into_iter()
+                .flatten()
+            {
                 self.release_poi(poi);
             }
         }

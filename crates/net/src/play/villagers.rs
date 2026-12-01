@@ -320,6 +320,11 @@ fn panic_away_ready(dist_sqr: f64) -> bool {
     dist_sqr <= 6.0 * 6.0
 }
 
+/// `GoToPotentialJobSite`: 1200 тиков на дорогу до потенциальной работы.
+fn potential_job_expired(since: i64, now: i64) -> bool {
+    since > 0 && now.saturating_sub(since) >= 1200
+}
+
 /// `ResetProfession`: без `JOB_SITE` профессия сбрасывается, если это не
 /// `none`/`nitwit` и опыт/уровень ещё начальные.
 fn should_reset_profession(profession: &str, xp: i32, level: i32) -> bool {
@@ -972,6 +977,10 @@ pub struct Villager {
     /// Последняя проверка рабочего блока (в игровых тиках).
     /// Занятое рабочее место; `None` — безработный или место потеряно.
     pub job_site: Option<[i32; 3]>,
+    /// `POTENTIAL_JOB_SITE`: точка, к которой житель идёт для получения
+    /// профессии (`GoToPotentialJobSite`, таймаут 1200 тиков).
+    pub potential_job_site: Option<[i32; 3]>,
+    pub potential_job_since: i64,
     /// Тик последней проверки профессии по точкам интереса.
     /// `AcquirePoi`: время следующего сканирования (jitter 20..40).
     pub last_job_check: i64,
@@ -4498,6 +4507,48 @@ impl PlayPlan {
             v.offers.clear();
             return Some((id, v.kind.clone(), v.profession.clone(), v.level));
         }
+        let now = self.game_time();
+        // `GoToPotentialJobSite`: сначала дойти до точки, потом получить
+        // профессию; 1200 тиков — таймаут поведения.
+        if let Some(site) = v.potential_job_site {
+            if potential_job_expired(v.potential_job_since, now) {
+                self.release_poi(site);
+                v.potential_job_site = None;
+                v.potential_job_since = 0;
+                return None;
+            }
+            let Some(kind) = self
+                .block(site)
+                .and_then(|s| poi::of_block(self.state_name(s)))
+            else {
+                self.release_poi(site);
+                v.potential_job_site = None;
+                v.potential_job_since = 0;
+                return None;
+            };
+            let center = [
+                f64::from(site[0]) + 0.5,
+                f64::from(site[1]),
+                f64::from(site[2]) + 0.5,
+            ];
+            if crate::mobs::dist2(v.pos, center) <= 1.73 * 1.73 {
+                self.claim_poi(site, id);
+                v.job_site = Some(site);
+                v.potential_job_site = None;
+                v.potential_job_since = 0;
+                v.failed_job_pois.clear();
+                if v.profession != kind {
+                    v.profession = kind.to_owned();
+                    v.xp = 0;
+                    v.level = 1;
+                    v.offers = self.offers_for(&v.profession, v.level, &v.kind, v.pos);
+                    return Some((id, v.kind.clone(), v.profession.clone(), v.level));
+                }
+                return None;
+            }
+            v.move_target = self.stand_near(site, v.pos);
+            return None;
+        }
         let mut reset_profession = false;
         if should_reset_profession(&v.profession, v.xp, v.level) {
             v.profession = "minecraft:none".into();
@@ -4516,7 +4567,6 @@ impl PlayPlan {
             v.pos[1].floor() as i32,
             v.pos[2].floor() as i32,
         ];
-        let now = self.game_time();
         v.failed_job_pois.retain(|_, until| *until > now);
         let mut checked = 0;
         for site in self.free_poi_candidates(&types, origin, 48) {
@@ -4556,15 +4606,9 @@ impl PlayPlan {
                 continue;
             }
             self.claim_poi(site, id);
-            v.job_site = Some(site);
-            v.failed_job_pois.clear();
-            if v.profession != kind {
-                v.profession = kind.to_owned();
-                v.xp = 0;
-                v.level = 1;
-                v.offers = self.offers_for(&v.profession, v.level, &v.kind, v.pos);
-                return Some((id, v.kind.clone(), v.profession.clone(), v.level));
-            }
+            v.potential_job_site = Some(site);
+            v.potential_job_since = now;
+            v.move_target = self.stand_near(site, v.pos);
             return None;
         }
         if reset_profession {
@@ -4782,6 +4826,8 @@ impl PlayPlan {
             last_home_scan: 0,
             failed_homes: std::collections::HashMap::new(),
             job_site: None,
+            potential_job_site: None,
+            potential_job_since: 0,
             last_job_check: 0,
             failed_job_pois: std::collections::HashMap::new(),
             custom_name: None,
@@ -5968,6 +6014,8 @@ impl PlayPlan {
             last_restock: 0,
             restocks_today: 0,
             job_site: None,
+            potential_job_site: None,
+            potential_job_since: 0,
             last_job_check: 0,
             failed_job_pois: std::collections::HashMap::new(),
             custom_name: None,
@@ -6325,6 +6373,8 @@ mod tests {
             last_restock: 0,
             restocks_today: 0,
             job_site: None,
+            potential_job_site: None,
+            potential_job_since: 0,
             last_job_check: 0,
             failed_job_pois: std::collections::HashMap::new(),
             custom_name: None,
@@ -6450,6 +6500,13 @@ mod tests {
         assert!(home_scan_ready(100, 120));
         assert!(!home_distance_ok(4.0));
         assert!(home_distance_ok(4.01));
+    }
+
+    #[test]
+    fn potential_job_times_out_after_1200_ticks() {
+        assert!(!potential_job_expired(0, 5000));
+        assert!(!potential_job_expired(100, 1299));
+        assert!(potential_job_expired(100, 1300));
     }
 
     #[test]
