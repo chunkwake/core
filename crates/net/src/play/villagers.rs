@@ -336,6 +336,27 @@ fn can_receive_potential_job(
     profession != "minecraft:none" && !has_job && !has_potential && site_matches
 }
 
+/// `WorkAtComposter.makeBread`: до 3 хлебов из 3 пшеницы, если хлеба ≤ 36.
+fn bread_from_wheat(bread: i32, wheat: i32) -> i32 {
+    if bread > 36 { 0 } else { (wheat / 3).min(3) }
+}
+
+/// `WorkAtComposter.COMPOSTABLE_ITEMS`: шанс слоя компостера.
+fn compost_chance(name: &str) -> Option<f64> {
+    let short = name.strip_prefix("minecraft:").unwrap_or(name);
+    Some(match short {
+        "wheat_seeds" | "beetroot_seeds" | "melon_seeds" | "pumpkin_seeds"
+        | "torchflower_seeds" | "pitcher_pod" | "short_grass" | "fern" | "kelp" | "dried_kelp"
+        | "seagrass" | "leaf_litter" => 0.3,
+        "wheat" | "carrot" | "potato" | "beetroot" | "apple" | "melon_slice" | "sweet_berries"
+        | "glow_berries" | "cactus" | "sugar_cane" | "vine" | "lily_pad" | "brown_mushroom"
+        | "red_mushroom" | "nether_wart" => 0.5,
+        "bread" | "baked_potato" | "cookie" | "hay_block" | "pumpkin" | "melon" => 0.65,
+        "cake" | "pumpkin_pie" => 0.85,
+        _ => return None,
+    })
+}
+
 /// `ResetProfession`: без `JOB_SITE` профессия сбрасывается, если это не
 /// `none`/`nitwit` и опыт/уровень ещё начальные.
 fn should_reset_profession(profession: &str, xp: i32, level: i32) -> bool {
@@ -2408,6 +2429,7 @@ impl PlayPlan {
                                             villager_voice_pitch(v),
                                         );
                                     }
+                                    self.use_workstation(v);
                                     self.try_restock(v, now);
                                 }
                             }
@@ -3882,6 +3904,148 @@ impl PlayPlan {
             v.goal_timer = 0;
         } else {
             v.farm_cooldown = self.game_time() + 40;
+        }
+    }
+
+    /// `WorkAtComposter.useWorkstation`: хлеб из пшеницы и компостирование.
+    fn use_workstation(&self, v: &mut Villager) {
+        if v.profession != "minecraft:farmer" {
+            return;
+        }
+        let Some(site) = v.job_site else {
+            return;
+        };
+        let Some(state) = self.block(site) else {
+            return;
+        };
+        if self.state_name(state) != "minecraft:composter" {
+            return;
+        }
+        self.composter_bread(v);
+        self.composter_fill(v, site, state);
+    }
+
+    fn villager_item_count(&self, v: &Villager, name: &str) -> i32 {
+        v.inventory
+            .iter()
+            .flatten()
+            .filter(|s| self.item_name(s.item) == name)
+            .map(|s| s.count)
+            .sum()
+    }
+
+    fn give_villager_item(&self, v: &mut Villager, item: i32, count: i32) {
+        let mut left = count;
+        let max = self.max_stack(item).max(1);
+        for slot in &mut v.inventory {
+            if left <= 0 {
+                break;
+            }
+            if let Some(stack) = slot
+                && stack.item == item
+                && stack.count < max
+            {
+                let add = left.min(max - stack.count);
+                stack.count += add;
+                left -= add;
+            }
+        }
+        for slot in &mut v.inventory {
+            if left <= 0 {
+                break;
+            }
+            if slot.is_none() {
+                let add = left.min(max);
+                *slot = Some(Stack::new(item, add));
+                left -= add;
+            }
+        }
+    }
+
+    fn composter_bread(&self, v: &mut Villager) {
+        let bread = self.villager_item_count(v, "minecraft:bread");
+        let wheat = self.villager_item_count(v, "minecraft:wheat");
+        let n = bread_from_wheat(bread, wheat);
+        if n <= 0 {
+            return;
+        }
+        let Some(bread_item) = self.item_id("minecraft:bread") else {
+            return;
+        };
+        for _ in 0..n * 3 {
+            if !self.take_item(v, "minecraft:wheat") {
+                break;
+            }
+        }
+        self.give_villager_item(v, bread_item, n);
+    }
+
+    fn composter_fill(&self, v: &mut Villager, site: [i32; 3], state: u32) {
+        let level = self
+            .survival
+            .placement
+            .prop(state, "level")
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(0);
+        let mut level = level;
+        if level >= 8 {
+            // `ComposterBlock.extractProduce`: костная мука и уровень 0.
+            if let Some(bone_meal) = self.item_id("minecraft:bone_meal") {
+                self.give_villager_item(v, bone_meal, 1);
+            }
+            if let Some(next) = self.survival.placement.with_prop(state, "level", "0") {
+                self.set_block(site, next);
+            }
+            self.hub.send(
+                None,
+                play::level_event(self.ids.level_event, 1500, site, 0, false),
+            );
+            level = 0;
+        }
+        let mut used = 0;
+        for slot in v.inventory.iter_mut().rev() {
+            if used >= 20 || level >= 7 {
+                break;
+            }
+            let Some(stack) = slot else {
+                continue;
+            };
+            let name = self.item_name(stack.item).to_owned();
+            let Some(chance) = compost_chance(&name) else {
+                continue;
+            };
+            if rand::random::<f64>() >= chance {
+                continue;
+            }
+            level += 1;
+            used += 1;
+            stack.count -= 1;
+            if stack.count <= 0 {
+                *slot = None;
+            }
+            if level >= 7 {
+                break;
+            }
+        }
+        if level
+            != self
+                .survival
+                .placement
+                .prop(state, "level")
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(0)
+        {
+            if let Some(next) =
+                self.survival
+                    .placement
+                    .with_prop(state, "level", &level.to_string())
+            {
+                self.set_block(site, next);
+            }
+            self.hub.send(
+                None,
+                play::level_event(self.ids.level_event, 1500, site, 1, false),
+            );
         }
     }
 
@@ -6658,6 +6822,17 @@ mod tests {
         assert!(!should_reset_profession("minecraft:nitwit", 0, 1));
         assert!(!should_reset_profession("minecraft:farmer", 1, 1));
         assert!(!should_reset_profession("minecraft:farmer", 0, 2));
+    }
+
+    #[test]
+    fn composter_bread_and_fill_rules() {
+        assert_eq!(bread_from_wheat(0, 9), 3);
+        assert_eq!(bread_from_wheat(36, 9), 3);
+        assert_eq!(bread_from_wheat(37, 9), 0);
+        assert_eq!(bread_from_wheat(0, 8), 2);
+        assert_eq!(compost_chance("minecraft:wheat_seeds"), Some(0.3));
+        assert_eq!(compost_chance("minecraft:wheat"), Some(0.5));
+        assert_eq!(compost_chance("minecraft:stone"), None);
     }
 
     #[test]
