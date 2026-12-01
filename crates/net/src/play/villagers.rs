@@ -294,6 +294,11 @@ fn poi_competitor_winner(id: i32, xp: i32, competitors: &[(i32, i32)]) -> i32 {
     winner.0
 }
 
+/// `AcquirePoi`: следующий скан через 20..39 тиков (`JitteredLinearRetry`).
+fn next_poi_scan(now: i64, roll: u32) -> i64 {
+    now + 20 + i64::from(roll % 20)
+}
+
 /// `SetClosestHomeAsWalkTarget`: проверка не чаще раза в 20 тиков.
 fn home_scan_ready(last: i64, now: i64) -> bool {
     last == 0 || now.saturating_sub(last) >= 20
@@ -909,7 +914,10 @@ pub struct Villager {
     /// Занятое рабочее место; `None` — безработный или место потеряно.
     pub job_site: Option<[i32; 3]>,
     /// Тик последней проверки профессии по точкам интереса.
+    /// `AcquirePoi`: время следующего сканирования (jitter 20..40).
     pub last_job_check: i64,
+    /// `JitteredLinearRetry`: недостижимые рабочие точки (точка → до тика).
+    pub failed_job_pois: std::collections::HashMap<[i32; 3], i64>,
     pub custom_name: Option<String>,
     pub persistent: bool,
     /// `GiveGiftToHero.timeUntilNextGift`: тики до подарка.
@@ -1574,6 +1582,38 @@ impl PlayPlan {
         }
         homes.sort_by_key(|(_, d)| *d);
         homes.into_iter().map(|(p, _)| p).collect()
+    }
+
+    /// `findNearestPoiPositions`: до 5 ближайших свободных точек.
+    fn free_poi_candidates(
+        &self,
+        types: &std::collections::HashSet<String>,
+        origin: [i32; 3],
+        radius: i32,
+    ) -> Vec<[i32; 3]> {
+        let (cx, cz) = (origin[0] >> 4, origin[2] >> 4);
+        let reach = radius.div_euclid(16) + 1;
+        let map = self.dim_state().pois.lock().unwrap();
+        let claims = self.dim_state().poi_claims.lock().unwrap();
+        let mut all: Vec<([i32; 3], i64)> = Vec::new();
+        for ((x, z), list) in map.iter() {
+            if (x - cx).abs() > reach || (z - cz).abs() > reach {
+                continue;
+            }
+            for (pos, kind) in list {
+                if !types.contains(*kind) || claims.contains_key(pos) {
+                    continue;
+                }
+                let dist = (pos[0] as i64 - origin[0] as i64).pow(2)
+                    + (pos[1] as i64 - origin[1] as i64).pow(2)
+                    + (pos[2] as i64 - origin[2] as i64).pow(2);
+                if dist <= (radius as i64).pow(2) {
+                    all.push((*pos, dist));
+                }
+            }
+        }
+        all.sort_by_key(|(_, d)| *d);
+        all.into_iter().take(5).map(|(p, _)| p).collect()
     }
 
     /// `PoiManager.getInRange` без учёта занятости (колокол общий).
@@ -4327,21 +4367,56 @@ impl PlayPlan {
             v.pos[1].floor() as i32,
             v.pos[2].floor() as i32,
         ];
-        let site = self.free_poi(&types, origin, 48)?;
-        let kind = self
-            .block(site)
-            .and_then(|s| poi::of_block(self.state_name(s)))?;
-        if v.profession != "minecraft:none" && kind != v.profession {
+        let now = self.game_time();
+        v.failed_job_pois.retain(|_, until| *until > now);
+        let mut checked = 0;
+        for site in self.free_poi_candidates(&types, origin, 48) {
+            if v.failed_job_pois.contains_key(&site) {
+                continue;
+            }
+            let Some(kind) = self
+                .block(site)
+                .and_then(|s| poi::of_block(self.state_name(s)))
+            else {
+                continue;
+            };
+            if v.profession != "minecraft:none" && kind != v.profession {
+                continue;
+            }
+            // `findPathToPois` + `Path.canReach`: точка должна быть
+            // достижима, иначе кэшируем её и пробуем следующую.
+            let target = self.stand_near(site, v.pos);
+            let reachable = target.is_some_and(|t| {
+                find_path(
+                    origin,
+                    [
+                        t[0].floor() as i32,
+                        t[1].floor() as i32,
+                        t[2].floor() as i32,
+                    ],
+                    |p| self.nav_passable(p),
+                )
+                .is_some()
+            });
+            if !reachable {
+                v.failed_job_pois.insert(site, now + 40);
+                checked += 1;
+                if checked >= 5 {
+                    break;
+                }
+                continue;
+            }
+            self.claim_poi(site, id);
+            v.job_site = Some(site);
+            v.failed_job_pois.clear();
+            if v.profession != kind {
+                v.profession = kind.to_owned();
+                v.xp = 0;
+                v.level = 1;
+                v.offers = self.offers_for(&v.profession, v.level, &v.kind, v.pos);
+                return Some((id, v.kind.clone(), v.profession.clone(), v.level));
+            }
             return None;
-        }
-        self.claim_poi(site, id);
-        v.job_site = Some(site);
-        if v.profession != kind {
-            v.profession = kind.to_owned();
-            v.xp = 0;
-            v.level = 1;
-            v.offers = self.offers_for(&v.profession, v.level, &v.kind, v.pos);
-            return Some((id, v.kind.clone(), v.profession.clone(), v.level));
         }
         None
     }
@@ -4556,6 +4631,7 @@ impl PlayPlan {
             failed_homes: std::collections::HashMap::new(),
             job_site: None,
             last_job_check: 0,
+            failed_job_pois: std::collections::HashMap::new(),
             custom_name: None,
             persistent: trader == TraderKind::Villager,
         };
@@ -4812,10 +4888,15 @@ impl PlayPlan {
                     zombie_hits.push((id, damage, *uuid, *species));
                 }
             }
-            if v.trader == TraderKind::Villager && now - v.last_job_check >= 20 {
-                v.last_job_check = now;
-                if let Some(change) = self.update_villager_job(id, v) {
-                    jobs.push(change);
+            if v.trader == TraderKind::Villager {
+                if v.last_job_check == 0 {
+                    // `AcquirePoi`: первый скан откладывается на 0..19 тиков.
+                    v.last_job_check = next_poi_scan(now, rand::random());
+                } else if now >= v.last_job_check {
+                    v.last_job_check = next_poi_scan(now, rand::random());
+                    if let Some(change) = self.update_villager_job(id, v) {
+                        jobs.push(change);
+                    }
                 }
             }
             v.maybe_decay_gossip(now);
@@ -5736,6 +5817,7 @@ impl PlayPlan {
             restocks_today: 0,
             job_site: None,
             last_job_check: 0,
+            failed_job_pois: std::collections::HashMap::new(),
             custom_name: None,
             persistent: trader == TraderKind::Villager,
             gift_timer: 600,
@@ -6092,6 +6174,7 @@ mod tests {
             restocks_today: 0,
             job_site: None,
             last_job_check: 0,
+            failed_job_pois: std::collections::HashMap::new(),
             custom_name: None,
             persistent: true,
             gift_timer: 600,
@@ -6199,6 +6282,13 @@ mod tests {
         v.maybe_decay_gossip(48_002);
         assert_eq!(v.gossips[&target][GossipType::Trading.id()], 21);
         assert_eq!(v.gossips[&target][GossipType::MinorNegative.id()], 0);
+    }
+
+    #[test]
+    fn acquire_poi_scan_has_jitter() {
+        assert_eq!(next_poi_scan(100, 0), 120);
+        assert_eq!(next_poi_scan(100, 19), 139);
+        assert_eq!(next_poi_scan(100, 20), 120);
     }
 
     #[test]
