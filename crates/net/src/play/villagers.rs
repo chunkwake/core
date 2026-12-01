@@ -325,6 +325,17 @@ fn potential_job_expired(since: i64, now: i64) -> bool {
     since > 0 && now.saturating_sub(since) >= 1200
 }
 
+/// `YieldJobSite.nearbyWantsJobsite`: безработный сосед готов принять
+/// потенциальную точку, если у него ещё нет ни job, ни potential.
+fn can_receive_potential_job(
+    profession: &str,
+    has_job: bool,
+    has_potential: bool,
+    site_matches: bool,
+) -> bool {
+    profession != "minecraft:none" && !has_job && !has_potential && site_matches
+}
+
 /// `ResetProfession`: без `JOB_SITE` профессия сбрасывается, если это не
 /// `none`/`nitwit` и опыт/уровень ещё начальные.
 fn should_reset_profession(profession: &str, xp: i32, level: i32) -> bool {
@@ -1527,6 +1538,90 @@ impl PlayPlan {
             .unwrap()
             .get(&pos)
             .copied()
+    }
+
+    /// `YieldJobSite`: безработный житель с `POTENTIAL_JOB_SITE` уступает
+    /// точку подходящему безработному соседу и передаёт ему цель ходьбы.
+    fn yield_potential_jobsites(&self) {
+        let now = self.game_time();
+        let mut villagers = self.sim().villagers.lock().unwrap();
+        let ids: Vec<i32> = villagers.keys().copied().collect();
+        let mut transfers: Vec<(i32, i32, [i32; 3], [f64; 3])> = Vec::new();
+        for id in ids {
+            let Some(current) = villagers.get(&id) else {
+                continue;
+            };
+            if current.age < 0
+                || current.trader != TraderKind::Villager
+                || current.profession != "minecraft:none"
+            {
+                continue;
+            }
+            let Some(site) = current.potential_job_site else {
+                continue;
+            };
+            let Some(kind) = self
+                .block(site)
+                .and_then(|s| poi::of_block(self.state_name(s)))
+            else {
+                continue;
+            };
+            let mut receiver = None;
+            for (&oid, other) in villagers.iter() {
+                if oid == id || other.age < 0 || other.trader != TraderKind::Villager {
+                    continue;
+                }
+                let matches = poi::query(&self.poi_tags, &other.profession)
+                    .is_some_and(|types| types.contains(kind));
+                if !can_receive_potential_job(
+                    &other.profession,
+                    other.job_site.is_some(),
+                    other.potential_job_site.is_some(),
+                    matches,
+                ) {
+                    continue;
+                }
+                let origin = [
+                    other.pos[0].floor() as i32,
+                    other.pos[1].floor() as i32,
+                    other.pos[2].floor() as i32,
+                ];
+                let Some(target) = self.stand_near(site, other.pos) else {
+                    continue;
+                };
+                if find_path(
+                    origin,
+                    [
+                        target[0].floor() as i32,
+                        target[1].floor() as i32,
+                        target[2].floor() as i32,
+                    ],
+                    |p| self.nav_passable(p),
+                )
+                .is_none()
+                {
+                    continue;
+                }
+                receiver = Some((oid, target));
+                break;
+            }
+            if let Some((oid, target)) = receiver {
+                transfers.push((id, oid, site, target));
+            }
+        }
+        for (giver, receiver, site, target) in transfers {
+            self.claim_poi(site, receiver);
+            if let Some(v) = villagers.get_mut(&giver) {
+                v.potential_job_site = None;
+                v.potential_job_since = 0;
+                v.move_target = None;
+            }
+            if let Some(v) = villagers.get_mut(&receiver) {
+                v.potential_job_site = Some(site);
+                v.potential_job_since = now;
+                v.move_target = Some(target);
+            }
+        }
     }
 
     /// `PoiCompetitorScan`: жители с одинаковой профессией, претендующие на
@@ -4918,6 +5013,7 @@ impl PlayPlan {
         let now = self.game_time();
         if now.rem_euclid(20) == 0 {
             self.resolve_poi_competitions();
+            self.yield_potential_jobsites();
         }
         let day = self.day_time.load(Ordering::Relaxed);
         let mut moves: Vec<VillagerMove> = Vec::new();
@@ -6500,6 +6596,40 @@ mod tests {
         assert!(home_scan_ready(100, 120));
         assert!(!home_distance_ok(4.0));
         assert!(home_distance_ok(4.01));
+    }
+
+    #[test]
+    fn yield_jobsite_only_to_free_professional_neighbor() {
+        assert!(can_receive_potential_job(
+            "minecraft:farmer",
+            false,
+            false,
+            true
+        ));
+        assert!(!can_receive_potential_job(
+            "minecraft:none",
+            false,
+            false,
+            true
+        ));
+        assert!(!can_receive_potential_job(
+            "minecraft:farmer",
+            true,
+            false,
+            true
+        ));
+        assert!(!can_receive_potential_job(
+            "minecraft:farmer",
+            false,
+            true,
+            true
+        ));
+        assert!(!can_receive_potential_job(
+            "minecraft:farmer",
+            false,
+            false,
+            false
+        ));
     }
 
     #[test]
