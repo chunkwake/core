@@ -50,6 +50,13 @@ fn command_ready(last_activated: i64, now: i64) -> bool {
     now.wrapping_sub(last_activated) >= COMMAND_ACTIVATION_DELAY
 }
 
+/// `DetectorRailBlock.getAnalogOutputSignal`: сначала `SuccessCount`
+/// вагонетки с командным блоком (даже нулевой), затем заполненность
+/// вагонетки-контейнера.
+fn detector_rail_priority(command: Option<i32>, container: Option<i32>) -> i32 {
+    command.or(container).unwrap_or(0)
+}
+
 fn uuid_tag(u: Uuid) -> Tag {
     let u = u.as_u128();
     Tag::IntArray(
@@ -828,26 +835,37 @@ impl PlayPlan {
         })
     }
 
-    /// `DetectorRailBlock.getAnalogOutputSignal`: заполненность вагонетки
-    /// с инвентарём в рамке, иначе 0.
+    /// `DetectorRailBlock.getAnalogOutputSignal`: сначала вагонетка с
+    /// командным блоком (`BaseCommandBlock.getSuccessCount`, даже нулевым),
+    /// затем первая вагонетка с инвентарём
+    /// (`getRedstoneSignalFromContainer`), иначе 0.
     pub(super) fn minecart_signal_in_box(&self, min: [f64; 3], max: [f64; 3]) -> i32 {
-        let slots = {
-            let carts = self.sim().minecarts.lock().unwrap();
-            let Some(e) = carts.values().find(|e| {
-                let (lo, hi) = e.bounds();
-                e.variant.size() > 0 && (0..3).all(|i| lo[i] < max[i] && hi[i] > min[i])
-            }) else {
-                return 0;
-            };
-            e.slots.clone()
+        let overlap = |e: &MinecartEntry| {
+            let (lo, hi) = e.bounds();
+            (0..3).all(|i| lo[i] < max[i] && hi[i] > min[i])
         };
-        crate::redstone::fullness(
-            slots
-                .iter()
-                .flatten()
-                .map(|s| (s.count, self.max_stack(s.item))),
-            slots.len(),
-        )
+        let (command, slots) = {
+            let carts = self.sim().minecarts.lock().unwrap();
+            let command = carts
+                .values()
+                .find(|e| e.variant == Variant::CommandBlock && overlap(e))
+                .map(|e| e.success_count);
+            let slots = carts
+                .values()
+                .find(|e| e.variant.size() > 0 && overlap(e))
+                .map(|e| e.slots.clone());
+            (command, slots)
+        };
+        let container = slots.map(|slots| {
+            crate::redstone::fullness(
+                slots
+                    .iter()
+                    .flatten()
+                    .map(|s| (s.count, self.max_stack(s.item))),
+                slots.len(),
+            )
+        });
+        detector_rail_priority(command, container)
     }
 
     /// `Minecart.interact`: без шифта и в пустую — сесть.
@@ -2045,6 +2063,17 @@ mod tests {
         let mut back = Compound::new();
         s.save(&mut back);
         assert_eq!(SpawnerState::load(&back).spawn_count, 2);
+    }
+
+    #[test]
+    fn detector_rail_prefers_command_block_success() {
+        // Вагонетка с командным блоком проверяется первой, даже при
+        // `SuccessCount = 0` она перекрывает вагонетку с инвентарём.
+        assert_eq!(detector_rail_priority(Some(1), Some(9)), 1);
+        assert_eq!(detector_rail_priority(Some(0), Some(9)), 0);
+        assert_eq!(detector_rail_priority(None, Some(9)), 9);
+        assert_eq!(detector_rail_priority(None, Some(0)), 0);
+        assert_eq!(detector_rail_priority(None, None), 0);
     }
 
     #[test]
