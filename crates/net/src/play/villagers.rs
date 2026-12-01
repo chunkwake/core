@@ -817,26 +817,23 @@ fn work_sound(profession: &str) -> Option<String> {
 
 /// `SecondaryJobSiteSensor`: ближайшая грядка в радиусе `radius` от работы.
 impl PlayPlan {
-    fn nearest_farmland(&self, origin: [i32; 3], radius: i32) -> Option<[i32; 3]> {
-        let mut best: Option<([i32; 3], i64)> = None;
+    /// Все грядки в радиусе `radius` от рабочей точки.
+    fn farmland_candidates(&self, origin: [i32; 3], radius: i32) -> Vec<[i32; 3]> {
+        let mut out = Vec::new();
         for dx in -radius..=radius {
             for dy in -2..=2 {
                 for dz in -radius..=radius {
                     let p = [origin[0] + dx, origin[1] + dy, origin[2] + dz];
-                    if !self
+                    if self
                         .block(p)
                         .is_some_and(|s| self.state_name(s).ends_with("farmland"))
                     {
-                        continue;
-                    }
-                    let dist = i64::from(dx).pow(2) + i64::from(dy).pow(2) + i64::from(dz).pow(2);
-                    if best.is_none_or(|(_, d)| dist < d) {
-                        best = Some((p, dist));
+                        out.push(p);
                     }
                 }
             }
         }
-        best.map(|(p, _)| p)
+        out
     }
 
     /// `Villager.wantsToSpawnGolem`: спал за последние 24000 тиков и не
@@ -2489,12 +2486,20 @@ impl PlayPlan {
                         v.pos[1].floor() as i32,
                         v.pos[2].floor() as i32,
                     ]);
-                    if now >= v.stroll_cooldown {
-                        v.move_target = self
-                            .nearest_farmland(site, 6)
-                            .and_then(|f| self.stand_near(f, v.pos));
-                        v.stroll_cooldown = now + 100;
+                    let center = [site[0] as f64 + 0.5, site[1] as f64, site[2] as f64 + 0.5];
+                    let dist = crate::mobs::dist2(v.pos, center);
+                    if dist > 36.0 {
                         v.goal_timer = 0;
+                    } else if v.move_target.is_none()
+                        && poi_stroll_ready(dist, 36.0, v.stroll_cooldown, now)
+                    {
+                        let candidate = self.farmland_candidates(site, 6);
+                        if !candidate.is_empty() {
+                            let f = candidate[rand::random::<usize>() % candidate.len()];
+                            v.move_target = self.stand_near(f, v.pos);
+                            v.stroll_cooldown = now + 100;
+                            v.goal_timer = 0;
+                        }
                     }
                 }
                 WorkGoal::StrollToPoi => {
@@ -2505,9 +2510,12 @@ impl PlayPlan {
                         v.pos[2].floor() as i32,
                     ]);
                     let center = [site[0] as f64 + 0.5, site[1] as f64, site[2] as f64 + 0.5];
-                    if crate::mobs::dist2(v.pos, center) > 100.0 {
+                    let dist = crate::mobs::dist2(v.pos, center);
+                    if dist > 100.0 {
                         v.goal_timer = 0;
-                    } else if now >= v.stroll_cooldown {
+                    } else if v.move_target.is_none()
+                        && poi_stroll_ready(dist, 100.0, v.stroll_cooldown, now)
+                    {
                         v.move_target = self.stand_near(site, v.pos);
                         v.stroll_cooldown = now + 80;
                         v.goal_timer = 0;
@@ -6871,6 +6879,14 @@ mod tests {
         assert!(panic_away_ready(36.0));
         assert!(!panic_away_ready(36.01));
         assert!(panic_away_ready(0.0));
+    }
+
+    #[test]
+    fn stroll_to_poi_uses_ten_and_six_block_ranges() {
+        assert!(poi_stroll_ready(100.0, 100.0, 0, 0));
+        assert!(!poi_stroll_ready(100.01, 100.0, 0, 0));
+        assert!(poi_stroll_ready(36.0, 36.0, 0, 0));
+        assert!(!poi_stroll_ready(36.01, 36.0, 0, 0));
     }
 
     #[test]
