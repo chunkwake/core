@@ -26776,6 +26776,7 @@ impl PlayPlan {
         );
         self.award_stat(uuid, "minecraft:custom", "minecraft:bell_ring", 1);
         self.emit_vibration(at, "minecraft:block_change");
+        self.alert_villagers_bell(pos);
     }
 
     fn play_note(&self, pos: [i32; 3]) -> bool {

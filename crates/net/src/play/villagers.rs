@@ -282,6 +282,11 @@ fn fallback_towards(
     })
 }
 
+/// `ReactToBell`: звон слышен в 32 блоках (сенсор `HEARD_BELL_TIME`).
+fn bell_alert_range(pos: [f64; 3], bell: [f64; 3]) -> bool {
+    crate::mobs::dist2(pos, bell) <= 32.0 * 32.0
+}
+
 /// `Villager.die`: шанс заражения зомби по сложности (0 мирная/лёгкая,
 /// 0.5 обычная, 1 сложная).
 fn zombie_infection_chance(difficulty: u8) -> f64 {
@@ -971,6 +976,8 @@ pub struct Villager {
     pub cant_reach_since: i64,
     /// Последний удар зомби (`Zombie.attackInterval` ≈ 20 тиков).
     pub last_zombie_hit: i64,
+    /// `HEARD_BELL_TIME`: до какого тика житель прячется после звонка.
+    pub bell_hide_until: i64,
 }
 
 /// Состояние окна торговли: к какому жителю и какая сделка выбрана.
@@ -1921,6 +1928,13 @@ impl PlayPlan {
         {
             return Some(step);
         }
+        // `ReactToBell`: звон без рейда — HIDE на 200 тиков.
+        if v.raid_phase == RaidPhase::None && now < v.bell_hide_until {
+            if let Some(step) = self.hide_step(v) {
+                return Some(step);
+            }
+            v.bell_hide_until = 0;
+        }
 
         // `MoveToTargetSink` (приоритет 1): пока есть `WALK_TARGET`, житель
         // только идёт к нему — рабочие поведения не запускаются.
@@ -2862,6 +2876,65 @@ impl PlayPlan {
         self.emit_vibration(at, "minecraft:block_change");
     }
 
+    /// `ReactToBell`: звон колокола без активного рейда включает HIDE.
+    pub(super) fn alert_villagers_bell(&self, bell: [i32; 3]) {
+        let now = self.game_time();
+        let center = [
+            f64::from(bell[0]) + 0.5,
+            f64::from(bell[1]) + 0.5,
+            f64::from(bell[2]) + 0.5,
+        ];
+        let mut villagers = self.sim().villagers.lock().unwrap();
+        for v in villagers.values_mut() {
+            if v.trader == TraderKind::Villager
+                && v.raid_phase == RaidPhase::None
+                && bell_alert_range(v.pos, center)
+            {
+                v.bell_hide_until = now + 200;
+            }
+        }
+    }
+
+    /// `LocateHidingPlace`/`SetWalkTargetFromBlockMemory(HOME)`: укрытие.
+    fn hide_step(&self, v: &mut Villager) -> Option<([f64; 3], f32)> {
+        let hiding = match v.hiding_place {
+            Some(h) => h,
+            None => {
+                let types = std::collections::HashSet::from(["minecraft:home".to_owned()]);
+                let origin = [
+                    v.pos[0].floor() as i32,
+                    v.pos[1].floor() as i32,
+                    v.pos[2].floor() as i32,
+                ];
+                // `LocateHidingPlace`: любой дом в 24 блоках, иначе свой.
+                let h = self.nearest_poi(&types, origin, 24).or(v.home)?;
+                v.hiding_place = Some(h);
+                h
+            }
+        };
+        let valid = self
+            .block(hiding)
+            .and_then(|s| poi::of_block(self.state_name(s)))
+            == Some("minecraft:home");
+        if !valid {
+            v.hiding_place = None;
+            return None;
+        }
+        let center = [
+            f64::from(hiding[0]) + 0.5,
+            f64::from(hiding[1]),
+            f64::from(hiding[2]) + 0.5,
+        ];
+        if crate::mobs::dist2(v.pos, center) <= 1.0 {
+            let yaw = look_yaw(v.pos, center);
+            v.yaw = yaw;
+            v.move_target = None;
+            return Some((v.pos, yaw));
+        }
+        let target = self.stand_near(hiding, v.pos)?;
+        self.walk_step(v, target, 0.196)
+    }
+
     /// `getPreRaidPackage`/`getRaidPackage`: сбор у колокола или укрытие.
     fn raid_step(&self, v: &mut Villager) -> Option<([f64; 3], f32)> {
         match v.raid_phase {
@@ -2911,44 +2984,7 @@ impl PlayPlan {
                 let target = self.stand_near(bell, v.pos)?;
                 self.walk_step(v, target, 0.21)
             }
-            RaidPhase::Raid => {
-                let hiding = match v.hiding_place {
-                    Some(h) => h,
-                    None => {
-                        let types = std::collections::HashSet::from(["minecraft:home".to_owned()]);
-                        let origin = [
-                            v.pos[0].floor() as i32,
-                            v.pos[1].floor() as i32,
-                            v.pos[2].floor() as i32,
-                        ];
-                        // `LocateHidingPlace`: любой дом в 24 блоках, иначе свой.
-                        let h = self.nearest_poi(&types, origin, 24).or(v.home)?;
-                        v.hiding_place = Some(h);
-                        h
-                    }
-                };
-                let valid = self
-                    .block(hiding)
-                    .and_then(|s| poi::of_block(self.state_name(s)))
-                    == Some("minecraft:home");
-                if !valid {
-                    v.hiding_place = None;
-                    return None;
-                }
-                let center = [
-                    hiding[0] as f64 + 0.5,
-                    hiding[1] as f64,
-                    hiding[2] as f64 + 0.5,
-                ];
-                if crate::mobs::dist2(v.pos, center) <= 1.0 {
-                    let yaw = look_yaw(v.pos, center);
-                    v.yaw = yaw;
-                    v.move_target = None;
-                    return Some((v.pos, yaw));
-                }
-                let target = self.stand_near(hiding, v.pos)?;
-                self.walk_step(v, target, 0.196)
-            }
+            RaidPhase::Raid => self.hide_step(v),
         }
     }
 
@@ -4224,6 +4260,7 @@ impl PlayPlan {
             cant_reach_target: None,
             cant_reach_since: 0,
             last_zombie_hit: 0,
+            bell_hide_until: 0,
             job_site: None,
             last_job_check: 0,
             custom_name: None,
@@ -5485,6 +5522,7 @@ impl PlayPlan {
             cant_reach_target: None,
             cant_reach_since: 0,
             last_zombie_hit: 0,
+            bell_hide_until: 0,
         };
         apply_villager_nbt(&mut v, c, |n| self.item_id(n));
         if v.profession == "minecraft:none" {
@@ -5838,6 +5876,7 @@ mod tests {
             cant_reach_target: None,
             cant_reach_since: 0,
             last_zombie_hit: 0,
+            bell_hide_until: 0,
         };
         let player = Uuid::from_u128(7);
         let target = player.as_u128();
@@ -5860,6 +5899,13 @@ mod tests {
         v.maybe_decay_gossip(48_002);
         assert_eq!(v.gossips[&target][GossipType::Trading.id()], 21);
         assert_eq!(v.gossips[&target][GossipType::MinorNegative.id()], 0);
+    }
+
+    #[test]
+    fn bell_alert_reaches_32_blocks() {
+        assert!(bell_alert_range([0.0, 0.0, 0.0], [30.0, 0.0, 0.0]));
+        assert!(bell_alert_range([0.0, 0.0, 0.0], [0.0, 0.0, 30.0]));
+        assert!(!bell_alert_range([0.0, 0.0, 0.0], [32.1, 0.0, 0.0]));
     }
 
     #[test]
