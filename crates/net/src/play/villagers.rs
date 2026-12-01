@@ -294,6 +294,16 @@ fn poi_competitor_winner(id: i32, xp: i32, competitors: &[(i32, i32)]) -> i32 {
     winner.0
 }
 
+/// `SetClosestHomeAsWalkTarget`: проверка не чаще раза в 20 тиков.
+fn home_scan_ready(last: i64, now: i64) -> bool {
+    last == 0 || now.saturating_sub(last) >= 20
+}
+
+/// `OK_DISTANCE_SQR = 4`: дом ближе 2 блоков целью не считается.
+fn home_distance_ok(dist_sqr: f64) -> bool {
+    dist_sqr > 4.0
+}
+
 /// `GoToClosestVillage`: до 5 случайных точек в 15×7, ближе к деревне.
 fn village_towards(
     pos: [i32; 3],
@@ -1034,6 +1044,10 @@ pub struct Villager {
     pub last_zombie_hit: i64,
     /// `HEARD_BELL_TIME`: до какого тика житель прячется после звонка.
     pub bell_hide_until: i64,
+    /// `SetClosestHomeAsWalkTarget`: время последнего поиска и кэш
+    /// недостижимых домов (точка → до какого тика).
+    pub last_home_scan: i64,
+    pub failed_homes: std::collections::HashMap<[i32; 3], i64>,
 }
 
 /// Состояние окна торговли: к какому жителю и какая сделка выбрана.
@@ -1533,6 +1547,33 @@ impl PlayPlan {
             }
         }
         best.map(|(pos, _)| pos)
+    }
+
+    /// `findAllWithType(HOME, ..., Occupancy.ANY)`: все дома в радиусе,
+    /// ближайшие первыми.
+    fn home_candidates(&self, origin: [i32; 3], radius: i32) -> Vec<[i32; 3]> {
+        let (cx, cz) = (origin[0] >> 4, origin[2] >> 4);
+        let reach = radius.div_euclid(16) + 1;
+        let map = self.dim_state().pois.lock().unwrap();
+        let mut homes: Vec<([i32; 3], i64)> = Vec::new();
+        for ((x, z), list) in map.iter() {
+            if (x - cx).abs() > reach || (z - cz).abs() > reach {
+                continue;
+            }
+            for (pos, kind) in list {
+                if *kind != "minecraft:home" {
+                    continue;
+                }
+                let dist = (pos[0] as i64 - origin[0] as i64).pow(2)
+                    + (pos[1] as i64 - origin[1] as i64).pow(2)
+                    + (pos[2] as i64 - origin[2] as i64).pow(2);
+                if dist <= (radius as i64).pow(2) {
+                    homes.push((*pos, dist));
+                }
+            }
+        }
+        homes.sort_by_key(|(_, d)| *d);
+        homes.into_iter().map(|(p, _)| p).collect()
     }
 
     /// `PoiManager.getInRange` без учёта занятости (колокол общий).
@@ -2258,14 +2299,52 @@ impl PlayPlan {
             let now = self.game_time();
             match v.rest_goal {
                 RestGoal::ClosestHome => {
-                    let types = std::collections::HashSet::from(["minecraft:home".to_owned()]);
-                    let origin = [
-                        v.pos[0].floor() as i32,
-                        v.pos[1].floor() as i32,
-                        v.pos[2].floor() as i32,
-                    ];
-                    let bed = self.nearest_poi(&types, origin, 48);
-                    if let Some(target) = bed.and_then(|b| self.stand_near(b, v.pos))
+                    if v.move_target.is_none() && home_scan_ready(v.last_home_scan, now) {
+                        v.last_home_scan = now;
+                        v.failed_homes.retain(|_, until| *until > now);
+                        let origin = [
+                            v.pos[0].floor() as i32,
+                            v.pos[1].floor() as i32,
+                            v.pos[2].floor() as i32,
+                        ];
+                        let from = origin;
+                        let mut checked = 0;
+                        for home in self.home_candidates(origin, 48) {
+                            let center = [
+                                f64::from(home[0]) + 0.5,
+                                f64::from(home[1]),
+                                f64::from(home[2]) + 0.5,
+                            ];
+                            if !home_distance_ok(crate::mobs::dist2(v.pos, center))
+                                || v.failed_homes.contains_key(&home)
+                            {
+                                continue;
+                            }
+                            let target = self.stand_near(home, v.pos);
+                            let reachable = target.is_some_and(|t| {
+                                find_path(
+                                    from,
+                                    [
+                                        t[0].floor() as i32,
+                                        t[1].floor() as i32,
+                                        t[2].floor() as i32,
+                                    ],
+                                    |p| self.nav_passable(p),
+                                )
+                                .is_some()
+                            });
+                            if reachable {
+                                v.move_target = target;
+                                break;
+                            }
+                            v.failed_homes.insert(home, now + 40);
+                            checked += 1;
+                            if checked >= 5 {
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(target) = v.move_target
                         && let Some(step) = self.walk_step(v, target, 0.14)
                     {
                         return Some(step);
@@ -4473,6 +4552,8 @@ impl PlayPlan {
             cant_reach_since: 0,
             last_zombie_hit: 0,
             bell_hide_until: 0,
+            last_home_scan: 0,
+            failed_homes: std::collections::HashMap::new(),
             job_site: None,
             last_job_check: 0,
             custom_name: None,
@@ -5738,6 +5819,8 @@ impl PlayPlan {
             cant_reach_since: 0,
             last_zombie_hit: 0,
             bell_hide_until: 0,
+            last_home_scan: 0,
+            failed_homes: std::collections::HashMap::new(),
         };
         apply_villager_nbt(&mut v, c, |n| self.item_id(n));
         if v.profession == "minecraft:none" {
@@ -6092,6 +6175,8 @@ mod tests {
             cant_reach_since: 0,
             last_zombie_hit: 0,
             bell_hide_until: 0,
+            last_home_scan: 0,
+            failed_homes: std::collections::HashMap::new(),
         };
         let player = Uuid::from_u128(7);
         let target = player.as_u128();
@@ -6114,6 +6199,15 @@ mod tests {
         v.maybe_decay_gossip(48_002);
         assert_eq!(v.gossips[&target][GossipType::Trading.id()], 21);
         assert_eq!(v.gossips[&target][GossipType::MinorNegative.id()], 0);
+    }
+
+    #[test]
+    fn closest_home_scan_throttle_and_distance() {
+        assert!(home_scan_ready(0, 5));
+        assert!(!home_scan_ready(100, 119));
+        assert!(home_scan_ready(100, 120));
+        assert!(!home_distance_ok(4.0));
+        assert!(home_distance_ok(4.01));
     }
 
     #[test]
