@@ -426,6 +426,12 @@ fn away_from_target(candidate: [f64; 3], pos: [f64; 3], threat: [f64; 3]) -> boo
     crate::mobs::dist2(candidate, threat) > crate::mobs::dist2(pos, threat)
 }
 
+/// `SetHiddenState`: после окна HIDE память `HIDING_PLACE` очищается и
+/// активность возвращается расписанию.
+fn hidden_state_expired(until: i64, now: i64) -> bool {
+    until != 0 && now >= until
+}
+
 /// `ReactToBell`: звон слышен в 32 блоках (сенсор `HEARD_BELL_TIME`).
 fn bell_alert_range(pos: [f64; 3], bell: [f64; 3]) -> bool {
     crate::mobs::dist2(pos, bell) <= 32.0 * 32.0
@@ -2278,11 +2284,17 @@ impl PlayPlan {
             return Some(step);
         }
         // `ReactToBell`: звон без рейда — HIDE на 200 тиков.
-        if v.raid_phase == RaidPhase::None && now < v.bell_hide_until {
-            if let Some(step) = self.hide_step(v) {
-                return Some(step);
+        if v.raid_phase == RaidPhase::None {
+            if now < v.bell_hide_until {
+                if let Some(step) = self.hide_step(v) {
+                    return Some(step);
+                }
+                v.bell_hide_until = 0;
+            } else if hidden_state_expired(v.bell_hide_until, now) {
+                // `SetHiddenState.stop`: очистить HIDING_PLACE и HIDE.
+                v.bell_hide_until = 0;
+                v.hiding_place = None;
             }
-            v.bell_hide_until = 0;
         }
         // `LookAndFollowTradingPlayerSink` (приоритет 3 core-пакета).
         if let Some(player) = v.trading_player
@@ -6646,6 +6658,14 @@ mod tests {
         assert!(!should_reset_profession("minecraft:nitwit", 0, 1));
         assert!(!should_reset_profession("minecraft:farmer", 1, 1));
         assert!(!should_reset_profession("minecraft:farmer", 0, 2));
+    }
+
+    #[test]
+    fn hidden_state_expires_and_clears() {
+        assert!(!hidden_state_expired(0, 500));
+        assert!(!hidden_state_expired(300, 299));
+        assert!(hidden_state_expired(300, 300));
+        assert!(hidden_state_expired(300, 301));
     }
 
     #[test]
