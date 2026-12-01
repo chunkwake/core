@@ -309,6 +309,11 @@ fn home_distance_ok(dist_sqr: f64) -> bool {
     dist_sqr > 4.0
 }
 
+/// `StrollAroundPoi`: точка POI должна быть ближе `max_sqr`, пауза — 180.
+fn poi_stroll_ready(dist_sqr: f64, max_sqr: f64, cooldown: i64, now: i64) -> bool {
+    dist_sqr <= max_sqr && now >= cooldown
+}
+
 /// `VillageBoundRandomStroll`/`DefaultRandomPos.getPosTowards`: 10 точек
 /// в 10×7, ближе к центру деревни.
 fn stroll_towards(
@@ -2295,10 +2300,13 @@ impl PlayPlan {
                         v.pos[2].floor() as i32,
                     ]);
                     let center = [site[0] as f64 + 0.5, site[1] as f64, site[2] as f64 + 0.5];
-                    if crate::mobs::dist2(v.pos, center) > 16.0 {
+                    let dist = crate::mobs::dist2(v.pos, center);
+                    if dist > 16.0 {
                         v.goal_timer = 0;
-                    } else if now >= v.stroll_cooldown {
-                        v.move_target = self.stroll_point(v.pos, 8);
+                    } else if v.move_target.is_none()
+                        && poi_stroll_ready(dist, 16.0, v.stroll_cooldown, now)
+                    {
+                        v.move_target = self.land_random_point(v.pos, 8, 6);
                         v.stroll_cooldown = now + 180;
                         v.goal_timer = 0;
                     }
@@ -2361,10 +2369,13 @@ impl PlayPlan {
                         return None;
                     };
                     let center = [bell[0] as f64 + 0.5, bell[1] as f64, bell[2] as f64 + 0.5];
-                    if crate::mobs::dist2(v.pos, center) > 1600.0 {
+                    let dist = crate::mobs::dist2(v.pos, center);
+                    if dist > 1600.0 {
                         v.goal_timer = 0;
-                    } else if now >= v.stroll_cooldown {
-                        v.move_target = self.stroll_point(v.pos, 8);
+                    } else if v.move_target.is_none()
+                        && poi_stroll_ready(dist, 1600.0, v.stroll_cooldown, now)
+                    {
+                        v.move_target = self.land_random_point(v.pos, 8, 6);
                         v.stroll_cooldown = now + 180;
                         v.goal_timer = 0;
                     }
@@ -3307,27 +3318,6 @@ impl PlayPlan {
         )
     }
 
-    /// Случайная проходимая точка в радиусе `r` (`LandRandomPos`).
-    fn stroll_point(&self, pos: [f64; 3], r: i32) -> Option<[f64; 3]> {
-        let span = u32::try_from(r * 2 + 1).ok()?;
-        for _ in 0..10 {
-            let dx = i32::try_from(rand::random::<u32>() % span).ok()? - r;
-            let dz = i32::try_from(rand::random::<u32>() % span).ok()? - r;
-            let target = [pos[0] + f64::from(dx), pos[1], pos[2] + f64::from(dz)];
-            let cell = target.map(|v| v.floor() as i32);
-            let below = [cell[0], cell[1] - 1, cell[2]];
-            if !self.walk_blocked(cell)
-                && self
-                    .block(below)
-                    .is_some_and(|s| self.survival.placement.solid(s))
-                && !self.dangerous_block(cell)
-            {
-                return Some(target);
-            }
-        }
-        None
-    }
-
     /// `SecondaryPoiSensor`: есть ли грядка в ±4 по XZ и ±2 по Y.
     fn has_secondary_job_site(&self, v: &Villager) -> bool {
         // `secondaryPoi` в 26.3 непуст только у фермера (`Blocks.FARMLAND`).
@@ -3904,12 +3894,14 @@ impl PlayPlan {
         village_towards(base, target, |p| self.nav_passable(p), rand::random)
     }
 
-    /// `LandRandomPos.getPos(mob, 10, 7)`: случайная проходимая точка.
-    fn land_stroll_point(&self, pos: [f64; 3]) -> Option<[f64; 3]> {
+    /// `LandRandomPos.getPos(mob, xz, y)`: случайная проходимая точка.
+    fn land_random_point(&self, pos: [f64; 3], xz: i32, y: i32) -> Option<[f64; 3]> {
+        let xz = u32::try_from(xz * 2 + 1).ok()?;
+        let y = u32::try_from(y * 2 + 1).ok()?;
         for _ in 0..10 {
-            let dx = f64::from(rand::random::<u32>() % 21) - 10.0;
-            let dz = f64::from(rand::random::<u32>() % 21) - 10.0;
-            let dy = f64::from(rand::random::<u32>() % 15) - 7.0;
+            let dx = f64::from(rand::random::<u32>() % xz) - f64::from(xz / 2);
+            let dz = f64::from(rand::random::<u32>() % xz) - f64::from(xz / 2);
+            let dy = f64::from(rand::random::<u32>() % y) - f64::from(y / 2);
             let target = [pos[0] + dx, pos[1] + dy, pos[2] + dz];
             let cell = target.map(|v| v.floor() as i32);
             let below = [cell[0], cell[1] - 1, cell[2]];
@@ -3923,6 +3915,11 @@ impl PlayPlan {
             }
         }
         None
+    }
+
+    /// `LandRandomPos.getPos(mob, 10, 7)`.
+    fn land_stroll_point(&self, pos: [f64; 3]) -> Option<[f64; 3]> {
+        self.land_random_point(pos, 10, 7)
     }
 
     /// `VillageBoundRandomStroll`: в деревне — точка в 10×7, вне её — в
@@ -6385,6 +6382,14 @@ mod tests {
         assert!(home_scan_ready(100, 120));
         assert!(!home_distance_ok(4.0));
         assert!(home_distance_ok(4.01));
+    }
+
+    #[test]
+    fn stroll_around_poi_checks_range_and_cooldown() {
+        assert!(poi_stroll_ready(16.0, 16.0, 100, 100));
+        assert!(!poi_stroll_ready(16.01, 16.0, 100, 100));
+        assert!(!poi_stroll_ready(1.0, 16.0, 101, 100));
+        assert!(poi_stroll_ready(1.0, 16.0, 100, 101));
     }
 
     #[test]
