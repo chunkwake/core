@@ -314,6 +314,11 @@ fn trading_follow_allowed(dist_sqr: f64, in_water: bool, hurt_recently: bool) ->
     dist_sqr <= 16.0 && !in_water && !hurt_recently
 }
 
+/// `VillagerPanicTrigger`: `HURT_BY` держится 100 тиков.
+fn panic_hurt_until(now: i64) -> i64 {
+    now + 100
+}
+
 /// `SetWalkTargetAwayFrom.entity(..., 6, false)`: уход включается только
 /// когда угроза ближе 6 блоков.
 fn panic_away_ready(dist_sqr: f64) -> bool {
@@ -5340,7 +5345,7 @@ impl PlayPlan {
         };
         let mut gifts: Vec<([f64; 3], [f64; 3], String)> = Vec::new();
         let mut golem_checks: Vec<(i32, usize)> = Vec::new();
-        let mut zombie_hits: Vec<(i32, f32, Uuid, crate::mobs::Species)> = Vec::new();
+        let mut zombie_hits: Vec<(i32, f32, Uuid, crate::mobs::Species, [f64; 3])> = Vec::new();
         for id in ids {
             let mut villagers = self.sim().villagers.lock().unwrap();
             let sleepers: Vec<[i32; 3]> = villagers.values().filter_map(|o| o.sleeping).collect();
@@ -5358,7 +5363,7 @@ impl PlayPlan {
             // закончиться обращением (`Villager.die`).
             if v.health > 0.0
                 && now >= v.last_zombie_hit + 20
-                && let Some((uuid, _, species, attack)) = zombies
+                && let Some((uuid, pos, species, attack)) = zombies
                     .iter()
                     .filter(|(_, pos, _, _)| {
                         crate::mobs::dist2(v.pos, *pos) <= 1.5 * 1.5
@@ -5371,7 +5376,7 @@ impl PlayPlan {
                 let damage = crate::survival::mob_damage_for(self.difficulty(), *attack);
                 if damage > 0.0 {
                     v.last_zombie_hit = now;
-                    zombie_hits.push((id, damage, *uuid, *species));
+                    zombie_hits.push((id, damage, *uuid, *species, *pos));
                 }
             }
             if v.trader == TraderKind::Villager {
@@ -5590,8 +5595,8 @@ impl PlayPlan {
                 }
             }
         }
-        for (id, damage, uuid, species) in zombie_hits {
-            self.hurt_villager_by_mob(id, damage, uuid, species);
+        for (id, damage, uuid, species, pos) in zombie_hits {
+            self.hurt_villager_by_mob(id, damage, uuid, species, pos);
         }
         self.process_births(births);
         for (a, b) in gossip {
@@ -5775,8 +5780,9 @@ impl PlayPlan {
         amount: f32,
         attacker: Uuid,
         species: crate::mobs::Species,
+        from: [f64; 3],
     ) -> bool {
-        self.hurt_villager_inner(id, amount, None, Some((attacker, species)))
+        self.hurt_villager_inner(id, amount, None, Some((attacker, species, from)))
     }
 
     fn hurt_villager_inner(
@@ -5784,7 +5790,7 @@ impl PlayPlan {
         id: i32,
         amount: f32,
         attacker: Option<Uuid>,
-        mob: Option<(Uuid, crate::mobs::Species)>,
+        mob: Option<(Uuid, crate::mobs::Species, [f64; 3])>,
     ) -> bool {
         let (pos, died, pitch, infected) = {
             let mut villagers = self.sim().villagers.lock().unwrap();
@@ -5798,8 +5804,13 @@ impl PlayPlan {
             if let Some(player) = attacker {
                 // `Villager.setLastHurtByMob` -> `VILLAGER_HURT`.
                 v.add_gossip(player.as_u128(), GossipType::MinorNegative, 25);
-                v.hurt_until = self.game_time() + 100;
+                v.hurt_until = panic_hurt_until(self.game_time());
                 v.hurt_from = None;
+            }
+            // `VillagerPanicTrigger`: HURT_BY_ENTITY на 100 тиков.
+            if let Some((_, _, from)) = mob {
+                v.hurt_until = panic_hurt_until(self.game_time());
+                v.hurt_from = Some(from);
             }
             // `Mob.playHurtSound` -> `resetAmbientSoundTime`.
             v.ambient_timer = -80;
@@ -5809,7 +5820,7 @@ impl PlayPlan {
                 && v.trader == TraderKind::Villager
                 && v.age >= 0
                 && chance > 0.0
-                && mob.is_some_and(|(_, species)| {
+                && mob.is_some_and(|(_, species, _)| {
                     matches!(
                         species,
                         crate::mobs::Species::Zombie | crate::mobs::Species::Drowned
@@ -6856,6 +6867,12 @@ mod tests {
         assert_eq!(compost_chance("minecraft:wheat_seeds"), Some(0.3));
         assert_eq!(compost_chance("minecraft:wheat"), Some(0.5));
         assert_eq!(compost_chance("minecraft:stone"), None);
+    }
+
+    #[test]
+    fn hurt_by_keeps_panic_for_100_ticks() {
+        assert_eq!(panic_hurt_until(500), 600);
+        assert_eq!(panic_hurt_until(0), 100);
     }
 
     #[test]
