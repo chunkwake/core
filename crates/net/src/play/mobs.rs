@@ -2643,6 +2643,11 @@ impl PlayPlan {
     /// и `Mob.readAdditionalSaveData`: `Pos`/`Rotation` применяет вызывающий.
     /// Возвращает изменённые слоты снаряжения для `set_equipment`.
     pub(super) fn apply_mob_nbt(&self, m: &mut Mob, nbt: &Compound) -> Vec<(u8, Option<Stack>)> {
+        if let Some(Tag::IntArray(u)) = nbt.get("UUID")
+            && u.len() == 4
+        {
+            m.uuid = u.iter().fold(0u128, |acc, &w| acc << 32 | w as u32 as u128);
+        }
         if let Some(health) = nbt
             .get("Health")
             .and_then(crate::play::commands::snbt::number)

@@ -282,6 +282,16 @@ fn fallback_towards(
     })
 }
 
+/// `Villager.die`: шанс заражения зомби по сложности (0 мирная/лёгкая,
+/// 0.5 обычная, 1 сложная).
+fn zombie_infection_chance(difficulty: u8) -> f64 {
+    match difficulty {
+        2 => 0.5,
+        3 => 1.0,
+        _ => 0.0,
+    }
+}
+
 /// `Mth.atan2`-подобный yaw взгляда из `from` в `to`.
 /// Точка остановки в `close` блоках от цели (`WalkTarget.closeEnoughDist`).
 fn stop_point(from: [f64; 3], target: [f64; 3], close: f64) -> Option<[f64; 3]> {
@@ -959,6 +969,8 @@ pub struct Villager {
     /// `CANT_REACH_WALK_TARGET_SINCE`: клетка цели и когда путь застрял.
     pub cant_reach_target: Option<[i32; 3]>,
     pub cant_reach_since: i64,
+    /// Последний удар зомби (`Zombie.attackInterval` ≈ 20 тиков).
+    pub last_zombie_hit: i64,
 }
 
 /// Состояние окна торговли: к какому жителю и какая сделка выбрана.
@@ -4211,6 +4223,7 @@ impl PlayPlan {
             nav_repath: 0,
             cant_reach_target: None,
             cant_reach_since: 0,
+            last_zombie_hit: 0,
             job_site: None,
             last_job_check: 0,
             custom_name: None,
@@ -4353,6 +4366,30 @@ impl PlayPlan {
             .filter(|e| e.mob.alive() && e.mob.species.is_monster())
             .map(|e| e.mob.pos)
             .collect();
+        let zombies: Vec<(Uuid, [f64; 3], crate::mobs::Species, f32)> = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|e| {
+                e.mob.alive()
+                    && matches!(
+                        e.mob.species,
+                        crate::mobs::Species::Zombie
+                            | crate::mobs::Species::Drowned
+                            | crate::mobs::Species::ZombieVillager
+                    )
+            })
+            .map(|e| {
+                (
+                    Uuid::from_u128(e.mob.uuid),
+                    e.mob.pos,
+                    e.mob.species,
+                    e.mob.species.attack_damage(),
+                )
+            })
+            .collect();
         let cats: Vec<[f64; 3]> = self
             .sim()
             .mobs
@@ -4408,6 +4445,7 @@ impl PlayPlan {
         };
         let mut gifts: Vec<([f64; 3], [f64; 3], String)> = Vec::new();
         let mut golem_checks: Vec<(i32, usize)> = Vec::new();
+        let mut zombie_hits: Vec<(i32, f32, Uuid, crate::mobs::Species)> = Vec::new();
         for id in ids {
             let mut villagers = self.sim().villagers.lock().unwrap();
             let sleepers: Vec<[i32; 3]> = villagers.values().filter_map(|o| o.sleeping).collect();
@@ -4419,6 +4457,26 @@ impl PlayPlan {
                 if v.despawn_delay == 0 {
                     gone.push(id);
                     continue;
+                }
+            }
+            // `Zombie` атакует ближайшего жителя раз в 20 тиков; удар может
+            // закончиться обращением (`Villager.die`).
+            if v.health > 0.0
+                && now >= v.last_zombie_hit + 20
+                && let Some((uuid, _, species, attack)) = zombies
+                    .iter()
+                    .filter(|(_, pos, _, _)| {
+                        crate::mobs::dist2(v.pos, *pos) <= 1.5 * 1.5
+                            && self.has_line_of_sight(v.pos, *pos)
+                    })
+                    .min_by(|a, b| {
+                        crate::mobs::dist2(v.pos, a.1).total_cmp(&crate::mobs::dist2(v.pos, b.1))
+                    })
+            {
+                let damage = crate::survival::mob_damage_for(self.difficulty(), *attack);
+                if damage > 0.0 {
+                    v.last_zombie_hit = now;
+                    zombie_hits.push((id, damage, *uuid, *species));
                 }
             }
             if v.trader == TraderKind::Villager && now - v.last_job_check >= 20 {
@@ -4632,6 +4690,9 @@ impl PlayPlan {
                 }
             }
         }
+        for (id, damage, uuid, species) in zombie_hits {
+            self.hurt_villager_by_mob(id, damage, uuid, species);
+        }
         self.process_births(births);
         for (a, b) in gossip {
             self.gossip_villagers(a, b, now);
@@ -4803,7 +4864,29 @@ impl PlayPlan {
 
     /// `Villager.hurt`: урон жителю, слухи о нападавшем и смерть.
     pub(super) fn hurt_villager(&self, id: i32, amount: f32, attacker: Option<Uuid>) -> bool {
-        let (pos, died, pitch) = {
+        self.hurt_villager_inner(id, amount, attacker, None)
+    }
+
+    /// Удар зомби: при смерти с шансом сложности житель превращается в
+    /// `ZombieVillager` (`Villager.die`).
+    pub(super) fn hurt_villager_by_mob(
+        &self,
+        id: i32,
+        amount: f32,
+        attacker: Uuid,
+        species: crate::mobs::Species,
+    ) -> bool {
+        self.hurt_villager_inner(id, amount, None, Some((attacker, species)))
+    }
+
+    fn hurt_villager_inner(
+        &self,
+        id: i32,
+        amount: f32,
+        attacker: Option<Uuid>,
+        mob: Option<(Uuid, crate::mobs::Species)>,
+    ) -> bool {
+        let (pos, died, pitch, infected) = {
             let mut villagers = self.sim().villagers.lock().unwrap();
             let Some(v) = villagers.get_mut(&id) else {
                 return false;
@@ -4820,7 +4903,21 @@ impl PlayPlan {
             }
             // `Mob.playHurtSound` -> `resetAmbientSoundTime`.
             v.ambient_timer = -80;
-            (v.pos, v.health <= 0.0, villager_voice_pitch(v))
+            let died = v.health <= 0.0;
+            let chance = zombie_infection_chance(self.difficulty().id());
+            let infect = died
+                && v.trader == TraderKind::Villager
+                && v.age >= 0
+                && chance > 0.0
+                && mob.is_some_and(|(_, species)| {
+                    matches!(
+                        species,
+                        crate::mobs::Species::Zombie | crate::mobs::Species::Drowned
+                    )
+                })
+                && (chance >= 1.0 || rand::random::<f64>() < chance);
+            let infected = infect.then(|| v.clone());
+            (v.pos, died, villager_voice_pitch(v), infected)
         };
         if attacker.is_some() {
             // `Villager.setLastHurtByMob`: event 13 (дым) при ударе игроком.
@@ -4850,9 +4947,12 @@ impl PlayPlan {
                 }
             }
         }
+        let infect = infected.is_some();
         self.play_sound(
             None,
-            if died {
+            if infect {
+                "minecraft:entity.zombie.infect"
+            } else if died {
                 "minecraft:entity.villager.death"
             } else {
                 "minecraft:entity.villager.hurt"
@@ -4878,12 +4978,43 @@ impl PlayPlan {
                 }
             }
         }
-        self.hub
-            .send_about(id, inv::entity_event(self.ids.entity_event, id, 3));
+        if !infect {
+            self.hub
+                .send_about(id, inv::entity_event(self.ids.entity_event, id, 3));
+        }
         self.remove_entity(id);
         self.hub
             .send(None, play::remove_entities(self.ids.remove_entities, &[id]));
+        if let Some(v) = infected {
+            self.infect_villager(&v);
+        }
         true
+    }
+
+    /// `Villager.die` → `ConversionParams`: профессия/тип/уровень/опыт
+    /// переносятся в `ZombieVillager`, UUID сохраняется.
+    fn infect_villager(&self, v: &Villager) {
+        let data = Compound::from([
+            ("type".into(), Tag::String(v.kind.clone())),
+            ("profession".into(), Tag::String(v.profession.clone())),
+            ("level".into(), Tag::Int(v.level)),
+        ]);
+        let uuid = v.uuid.as_u128();
+        let nbt = Compound::from([
+            ("VillagerData".into(), Tag::Compound(data)),
+            ("Xp".into(), Tag::Int(v.xp)),
+            ("IsBaby".into(), Tag::Byte(0)),
+            (
+                "UUID".into(),
+                Tag::IntArray(
+                    (0..4)
+                        .rev()
+                        .map(|i| (uuid >> (32 * i)) as u32 as i32)
+                        .collect(),
+                ),
+            ),
+        ]);
+        self.spawn_mob_nbt(crate::mobs::Species::ZombieVillager, v.pos, v.yaw, &nbt);
     }
 
     /// `ClientboundMerchantOffersPacket` для окна.
@@ -5370,6 +5501,7 @@ impl PlayPlan {
             nav_repath: 0,
             cant_reach_target: None,
             cant_reach_since: 0,
+            last_zombie_hit: 0,
         };
         apply_villager_nbt(&mut v, c, |n| self.item_id(n));
         if v.profession == "minecraft:none" {
@@ -5722,6 +5854,7 @@ mod tests {
             nav_repath: 0,
             cant_reach_target: None,
             cant_reach_since: 0,
+            last_zombie_hit: 0,
         };
         let player = Uuid::from_u128(7);
         let target = player.as_u128();
@@ -5744,6 +5877,14 @@ mod tests {
         v.maybe_decay_gossip(48_002);
         assert_eq!(v.gossips[&target][GossipType::Trading.id()], 21);
         assert_eq!(v.gossips[&target][GossipType::MinorNegative.id()], 0);
+    }
+
+    #[test]
+    fn zombie_infection_chance_matches_difficulty() {
+        assert_eq!(zombie_infection_chance(0), 0.0);
+        assert_eq!(zombie_infection_chance(1), 0.0);
+        assert_eq!(zombie_infection_chance(2), 0.5);
+        assert_eq!(zombie_infection_chance(3), 1.0);
     }
 
     #[test]
