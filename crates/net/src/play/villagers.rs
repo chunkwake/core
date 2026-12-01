@@ -499,6 +499,18 @@ fn bell_alert_range(pos: [f64; 3], bell: [f64; 3]) -> bool {
     crate::mobs::dist2(pos, bell) <= 32.0 * 32.0
 }
 
+/// `Heightmap.Types.MOTION_BLOCKING.isOpaque`: `blocksMotion()` (флаг
+/// `SOLID`) или непустая жидкость (включая waterlogged-блоки). Растения,
+/// факелы и прочие блоки без коллизии столбец не перекрывают.
+fn motion_blocking_state(solid: bool, name: &str, waterlogged: bool) -> bool {
+    solid
+        || waterlogged
+        || matches!(
+            name,
+            "minecraft:water" | "minecraft:lava" | "minecraft:bubble_column"
+        )
+}
+
 /// `LivingEntity.getFluidJumpThreshold`: `eyeHeight < 0.4 ? 0 : 0.4`;
 /// у жителя рост глаз 1.62, значит порог 0.4.
 const FLUID_JUMP_THRESHOLD: f64 = 0.4;
@@ -3280,27 +3292,37 @@ impl PlayPlan {
         raid_phase(raid.groups, alive_count, raid.cooldown, raid.celebration)
     }
 
-    /// `Heightmap.MOTION_BLOCKING`: самый высокий не-воздух в столбце.
-    fn heightmap_top(&self, x: i32, z: i32) -> i32 {
-        let mut top = self.min_y();
-        for y in self.min_y()..(self.min_y() + self.template().height() as i32) {
-            if let Some(state) = self.block([x, y, z])
-                && !self.state_name(state).ends_with(":air")
-            {
-                top = y;
-            }
-        }
-        top
+    /// `Heightmap.Types.MOTION_BLOCKING`: блок с коллизией, жидкость или
+    /// waterlogged-блок (`blocksMotion() || !fluid.isEmpty()`).
+    fn motion_blocking(&self, p: [i32; 3]) -> bool {
+        self.block(p).is_some_and(|s| {
+            motion_blocking_state(
+                chunkwake_world::has_flag(s, chunkwake_world::flags::SOLID),
+                self.state_name(s),
+                self.survival.placement.prop(s, "waterlogged") == Some("true"),
+            )
+        })
     }
 
-    /// `Level.canSeeSky`: высота столбца не выше точки.
+    /// `Heightmap.MOTION_BLOCKING`: Y первого воздуха над самым высоким
+    /// блоком, мешающим движению (или держащим жидкость).
+    fn heightmap_top(&self, x: i32, z: i32) -> i32 {
+        for y in (self.min_y()..(self.min_y() + self.template().height() as i32)).rev() {
+            if self.motion_blocking([x, y, z]) {
+                return y + 1;
+            }
+        }
+        self.min_y()
+    }
+
+    /// `BlockAndLightGetter.canSeeSky`: небесный свет 15 в клетке.
     fn can_see_sky(&self, pos: [f64; 3]) -> bool {
         let cell = [
             pos[0].floor() as i32,
             pos[1].floor() as i32,
             pos[2].floor() as i32,
         ];
-        self.heightmap_top(cell[0], cell[2]) <= cell[1]
+        self.with_world(|w| w.sky_light_at(cell)) == Some(15)
     }
 
     /// `MoveToSkySeeingSpot.hasNoBlocksAbove`.
@@ -7142,6 +7164,25 @@ mod tests {
     fn hurt_by_keeps_panic_for_100_ticks() {
         assert_eq!(panic_hurt_until(500), 600);
         assert_eq!(panic_hurt_until(0), 100);
+    }
+
+    #[test]
+    fn motion_blocking_ignores_plants_and_counts_fluids() {
+        // `blocksMotion()` = флаг SOLID: камень, стекло, листва.
+        assert!(motion_blocking_state(true, "minecraft:stone", false));
+        assert!(motion_blocking_state(true, "minecraft:glass", false));
+        // Жидкости и waterlogged-блоки перекрывают столбец.
+        assert!(motion_blocking_state(false, "minecraft:water", false));
+        assert!(motion_blocking_state(false, "minecraft:lava", false));
+        assert!(motion_blocking_state(false, "minecraft:oak_stairs", true));
+        // Растения и факелы движения не блокируют — небо над ними видно.
+        assert!(!motion_blocking_state(
+            false,
+            "minecraft:short_grass",
+            false
+        ));
+        assert!(!motion_blocking_state(false, "minecraft:torch", false));
+        assert!(!motion_blocking_state(false, "minecraft:air", false));
     }
 
     #[test]
