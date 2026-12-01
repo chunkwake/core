@@ -320,6 +320,12 @@ fn panic_away_ready(dist_sqr: f64) -> bool {
     dist_sqr <= 6.0 * 6.0
 }
 
+/// `ResetProfession`: без `JOB_SITE` профессия сбрасывается, если это не
+/// `none`/`nitwit` и опыт/уровень ещё начальные.
+fn should_reset_profession(profession: &str, xp: i32, level: i32) -> bool {
+    !matches!(profession, "minecraft:none" | "minecraft:nitwit") && xp == 0 && level <= 1
+}
+
 /// `StrollAroundPoi`: точка POI должна быть ближе `max_sqr`, пауза — 180.
 fn poi_stroll_ready(dist_sqr: f64, max_sqr: f64, cooldown: i64, now: i64) -> bool {
     dist_sqr <= max_sqr && now >= cooldown
@@ -4492,6 +4498,14 @@ impl PlayPlan {
             v.offers.clear();
             return Some((id, v.kind.clone(), v.profession.clone(), v.level));
         }
+        let mut reset_profession = false;
+        if should_reset_profession(&v.profession, v.xp, v.level) {
+            v.profession = "minecraft:none".into();
+            v.xp = 0;
+            v.level = 1;
+            v.offers.clear();
+            reset_profession = true;
+        }
         let types = if v.profession == "minecraft:none" {
             poi::job_types()
         } else {
@@ -4552,6 +4566,9 @@ impl PlayPlan {
                 return Some((id, v.kind.clone(), v.profession.clone(), v.level));
             }
             return None;
+        }
+        if reset_profession {
+            return Some((id, v.kind.clone(), v.profession.clone(), v.level));
         }
         None
     }
@@ -6433,6 +6450,15 @@ mod tests {
         assert!(home_scan_ready(100, 120));
         assert!(!home_distance_ok(4.0));
         assert!(home_distance_ok(4.01));
+    }
+
+    #[test]
+    fn reset_profession_only_for_initial_levels() {
+        assert!(should_reset_profession("minecraft:farmer", 0, 1));
+        assert!(!should_reset_profession("minecraft:none", 0, 1));
+        assert!(!should_reset_profession("minecraft:nitwit", 0, 1));
+        assert!(!should_reset_profession("minecraft:farmer", 1, 1));
+        assert!(!should_reset_profession("minecraft:farmer", 0, 2));
     }
 
     #[test]
