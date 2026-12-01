@@ -309,6 +309,11 @@ fn home_distance_ok(dist_sqr: f64) -> bool {
     dist_sqr > 4.0
 }
 
+/// `LookAndFollowTradingPlayerSink.checkExtraStartConditions`.
+fn trading_follow_allowed(dist_sqr: f64, in_water: bool, hurt_recently: bool) -> bool {
+    dist_sqr <= 16.0 && !in_water && !hurt_recently
+}
+
 /// `SetWalkTargetAwayFrom.entity(..., 6, false)`: уход включается только
 /// когда угроза ближе 6 блоков.
 fn panic_away_ready(dist_sqr: f64) -> bool {
@@ -2168,6 +2173,12 @@ impl PlayPlan {
                 return Some(step);
             }
             v.bell_hide_until = 0;
+        }
+        // `LookAndFollowTradingPlayerSink` (приоритет 3 core-пакета).
+        if let Some(player) = v.trading_player
+            && let Some(step) = self.trading_follow_step(v, player)
+        {
+            return Some(step);
         }
 
         // `MoveToTargetSink` (приоритет 1): пока есть `WALK_TARGET`, житель
@@ -4155,6 +4166,38 @@ impl PlayPlan {
             self.hub
                 .send(None, inv::entity_event(self.ids.entity_event, child, 12));
         }
+    }
+
+    /// `LookAndFollowTradingPlayerSink`: пока открыто окно торговли, житель
+    /// смотрит на игрока и подходит к нему (close 2).
+    fn trading_follow_step(&self, v: &mut Villager, uuid: Uuid) -> Option<([f64; 3], f32)> {
+        let player = self.live.lock().unwrap().get(&uuid).map(|l| l.pos)?;
+        let cell = [
+            v.pos[0].floor() as i32,
+            v.pos[1].floor() as i32,
+            v.pos[2].floor() as i32,
+        ];
+        let in_water = self.block(cell).is_some_and(|s| self.water_at(Some(s)));
+        let now = self.game_time();
+        if !trading_follow_allowed(
+            crate::mobs::dist2(v.pos, player),
+            in_water,
+            v.hurt_until > now,
+        ) {
+            return None;
+        }
+        v.look_at = Some(player);
+        v.look_timer = 45;
+        if let Some(target) = stop_point(v.pos, player, 2.0) {
+            v.move_target = Some(target);
+            if let Some(step) = self.walk_step(v, target, 0.5) {
+                return Some(step);
+            }
+        }
+        v.move_target = None;
+        let yaw = look_yaw(v.pos, player);
+        v.yaw = yaw;
+        Some((v.pos, yaw))
     }
 
     /// `SocializeAtBell`: раз в 100 тиков у колокола выбрать ближайшего
@@ -6390,6 +6433,14 @@ mod tests {
         assert!(home_scan_ready(100, 120));
         assert!(!home_distance_ok(4.0));
         assert!(home_distance_ok(4.01));
+    }
+
+    #[test]
+    fn trading_follow_checks_range_water_and_hurt() {
+        assert!(trading_follow_allowed(16.0, false, false));
+        assert!(!trading_follow_allowed(16.01, false, false));
+        assert!(!trading_follow_allowed(4.0, true, false));
+        assert!(!trading_follow_allowed(4.0, false, true));
     }
 
     #[test]
