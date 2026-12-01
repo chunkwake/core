@@ -494,6 +494,12 @@ fn hidden_state_expired(until: i64, now: i64) -> bool {
     until != 0 && now >= until
 }
 
+/// `SetHiddenState.create(15, 3)`: пока счётчик `<= 3`, HIDE держится; на
+/// четвёртом тике рядом с укрытием поведение завершает укрытие.
+fn hidden_counter_active(counter: i32) -> bool {
+    counter <= 3
+}
+
 /// `ReactToBell`: звон слышен в 32 блоках от центра колокола
 /// (`BellBlockEntity.updateEntities` → `closerToCenterThan(position, 32.0)`).
 fn bell_alert_range(pos: [f64; 3], bell: [f64; 3]) -> bool {
@@ -1222,7 +1228,6 @@ pub struct Villager {
     pub raid_phase: RaidPhase,
     /// `MemoryModuleType.HIDING_PLACE`.
     pub hiding_place: Option<[i32; 3]>,
-    /// `RingBell`: пауза между ударами.
     /// Когда последний раз проверяли рейд.
     pub last_raid_check: i64,
     /// `MemoryModuleType.NEAREST_BED` (сенсор кроватей у малышей).
@@ -1308,6 +1313,8 @@ pub struct Villager {
     pub last_zombie_hit: i64,
     /// `HEARD_BELL_TIME`: до какого тика житель прячется после звонка.
     pub bell_hide_until: i64,
+    /// `SetHiddenState`: тики рядом с укрытием (до 4 — потом выход).
+    pub hide_counter: i32,
     /// `SetClosestHomeAsWalkTarget`: время последнего поиска и кэш
     /// недостижимых домов (точка → до какого тика).
     pub last_home_scan: i64,
@@ -2454,18 +2461,32 @@ impl PlayPlan {
         {
             return Some(step);
         }
-        // `ReactToBell`: звон без рейда — HIDE на 300 тиков.
-        if v.raid_phase == RaidPhase::None {
-            if now < v.bell_hide_until {
+        // `ReactToBell`: звон без рейда — HIDE на 300 тиков, а `SetHiddenState`
+        // завершает укрытие после 4 тиков рядом с `HIDING_PLACE`.
+        if v.raid_phase == RaidPhase::None && v.bell_hide_until != 0 {
+            let timed_out = hidden_state_expired(v.bell_hide_until, now);
+            if hidden_counter_active(v.hide_counter) && !timed_out {
+                let feet = [
+                    v.pos[0].floor() as i32,
+                    v.pos[1].floor() as i32,
+                    v.pos[2].floor() as i32,
+                ];
+                if v.hiding_place
+                    .is_some_and(|place| block_closer_than(feet, place, 15.0))
+                {
+                    v.hide_counter += 1;
+                }
                 if let Some(step) = self.hide_step(v) {
                     return Some(step);
                 }
-                v.bell_hide_until = 0;
-            } else if hidden_state_expired(v.bell_hide_until, now) {
-                // `SetHiddenState.stop`: очистить HIDING_PLACE и HIDE.
-                v.bell_hide_until = 0;
-                v.hiding_place = None;
+                // Укрытие ещё не найдено (`LocateHidingPlace`) — HIDE живёт.
+                return None;
             }
+            // `SetHiddenState`: стереть HEARD_BELL_TIME/HIDING_PLACE и
+            // вернуться к расписанию (`updateActivityFromSchedule`).
+            v.bell_hide_until = 0;
+            v.hiding_place = None;
+            v.hide_counter = 0;
         }
         // `LookAndFollowTradingPlayerSink` (приоритет 3 core-пакета).
         if let Some(player) = v.trading_player
@@ -5445,6 +5466,7 @@ impl PlayPlan {
             cant_reach_since: 0,
             last_zombie_hit: 0,
             bell_hide_until: 0,
+            hide_counter: 0,
             last_home_scan: 0,
             failed_homes: std::collections::HashMap::new(),
             job_site: None,
@@ -6764,6 +6786,7 @@ impl PlayPlan {
             cant_reach_since: 0,
             last_zombie_hit: 0,
             bell_hide_until: 0,
+            hide_counter: 0,
             last_home_scan: 0,
             failed_homes: std::collections::HashMap::new(),
         };
@@ -7128,6 +7151,7 @@ mod tests {
             cant_reach_since: 0,
             last_zombie_hit: 0,
             bell_hide_until: 0,
+            hide_counter: 0,
             last_home_scan: 0,
             failed_homes: std::collections::HashMap::new(),
         };
@@ -7365,6 +7389,13 @@ mod tests {
         assert!(!hidden_state_expired(300, 299));
         assert!(hidden_state_expired(300, 300));
         assert!(hidden_state_expired(300, 301));
+        // `SetHiddenState`: счётчик `<= 3` держит HIDE, на 4-м — выход.
+        assert!(hidden_counter_active(0));
+        assert!(hidden_counter_active(3));
+        assert!(!hidden_counter_active(4));
+        // Рядом с укрытием — `closerThan(..., 15.0)`, строго меньше.
+        assert!(block_closer_than([0, 64, 0], [10, 64, 10], 15.0));
+        assert!(!block_closer_than([0, 64, 0], [15, 64, 0], 15.0));
     }
 
     #[test]
