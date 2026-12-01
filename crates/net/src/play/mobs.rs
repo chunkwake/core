@@ -2035,7 +2035,7 @@ impl PlayPlan {
             ),
             ("level".into(), Tag::Int(m.villager_level)),
         ]);
-        let nbt = Compound::from([
+        let mut nbt = Compound::from([
             ("VillagerData".into(), Tag::Compound(data)),
             ("Xp".into(), Tag::Int(m.villager_xp)),
             (
@@ -2048,6 +2048,12 @@ impl PlayPlan {
                 ),
             ),
         ]);
+        if let Some(offers) = &m.villager_offers_nbt {
+            nbt.insert("Offers".into(), offers.clone());
+        }
+        if let Some(gossips) = &m.villager_gossips_nbt {
+            nbt.insert("Gossips".into(), gossips.clone());
+        }
         if let Some(villager) = self.summon_villager(m.pos, Some(&nbt)) {
             if let Some(starter) = m.conversion_starter
                 && let Some(v) = self.sim().villagers.lock().unwrap().get_mut(&villager)
@@ -2711,6 +2717,8 @@ impl PlayPlan {
             if let Some(xp) = nbt.get("Xp").and_then(Tag::as_i64) {
                 m.villager_xp = xp.max(0) as i32;
             }
+            m.villager_offers_nbt = nbt.get("Offers").cloned();
+            m.villager_gossips_nbt = nbt.get("Gossips").cloned();
             if let Some(t) = nbt.get("ConversionTime").and_then(Tag::as_i64) {
                 m.conversion_time = t.max(0) as i32;
             }
@@ -5530,6 +5538,12 @@ pub(super) fn mob_to_nbt(
                 ])),
             );
             c.insert("Xp".into(), Tag::Int(m.villager_xp));
+            if let Some(offers) = &m.villager_offers_nbt {
+                c.insert("Offers".into(), offers.clone());
+            }
+            if let Some(gossips) = &m.villager_gossips_nbt {
+                c.insert("Gossips".into(), gossips.clone());
+            }
             c.insert("ConversionTime".into(), Tag::Int(m.conversion_time));
             if let Some(starter) = m.conversion_starter {
                 c.insert(
@@ -5736,6 +5750,8 @@ pub(super) fn mob_from_nbt(
             }
         }
         m.villager_xp = int("Xp").unwrap_or(0).max(0);
+        m.villager_offers_nbt = c.get("Offers").cloned();
+        m.villager_gossips_nbt = c.get("Gossips").cloned();
         m.conversion_time = int("ConversionTime").unwrap_or(0).max(0);
         if let Some(Tag::IntArray(a)) = c.get("ConversionPlayer")
             && a.len() == 4
@@ -7628,6 +7644,19 @@ mod tests {
         m.villager_xp = 120;
         m.conversion_time = 4321;
         m.conversion_starter = Some(0x1234_5678_9abc_def0_1122_3344_5566_7788);
+        let offers = Tag::Compound(Compound::from([(
+            "Recipes".into(),
+            Tag::List(vec![Tag::Compound(Compound::from([(
+                "uses".into(),
+                Tag::Int(2),
+            )]))]),
+        )]));
+        let gossips = Tag::List(vec![Tag::Compound(Compound::from([
+            ("Type".into(), Tag::String("major_positive".into())),
+            ("Value".into(), Tag::Int(25)),
+        ]))]);
+        m.villager_offers_nbt = Some(offers.clone());
+        m.villager_gossips_nbt = Some(gossips.clone());
         let nbt = mob_to_nbt(&m, &std::collections::HashMap::new(), &[]);
         let back = mob_from_nbt(
             &nbt,
@@ -7642,6 +7671,8 @@ mod tests {
         assert_eq!(back.villager_xp, 120);
         assert_eq!(back.conversion_time, 4321);
         assert_eq!(back.conversion_starter, m.conversion_starter);
+        assert_eq!(back.villager_offers_nbt, Some(offers));
+        assert_eq!(back.villager_gossips_nbt, Some(gossips));
     }
 
     #[test]

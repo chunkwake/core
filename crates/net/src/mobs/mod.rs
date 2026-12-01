@@ -15,6 +15,7 @@ use goals::{CellInfo, Kin, LookControl, Out, Selector};
 use path::{MoveControl, Navigation};
 
 use chunkwake_protocol::inventory::Stack;
+use chunkwake_world::nbt::Tag;
 
 /// `EquipmentSlot` 26.3: имя в NBT и id в `set_equipment`.
 /// Порядок — как `EntityEquipment`/`DropChances` в сохранении.
@@ -1405,6 +1406,9 @@ pub struct Mob {
     pub villager_profession: String,
     pub villager_level: i32,
     pub villager_xp: i32,
+    /// Сырые `Offers`/`Gossips` для переноса в обращённого жителя.
+    pub villager_offers_nbt: Option<Tag>,
+    pub villager_gossips_nbt: Option<Tag>,
     /// `villagerConversionTime`, `conversionStarter`.
     pub conversion_time: i32,
     pub conversion_starter: Option<u128>,
@@ -1639,6 +1643,8 @@ impl Mob {
             villager_profession: "minecraft:none".into(),
             villager_level: 1,
             villager_xp: 0,
+            villager_offers_nbt: None,
+            villager_gossips_nbt: None,
             conversion_time: 0,
             conversion_starter: None,
             equipment: [None; 6],

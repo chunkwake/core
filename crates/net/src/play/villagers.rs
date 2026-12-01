@@ -4994,26 +4994,9 @@ impl PlayPlan {
     /// `Villager.die` → `ConversionParams`: профессия/тип/уровень/опыт
     /// переносятся в `ZombieVillager`, UUID сохраняется.
     fn infect_villager(&self, v: &Villager) {
-        let data = Compound::from([
-            ("type".into(), Tag::String(v.kind.clone())),
-            ("profession".into(), Tag::String(v.profession.clone())),
-            ("level".into(), Tag::Int(v.level)),
-        ]);
-        let uuid = v.uuid.as_u128();
-        let nbt = Compound::from([
-            ("VillagerData".into(), Tag::Compound(data)),
-            ("Xp".into(), Tag::Int(v.xp)),
-            ("IsBaby".into(), Tag::Byte(0)),
-            (
-                "UUID".into(),
-                Tag::IntArray(
-                    (0..4)
-                        .rev()
-                        .map(|i| (uuid >> (32 * i)) as u32 as i32)
-                        .collect(),
-                ),
-            ),
-        ]);
+        // `ConversionParams`: переносим не только VillagerData/Xp, но и
+        // `Offers`/`Gossips`, чтобы после лечения сохранились сделки и слухи.
+        let nbt = self.villager_to_nbt(v);
         self.spawn_mob_nbt(crate::mobs::Species::ZombieVillager, v.pos, v.yaw, &nbt);
     }
 
