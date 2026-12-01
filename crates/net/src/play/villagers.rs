@@ -500,6 +500,17 @@ fn hidden_counter_active(counter: i32) -> bool {
     counter <= 3
 }
 
+/// `LocateHidingPlace`: `PoiManager.find(…, closeEnough + 1, …)`.
+fn hiding_search_radius(close_enough: i32) -> i32 {
+    close_enough + 1
+}
+
+/// `LocateHidingPlace`: ближайший дом принимается, только если он ближе
+/// `closeEnough` от жителя; иначе берётся случайный дом в радиусе.
+fn hiding_near_enough(pos: [f64; 3], place: [i32; 3], close_enough: f64) -> bool {
+    closer_to_center_than(pos, place, close_enough)
+}
+
 /// `ReactToBell`: звон слышен в 32 блоках от центра колокола
 /// (`BellBlockEntity.updateEntities` → `closerToCenterThan(position, 32.0)`).
 fn bell_alert_range(pos: [f64; 3], bell: [f64; 3]) -> bool {
@@ -2476,7 +2487,8 @@ impl PlayPlan {
                 {
                     v.hide_counter += 1;
                 }
-                if let Some(step) = self.hide_step(v) {
+                // `getHidePackage`: `LocateHidingPlace(32, 0.625, 2)`.
+                if let Some(step) = self.hide_step(v, 32, 0.625, 2.0) {
                     return Some(step);
                 }
                 // Укрытие ещё не найдено (`LocateHidingPlace`) — HIDE живёт.
@@ -3536,19 +3548,94 @@ impl PlayPlan {
         }
     }
 
-    /// `LocateHidingPlace`/`SetWalkTargetFromBlockMemory(HOME)`: укрытие.
-    fn hide_step(&self, v: &mut Villager) -> Option<([f64; 3], f32)> {
+    /// `PoiManager.getRandom`: случайная точка типа в радиусе.
+    fn random_poi(
+        &self,
+        types: &std::collections::HashSet<String>,
+        origin: [i32; 3],
+        radius: i32,
+    ) -> Option<[i32; 3]> {
+        let (cx, cz) = (origin[0] >> 4, origin[2] >> 4);
+        let reach = radius.div_euclid(16) + 1;
+        let map = self.dim_state().pois.lock().unwrap();
+        let mut all = Vec::new();
+        for ((x, z), list) in map.iter() {
+            if (x - cx).abs() > reach || (z - cz).abs() > reach {
+                continue;
+            }
+            for (pos, kind) in list {
+                if !types.contains(*kind) {
+                    continue;
+                }
+                let dist = (pos[0] as i64 - origin[0] as i64).pow(2)
+                    + (pos[1] as i64 - origin[1] as i64).pow(2)
+                    + (pos[2] as i64 - origin[2] as i64).pow(2);
+                if dist <= (radius as i64).pow(2) {
+                    all.push(*pos);
+                }
+            }
+        }
+        if all.is_empty() {
+            None
+        } else {
+            Some(all[rand::random::<u32>() as usize % all.len()])
+        }
+    }
+
+    /// `LocateHidingPlace.create(radius, speed, closeEnough)`: ближайший дом
+    /// в `closeEnough + 1` блоке, если он ближе `closeEnough`; иначе
+    /// случайный HOME в `radius`; иначе память HOME.
+    fn locate_hiding_place(
+        &self,
+        pos: [f64; 3],
+        home: Option<[i32; 3]>,
+        radius: i32,
+        close_enough: f64,
+    ) -> Option<[i32; 3]> {
+        let types = std::collections::HashSet::from(["minecraft:home".to_owned()]);
+        let origin = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        // `find(HOME, …, closeEnough + 1)` + `filter(closerToCenterThan)`.
+        let search = hiding_search_radius(close_enough as i32);
+        if let Some(place) = self
+            .nearest_poi(&types, origin, search)
+            .filter(|place| hiding_near_enough(pos, *place, close_enough))
+        {
+            return Some(place);
+        }
+        // `.or(getRandom(HOME, …, radius))`.
+        if let Some(place) = self.random_poi(&types, origin, radius) {
+            return Some(place);
+        }
+        // `.or(() -> tryGet(HOME))`.
+        home
+    }
+
+    /// `LocateHidingPlace`/`SetHiddenState`: укрытие — дом рядом
+    /// (`closeEnough`), иначе случайный дом в `radius`, иначе память HOME;
+    /// подход со скоростью пакета (HIDE 0.625, RAID 0.7).
+    fn hide_step(
+        &self,
+        v: &mut Villager,
+        radius: i32,
+        speed: f64,
+        close_enough: f64,
+    ) -> Option<([f64; 3], f32)> {
         let hiding = match v.hiding_place {
             Some(h) => h,
             None => {
-                let types = std::collections::HashSet::from(["minecraft:home".to_owned()]);
-                let origin = [
-                    v.pos[0].floor() as i32,
-                    v.pos[1].floor() as i32,
-                    v.pos[2].floor() as i32,
-                ];
-                // `LocateHidingPlace`: любой дом в 24 блоках, иначе свой.
-                let h = self.nearest_poi(&types, origin, 24).or(v.home)?;
+                let h = self.locate_hiding_place(v.pos, v.home, radius, close_enough)?;
+                // `LocateHidingPlace`: стереть WALK_TARGET/PATH/LOOK_TARGET/
+                // BREED_TARGET/INTERACTION_TARGET, HIDING_PLACE = место.
+                v.move_target = None;
+                v.nav_path.clear();
+                v.nav_goal = None;
+                v.look_at = None;
+                v.breed_target = None;
+                v.interaction_target = None;
                 v.hiding_place = Some(h);
                 h
             }
@@ -3561,19 +3648,19 @@ impl PlayPlan {
             v.hiding_place = None;
             return None;
         }
-        let center = [
-            f64::from(hiding[0]) + 0.5,
-            f64::from(hiding[1]),
-            f64::from(hiding[2]) + 0.5,
-        ];
-        if crate::mobs::dist2(v.pos, center) <= 1.0 {
+        if hiding_near_enough(v.pos, hiding, close_enough) {
+            let center = [
+                f64::from(hiding[0]) + 0.5,
+                f64::from(hiding[1]),
+                f64::from(hiding[2]) + 0.5,
+            ];
             let yaw = look_yaw(v.pos, center);
             v.yaw = yaw;
             v.move_target = None;
             return Some((v.pos, yaw));
         }
         let target = self.stand_near(hiding, v.pos)?;
-        self.walk_step(v, target, 0.196)
+        self.walk_step(v, target, speed)
     }
 
     /// `getPreRaidPackage`/`getRaidPackage`: сбор у колокола или укрытие.
@@ -3640,7 +3727,8 @@ impl PlayPlan {
                 let target = self.stand_near(bell, v.pos)?;
                 self.walk_step(v, target, 0.75)
             }
-            RaidPhase::Raid => self.hide_step(v),
+            // `getRaidPackage`: `LocateHidingPlace(24, 0.7, 1)`.
+            RaidPhase::Raid => self.hide_step(v, 24, 0.7, 1.0),
         }
     }
 
@@ -7274,6 +7362,21 @@ mod tests {
     fn hurt_by_keeps_panic_for_100_ticks() {
         assert_eq!(panic_hurt_until(500), 600);
         assert_eq!(panic_hurt_until(0), 100);
+    }
+
+    #[test]
+    fn locate_hiding_place_prefers_close_home() {
+        // `LocateHidingPlace.create(32, speed, 2)`: поиск — 3 блока, приём < 2.
+        assert_eq!(hiding_search_radius(2), 3);
+        assert_eq!(hiding_search_radius(1), 2);
+        let pos = [0.5, 64.0, 0.5];
+        // Дом (1,64,0): центр (1.5,64.5,0.5) → √1.25 ≈ 1.118 < 2.
+        assert!(hiding_near_enough(pos, [1, 64, 0], 2.0));
+        // Дом (2,64,0): √4.25 ≈ 2.06 > 2 — уже случайный выбор.
+        assert!(!hiding_near_enough(pos, [2, 64, 0], 2.0));
+        // Рейдовый пакет: closeEnough 1.
+        assert!(hiding_near_enough(pos, [0, 64, 0], 1.0));
+        assert!(!hiding_near_enough(pos, [1, 64, 0], 1.0));
     }
 
     #[test]
