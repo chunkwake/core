@@ -2227,9 +2227,11 @@ impl PlayPlan {
                 }
                 RestGoal::Brownian => {
                     if v.move_target.is_none() {
-                        v.move_target = self.stroll_point(v.pos, 8);
+                        v.move_target = self.inside_brownian_point(v.pos);
                     }
-                    if let Some(step) = self.walk_step(v, v.move_target?, 0.14) {
+                    if let Some(target) = v.move_target
+                        && let Some(step) = self.walk_step(v, target, 0.14)
+                    {
                         return Some(step);
                     }
                     v.goal_timer = 0;
@@ -3044,6 +3046,66 @@ impl PlayPlan {
             }
             RaidPhase::Raid => self.hide_step(v),
         }
+    }
+
+    /// `InsideBrownianWalk`: под крышей выбирает случайную точку в кубе 3×3×3,
+    /// где неба не видно, есть опора и нет коллизии.
+    fn inside_brownian_target(
+        base: [i32; 3],
+        can_see_sky: impl Fn([f64; 3]) -> bool,
+        standable: impl Fn([i32; 3]) -> bool,
+        mut next: impl FnMut(usize) -> usize,
+    ) -> Option<[f64; 3]> {
+        let center = |c: [i32; 3]| {
+            [
+                f64::from(c[0]) + 0.5,
+                f64::from(c[1]),
+                f64::from(c[2]) + 0.5,
+            ]
+        };
+        if can_see_sky(center(base)) {
+            return None;
+        }
+        let mut cells = Vec::with_capacity(27);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    cells.push([base[0] + dx, base[1] + dy, base[2] + dz]);
+                }
+            }
+        }
+        for i in (1..cells.len()).rev() {
+            let j = next(i + 1).min(i);
+            cells.swap(i, j);
+        }
+        cells
+            .into_iter()
+            .find(|&c| !can_see_sky(center(c)) && standable(c))
+            .map(center)
+    }
+
+    /// `InsideBrownianWalk.create(speed)`: под крышей — шаг в случайную
+    /// клетку 3×3×3 с опорой и без видимого неба.
+    fn inside_brownian_point(&self, pos: [f64; 3]) -> Option<[f64; 3]> {
+        let base = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        Self::inside_brownian_target(
+            base,
+            |p| self.can_see_sky(p),
+            |c| {
+                let below = [c[0], c[1] - 1, c[2]];
+                !self.walk_blocked(c)
+                    && !self.walk_blocked([c[0], c[1] + 1, c[2]])
+                    && self
+                        .block(below)
+                        .is_some_and(|s| self.survival.placement.solid(s))
+                    && !self.dangerous_block(c)
+            },
+            |n| usize::try_from(rand::random::<u32>()).unwrap_or(0) % n.max(1),
+        )
     }
 
     /// Случайная проходимая точка в радиусе `r` (`LandRandomPos`).
@@ -5960,6 +6022,22 @@ mod tests {
         v.maybe_decay_gossip(48_002);
         assert_eq!(v.gossips[&target][GossipType::Trading.id()], 21);
         assert_eq!(v.gossips[&target][GossipType::MinorNegative.id()], 0);
+    }
+
+    #[test]
+    fn inside_brownian_requires_cover_and_a_standable_cell() {
+        let base = [0, 64, 0];
+        assert_eq!(
+            PlayPlan::inside_brownian_target(base, |_| true, |_| true, |n| n - 1),
+            None
+        );
+        let target =
+            PlayPlan::inside_brownian_target(base, |p| p[0] != 0.5, |c| c == base, |n| n - 1);
+        assert_eq!(target, Some([0.5, 64.0, 0.5]));
+        assert_eq!(
+            PlayPlan::inside_brownian_target(base, |p| p[0] != 0.5, |_| false, |n| n - 1),
+            None
+        );
     }
 
     #[test]
