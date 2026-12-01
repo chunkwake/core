@@ -491,6 +491,20 @@ fn stop_point(from: [f64; 3], target: [f64; 3], close: f64) -> Option<[f64; 3]> 
     Some([target[0] + dx * s, from[1], target[2] + dz * s])
 }
 
+/// `getFullLookBehavior`: вес категории цели взгляда (кошка 8, житель/игрок 2,
+/// остальные существа/монстры 1, пусто 2).
+fn look_category_weight(category: crate::mobs::Category) -> u32 {
+    match category {
+        crate::mobs::Category::Creature
+        | crate::mobs::Category::WaterCreature
+        | crate::mobs::Category::Axolotls
+        | crate::mobs::Category::UndergroundWaterCreature
+        | crate::mobs::Category::WaterAmbient
+        | crate::mobs::Category::Monster => 1,
+        crate::mobs::Category::Ambient => 0,
+    }
+}
+
 /// `Mob.getVoicePitch`: малыши звучат выше (1.5), взрослые (1.0),
 /// в обоих случаях ±0.2 случайного разброса.
 fn villager_voice_pitch(v: &Villager) -> f32 {
@@ -3572,6 +3586,7 @@ impl PlayPlan {
         others: &[VillagerRef],
         players: &[(Uuid, [f64; 3], Option<Stack>)],
         cats: &[[f64; 3]],
+        look_targets: &[([f64; 3], u32)],
     ) -> Option<f32> {
         if v.look_timer > 0 {
             v.look_timer -= 1;
@@ -3604,6 +3619,14 @@ impl PlayPlan {
             .filter(|p| crate::mobs::dist2(v.pos, *p) <= 64.0)
             .filter(|p| self.has_line_of_sight(v.pos, *p));
         let player = nearest(&players.iter().map(|(_, pos, _)| *pos).collect::<Vec<_>>());
+        let world = look_targets
+            .iter()
+            .filter(|(pos, _)| crate::mobs::dist2(v.pos, *pos) <= 64.0)
+            .filter(|(pos, _)| self.has_line_of_sight(v.pos, *pos))
+            .min_by(|a, b| {
+                crate::mobs::dist2(v.pos, a.0).total_cmp(&crate::mobs::dist2(v.pos, b.0))
+            })
+            .copied();
         let mut candidates: Vec<([f64; 3], u32)> = Vec::new();
         if let Some(c) = cat {
             candidates.push((c, 8));
@@ -3613,6 +3636,9 @@ impl PlayPlan {
         }
         if let Some(c) = player {
             candidates.push((c, 2));
+        }
+        if let Some((pos, weight)) = world {
+            candidates.push((pos, weight));
         }
         candidates.push((v.pos, 2));
         let roll = rand::random::<u32>() % candidates.iter().map(|(_, w)| *w).sum::<u32>().max(1);
@@ -5299,6 +5325,20 @@ impl PlayPlan {
             .filter(|e| e.mob.alive() && e.mob.species == crate::mobs::Species::Cat)
             .map(|e| e.mob.pos)
             .collect();
+        let look_targets: Vec<([f64; 3], u32)> = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|e| {
+                if !e.mob.alive() {
+                    return None;
+                }
+                let w = look_category_weight(e.mob.species.category());
+                (w > 0 && e.mob.species != crate::mobs::Species::Cat).then_some((e.mob.pos, w))
+            })
+            .collect();
         let golems: Vec<[f64; 3]> = self
             .sim()
             .mobs
@@ -5530,7 +5570,9 @@ impl PlayPlan {
                     ) {
                         moves.push((id, pos, yaw, v.sent_pos, !v.airborne));
                         v.sent_pos = play::quantize(v.pos);
-                    } else if let Some(yaw) = self.look_step(v, &others, &players, &cats) {
+                    } else if let Some(yaw) =
+                        self.look_step(v, &others, &players, &cats, &look_targets)
+                    {
                         v.yaw = yaw;
                         moves.push((id, v.pos, yaw, v.sent_pos, true));
                         v.sent_pos = play::quantize(v.pos);
@@ -6856,6 +6898,14 @@ mod tests {
         assert!(should_assign_profession("minecraft:none"));
         assert!(!should_assign_profession("minecraft:farmer"));
         assert!(!should_assign_profession("minecraft:librarian"));
+    }
+
+    #[test]
+    fn look_weights_match_full_look_behavior() {
+        assert_eq!(look_category_weight(crate::mobs::Category::Creature), 1);
+        assert_eq!(look_category_weight(crate::mobs::Category::Monster), 1);
+        assert_eq!(look_category_weight(crate::mobs::Category::WaterAmbient), 1);
+        assert_eq!(look_category_weight(crate::mobs::Category::Ambient), 0);
     }
 
     #[test]
