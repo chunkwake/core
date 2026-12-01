@@ -457,6 +457,12 @@ fn away_from_target(candidate: [f64; 3], pos: [f64; 3], threat: [f64; 3]) -> boo
     crate::mobs::dist2(candidate, threat) > crate::mobs::dist2(pos, threat)
 }
 
+/// `ResetRaidStatus`: раз в 20 тиков при отсутствии рейда вернуть
+/// стандартную активность и очистить raid-память.
+fn reset_raid_status(roll: u32, no_raid: bool) -> bool {
+    roll.is_multiple_of(20) && no_raid
+}
+
 /// `SetHiddenState.create(15, 3)`: HIDE длится 15 секунд (300 тиков).
 fn bell_hide_until(now: i64) -> i64 {
     now + 300
@@ -5498,6 +5504,15 @@ impl PlayPlan {
                     v.raid_phase = phase;
                     v.hiding_place = None;
                     v.move_target = None;
+                    if phase == RaidPhase::None {
+                        v.bell_hide_until = 0;
+                    }
+                }
+                // `ResetRaidStatus`: 1/20 при отсутствии активного рейда.
+                if reset_raid_status(rand::random(), phase == RaidPhase::None) {
+                    v.hiding_place = None;
+                    v.bell_hide_until = 0;
+                    v.move_target = None;
                 }
             }
             // `Villager.customServerAiStep`: 1/100 за тик в активном рейде.
@@ -6928,6 +6943,14 @@ mod tests {
     fn hurt_by_keeps_panic_for_100_ticks() {
         assert_eq!(panic_hurt_until(500), 600);
         assert_eq!(panic_hurt_until(0), 100);
+    }
+
+    #[test]
+    fn reset_raid_status_only_without_raid() {
+        assert!(reset_raid_status(0, true));
+        assert!(reset_raid_status(20, true));
+        assert!(!reset_raid_status(19, true));
+        assert!(!reset_raid_status(0, false));
     }
 
     #[test]
