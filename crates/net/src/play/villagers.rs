@@ -309,6 +309,43 @@ fn home_distance_ok(dist_sqr: f64) -> bool {
     dist_sqr > 4.0
 }
 
+/// `VillageBoundRandomStroll`/`DefaultRandomPos.getPosTowards`: 10 точек
+/// в 10×7, ближе к центру деревни.
+fn stroll_towards(
+    pos: [i32; 3],
+    target: [i32; 3],
+    passable: impl Fn([i32; 3]) -> bool,
+    mut rng: impl FnMut() -> f64,
+) -> Option<[f64; 3]> {
+    let (tx, tz) = (target[0] - pos[0], target[2] - pos[2]);
+    let current = i64::from(tx) * i64::from(tx) + i64::from(tz) * i64::from(tz);
+    let mut best: Option<([i32; 3], i64)> = None;
+    for _ in 0..10 {
+        let ox = (rng() * 21.0) as i32 - 10;
+        let oy = (rng() * 15.0) as i32 - 7;
+        let oz = (rng() * 21.0) as i32 - 10;
+        let p = [pos[0] + ox, pos[1] + oy, pos[2] + oz];
+        if !passable(p) {
+            continue;
+        }
+        let (dx, dz) = (target[0] - p[0], target[2] - p[2]);
+        let d = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
+        if d >= current {
+            continue;
+        }
+        if best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((p, d));
+        }
+    }
+    best.map(|(p, _)| {
+        [
+            f64::from(p[0]) + 0.5,
+            f64::from(p[1]),
+            f64::from(p[2]) + 0.5,
+        ]
+    })
+}
+
 /// `GoToClosestVillage`: до 5 случайных точек в 15×7, ближе к деревне.
 fn village_towards(
     pos: [i32; 3],
@@ -2456,7 +2493,7 @@ impl PlayPlan {
                     }
                     Some(IdleGoal::Stroll) => {
                         if v.move_target.is_none() {
-                            v.move_target = self.stroll_point(v.pos, 8);
+                            v.move_target = self.village_bound_stroll_point(v.pos);
                         }
                         v.goal_timer = 0;
                     }
@@ -2502,7 +2539,7 @@ impl PlayPlan {
                 }
                 IdleGoal::Stroll => {
                     if v.move_target.is_none() {
-                        v.move_target = self.stroll_point(v.pos, 8);
+                        v.move_target = self.village_bound_stroll_point(v.pos);
                     }
                     v.goal_timer = 0;
                 }
@@ -3841,16 +3878,20 @@ impl PlayPlan {
 
     /// `GoToClosestVillage`: если житель вне деревни, идёт к ближайшей
     /// деревенской точке (колокол/дом/рабочий блок).
-    fn closest_village_point(&self, pos: [f64; 3]) -> Option<[f64; 3]> {
+    fn nearest_village_poi(&self, base: [i32; 3], radius: i32) -> Option<[i32; 3]> {
         let mut types: std::collections::HashSet<String> = poi::job_types();
         types.insert("minecraft:home".into());
         types.insert("minecraft:meeting".into());
+        self.nearest_poi(&types, base, radius)
+    }
+
+    fn closest_village_point(&self, pos: [f64; 3]) -> Option<[f64; 3]> {
         let base = [
             pos[0].floor() as i32,
             pos[1].floor() as i32,
             pos[2].floor() as i32,
         ];
-        let target = self.nearest_poi(&types, base, 48)?;
+        let target = self.nearest_village_poi(base, 48)?;
         let center = [
             f64::from(target[0]) + 0.5,
             f64::from(target[1]),
@@ -3861,6 +3902,52 @@ impl PlayPlan {
             return None;
         }
         village_towards(base, target, |p| self.nav_passable(p), rand::random)
+    }
+
+    /// `LandRandomPos.getPos(mob, 10, 7)`: случайная проходимая точка.
+    fn land_stroll_point(&self, pos: [f64; 3]) -> Option<[f64; 3]> {
+        for _ in 0..10 {
+            let dx = f64::from(rand::random::<u32>() % 21) - 10.0;
+            let dz = f64::from(rand::random::<u32>() % 21) - 10.0;
+            let dy = f64::from(rand::random::<u32>() % 15) - 7.0;
+            let target = [pos[0] + dx, pos[1] + dy, pos[2] + dz];
+            let cell = target.map(|v| v.floor() as i32);
+            let below = [cell[0], cell[1] - 1, cell[2]];
+            if self.nav_passable(cell)
+                && self
+                    .block(below)
+                    .is_some_and(|s| self.survival.placement.solid(s))
+                && !self.dangerous_block(below)
+            {
+                return Some(target);
+            }
+        }
+        None
+    }
+
+    /// `VillageBoundRandomStroll`: в деревне — точка в 10×7, вне её — в
+    /// сторону ближайшей деревенской секции.
+    fn village_bound_stroll_point(&self, pos: [f64; 3]) -> Option<[f64; 3]> {
+        let base = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        let target = self.nearest_village_poi(base, 48);
+        let in_village = target.is_some_and(|t| {
+            crate::mobs::dist2(
+                pos,
+                [
+                    f64::from(t[0]) + 0.5,
+                    f64::from(t[1]),
+                    f64::from(t[2]) + 0.5,
+                ],
+            ) <= 16.0 * 16.0
+        });
+        if !in_village && let Some(target) = target {
+            return stroll_towards(base, target, |p| self.nav_passable(p), rand::random);
+        }
+        self.land_stroll_point(pos)
     }
 
     /// `SetWalkTargetAwayFrom`/`LandRandomPos.getPosAway`: случайная точка
@@ -6298,6 +6385,24 @@ mod tests {
         assert!(home_scan_ready(100, 120));
         assert!(!home_distance_ok(4.0));
         assert!(home_distance_ok(4.01));
+    }
+
+    #[test]
+    fn village_bound_stroll_moves_toward_village() {
+        let target = [10, 0, 0];
+        let passable = |p: [i32; 3]| p[1] == 0 && p[0] > 0 && p[0] < 10;
+        let vals = [15.0 / 21.0, 7.0 / 15.0, 10.0 / 21.0];
+        let mut i = 0;
+        let mut rng = || {
+            let v = vals[i % vals.len()];
+            i += 1;
+            v
+        };
+        assert_eq!(
+            stroll_towards([0, 0, 0], target, passable, &mut rng),
+            Some([5.5, 0.0, 0.5])
+        );
+        assert_eq!(stroll_towards([0, 0, 0], target, |_| false, || 0.5), None);
     }
 
     #[test]
