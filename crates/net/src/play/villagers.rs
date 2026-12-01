@@ -309,6 +309,12 @@ fn home_distance_ok(dist_sqr: f64) -> bool {
     dist_sqr > 4.0
 }
 
+/// `SetWalkTargetAwayFrom.entity(..., 6, false)`: уход включается только
+/// когда угроза ближе 6 блоков.
+fn panic_away_ready(dist_sqr: f64) -> bool {
+    dist_sqr <= 6.0 * 6.0
+}
+
 /// `StrollAroundPoi`: точка POI должна быть ближе `max_sqr`, пауза — 180.
 fn poi_stroll_ready(dist_sqr: f64, max_sqr: f64, cooldown: i64, now: i64) -> bool {
     dist_sqr <= max_sqr && now >= cooldown
@@ -2128,22 +2134,23 @@ impl PlayPlan {
             v.interaction_target = None;
             // `SetWalkTargetAwayFrom`: сохраняем уже выбранную точку ухода,
             // пока она дальше от угрозы; иначе ищем новую.
-            let target = v
-                .move_target
-                .filter(|t| away_from_target(*t, v.pos, from))
-                .or_else(|| self.away_point(v.pos, from))
-                .unwrap_or_else(|| {
-                    let dx = v.pos[0] - from[0];
-                    let dz = v.pos[2] - from[2];
-                    let len = (dx * dx + dz * dz).sqrt().max(1e-4);
-                    [
-                        v.pos[0] + dx / len * 8.0,
-                        v.pos[1],
-                        v.pos[2] + dz / len * 8.0,
-                    ]
-                });
-            v.move_target = Some(target);
-            return self.walk_step(v, target, 0.21);
+            let mut target = None;
+            if panic_away_ready(crate::mobs::dist2(v.pos, from)) {
+                target = v
+                    .move_target
+                    .filter(|t| away_from_target(*t, v.pos, from))
+                    .or_else(|| self.away_point(v.pos, from));
+            }
+            // Следом в panic-пакете идёт `VillageBoundRandomStroll`.
+            if target.is_none() {
+                target = self.village_bound_stroll_point(v.pos);
+            }
+            if let Some(target) = target {
+                v.move_target = Some(target);
+                return self.walk_step(v, target, 0.21);
+            }
+            v.move_target = None;
+            return None;
         }
         if v.hurt_until != 0 {
             v.hurt_until = 0;
@@ -6383,6 +6390,13 @@ mod tests {
         assert!(home_scan_ready(100, 120));
         assert!(!home_distance_ok(4.0));
         assert!(home_distance_ok(4.01));
+    }
+
+    #[test]
+    fn panic_away_only_within_six_blocks() {
+        assert!(panic_away_ready(36.0));
+        assert!(!panic_away_ready(36.01));
+        assert!(panic_away_ready(0.0));
     }
 
     #[test]
