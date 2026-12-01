@@ -494,10 +494,37 @@ fn hidden_state_expired(until: i64, now: i64) -> bool {
     until != 0 && now >= until
 }
 
-/// `ReactToBell`: звон слышен в 32 блоках (сенсор `HEARD_BELL_TIME`).
+/// `ReactToBell`: звон слышен в 32 блоках от центра колокола
+/// (`BellBlockEntity.updateEntities` → `closerToCenterThan(position, 32.0)`).
 fn bell_alert_range(pos: [f64; 3], bell: [f64; 3]) -> bool {
-    crate::mobs::dist2(pos, bell) <= 32.0 * 32.0
+    crate::mobs::dist2(pos, bell) < 32.0 * 32.0
 }
+
+/// `BlockPos.closerThan(Vec3i, d)`: расстояние между блок-координатами
+/// строго меньше `d` (без центра блока).
+fn block_closer_than(a: [i32; 3], b: [i32; 3], d: f64) -> bool {
+    let dx = f64::from(a[0] - b[0]);
+    let dy = f64::from(a[1] - b[1]);
+    let dz = f64::from(a[2] - b[2]);
+    dx * dx + dy * dy + dz * dz < d * d
+}
+
+/// `BlockPos.closerToCenterThan(Position, d)`: расстояние от центра блока
+/// `(x + 0.5, y + 0.5, z + 0.5)` строго меньше `d`.
+fn closer_to_center_than(pos: [f64; 3], block: [i32; 3], d: f64) -> bool {
+    let dx = pos[0] - (f64::from(block[0]) + 0.5);
+    let dy = pos[1] - (f64::from(block[1]) + 0.5);
+    let dz = pos[2] - (f64::from(block[2]) + 0.5);
+    dx * dx + dy * dy + dz * dz < d * d
+}
+
+/// `RingBell`: `nextFloat() > 0.95` — примерно 5% за тик.
+fn ring_bell_roll(roll: f32) -> bool {
+    roll > 0.95
+}
+
+/// `RingBell.RING_BELL_FROM_DISTANCE`.
+const RING_BELL_FROM_DISTANCE: f64 = 3.0;
 
 /// `Heightmap.Types.MOTION_BLOCKING.isOpaque`: `blocksMotion()` (флаг
 /// `SOLID`) или непустая жидкость (включая waterlogged-блоки). Растения,
@@ -1196,7 +1223,6 @@ pub struct Villager {
     /// `MemoryModuleType.HIDING_PLACE`.
     pub hiding_place: Option<[i32; 3]>,
     /// `RingBell`: пауза между ударами.
-    pub bell_cooldown: i64,
     /// Когда последний раз проверяли рейд.
     pub last_raid_check: i64,
     /// `MemoryModuleType.NEAREST_BED` (сенсор кроватей у малышей).
@@ -3564,19 +3590,34 @@ impl PlayPlan {
                     }
                     return self.walk_step(v, v.move_target?, 0.21);
                 };
-                let center = [bell[0] as f64 + 0.5, bell[1] as f64, bell[2] as f64 + 0.5];
-                if crate::mobs::dist2(v.pos, center) <= 4.0 * 4.0 {
-                    if self.game_time() >= v.bell_cooldown {
-                        self.ring_villager_bell(bell);
-                        v.bell_cooldown = self.game_time() + 30;
-                    }
+                // `RingBell` (приоритет 0): 5% за тик, если блок колокола
+                // ближе 3 по координатам блоков.
+                let feet = [
+                    v.pos[0].floor() as i32,
+                    v.pos[1].floor() as i32,
+                    v.pos[2].floor() as i32,
+                ];
+                if ring_bell_roll(rand::random())
+                    && block_closer_than(feet, bell, RING_BELL_FROM_DISTANCE)
+                {
+                    self.ring_villager_bell(bell);
+                    // `BellBlockEntity.updateEntities`: слышат все в 32 блоках.
+                    self.alert_villagers_bell(bell);
+                }
+                let center = [
+                    f64::from(bell[0]) + 0.5,
+                    f64::from(bell[1]) + 0.5,
+                    f64::from(bell[2]) + 0.5,
+                ];
+                // `SetWalkTargetFromBlockMemory(MEETING_POINT, 0.75, 2, …)`.
+                if closer_to_center_than(v.pos, bell, 2.0) {
                     let yaw = look_yaw(v.pos, center);
                     v.yaw = yaw;
                     v.move_target = None;
                     return Some((v.pos, yaw));
                 }
                 let target = self.stand_near(bell, v.pos)?;
-                self.walk_step(v, target, 0.21)
+                self.walk_step(v, target, 0.75)
             }
             RaidPhase::Raid => self.hide_step(v),
         }
@@ -4762,10 +4803,8 @@ impl PlayPlan {
             return Some((v.pos, yaw));
         }
         let bell = v.meeting_point?;
-        let bell_pos = [bell[0] as f64 + 0.5, bell[1] as f64, bell[2] as f64 + 0.5];
-        if crate::mobs::dist2(v.pos, bell_pos) > 4.0 * 4.0
-            || !rand::random::<u32>().is_multiple_of(100)
-        {
+        // `SocializeAtBell`: 1% за тик и колокол ближе 4 от центра блока.
+        if !rand::random::<u32>().is_multiple_of(100) || !closer_to_center_than(v.pos, bell, 4.0) {
             return None;
         }
         let (_, uuid, pos) = others
@@ -4779,7 +4818,8 @@ impl PlayPlan {
                 crate::mobs::dist2(v.pos, a.2).total_cmp(&crate::mobs::dist2(v.pos, b.2))
             })?;
         v.interaction_target = Some(*uuid);
-        if crate::mobs::dist2(v.pos, *pos) <= 1.2 * 1.2 {
+        // `WALK_TARGET = new WalkTarget(new EntityTracker(target, false), 0.3, 1)`.
+        if crate::mobs::dist2(v.pos, *pos) <= 1.0 {
             let yaw = look_yaw(v.pos, *pos);
             v.yaw = yaw;
             Some((v.pos, yaw))
@@ -5348,7 +5388,6 @@ impl PlayPlan {
             tag_target: None,
             raid_phase: RaidPhase::None,
             hiding_place: None,
-            bell_cooldown: 0,
             last_raid_check: 0,
             nearest_bed: None,
             jump_left: 0,
@@ -6668,7 +6707,6 @@ impl PlayPlan {
             tag_target: None,
             raid_phase: RaidPhase::None,
             hiding_place: None,
-            bell_cooldown: 0,
             last_raid_check: 0,
             nearest_bed: None,
             jump_left: 0,
@@ -7033,7 +7071,6 @@ mod tests {
             tag_target: None,
             raid_phase: RaidPhase::None,
             hiding_place: None,
-            bell_cooldown: 0,
             last_raid_check: 0,
             nearest_bed: None,
             jump_left: 0,
@@ -7213,6 +7250,30 @@ mod tests {
     fn hurt_by_keeps_panic_for_100_ticks() {
         assert_eq!(panic_hurt_until(500), 600);
         assert_eq!(panic_hurt_until(0), 100);
+    }
+
+    #[test]
+    fn ring_bell_uses_5_percent_and_block_distance() {
+        // `RingBell`: `nextFloat() > 0.95`.
+        assert!(ring_bell_roll(0.951));
+        assert!(!ring_bell_roll(0.95));
+        assert!(!ring_bell_roll(0.0));
+        // `BlockPos.closerThan(…, 3.0)`: по координатам блоков, строго меньше 3.
+        assert!(block_closer_than([0, 64, 0], [2, 64, 1], 3.0));
+        assert!(!block_closer_than([0, 64, 0], [3, 64, 0], 3.0));
+        assert!(!block_closer_than([0, 64, 0], [0, 67, 0], 3.0));
+        assert!(block_closer_than([0, 64, 0], [0, 66, 0], 3.0));
+    }
+
+    #[test]
+    fn closer_to_center_counts_from_block_center() {
+        // Центр колокола (0.5, 64.5, 0.5).
+        assert!(closer_to_center_than([0.5, 64.5, 0.5], [0, 64, 0], 1.0));
+        assert!(closer_to_center_than([3.5, 64.5, 0.5], [0, 64, 0], 4.0));
+        assert!(!closer_to_center_than([4.5, 64.5, 0.5], [0, 64, 0], 4.0));
+        // По Y отсчёт от `y + 0.5`, а не от `y`.
+        assert!(closer_to_center_than([0.5, 64.0, 0.5], [0, 64, 0], 0.6));
+        assert!(!closer_to_center_than([0.5, 64.0, 0.5], [0, 64, 0], 0.4));
     }
 
     #[test]
@@ -7410,6 +7471,8 @@ mod tests {
     fn bell_alert_reaches_32_blocks() {
         assert!(bell_alert_range([0.0, 0.0, 0.0], [30.0, 0.0, 0.0]));
         assert!(bell_alert_range([0.0, 0.0, 0.0], [0.0, 0.0, 30.0]));
+        // `closerToCenterThan` строго меньше 32.
+        assert!(!bell_alert_range([0.0, 0.0, 0.0], [32.0, 0.0, 0.0]));
         assert!(!bell_alert_range([0.0, 0.0, 0.0], [32.1, 0.0, 0.0]));
     }
 
