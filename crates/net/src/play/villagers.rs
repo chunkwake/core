@@ -294,6 +294,12 @@ fn poi_competitor_winner(id: i32, xp: i32, competitors: &[(i32, i32)]) -> i32 {
     winner.0
 }
 
+/// `SetWalkTargetAwayFrom`: точка считается уходом от угрозы, только если
+/// она дальше текущей позиции.
+fn away_from_target(candidate: [f64; 3], pos: [f64; 3], threat: [f64; 3]) -> bool {
+    crate::mobs::dist2(candidate, threat) > crate::mobs::dist2(pos, threat)
+}
+
 /// `ReactToBell`: звон слышен в 32 блоках (сенсор `HEARD_BELL_TIME`).
 fn bell_alert_range(pos: [f64; 3], bell: [f64; 3]) -> bool {
     crate::mobs::dist2(pos, bell) <= 32.0 * 32.0
@@ -1961,20 +1967,25 @@ impl PlayPlan {
         let threat = panic_threat(v.pos, v.hurt_until, now, v.hurt_from, threats);
         if let Some(from) = threat {
             v.hurt_from = Some(from);
-            v.move_target = None;
             v.interaction_target = None;
-            let dx = v.pos[0] - from[0];
-            let dz = v.pos[2] - from[2];
-            let len = (dx * dx + dz * dz).sqrt().max(1e-4);
-            return self.walk_step(
-                v,
-                [
-                    v.pos[0] + dx / len * 8.0,
-                    v.pos[1],
-                    v.pos[2] + dz / len * 8.0,
-                ],
-                0.21,
-            );
+            // `SetWalkTargetAwayFrom`: сохраняем уже выбранную точку ухода,
+            // пока она дальше от угрозы; иначе ищем новую.
+            let target = v
+                .move_target
+                .filter(|t| away_from_target(*t, v.pos, from))
+                .or_else(|| self.away_point(v.pos, from))
+                .unwrap_or_else(|| {
+                    let dx = v.pos[0] - from[0];
+                    let dz = v.pos[2] - from[2];
+                    let len = (dx * dx + dz * dz).sqrt().max(1e-4);
+                    [
+                        v.pos[0] + dx / len * 8.0,
+                        v.pos[1],
+                        v.pos[2] + dz / len * 8.0,
+                    ]
+                });
+            v.move_target = Some(target);
+            return self.walk_step(v, target, 0.21);
         }
         if v.hurt_until != 0 {
             v.hurt_until = 0;
@@ -3675,6 +3686,31 @@ impl PlayPlan {
         v.tag_target = Some(candidate);
         v.yaw = look_yaw(v.pos, *pos);
         self.walk_step(v, [pos[0], v.pos[1], pos[2]], 0.17)
+    }
+
+    /// `SetWalkTargetAwayFrom`/`LandRandomPos.getPosAway`: случайная точка
+    /// в 16 блоках по XZ и 7 по Y, дальше от угрозы.
+    fn away_point(&self, pos: [f64; 3], threat: [f64; 3]) -> Option<[f64; 3]> {
+        for _ in 0..10 {
+            let dx = f64::from(rand::random::<u32>() % 33) - 16.0;
+            let dz = f64::from(rand::random::<u32>() % 33) - 16.0;
+            let dy = f64::from(rand::random::<u32>() % 15) - 7.0;
+            let target = [pos[0] + dx, pos[1] + dy, pos[2] + dz];
+            let cell = target.map(|v| v.floor() as i32);
+            let below = [cell[0], cell[1] - 1, cell[2]];
+            if away_from_target(target, pos, threat)
+                && !self.walk_blocked(cell)
+                && !self.walk_blocked([cell[0], cell[1] + 1, cell[2]])
+                && self
+                    .block(below)
+                    .is_some_and(|s| self.survival.placement.solid(s))
+                && !self.dangerous_block(cell)
+                && !self.dangerous_block(below)
+            {
+                return Some(target);
+            }
+        }
+        None
     }
 
     /// Случайная проходимая точка в 20 блоках по XZ и 8 по Y.
@@ -6022,6 +6058,15 @@ mod tests {
         v.maybe_decay_gossip(48_002);
         assert_eq!(v.gossips[&target][GossipType::Trading.id()], 21);
         assert_eq!(v.gossips[&target][GossipType::MinorNegative.id()], 0);
+    }
+
+    #[test]
+    fn away_from_target_requires_more_distance() {
+        let pos = [0.0, 64.0, 0.0];
+        let threat = [2.0, 64.0, 0.0];
+        assert!(away_from_target([5.0, 64.0, 0.0], pos, threat));
+        assert!(!away_from_target([1.0, 64.0, 0.0], pos, threat));
+        assert!(!away_from_target(pos, pos, threat));
     }
 
     #[test]
