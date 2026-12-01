@@ -499,6 +499,31 @@ fn bell_alert_range(pos: [f64; 3], bell: [f64; 3]) -> bool {
     crate::mobs::dist2(pos, bell) <= 32.0 * 32.0
 }
 
+/// `LivingEntity.getFluidJumpThreshold`: `eyeHeight < 0.4 ? 0 : 0.4`;
+/// у жителя рост глаз 1.62, значит порог 0.4.
+const FLUID_JUMP_THRESHOLD: f64 = 0.4;
+
+/// `Swim.create(0.8f)` в core-пакете жителей.
+const SWIM_JUMP_CHANCE: f32 = 0.8;
+
+/// `LivingEntity.jumpInLiquid`: `setDeltaMovement(y + 0.04)`.
+const JUMP_IN_LIQUID: f64 = 0.04;
+
+/// `Swim.checkExtraStartConditions`: жидкость глубже 0.4 блока или лава.
+fn swim_gate(fluid_height: f64, in_lava: bool) -> bool {
+    in_lava || fluid_height > FLUID_JUMP_THRESHOLD
+}
+
+/// `Swim.tick`: `random.nextFloat() < 0.8` — `JumpControl.jump()`.
+fn swim_should_jump(roll: f32) -> bool {
+    roll < SWIM_JUMP_CHANCE
+}
+
+/// Импульс `jumpInLiquid` за тик, но не выше поверхности жидкости.
+fn swim_impulse(y: f64, surface: f64) -> f64 {
+    (y + JUMP_IN_LIQUID).min(surface.max(y))
+}
+
 /// `Villager.die`: шанс заражения зомби по сложности (0 мирная/лёгкая,
 /// 0.5 обычная, 1 сложная).
 fn zombie_infection_chance(difficulty: u8) -> f64 {
@@ -4759,6 +4784,74 @@ impl PlayPlan {
         None
     }
 
+    /// Жидкость состояния блока: вода/лава (как `state_fluid`).
+    fn fluid_kind(&self, p: [i32; 3]) -> Option<crate::fluids::Kind> {
+        self.block(p)
+            .and_then(|s| crate::fluids::state_fluid(&self.survival.placement, s))
+            .map(|f| f.kind)
+    }
+
+    /// `Entity.getFluidHeight`: высота жидкости над ногами до поверхности.
+    fn fluid_height(&self, pos: [f64; 3], kind: crate::fluids::Kind) -> f64 {
+        let x = pos[0].floor() as i32;
+        let z = pos[2].floor() as i32;
+        let feet = pos[1].floor() as i32;
+        if self.fluid_kind([x, feet, z]) != Some(kind) {
+            return 0.0;
+        }
+        let mut top = feet + 1;
+        while self.fluid_kind([x, top, z]) == Some(kind) {
+            top += 1;
+        }
+        f64::from(top) - pos[1]
+    }
+
+    /// Поверхность жидкости, в которой (или на которой) стоят ноги: верх
+    /// колонки воды/лавы. `None` — ноги не касаются жидкости.
+    fn fluid_surface(&self, pos: [f64; 3]) -> Option<f64> {
+        let x = pos[0].floor() as i32;
+        let z = pos[2].floor() as i32;
+        let feet = pos[1].floor() as i32;
+        let (kind, start) = match self.fluid_kind([x, feet, z]) {
+            Some(kind) => (kind, feet),
+            None => (self.fluid_kind([x, feet - 1, z])?, feet - 1),
+        };
+        let mut top = start + 1;
+        while self.fluid_kind([x, top, z]) == Some(kind) {
+            top += 1;
+        }
+        Some(f64::from(top))
+    }
+
+    /// `Swim` (core-пакет, приоритет 0): в воде глубже 0.4 блока или в лаве
+    /// с шансом 0.8 за тик — `JumpControl.jump()`, то есть +0.04 по Y
+    /// (`jumpInLiquid`), но не выше поверхности. Возвращает true, если
+    /// позиция изменилась.
+    fn swim_step(&self, v: &mut Villager) -> bool {
+        let feet = [
+            v.pos[0].floor() as i32,
+            v.pos[1].floor() as i32,
+            v.pos[2].floor() as i32,
+        ];
+        let Some(kind) = self.fluid_kind(feet) else {
+            return false;
+        };
+        let in_lava = kind == crate::fluids::Kind::Lava;
+        if !swim_gate(self.fluid_height(v.pos, kind), in_lava) {
+            return false;
+        }
+        if !swim_should_jump(rand::random()) {
+            return false;
+        }
+        let Some(surface) = self.fluid_surface(v.pos) else {
+            return false;
+        };
+        let y = swim_impulse(v.pos[1], surface);
+        let moved = y > v.pos[1];
+        v.pos[1] = y;
+        moved
+    }
+
     /// `PathNavigation`: строит A*-путь к цели и ведёт жителя по узлам.
     /// Прямой шаг остаётся запасным, если путь не найден.
     fn walk_step(&self, v: &mut Villager, target: [f64; 3], speed: f64) -> Option<([f64; 3], f32)> {
@@ -4876,7 +4969,13 @@ impl PlayPlan {
             // Подъём на блок: ноги сразу на его верхней грани.
             v.pos[1] = stepped_y;
         } else {
-            v.pos[1] += (target[1] - v.pos[1]).clamp(-0.2, 0.2);
+            // В жидкости вертикаль задаёт плавучесть (`Swim`), а не Y узла
+            // пути: иначе житель шёл бы по дну водоёма.
+            let y_target = match self.fluid_surface(v.pos) {
+                Some(surface) => target[1].max(surface),
+                None => target[1],
+            };
+            v.pos[1] += (y_target - v.pos[1]).clamp(-0.2, 0.2);
         }
         v.yaw = yaw;
         v.airborne = false;
@@ -5662,6 +5761,8 @@ impl PlayPlan {
                 }
                 self.close_villager_doors(id, v, &others, &paths);
                 if v.sleeping.is_none() {
+                    // `Swim` (core-пакет): всплывание в воде/лаве каждый тик.
+                    let swam = self.swim_step(v);
                     if let Some((pos, yaw)) = self.villager_ai_step(
                         id,
                         v,
@@ -5688,6 +5789,10 @@ impl PlayPlan {
                         // `DoNothing`, а не вместо взгляда на кошку/жителя.
                         v.yaw = yaw;
                         moves.push((id, v.pos, yaw, v.sent_pos, true));
+                        v.sent_pos = play::quantize(v.pos);
+                    } else if swam {
+                        // Житель всплыл, но других целей в этом тике нет.
+                        moves.push((id, v.pos, v.yaw, v.sent_pos, false));
                         v.sent_pos = play::quantize(v.pos);
                     }
                 }
@@ -7037,6 +7142,24 @@ mod tests {
     fn hurt_by_keeps_panic_for_100_ticks() {
         assert_eq!(panic_hurt_until(500), 600);
         assert_eq!(panic_hurt_until(0), 100);
+    }
+
+    #[test]
+    fn swim_uses_vanilla_gate_and_chance() {
+        // `LivingEntity.getFluidJumpThreshold` = 0.4.
+        assert!(!swim_gate(0.4, false));
+        assert!(swim_gate(0.41, false));
+        assert!(!swim_gate(0.0, false));
+        // `isInLava` включает `Swim` даже без воды.
+        assert!(swim_gate(0.0, true));
+        // `Swim.create(0.8f)`: `nextFloat() < 0.8`.
+        assert!(swim_should_jump(0.0));
+        assert!(swim_should_jump(0.799));
+        assert!(!swim_should_jump(0.8));
+        // `jumpInLiquid` даёт +0.04 по Y, но не выше поверхности.
+        assert!((swim_impulse(64.0, 66.0) - 64.04).abs() < 1e-9);
+        assert!((swim_impulse(65.98, 66.0) - 66.0).abs() < 1e-9);
+        assert!((swim_impulse(66.0, 66.0) - 66.0).abs() < 1e-9);
     }
 
     #[test]
