@@ -457,6 +457,21 @@ fn away_from_target(candidate: [f64; 3], pos: [f64; 3], threat: [f64; 3]) -> boo
     crate::mobs::dist2(candidate, threat) > crate::mobs::dist2(pos, threat)
 }
 
+/// `GoToWantedItem`/`Villager.wantsToPickUp`: еда, семена и костная мука.
+fn villager_wants_item(name: &str) -> bool {
+    matches!(
+        name.strip_prefix("minecraft:").unwrap_or(name),
+        "bread"
+            | "wheat"
+            | "wheat_seeds"
+            | "beetroot_seeds"
+            | "carrot"
+            | "potato"
+            | "beetroot"
+            | "bone_meal"
+    )
+}
+
 /// `WorkAtPoi.start`: `LAST_WORKED_AT_POI` = текущий тик.
 fn work_started_at(now: i64) -> i64 {
     now
@@ -1145,6 +1160,8 @@ pub struct Villager {
     pub work_end: i64,
     /// `MemoryModuleType.LAST_WORKED_AT_POI`.
     pub last_worked_at: i64,
+    /// `GoToWantedItem`: id предмета-сущности, к которому идёт житель.
+    pub pickup_target: Option<i32>,
     pub stroll_cooldown: i64,
     pub farm_actions_left: i32,
     pub branch_timer: i32,
@@ -2359,6 +2376,13 @@ impl PlayPlan {
         // `LookAndFollowTradingPlayerSink` (приоритет 3 core-пакета).
         if let Some(player) = v.trading_player
             && let Some(step) = self.trading_follow_step(v, player)
+        {
+            return Some(step);
+        }
+        // `GoToWantedItem` (work-пакет, приоритет 5).
+        if v.activity == Activity::Work
+            && v.move_target.is_none()
+            && let Some(step) = self.pickup_step(v)
         {
             return Some(step);
         }
@@ -3970,6 +3994,58 @@ impl PlayPlan {
         }
     }
 
+    /// `GoToWantedItem`: идёт к ближайшему нужному предмету в 4 блоках и
+    /// подбирает его в инвентарь жителя.
+    fn pickup_step(&self, v: &mut Villager) -> Option<([f64; 3], f32)> {
+        let now = std::time::Instant::now();
+        let mut found = None;
+        {
+            let mut dropped = self.sim().dropped.lock().unwrap();
+            if let Some(id) = v.pickup_target {
+                if let Some(d) = dropped.get(&id) {
+                    if now >= d.pickup_at && villager_wants_item(self.item_name(d.stack.item)) {
+                        found = Some((id, d.pos, d.stack));
+                    } else {
+                        v.pickup_target = None;
+                    }
+                } else {
+                    v.pickup_target = None;
+                }
+            }
+            if found.is_none() {
+                let best = dropped
+                    .iter()
+                    .filter(|(_, d)| {
+                        now >= d.pickup_at
+                            && villager_wants_item(self.item_name(d.stack.item))
+                            && crate::mobs::dist2(v.pos, d.pos) <= 16.0
+                    })
+                    .min_by(|a, b| {
+                        crate::mobs::dist2(v.pos, a.1.pos)
+                            .total_cmp(&crate::mobs::dist2(v.pos, b.1.pos))
+                    })
+                    .map(|(&id, d)| (id, d.pos, d.stack));
+                if let Some((id, pos, stack)) = best {
+                    v.pickup_target = Some(id);
+                    found = Some((id, pos, stack));
+                }
+            }
+            if let Some((id, _, stack)) = found
+                && crate::mobs::dist2(v.pos, found.unwrap().1) <= 1.0
+            {
+                dropped.remove(&id);
+                self.give_villager_item(v, stack.item, stack.count);
+                v.pickup_target = None;
+                self.hub
+                    .send(None, play::remove_entities(self.ids.remove_entities, &[id]));
+                return None;
+            }
+        }
+        let (_, pos, _) = found?;
+        v.move_target = Some(pos);
+        self.walk_step(v, pos, 0.3)
+    }
+
     /// `WorkAtComposter.useWorkstation`: хлеб из пшеницы и компостирование.
     fn use_workstation(&self, v: &mut Villager) {
         if v.profession != "minecraft:farmer" {
@@ -5127,6 +5203,7 @@ impl PlayPlan {
             work_cooldown: 0,
             work_end: 0,
             last_worked_at: 0,
+            pickup_target: None,
             stroll_cooldown: 0,
             farm_actions_left: 0,
             branch_timer: 0,
@@ -6439,6 +6516,7 @@ impl PlayPlan {
             work_cooldown: 0,
             work_end: 0,
             last_worked_at: 0,
+            pickup_target: None,
             stroll_cooldown: 0,
             farm_actions_left: 0,
             branch_timer: 0,
@@ -6802,6 +6880,7 @@ mod tests {
             work_cooldown: 0,
             work_end: 0,
             last_worked_at: 0,
+            pickup_target: None,
             stroll_cooldown: 0,
             farm_actions_left: 0,
             branch_timer: 0,
@@ -6958,6 +7037,15 @@ mod tests {
     fn hurt_by_keeps_panic_for_100_ticks() {
         assert_eq!(panic_hurt_until(500), 600);
         assert_eq!(panic_hurt_until(0), 100);
+    }
+
+    #[test]
+    fn wanted_items_are_food_and_seeds() {
+        assert!(villager_wants_item("minecraft:bread"));
+        assert!(villager_wants_item("minecraft:wheat_seeds"));
+        assert!(villager_wants_item("minecraft:bone_meal"));
+        assert!(!villager_wants_item("minecraft:stone"));
+        assert!(!villager_wants_item("minecraft:diamond"));
     }
 
     #[test]
