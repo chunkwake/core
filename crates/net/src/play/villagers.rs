@@ -457,6 +457,11 @@ fn away_from_target(candidate: [f64; 3], pos: [f64; 3], threat: [f64; 3]) -> boo
     crate::mobs::dist2(candidate, threat) > crate::mobs::dist2(pos, threat)
 }
 
+/// `WorkAtPoi.start`: `LAST_WORKED_AT_POI` = текущий тик.
+fn work_started_at(now: i64) -> i64 {
+    now
+}
+
 /// `ResetRaidStatus`: раз в 20 тиков при отсутствии рейда вернуть
 /// стандартную активность и очистить raid-память.
 fn reset_raid_status(roll: u32, no_raid: bool) -> bool {
@@ -1138,6 +1143,8 @@ pub struct Villager {
     pub work_cooldown: i64,
     /// `Behavior` по умолчанию: 60 тиков работы после успешного старта.
     pub work_end: i64,
+    /// `MemoryModuleType.LAST_WORKED_AT_POI`.
+    pub last_worked_at: i64,
     pub stroll_cooldown: i64,
     pub farm_actions_left: i32,
     pub branch_timer: i32,
@@ -2451,6 +2458,7 @@ impl PlayPlan {
                                 if rand::random::<u32>().is_multiple_of(2) {
                                     v.work_active = true;
                                     v.work_end = now + 60;
+                                    v.last_worked_at = work_started_at(now);
                                     if let Some(sound) = work_sound(&v.profession) {
                                         self.play_sound(
                                             None,
@@ -5118,6 +5126,7 @@ impl PlayPlan {
             work_active: false,
             work_cooldown: 0,
             work_end: 0,
+            last_worked_at: 0,
             stroll_cooldown: 0,
             farm_actions_left: 0,
             branch_timer: 0,
@@ -6264,6 +6273,7 @@ impl PlayPlan {
             c.insert("Xp".into(), Tag::Int(v.xp));
             c.insert("LastRestock".into(), Tag::Long(v.last_restock));
             c.insert("RestocksToday".into(), Tag::Int(v.restocks_today));
+            c.insert("LastWorkedAtPoi".into(), Tag::Long(v.last_worked_at));
         } else {
             c.insert("DespawnDelay".into(), Tag::Int(v.despawn_delay));
         }
@@ -6428,6 +6438,7 @@ impl PlayPlan {
             work_active: false,
             work_cooldown: 0,
             work_end: 0,
+            last_worked_at: 0,
             stroll_cooldown: 0,
             farm_actions_left: 0,
             branch_timer: 0,
@@ -6650,6 +6661,9 @@ fn apply_villager_nbt(v: &mut Villager, c: &Compound, item: impl Fn(&str) -> Opt
     if let Some(n) = c.get("RestocksToday").and_then(Tag::as_i64) {
         v.restocks_today = n as i32;
     }
+    if let Some(last) = c.get("LastWorkedAtPoi").and_then(Tag::as_i64) {
+        v.last_worked_at = last;
+    }
     if let Some(Tag::Byte(p)) = c.get("PersistenceRequired") {
         v.persistent = *p != 0;
     }
@@ -6787,6 +6801,7 @@ mod tests {
             work_active: false,
             work_cooldown: 0,
             work_end: 0,
+            last_worked_at: 0,
             stroll_cooldown: 0,
             farm_actions_left: 0,
             branch_timer: 0,
@@ -6943,6 +6958,12 @@ mod tests {
     fn hurt_by_keeps_panic_for_100_ticks() {
         assert_eq!(panic_hurt_until(500), 600);
         assert_eq!(panic_hurt_until(0), 100);
+    }
+
+    #[test]
+    fn work_start_sets_last_worked_memory() {
+        assert_eq!(work_started_at(1234), 1234);
+        assert_eq!(work_started_at(0), 0);
     }
 
     #[test]
