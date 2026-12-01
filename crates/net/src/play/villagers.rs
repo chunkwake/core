@@ -536,6 +536,29 @@ fn swim_impulse(y: f64, surface: f64) -> f64 {
     (y + JUMP_IN_LIQUID).min(surface.max(y))
 }
 
+/// `JumpOnBed`: `JumpControl.jump()` ставит `setDeltaMovement(0, 0.42, 0)`,
+/// затем `LivingEntity.travel` каждый тик делает `y += vy; vy = (vy − 0.08) ·
+/// 0.98` — высота прыжка через `ticks` тиков.
+fn bed_jump_offset(ticks: i32) -> f64 {
+    let mut vel = crate::mobs::JUMP;
+    let mut y = 0.0;
+    for _ in 0..ticks {
+        y += vel;
+        vel = (vel - crate::mobs::GRAVITY) * crate::mobs::AIR_DRAG;
+    }
+    y
+}
+
+/// Первый тик после прыжка, на котором смещение снова `<= 0` (приземление).
+fn bed_jump_land_tick() -> i32 {
+    for ticks in 1..=40 {
+        if bed_jump_offset(ticks) <= 0.0 {
+            return ticks;
+        }
+    }
+    40
+}
+
 /// `Villager.die`: шанс заражения зомби по сложности (0 мирная/лёгкая,
 /// 0.5 обычная, 1 сложная).
 fn zombie_infection_chance(difficulty: u8) -> f64 {
@@ -4240,13 +4263,16 @@ impl PlayPlan {
     fn jump_on_bed_step(&self, v: &mut Villager) -> Option<([f64; 3], f32)> {
         let now = self.game_time();
         if v.jump_phase > 0 {
-            let off = 0.42 * (((10 - v.jump_phase) as f64) * std::f64::consts::PI / 10.0).sin();
-            v.pos[1] = v.jump_base_y + off;
-            v.jump_phase -= 1;
-            v.airborne = v.jump_phase > 0;
-            if v.jump_phase == 0 {
+            // Тик прыжка: `LivingEntity.travel` — смещение и гравитация.
+            v.jump_phase += 1;
+            if v.jump_phase >= bed_jump_land_tick() {
                 v.pos[1] = v.jump_base_y;
+                v.jump_phase = 0;
                 v.jump_cooldown = 5;
+                v.airborne = false;
+            } else {
+                v.pos[1] = v.jump_base_y + bed_jump_offset(v.jump_phase);
+                v.airborne = true;
             }
             return Some((v.pos, v.yaw));
         }
@@ -4294,7 +4320,9 @@ impl PlayPlan {
         }
         v.jump_left -= 1;
         v.jump_base_y = v.pos[1];
-        v.jump_phase = 10;
+        // `jump()` срабатывает в текущем тике: сразу +0.42 по Y.
+        v.jump_phase = 1;
+        v.pos[1] = v.jump_base_y + bed_jump_offset(1);
         v.airborne = true;
         Some((v.pos, v.yaw))
     }
@@ -7164,6 +7192,19 @@ mod tests {
     fn hurt_by_keeps_panic_for_100_ticks() {
         assert_eq!(panic_hurt_until(500), 600);
         assert_eq!(panic_hurt_until(0), 100);
+    }
+
+    #[test]
+    fn bed_jump_uses_living_entity_physics() {
+        // `jump()` → 0.42, дальше гравитация 0.08 с drag 0.98.
+        assert!((bed_jump_offset(1) - 0.42).abs() < 1e-9);
+        assert!((bed_jump_offset(2) - 0.7532).abs() < 1e-9);
+        // Вершина ≈ 1.2522 блока (а не 0.42), приземление на 12-м тике.
+        let peak = (1..=12).map(bed_jump_offset).fold(f64::MIN, f64::max);
+        assert!((peak - 1.252203).abs() < 1e-6, "{peak}");
+        assert!(bed_jump_offset(11) > 0.0);
+        assert!(bed_jump_offset(12) <= 0.0);
+        assert_eq!(bed_jump_land_tick(), 12);
     }
 
     #[test]
