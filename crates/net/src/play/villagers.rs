@@ -536,6 +536,12 @@ fn swim_impulse(y: f64, surface: f64) -> f64 {
     (y + JUMP_IN_LIQUID).min(surface.max(y))
 }
 
+/// `Behavior.start` для `ShowTradesToPlayer(400, 1600)`:
+/// `endTimestamp = now + 400 + nextInt(1600 + 1 − 400)`.
+fn show_trades_end(now: i64, roll: u32) -> i64 {
+    now + 400 + i64::from(roll % 1201)
+}
+
 /// `JumpOnBed`: `JumpControl.jump()` ставит `setDeltaMovement(0, 0.42, 0)`,
 /// затем `LivingEntity.travel` каждый тик делает `y += vy; vy = (vy − 0.08) ·
 /// 0.98` — высота прыжка через `ticks` тиков.
@@ -1243,6 +1249,8 @@ pub struct Villager {
     pub inventory: [Option<Stack>; 8],
     /// `ShowTradesToPlayer`: игрок, которому показываем сделки.
     pub show_player: Option<Uuid>,
+    /// `Behavior.endTimestamp`: сессия длится 400..=1600 тиков.
+    pub show_end: i64,
     pub show_items: Vec<Stack>,
     pub show_index: usize,
     pub show_cycle: i32,
@@ -3132,10 +3140,16 @@ impl PlayPlan {
         let target = v
             .player_target
             .and_then(|uuid| players.iter().find(|(u, _, _)| *u == uuid).copied());
+        let now = self.game_time();
         let Some((uuid, pos, held)) = target else {
             self.stop_showing(id, v);
             return;
         };
+        // `Behavior.tickOrStop`: `timedOut` проверяется раньше `canStillUse`.
+        if v.show_player == Some(uuid) && now > v.show_end {
+            self.stop_showing(id, v);
+            return;
+        }
         if v.age < 0 || crate::mobs::dist2(v.pos, pos) > 17.0 {
             self.stop_showing(id, v);
             return;
@@ -3143,6 +3157,7 @@ impl PlayPlan {
         if v.show_player != Some(uuid) {
             // `start`
             v.show_player = Some(uuid);
+            v.show_end = show_trades_end(now, rand::random());
             v.show_items.clear();
             v.show_index = 0;
             v.show_cycle = 0;
@@ -3220,6 +3235,9 @@ impl PlayPlan {
             );
         }
         v.show_player = None;
+        // `ShowTradesToPlayer.stop`: `brain.eraseMemory(INTERACTION_TARGET)`.
+        v.player_target = None;
+        v.show_end = 0;
         v.show_items.clear();
         v.show_sent = None;
         v.show_held = None;
@@ -5368,6 +5386,7 @@ impl PlayPlan {
             door_cooldown: 0,
             inventory: [None; 8],
             show_player: None,
+            show_end: 0,
             show_items: Vec::new(),
             show_index: 0,
             show_cycle: 0,
@@ -6687,6 +6706,7 @@ impl PlayPlan {
             door_cooldown: 0,
             inventory: [None; 8],
             show_player: None,
+            show_end: 0,
             show_items: Vec::new(),
             show_index: 0,
             show_cycle: 0,
@@ -7051,6 +7071,7 @@ mod tests {
             door_cooldown: 0,
             inventory: [None; 8],
             show_player: None,
+            show_end: 0,
             show_items: Vec::new(),
             show_index: 0,
             show_cycle: 0,
@@ -7192,6 +7213,15 @@ mod tests {
     fn hurt_by_keeps_panic_for_100_ticks() {
         assert_eq!(panic_hurt_until(500), 600);
         assert_eq!(panic_hurt_until(0), 100);
+    }
+
+    #[test]
+    fn show_trades_session_lasts_400_to_1600_ticks() {
+        // `endTimestamp = now + 400 + nextInt(1201)`.
+        assert_eq!(show_trades_end(1000, 0) - 1000, 400);
+        assert_eq!(show_trades_end(1000, 600) - 1000, 1000);
+        assert_eq!(show_trades_end(1000, 1200) - 1000, 1600);
+        assert_eq!(show_trades_end(0, 600), 1000);
     }
 
     #[test]
