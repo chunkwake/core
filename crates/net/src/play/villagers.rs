@@ -357,6 +357,11 @@ fn compost_chance(name: &str) -> Option<f64> {
     })
 }
 
+/// `AssignProfessionFromJobSite`: профессия выдаётся только безработному.
+fn should_assign_profession(profession: &str) -> bool {
+    profession == "minecraft:none"
+}
+
 /// `ResetProfession`: без `JOB_SITE` профессия сбрасывается, если это не
 /// `none`/`nitwit` и опыт/уровень ещё начальные.
 fn should_reset_profession(profession: &str, xp: i32, level: i32) -> bool {
@@ -4802,13 +4807,16 @@ impl PlayPlan {
                 f64::from(site[1]),
                 f64::from(site[2]) + 0.5,
             ];
-            if crate::mobs::dist2(v.pos, center) <= 1.73 * 1.73 {
+            if crate::mobs::dist2(v.pos, center) <= 2.0 * 2.0 {
                 self.claim_poi(site, id);
                 v.job_site = Some(site);
                 v.potential_job_site = None;
                 v.potential_job_since = 0;
                 v.failed_job_pois.clear();
-                if v.profession != kind {
+                // `AssignProfessionFromJobSite`: entity event 14.
+                self.hub
+                    .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
+                if should_assign_profession(&v.profession) {
                     v.profession = kind.to_owned();
                     v.xp = 0;
                     v.level = 1;
@@ -6822,6 +6830,13 @@ mod tests {
         assert!(!should_reset_profession("minecraft:nitwit", 0, 1));
         assert!(!should_reset_profession("minecraft:farmer", 1, 1));
         assert!(!should_reset_profession("minecraft:farmer", 0, 2));
+    }
+
+    #[test]
+    fn profession_assignment_only_for_unemployed() {
+        assert!(should_assign_profession("minecraft:none"));
+        assert!(!should_assign_profession("minecraft:farmer"));
+        assert!(!should_assign_profession("minecraft:librarian"));
     }
 
     #[test]
