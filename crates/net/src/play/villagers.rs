@@ -391,7 +391,14 @@ fn panic_away_ready(dist_sqr: f64) -> bool {
     dist_sqr <= 6.0 * 6.0
 }
 
-/// `GoToPotentialJobSite`: 1200 тиков на дорогу до потенциальной работы.
+/// `GoToPotentialJobSite.checkExtraStartConditions`:
+/// `getActiveNonCoreActivity` пуст или `IDLE`/`WORK`/`PLAY`.
+fn potential_job_walk_allowed(activity: Activity) -> bool {
+    matches!(activity, Activity::Idle | Activity::Work | Activity::Play)
+}
+
+/// `GoToPotentialJobSite`: 1200 тиков на дорогу до потенциальной работы
+/// (с момента старта поведения; `since = 0` — ещё не стартовало).
 fn potential_job_expired(since: i64, now: i64) -> bool {
     since > 0 && now.saturating_sub(since) >= 1200
 }
@@ -5806,15 +5813,8 @@ impl PlayPlan {
             return Some((id, v.kind.clone(), v.profession.clone(), v.level));
         }
         let now = self.game_time();
-        // `GoToPotentialJobSite`: сначала дойти до точки, потом получить
-        // профессию; 1200 тиков — таймаут поведения.
+        // `GoToPotentialJobSite`: 1200 тиков на дорогу, `stop` освобождает POI.
         if let Some(site) = v.potential_job_site {
-            if potential_job_expired(v.potential_job_since, now) {
-                self.release_poi(site);
-                v.potential_job_site = None;
-                v.potential_job_since = 0;
-                return None;
-            }
             let Some(kind) = self
                 .block(site)
                 .and_then(|s| poi::of_block(self.state_name(s)))
@@ -5824,7 +5824,8 @@ impl PlayPlan {
                 v.potential_job_since = 0;
                 return None;
             };
-            // `AssignProfessionFromJobSite`: `closerToCenterThan(position, 2.0)`.
+            // `AssignProfessionFromJobSite`: `closerToCenterThan(position, 2.0)`
+            // (core-пакет, без привязки к активности).
             if closer_to_center_than(v.pos, site, 2.0) {
                 self.claim_poi(site, id);
                 v.job_site = Some(site);
@@ -5843,6 +5844,23 @@ impl PlayPlan {
                 }
                 return None;
             }
+            // `GoToPotentialJobSite.checkExtraStartConditions`: старт только
+            // в IDLE/WORK/PLAY (`since = 0` — поведение ещё не стартовало, POI
+            // не освобождаем и память не стираем).
+            if v.potential_job_since == 0 {
+                if !potential_job_walk_allowed(v.activity) {
+                    return None;
+                }
+                v.potential_job_since = now;
+            }
+            // Таймаут поведения — `stop`: освободить POI и стереть память.
+            if potential_job_expired(v.potential_job_since, now) {
+                self.release_poi(site);
+                v.potential_job_site = None;
+                v.potential_job_since = 0;
+                return None;
+            }
+            // `tick`: `setWalkAndLookTargetMemories(villager, pos, 0.5, 1)`.
             if let Some(target) = self.stand_near(site, v.pos) {
                 v.move_target = Some(target);
                 v.move_speed = 0.5;
@@ -5907,10 +5925,15 @@ impl PlayPlan {
             }
             self.claim_poi(site, id);
             v.potential_job_site = Some(site);
-            v.potential_job_since = now;
-            if let Some(target) = self.stand_near(site, v.pos) {
-                v.move_target = Some(target);
-                v.move_speed = 0.5;
+            // `AcquirePoi` только запоминает точку; `GoToPotentialJobSite`
+            // стартует в IDLE/WORK/PLAY (`since = 0` — ещё не стартовало).
+            v.potential_job_since = 0;
+            if potential_job_walk_allowed(v.activity) {
+                v.potential_job_since = now;
+                if let Some(target) = self.stand_near(site, v.pos) {
+                    v.move_target = Some(target);
+                    v.move_speed = 0.5;
+                }
             }
             return None;
         }
@@ -8031,9 +8054,20 @@ mod tests {
 
     #[test]
     fn potential_job_times_out_after_1200_ticks() {
+        // `since = 0` — поведение ещё не стартовало, таймаута нет.
         assert!(!potential_job_expired(0, 5000));
         assert!(!potential_job_expired(100, 1299));
         assert!(potential_job_expired(100, 1300));
+    }
+
+    #[test]
+    fn potential_job_walk_only_in_idle_work_play() {
+        // `GoToPotentialJobSite.checkExtraStartConditions`.
+        assert!(potential_job_walk_allowed(Activity::Idle));
+        assert!(potential_job_walk_allowed(Activity::Work));
+        assert!(potential_job_walk_allowed(Activity::Play));
+        assert!(!potential_job_walk_allowed(Activity::Meet));
+        assert!(!potential_job_walk_allowed(Activity::Rest));
     }
 
     #[test]
