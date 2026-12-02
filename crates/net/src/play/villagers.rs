@@ -562,6 +562,12 @@ fn walk_speed(move_speed: f64) -> f64 {
     if move_speed > 0.0 { move_speed } else { 0.14 }
 }
 
+/// `Villager.rewardTradeXp`: опыт `3 + nextInt(4)`, +5 при повышении
+/// уровня (`increaseMerchantCareer`); у странствующего торговца без +5.
+fn trade_xp_orb(roll: i32, leveled: bool, wandering: bool) -> i32 {
+    3 + roll.rem_euclid(4) + if leveled && !wandering { 5 } else { 0 }
+}
+
 /// `AcquirePoi.checkExtraStartConditions`: `requiresFreeTicket && isBaby`
 /// — младенец не занимает точку с билетом (работа/встреча).
 fn acquire_poi_allowed(requires_free_ticket: bool, is_baby: bool) -> bool {
@@ -1215,6 +1221,32 @@ impl PlayPlan {
             v.restocks_today += 1;
         }
     }
+
+    /// `LivingEntity.tickEffects` для жителя: из торговли приходит только
+    /// `regeneration` на 200 тиков (лечит 1 HP раз в 50 тиков).
+    fn tick_villager_effects(&self, v: &mut Villager) {
+        if v.effects.is_empty() {
+            return;
+        }
+        let regen = self.survival.effects.get("minecraft:regeneration").copied();
+        let mut heal = 0.0;
+        for e in &mut v.effects {
+            if regen == Some(e.id)
+                && crate::survival::effect_due(e.duration, e.age, 50, e.amplifier)
+            {
+                heal += 1.0;
+            }
+            if e.duration < 0 {
+                e.age = e.age.wrapping_add(1);
+            } else if e.duration > 0 {
+                e.duration -= 1;
+            }
+        }
+        v.effects.retain(|e| e.duration != 0);
+        if heal > 0.0 {
+            v.health = (v.health + heal).min(20.0);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1313,6 +1345,8 @@ pub struct Villager {
     pub last_gossip_decay: i64,
     /// `LivingEntity.health`.
     pub health: f32,
+    /// `LivingEntity.activeEffects` (из торговли — `regeneration`).
+    pub effects: Vec<crate::survival::Effect>,
     /// Текущее занятие по `villager_schedule`.
     pub activity: Activity,
     /// `MemoryModuleType.HOME`: занятая кровать.
@@ -1454,6 +1488,19 @@ pub struct Villager {
 
 /// Состояние окна торговли: к какому жителю и какая сделка выбрана.
 impl Villager {
+    /// `LivingEntity.addEffect`: сильнее — заменяет, равный — продлевает.
+    fn add_effect(&mut self, effect: crate::survival::Effect) {
+        if let Some(old) = self.effects.iter_mut().find(|e| e.id == effect.id) {
+            if effect.amplifier > old.amplifier
+                || (effect.amplifier == old.amplifier && effect.duration > old.duration)
+            {
+                *old = effect;
+            }
+        } else {
+            self.effects.push(effect);
+        }
+    }
+
     /// `Villager.updateSpecialPrices`: сброс скидок, репутация и герой.
     fn update_special_prices(&mut self, amplifier: Option<u8>, reputation: i32) {
         for offer in &mut self.offers {
@@ -5817,6 +5864,7 @@ impl PlayPlan {
             gossips: BTreeMap::new(),
             last_gossip_decay: 0,
             health: 20.0,
+            effects: Vec::new(),
             activity: Activity::Idle,
             home: None,
             move_target: None,
@@ -6198,6 +6246,10 @@ impl PlayPlan {
                         jobs.push(change);
                     }
                 }
+            }
+            if v.health > 0.0 {
+                // `LivingEntity.tickEffects`.
+                self.tick_villager_effects(v);
             }
             v.maybe_decay_gossip(now);
             // `Mob.baseTick`: `random(1000) < ambientSoundTime++`;
@@ -6918,6 +6970,7 @@ impl PlayPlan {
         let changed = level != v.level;
         let old_level = v.level;
         v.level = level;
+        let wandering = v.trader == TraderKind::Wandering;
         if changed {
             v.offers.extend(self.offers_for_levels(
                 &v.profession,
@@ -6926,11 +6979,16 @@ impl PlayPlan {
                 &v.kind,
                 v.pos,
             ));
+            // `increaseMerchantCareer`: регенерация на 200 тиков.
+            if !wandering
+                && let Some(id) = self.survival.effects.get("minecraft:regeneration").copied()
+            {
+                v.add_effect(crate::survival::Effect::plain(id, 0, 200));
+            }
         }
         let reputation = v.reputation(player.as_u128());
         v.update_special_prices(amplifier, reputation);
         let pos = v.pos;
-        let wandering = v.trader == TraderKind::Wandering;
         // `AbstractVillager.notifyTrade`: `ambientSoundTime = -interval`.
         v.ambient_timer = -80;
         drop(villagers);
@@ -6948,13 +7006,11 @@ impl PlayPlan {
         // сделки (`lastTradedPlayer != null`).
         self.hub
             .send(None, inv::entity_event(self.ids.entity_event, id, 14));
-        if wandering {
-            // `WanderingTrader.rewardTradeXp`: 3 + nextInt(4).
-            self.spawn_orbs(
-                [pos[0], pos[1] + 0.5, pos[2]],
-                3 + rand::random::<i32>().rem_euclid(4),
-            );
-        }
+        // `Villager.rewardTradeXp`/`WanderingTrader.rewardTradeXp`.
+        self.spawn_orbs(
+            [pos[0], pos[1] + 0.5, pos[2]],
+            trade_xp_orb(rand::random::<i32>(), changed, wandering),
+        );
         Some((offer, changed))
     }
 
@@ -7176,6 +7232,7 @@ impl PlayPlan {
             gossips: BTreeMap::new(),
             last_gossip_decay: 0,
             health: 20.0,
+            effects: Vec::new(),
             activity: Activity::Idle,
             home: None,
             move_target: None,
@@ -7543,6 +7600,7 @@ mod tests {
             gossips: BTreeMap::new(),
             last_gossip_decay: 0,
             health: 20.0,
+            effects: Vec::new(),
             activity: Activity::Idle,
             home: None,
             move_target: None,
@@ -8136,6 +8194,17 @@ mod tests {
         assert!(!sensor_near(a, [0.0, 80.1, 0.0]));
         assert!(!sensor_near(a, [0.0, 64.0, 16.1]));
         assert!(sensor_near(a, [0.0, 48.0, 0.0]));
+    }
+
+    #[test]
+    fn trade_xp_orb_matches_reward_trade_xp() {
+        // `3 + nextInt(4)`, +5 при повышении уровня (кроме торговца).
+        for roll in 0..8 {
+            assert_eq!(trade_xp_orb(roll, false, false), 3 + roll % 4);
+            assert_eq!(trade_xp_orb(roll, false, true), 3 + roll % 4);
+            assert_eq!(trade_xp_orb(roll, true, false), 8 + roll % 4);
+            assert_eq!(trade_xp_orb(roll, true, true), 3 + roll % 4);
+        }
     }
 
     #[test]
