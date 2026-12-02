@@ -472,6 +472,12 @@ fn villager_wants_item(name: &str) -> bool {
     )
 }
 
+/// `WorkAtPoi.checkExtraStartConditions`: `lastCheck` не чаще 300 тиков,
+/// затем `nextInt(2) == 0`.
+fn work_start_ready(now: i64, cooldown: i64, roll: u32) -> bool {
+    now >= cooldown && roll.is_multiple_of(2)
+}
+
 /// `WorkAtPoi.start`: `LAST_WORKED_AT_POI` = текущий тик.
 fn work_started_at(now: i64) -> i64 {
     now
@@ -1255,7 +1261,6 @@ pub struct Villager {
     pub raid_phase: RaidPhase,
     /// `MemoryModuleType.HIDING_PLACE`.
     pub hiding_place: Option<[i32; 3]>,
-    /// Когда последний раз проверяли рейд.
     /// `MemoryModuleType.NEAREST_BED` (сенсор кроватей у малышей).
     pub nearest_bed: Option<[i32; 3]>,
     pub jump_left: i32,
@@ -1280,7 +1285,6 @@ pub struct Villager {
     pub work_active: bool,
     pub work_cooldown: i64,
     /// `Behavior` по умолчанию: 60 тиков работы после успешного старта.
-    pub work_end: i64,
     /// `MemoryModuleType.LAST_WORKED_AT_POI`.
     pub last_worked_at: i64,
     /// `GoToWantedItem`: id предмета-сущности, к которому идёт житель.
@@ -2543,7 +2547,9 @@ impl PlayPlan {
                 v.cant_reach_target = Some(cell);
                 v.cant_reach_since = 0;
             }
-            if let Some(step) = self.walk_step(v, target, 0.14) {
+            // `GiveGiftToHero`: `setWalkAndLookTargetMemories(…, 0.5, 5)`.
+            let speed = if v.gift_wait.is_some() { 0.5 } else { 0.14 };
+            if let Some(step) = self.walk_step(v, target, speed) {
                 return Some(step);
             }
             // `MoveToTargetSink.stop`: цель достигнута или путь застрял.
@@ -2613,41 +2619,34 @@ impl PlayPlan {
                             [site[0] as f64 + 0.5, site[1] as f64, site[2] as f64 + 0.5],
                         ) <= 1.73 * 1.73
                     });
-                    // `WorkAtPoi.checkExtraStartConditions`: не чаще 300 тиков,
-                    // затем 1/2; `canStillUse` — только дистанция, длительность
-                    // поведения 60 тиков (`Behavior` по умолчанию).
+                    // `WorkAtPoi.checkExtraStartConditions`: `lastCheck`
+                    // обновляется только при успешном старте (300 тиков),
+                    // затем 1/2; `canStillUse` — только дистанция 1.73.
                     if !at_site {
                         v.work_active = false;
                         v.goal_timer = 0;
                     } else {
                         if !v.work_active {
-                            if now >= v.work_cooldown {
+                            if work_start_ready(now, v.work_cooldown, rand::random()) {
+                                v.work_active = true;
                                 v.work_cooldown = now + 300;
-                                if rand::random::<u32>().is_multiple_of(2) {
-                                    v.work_active = true;
-                                    v.work_end = now + 60;
-                                    v.last_worked_at = work_started_at(now);
-                                    if let Some(sound) = work_sound(&v.profession) {
-                                        self.play_sound(
-                                            None,
-                                            &sound,
-                                            crate::sounds::NEUTRAL,
-                                            v.pos,
-                                            1.0,
-                                            villager_voice_pitch(v),
-                                        );
-                                    }
-                                    self.use_workstation(v);
-                                    self.try_restock(v, now);
+                                v.last_worked_at = work_started_at(now);
+                                if let Some(sound) = work_sound(&v.profession) {
+                                    self.play_sound(
+                                        None,
+                                        &sound,
+                                        crate::sounds::NEUTRAL,
+                                        v.pos,
+                                        1.0,
+                                        villager_voice_pitch(v),
+                                    );
                                 }
-                            }
-                            if !v.work_active {
+                                self.use_workstation(v);
+                                self.try_restock(v, now);
+                            } else {
                                 // Старт не состоялся — RunOne перевыбирает.
                                 v.goal_timer = 0;
                             }
-                        } else if now >= v.work_end {
-                            v.work_active = false;
-                            v.goal_timer = 0;
                         }
                         // `WorkAtPoi.start`: LOOK_TARGET на рабочий блок.
                         if let Some(site) = v.job_site {
@@ -5562,7 +5561,6 @@ impl PlayPlan {
             rest_goal: RestGoal::DoNothing,
             work_active: false,
             work_cooldown: 0,
-            work_end: 0,
             last_worked_at: 0,
             pickup_target: None,
             stroll_cooldown: 0,
@@ -6085,7 +6083,18 @@ impl PlayPlan {
                     Some(hero_pos) => {
                         if let Some(wait) = v.gift_wait {
                             v.yaw = look_yaw(v.pos, hero_pos);
-                            if crate::mobs::dist2(hero_pos, v.pos) <= 5.0 * 5.0 {
+                            // `isWithinThrowingDistance`: блок-расстояние < 5.
+                            let feet = [
+                                v.pos[0].floor() as i32,
+                                v.pos[1].floor() as i32,
+                                v.pos[2].floor() as i32,
+                            ];
+                            let hero_cell = [
+                                hero_pos[0].floor() as i32,
+                                hero_pos[1].floor() as i32,
+                                hero_pos[2].floor() as i32,
+                            ];
+                            if block_closer_than(feet, hero_cell, 5.0) {
                                 v.move_target = None;
                                 if wait <= 80 {
                                     gifts.push((v.pos, hero_pos, v.profession.clone()));
@@ -6888,7 +6897,6 @@ impl PlayPlan {
             rest_goal: RestGoal::DoNothing,
             work_active: false,
             work_cooldown: 0,
-            work_end: 0,
             last_worked_at: 0,
             pickup_target: None,
             stroll_cooldown: 0,
@@ -7253,7 +7261,6 @@ mod tests {
             rest_goal: RestGoal::DoNothing,
             work_active: false,
             work_cooldown: 0,
-            work_end: 0,
             last_worked_at: 0,
             pickup_target: None,
             stroll_cooldown: 0,
@@ -7537,9 +7544,23 @@ mod tests {
     }
 
     #[test]
+    fn gift_throw_uses_block_distance() {
+        // `isWithinThrowingDistance`: блок-расстояние строго меньше 5.
+        assert!(block_closer_than([0, 64, 0], [4, 64, 0], 5.0));
+        assert!(!block_closer_than([0, 64, 0], [5, 64, 0], 5.0));
+        assert!(block_closer_than([0, 64, 0], [3, 65, 3], 5.0));
+        assert!(!block_closer_than([0, 64, 0], [4, 65, 3], 5.0));
+    }
+
+    #[test]
     fn work_start_sets_last_worked_memory() {
         assert_eq!(work_started_at(1234), 1234);
         assert_eq!(work_started_at(0), 0);
+        // `lastCheck` не чаще 300 тиков, затем `nextInt(2) == 0`; провал
+        // ролла не сдвигает паузу.
+        assert!(!work_start_ready(299, 300, 0));
+        assert!(work_start_ready(300, 300, 0));
+        assert!(!work_start_ready(300, 300, 1));
     }
 
     #[test]
