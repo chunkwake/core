@@ -353,6 +353,12 @@ fn sleep_allowed(last_woken: i64, now: i64) -> bool {
     !(last_woken != 0 && since > 0 && since < 100)
 }
 
+/// `SleepInBed.canStillUse`: активен REST, дом на месте, `y > bedY + 0.4`
+/// и `bedPos.closerToCenterThan(position, 1.14)`.
+fn sleep_can_still_use(pos: [f64; 3], bed: [i32; 3], rest: bool, home: bool) -> bool {
+    home && rest && pos[1] > f64::from(bed[1]) + 0.4 && closer_to_center_than(pos, bed, 1.14)
+}
+
 /// `OK_DISTANCE_SQR = 4`: дом ближе 2 блоков целью не считается.
 fn home_distance_ok(dist_sqr: f64) -> bool {
     dist_sqr > 4.0
@@ -6390,7 +6396,12 @@ impl PlayPlan {
                         .and_then(|s| poi::of_block(self.state_name(s)))
                         != Some("minecraft:home")
                 });
-                if v.sleeping.is_some() && (v.activity != Activity::Rest || bed_gone) {
+                // `SleepInBed.canStillUse`: REST, дом на месте, `y > bedY + 0.4`
+                // и `closerToCenterThan(position, 1.14)`.
+                let keep_sleeping = v.sleeping.is_some_and(|bed| {
+                    sleep_can_still_use(v.pos, bed, v.activity == Activity::Rest, !bed_gone)
+                });
+                if v.sleeping.is_some() && !keep_sleeping {
                     self.stop_villager_sleep(id, v, &others);
                 }
                 self.close_villager_doors(id, v, &others, &paths);
@@ -8002,6 +8013,42 @@ mod tests {
         assert!(reset_raid_status(20, true));
         assert!(!reset_raid_status(19, true));
         assert!(!reset_raid_status(0, false));
+    }
+
+    #[test]
+    fn sleep_can_still_use_matches_vanilla() {
+        let bed = [10, 64, 10];
+        // Позиция спящего: центр кровати, `y = bedY + 0.6875`.
+        assert!(sleep_can_still_use([10.5, 64.6875, 10.5], bed, true, true));
+        // `y > bedY + 0.4` строго.
+        assert!(!sleep_can_still_use([10.5, 64.4, 10.5], bed, true, true));
+        assert!(sleep_can_still_use([10.5, 64.41, 10.5], bed, true, true));
+        // `closerToCenterThan(1.14)` строго.
+        assert!(sleep_can_still_use(
+            [10.5 + 1.13, 64.5, 10.5],
+            bed,
+            true,
+            true
+        ));
+        assert!(!sleep_can_still_use(
+            [10.5 + 1.14, 64.5, 10.5],
+            bed,
+            true,
+            true
+        ));
+        // Нужны REST и дом.
+        assert!(!sleep_can_still_use(
+            [10.5, 64.6875, 10.5],
+            bed,
+            false,
+            true
+        ));
+        assert!(!sleep_can_still_use(
+            [10.5, 64.6875, 10.5],
+            bed,
+            true,
+            false
+        ));
     }
 
     #[test]
