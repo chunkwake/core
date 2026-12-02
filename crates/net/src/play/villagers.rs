@@ -511,6 +511,12 @@ fn digest_food(food_level: i32) -> i32 {
     food_level - 12
 }
 
+/// `UseBonemeal.checkExtraStartConditions`: раз в 10 тиков и не чаще
+/// 160 тиков между сессиями (`lastBonemealingSession`).
+fn bonemeal_ready(now: i64, last_session: i64) -> bool {
+    now % 10 == 0 && (last_session == 0 || last_session + 160 <= now)
+}
+
 /// `SetRaidStatus`/`ResetRaidStatus`: `getRandom().nextInt(20) == 0`.
 fn brain_roll_20(roll: u32) -> bool {
     roll.is_multiple_of(20)
@@ -1302,6 +1308,8 @@ pub struct Villager {
     /// `HarvestFarmland`/`UseBonemeal`: цель и пауза между действиями.
     pub farm_target: Option<[i32; 3]>,
     pub farm_cooldown: i64,
+    /// `UseBonemeal.lastBonemealingSession`: тик последней костной муки.
+    pub last_bonemeal: i64,
     /// `InteractWith` с кошкой (`INTERACTION_TARGET`).
     pub cat_target: Option<[f64; 3]>,
     pub cat_timer: i32,
@@ -4169,6 +4177,11 @@ impl PlayPlan {
             return None;
         }
         let now = self.game_time();
+        // `UseBonemeal.checkExtraStartConditions`: раз в 10 тиков, сессии
+        // не чаще 160 тиков.
+        if v.work_goal == WorkGoal::UseBonemeal && !bonemeal_ready(now, v.last_bonemeal) {
+            return None;
+        }
         if now < v.farm_cooldown {
             return None;
         }
@@ -4257,10 +4270,6 @@ impl PlayPlan {
     fn farm_action(&self, v: &mut Villager, p: [i32; 3]) {
         let Some(state) = self.block(p) else { return };
         let name = self.state_name(state);
-        let below = self
-            .block([p[0], p[1] - 1, p[2]])
-            .map(|s| self.state_name(s))
-            .unwrap_or("");
         if let Some(max) = Self::crop_max_age(name) {
             let age = self
                 .survival
@@ -4275,6 +4284,8 @@ impl PlayPlan {
                 }
                 self.break_drops(p);
                 self.set_block(p, 0);
+                // `HarvestFarmland.tick`: сразу после сбора — посадка семян.
+                self.plant_crop(v, p);
                 // `destroyBlock(..., drop)`: настоящая block
                 // loot-таблица (`minecraft:blocks/wheat` и т. п.).
                 let short = name.strip_prefix("minecraft:").unwrap_or(name);
@@ -4324,29 +4335,51 @@ impl PlayPlan {
             }
             return;
         }
-        if name.ends_with(":air")
-            && below.ends_with("farmland")
-            && v.work_goal == WorkGoal::Harvest
-            && let Some((seed, crop)) = self.plantable_seed(v)
-            && let Some(block) = self.survival.placement.default_state(crop)
-            && self.take_item(v, seed)
-        {
-            self.set_block(p, block);
-            self.play_sound(
-                None,
-                "minecraft:item.crop.plant",
-                crate::sounds::BLOCKS,
-                [p[0] as f64 + 0.5, p[1] as f64 + 0.5, p[2] as f64 + 0.5],
-                1.0,
-                1.0,
-            );
+        if v.work_goal == WorkGoal::Harvest && self.plant_crop(v, p) {
             self.finish_farm_action(v);
         }
+    }
+
+    /// `HarvestFarmland.tick`: посадить `#villager_plantable_seeds` в воздух
+    /// над грядкой (сразу после сбора или как цель). `true`, если посадил.
+    fn plant_crop(&self, v: &mut Villager, p: [i32; 3]) -> bool {
+        let air = self
+            .block(p)
+            .is_some_and(|s| self.state_name(s).ends_with(":air"));
+        let farmland = self
+            .block([p[0], p[1] - 1, p[2]])
+            .is_some_and(|s| self.state_name(s).ends_with("farmland"));
+        if !air || !farmland {
+            return false;
+        }
+        let Some((seed, crop)) = self.plantable_seed(v) else {
+            return false;
+        };
+        let Some(block) = self.survival.placement.default_state(crop) else {
+            return false;
+        };
+        if !self.take_item(v, seed) {
+            return false;
+        }
+        self.set_block(p, block);
+        self.play_sound(
+            None,
+            "minecraft:item.crop.plant",
+            crate::sounds::BLOCKS,
+            [p[0] as f64 + 0.5, p[1] as f64 + 0.5, p[2] as f64 + 0.5],
+            1.0,
+            1.0,
+        );
+        true
     }
 
     /// Конец одного действия `HarvestFarmland` (200 тиков) или
     /// `UseBonemeal` (80 тиков), затем пауза 200/160.
     fn finish_farm_action(&self, v: &mut Villager) {
+        if v.work_goal == WorkGoal::UseBonemeal {
+            // `UseBonemeal.setCurrentCropAsTarget`: `lastBonemealingSession`.
+            v.last_bonemeal = self.game_time();
+        }
         v.farm_actions_left -= 1;
         if v.farm_actions_left <= 0 {
             v.farm_actions_left = 0;
@@ -5640,6 +5673,7 @@ impl PlayPlan {
             airborne: false,
             farm_target: None,
             farm_cooldown: 0,
+            last_bonemeal: 0,
             cat_target: None,
             cat_timer: 0,
             work_goal: WorkGoal::WorkAtPoi,
@@ -6977,6 +7011,7 @@ impl PlayPlan {
             airborne: false,
             farm_target: None,
             farm_cooldown: 0,
+            last_bonemeal: 0,
             cat_target: None,
             cat_timer: 0,
             work_goal: WorkGoal::WorkAtPoi,
@@ -7342,6 +7377,7 @@ mod tests {
             airborne: false,
             farm_target: None,
             farm_cooldown: 0,
+            last_bonemeal: 0,
             cat_target: None,
             cat_timer: 0,
             work_goal: WorkGoal::WorkAtPoi,
@@ -7441,6 +7477,16 @@ mod tests {
         assert_eq!(digest_food(12), 0);
         assert_eq!(digest_food(20), 8);
         assert_eq!(digest_food(0), -12);
+    }
+
+    #[test]
+    fn bonemeal_sessions_every_tenth_tick_and_160_cooldown() {
+        // `UseBonemeal.checkExtraStartConditions`.
+        assert!(!bonemeal_ready(11, 0));
+        assert!(bonemeal_ready(10, 0));
+        assert!(bonemeal_ready(100, 0));
+        assert!(!bonemeal_ready(160, 10));
+        assert!(bonemeal_ready(170, 10));
     }
 
     #[test]
