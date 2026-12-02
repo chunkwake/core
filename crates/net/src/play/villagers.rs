@@ -517,6 +517,11 @@ fn bonemeal_ready(now: i64, last_session: i64) -> bool {
     now % 10 == 0 && (last_session == 0 || last_session + 160 <= now)
 }
 
+/// Скорость `WalkTarget`: у поведения своя, иначе общая 0.14.
+fn walk_speed(move_speed: f64) -> f64 {
+    if move_speed > 0.0 { move_speed } else { 0.14 }
+}
+
 /// `SetRaidStatus`/`ResetRaidStatus`: `getRandom().nextInt(20) == 0`.
 fn brain_roll_20(roll: u32) -> bool {
     roll.is_multiple_of(20)
@@ -1260,6 +1265,8 @@ pub struct Villager {
     pub home: Option<[i32; 3]>,
     /// Точка, к которой идёт житель (`WalkTarget`).
     pub move_target: Option<[f64; 3]>,
+    /// Скорость `WalkTarget` (0.0 — общая 0.14).
+    pub move_speed: f64,
     /// Последняя отправленная позиция (`VecDeltaCodec`).
     pub sent_pos: [i64; 3],
     /// `NoAI`: пробы и датапаки отключают мозг.
@@ -1869,6 +1876,7 @@ impl PlayPlan {
                 v.potential_job_site = None;
                 v.potential_job_since = 0;
                 v.move_target = None;
+                v.move_speed = 0.0;
             }
             if let Some(v) = villagers.get_mut(&receiver) {
                 v.potential_job_site = Some(site);
@@ -1939,6 +1947,7 @@ impl PlayPlan {
             v.meeting_point = None;
         }
         v.move_target = None;
+        v.move_speed = 0.0;
         v.nav_path.clear();
         v.nav_goal = None;
     }
@@ -2437,6 +2446,7 @@ impl PlayPlan {
             head[2] as f64 + 0.5,
         ];
         v.move_target = None;
+        v.move_speed = 0.0;
         v.sent_pos = play::quantize(v.pos);
         self.hub.send(
             None,
@@ -2474,6 +2484,7 @@ impl PlayPlan {
         v.pose = 0;
         v.sent_pos = play::quantize(v.pos);
         v.move_target = None;
+        v.move_speed = 0.0;
         self.hub.send(
             None,
             play::entity_meta(self.ids.set_entity_data, id, &[(6, play::Meta::Pose(0))]),
@@ -2535,6 +2546,7 @@ impl PlayPlan {
                 return self.walk_step(v, target, 0.21);
             }
             v.move_target = None;
+            v.move_speed = 0.0;
             return None;
         }
         if v.hurt_until != 0 {
@@ -2601,9 +2613,8 @@ impl PlayPlan {
                 v.cant_reach_target = Some(cell);
                 v.cant_reach_since = 0;
             }
-            // `GiveGiftToHero`: `setWalkAndLookTargetMemories(…, 0.5, 5)`.
-            let speed = if v.gift_wait.is_some() { 0.5 } else { 0.14 };
-            if let Some(step) = self.walk_step(v, target, speed) {
+            // Скорость из `WalkTarget` (у поведения своя, иначе 0.14).
+            if let Some(step) = self.walk_step(v, target, walk_speed(v.move_speed)) {
                 return Some(step);
             }
             // `MoveToTargetSink.stop`: цель достигнута или путь застрял.
@@ -2637,16 +2648,19 @@ impl PlayPlan {
                 // Старая цель не достигнута; фолбэк мог поставить новую.
                 if v.move_target == Some(target) {
                     v.move_target = None;
+                    v.move_speed = 0.0;
                 }
             } else {
                 v.cant_reach_since = 0;
                 v.move_target = None;
+                v.move_speed = 0.0;
             }
         }
         // `RunOne` work-пакета: действия выбираются по весам, а ветка
         // завершается по факту (дошёл/собрал), затем перевыбор.
-        // `SetWalkTargetFromBlockMemory(JOB_SITE, 0.4, 9, 100, 1200)`:
-        // приоритет 2 — пока до работы больше 9 блоков, житель только идёт.
+        // `SetWalkTargetFromBlockMemory(JOB_SITE, 0.5, 9, 100, 1200)`:
+        // приоритет 2 — пока до работы больше 9 блоков, житель только идёт
+        // (close 9, максимум 100, 1200 тиков до отказа).
         if v.activity == Activity::Work
             && v.move_target.is_none()
             && let Some(site) = v.job_site
@@ -2654,8 +2668,11 @@ impl PlayPlan {
             let d = (site[0] - v.pos[0].floor() as i32).abs()
                 + (site[1] - v.pos[1].floor() as i32).abs()
                 + (site[2] - v.pos[2].floor() as i32).abs();
-            if d > 9 {
-                v.move_target = self.stand_near(site, v.pos);
+            if d > 9
+                && let Some(target) = self.stand_near(site, v.pos)
+            {
+                v.move_target = Some(target);
+                v.move_speed = 0.5;
             }
         }
         if v.activity == Activity::Work {
@@ -2775,7 +2792,10 @@ impl PlayPlan {
                     } else if v.move_target.is_none()
                         && poi_stroll_ready(dist, 100.0, v.stroll_cooldown, now)
                     {
-                        v.move_target = self.stand_near(site, v.pos);
+                        if let Some(target) = self.stand_near(site, v.pos) {
+                            v.move_target = Some(target);
+                            v.move_speed = 0.5;
+                        }
                         v.stroll_cooldown = now + 80;
                         v.goal_timer = 0;
                     }
@@ -3735,6 +3755,7 @@ impl PlayPlan {
                 // `LocateHidingPlace`: стереть WALK_TARGET/PATH/LOOK_TARGET/
                 // BREED_TARGET/INTERACTION_TARGET, HIDING_PLACE = место.
                 v.move_target = None;
+                v.move_speed = 0.0;
                 v.nav_path.clear();
                 v.nav_goal = None;
                 v.look_at = None;
@@ -3761,6 +3782,7 @@ impl PlayPlan {
             let yaw = look_yaw(v.pos, center);
             v.yaw = yaw;
             v.move_target = None;
+            v.move_speed = 0.0;
             return Some((v.pos, yaw));
         }
         let target = self.stand_near(hiding, v.pos)?;
@@ -3806,6 +3828,7 @@ impl PlayPlan {
                     }
                 }
                 v.move_target = None;
+                v.move_speed = 0.0;
                 if !celebrating {
                     return Some((v.pos, v.yaw));
                 }
@@ -3855,6 +3878,7 @@ impl PlayPlan {
                     let yaw = look_yaw(v.pos, center);
                     v.yaw = yaw;
                     v.move_target = None;
+                    v.move_speed = 0.0;
                     return Some((v.pos, yaw));
                 }
                 let target = self.stand_near(bell, v.pos)?;
@@ -5029,6 +5053,7 @@ impl PlayPlan {
             }
         }
         v.move_target = None;
+        v.move_speed = 0.0;
         let yaw = look_yaw(v.pos, player);
         v.yaw = yaw;
         Some((v.pos, yaw))
@@ -5243,6 +5268,7 @@ impl PlayPlan {
         let dist = (dx * dx + dz * dz).sqrt();
         if dist < 0.8 {
             v.move_target = None;
+            v.move_speed = 0.0;
             v.path_from = None;
             v.path_to = None;
             v.nav_path.clear();
@@ -5322,6 +5348,7 @@ impl PlayPlan {
         let dist = (dx * dx + dz * dz).sqrt();
         if dist < 0.8 {
             v.move_target = None;
+            v.move_speed = 0.0;
             v.path_from = None;
             v.path_to = None;
             return None;
@@ -5418,12 +5445,8 @@ impl PlayPlan {
                 v.potential_job_since = 0;
                 return None;
             };
-            let center = [
-                f64::from(site[0]) + 0.5,
-                f64::from(site[1]),
-                f64::from(site[2]) + 0.5,
-            ];
-            if crate::mobs::dist2(v.pos, center) <= 2.0 * 2.0 {
+            // `AssignProfessionFromJobSite`: `closerToCenterThan(position, 2.0)`.
+            if closer_to_center_than(v.pos, site, 2.0) {
                 self.claim_poi(site, id);
                 v.job_site = Some(site);
                 v.potential_job_site = None;
@@ -5441,7 +5464,10 @@ impl PlayPlan {
                 }
                 return None;
             }
-            v.move_target = self.stand_near(site, v.pos);
+            if let Some(target) = self.stand_near(site, v.pos) {
+                v.move_target = Some(target);
+                v.move_speed = 0.5;
+            }
             return None;
         }
         let mut reset_profession = false;
@@ -5503,7 +5529,10 @@ impl PlayPlan {
             self.claim_poi(site, id);
             v.potential_job_site = Some(site);
             v.potential_job_since = now;
-            v.move_target = self.stand_near(site, v.pos);
+            if let Some(target) = self.stand_near(site, v.pos) {
+                v.move_target = Some(target);
+                v.move_speed = 0.5;
+            }
             return None;
         }
         if reset_profession {
@@ -5645,6 +5674,7 @@ impl PlayPlan {
             activity: Activity::Idle,
             home: None,
             move_target: None,
+            move_speed: 0.0,
             sent_pos: play::quantize(pos),
             no_ai: false,
             wander_timer: 0,
@@ -6071,6 +6101,7 @@ impl PlayPlan {
                         v.raid_phase = phase;
                         v.hiding_place = None;
                         v.move_target = None;
+                        v.move_speed = 0.0;
                         if phase == RaidPhase::None {
                             v.bell_hide_until = 0;
                         }
@@ -6088,6 +6119,7 @@ impl PlayPlan {
                     v.hiding_place = None;
                     v.bell_hide_until = 0;
                     v.move_target = None;
+                    v.move_speed = 0.0;
                     v.celebrate_until = 0;
                 }
             }
@@ -6117,6 +6149,7 @@ impl PlayPlan {
             if v.activity != activity {
                 v.activity = activity;
                 v.move_target = None;
+                v.move_speed = 0.0;
                 v.wander_timer = 0;
                 v.meeting_point = None;
                 v.interaction_target = None;
@@ -6218,6 +6251,7 @@ impl PlayPlan {
                             ];
                             if block_closer_than(feet, hero_cell, 5.0) {
                                 v.move_target = None;
+                                v.move_speed = 0.0;
                                 if wait <= 80 {
                                     gifts.push((v.pos, hero_pos, v.profession.clone()));
                                     v.gift_timer = 600 + (rand::random::<u32>() % 6001) as i32;
@@ -6230,8 +6264,10 @@ impl PlayPlan {
                                 v.gift_wait = None;
                                 v.gift_timer = 600 + (rand::random::<u32>() % 6001) as i32;
                                 v.move_target = None;
+                                v.move_speed = 0.0;
                             } else {
                                 v.move_target = Some([hero_pos[0], v.pos[1], hero_pos[2]]);
+                                v.move_speed = 0.5;
                                 v.gift_wait = Some(wait - 1);
                             }
                         } else if v.gift_timer > 0 {
@@ -6983,6 +7019,7 @@ impl PlayPlan {
             activity: Activity::Idle,
             home: None,
             move_target: None,
+            move_speed: 0.0,
             sent_pos: play::quantize([nums[0], nums[1], nums[2]]),
             no_ai: false,
             wander_timer: 0,
@@ -7349,6 +7386,7 @@ mod tests {
             activity: Activity::Idle,
             home: None,
             move_target: None,
+            move_speed: 0.0,
             sent_pos: [0; 3],
             no_ai: false,
             wander_timer: 0,
@@ -7477,6 +7515,13 @@ mod tests {
         assert_eq!(digest_food(12), 0);
         assert_eq!(digest_food(20), 8);
         assert_eq!(digest_food(0), -12);
+    }
+
+    #[test]
+    fn walk_speed_uses_behavior_value_or_default() {
+        assert!((walk_speed(0.0) - 0.14).abs() < 1e-9);
+        assert!((walk_speed(0.5) - 0.5).abs() < 1e-9);
+        assert!((walk_speed(0.75) - 0.75).abs() < 1e-9);
     }
 
     #[test]
