@@ -649,6 +649,12 @@ fn sensor_near(a: [f64; 3], b: [f64; 3]) -> bool {
     (a[0] - b[0]).abs() <= 16.0 && (a[1] - b[1]).abs() <= 16.0 && (a[2] - b[2]).abs() <= 16.0
 }
 
+/// `BehaviorUtils.targetIsValid`: цель в `NEAREST_VISIBLE_LIVING_ENTITIES`
+/// (бокс 16) и видима (`entityIsVisible`).
+fn trade_target_visible(from: [f64; 3], to: [f64; 3], visible: bool) -> bool {
+    sensor_near(from, to) && visible
+}
+
 /// `SetRaidStatus`/`ResetRaidStatus`: `getRandom().nextInt(20) == 0`.
 fn brain_roll_20(roll: u32) -> bool {
     roll.is_multiple_of(20)
@@ -3582,14 +3588,15 @@ impl PlayPlan {
         }
     }
 
-    /// `TradeWithVillager.figureOutWhatIAmWillingToTrade`: пересечение
-    /// `requestedItems` обоих жителей.
-    fn shared_requested_items(self_prof: &str, other_prof: &str) -> Vec<&'static str> {
+    /// `TradeWithVillager.figureOutWhatIAmWillingToTrade`: `requestedItems`
+    /// собеседника **минус** собственные (self отдаёт то, что нужно другому,
+    /// но не ему самому).
+    fn willing_to_trade(self_prof: &str, other_prof: &str) -> Vec<&'static str> {
         let mine = Self::requested_items(self_prof);
         Self::requested_items(other_prof)
             .iter()
             .copied()
-            .filter(|name| mine.contains(name))
+            .filter(|name| !mine.contains(name))
             .collect()
     }
 
@@ -3665,8 +3672,8 @@ impl PlayPlan {
                 }
             }
         }
-        // `figureOutWhatIAmWillingToTrade`: только общие requestedItems.
-        let wanted = Self::shared_requested_items(&v.profession, target_profession);
+        // `figureOutWhatIAmWillingToTrade`: requestedItems собеседника минус свои.
+        let wanted = Self::willing_to_trade(&v.profession, target_profession);
         if !wanted.is_empty() {
             self.throw_half_stack(v, target, |item| {
                 wanted.iter().any(|name| self.item_id(name) == Some(item))
@@ -5507,7 +5514,9 @@ impl PlayPlan {
                 v.interaction_target = None;
                 return None;
             };
-            if !self.has_line_of_sight(v.pos, *pos) {
+            // `BehaviorUtils.targetIsValid`: цель должна оставаться в
+            // `NEAREST_VISIBLE_LIVING_ENTITIES` (бокс 16 + видимость).
+            if !trade_target_visible(v.pos, *pos, self.has_line_of_sight(v.pos, *pos)) {
                 v.interaction_target = None;
                 return None;
             }
@@ -8642,6 +8651,15 @@ mod tests {
     }
 
     #[test]
+    fn trade_target_must_stay_visible_in_sensor_box() {
+        let from = [0.0, 64.0, 0.0];
+        // `NEAREST_VISIBLE_LIVING_ENTITIES`: бокс 16 и видимость.
+        assert!(trade_target_visible(from, [0.0, 64.0, 16.0], true));
+        assert!(!trade_target_visible(from, [0.0, 64.0, 16.1], true));
+        assert!(!trade_target_visible(from, [0.0, 64.0, 0.0], false));
+    }
+
+    #[test]
     fn poi_competitor_uses_sensor_box() {
         // `NearestLivingEntitySensor`: `FOLLOW_RANGE = 16` по всем осям.
         let a = [0.0, 64.0, 0.0];
@@ -8664,19 +8682,17 @@ mod tests {
     }
 
     #[test]
-    fn trade_with_villager_uses_shared_requested_items() {
-        // `figureOutWhatIAmWillingToTrade`: пересечение, а не разность.
+    fn trade_with_villager_gives_other_requested_items() {
+        // `figureOutWhatIAmWillingToTrade` = other.requestedItems \ self.requestedItems.
         let farmer = PlayPlan::requested_items("minecraft:farmer");
         assert!(!farmer.is_empty());
+        // Фермер не отдаёт то, что просит сам.
+        assert!(PlayPlan::willing_to_trade("minecraft:farmer", "minecraft:farmer").is_empty());
+        assert!(PlayPlan::willing_to_trade("minecraft:farmer", "minecraft:librarian").is_empty());
+        // Не-фермер отдаёт фермеру его requestedItems.
         assert_eq!(
-            PlayPlan::shared_requested_items("minecraft:farmer", "minecraft:farmer"),
+            PlayPlan::willing_to_trade("minecraft:librarian", "minecraft:farmer"),
             farmer.to_vec()
-        );
-        assert!(
-            PlayPlan::shared_requested_items("minecraft:farmer", "minecraft:librarian").is_empty()
-        );
-        assert!(
-            PlayPlan::shared_requested_items("minecraft:librarian", "minecraft:farmer").is_empty()
         );
     }
 
