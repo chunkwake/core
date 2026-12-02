@@ -558,6 +558,12 @@ fn walk_speed(move_speed: f64) -> f64 {
     if move_speed > 0.0 { move_speed } else { 0.14 }
 }
 
+/// `AcquirePoi.checkExtraStartConditions`: `requiresFreeTicket && isBaby`
+/// — младенец не занимает точку с билетом (работа/встреча).
+fn acquire_poi_allowed(requires_free_ticket: bool, is_baby: bool) -> bool {
+    !(requires_free_ticket && is_baby)
+}
+
 /// `SetRaidStatus`/`ResetRaidStatus`: `getRandom().nextInt(20) == 0`.
 fn brain_roll_20(roll: u32) -> bool {
     roll.is_multiple_of(20)
@@ -1917,7 +1923,9 @@ impl PlayPlan {
             if let Some(v) = villagers.get_mut(&receiver) {
                 v.potential_job_site = Some(site);
                 v.potential_job_since = now;
+                // `setWalkAndLookTargetMemories(other, pos, 0.5, 1)`.
                 v.move_target = Some(target);
+                v.move_speed = 0.5;
             }
         }
     }
@@ -2173,12 +2181,41 @@ impl PlayPlan {
             v.pos[1].floor() as i32,
             v.pos[2].floor() as i32,
         ];
-        if let Some(bed) = self.free_poi(&types, origin, 48) {
+        // `AcquirePoi(HOME, …, requiresFreeTicket = false)`: до 5 ближайших
+        // свободных кроватей, достижимость через `findPathToPois`.
+        let now = self.game_time();
+        v.failed_homes.retain(|_, until| *until > now);
+        let mut checked = 0;
+        for bed in self.free_poi_candidates(&types, origin, 48) {
+            if v.failed_homes.contains_key(&bed) {
+                continue;
+            }
+            let reachable = self.stand_near(bed, v.pos).is_some_and(|target| {
+                find_path(
+                    origin,
+                    [
+                        target[0].floor() as i32,
+                        target[1].floor() as i32,
+                        target[2].floor() as i32,
+                    ],
+                    |p| self.nav_passable(p),
+                )
+                .is_some()
+            });
+            if !reachable {
+                v.failed_homes.insert(bed, now + 40);
+                checked += 1;
+                if checked >= 5 {
+                    break;
+                }
+                continue;
+            }
             self.claim_poi(bed, id);
             v.home = Some(bed);
             // `AcquirePoi(HOME, …, Optional.of((byte)14))`: HAPPY_VILLAGER.
             self.hub
                 .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
+            break;
         }
     }
 
@@ -5452,6 +5489,10 @@ impl PlayPlan {
         if v.trader != TraderKind::Villager {
             return None;
         }
+        // `AcquirePoi(..., requiresFreeTicket = true)`: младенец работу не берёт.
+        if !acquire_poi_allowed(true, v.age < 0) {
+            return None;
+        }
         if let Some(site) = v.job_site {
             // `ValidateNearbyPoi(JOB_SITE)`: дальше 16 — память не трогаем;
             // POI исчез/сменил тип — стираем memory, освобождаем claim и
@@ -8002,6 +8043,15 @@ mod tests {
         assert!(cant_reach_expired(100, 1301, 1200));
         assert!(!cant_reach_expired(100, 300, 200));
         assert!(cant_reach_expired(100, 301, 200));
+    }
+
+    #[test]
+    fn acquire_poi_blocks_babies_only_with_ticket() {
+        // `AcquirePoi`: `requiresFreeTicket && isBaby` → отказ.
+        assert!(acquire_poi_allowed(false, true));
+        assert!(!acquire_poi_allowed(true, true));
+        assert!(acquire_poi_allowed(true, false));
+        assert!(acquire_poi_allowed(false, false));
     }
 
     #[test]
