@@ -403,15 +403,22 @@ fn potential_job_expired(since: i64, now: i64) -> bool {
     since > 0 && now.saturating_sub(since) >= 1200
 }
 
-/// `YieldJobSite.nearbyWantsJobsite`: безработный сосед готов принять
-/// потенциальную точку, если у него ещё нет ни job, ни potential.
-fn can_receive_potential_job(
-    profession: &str,
-    has_job: bool,
+/// `YieldJobSite.nearbyWantsJobsite`: получатель — без `POTENTIAL_JOB_SITE`,
+/// его профессия принимает тип точки; если у него нет `JOB_SITE` — нужен
+/// достижимый путь (`canReachPos`), иначе `JOB_SITE` должен совпадать.
+fn receiver_wants_jobsite(
+    profession_accepts: bool,
     has_potential: bool,
-    site_matches: bool,
+    receiver_job_site: Option<[i32; 3]>,
+    site: [i32; 3],
+    reachable: bool,
 ) -> bool {
-    profession != "minecraft:none" && !has_job && !has_potential && site_matches
+    !has_potential
+        && profession_accepts
+        && match receiver_job_site {
+            None => reachable,
+            Some(pos) => pos == site,
+        }
 }
 
 /// `WorkAtComposter.makeBread`: до 3 хлебов из 3 пшеницы, если хлеба ≤ 36.
@@ -848,6 +855,8 @@ type VillagerPath = (i32, [f64; 3], [i32; 3], [i32; 3]);
 type VillagerProfile = (i32, String, bool);
 /// `PoiCompetitorScan`: id, рабочая точка, профессия, Xp, позиция.
 type PoiCompetitor = (i32, [i32; 3], String, i32, [f64; 3]);
+/// `YieldJobSite`: дающий, получатель, точка, новая цель ходьбы (если нужна).
+type JobYield = (i32, i32, [i32; 3], Option<[f64; 3]>);
 
 /// Отправка движения жителя: id, позиция, yaw, прошлая позиция, on_ground.
 type VillagerMove = (i32, [f64; 3], f32, [i64; 3], bool);
@@ -1979,13 +1988,17 @@ impl PlayPlan {
             .copied()
     }
 
-    /// `YieldJobSite`: безработный житель с `POTENTIAL_JOB_SITE` уступает
-    /// точку подходящему безработному соседу и передаёт ему цель ходьбы.
+    /// `YieldJobSite`: безработный взрослый с `POTENTIAL_JOB_SITE` уступает
+    /// точку ближайшему подходящему соседу (по `NEAREST_LIVING_ENTITIES`) и
+    /// передаёт ему цель ходьбы; если у соседа уже есть `JOB_SITE` на этой
+    /// точке — только освобождает свою память.
     fn yield_potential_jobsites(&self) {
         let now = self.game_time();
         let mut villagers = self.sim().villagers.lock().unwrap();
         let ids: Vec<i32> = villagers.keys().copied().collect();
-        let mut transfers: Vec<(i32, i32, [i32; 3], [f64; 3])> = Vec::new();
+        // (giver, receiver, site, Option<target>): `None` — получателю не нужен
+        // новый walk target (у него уже `JOB_SITE` на этой точке).
+        let mut transfers: Vec<JobYield> = Vec::new();
         for id in ids {
             let Some(current) = villagers.get(&id) else {
                 continue;
@@ -1993,6 +2006,7 @@ impl PlayPlan {
             if current.age < 0
                 || current.trader != TraderKind::Villager
                 || current.profession != "minecraft:none"
+                || current.job_site.is_some()
             {
                 continue;
             }
@@ -2005,49 +2019,67 @@ impl PlayPlan {
             else {
                 continue;
             };
+            // `NEAREST_LIVING_ENTITIES` отсортирован по дистанции — берём
+            // первого (ближайшего) подходящего.
+            let mut candidates: Vec<(i32, f64)> = villagers
+                .iter()
+                .filter(|(oid, other)| {
+                    **oid != id
+                        && other.age >= 0
+                        && other.trader == TraderKind::Villager
+                        && sensor_near(current.pos, other.pos)
+                })
+                .map(|(oid, other)| (*oid, crate::mobs::dist2(current.pos, other.pos)))
+                .collect();
+            candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
             let mut receiver = None;
-            for (&oid, other) in villagers.iter() {
-                // `NEAREST_LIVING_ENTITIES` — только соседи в боксе 16.
-                if oid == id
-                    || other.age < 0
-                    || other.trader != TraderKind::Villager
-                    || !sensor_near(current.pos, other.pos)
-                {
-                    continue;
-                }
-                let matches = poi::query(&self.poi_tags, &other.profession)
-                    .is_some_and(|types| types.contains(kind));
-                if !can_receive_potential_job(
-                    &other.profession,
-                    other.job_site.is_some(),
-                    other.potential_job_site.is_some(),
-                    matches,
-                ) {
-                    continue;
-                }
-                let origin = [
-                    other.pos[0].floor() as i32,
-                    other.pos[1].floor() as i32,
-                    other.pos[2].floor() as i32,
-                ];
-                let Some(target) = self.stand_near(site, other.pos) else {
+            for (oid, _) in candidates {
+                let Some(other) = villagers.get(&oid) else {
                     continue;
                 };
-                if find_path(
-                    origin,
-                    [
-                        target[0].floor() as i32,
-                        target[1].floor() as i32,
-                        target[2].floor() as i32,
-                    ],
-                    |p| self.nav_passable(p),
-                )
-                .is_none()
-                {
+                let accepts = poi::query(&self.poi_tags, &other.profession)
+                    .is_some_and(|types| types.contains(kind));
+                if other.potential_job_site.is_some() || !accepts {
                     continue;
                 }
-                receiver = Some((oid, target));
-                break;
+                // `canReachPos` вычисляется только когда у получателя нет
+                // `JOB_SITE`; при совпадающем `JOB_SITE` путь не нужен.
+                let target = if other.job_site.is_none() {
+                    let origin = [
+                        other.pos[0].floor() as i32,
+                        other.pos[1].floor() as i32,
+                        other.pos[2].floor() as i32,
+                    ];
+                    let Some(t) = self.stand_near(site, other.pos) else {
+                        continue;
+                    };
+                    let reachable = find_path(
+                        origin,
+                        [
+                            t[0].floor() as i32,
+                            t[1].floor() as i32,
+                            t[2].floor() as i32,
+                        ],
+                        |p| self.nav_passable(p),
+                    )
+                    .is_some();
+                    if !reachable {
+                        continue;
+                    }
+                    Some(t)
+                } else {
+                    None
+                };
+                if receiver_wants_jobsite(
+                    accepts,
+                    other.potential_job_site.is_some(),
+                    other.job_site,
+                    site,
+                    target.is_some(),
+                ) {
+                    receiver = Some((oid, target));
+                    break;
+                }
             }
             if let Some((oid, target)) = receiver {
                 transfers.push((id, oid, site, target));
@@ -2058,10 +2090,14 @@ impl PlayPlan {
             if let Some(v) = villagers.get_mut(&giver) {
                 v.potential_job_site = None;
                 v.potential_job_since = 0;
+                // `stop`: `eraseMemory(WALK_TARGET/LOOK_TARGET)`.
                 v.move_target = None;
                 v.move_speed = 0.0;
+                v.look_at = None;
             }
-            if let Some(v) = villagers.get_mut(&receiver) {
+            if let Some(target) = target
+                && let Some(v) = villagers.get_mut(&receiver)
+            {
                 v.potential_job_site = Some(site);
                 v.potential_job_since = now;
                 // `setWalkAndLookTargetMemories(other, pos, 0.5, 1)`.
@@ -8020,35 +8056,24 @@ mod tests {
 
     #[test]
     fn yield_jobsite_only_to_free_professional_neighbor() {
-        assert!(can_receive_potential_job(
-            "minecraft:farmer",
-            false,
-            false,
-            true
-        ));
-        assert!(!can_receive_potential_job(
-            "minecraft:none",
-            false,
-            false,
-            true
-        ));
-        assert!(!can_receive_potential_job(
-            "minecraft:farmer",
+        let site = [10, 64, 10];
+        // Профессия принимает точку, нет potential/job, путь есть.
+        assert!(receiver_wants_jobsite(true, false, None, site, true));
+        // Профессия не принимает тип точки.
+        assert!(!receiver_wants_jobsite(false, false, None, site, true));
+        // У получателя уже есть POTENTIAL_JOB_SITE.
+        assert!(!receiver_wants_jobsite(true, true, None, site, true));
+        // Нет job, но путь недостижим.
+        assert!(!receiver_wants_jobsite(true, false, None, site, false));
+        // `JOB_SITE` совпадает с точкой — достаточно (путь не нужен).
+        assert!(receiver_wants_jobsite(true, false, Some(site), site, false));
+        // `JOB_SITE` другой — не подходит.
+        assert!(!receiver_wants_jobsite(
             true,
             false,
+            Some([0, 64, 0]),
+            site,
             true
-        ));
-        assert!(!can_receive_potential_job(
-            "minecraft:farmer",
-            false,
-            true,
-            true
-        ));
-        assert!(!can_receive_potential_job(
-            "minecraft:farmer",
-            false,
-            false,
-            false
         ));
     }
 
