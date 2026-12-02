@@ -234,10 +234,46 @@ fn find_path(
     None
 }
 
-/// `CANT_REACH_WALK_TARGET_SINCE` держится 1000 тиков, затем память
-/// освобождается (`SetWalkTargetFromBlockMemory`).
-fn cant_reach_expired(since: i64, now: i64) -> bool {
-    since > 0 && now.saturating_sub(since) >= 1000
+/// `SetWalkTargetFromBlockMemory`: `gameTime - CANT_REACH_SINCE >
+/// maxTimeToReach` — память освобождается.
+fn cant_reach_expired(since: i64, now: i64, max_time: i64) -> bool {
+    since > 0 && now.saturating_sub(since) > max_time
+}
+
+/// Параметры `SetWalkTargetFromBlockMemory` для точки интереса:
+/// `maxDistance` (Манхэттен) и `maxTimeToReach`.
+#[derive(Clone, Copy)]
+struct WalkTargetParams {
+    max_distance: i32,
+    max_time: i64,
+}
+
+/// Параметры памяти по цели: JOB_SITE `(100, 1200)`, HOME `(150, 1200)`,
+/// MEETING_POINT `(150, 200)` из `VillagerGoalPackages` (`closeEnough`
+/// применяется самими поведениями при постановке цели).
+fn poi_walk_params(
+    job_site: Option<[i32; 3]>,
+    home: Option<[i32; 3]>,
+    meeting_point: Option<[i32; 3]>,
+    cell: [i32; 3],
+) -> Option<WalkTargetParams> {
+    let near = |p: [i32; 3]| {
+        (p[0] - cell[0]).abs() <= 2 && (p[1] - cell[1]).abs() <= 2 && (p[2] - cell[2]).abs() <= 2
+    };
+    let params = |max_distance, max_time| WalkTargetParams {
+        max_distance,
+        max_time,
+    };
+    if job_site.is_some_and(near) {
+        return Some(params(100, 1200));
+    }
+    if home.is_some_and(near) {
+        return Some(params(150, 1200));
+    }
+    if meeting_point.is_some_and(near) {
+        return Some(params(150, 200));
+    }
+    None
 }
 
 /// `DefaultRandomPos.getPosTowards`: до 1000 случайных точек в конусе
@@ -1950,6 +1986,8 @@ impl PlayPlan {
         v.move_speed = 0.0;
         v.nav_path.clear();
         v.nav_goal = None;
+        // `CANT_REACH_WALK_TARGET_SINCE = gameTime` после отказа.
+        v.cant_reach_since = self.game_time();
     }
 
     /// `PoiManager.getInRange`: ближайшая свободная точка нужных типов.
@@ -2625,19 +2663,31 @@ impl PlayPlan {
                 if v.cant_reach_since == 0 {
                     v.cant_reach_since = now;
                 }
-                // Как `SetWalkTargetFromBlockMemory`: далёкую или зависшую
-                // цель пробуем обойти случайной точкой в её сторону, и только
-                // если все 1000 точек не ближе — освобождаем POI.
-                let far = d2 > 9.0 * 9.0;
-                if far || cant_reach_expired(v.cant_reach_since, now) {
-                    if let Some(step) = self.fallback_walk_target(
-                        [
-                            v.pos[0].floor() as i32,
-                            v.pos[1].floor() as i32,
-                            v.pos[2].floor() as i32,
-                        ],
-                        cell,
-                    ) {
+                // `SetWalkTargetFromBlockMemory`: параметры памяти (JOB_SITE
+                // 9/100/1200, HOME 1/150/1200, MEETING 2/150/200); иначе
+                // общие 9 блоков и 1000 тиков.
+                let feet = [
+                    v.pos[0].floor() as i32,
+                    v.pos[1].floor() as i32,
+                    v.pos[2].floor() as i32,
+                ];
+                let params = poi_walk_params(v.job_site, v.home, v.meeting_point, cell);
+                let far = match params {
+                    Some(p) => {
+                        let manhattan = (feet[0] - cell[0]).abs()
+                            + (feet[1] - cell[1]).abs()
+                            + (feet[2] - cell[2]).abs();
+                        manhattan > p.max_distance
+                    }
+                    None => d2 > 9.0 * 9.0,
+                };
+                let max_time = params.map_or(1000, |p| p.max_time);
+                if cant_reach_expired(v.cant_reach_since, now, max_time) {
+                    // `SetWalkTargetFromBlockMemory`: по таймауту память
+                    // освобождается сразу, без случайного обхода.
+                    self.forget_unreachable(v, cell);
+                } else if far {
+                    if let Some(step) = self.fallback_walk_target(feet, cell) {
                         v.move_target = Some(step);
                         v.cant_reach_since = 0;
                         v.cant_reach_target = None;
@@ -7942,10 +7992,28 @@ mod tests {
 
     #[test]
     fn unreachable_walk_target_expires_after_1000_ticks() {
-        assert!(!cant_reach_expired(0, 5000));
-        assert!(!cant_reach_expired(100, 1099));
-        assert!(cant_reach_expired(100, 1100));
-        assert!(cant_reach_expired(100, 1101));
+        // `gameTime - since > maxTimeToReach` (по умолчанию 1000).
+        assert!(!cant_reach_expired(0, 5000, 1000));
+        assert!(!cant_reach_expired(100, 1099, 1000));
+        assert!(!cant_reach_expired(100, 1100, 1000));
+        assert!(cant_reach_expired(100, 1101, 1000));
+        // JOB_SITE/HOME — 1200, MEETING_POINT — 200.
+        assert!(!cant_reach_expired(100, 1300, 1200));
+        assert!(cant_reach_expired(100, 1301, 1200));
+        assert!(!cant_reach_expired(100, 300, 200));
+        assert!(cant_reach_expired(100, 301, 200));
+    }
+
+    #[test]
+    fn poi_walk_params_match_goal_packages() {
+        let site = [10, 64, 10];
+        let p = poi_walk_params(Some(site), None, None, [11, 64, 10]).expect("job site");
+        assert_eq!((p.max_distance, p.max_time), (100, 1200));
+        let p = poi_walk_params(None, Some(site), None, site).expect("home");
+        assert_eq!((p.max_distance, p.max_time), (150, 1200));
+        let p = poi_walk_params(None, None, Some(site), [10, 64, 11]).expect("bell");
+        assert_eq!((p.max_distance, p.max_time), (150, 200));
+        assert!(poi_walk_params(None, None, None, site).is_none());
     }
 
     #[test]
