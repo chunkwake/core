@@ -1611,8 +1611,29 @@ impl Villager {
     }
 }
 
-/// `GiveGiftToHero.getLootTableToThrow`: подарок по профессии.
-fn gift_table(profession: &str) -> String {
+/// `BehaviorUtils.throwItem`: `ItemEntity` появляется на `getEyeY() - 0.3`
+/// (рост глаз взрослого жителя 1.62).
+fn gift_throw_origin(pos: [f64; 3]) -> [f64; 3] {
+    [pos[0], pos[1] + 1.62 - 0.3, pos[2]]
+}
+
+/// `BehaviorUtils.throwItem`: `normalize(target - thrower.position()) * 0.3`.
+fn throw_item_velocity(from: [f64; 3], target: [f64; 3]) -> [f64; 3] {
+    let d = [
+        target[0] - from[0],
+        target[1] - from[1],
+        target[2] - from[2],
+    ];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-4);
+    [d[0] / len * 0.3, d[1] / len * 0.3, d[2] / len * 0.3]
+}
+
+/// `GiveGiftToHero.getLootTableToThrow`: подарок малышу, безработному или
+/// по профессии.
+fn gift_table(profession: &str, baby: bool) -> String {
+    if baby {
+        return "minecraft:gameplay/hero_of_the_village/baby_gift".to_owned();
+    }
     let short = profession.strip_prefix("minecraft:").unwrap_or(profession);
     if short == "none" {
         "minecraft:gameplay/hero_of_the_village/unemployed_gift".to_owned()
@@ -6345,18 +6366,18 @@ impl PlayPlan {
             .effects
             .get("minecraft:hero_of_the_village")
             .copied();
-        let heroes: Vec<[f64; 3]> = match hero_id {
+        let heroes: Vec<Uuid> = match hero_id {
             Some(id) => self
                 .live
                 .lock()
                 .unwrap()
-                .values()
-                .filter(|l| l.effects.iter().any(|e| e.id == id))
-                .map(|l| l.pos)
+                .iter()
+                .filter(|(_, l)| l.effects.iter().any(|e| e.id == id))
+                .map(|(uuid, _)| *uuid)
                 .collect(),
             None => Vec::new(),
         };
-        let mut gifts: Vec<([f64; 3], [f64; 3], String)> = Vec::new();
+        let mut gifts: Vec<([f64; 3], [f64; 3], String, bool)> = Vec::new();
         let mut golem_checks: Vec<(i32, usize)> = Vec::new();
         let mut zombie_hits: Vec<(i32, f32, Uuid, crate::mobs::Species, [f64; 3])> = Vec::new();
         for id in ids {
@@ -6624,16 +6645,19 @@ impl PlayPlan {
                 v.look_at = None;
             }
             if v.trader == TraderKind::Villager && trades_and_gifts_active(v.activity) {
-                // `GiveGiftToHero` → `NEAREST_VISIBLE_PLAYER` (сенсор 16),
-                // видимость проверяется отдельно.
-                let hero = heroes
+                // `NEAREST_VISIBLE_PLAYER` (`PlayerSensor`: FOLLOW_RANGE 16,
+                // видимость), затем `getNearestTargetableHero` = `filter(isHero)`.
+                // Важно: если ближайший видимый игрок не герой — подарка нет,
+                // даже когда другой герой виден дальше.
+                let hero = players
                     .iter()
-                    .filter(|p| crate::mobs::dist2(**p, v.pos) <= 16.0 * 16.0)
-                    .filter(|p| self.has_line_of_sight(v.pos, **p))
+                    .filter(|(_, pos, _)| crate::mobs::dist2(v.pos, *pos) <= 16.0 * 16.0)
+                    .filter(|(_, pos, _)| self.has_line_of_sight(v.pos, *pos))
                     .min_by(|a, b| {
-                        crate::mobs::dist2(**a, v.pos).total_cmp(&crate::mobs::dist2(**b, v.pos))
+                        crate::mobs::dist2(v.pos, a.1).total_cmp(&crate::mobs::dist2(v.pos, b.1))
                     })
-                    .copied();
+                    .filter(|(uuid, _, _)| heroes.contains(uuid))
+                    .map(|(_, pos, _)| *pos);
                 // `GiveGiftToHero`: Behavior с таймаутом 100 тиков; пока
                 // герой дальше 5 блоков, житель идёт к нему (0.5, close 5),
                 // смотрит на него и бросает подарок после 20 тиков.
@@ -6656,7 +6680,7 @@ impl PlayPlan {
                                 v.move_target = None;
                                 v.move_speed = 0.0;
                                 if wait <= 80 {
-                                    gifts.push((v.pos, hero_pos, v.profession.clone()));
+                                    gifts.push((v.pos, hero_pos, v.profession.clone(), v.age < 0));
                                     v.gift_timer = 600 + (rand::random::<u32>() % 6001) as i32;
                                     v.gift_wait = None;
                                 } else {
@@ -6726,8 +6750,8 @@ impl PlayPlan {
             self.hub.send(None, packet);
             self.mark_work();
         }
-        for (vpos, ppos, profession) in gifts {
-            let table = gift_table(&profession);
+        for (vpos, ppos, profession, baby) in gifts {
+            let table = gift_table(&profession, baby);
             let no_prop = |_: &str| None;
             let level = |_: &str| 0;
             let smelt = |_: &str| None;
@@ -6750,16 +6774,11 @@ impl PlayPlan {
                 let Some(extra) = self.loot_extra(&drop, Some(origin)) else {
                     continue;
                 };
-                let dx = ppos[0] - vpos[0];
-                let dy = ppos[1] + 1.0 - (vpos[1] + 1.2);
-                let dz = ppos[2] - vpos[2];
-                let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-4);
-                let vel = [dx / len * 0.3, dy / len * 0.3 + 0.1, dz / len * 0.3];
                 let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
                 stack.extra = extra;
                 self.drop_item(
-                    [vpos[0], vpos[1] + 1.2, vpos[2]],
-                    vel,
+                    gift_throw_origin(vpos),
+                    throw_item_velocity(vpos, ppos),
                     stack,
                     items::BLOCK_DELAY,
                 );
@@ -8119,6 +8138,20 @@ mod tests {
     }
 
     #[test]
+    fn gift_throw_uses_vanilla_item_physics() {
+        // `getEyeY() - 0.3` = `y + 1.62 - 0.3`.
+        let origin = gift_throw_origin([1.0, 64.0, 2.0]);
+        assert!((origin[0] - 1.0).abs() < 1e-9);
+        assert!((origin[1] - 65.32).abs() < 1e-9);
+        assert!((origin[2] - 2.0).abs() < 1e-9);
+        // `normalize(target - position) * 0.3`: (3, 0, 4) → len 5.
+        let vel = throw_item_velocity([0.0, 64.0, 0.0], [3.0, 64.0, 4.0]);
+        assert!((vel[0] - 0.18).abs() < 1e-9);
+        assert!(vel[1].abs() < 1e-9);
+        assert!((vel[2] - 0.24).abs() < 1e-9);
+    }
+
+    #[test]
     fn gifts_and_trades_only_in_work_meet_idle() {
         assert!(trades_and_gifts_active(Activity::Work));
         assert!(trades_and_gifts_active(Activity::Meet));
@@ -8969,12 +9002,17 @@ mod tests {
     #[test]
     fn gift_tables_match_professions() {
         assert_eq!(
-            gift_table("minecraft:farmer"),
+            gift_table("minecraft:farmer", false),
             "minecraft:gameplay/hero_of_the_village/farmer_gift"
         );
         assert_eq!(
-            gift_table("minecraft:none"),
+            gift_table("minecraft:none", false),
             "minecraft:gameplay/hero_of_the_village/unemployed_gift"
+        );
+        // `Villager.isBaby()` → `BuiltInLootTables.BABY_VILLAGER_GIFT`.
+        assert_eq!(
+            gift_table("minecraft:farmer", true),
+            "minecraft:gameplay/hero_of_the_village/baby_gift"
         );
     }
     use super::*;
