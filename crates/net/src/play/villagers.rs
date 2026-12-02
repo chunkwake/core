@@ -983,7 +983,8 @@ pub enum PoiValidation {
     EraseAndRelease,
 }
 
-/// `ValidateNearbyPoi`: дальше 16 — не трогаем; точка исчезла — стираем;
+/// `ValidateNearbyPoi`: дальше 16 — не трогаем; точка исчезла — стираем
+/// (без `release`, как в байткоде);
 /// занятая кровать не спящим жителем — стираем (и освобождаем, если в ней
 /// никто не спит).
 fn validate_poi(
@@ -998,7 +999,9 @@ fn validate_poi(
         return PoiValidation::Keep;
     }
     if !exists {
-        return PoiValidation::EraseAndRelease;
+        // Байткод: `memory.erase()` без `PoiManager.release`; claim снимается
+        // при изменении блока (`note_poi`).
+        return PoiValidation::Erase;
     }
     if bed_occupied && !self_sleeping {
         return if occupied_by_sleeper {
@@ -2421,7 +2424,9 @@ impl PlayPlan {
             if action == PoiValidation::Keep {
                 return;
             }
-            if action == PoiValidation::EraseAndRelease || !sleeper {
+            // `release` только для занятой кровати без спящего жителя;
+            // исчезнувший POI освобождается при изменении блока.
+            if action == PoiValidation::EraseAndRelease {
                 self.release_poi(home);
             }
             v.home = None;
@@ -8845,10 +8850,10 @@ mod tests {
 
     #[test]
     fn validate_job_and_meeting_poi_missing() {
-        // Потерянный POI в 16 блоках стирается и освобождается.
+        // Потерянный POI в 16 блоках стирается; claim снимает `note_poi`.
         assert_eq!(
             validate_poi(4.0, false, false, false, false),
-            PoiValidation::EraseAndRelease
+            PoiValidation::Erase
         );
         // Дальше 16 память не трогается даже при потере блока.
         assert_eq!(
@@ -8872,9 +8877,11 @@ mod tests {
             validate_poi(16.0 * 16.0, false, false, false, false),
             PoiValidation::Keep
         );
+        // `!exists`: только erase, без `PoiManager.release` (claim снимет
+        // изменение блока через `note_poi`).
         assert_eq!(
             validate_poi(4.0, false, false, false, false),
-            PoiValidation::EraseAndRelease
+            PoiValidation::Erase
         );
         assert_eq!(
             validate_poi(4.0, true, true, false, false),

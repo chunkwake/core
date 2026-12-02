@@ -1376,6 +1376,12 @@ fn eye_of(feet: [f64; 3]) -> [f64; 3] {
     [feet[0], feet[1] + 1.62, feet[2]]
 }
 
+/// `PoiManager`: occupancy сбрасывается при исчезновении/смене типа POI;
+/// смена `occupied` у кровати тип не меняет — claim сохраняется.
+fn poi_kind_changed(old: Option<&str>, new: Option<&str>) -> bool {
+    old != new
+}
+
 /// Текст чата или команды для журнала: перевод строки в сообщении клиента
 /// создавал бы поддельную запись лога. Сам текст команды не меняется.
 fn log_line(text: &str) -> String {
@@ -4420,14 +4426,21 @@ impl PlayPlan {
     /// Одна клетка после `/setblock`: чанк уже проиндексирован целиком.
     fn note_poi(&self, pos: [i32; 3], state: u32) {
         let key = (pos[0] >> 4, pos[2] >> 4);
+        let new_kind = poi::of_block(self.state_name(state));
         let mut map = self.dim_state().pois.lock().unwrap();
         let list = map.entry(key).or_default();
+        let old_kind = list.iter().find(|(at, _)| *at == pos).map(|(_, k)| *k);
         list.retain(|(at, _)| *at != pos);
-        if let Some(kind) = poi::of_block(self.state_name(state)) {
+        if let Some(kind) = new_kind {
             list.push((pos, kind));
         }
         if list.is_empty() {
             map.remove(&key);
+        }
+        // `PoiManager`: occupancy сбрасывается, когда POI исчез/сменил тип;
+        // смена `occupied` у кровати тип не меняет — claim сохраняется.
+        if poi_kind_changed(old_kind, new_kind) {
+            self.dim_state().poi_claims.lock().unwrap().remove(&pos);
         }
     }
 
@@ -29986,11 +29999,30 @@ mod tests {
         block_entity_data_nbt, brush_progress, chunks_around, container_entity,
         create_dynamic_world, derived_seed, dominant_axis, dragon_fight_nbt, dynamic_world_args,
         end_crystal_positions, game_mode_change, in_view, lectern_page_request, parse_dragon_fight,
-        update_container_viewers, within_pick_range,
+        poi_kind_changed, update_container_viewers, within_pick_range,
     };
     use crate::survival::PlayerState;
     use chunkwake_world::nbt::{Compound, Tag};
     use uuid::Uuid;
+
+    #[test]
+    fn poi_claim_survives_only_unchanged_poi_kind() {
+        // Смена `occupied` у кровати: тип тот же — claim сохраняется.
+        assert!(!poi_kind_changed(
+            Some("minecraft:home"),
+            Some("minecraft:home")
+        ));
+        // Блок сломали — POI исчез.
+        assert!(poi_kind_changed(Some("minecraft:home"), None));
+        // POI сменил тип.
+        assert!(poi_kind_changed(
+            Some("minecraft:home"),
+            Some("minecraft:farmer")
+        ));
+        // Поставили POI на пустое место (сброс возможного stale claim).
+        assert!(poi_kind_changed(None, Some("minecraft:home")));
+        assert!(!poi_kind_changed(None, None));
+    }
 
     #[test]
     fn brush_progress_reaches_dusted_three_and_completes_tenth_hit() {
