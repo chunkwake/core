@@ -451,6 +451,11 @@ fn plantable_crop(item: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// `WorkAtComposter.compostItems`: не больше избытка сверх 10 на тип и бюджета.
+fn compost_amount(seen: i32, count: i32, budget: i32) -> i32 {
+    (seen + count - 10).min(budget).min(count)
+}
+
 /// `WorkAtComposter.COMPOSTABLE_ITEMS`: шанс слоя компостера.
 fn compost_chance(name: &str) -> Option<f64> {
     let short = name.strip_prefix("minecraft:").unwrap_or(name);
@@ -5053,51 +5058,82 @@ impl PlayPlan {
             );
             level = 0;
         }
-        let mut used = 0;
-        for slot in v.inventory.iter_mut().rev() {
-            if used >= 20 || level >= 7 {
+        // `WorkAtComposter.compostItems`: компостируется только избыток
+        // `wheat_seeds`/`beetroot_seeds` (сверх 10 каждого, с конца инвентаря),
+        // до 20 попыток; неудачный ролл `insertItem` не расходует предмет.
+        let seeds = [
+            self.item_id("minecraft:wheat_seeds"),
+            self.item_id("minecraft:beetroot_seeds"),
+        ];
+        let mut budget = 20;
+        let mut counts = [0_i32; 2];
+        for i in (0..v.inventory.len()).rev() {
+            if budget <= 0 || level >= 7 {
                 break;
             }
-            let Some(stack) = slot else {
+            let Some(stack) = v.inventory[i] else {
                 continue;
             };
-            let name = self.item_name(stack.item).to_owned();
-            let Some(chance) = compost_chance(&name) else {
+            let Some(idx) = seeds.iter().position(|s| *s == Some(stack.item)) else {
                 continue;
             };
-            if rand::random::<f64>() >= chance {
+            let count = stack.count;
+            let seen = counts[idx];
+            counts[idx] += count;
+            let amount = compost_amount(seen, count, budget);
+            if amount <= 0 {
                 continue;
             }
-            level += 1;
-            used += 1;
-            stack.count -= 1;
-            if stack.count <= 0 {
-                *slot = None;
+            budget -= amount;
+            let chance = compost_chance(self.item_name(stack.item)).unwrap_or(0.0);
+            let mut left = count;
+            for _ in 0..amount {
+                if level >= 7 {
+                    break;
+                }
+                if rand::random::<f64>() >= chance {
+                    continue;
+                }
+                // `insertItem`: успешный ролл поднимает уровень и тратит предмет.
+                level += 1;
+                left -= 1;
+                if left <= 0 {
+                    break;
+                }
             }
-            if level >= 7 {
-                break;
-            }
+            v.inventory[i] = if left <= 0 {
+                None
+            } else {
+                let mut rest = stack;
+                rest.count = left;
+                Some(rest)
+            };
         }
-        if level
-            != self
-                .survival
-                .placement
-                .prop(state, "level")
-                .and_then(|s| s.parse::<i32>().ok())
-                .unwrap_or(0)
-        {
-            if let Some(next) =
+        let original_level = self
+            .survival
+            .placement
+            .prop(state, "level")
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(0);
+        if level != original_level
+            && let Some(next) =
                 self.survival
                     .placement
                     .with_prop(state, "level", &level.to_string())
-            {
-                self.set_block(site, next);
-            }
-            self.hub.send(
-                None,
-                play::level_event(self.ids.level_event, 1500, site, 1, false),
-            );
+        {
+            self.set_block(site, next);
         }
+        // `spawnComposterFillEffects`: `levelEvent(1500, pos, state != original)`.
+        self.hub.send(
+            None,
+            play::level_event(
+                self.ids.level_event,
+                1500,
+                site,
+                i32::from(level != original_level),
+                false,
+            ),
+        );
     }
 
     /// `JumpOnBed`: малыш идёт к ближайшей кровати и прыгает 3-6 раз с
@@ -8291,6 +8327,18 @@ mod tests {
         assert_eq!(compost_chance("minecraft:wheat_seeds"), Some(0.3));
         assert_eq!(compost_chance("minecraft:wheat"), Some(0.5));
         assert_eq!(compost_chance("minecraft:stone"), None);
+    }
+
+    #[test]
+    fn composter_keeps_ten_of_each_seed_and_caps_budget() {
+        // Первые 10 семян типа остаются в инвентаре.
+        assert_eq!(compost_amount(0, 10, 20), 0);
+        assert_eq!(compost_amount(0, 15, 20), 5);
+        // Сумма по слотам: 6 + 6 → избыток 2.
+        assert_eq!(compost_amount(6, 6, 20), 2);
+        // Бюджет 20 попыток на всю сессию.
+        assert_eq!(compost_amount(0, 50, 20), 20);
+        assert_eq!(compost_amount(0, 50, 5), 5);
     }
 
     #[test]
