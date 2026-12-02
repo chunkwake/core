@@ -564,6 +564,11 @@ fn acquire_poi_allowed(requires_free_ticket: bool, is_baby: bool) -> bool {
     !(requires_free_ticket && is_baby)
 }
 
+/// `NearestLivingEntitySensor`: сосед в сенсорном боксе 8×4×8.
+fn sensor_near(a: [f64; 3], b: [f64; 3]) -> bool {
+    (a[0] - b[0]).abs() <= 8.0 && (a[1] - b[1]).abs() <= 4.0 && (a[2] - b[2]).abs() <= 8.0
+}
+
 /// `SetRaidStatus`/`ResetRaidStatus`: `getRandom().nextInt(20) == 0`.
 fn brain_roll_20(roll: u32) -> bool {
     roll.is_multiple_of(20)
@@ -778,8 +783,8 @@ type VillagerRef = (i32, u128, [f64; 3]);
 type VillagerPath = (i32, [f64; 3], [i32; 3], [i32; 3]);
 /// Профессия и голод жителя для `TradeWithVillager`.
 type VillagerProfile = (i32, String, bool);
-/// Группы `PoiCompetitorScan`: (точка, профессия) → (id, Xp).
-type PoiCompetitorGroups = std::collections::HashMap<([i32; 3], String), Vec<(i32, i32)>>;
+/// `PoiCompetitorScan`: id, рабочая точка, профессия, Xp, позиция.
+type PoiCompetitor = (i32, [i32; 3], String, i32, [f64; 3]);
 
 /// Отправка движения жителя: id, позиция, yaw, прошлая позиция, on_ground.
 type VillagerMove = (i32, [f64; 3], f32, [i64; 3], bool);
@@ -1931,36 +1936,56 @@ impl PlayPlan {
     }
 
     /// `PoiCompetitorScan`: жители с одинаковой профессией, претендующие на
-    /// одну рабочую точку, сравниваются по `Xp`; проигравший теряет
-    /// `JOB_SITE`, победитель удерживает claim.
+    /// одну рабочую точку и попадающие в сенсорный бокс `8×4×8`, сравниваются
+    /// по `Xp`; проигравший теряет `JOB_SITE`, победитель удерживает claim.
     fn resolve_poi_competitions(&self) {
         let mut villagers = self.sim().villagers.lock().unwrap();
-        let mut groups = PoiCompetitorGroups::new();
-        for (&id, v) in villagers.iter() {
-            if let Some(site) = v.job_site {
-                groups
-                    .entry((site, v.profession.clone()))
-                    .or_default()
-                    .push((id, v.xp));
-            }
-        }
-        for ((site, _), list) in groups {
-            if list.len() < 2 {
+        // `NEAREST_LIVING_ENTITIES`: соседи в боксе 8×4×8 вокруг жителя.
+        let snapshot: Vec<PoiCompetitor> = villagers
+            .iter()
+            .filter(|(_, v)| v.health > 0.0)
+            .filter_map(|(&id, v)| Some((id, v.job_site?, v.profession.clone(), v.xp, v.pos)))
+            .collect();
+        let mut holding: std::collections::HashSet<i32> =
+            snapshot.iter().map(|(id, ..)| *id).collect();
+        for (idx, (id, site, prof, xp, pos)) in snapshot.iter().enumerate() {
+            if !holding.contains(id) {
                 continue;
             }
-            let (first, xp) = list[0];
-            let others: Vec<(i32, i32)> = list[1..].to_vec();
-            let winner = poi_competitor_winner(first, xp, &others);
-            for (id, _) in &list {
-                if *id != winner
-                    && let Some(v) = villagers.get_mut(id)
-                    && v.job_site == Some(site)
-                {
-                    v.job_site = None;
+            let competitors: Vec<(i32, i32)> = snapshot
+                .iter()
+                .enumerate()
+                .filter(|(j, (oid, osite, oprof, _, opos))| {
+                    *j != idx
+                        && holding.contains(oid)
+                        && osite == site
+                        && oprof == prof
+                        && sensor_near(*pos, *opos)
+                })
+                .map(|(_, (oid, _, _, oxp, _))| (*oid, *oxp))
+                .collect();
+            if competitors.is_empty() {
+                continue;
+            }
+            // `selectWinner`: сравнение по `Xp`, при равенстве побеждает второй.
+            let winner = poi_competitor_winner(*id, *xp, &competitors);
+            for (oid, _) in &competitors {
+                if *oid != winner {
+                    holding.remove(oid);
                 }
             }
-            if self.poi_claim_owner(site) != Some(winner) {
-                self.claim_poi(site, winner);
+            if winner != *id {
+                holding.remove(id);
+            }
+            if self.poi_claim_owner(*site) != Some(winner) {
+                self.claim_poi(*site, winner);
+            }
+        }
+        for (id, ..) in &snapshot {
+            if !holding.contains(id)
+                && let Some(v) = villagers.get_mut(id)
+            {
+                v.job_site = None;
             }
         }
     }
@@ -8043,6 +8068,16 @@ mod tests {
         assert!(cant_reach_expired(100, 1301, 1200));
         assert!(!cant_reach_expired(100, 300, 200));
         assert!(cant_reach_expired(100, 301, 200));
+    }
+
+    #[test]
+    fn poi_competitor_uses_sensor_box() {
+        // `NearestLivingEntitySensor`: 8×4×8 вокруг жителя.
+        let a = [0.0, 64.0, 0.0];
+        assert!(sensor_near(a, [8.0, 68.0, 8.0]));
+        assert!(!sensor_near(a, [8.1, 64.0, 0.0]));
+        assert!(!sensor_near(a, [0.0, 68.1, 0.0]));
+        assert!(!sensor_near(a, [0.0, 64.0, 8.1]));
     }
 
     #[test]
