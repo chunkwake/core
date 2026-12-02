@@ -1413,6 +1413,8 @@ pub struct Offer {
     pub demand: i32,
     /// `MerchantOffer.specialPriceDiff` (скидка героя и репутация).
     pub special_price: i32,
+    /// `ItemStack.getMaxStackSize()` цены (верхняя граница `getModifiedCostCount`).
+    pub max_stack: i32,
 }
 
 impl Offer {
@@ -1435,10 +1437,11 @@ impl Offer {
     }
 
     pub(super) fn price(&self) -> i32 {
-        // `MerchantOffer.getModifiedCostCount`: base + demand + specialPrice.
+        // `MerchantOffer.getModifiedCostCount`: base + demand + specialPrice,
+        // clamp(1..=предмет.getMaxStackSize()).
         let base = self.buy.1.max(1);
         let demand = ((base as f32 * self.demand as f32 * self.price_mul).floor() as i32).max(0);
-        (base + demand + self.special_price).clamp(1, 64)
+        (base + demand + self.special_price).clamp(1, self.max_stack.max(1))
     }
 
     /// `Villager.updateSpecialPrices`: репутация и скидка героя деревни.
@@ -2063,6 +2066,7 @@ impl PlayPlan {
             price_mul: def.price_mul,
             demand: 0,
             special_price: 0,
+            max_stack: max_stack.max(1),
         })
     }
 
@@ -6223,6 +6227,7 @@ impl PlayPlan {
                     price_mul: 0.05,
                     demand: 0,
                     special_price: 0,
+                    max_stack: self.max_stack(buy).max(1),
                 });
             }
         };
@@ -6378,7 +6383,7 @@ impl PlayPlan {
             persistent: trader == TraderKind::Villager,
         };
         if let Some(nbt) = nbt {
-            apply_villager_nbt(&mut v, nbt, |n| self.item_id(n));
+            apply_villager_nbt(&mut v, nbt, |n| self.item_id(n), |i| self.max_stack(i));
         }
         if v.profession == "minecraft:none" {
             v.offers.clear();
@@ -7325,7 +7330,7 @@ impl PlayPlan {
             let Some(v) = villagers.get_mut(&id) else {
                 return false;
             };
-            apply_villager_nbt(v, nbt, |n| self.item_id(n));
+            apply_villager_nbt(v, nbt, |n| self.item_id(n), |i| self.max_stack(i));
             if let Some(health) = nbt.get("Health").and_then(number) {
                 v.health = (health as f32).clamp(0.0, 20.0);
             }
@@ -7773,7 +7778,7 @@ impl PlayPlan {
             last_home_scan: 0,
             failed_homes: std::collections::HashMap::new(),
         };
-        apply_villager_nbt(&mut v, c, |n| self.item_id(n));
+        apply_villager_nbt(&mut v, c, |n| self.item_id(n), |i| self.max_stack(i));
         if v.profession == "minecraft:none" {
             v.offers.clear();
         } else if v.offers.is_empty() {
@@ -7833,7 +7838,12 @@ fn uuid_ints(uuid: Uuid) -> Vec<i32> {
         .collect()
 }
 
-fn apply_villager_nbt(v: &mut Villager, c: &Compound, item: impl Fn(&str) -> Option<i32>) {
+fn apply_villager_nbt(
+    v: &mut Villager,
+    c: &Compound,
+    item: impl Fn(&str) -> Option<i32>,
+    max_stack: impl Fn(i32) -> i32,
+) {
     if let Some(Tag::IntArray(u)) = c.get("UUID")
         && u.len() == 4
     {
@@ -7891,6 +7901,7 @@ fn apply_villager_nbt(v: &mut Villager, c: &Compound, item: impl Fn(&str) -> Opt
                     },
                     demand: r.get("demand").and_then(Tag::as_i64).unwrap_or(0) as i32,
                     special_price: r.get("specialPrice").and_then(Tag::as_i64).unwrap_or(0) as i32,
+                    max_stack: max_stack(buy.0).max(1),
                 })
             })
             .collect();
@@ -7993,6 +8004,7 @@ mod tests {
             price_mul: 0.05,
             demand: 0,
             special_price: 0,
+            max_stack: 64,
         };
         offer.apply_special_prices(Some(0), 0);
         // floor(0.3 * 20) = 6.
@@ -8010,6 +8022,28 @@ mod tests {
     }
 
     #[test]
+    fn offer_price_clamps_to_item_max_stack() {
+        // `getModifiedCostCount`: clamp(1..=getMaxStackSize()) — 16 для жемчуга.
+        let mut offer = Offer {
+            buy: (1, 10),
+            buy_b: None,
+            sell: Stack::new(2, 1),
+            uses: 0,
+            max_uses: 12,
+            xp: 2,
+            price_mul: 0.05,
+            demand: 200,
+            special_price: 0,
+            max_stack: 16,
+        };
+        assert_eq!(offer.price(), 16);
+        offer.max_stack = 64;
+        assert_eq!(offer.price(), 64);
+        offer.demand = 0;
+        assert_eq!(offer.price(), 10);
+    }
+
+    #[test]
     fn gossip_merge_decay_and_reputation() {
         let mut offer = Offer {
             buy: (1, 20),
@@ -8021,6 +8055,7 @@ mod tests {
             price_mul: 0.05,
             demand: 0,
             special_price: 0,
+            max_stack: 64,
         };
         // Один трейд: trading = 2, репутация +2, скидка floor(0.1) = 0.
         offer.apply_special_prices(None, 2);
