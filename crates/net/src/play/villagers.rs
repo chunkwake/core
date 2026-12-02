@@ -568,9 +568,10 @@ fn acquire_poi_allowed(requires_free_ticket: bool, is_baby: bool) -> bool {
     !(requires_free_ticket && is_baby)
 }
 
-/// `NearestLivingEntitySensor`: сосед в сенсорном боксе 8×4×8.
+/// `NearestLivingEntitySensor`: бокс `boundingBox.inflate(FOLLOW_RANGE)`;
+/// у жителя `FOLLOW_RANGE = 16`, значит ±16 по всем осям.
 fn sensor_near(a: [f64; 3], b: [f64; 3]) -> bool {
-    (a[0] - b[0]).abs() <= 8.0 && (a[1] - b[1]).abs() <= 4.0 && (a[2] - b[2]).abs() <= 8.0
+    (a[0] - b[0]).abs() <= 16.0 && (a[1] - b[1]).abs() <= 16.0 && (a[2] - b[2]).abs() <= 16.0
 }
 
 /// `SetRaidStatus`/`ResetRaidStatus`: `getRandom().nextInt(20) == 0`.
@@ -1880,7 +1881,12 @@ impl PlayPlan {
             };
             let mut receiver = None;
             for (&oid, other) in villagers.iter() {
-                if oid == id || other.age < 0 || other.trader != TraderKind::Villager {
+                // `NEAREST_LIVING_ENTITIES` — только соседи в боксе 16.
+                if oid == id
+                    || other.age < 0
+                    || other.trader != TraderKind::Villager
+                    || !sensor_near(current.pos, other.pos)
+                {
                     continue;
                 }
                 let matches = poi::query(&self.poi_tags, &other.profession)
@@ -6356,9 +6362,11 @@ impl PlayPlan {
                 self.show_trades_step(id, v, &players);
             }
             if v.trader == TraderKind::Villager {
+                // `GiveGiftToHero` → `NEAREST_VISIBLE_PLAYER` (сенсор 16),
+                // видимость проверяется отдельно.
                 let hero = heroes
                     .iter()
-                    .filter(|p| crate::mobs::dist2(**p, v.pos) <= 8.0 * 8.0)
+                    .filter(|p| crate::mobs::dist2(**p, v.pos) <= 16.0 * 16.0)
                     .filter(|p| self.has_line_of_sight(v.pos, **p))
                     .min_by(|a, b| {
                         crate::mobs::dist2(**a, v.pos).total_cmp(&crate::mobs::dist2(**b, v.pos))
@@ -8102,12 +8110,13 @@ mod tests {
 
     #[test]
     fn poi_competitor_uses_sensor_box() {
-        // `NearestLivingEntitySensor`: 8×4×8 вокруг жителя.
+        // `NearestLivingEntitySensor`: `FOLLOW_RANGE = 16` по всем осям.
         let a = [0.0, 64.0, 0.0];
-        assert!(sensor_near(a, [8.0, 68.0, 8.0]));
-        assert!(!sensor_near(a, [8.1, 64.0, 0.0]));
-        assert!(!sensor_near(a, [0.0, 68.1, 0.0]));
-        assert!(!sensor_near(a, [0.0, 64.0, 8.1]));
+        assert!(sensor_near(a, [16.0, 80.0, 16.0]));
+        assert!(!sensor_near(a, [16.1, 64.0, 0.0]));
+        assert!(!sensor_near(a, [0.0, 80.1, 0.0]));
+        assert!(!sensor_near(a, [0.0, 64.0, 16.1]));
+        assert!(sensor_near(a, [0.0, 48.0, 0.0]));
     }
 
     #[test]
