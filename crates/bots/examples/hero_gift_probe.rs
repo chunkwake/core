@@ -31,7 +31,7 @@ struct Probe {
     chat: String,
     villager: Option<i32>,
     window: Option<i32>,
-    /// (цена первого предложения, specialPriceDiff) из `merchant_offers`.
+    /// (базовая цена первого предложения, specialPriceDiff) из `merchant_offers`.
     first_offer: Option<(i32, i32)>,
     gift_items: i32,
     seq: i32,
@@ -327,10 +327,12 @@ async fn main() {
     p.interact(villager).await;
     let window = p.window.expect("окно торговли не открылось повторно");
     p.pump(300).await;
-    let (discounted, price_diff) = p.first_offer.expect("нет merchant_offers после героя");
-    assert_eq!(discounted, 14, "скидка героя не применилась: {discounted}");
+    let (base, price_diff) = p.first_offer.expect("нет merchant_offers после героя");
+    // Пакет шлёт базовую цену и `specialPriceDiff`; скидку клиент считает сам.
+    assert_eq!(base, 20, "базовая цена изменилась: {base}");
     assert_eq!(price_diff, -6, "specialPriceDiff не -6: {price_diff}");
-    println!("hero discount ok (20 -> 14, diff {price_diff})");
+    let discounted = base + price_diff;
+    println!("hero discount ok (20 -> {discounted}, diff {price_diff})");
 
     // 3. Оплата по скидочной цене: 14 пшеницы достаточно.
     p.cmd("item replace entity @s hotbar.0 with minecraft:wheat 14")

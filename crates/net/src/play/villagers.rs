@@ -652,10 +652,29 @@ fn walk_speed(move_speed: f64) -> f64 {
     if move_speed > 0.0 { move_speed } else { 0.14 }
 }
 
-/// `Villager.rewardTradeXp`: опыт `3 + nextInt(4)`, +5 при повышении
-/// уровня (`increaseMerchantCareer`); у странствующего торговца без +5.
-fn trade_xp_orb(roll: i32, leveled: bool, wandering: bool) -> i32 {
-    3 + roll.rem_euclid(4) + if leveled && !wandering { 5 } else { 0 }
+/// `Villager.rewardTradeXp`: опыт `3 + nextInt(4)` и +5 при повышении уровня.
+fn trade_xp_orb(roll: i32, leveled: bool) -> i32 {
+    3 + roll.rem_euclid(4) + if leveled { 5 } else { 0 }
+}
+
+/// `Merchant.getNotifyTradeSound`: житель — `villager.yes`, странствующий
+/// торговец — собственный звук.
+fn notify_trade_sound(wandering: bool) -> &'static str {
+    if wandering {
+        "minecraft:entity.wandering_trader.yes"
+    } else {
+        "minecraft:entity.villager.yes"
+    }
+}
+
+/// `AbstractVillager.getTradeUpdatedSound(valid)`.
+fn trade_updated_sound(wandering: bool, valid: bool) -> &'static str {
+    match (wandering, valid) {
+        (true, true) => "minecraft:entity.wandering_trader.yes",
+        (true, false) => "minecraft:entity.wandering_trader.no",
+        (false, true) => "minecraft:entity.villager.yes",
+        (false, false) => "minecraft:entity.villager.no",
+    }
 }
 
 /// `AcquirePoi.checkExtraStartConditions`: `requiresFreeTicket && isBaby`
@@ -1415,6 +1434,10 @@ pub struct Offer {
     pub special_price: i32,
     /// `ItemStack.getMaxStackSize()` цены (верхняя граница `getModifiedCostCount`).
     pub max_stack: i32,
+    /// `MerchantOffer.rewardExp`: выдавать ли опыт за сделку.
+    pub reward_exp: bool,
+    /// `Paper.IgnoreDiscounts`: не применять скидки репутации и героя.
+    pub ignore_discounts: bool,
 }
 
 impl Offer {
@@ -1446,7 +1469,11 @@ impl Offer {
 
     /// `Villager.updateSpecialPrices`: репутация и скидка героя деревни.
     fn apply_special_prices(&mut self, amplifier: Option<u8>, reputation: i32) {
+        // `resetSpecialPrices` сбрасывает diff, `ignoreDiscounts` пропускает скидки.
         self.special_price = 0;
+        if self.ignore_discounts {
+            return;
+        }
         if reputation != 0 {
             // `addToSpecialPriceDiff(-floor(reputation * priceMultiplier))`.
             self.special_price -= (reputation as f32 * self.price_mul).floor() as i32;
@@ -2067,6 +2094,8 @@ impl PlayPlan {
             demand: 0,
             special_price: 0,
             max_stack: max_stack.max(1),
+            reward_exp: true,
+            ignore_discounts: false,
         })
     }
 
@@ -6228,6 +6257,8 @@ impl PlayPlan {
                     demand: 0,
                     special_price: 0,
                     max_stack: self.max_stack(buy).max(1),
+                    reward_exp: true,
+                    ignore_discounts: false,
                 });
             }
         };
@@ -7281,13 +7312,20 @@ impl PlayPlan {
         let amplifier = self.hero_amplifier(uuid);
         let mut villagers = self.sim().villagers.lock().unwrap();
         let v = villagers.get_mut(&id)?;
-        let reputation = v.reputation(uuid.as_u128());
-        v.update_special_prices(amplifier, reputation);
+        // `Villager.startTrading` считает скидки; у странствующего торговца
+        // их нет (`updateSpecialPrices` объявлен только в `Villager`).
+        let wandering = v.trader == TraderKind::Wandering;
+        if !wandering {
+            let reputation = v.reputation(uuid.as_u128());
+            v.update_special_prices(amplifier, reputation);
+        }
         let offers: Vec<inv::MerchantOffer> = v
             .offers
             .iter()
             .map(|o| inv::MerchantOffer {
-                buy: (o.buy.0, o.price().max(1)),
+                // `writeToStream` шлёт `getItemCostA()` — базовую цену без
+                // скидок; клиент сам применяет demand/priceMultiplier/diff.
+                buy: o.buy,
                 buy_b: o.buy_b,
                 sell: Some(o.sell),
                 out_of_stock: o.out_of_stock(),
@@ -7299,14 +7337,17 @@ impl PlayPlan {
                 demand: o.demand,
             })
             .collect();
+        // `openTradingScreen(..., level)`: у торговца уровень 1,
+        // `showProgressBar`/`canRestock` — false (у жителя — true).
+        let (level, xp) = if wandering { (1, 0) } else { (v.level, v.xp) };
         Some(inv::merchant_offers(
             self.ids.merchant_offers,
             window,
             &offers,
-            v.level,
-            v.xp,
-            v.xp > 0 && v.level < 5,
-            true,
+            level,
+            xp,
+            !wandering,
+            !wandering,
         ))
     }
 
@@ -7420,55 +7461,65 @@ impl PlayPlan {
         if let Some(o) = v.offers.get_mut(idx) {
             o.uses += 1;
         }
-        // `Villager.onReputationEventFrom(TRADE)`: +2 к `trading`.
-        v.add_gossip(player.as_u128(), GossipType::Trading, 2);
-        v.xp += offer.xp;
-        let level = level_for_xp(v.xp);
-        let changed = level != v.level;
-        let old_level = v.level;
-        v.level = level;
+        // `Villager.onReputationEventFrom(TRADE)`: +2 к `trading`
+        // (`customServerAiStep` по `lastTradedPlayer`; у торговца его нет).
         let wandering = v.trader == TraderKind::Wandering;
-        if changed {
-            v.offers.extend(self.offers_for_levels(
-                &v.profession,
-                old_level + 1,
-                level,
-                &v.kind,
-                v.pos,
-            ));
-            // `increaseMerchantCareer`: регенерация на 200 тиков.
-            if !wandering
-                && let Some(id) = self.survival.effects.get("minecraft:regeneration").copied()
-            {
-                v.add_effect(crate::survival::Effect::plain(id, 0, 200));
-            }
+        if !wandering {
+            v.add_gossip(player.as_u128(), GossipType::Trading, 2);
         }
-        let reputation = v.reputation(player.as_u128());
-        v.update_special_prices(amplifier, reputation);
+        // `Villager.rewardTradeXp`: Xp += xp, затем ровно один уровень при
+        // `shouldIncreaseLevel`; у странствующего торговца уровня/опыта нет.
+        let leveled = if wandering {
+            false
+        } else {
+            v.xp += offer.xp;
+            let leveled = should_increase_level(v.level, v.xp);
+            if leveled {
+                v.level += 1;
+                // `increaseMerchantCareer` -> `updateTrades(level)`: сделки
+                // только нового уровня (`VillagerProfession.getTrades`).
+                v.offers.extend(self.offers_for_levels(
+                    &v.profession,
+                    v.level,
+                    v.level,
+                    &v.kind,
+                    v.pos,
+                ));
+                // `increaseMerchantCareer`: регенерация на 200 тиков.
+                if let Some(id) = self.survival.effects.get("minecraft:regeneration").copied() {
+                    v.add_effect(crate::survival::Effect::plain(id, 0, 200));
+                }
+            }
+            leveled
+        };
+        if !wandering {
+            let reputation = v.reputation(player.as_u128());
+            v.update_special_prices(amplifier, reputation);
+        }
         let pos = v.pos;
         // `AbstractVillager.notifyTrade`: `ambientSoundTime = -interval`.
         v.ambient_timer = -80;
         drop(villagers);
-        // `MerchantMenu.playTradeSound`: `getNotifyTradeSound` = VILLAGER_YES
-        // (громкость 1.0, pitch 1.0 — в ваниле литералы).
+        // `MerchantMenu.playTradeSound`: `getNotifyTradeSound` (громкость 1.0).
         self.play_sound(
             None,
-            "minecraft:entity.villager.yes",
+            notify_trade_sound(wandering),
             crate::sounds::NEUTRAL,
             pos,
             1.0,
             1.0,
         );
-        // `Villager.customServerAiStep`: event 14 (зелёные частицы) после
-        // сделки (`lastTradedPlayer != null`).
-        self.hub
-            .send(None, inv::entity_event(self.ids.entity_event, id, 14));
-        // `Villager.rewardTradeXp`/`WanderingTrader.rewardTradeXp`.
-        self.spawn_orbs(
-            [pos[0], pos[1] + 0.5, pos[2]],
-            trade_xp_orb(rand::random::<i32>(), changed, wandering),
-        );
-        Some((offer, changed))
+        if !wandering {
+            self.hub
+                .send(None, inv::entity_event(self.ids.entity_event, id, 14));
+        }
+        if offer.reward_exp {
+            self.spawn_orbs(
+                [pos[0], pos[1] + 0.5, pos[2]],
+                trade_xp_orb(rand::random::<i32>(), leveled),
+            );
+        }
+        Some((offer, leveled))
     }
 
     /// `AbstractVillager.notifyTradeUpdated`: `entity.villager.yes` при
@@ -7485,14 +7536,11 @@ impl PlayPlan {
         v.ambient_timer = -80;
         let pos = v.pos;
         let pitch = villager_voice_pitch(v);
+        let wandering = v.trader == TraderKind::Wandering;
         drop(villagers);
         self.play_sound(
             None,
-            if valid {
-                "minecraft:entity.villager.yes"
-            } else {
-                "minecraft:entity.villager.no"
-            },
+            trade_updated_sound(wandering, valid),
             crate::sounds::NEUTRAL,
             pos,
             1.0,
@@ -7533,10 +7581,14 @@ impl PlayPlan {
             c.insert("uses".into(), Tag::Int(o.uses));
             c.insert("maxUses".into(), Tag::Int(o.max_uses));
             c.insert("xp".into(), Tag::Int(o.xp));
-            c.insert("rewardExp".into(), Tag::Byte(1));
+            c.insert("rewardExp".into(), Tag::Byte(i8::from(o.reward_exp)));
             c.insert("priceMultiplier".into(), Tag::Float(o.price_mul));
             c.insert("demand".into(), Tag::Int(o.demand));
             c.insert("specialPrice".into(), Tag::Int(o.special_price));
+            c.insert(
+                "Paper.IgnoreDiscounts".into(),
+                Tag::Byte(i8::from(o.ignore_discounts)),
+            );
             recipes.push(Tag::Compound(c));
         }
         let mut offers = Compound::new();
@@ -7812,15 +7864,10 @@ fn list3(tag: Option<&Tag>) -> Option<[f64; 3]> {
     (list.len() >= 3).then_some(out)
 }
 
-/// `VillagerData.nextLevelXp` / `getLevel`.
-pub fn level_for_xp(xp: i32) -> i32 {
-    let mut level = 1;
-    for (i, &need) in LEVEL_XP.iter().enumerate() {
-        if xp >= need {
-            level = i as i32 + 1;
-        }
-    }
-    level.clamp(1, 5)
+/// `Villager.shouldIncreaseLevel`: `VillagerData.canLevelUp(level)` и
+/// `Xp >= NEXT_LEVEL_XP_THRESHOLDS[level]` (за сделку — максимум один уровень).
+fn should_increase_level(level: i32, xp: i32) -> bool {
+    (1..5).contains(&level) && xp >= LEVEL_XP[level as usize]
 }
 
 fn item_cost_nbt<'a>((item, count): (i32, i32), name_of: &dyn Fn(i32) -> &'a str) -> Tag {
@@ -7861,8 +7908,8 @@ fn apply_villager_nbt(
         }
     }
     if let Some(xp) = c.get("Xp").and_then(Tag::as_i64) {
+        // `VillagerData.level` — отдельное поле; `Xp` его не пересчитывает.
         v.xp = xp.max(0) as i32;
-        v.level = level_for_xp(v.xp).max(v.level);
     }
     if let Some(Tag::Compound(offers)) = c.get("Offers")
         && let Some(Tag::List(recipes)) = offers.get("Recipes")
@@ -7902,6 +7949,14 @@ fn apply_villager_nbt(
                     demand: r.get("demand").and_then(Tag::as_i64).unwrap_or(0) as i32,
                     special_price: r.get("specialPrice").and_then(Tag::as_i64).unwrap_or(0) as i32,
                     max_stack: max_stack(buy.0).max(1),
+                    reward_exp: r
+                        .get("rewardExp")
+                        .and_then(Tag::as_i64)
+                        .is_none_or(|v| v != 0),
+                    ignore_discounts: r
+                        .get("Paper.IgnoreDiscounts")
+                        .and_then(Tag::as_i64)
+                        .is_some_and(|v| v != 0),
                 })
             })
             .collect();
@@ -8005,6 +8060,8 @@ mod tests {
             demand: 0,
             special_price: 0,
             max_stack: 64,
+            reward_exp: true,
+            ignore_discounts: false,
         };
         offer.apply_special_prices(Some(0), 0);
         // floor(0.3 * 20) = 6.
@@ -8035,6 +8092,8 @@ mod tests {
             demand: 200,
             special_price: 0,
             max_stack: 16,
+            reward_exp: true,
+            ignore_discounts: false,
         };
         assert_eq!(offer.price(), 16);
         offer.max_stack = 64;
@@ -8056,6 +8115,8 @@ mod tests {
             demand: 0,
             special_price: 0,
             max_stack: 64,
+            reward_exp: true,
+            ignore_discounts: false,
         };
         // Один трейд: trading = 2, репутация +2, скидка floor(0.1) = 0.
         offer.apply_special_prices(None, 2);
@@ -8978,13 +9039,57 @@ mod tests {
 
     #[test]
     fn trade_xp_orb_matches_reward_trade_xp() {
-        // `3 + nextInt(4)`, +5 при повышении уровня (кроме торговца).
+        // `3 + nextInt(4)`, +5 при повышении уровня.
         for roll in 0..8 {
-            assert_eq!(trade_xp_orb(roll, false, false), 3 + roll % 4);
-            assert_eq!(trade_xp_orb(roll, false, true), 3 + roll % 4);
-            assert_eq!(trade_xp_orb(roll, true, false), 8 + roll % 4);
-            assert_eq!(trade_xp_orb(roll, true, true), 3 + roll % 4);
+            assert_eq!(trade_xp_orb(roll, false), 3 + roll % 4);
+            assert_eq!(trade_xp_orb(roll, true), 8 + roll % 4);
         }
+    }
+
+    #[test]
+    fn trade_increases_at_most_one_level_per_trade() {
+        // `shouldIncreaseLevel`: порог текущего уровня, 5 — максимум.
+        assert!(!should_increase_level(1, 9));
+        assert!(should_increase_level(1, 10));
+        assert!(!should_increase_level(2, 69));
+        assert!(should_increase_level(2, 70));
+        assert!(should_increase_level(4, 250));
+        assert!(!should_increase_level(5, 10_000));
+        // Даже огромный запас опыта поднимает только на один уровень.
+        assert!(should_increase_level(1, 10_000));
+    }
+
+    #[test]
+    fn ignore_discounts_keeps_price_and_trade_sounds_follow_trader() {
+        let mut offer = Offer {
+            buy: (1, 20),
+            buy_b: None,
+            sell: Stack::new(2, 1),
+            uses: 0,
+            max_uses: 12,
+            xp: 2,
+            price_mul: 0.05,
+            demand: 0,
+            special_price: 0,
+            max_stack: 64,
+            reward_exp: true,
+            ignore_discounts: true,
+        };
+        offer.apply_special_prices(Some(4), -25);
+        assert_eq!(offer.special_price, 0);
+        assert_eq!(offer.price(), 20);
+        assert_eq!(
+            notify_trade_sound(true),
+            "minecraft:entity.wandering_trader.yes"
+        );
+        assert_eq!(
+            trade_updated_sound(true, false),
+            "minecraft:entity.wandering_trader.no"
+        );
+        assert_eq!(
+            trade_updated_sound(false, true),
+            "minecraft:entity.villager.yes"
+        );
     }
 
     #[test]
@@ -9437,18 +9542,4 @@ mod tests {
         );
     }
     use super::*;
-
-    #[test]
-    fn villager_levels_follow_xp_thresholds() {
-        assert_eq!(level_for_xp(0), 1);
-        assert_eq!(level_for_xp(9), 1);
-        assert_eq!(level_for_xp(10), 2);
-        assert_eq!(level_for_xp(69), 2);
-        assert_eq!(level_for_xp(70), 3);
-        assert_eq!(level_for_xp(149), 3);
-        assert_eq!(level_for_xp(150), 4);
-        assert_eq!(level_for_xp(249), 4);
-        assert_eq!(level_for_xp(250), 5);
-        assert_eq!(level_for_xp(10_000), 5);
-    }
 }

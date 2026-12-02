@@ -451,9 +451,12 @@ async fn main() {
     p.first_offer = None;
     let window = p.open_trade(farmer_id).await;
     p.pump(250).await;
-    let (price, diff) = p.first_offer.expect("нет merchant_offers после удара");
-    assert_eq!(price, 22, "цена с репутацией -23 не 22: {price}");
+    let (base, diff) = p.first_offer.expect("нет merchant_offers после удара");
+    // Пакет шлёт базовую цену и `specialPriceDiff`; скидку клиент считает сам.
+    assert_eq!(base, 20, "базовая цена изменилась: {base}");
     assert_eq!(diff, 2, "specialPriceDiff не +2: {diff}");
+    let price = base + diff;
+    assert_eq!(price, 22, "цена с репутацией -23 не 22: {price}");
     p.close(window).await;
     println!("villager hurt gossip ok (minor_negative 25, 20 -> 22)");
 
@@ -473,7 +476,10 @@ async fn main() {
     p.first_offer = None;
     let window = p.open_trade(farmer_id).await;
     p.pump(250).await;
-    let (price, _) = p.first_offer.expect("нет merchant_offers после убийства");
+    let (base, diff) = p.first_offer.expect("нет merchant_offers после убийства");
+    let price = base + diff;
+    assert_eq!(base, 20, "базовая цена изменилась: {base}");
+    assert_eq!(diff, 8, "specialPriceDiff не +8: {diff}");
     assert_eq!(price, 28, "цена с репутацией -148 не 28: {price}");
     p.close(window).await;
     println!("villager killed gossip ok (major_negative 25, price {price})");
