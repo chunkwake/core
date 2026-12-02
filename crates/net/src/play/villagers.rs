@@ -464,7 +464,8 @@ fn stroll_towards(
     })
 }
 
-/// `GoToClosestVillage`: до 5 случайных точек в 15×7, ближе к деревне.
+/// `GoToClosestVillage`: до 5 случайных точек в 15×7; строго ближе —
+/// сразу, иначе запоминается точка на том же расстоянии.
 fn village_towards(
     pos: [i32; 3],
     target: [i32; 3],
@@ -473,7 +474,14 @@ fn village_towards(
 ) -> Option<[f64; 3]> {
     let (tx, tz) = (target[0] - pos[0], target[2] - pos[2]);
     let current = i64::from(tx) * i64::from(tx) + i64::from(tz) * i64::from(tz);
-    let mut best: Option<([i32; 3], i64)> = None;
+    let point = |p: [i32; 3]| {
+        [
+            f64::from(p[0]) + 0.5,
+            f64::from(p[1]),
+            f64::from(p[2]) + 0.5,
+        ]
+    };
+    let mut equal: Option<[i32; 3]> = None;
     for _ in 0..5 {
         let ox = (rng() * 31.0) as i32 - 15;
         let oy = (rng() * 15.0) as i32 - 7;
@@ -484,20 +492,16 @@ fn village_towards(
         }
         let (dx, dz) = (target[0] - p[0], target[2] - p[2]);
         let d = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
-        if d >= current {
+        if d > current {
             continue;
         }
-        if best.is_none_or(|(_, bd)| d < bd) {
-            best = Some((p, d));
+        if d < current {
+            return Some(point(p));
         }
+        // `d == current`: запоминаем и продолжаем искать ближе.
+        equal = Some(p);
     }
-    best.map(|(p, _)| {
-        [
-            f64::from(p[0]) + 0.5,
-            f64::from(p[1]),
-            f64::from(p[2]) + 0.5,
-        ]
-    })
+    equal.map(point)
 }
 
 /// `SetWalkTargetAwayFrom`: точка считается уходом от угрозы, только если
@@ -2857,7 +2861,11 @@ impl PlayPlan {
                     } else if v.move_target.is_none()
                         && poi_stroll_ready(dist, 16.0, v.stroll_cooldown, now)
                     {
-                        v.move_target = self.land_random_point(v.pos, 8, 6);
+                        // `WalkTarget(pos, 0.4, close 1)`.
+                        if let Some(target) = self.land_random_point(v.pos, 8, 6) {
+                            v.move_target = Some(target);
+                            v.move_speed = 0.4;
+                        }
                         v.stroll_cooldown = now + 180;
                         v.goal_timer = 0;
                     }
@@ -2884,7 +2892,11 @@ impl PlayPlan {
                         let candidate = self.farmland_candidates(site, 6);
                         if !candidate.is_empty() {
                             let f = candidate[rand::random::<usize>() % candidate.len()];
-                            v.move_target = self.stand_near(f, v.pos);
+                            // `StrollToPoiList(..., speed, 1, 6, ...)`.
+                            if let Some(target) = self.stand_near(f, v.pos) {
+                                v.move_target = Some(target);
+                                v.move_speed = 0.5;
+                            }
                             v.stroll_cooldown = now + 100;
                             v.goal_timer = 0;
                         }
@@ -2904,9 +2916,10 @@ impl PlayPlan {
                     } else if v.move_target.is_none()
                         && poi_stroll_ready(dist, 100.0, v.stroll_cooldown, now)
                     {
+                        // `StrollToPoi(JOB_SITE, 0.4, 1, 10)`.
                         if let Some(target) = self.stand_near(site, v.pos) {
                             v.move_target = Some(target);
-                            v.move_speed = 0.5;
+                            v.move_speed = 0.4;
                         }
                         v.stroll_cooldown = now + 80;
                         v.goal_timer = 0;
@@ -2940,7 +2953,11 @@ impl PlayPlan {
                     } else if v.move_target.is_none()
                         && poi_stroll_ready(dist, 1600.0, v.stroll_cooldown, now)
                     {
-                        v.move_target = self.land_random_point(v.pos, 8, 6);
+                        // `WalkTarget(pos, 0.4, close 1)`.
+                        if let Some(target) = self.land_random_point(v.pos, 8, 6) {
+                            v.move_target = Some(target);
+                            v.move_speed = 0.4;
+                        }
                         v.stroll_cooldown = now + 180;
                         v.goal_timer = 0;
                     }
@@ -7983,6 +8000,19 @@ mod tests {
             Some([5.5, 0.0, 0.5])
         );
         assert_eq!(village_towards([0, 0, 0], target, |_| false, || 0.5), None);
+        // Нет точки строго ближе — берётся точка на том же расстоянии
+        // (как `sectionsToVillage` при равенстве).
+        let vals = [25.0 / 31.0, 7.0 / 15.0, 25.0 / 31.0];
+        let mut i = 0;
+        let mut rng = || {
+            let v = vals[i % vals.len()];
+            i += 1;
+            v
+        };
+        assert_eq!(
+            village_towards([0, 0, 0], target, |p| p[1] == 0, &mut rng),
+            Some([10.5, 0.0, 10.5])
+        );
     }
 
     #[test]
