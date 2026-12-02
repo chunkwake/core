@@ -4891,11 +4891,18 @@ impl PlayPlan {
             if let Some((id, _, stack)) = found
                 && crate::mobs::dist2(v.pos, found.unwrap().1) <= 1.0
             {
-                dropped.remove(&id);
-                self.give_villager_item(v, stack.item, stack.count);
+                let left = self.give_villager_item(v, stack.item, stack.count);
                 v.pickup_target = None;
-                self.hub
-                    .send(None, play::remove_entities(self.ids.remove_entities, &[id]));
+                if left > 0 {
+                    // `AbstractVillager.pickUpItem`: остаток остаётся в `ItemEntity`.
+                    if let Some(d) = dropped.get_mut(&id) {
+                        d.stack.count = left;
+                    }
+                } else {
+                    dropped.remove(&id);
+                    self.hub
+                        .send(None, play::remove_entities(self.ids.remove_entities, &[id]));
+                }
                 return None;
             }
         }
@@ -4931,7 +4938,8 @@ impl PlayPlan {
             .sum()
     }
 
-    fn give_villager_item(&self, v: &mut Villager, item: i32, count: i32) {
+    /// `SimpleContainer.addItem`: возвращает остаток, не поместившийся в инвентарь.
+    fn give_villager_item(&self, v: &mut Villager, item: i32, count: i32) -> i32 {
         let mut left = count;
         let max = self.max_stack(item).max(1);
         for slot in &mut v.inventory {
@@ -4957,6 +4965,7 @@ impl PlayPlan {
                 left -= add;
             }
         }
+        left
     }
 
     fn composter_bread(&self, v: &mut Villager) {
@@ -4974,7 +4983,16 @@ impl PlayPlan {
                 break;
             }
         }
-        self.give_villager_item(v, bread_item, n);
+        // `SimpleContainer.addItem` остаток → `spawnAtLocation(..., 0.5)`.
+        let left = self.give_villager_item(v, bread_item, n);
+        if left > 0 {
+            self.drop_item(
+                [v.pos[0], v.pos[1] + 0.5, v.pos[2]],
+                [0.0, 0.0, 0.0],
+                Stack::new(bread_item, left),
+                items::BLOCK_DELAY,
+            );
+        }
     }
 
     fn composter_fill(&self, v: &mut Villager, site: [i32; 3], state: u32) {
