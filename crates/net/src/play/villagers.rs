@@ -586,6 +586,12 @@ fn work_started_at(now: i64) -> i64 {
     now
 }
 
+/// `Villager.shouldRestock`: сброс бюджета при `now > lastRestock + 12000`
+/// или при смене дня (`lastRestockCheckDay > 0 && day > it`).
+fn restock_reset(now: i64, last_restock: i64, last_check_day: i64, day: i64) -> bool {
+    now > last_restock + 12_000 || (last_check_day > 0 && day > last_check_day)
+}
+
 /// `UseBonemeal.start/stop`: держит костную муку в руке, пока идёт сессия
 /// (`timeWorkedSoFar < 80`, т.е. пока остались действия).
 fn bonemeal_should_hold(work_goal: WorkGoal, activity: Activity, actions_left: i32) -> bool {
@@ -1331,7 +1337,11 @@ impl PlayPlan {
     /// `Villager.shouldRestock` + `restock` (на старте `WorkAtPoi`).
     fn try_restock(&self, v: &mut Villager, now: i64) {
         let needs = v.offers.iter().any(|o| o.uses > 0);
-        if now > v.last_restock + 12_000 {
+        // `shouldRestock`: сброс по 12000 тикам или при смене дня.
+        let day = now.div_euclid(24_000);
+        let reset = restock_reset(now, v.last_restock, v.last_restock_check_day, day);
+        v.last_restock_check_day = day;
+        if reset {
             v.last_restock = now;
             v.restocks_today = 0;
         }
@@ -1447,6 +1457,8 @@ pub struct Villager {
     pub last_restock: i64,
     /// `RestocksToday`.
     pub restocks_today: i32,
+    /// `lastRestockCheckDay`: день последней проверки (сброс бюджета за день).
+    pub last_restock_check_day: i64,
     /// Последняя проверка рабочего блока (в игровых тиках).
     /// Занятое рабочее место; `None` — безработный или место потеряно.
     pub job_site: Option<[i32; 3]>,
@@ -6214,6 +6226,7 @@ impl PlayPlan {
             despawn_delay: 0,
             last_restock: 0,
             restocks_today: 0,
+            last_restock_check_day: 0,
             gift_timer: 600,
             gift_wait: None,
             gossips: BTreeMap::new(),
@@ -7609,6 +7622,7 @@ impl PlayPlan {
             despawn_delay: 0,
             last_restock: 0,
             restocks_today: 0,
+            last_restock_check_day: 0,
             job_site: None,
             potential_job_site: None,
             potential_job_since: 0,
@@ -7980,6 +7994,7 @@ mod tests {
             despawn_delay: 0,
             last_restock: 0,
             restocks_today: 0,
+            last_restock_check_day: 0,
             job_site: None,
             potential_job_site: None,
             potential_job_since: 0,
@@ -8469,6 +8484,18 @@ mod tests {
         assert!(work_start_ready(1300, 1000, 0));
         assert!(!work_start_ready(1299, 1000, 0));
         assert!(!work_start_ready(1300, 1000, 1));
+    }
+
+    #[test]
+    fn restock_budget_resets_on_timeout_or_new_day() {
+        // `now > lastRestock + 12000`.
+        assert!(!restock_reset(12_000, 0, 0, 0));
+        assert!(restock_reset(12_001, 0, 0, 0));
+        // Первый вызов (lastRestockCheckDay == 0) не сбрасывает.
+        assert!(!restock_reset(100, 50, 0, 7));
+        // Новый день сбрасывает бюджет.
+        assert!(restock_reset(100, 50, 3, 4));
+        assert!(!restock_reset(100, 50, 4, 4));
     }
 
     #[test]
