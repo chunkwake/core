@@ -1207,7 +1207,8 @@ impl PlayPlan {
             v.restocks_today == 0 || (v.restocks_today < 2 && now > v.last_restock + 2_400);
         if allowed && needs {
             for o in &mut v.offers {
-                o.demand += o.uses - (o.max_uses - o.uses);
+                // `MerchantOffer.updateDemand` + Paper `preventNegativeVillagerDemand`.
+                o.demand = (o.demand + o.uses - (o.max_uses - o.uses)).max(0);
                 o.uses = 0;
             }
             v.last_restock = now;
@@ -3352,6 +3353,17 @@ impl PlayPlan {
         }
     }
 
+    /// `TradeWithVillager.figureOutWhatIAmWillingToTrade`: пересечение
+    /// `requestedItems` обоих жителей.
+    fn shared_requested_items(self_prof: &str, other_prof: &str) -> Vec<&'static str> {
+        let mine = Self::requested_items(self_prof);
+        Self::requested_items(other_prof)
+            .iter()
+            .copied()
+            .filter(|name| mine.contains(name))
+            .collect()
+    }
+
     /// `TradeWithVillager.throwHalfStack`: половина стака (или всё сверх 24).
     fn throw_half_stack(
         &self,
@@ -3428,11 +3440,8 @@ impl PlayPlan {
                 }
             }
         }
-        let wanted: Vec<&str> = Self::requested_items(target_profession)
-            .iter()
-            .copied()
-            .filter(|name| !Self::requested_items(&v.profession).contains(name))
-            .collect();
+        // `figureOutWhatIAmWillingToTrade`: только общие requestedItems.
+        let wanted = Self::shared_requested_items(&v.profession, target_profession);
         if !wanted.is_empty() {
             self.throw_half_stack(v, target, |item| {
                 wanted.iter().any(|name| self.item_id(name) == Some(item))
@@ -8127,6 +8136,23 @@ mod tests {
         assert!(!sensor_near(a, [0.0, 80.1, 0.0]));
         assert!(!sensor_near(a, [0.0, 64.0, 16.1]));
         assert!(sensor_near(a, [0.0, 48.0, 0.0]));
+    }
+
+    #[test]
+    fn trade_with_villager_uses_shared_requested_items() {
+        // `figureOutWhatIAmWillingToTrade`: пересечение, а не разность.
+        let farmer = PlayPlan::requested_items("minecraft:farmer");
+        assert!(!farmer.is_empty());
+        assert_eq!(
+            PlayPlan::shared_requested_items("minecraft:farmer", "minecraft:farmer"),
+            farmer.to_vec()
+        );
+        assert!(
+            PlayPlan::shared_requested_items("minecraft:farmer", "minecraft:librarian").is_empty()
+        );
+        assert!(
+            PlayPlan::shared_requested_items("minecraft:librarian", "minecraft:farmer").is_empty()
+        );
     }
 
     #[test]
