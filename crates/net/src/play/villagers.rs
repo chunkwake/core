@@ -655,6 +655,12 @@ fn trade_target_visible(from: [f64; 3], to: [f64; 3], visible: bool) -> bool {
     sensor_near(from, to) && visible
 }
 
+/// `InteractWith.of(VILLAGER, 8, ...)`: `is(VILLAGER)` и
+/// `distanceToSqr <= 64` (+ видимость сенсора).
+fn interact_with_villager_ok(dist2: f64, visible: bool) -> bool {
+    dist2 <= 64.0 && visible
+}
+
 /// `SetRaidStatus`/`ResetRaidStatus`: `getRandom().nextInt(20) == 0`.
 fn brain_roll_20(roll: u32) -> bool {
     roll.is_multiple_of(20)
@@ -3383,40 +3389,33 @@ impl PlayPlan {
                     v.goal_timer = 0;
                 }
                 IdleGoal::InteractVillager => {
-                    // `InteractWith(VILLAGER, 8, INTERACTION_TARGET, speed, 2)`.
-                    let target = if let Some(uuid) = v.interaction_target {
-                        others
-                            .iter()
-                            .find(|(other, u, _)| *other != id && *u == uuid)
-                            .map(|(_, _, pos)| *pos)
-                    } else {
-                        let found = others
+                    // `TradeWithVillager` (idle-пакет): пока есть цель —
+                    // сближение/слухи/еда/взгляд.
+                    if let Some(step) = self.trade_with_target(id, v, others, profiles, gossip) {
+                        return Some(step);
+                    }
+                    // Цели нет (или пропала) — `InteractWith(VILLAGER, 8, ..., 2)`.
+                    if v.interaction_target.is_none()
+                        && let Some((_, uuid, pos)) = others
                             .iter()
                             .filter(|(other, _, pos)| {
                                 *other != id
-                                    && crate::mobs::dist2(v.pos, *pos) <= 64.0
-                                    && self.has_line_of_sight(v.pos, *pos)
+                                    && interact_with_villager_ok(
+                                        crate::mobs::dist2(v.pos, *pos),
+                                        self.has_line_of_sight(v.pos, *pos),
+                                    )
                             })
                             .min_by(|a, b| {
                                 crate::mobs::dist2(v.pos, a.2)
                                     .total_cmp(&crate::mobs::dist2(v.pos, b.2))
-                            });
-                        if let Some((_, uuid, pos)) = found {
-                            v.interaction_target = Some(*uuid);
-                            Some(*pos)
-                        } else {
-                            None
-                        }
-                    };
-                    match target.and_then(|pos| stop_point(v.pos, pos, 2.0).map(|step| (step, pos)))
+                            })
                     {
-                        Some((step, pos)) if crate::mobs::dist2(v.pos, pos) > 4.0 => {
+                        v.interaction_target = Some(*uuid);
+                        if let Some(step) = stop_point(v.pos, *pos, 2.0) {
                             v.move_target = Some(step);
                         }
-                        _ => {
-                            v.interaction_target = None;
-                            v.goal_timer = 0;
-                        }
+                    } else {
+                        v.goal_timer = 0;
                     }
                 }
                 IdleGoal::Look => {
@@ -5501,6 +5500,50 @@ impl PlayPlan {
         Some((v.pos, yaw))
     }
 
+    /// `TradeWithVillager.tick` (idle/meet): ведёт `INTERACTION_TARGET`-жителя —
+    /// сближение, слухи, еда/requestedItems и взгляд.
+    fn trade_with_target(
+        &self,
+        id: i32,
+        v: &mut Villager,
+        others: &[VillagerRef],
+        profiles: &[VillagerProfile],
+        gossip: &mut Vec<(i32, i32)>,
+    ) -> Option<([f64; 3], f32)> {
+        let target = v.interaction_target?;
+        let Some((other_id, _, pos)) = others
+            .iter()
+            .find(|(other, uuid, _)| *other != id && *uuid == target)
+        else {
+            v.interaction_target = None;
+            return None;
+        };
+        // `BehaviorUtils.targetIsValid`: цель должна оставаться в
+        // `NEAREST_VISIBLE_LIVING_ENTITIES` (бокс 16 + видимость).
+        if !trade_target_visible(v.pos, *pos, self.has_line_of_sight(v.pos, *pos)) {
+            v.interaction_target = None;
+            return None;
+        }
+        // `TradeWithVillager.tick`: сплетни на `distanceToSqr <= 5.0`
+        // (≈2.24 блока), иначе идём к партнёру (0.5, close 2).
+        if crate::mobs::dist2(v.pos, *pos) > 5.0
+            && let Some(step) = stop_point(v.pos, *pos, 2.0)
+        {
+            return self.walk_step(v, step, 0.5);
+        }
+        // `TradeWithVillager.tick`: смотреть друг на друга, обмениваться
+        // слухами (`Villager.gossip`) и едой/requestedItems.
+        gossip.push((id, *other_id));
+        if let Some((_, profession, wants_food)) =
+            profiles.iter().find(|(pid, _, _)| pid == other_id)
+        {
+            self.trade_step(v, *pos, profession, *wants_food);
+        }
+        let yaw = look_yaw(v.pos, *pos);
+        v.yaw = yaw;
+        Some((v.pos, yaw))
+    }
+
     /// `SocializeAtBell`: раз в 100 тиков у колокола выбрать ближайшего
     /// жителя в 32 блоках, подойти и смотреть на него.
     fn socialize_step(
@@ -5511,40 +5554,8 @@ impl PlayPlan {
         profiles: &[VillagerProfile],
         gossip: &mut Vec<(i32, i32)>,
     ) -> Option<([f64; 3], f32)> {
-        if let Some(target) = v.interaction_target {
-            let Some((other_id, _, pos)) = others
-                .iter()
-                .find(|(other, uuid, _)| *other != id && *uuid == target)
-            else {
-                v.interaction_target = None;
-                return None;
-            };
-            // `BehaviorUtils.targetIsValid`: цель должна оставаться в
-            // `NEAREST_VISIBLE_LIVING_ENTITIES` (бокс 16 + видимость).
-            if !trade_target_visible(v.pos, *pos, self.has_line_of_sight(v.pos, *pos)) {
-                v.interaction_target = None;
-                return None;
-            }
-            // `TradeWithVillager.tick`: сплетни на `distanceToSqr <= 5.0`
-            // (≈2.24 блока), иначе идём к партнёру (0.5, close 2).
-            if crate::mobs::dist2(v.pos, *pos) > 5.0
-                && let Some(step) = stop_point(v.pos, *pos, 2.0)
-            {
-                return self.walk_step(v, step, 0.5);
-            }
-            // `TradeWithVillager.tick`: смотреть друг на друга, обмениваться
-            // слухами (`Villager.gossip`) и едой/requestedItems.
-            gossip.push((id, *other_id));
-            if let Some((_, _, target_pos)) =
-                others.iter().find(|(other, _, _)| *other == *other_id)
-                && let Some((_, profession, wants_food)) =
-                    profiles.iter().find(|(pid, _, _)| pid == other_id)
-            {
-                self.trade_step(v, *target_pos, profession, *wants_food);
-            }
-            let yaw = look_yaw(v.pos, *pos);
-            v.yaw = yaw;
-            return Some((v.pos, yaw));
+        if v.interaction_target.is_some() {
+            return self.trade_with_target(id, v, others, profiles, gossip);
         }
         let bell = v.meeting_point?;
         // `SocializeAtBell`: 1% за тик и колокол ближе 4 от центра блока.
@@ -8670,6 +8681,14 @@ mod tests {
         assert!(cant_reach_expired(100, 1301, 1200));
         assert!(!cant_reach_expired(100, 300, 200));
         assert!(cant_reach_expired(100, 301, 200));
+    }
+
+    #[test]
+    fn interact_with_villager_range_is_eight_blocks_squared() {
+        // `InteractWith.of(VILLAGER, 8, ...)`: `distanceToSqr <= 64`.
+        assert!(interact_with_villager_ok(64.0, true));
+        assert!(!interact_with_villager_ok(64.1, true));
+        assert!(!interact_with_villager_ok(1.0, false));
     }
 
     #[test]
