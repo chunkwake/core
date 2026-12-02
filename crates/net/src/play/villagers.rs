@@ -6775,12 +6775,12 @@ impl PlayPlan {
                         crate::mobs::dist2(v.pos, a.1).total_cmp(&crate::mobs::dist2(v.pos, b.1))
                     })
                     .filter(|(uuid, _, _)| heroes.contains(uuid))
-                    .map(|(_, pos, _)| *pos);
+                    .map(|(uuid, pos, _)| (*uuid, *pos));
                 // `GiveGiftToHero`: Behavior с таймаутом 100 тиков; пока
                 // герой дальше 5 блоков, житель идёт к нему (0.5, close 5),
                 // смотрит на него и бросает подарок после 20 тиков.
                 match hero {
-                    Some(hero_pos) => {
+                    Some((hero_uuid, hero_pos)) => {
                         if let Some(wait) = v.gift_wait {
                             v.yaw = look_yaw(v.pos, hero_pos);
                             // `isWithinThrowingDistance`: блок-расстояние < 5.
@@ -6801,6 +6801,8 @@ impl PlayPlan {
                                     gifts.push((v.pos, hero_pos, v.profession.clone(), v.age < 0));
                                     v.gift_timer = 600 + (rand::random::<u32>() % 6001) as i32;
                                     v.gift_wait = None;
+                                    // `stop`: стереть `INTERACTION_TARGET` и предмет.
+                                    self.stop_showing(id, v);
                                 } else {
                                     v.gift_wait = Some(wait - 1);
                                 }
@@ -6810,6 +6812,7 @@ impl PlayPlan {
                                 v.gift_timer = 600 + (rand::random::<u32>() % 6001) as i32;
                                 v.move_target = None;
                                 v.move_speed = 0.0;
+                                self.stop_showing(id, v);
                             } else {
                                 v.move_target = Some([hero_pos[0], v.pos[1], hero_pos[2]]);
                                 v.move_speed = 0.5;
@@ -6818,7 +6821,11 @@ impl PlayPlan {
                         } else if v.gift_timer > 0 {
                             v.gift_timer -= 1;
                         } else {
+                            // `start`: `INTERACTION_TARGET = герой` (общая память
+                            // с `ShowTradesToPlayer`).
                             v.gift_wait = Some(100);
+                            v.player_target = Some(hero_uuid);
+                            v.player_timer = 0;
                         }
                     }
                     None => {
@@ -6826,6 +6833,7 @@ impl PlayPlan {
                             // `canStillUse` = герой видим — иначе `stop`.
                             v.gift_wait = None;
                             v.gift_timer = 600 + (rand::random::<u32>() % 6001) as i32;
+                            self.stop_showing(id, v);
                         }
                     }
                 }
