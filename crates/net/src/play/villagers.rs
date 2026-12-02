@@ -560,10 +560,10 @@ fn villager_wants_item(name: &str) -> bool {
     )
 }
 
-/// `WorkAtPoi.checkExtraStartConditions`: `lastCheck` не чаще 300 тиков,
+/// `WorkAtPoi.checkExtraStartConditions`: `gameTime - lastCheck >= 300`,
 /// затем `nextInt(2) == 0`.
-fn work_start_ready(now: i64, cooldown: i64, roll: u32) -> bool {
-    now >= cooldown && roll.is_multiple_of(2)
+fn work_start_ready(now: i64, last_check: i64, roll: u32) -> bool {
+    now.saturating_sub(last_check) >= 300 && roll.is_multiple_of(2)
 }
 
 /// `WorkAtPoi.start`: `LAST_WORKED_AT_POI` = текущий тик.
@@ -1502,6 +1502,7 @@ pub struct Villager {
     pub meet_goal: MeetGoal,
     pub rest_goal: RestGoal,
     pub work_active: bool,
+    /// `WorkAtPoi.lastCheck`: тик последнего успешного старта работы.
     pub work_cooldown: i64,
     /// `Behavior` по умолчанию: 60 тиков работы после успешного старта.
     /// `MemoryModuleType.LAST_WORKED_AT_POI`.
@@ -3037,12 +3038,11 @@ impl PlayPlan {
                     v.goal_timer = 0;
                 }
                 WorkGoal::WorkAtPoi => {
-                    let at_site = v.job_site.is_some_and(|site| {
-                        crate::mobs::dist2(
-                            v.pos,
-                            [site[0] as f64 + 0.5, site[1] as f64, site[2] as f64 + 0.5],
-                        ) <= 1.73 * 1.73
-                    });
+                    // `canStillUse`: `jobSite.pos.closerToCenterThan(position, 1.73)`
+                    // (центр блока, строго).
+                    let at_site = v
+                        .job_site
+                        .is_some_and(|site| closer_to_center_than(v.pos, site, 1.73));
                     // `WorkAtPoi.checkExtraStartConditions`: `lastCheck`
                     // обновляется только при успешном старте (300 тиков),
                     // затем 1/2; `canStillUse` — только дистанция 1.73.
@@ -3053,7 +3053,7 @@ impl PlayPlan {
                         if !v.work_active {
                             if work_start_ready(now, v.work_cooldown, rand::random()) {
                                 v.work_active = true;
-                                v.work_cooldown = now + 300;
+                                v.work_cooldown = now;
                                 v.last_worked_at = work_started_at(now);
                                 if let Some(sound) = work_sound(&v.profession) {
                                     self.play_sound(
@@ -8333,11 +8333,28 @@ mod tests {
     fn work_start_sets_last_worked_memory() {
         assert_eq!(work_started_at(1234), 1234);
         assert_eq!(work_started_at(0), 0);
-        // `lastCheck` не чаще 300 тиков, затем `nextInt(2) == 0`; провал
-        // ролла не сдвигает паузу.
-        assert!(!work_start_ready(299, 300, 0));
-        assert!(work_start_ready(300, 300, 0));
-        assert!(!work_start_ready(300, 300, 1));
+        // `gameTime - lastCheck >= 300`, затем `nextInt(2) == 0`; провал
+        // ролла не сдвигает паузу. `lastCheck = 0` — первый старт не раньше 300.
+        assert!(!work_start_ready(299, 0, 0));
+        assert!(work_start_ready(300, 0, 0));
+        assert!(work_start_ready(1300, 1000, 0));
+        assert!(!work_start_ready(1299, 1000, 0));
+        assert!(!work_start_ready(1300, 1000, 1));
+    }
+
+    #[test]
+    fn work_at_poi_uses_block_center_strict_distance() {
+        let site = [10, 64, 10];
+        // Центр блока `(10.5, 64.5, 10.5)`; ровно 1.73 — ещё не ближе.
+        assert!(closer_to_center_than([10.5 + 1.72, 64.5, 10.5], site, 1.73));
+        assert!(!closer_to_center_than(
+            [10.5 + 1.73, 64.5, 10.5],
+            site,
+            1.73
+        ));
+        // Низ блока больше не считается: на `y = 64.0` при `dy = 0.5`.
+        assert!(closer_to_center_than([10.5, 64.0, 10.5], site, 1.73));
+        assert!(closer_to_center_than([10.5, 65.0, 10.5], site, 1.73));
     }
 
     #[test]
