@@ -438,16 +438,20 @@ fn poi_stroll_ready(dist_sqr: f64, max_sqr: f64, cooldown: i64, now: i64) -> boo
 fn stroll_towards(
     pos: [i32; 3],
     target: [i32; 3],
+    max_xz: i32,
+    max_y: i32,
     passable: impl Fn([i32; 3]) -> bool,
     mut rng: impl FnMut() -> f64,
 ) -> Option<[f64; 3]> {
     let (tx, tz) = (target[0] - pos[0], target[2] - pos[2]);
     let current = i64::from(tx) * i64::from(tx) + i64::from(tz) * i64::from(tz);
+    let span = f64::from(max_xz * 2 + 1);
+    let span_y = f64::from(max_y * 2 + 1);
     let mut best: Option<([i32; 3], i64)> = None;
     for _ in 0..10 {
-        let ox = (rng() * 21.0) as i32 - 10;
-        let oy = (rng() * 15.0) as i32 - 7;
-        let oz = (rng() * 21.0) as i32 - 10;
+        let ox = (rng() * span) as i32 - max_xz;
+        let oy = (rng() * span_y) as i32 - max_y;
+        let oz = (rng() * span) as i32 - max_xz;
         let p = [pos[0] + ox, pos[1] + oy, pos[2] + oz];
         if !passable(p) {
             continue;
@@ -2697,13 +2701,15 @@ impl PlayPlan {
                     .filter(|t| away_from_target(*t, v.pos, from))
                     .or_else(|| self.away_point(v.pos, from));
             }
-            // Следом в panic-пакете идёт `VillageBoundRandomStroll`.
+            // Следом в panic-пакете идёт `VillageBoundRandomStroll(0.75, 2, 2)`;
+            // `SetWalkTargetAwayFrom.entity(..., 0.75, 6, false)`.
             if target.is_none() {
-                target = self.village_bound_stroll_point(v.pos);
+                target = self.village_bound_stroll_point(v.pos, 2, 2);
             }
             if let Some(target) = target {
                 v.move_target = Some(target);
-                return self.walk_step(v, target, 0.21);
+                v.move_speed = 0.75;
+                return self.walk_step(v, target, 0.75);
             }
             v.move_target = None;
             v.move_speed = 0.0;
@@ -3144,8 +3150,11 @@ impl PlayPlan {
                         v.goal_timer = 0;
                     }
                     Some(IdleGoal::Stroll) => {
-                        if v.move_target.is_none() {
-                            v.move_target = self.village_bound_stroll_point(v.pos);
+                        if v.move_target.is_none()
+                            && let Some(target) = self.village_bound_stroll_point(v.pos, 10, 7)
+                        {
+                            v.move_target = Some(target);
+                            v.move_speed = 0.5;
                         }
                         v.goal_timer = 0;
                     }
@@ -3190,8 +3199,11 @@ impl PlayPlan {
                     v.goal_timer = 0;
                 }
                 IdleGoal::Stroll => {
-                    if v.move_target.is_none() {
-                        v.move_target = self.village_bound_stroll_point(v.pos);
+                    if v.move_target.is_none()
+                        && let Some(target) = self.village_bound_stroll_point(v.pos, 10, 7)
+                    {
+                        v.move_target = Some(target);
+                        v.move_speed = 0.5;
                     }
                     v.goal_timer = 0;
                 }
@@ -4010,7 +4022,7 @@ impl PlayPlan {
                             }
                         } else {
                             if v.move_target.is_none() {
-                                v.move_target = self.village_bound_stroll_point(v.pos);
+                                v.move_target = self.village_bound_stroll_point(v.pos, 10, 7);
                             }
                             if let Some(target) = v.move_target
                                 && let Some(step) = self.walk_step(v, target, 0.55)
@@ -4041,11 +4053,11 @@ impl PlayPlan {
                         .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
                 }
                 let Some(bell) = v.meeting_point else {
-                    // Колокола нет — тревожная прогулка (`VillageBoundRandomStroll`).
+                    // Колокола нет — `VillageBoundRandomStroll(0.75)`.
                     if v.move_target.is_none() {
                         v.move_target = self.flee_point(v.pos);
                     }
-                    return self.walk_step(v, v.move_target?, 0.21);
+                    return self.walk_step(v, v.move_target?, 0.75);
                 };
                 // `RingBell` (приоритет 0): 5% за тик, если блок колокола
                 // ближе 3 по координатам блоков.
@@ -4979,14 +4991,14 @@ impl PlayPlan {
         None
     }
 
-    /// `LandRandomPos.getPos(mob, 10, 7)`.
-    fn land_stroll_point(&self, pos: [f64; 3]) -> Option<[f64; 3]> {
-        self.land_random_point(pos, 10, 7)
-    }
-
-    /// `VillageBoundRandomStroll`: в деревне — точка в 10×7, вне её — в
-    /// сторону ближайшей деревенской секции.
-    fn village_bound_stroll_point(&self, pos: [f64; 3]) -> Option<[f64; 3]> {
+    /// `VillageBoundRandomStroll(speed, maxXZ, maxY)`: в деревне — точка в
+    /// `maxXZ × maxY`, вне её — в сторону ближайшей деревенской секции.
+    fn village_bound_stroll_point(
+        &self,
+        pos: [f64; 3],
+        max_xz: i32,
+        max_y: i32,
+    ) -> Option<[f64; 3]> {
         let base = [
             pos[0].floor() as i32,
             pos[1].floor() as i32,
@@ -5004,9 +5016,16 @@ impl PlayPlan {
             ) <= 16.0 * 16.0
         });
         if !in_village && let Some(target) = target {
-            return stroll_towards(base, target, |p| self.nav_passable(p), rand::random);
+            return stroll_towards(
+                base,
+                target,
+                max_xz,
+                max_y,
+                |p| self.nav_passable(p),
+                rand::random,
+            );
         }
-        self.land_stroll_point(pos)
+        self.land_random_point(pos, max_xz, max_y)
     }
 
     /// `SetWalkTargetAwayFrom`/`LandRandomPos.getPosAway`: случайная точка
@@ -8110,10 +8129,23 @@ mod tests {
             v
         };
         assert_eq!(
-            stroll_towards([0, 0, 0], target, passable, &mut rng),
+            stroll_towards([0, 0, 0], target, 10, 7, passable, &mut rng),
             Some([5.5, 0.0, 0.5])
         );
-        assert_eq!(stroll_towards([0, 0, 0], target, |_| false, || 0.5), None);
+        assert_eq!(
+            stroll_towards([0, 0, 0], target, 10, 7, |_| false, || 0.5),
+            None
+        );
+    }
+
+    #[test]
+    fn village_bound_stroll_box_scales_with_params() {
+        // Паника: `VillageBoundRandomStroll(0.75, 2, 2)` — смещения до ±2.
+        let p = stroll_towards([0, 0, 0], [10, 0, 0], 2, 2, |_| true, || 0.99).unwrap();
+        assert_eq!(p, [2.5, 2.0, 2.5]);
+        // Обычная прогулка: 10×7 — смещение 10 по X.
+        let p = stroll_towards([0, 0, 0], [20, 0, 0], 10, 7, |_| true, || 0.99).unwrap();
+        assert_eq!(p, [10.5, 7.0, 10.5]);
     }
 
     #[test]
