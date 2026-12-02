@@ -733,6 +733,12 @@ fn show_trades_end(now: i64, roll: u32) -> i64 {
     now + 400 + i64::from(roll % 1201)
 }
 
+/// `SetLookAndInteract.create(PLAYER, 4)`: `distanceToSqr(entity) <= 4`
+/// (в пределах 2 блоков) и цель видна (`NEAREST_VISIBLE_LIVING_ENTITIES`).
+fn look_and_interact_near(dist2: f64, visible: bool) -> bool {
+    dist2 <= 4.0 && visible
+}
+
 /// `JumpOnBed`: `JumpControl.jump()` ставит `setDeltaMovement(0, 0.42, 0)`,
 /// затем `LivingEntity.travel` каждый тик делает `y += vy; vy = (vy − 0.08) ·
 /// 0.98` — высота прыжка через `ticks` тиков.
@@ -4247,29 +4253,34 @@ impl PlayPlan {
         players: &[(Uuid, [f64; 3], Option<Stack>)],
     ) -> Option<f32> {
         if let Some(target) = v.player_target {
-            let pos = players
+            let Some(pos) = players
                 .iter()
                 .find(|(uuid, _, _)| *uuid == target)
-                .map(|(_, pos, _)| *pos);
-            if let Some(pos) = pos
-                && crate::mobs::dist2(v.pos, pos) <= 16.0
+                .map(|(_, pos, _)| *pos)
+            else {
+                // Игрока нет в зоне трекинга — `ShowTradesToPlayer.stop`
+                // сотрёт `INTERACTION_TARGET`.
+                return None;
+            };
+            if v.player_timer > 0
+                && crate::mobs::dist2(v.pos, pos) <= 17.0
                 && self.has_line_of_sight(v.pos, pos)
             {
-                if v.player_timer > 0 {
-                    v.player_timer -= 1;
-                    return Some(look_yaw(v.pos, pos));
-                }
-                // `LookAtTargetSink` истёк, но `INTERACTION_TARGET`
-                // (память) живёт до `ShowTradesToPlayer.stop`.
-                return None;
+                v.player_timer -= 1;
+                return Some(look_yaw(v.pos, pos));
             }
-            v.player_target = None;
+            // `LookAtTargetSink` истёк, но `INTERACTION_TARGET`
+            // (память) живёт до `ShowTradesToPlayer.stop`.
             return None;
         }
         let target = players
             .iter()
-            .filter(|(_, pos, _)| crate::mobs::dist2(v.pos, *pos) <= 16.0)
-            .filter(|(_, pos, _)| self.has_line_of_sight(v.pos, *pos))
+            .filter(|(_, pos, _)| {
+                look_and_interact_near(
+                    crate::mobs::dist2(v.pos, *pos),
+                    self.has_line_of_sight(v.pos, *pos),
+                )
+            })
             .min_by(|a, b| {
                 crate::mobs::dist2(v.pos, a.1).total_cmp(&crate::mobs::dist2(v.pos, b.1))
             })?;
@@ -4279,15 +4290,15 @@ impl PlayPlan {
         Some(look_yaw(v.pos, target.1))
     }
 
-    /// `getFullLookBehavior`/`getMinimalLookBehavior`: взгляд на ближайшую
-    /// сущность (кошка 8, житель 2, игрок 2, ничего 2).
+    /// `getFullLookBehavior`/`getMinimalLookBehavior`: `RunOne` с весами
+    /// (кошка 8, житель/игрок 2, категории существ по 1, ничего 2).
     fn look_step(
         &self,
         v: &mut Villager,
         others: &[VillagerRef],
         players: &[(Uuid, [f64; 3], Option<Stack>)],
         cats: &[[f64; 3]],
-        look_targets: &[([f64; 3], u32)],
+        look_targets: &[([f64; 3], crate::mobs::Category)],
     ) -> Option<f32> {
         if v.look_timer > 0 {
             v.look_timer -= 1;
@@ -4320,14 +4331,6 @@ impl PlayPlan {
             .filter(|p| crate::mobs::dist2(v.pos, *p) <= 64.0)
             .filter(|p| self.has_line_of_sight(v.pos, *p));
         let player = nearest(&players.iter().map(|(_, pos, _)| *pos).collect::<Vec<_>>());
-        let world = look_targets
-            .iter()
-            .filter(|(pos, _)| crate::mobs::dist2(v.pos, *pos) <= 64.0)
-            .filter(|(pos, _)| self.has_line_of_sight(v.pos, *pos))
-            .min_by(|a, b| {
-                crate::mobs::dist2(v.pos, a.0).total_cmp(&crate::mobs::dist2(v.pos, b.0))
-            })
-            .copied();
         let mut candidates: Vec<([f64; 3], u32)> = Vec::new();
         if let Some(c) = cat {
             candidates.push((c, 8));
@@ -4338,8 +4341,29 @@ impl PlayPlan {
         if let Some(c) = player {
             candidates.push((c, 2));
         }
-        if let Some((pos, weight)) = world {
-            candidates.push((pos, weight));
+        // `getFullLookBehavior`: по одному `SetEntityLookTarget(MobCategory, 8)`
+        // на категорию (вес 1), берётся ближайшая сущность категории.
+        let categories = [
+            crate::mobs::Category::Creature,
+            crate::mobs::Category::WaterCreature,
+            crate::mobs::Category::Axolotls,
+            crate::mobs::Category::UndergroundWaterCreature,
+            crate::mobs::Category::WaterAmbient,
+            crate::mobs::Category::Monster,
+        ];
+        for category in categories {
+            let target = look_targets
+                .iter()
+                .filter(|(_, c)| *c == category)
+                .map(|(pos, _)| *pos)
+                .filter(|pos| crate::mobs::dist2(v.pos, *pos) <= 64.0)
+                .filter(|pos| self.has_line_of_sight(v.pos, *pos))
+                .min_by(|a, b| {
+                    crate::mobs::dist2(v.pos, *a).total_cmp(&crate::mobs::dist2(v.pos, *b))
+                });
+            if let Some(pos) = target {
+                candidates.push((pos, 1));
+            }
         }
         candidates.push((v.pos, 2));
         let roll = rand::random::<u32>() % candidates.iter().map(|(_, w)| *w).sum::<u32>().max(1);
@@ -6240,18 +6264,18 @@ impl PlayPlan {
             .filter(|e| e.mob.alive() && e.mob.species == crate::mobs::Species::Cat)
             .map(|e| e.mob.pos)
             .collect();
-        let look_targets: Vec<([f64; 3], u32)> = self
+        let look_targets: Vec<([f64; 3], crate::mobs::Category)> = self
             .sim()
             .mobs
             .lock()
             .unwrap()
             .values()
             .filter_map(|e| {
-                if !e.mob.alive() {
+                if !e.mob.alive() || e.mob.species == crate::mobs::Species::Cat {
                     return None;
                 }
-                let w = look_category_weight(e.mob.species.category());
-                (w > 0 && e.mob.species != crate::mobs::Species::Cat).then_some((e.mob.pos, w))
+                let category = e.mob.species.category();
+                (look_category_weight(category) > 0).then_some((e.mob.pos, category))
             })
             .collect();
         let golems: Vec<[f64; 3]> = self
@@ -8034,6 +8058,17 @@ mod tests {
         assert_eq!(show_trades_end(1000, 600) - 1000, 1000);
         assert_eq!(show_trades_end(1000, 1200) - 1000, 1600);
         assert_eq!(show_trades_end(0, 600), 1000);
+    }
+
+    #[test]
+    fn set_look_and_interact_range_is_two_blocks() {
+        // `SetLookAndInteract.create(PLAYER, 4)`: `distanceToSqr <= 4`.
+        assert!(look_and_interact_near(0.0, true));
+        assert!(look_and_interact_near(4.0, true));
+        assert!(!look_and_interact_near(4.0 + 1e-9, true));
+        assert!(!look_and_interact_near(16.0, true));
+        // `NEAREST_VISIBLE_LIVING_ENTITIES` уже отфильтрован по видимости.
+        assert!(!look_and_interact_near(1.0, false));
     }
 
     #[test]
