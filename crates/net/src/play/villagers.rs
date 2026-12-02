@@ -2025,6 +2025,17 @@ impl PlayPlan {
         best.map(|(pos, _)| pos)
     }
 
+    /// `AcquirePoi(MEETING_POINT)`: ближайший колокол в 48 блоках.
+    fn meeting_point_near(&self, pos: [f64; 3]) -> Option<[i32; 3]> {
+        let types = std::collections::HashSet::from(["minecraft:meeting".to_owned()]);
+        let origin = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        self.nearest_poi(&types, origin, 48)
+    }
+
     /// `ValidateNearbyPoi(MEETING)` для колокола.
     fn validate_meeting_poi(&self, v: &mut Villager) {
         let Some(bell) = v.meeting_point else {
@@ -2080,6 +2091,9 @@ impl PlayPlan {
         if let Some(bed) = self.free_poi(&types, origin, 48) {
             self.claim_poi(bed, id);
             v.home = Some(bed);
+            // `AcquirePoi(HOME, …, Optional.of((byte)14))`: HAPPY_VILLAGER.
+            self.hub
+                .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
         }
     }
 
@@ -2447,14 +2461,14 @@ impl PlayPlan {
         gossip: &mut Vec<(i32, i32)>,
     ) -> Option<([f64; 3], f32)> {
         // `MEETING_POINT` ищется до выбора цели, иначе стек не увидит встречу.
-        if v.activity == Activity::Meet && v.meeting_point.is_none() {
-            let types = std::collections::HashSet::from(["minecraft:meeting".to_owned()]);
-            let origin = [
-                v.pos[0].floor() as i32,
-                v.pos[1].floor() as i32,
-                v.pos[2].floor() as i32,
-            ];
-            v.meeting_point = self.nearest_poi(&types, origin, 48);
+        if v.activity == Activity::Meet
+            && v.meeting_point.is_none()
+            && let Some(bell) = self.meeting_point_near(v.pos)
+        {
+            v.meeting_point = Some(bell);
+            // `AcquirePoi(MEETING_POINT, …, Optional.of((byte)14))`.
+            self.hub
+                .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
         }
         // `VillagerPanicTrigger`/`VillagerCalmDown`: бег от угрозы важнее
         // расписания; после 100 тиков без угрозы возврат к цели.
@@ -2489,7 +2503,7 @@ impl PlayPlan {
         }
         // `SetRaidStatus`: пре-рейд/укрытие важнее расписания.
         if v.raid_phase != RaidPhase::None
-            && let Some(step) = self.raid_step(v)
+            && let Some(step) = self.raid_step(id, v)
         {
             return Some(step);
         }
@@ -3680,7 +3694,7 @@ impl PlayPlan {
     }
 
     /// `getPreRaidPackage`/`getRaidPackage`: сбор у колокола или укрытие.
-    fn raid_step(&self, v: &mut Villager) -> Option<([f64; 3], f32)> {
+    fn raid_step(&self, id: i32, v: &mut Villager) -> Option<([f64; 3], f32)> {
         match v.raid_phase {
             RaidPhase::None => None,
             RaidPhase::Victory => {
@@ -3728,14 +3742,13 @@ impl PlayPlan {
                 Some((v.pos, v.yaw))
             }
             RaidPhase::PreRaid => {
-                if v.meeting_point.is_none() {
-                    let types = std::collections::HashSet::from(["minecraft:meeting".to_owned()]);
-                    let origin = [
-                        v.pos[0].floor() as i32,
-                        v.pos[1].floor() as i32,
-                        v.pos[2].floor() as i32,
-                    ];
-                    v.meeting_point = self.nearest_poi(&types, origin, 48);
+                if v.meeting_point.is_none()
+                    && let Some(bell) = self.meeting_point_near(v.pos)
+                {
+                    v.meeting_point = Some(bell);
+                    // `AcquirePoi(MEETING_POINT, …, Optional.of((byte)14))`.
+                    self.hub
+                        .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
                 }
                 let Some(bell) = v.meeting_point else {
                     // Колокола нет — тревожная прогулка (`VillageBoundRandomStroll`).
