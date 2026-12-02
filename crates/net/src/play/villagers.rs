@@ -425,6 +425,16 @@ fn receiver_wants_jobsite(
         }
 }
 
+/// `ComposterBlock.extractProduce`: костная мука выпадает на
+/// `(x+0.5, y+1.01, z+0.5)` + `offsetRandomXZ(0.7)` (смещение ±0.35).
+fn composter_produce_origin(site: [i32; 3], roll_x: f64, roll_z: f64) -> [f64; 3] {
+    [
+        f64::from(site[0]) + 0.5 + (roll_x - 0.5) * 0.7,
+        f64::from(site[1]) + 1.01,
+        f64::from(site[2]) + 0.5 + (roll_z - 0.5) * 0.7,
+    ]
+}
+
 /// `WorkAtComposter.makeBread`: до 3 хлебов из 3 пшеницы, если хлеба ≤ 36.
 fn bread_from_wheat(bread: i32, wheat: i32) -> i32 {
     if bread > 36 { 0 } else { (wheat / 3).min(3) }
@@ -4976,16 +4986,31 @@ impl PlayPlan {
             .unwrap_or(0);
         let mut level = level;
         if level >= 8 {
-            // `ComposterBlock.extractProduce`: костная мука и уровень 0.
+            // `ComposterBlock.extractProduce`: BONE_MEAL выпадает как
+            // `ItemEntity` над компостером (не в инвентарь).
             if let Some(bone_meal) = self.item_id("minecraft:bone_meal") {
-                self.give_villager_item(v, bone_meal, 1);
+                self.drop_item(
+                    composter_produce_origin(site, rand::random(), rand::random()),
+                    [0.0, 0.0, 0.0],
+                    Stack::new(bone_meal, 1),
+                    items::BLOCK_DELAY,
+                );
             }
             if let Some(next) = self.survival.placement.with_prop(state, "level", "0") {
                 self.set_block(site, next);
             }
-            self.hub.send(
+            // `ComposterBlock.extractProduce`: `SoundEvents.COMPOSTER_EMPTY`.
+            self.play_sound(
                 None,
-                play::level_event(self.ids.level_event, 1500, site, 0, false),
+                "minecraft:block.composter.empty",
+                crate::sounds::BLOCKS,
+                [
+                    f64::from(site[0]) + 0.5,
+                    f64::from(site[1]) + 0.5,
+                    f64::from(site[2]) + 0.5,
+                ],
+                1.0,
+                1.0,
             );
             level = 0;
         }
@@ -8219,6 +8244,19 @@ mod tests {
         assert_eq!(compost_chance("minecraft:wheat_seeds"), Some(0.3));
         assert_eq!(compost_chance("minecraft:wheat"), Some(0.5));
         assert_eq!(compost_chance("minecraft:stone"), None);
+    }
+
+    #[test]
+    fn composter_produce_drops_above_the_block() {
+        // `Vec3.atLowerCornerWithOffset(pos, 0.5, 1.01, 0.5)`.
+        let p = composter_produce_origin([10, 64, 10], 0.5, 0.5);
+        assert!((p[0] - 10.5).abs() < 1e-9);
+        assert!((p[1] - 65.01).abs() < 1e-9);
+        assert!((p[2] - 10.5).abs() < 1e-9);
+        // `offsetRandomXZ(0.7)`: (roll - 0.5) * 0.7 → ±0.35.
+        let p = composter_produce_origin([10, 64, 10], 0.0, 1.0);
+        assert!((p[0] - (10.5 - 0.35)).abs() < 1e-9);
+        assert!((p[2] - (10.5 + 0.35)).abs() < 1e-9);
     }
 
     #[test]
