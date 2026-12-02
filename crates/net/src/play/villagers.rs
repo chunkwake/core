@@ -627,6 +627,22 @@ fn sky_spot_ok(can_see_sky: bool, heightmap_y: i32, entity_y: f64) -> bool {
     can_see_sky && f64::from(heightmap_y) <= entity_y
 }
 
+/// `ValidateNearbyPoi.bedIsOccupiedByVillager`: `getEntitiesOfClass(Villager,
+/// new AABB(BlockPos))` — AABB жителя (0.6 × 1.95) пересекает единичный куб.
+fn villager_touches_block(pos: [f64; 3], block: [i32; 3]) -> bool {
+    let (bx, by, bz) = (
+        f64::from(block[0]),
+        f64::from(block[1]),
+        f64::from(block[2]),
+    );
+    pos[0] - 0.3 < bx + 1.0
+        && pos[0] + 0.3 > bx
+        && pos[1] < by + 1.0
+        && pos[1] + 1.95 > by
+        && pos[2] - 0.3 < bz + 1.0
+        && pos[2] + 0.3 > bz
+}
+
 /// `NearestLivingEntitySensor`: бокс `boundingBox.inflate(FOLLOW_RANGE)`;
 /// у жителя `FOLLOW_RANGE = 16`, значит ±16 по всем осям.
 fn sensor_near(a: [f64; 3], b: [f64; 3]) -> bool {
@@ -1629,7 +1645,7 @@ impl Villager {
 
 /// `BehaviorUtils.throwItem`: `ItemEntity` появляется на `getEyeY() - 0.3`
 /// (рост глаз взрослого жителя 1.62).
-fn gift_throw_origin(pos: [f64; 3]) -> [f64; 3] {
+fn thrown_item_origin(pos: [f64; 3]) -> [f64; 3] {
     [pos[0], pos[1] + 1.62 - 0.3, pos[2]]
 }
 
@@ -2378,7 +2394,7 @@ impl PlayPlan {
 
     /// `AcquirePoi` (`MemoryModuleType.HOME`): свободная кровать в 48 блоках.
     /// `ValidateNearbyPoi`: дальше 16 — не трогаем, исчезла/занята — стираем.
-    fn update_villager_home(&self, id: i32, v: &mut Villager, sleepers: &[[i32; 3]]) {
+    fn update_villager_home(&self, id: i32, v: &mut Villager, villagers_pos: &[[f64; 3]]) {
         if let Some(home) = v.home {
             let dist = crate::mobs::dist2(v.pos, Self::poi_center(home));
             // `closerToCenterThan(position, 16.0)` — строго меньше.
@@ -2390,9 +2406,11 @@ impl PlayPlan {
                 state.and_then(|s| poi::of_block(self.state_name(s))) == Some("minecraft:home");
             let occupied =
                 state.is_some_and(|s| self.survival.placement.prop(s, "occupied") == Some("true"));
-            // Список спящих собирает вызывающий код под уже взятым
+            // Позиции жителей собирает вызывающий код под уже взятым
             // `villagers`-lock: повторный `lock()` здесь — deadlock.
-            let sleeper = sleepers.contains(&home);
+            let sleeper = villagers_pos
+                .iter()
+                .any(|pos| villager_touches_block(*pos, home));
             let action = validate_poi(dist, exists, occupied, v.sleeping.is_some(), sleeper);
             if action == PoiValidation::Keep {
                 return;
@@ -3603,14 +3621,10 @@ impl PlayPlan {
             if stack.count <= 0 {
                 *slot = None;
             }
-            let dx = target[0] - v.pos[0];
-            let dy = target[1] + 1.0 - (v.pos[1] + 1.2);
-            let dz = target[2] - v.pos[2];
-            let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-4);
-            let vel = [dx / len * 0.3, dy / len * 0.3 + 0.1, dz / len * 0.3];
+            // `BehaviorUtils.throwItem(villager, stack, target.position())`.
             self.drop_item(
-                [v.pos[0], v.pos[1] + 1.2, v.pos[2]],
-                vel,
+                thrown_item_origin(v.pos),
+                throw_item_velocity(v.pos, target),
                 out,
                 items::BLOCK_DELAY,
             );
@@ -6441,19 +6455,9 @@ impl PlayPlan {
         let mut zombie_hits: Vec<(i32, f32, Uuid, crate::mobs::Species, [f64; 3])> = Vec::new();
         for id in ids {
             let mut villagers = self.sim().villagers.lock().unwrap();
-            // `ValidateNearbyPoi.bedIsOccupiedByVillager`: любой житель,
-            // чей AABB задевает блок кровати (спит или стоит на ней).
-            let sleepers: Vec<[i32; 3]> = villagers
-                .values()
-                .flat_map(|o| {
-                    let feet = [
-                        o.pos[0].floor() as i32,
-                        o.pos[1].floor() as i32,
-                        o.pos[2].floor() as i32,
-                    ];
-                    o.sleeping.into_iter().chain(std::iter::once(feet))
-                })
-                .collect();
+            // `ValidateNearbyPoi.bedIsOccupiedByVillager`: AABB любого жителя
+            // против единичного куба блока кровати.
+            let villager_pos: Vec<[f64; 3]> = villagers.values().map(|o| o.pos).collect();
             let Some(v) = villagers.get_mut(&id) else {
                 continue;
             };
@@ -6631,7 +6635,7 @@ impl PlayPlan {
                 self.validate_meeting_poi(v);
                 if now - v.last_home_check >= 100 {
                     v.last_home_check = now;
-                    self.update_villager_home(id, v, &sleepers);
+                    self.update_villager_home(id, v, &villager_pos);
                 }
                 let bed_gone = v.sleeping.is_some_and(|bed| {
                     self.block(bed)
@@ -6836,7 +6840,7 @@ impl PlayPlan {
                 let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
                 stack.extra = extra;
                 self.drop_item(
-                    gift_throw_origin(vpos),
+                    thrown_item_origin(vpos),
                     throw_item_velocity(vpos, ppos),
                     stack,
                     items::BLOCK_DELAY,
@@ -8199,7 +8203,7 @@ mod tests {
     #[test]
     fn gift_throw_uses_vanilla_item_physics() {
         // `getEyeY() - 0.3` = `y + 1.62 - 0.3`.
-        let origin = gift_throw_origin([1.0, 64.0, 2.0]);
+        let origin = thrown_item_origin([1.0, 64.0, 2.0]);
         assert!((origin[0] - 1.0).abs() < 1e-9);
         assert!((origin[1] - 65.32).abs() < 1e-9);
         assert!((origin[2] - 2.0).abs() < 1e-9);
@@ -8868,6 +8872,23 @@ mod tests {
             validate_poi(4.0, true, true, true, false),
             PoiValidation::Keep
         );
+    }
+
+    #[test]
+    fn bed_occupancy_uses_villager_aabb() {
+        let bed = [10, 64, 10];
+        // Стоит внутри блока кровати.
+        assert!(villager_touches_block([10.5, 64.0, 10.5], bed));
+        // Спит: позиция `bedY + 0.6875`.
+        assert!(villager_touches_block([10.5, 64.6875, 10.5], bed));
+        // Стоит рядом, AABB (полуширина 0.3) задевает куб.
+        assert!(villager_touches_block([11.1, 64.0, 10.5], bed));
+        // Дальше — не задевает.
+        assert!(!villager_touches_block([11.4, 64.0, 10.5], bed));
+        // Стоит на кровати (ноги на y+1) — ровно касается, не пересекает.
+        assert!(!villager_touches_block([10.5, 65.0, 10.5], bed));
+        // Стоит под кроватью — тело пересекает куб.
+        assert!(villager_touches_block([10.5, 63.0, 10.5], bed));
     }
 
     #[test]
