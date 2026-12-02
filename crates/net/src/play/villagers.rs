@@ -576,6 +576,12 @@ fn work_started_at(now: i64) -> i64 {
     now
 }
 
+/// `UseBonemeal.start/stop`: держит костную муку в руке, пока идёт сессия
+/// (`timeWorkedSoFar < 80`, т.е. пока остались действия).
+fn bonemeal_should_hold(work_goal: WorkGoal, activity: Activity, actions_left: i32) -> bool {
+    work_goal == WorkGoal::UseBonemeal && activity == Activity::Work && actions_left > 0
+}
+
 /// `HarvestFarmland`/`UseBonemeal`: `nextOkStartTime = gameTime + 20/40`
 /// после удачного действия.
 fn farm_action_delay(goal: WorkGoal) -> i64 {
@@ -1535,6 +1541,8 @@ pub struct Villager {
     pub pickup_target: Option<i32>,
     pub stroll_cooldown: i64,
     pub farm_actions_left: i32,
+    /// `UseBonemeal.start/stop`: в основной руке костная мука во время сессии.
+    pub bonemeal_holding: bool,
     pub branch_timer: i32,
     /// `LOOK_TARGET`: точка взгляда и пауза перед новым выбором.
     pub look_at: Option<[f64; 3]>,
@@ -4814,6 +4822,26 @@ impl PlayPlan {
         }
     }
 
+    /// `UseBonemeal.start/stop`: во время сессии (до 80 тиков) в основной руке
+    /// костная мука; конец сессии/смена активности убирают предмет.
+    fn sync_bonemeal_hand(&self, id: i32, v: &mut Villager) {
+        let hold = bonemeal_should_hold(v.work_goal, v.activity, v.farm_actions_left);
+        if hold == v.bonemeal_holding {
+            return;
+        }
+        v.bonemeal_holding = hold;
+        let item = if hold {
+            self.item_id("minecraft:bone_meal")
+                .map(|item| Stack::new(item, 1))
+        } else {
+            None
+        };
+        self.hub.send(
+            None,
+            play::set_equipment(self.ids.set_equipment, id, &[(0, item)]),
+        );
+    }
+
     /// `GoToWantedItem`: идёт к ближайшему нужному предмету в 4 блоках и
     /// подбирает его в инвентарь жителя.
     fn pickup_step(&self, v: &mut Villager) -> Option<([f64; 3], f32)> {
@@ -6195,6 +6223,7 @@ impl PlayPlan {
             pickup_target: None,
             stroll_cooldown: 0,
             farm_actions_left: 0,
+            bonemeal_holding: false,
             branch_timer: 0,
             look_at: None,
             look_timer: 0,
@@ -6720,6 +6749,7 @@ impl PlayPlan {
                     // предмет и стереть `INTERACTION_TARGET`.
                     self.stop_showing(id, v);
                 }
+                self.sync_bonemeal_hand(id, v);
             }
             if v.trader == TraderKind::Villager
                 && !trades_and_gifts_active(v.activity)
@@ -7587,6 +7617,7 @@ impl PlayPlan {
             pickup_target: None,
             stroll_cooldown: 0,
             farm_actions_left: 0,
+            bonemeal_holding: false,
             branch_timer: 0,
             look_at: None,
             look_timer: 0,
@@ -7957,6 +7988,7 @@ mod tests {
             pickup_target: None,
             stroll_cooldown: 0,
             farm_actions_left: 0,
+            bonemeal_holding: false,
             branch_timer: 0,
             look_at: None,
             look_timer: 0,
@@ -8069,6 +8101,28 @@ mod tests {
         assert_eq!(farm_action_delay(WorkGoal::Harvest), 20);
         assert_eq!(farm_action_delay(WorkGoal::UseBonemeal), 40);
         assert_eq!(farm_action_delay(WorkGoal::WorkAtPoi), 20);
+    }
+
+    #[test]
+    fn bonemeal_holds_item_only_during_session() {
+        assert!(bonemeal_should_hold(
+            WorkGoal::UseBonemeal,
+            Activity::Work,
+            2
+        ));
+        // Сессия кончилась (`timeWorkedSoFar >= 80`).
+        assert!(!bonemeal_should_hold(
+            WorkGoal::UseBonemeal,
+            Activity::Work,
+            0
+        ));
+        // `stop` при смене активности.
+        assert!(!bonemeal_should_hold(
+            WorkGoal::UseBonemeal,
+            Activity::Idle,
+            2
+        ));
+        assert!(!bonemeal_should_hold(WorkGoal::Harvest, Activity::Work, 2));
     }
 
     #[test]
