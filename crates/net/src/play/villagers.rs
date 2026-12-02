@@ -584,6 +584,12 @@ fn acquire_poi_allowed(requires_free_ticket: bool, is_baby: bool) -> bool {
     !(requires_free_ticket && is_baby)
 }
 
+/// `MoveToSkySeeingSpot.hasNoBlocksAbove`: небо видно и высота
+/// `MOTION_BLOCKING` не выше ног жителя (`entity.getY()`).
+fn sky_spot_ok(can_see_sky: bool, heightmap_y: i32, entity_y: f64) -> bool {
+    can_see_sky && f64::from(heightmap_y) <= entity_y
+}
+
 /// `NearestLivingEntitySensor`: бокс `boundingBox.inflate(FOLLOW_RANGE)`;
 /// у жителя `FOLLOW_RANGE = 16`, значит ±16 по всем осям.
 fn sensor_near(a: [f64; 3], b: [f64; 3]) -> bool {
@@ -3756,9 +3762,11 @@ impl PlayPlan {
 
     /// `MoveToSkySeeingSpot.hasNoBlocksAbove`.
     fn has_no_blocks_above(&self, pos: [f64; 3]) -> bool {
-        self.can_see_sky(pos)
-            && self.heightmap_top(pos[0].floor() as i32, pos[2].floor() as i32)
-                <= pos[1].floor() as i32
+        sky_spot_ok(
+            self.can_see_sky(pos),
+            self.heightmap_top(pos[0].floor() as i32, pos[2].floor() as i32),
+            pos[1],
+        )
     }
 
     /// `MoveToSkySeeingSpot.getOutdoorPosition`: 10 точек ±10/±3, где
@@ -3775,10 +3783,11 @@ impl PlayPlan {
             let dz = i32::try_from(rand::random::<u32>() % 20).ok()? - 10;
             let cell = [base[0] + dx, base[1] + dy, base[2] + dz];
             let target = [cell[0] as f64 + 0.5, cell[1] as f64, cell[2] as f64 + 0.5];
-            if self.can_see_sky(target)
-                && self.heightmap_top(cell[0], cell[2]) <= base[1]
-                && !self.dangerous_block(cell)
-            {
+            if sky_spot_ok(
+                self.can_see_sky(target),
+                self.heightmap_top(cell[0], cell[2]),
+                pos[1],
+            ) {
                 return Some(target);
             }
         }
@@ -8187,6 +8196,15 @@ mod tests {
         assert!(away_from_target([5.0, 64.0, 0.0], pos, threat));
         assert!(!away_from_target([1.0, 64.0, 0.0], pos, threat));
         assert!(!away_from_target(pos, pos, threat));
+    }
+
+    #[test]
+    fn sky_spot_requires_sky_and_no_taller_terrain() {
+        // `hasNoBlocksAbove`: canSeeSky && heightmapY <= entity.getY().
+        assert!(sky_spot_ok(true, 64, 64.0));
+        assert!(sky_spot_ok(true, 64, 64.5));
+        assert!(!sky_spot_ok(true, 65, 64.9));
+        assert!(!sky_spot_ok(false, 63, 64.0));
     }
 
     #[test]
