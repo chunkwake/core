@@ -4142,13 +4142,14 @@ impl PlayPlan {
             base,
             |p| self.can_see_sky(p),
             |c| {
+                // `loadedAndEntityCanStandOn(pos)`: опора снизу с прочной
+                // верхней гранью (`isFaceSturdy(UP)`); `noCollision(AABB)` —
+                // клетка и голова свободны.
                 let below = [c[0], c[1] - 1, c[2]];
-                !self.walk_blocked(c)
+                self.block(below)
+                    .is_some_and(|s| self.survival.placement.sturdy(s, 1))
+                    && !self.walk_blocked(c)
                     && !self.walk_blocked([c[0], c[1] + 1, c[2]])
-                    && self
-                        .block(below)
-                        .is_some_and(|s| self.survival.placement.solid(s))
-                    && !self.dangerous_block(c)
             },
             |n| usize::try_from(rand::random::<u32>()).unwrap_or(0) % n.max(1),
         )
@@ -8202,6 +8203,11 @@ mod tests {
             PlayPlan::inside_brownian_target(base, |p| p[0] != 0.5, |_| false, |n| n - 1),
             None
         );
+        // `loadedAndEntityCanStandOn`: достаточно опоры на уровне ног —
+        // берётся первая подходящая клетка в перестановке.
+        let target =
+            PlayPlan::inside_brownian_target(base, |p| p[0] != 0.5, |c| c[1] == 64, |n| n - 1);
+        assert_eq!(target, Some([0.5, 64.0, -0.5]));
     }
 
     #[test]
