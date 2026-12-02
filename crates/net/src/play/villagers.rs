@@ -904,7 +904,8 @@ fn validate_poi(
     self_sleeping: bool,
     occupied_by_sleeper: bool,
 ) -> PoiValidation {
-    if dist_sqr > 16.0 * 16.0 {
+    // `closerToCenterThan(position, 16.0)` — строго меньше 16.
+    if dist_sqr >= 16.0 * 16.0 {
         return PoiValidation::Keep;
     }
     if !exists {
@@ -2169,10 +2170,7 @@ impl PlayPlan {
         let Some(bell) = v.meeting_point else {
             return;
         };
-        let dist = crate::mobs::dist2(
-            v.pos,
-            [bell[0] as f64 + 0.5, bell[1] as f64, bell[2] as f64 + 0.5],
-        );
+        let dist = crate::mobs::dist2(v.pos, Self::poi_center(bell));
         let exists = self
             .block(bell)
             .and_then(|s| poi::of_block(self.state_name(s)))
@@ -2186,11 +2184,9 @@ impl PlayPlan {
     /// `ValidateNearbyPoi`: дальше 16 — не трогаем, исчезла/занята — стираем.
     fn update_villager_home(&self, id: i32, v: &mut Villager, sleepers: &[[i32; 3]]) {
         if let Some(home) = v.home {
-            let dist = crate::mobs::dist2(
-                v.pos,
-                [home[0] as f64 + 0.5, home[1] as f64, home[2] as f64 + 0.5],
-            );
-            if dist > 16.0 * 16.0 {
+            let dist = crate::mobs::dist2(v.pos, Self::poi_center(home));
+            // `closerToCenterThan(position, 16.0)` — строго меньше.
+            if dist >= 16.0 * 16.0 {
                 return;
             }
             let state = self.block(home);
@@ -5303,6 +5299,11 @@ impl PlayPlan {
             || self.block(p).is_some_and(|s| self.water_at(Some(s)))
     }
 
+    /// Центр блока (`BlockPos.getCenter`): `(x + 0.5, y + 0.5, z + 0.5)`.
+    fn poi_center([x, y, z]: [i32; 3]) -> [f64; 3] {
+        [f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5]
+    }
+
     /// Ближайшая проходимая клетка к цели: цель может указывать внутрь
     /// рабочего блока или кровати.
     fn nav_goal_near(&self, want: [i32; 3]) -> Option<[i32; 3]> {
@@ -5545,10 +5546,7 @@ impl PlayPlan {
             // `ValidateNearbyPoi(JOB_SITE)`: дальше 16 — память не трогаем;
             // POI исчез/сменил тип — стираем memory, освобождаем claim и
             // сбрасываем профессию/сделки (`Villager.releasePoi`).
-            let dist = crate::mobs::dist2(
-                v.pos,
-                [site[0] as f64 + 0.5, site[1] as f64, site[2] as f64 + 0.5],
-            );
+            let dist = crate::mobs::dist2(v.pos, Self::poi_center(site));
             let exists = self
                 .block(site)
                 .and_then(|s| poi::of_block(self.state_name(s)))
@@ -6138,7 +6136,19 @@ impl PlayPlan {
         let mut zombie_hits: Vec<(i32, f32, Uuid, crate::mobs::Species, [f64; 3])> = Vec::new();
         for id in ids {
             let mut villagers = self.sim().villagers.lock().unwrap();
-            let sleepers: Vec<[i32; 3]> = villagers.values().filter_map(|o| o.sleeping).collect();
+            // `ValidateNearbyPoi.bedIsOccupiedByVillager`: любой житель,
+            // чей AABB задевает блок кровати (спит или стоит на ней).
+            let sleepers: Vec<[i32; 3]> = villagers
+                .values()
+                .flat_map(|o| {
+                    let feet = [
+                        o.pos[0].floor() as i32,
+                        o.pos[1].floor() as i32,
+                        o.pos[2].floor() as i32,
+                    ];
+                    o.sleeping.into_iter().chain(std::iter::once(feet))
+                })
+                .collect();
             let Some(v) = villagers.get_mut(&id) else {
                 continue;
             };
@@ -8288,6 +8298,11 @@ mod tests {
         );
         assert_eq!(
             validate_poi(16.5 * 16.5, false, false, false, false),
+            PoiValidation::Keep
+        );
+        // Ровно 16 — уже не `closerToCenterThan`, память не трогаем.
+        assert_eq!(
+            validate_poi(16.0 * 16.0, false, false, false, false),
             PoiValidation::Keep
         );
         assert_eq!(
