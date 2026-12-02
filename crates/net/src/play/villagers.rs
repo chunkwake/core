@@ -477,10 +477,15 @@ fn work_started_at(now: i64) -> i64 {
     now
 }
 
-/// `ResetRaidStatus`: раз в 20 тиков при отсутствии рейда вернуть
-/// стандартную активность и очистить raid-память.
+/// `SetRaidStatus`/`ResetRaidStatus`: `getRandom().nextInt(20) == 0`.
+fn brain_roll_20(roll: u32) -> bool {
+    roll.is_multiple_of(20)
+}
+
+/// `ResetRaidStatus`: при отсутствии рейда (или `isStopped`/`isLoss`)
+/// вернуть `IDLE` и расписание, очистив raid-память.
 fn reset_raid_status(roll: u32, no_raid: bool) -> bool {
-    roll.is_multiple_of(20) && no_raid
+    brain_roll_20(roll) && no_raid
 }
 
 /// `SetHiddenState.create(15, 3)`: HIDE длится 15 секунд (300 тиков).
@@ -503,6 +508,17 @@ fn hidden_counter_active(counter: i32) -> bool {
 /// `LocateHidingPlace`: `PoiManager.find(…, closeEnough + 1, …)`.
 fn hiding_search_radius(close_enough: i32) -> i32 {
     close_enough + 1
+}
+
+/// `CelebrateVillagersSurvivedRaid(600, 600)`: поведение идёт 600 тиков.
+fn celebrate_window(now: i64) -> i64 {
+    now + 600
+}
+
+/// `TriggerGate.triggerOneShuffled` пакета RAID: первый в перестановке —
+/// `MoveToSkySeeingSpot` (вес 5), иначе `VillageBoundRandomStroll` (вес 2).
+fn victory_first_goal(roll: u32) -> bool {
+    roll % 7 < 5
 }
 
 /// `LocateHidingPlace`: ближайший дом принимается, только если он ближе
@@ -1240,7 +1256,6 @@ pub struct Villager {
     /// `MemoryModuleType.HIDING_PLACE`.
     pub hiding_place: Option<[i32; 3]>,
     /// Когда последний раз проверяли рейд.
-    pub last_raid_check: i64,
     /// `MemoryModuleType.NEAREST_BED` (сенсор кроватей у малышей).
     pub nearest_bed: Option<[i32; 3]>,
     pub jump_left: i32,
@@ -1326,6 +1341,8 @@ pub struct Villager {
     pub bell_hide_until: i64,
     /// `SetHiddenState`: тики рядом с укрытием (до 4 — потом выход).
     pub hide_counter: i32,
+    /// `CelebrateVillagersSurvivedRaid`: до какого тика идёт праздник.
+    pub celebrate_until: i64,
     /// `SetClosestHomeAsWalkTarget`: время последнего поиска и кэш
     /// недостижимых домов (точка → до какого тика).
     pub last_home_scan: i64,
@@ -3668,15 +3685,45 @@ impl PlayPlan {
         match v.raid_phase {
             RaidPhase::None => None,
             RaidPhase::Victory => {
-                // `Team` празднует под открытым небом: если над головой
-                // блоки, идём к ближайшей точке с небом.
+                let now = self.game_time();
+                let celebrating = now < v.celebrate_until;
+                // `TriggerGate.triggerOneShuffled`: (5) `MoveToSkySeeingSpot`
+                // speed 0.5, (2) `VillageBoundRandomStroll` speed 0.55.
                 if !self.has_no_blocks_above(v.pos) {
-                    if v.move_target.is_none() {
-                        v.move_target = self.sky_point(v.pos);
+                    let sky_first = victory_first_goal(rand::random());
+                    let goals = if sky_first {
+                        [true, false]
+                    } else {
+                        [false, true]
+                    };
+                    for sky in goals {
+                        if sky {
+                            if v.move_target.is_none() {
+                                v.move_target = self.sky_point(v.pos);
+                            }
+                            if let Some(target) = v.move_target
+                                && let Some(step) = self.walk_step(v, target, 0.5)
+                            {
+                                return Some(step);
+                            }
+                        } else {
+                            if v.move_target.is_none() {
+                                v.move_target = self.village_bound_stroll_point(v.pos);
+                            }
+                            if let Some(target) = v.move_target
+                                && let Some(step) = self.walk_step(v, target, 0.55)
+                            {
+                                return Some(step);
+                            }
+                        }
                     }
-                    return self.walk_step(v, v.move_target?, 0.21);
                 }
                 v.move_target = None;
+                if !celebrating {
+                    return Some((v.pos, v.yaw));
+                }
+                // `CelebrateVillagersSurvivedRaid.tick`: 1% звук, 0.5% фейерверк
+                // (фейерверк — только под открытым небом).
                 v.yaw = look_yaw(v.pos, [v.pos[0], v.pos[1] + 4.0, v.pos[2]]);
                 self.celebrate(v);
                 Some((v.pos, v.yaw))
@@ -5497,7 +5544,6 @@ impl PlayPlan {
             tag_target: None,
             raid_phase: RaidPhase::None,
             hiding_place: None,
-            last_raid_check: 0,
             nearest_bed: None,
             jump_left: 0,
             jump_cooldown: 0,
@@ -5555,6 +5601,7 @@ impl PlayPlan {
             last_zombie_hit: 0,
             bell_hide_until: 0,
             hide_counter: 0,
+            celebrate_until: 0,
             last_home_scan: 0,
             failed_homes: std::collections::HashMap::new(),
             job_site: None,
@@ -5896,26 +5943,32 @@ impl PlayPlan {
             } else if v.age > 0 {
                 v.age -= 1;
             }
-            if !v.no_ai
-                && v.trader == TraderKind::Villager
-                && now % 10 == 0
-                && now != v.last_raid_check
-            {
-                v.last_raid_check = now;
-                let phase = self.raid_phase_at(v.pos);
-                if phase != v.raid_phase {
-                    v.raid_phase = phase;
-                    v.hiding_place = None;
-                    v.move_target = None;
-                    if phase == RaidPhase::None {
-                        v.bell_hide_until = 0;
+            if !v.no_ai && v.trader == TraderKind::Villager {
+                // `SetRaidStatus`: 5% за тик (`nextInt(20) == 0`).
+                if brain_roll_20(rand::random()) {
+                    let phase = self.raid_phase_at(v.pos);
+                    if phase != v.raid_phase {
+                        v.raid_phase = phase;
+                        v.hiding_place = None;
+                        v.move_target = None;
+                        if phase == RaidPhase::None {
+                            v.bell_hide_until = 0;
+                        }
+                        // `CelebrateVillagersSurvivedRaid` стартует на победе и
+                        // идёт ровно 600 тиков (`canStillUse` — рейд не остановлен).
+                        v.celebrate_until = if phase == RaidPhase::Victory {
+                            celebrate_window(now)
+                        } else {
+                            0
+                        };
                     }
                 }
                 // `ResetRaidStatus`: 1/20 при отсутствии активного рейда.
-                if reset_raid_status(rand::random(), phase == RaidPhase::None) {
+                if reset_raid_status(rand::random(), v.raid_phase == RaidPhase::None) {
                     v.hiding_place = None;
                     v.bell_hide_until = 0;
                     v.move_target = None;
+                    v.celebrate_until = 0;
                 }
             }
             // `Villager.customServerAiStep`: 1/100 за тик в активном рейде.
@@ -6817,7 +6870,6 @@ impl PlayPlan {
             tag_target: None,
             raid_phase: RaidPhase::None,
             hiding_place: None,
-            last_raid_check: 0,
             nearest_bed: None,
             jump_left: 0,
             jump_cooldown: 0,
@@ -6875,6 +6927,7 @@ impl PlayPlan {
             last_zombie_hit: 0,
             bell_hide_until: 0,
             hide_counter: 0,
+            celebrate_until: 0,
             last_home_scan: 0,
             failed_homes: std::collections::HashMap::new(),
         };
@@ -7182,7 +7235,6 @@ mod tests {
             tag_target: None,
             raid_phase: RaidPhase::None,
             hiding_place: None,
-            last_raid_check: 0,
             nearest_bed: None,
             jump_left: 0,
             jump_cooldown: 0,
@@ -7240,6 +7292,7 @@ mod tests {
             last_zombie_hit: 0,
             bell_hide_until: 0,
             hide_counter: 0,
+            celebrate_until: 0,
             last_home_scan: 0,
             failed_homes: std::collections::HashMap::new(),
         };
@@ -7365,6 +7418,18 @@ mod tests {
     }
 
     #[test]
+    fn raid_victory_celebrates_for_600_ticks() {
+        assert_eq!(celebrate_window(1000), 1600);
+        // `TriggerGate.triggerOneShuffled`: 5/7 — `MoveToSkySeeingSpot`,
+        // 2/7 — `VillageBoundRandomStroll`.
+        assert!(victory_first_goal(0));
+        assert!(victory_first_goal(4));
+        assert!(!victory_first_goal(5));
+        assert!(!victory_first_goal(6));
+        assert!(victory_first_goal(7));
+    }
+
+    #[test]
     fn locate_hiding_place_prefers_close_home() {
         // `LocateHidingPlace.create(32, speed, 2)`: поиск — 3 блока, приём < 2.
         assert_eq!(hiding_search_radius(2), 3);
@@ -7479,6 +7544,10 @@ mod tests {
 
     #[test]
     fn reset_raid_status_only_without_raid() {
+        // `SetRaidStatus`/`ResetRaidStatus`: `nextInt(20) == 0`.
+        assert!(brain_roll_20(0));
+        assert!(brain_roll_20(20));
+        assert!(!brain_roll_20(19));
         assert!(reset_raid_status(0, true));
         assert!(reset_raid_status(20, true));
         assert!(!reset_raid_status(19, true));
