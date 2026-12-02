@@ -561,6 +561,18 @@ fn digest_food(food_level: i32) -> i32 {
     food_level - 12
 }
 
+/// `Villager.getBreedOffspring`: тип ребёнка — 50% биом (`< 0.5`),
+/// 25% тип родителя (`< 0.75`), иначе тип партнёра.
+fn offspring_kind(roll: f64, biome_kind: &str, parent: &str, partner: &str) -> String {
+    if roll < 0.5 {
+        biome_kind.to_owned()
+    } else if roll < 0.75 {
+        parent.to_owned()
+    } else {
+        partner.to_owned()
+    }
+}
+
 /// `UseBonemeal.checkExtraStartConditions`: раз в 10 тиков и не чаще
 /// 160 тиков между сессиями (`lastBonemealingSession`).
 fn bonemeal_ready(now: i64, last_session: i64) -> bool {
@@ -2098,35 +2110,70 @@ impl PlayPlan {
         v.cant_reach_since = self.game_time();
     }
 
-    /// `PoiManager.getInRange`: ближайшая свободная точка нужных типов.
-    fn free_poi(
-        &self,
-        types: &std::collections::HashSet<String>,
-        origin: [i32; 3],
-        radius: i32,
-    ) -> Option<[i32; 3]> {
+    /// `VillagerMakeLove.takeVacantBed`: `PoiManager.take(HOME, canReach,
+    /// blockPosition, 48)`. Перебирает свободные дома от ближайшего и берёт
+    /// первый, до которого реально доходит путь (`Path.canReach`).
+    fn take_vacant_bed(&self, v: &Villager) -> Option<[i32; 3]> {
+        let origin = [
+            v.pos[0].floor() as i32,
+            v.pos[1].floor() as i32,
+            v.pos[2].floor() as i32,
+        ];
         let (cx, cz) = (origin[0] >> 4, origin[2] >> 4);
-        let reach = radius.div_euclid(16) + 1;
+        let reach = 48 / 16 + 1;
         let map = self.dim_state().pois.lock().unwrap();
         let claims = self.dim_state().poi_claims.lock().unwrap();
-        let mut best: Option<([i32; 3], i64)> = None;
+        let mut homes: Vec<([i32; 3], i64)> = Vec::new();
         for ((x, z), list) in map.iter() {
             if (x - cx).abs() > reach || (z - cz).abs() > reach {
                 continue;
             }
             for (pos, kind) in list {
-                if !types.contains(*kind) || claims.contains_key(pos) {
+                if *kind != "minecraft:home" || claims.contains_key(pos) {
                     continue;
                 }
                 let dist = (pos[0] as i64 - origin[0] as i64).pow(2)
                     + (pos[1] as i64 - origin[1] as i64).pow(2)
                     + (pos[2] as i64 - origin[2] as i64).pow(2);
-                if dist <= (radius as i64).pow(2) && best.is_none_or(|(_, d)| dist < d) {
-                    best = Some((*pos, dist));
+                if dist <= 48_i64.pow(2) {
+                    homes.push((*pos, dist));
                 }
             }
         }
-        best.map(|(pos, _)| pos)
+        homes.sort_by_key(|(p, d)| (*d, *p));
+        drop(claims);
+        drop(map);
+        homes
+            .into_iter()
+            .map(|(p, _)| p)
+            .find(|p| self.can_reach(origin, *p, 1))
+    }
+
+    /// `PathNavigation.createPath(pos, validRange)` + `Path.canReach()`:
+    /// путь до любой проходимой клетки в радиусе `range` от цели.
+    fn can_reach(&self, from: [i32; 3], want: [i32; 3], range: i32) -> bool {
+        if from == want {
+            return true;
+        }
+        for dy in -range..=range {
+            for dx in -range..=range {
+                for dz in -range..=range {
+                    let cell = [want[0] + dx, want[1] + dy, want[2] + dz];
+                    if !self.nav_passable(cell) {
+                        continue;
+                    }
+                    if cell == from {
+                        return true;
+                    }
+                    if let Some(path) = find_path(from, cell, |p| self.nav_passable(p))
+                        && !path.is_empty()
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// `findAllWithType(HOME, ..., Occupancy.ANY)`: все дома в радиусе,
@@ -2676,9 +2723,10 @@ impl PlayPlan {
         profiles: &[VillagerProfile],
         threats: &[[f64; 3]],
         cats: &[[f64; 3]],
-        breedable: &[(i32, bool)],
+        breedable: &[(i32, bool, String)],
         babies: &[(i32, u128, [f64; 3], Option<u128>)],
         births: &mut Vec<Birth>,
+        feed: &mut Vec<i32>,
         gossip: &mut Vec<(i32, i32)>,
     ) -> Option<([f64; 3], f32)> {
         // `MEETING_POINT` ищется до выбора цели, иначе стек не увидит встречу.
@@ -3199,7 +3247,7 @@ impl PlayPlan {
                     v.goal_timer = 0;
                 }
                 IdleGoal::Breed if self.can_breed(v) => {
-                    if let Some(step) = self.breed_step(id, v, others, breedable, births) {
+                    if let Some(step) = self.breed_step(id, v, others, breedable, births, feed) {
                         return Some(step);
                     }
                     v.goal_timer = 0;
@@ -3271,7 +3319,7 @@ impl PlayPlan {
         }
         if v.activity == Activity::Idle
             && (v.breed_target.is_some() || self.can_breed(v))
-            && let Some(step) = self.breed_step(id, v, others, breedable, births)
+            && let Some(step) = self.breed_step(id, v, others, breedable, births, feed)
         {
             return Some(step);
         }
@@ -5092,8 +5140,9 @@ impl PlayPlan {
         id: i32,
         v: &mut Villager,
         others: &[VillagerRef],
-        breedable: &[(i32, bool)],
+        breedable: &[(i32, bool, String)],
         births: &mut Vec<Birth>,
+        feed: &mut Vec<i32>,
     ) -> Option<([f64; 3], f32)> {
         let now = self.game_time();
         if let Some(target) = v.breed_target {
@@ -5102,16 +5151,19 @@ impl PlayPlan {
                 .find(|(other, uuid, _)| *other != id && *uuid == target)
             else {
                 v.breed_target = None;
+                v.breed_partner = None;
                 v.breed_until = 0;
                 return None;
             };
-            let partner_ok = breedable.iter().any(|(pid, ok)| pid == other_id && *ok);
+            let partner_ok = breedable.iter().any(|(pid, ok, _)| pid == other_id && *ok);
+            // `VillagerMakeLove.canStillUse`: `time <= birthTimestamp`
+            // и `isBreedingPossible` (цель видна, оба могут размножаться).
             if !partner_ok || !self.can_breed(v) {
                 v.breed_target = None;
+                v.breed_partner = None;
                 v.breed_until = 0;
                 return None;
             }
-            let dist = crate::mobs::dist2(v.pos, *pos);
             if v.breed_until == 0 {
                 v.breed_until = now + 275 + i64::from(rand::random::<u32>() % 50);
                 // `VillagerMakeLove.start`: event 18 (сердечки) обоим.
@@ -5122,17 +5174,35 @@ impl PlayPlan {
                         .send(None, inv::entity_event(self.ids.entity_event, partner, 18));
                 }
             }
-            // `BehaviorUtils.lockGazeAndWalkToEachOther(…, 0.5, 2)`.
-            if dist > 5.0
-                && let Some(step) = stop_point(v.pos, *pos, 2.0)
-            {
-                return self.walk_step(v, step, 0.5);
+            // `canStillUse` ложно после `birthTimestamp` без рождения —
+            // поведение останавливается и `BREED_TARGET` стирается.
+            if now > v.breed_until {
+                v.breed_target = None;
+                v.breed_partner = None;
+                v.breed_until = 0;
+                return None;
             }
+            let dist = crate::mobs::dist2(v.pos, *pos);
+            if dist > 5.0 {
+                // `tick`: пока пара дальше 5 (в квадрате), идём навстречу
+                // (`lockGazeAndWalkToEachOther(..., 0.5, 2)`).
+                if let Some(step) = stop_point(v.pos, *pos, 2.0) {
+                    return self.walk_step(v, step, 0.5);
+                }
+                let yaw = look_yaw(v.pos, *pos);
+                v.yaw = yaw;
+                return Some((v.pos, yaw));
+            }
+            // Близко: взгляд друг на друга каждый тик.
             let yaw = look_yaw(v.pos, *pos);
             v.yaw = yaw;
             if now >= v.breed_until {
-                // `eatAndDigestFood` обоим и `tryToGiveBirth`.
-                self.try_birth(id, v, births);
+                // `eatAndDigestFood` обоим, затем `tryToGiveBirth`.
+                self.eat_and_digest_food(v);
+                if let Some(partner) = v.breed_partner {
+                    feed.push(partner);
+                }
+                self.try_birth(id, v, breedable, births);
             } else if rand::random::<u32>().is_multiple_of(35) {
                 // `VillagerMakeLove.tick`: 1/35 — сердечки (12) обоим.
                 self.hub
@@ -5151,7 +5221,7 @@ impl PlayPlan {
             .iter()
             .filter(|(other, _, _)| *other != id)
             .filter(|(other, _, pos)| {
-                breedable.iter().any(|(pid, ok)| pid == other && *ok)
+                breedable.iter().any(|(pid, ok, _)| pid == other && *ok)
                     && crate::mobs::dist2(v.pos, *pos) <= 8.0 * 8.0
             })
             .min_by(|a, b| {
@@ -5166,15 +5236,14 @@ impl PlayPlan {
 
     /// `VillagerMakeLove.tryToGiveBirth`: свободная кровать и запрос на
     /// рождение (сам спавн — после цикла, без блокировки жителей).
-    fn try_birth(&self, id: i32, v: &mut Villager, births: &mut Vec<Birth>) {
-        let origin = [
-            v.pos[0].floor() as i32,
-            v.pos[1].floor() as i32,
-            v.pos[2].floor() as i32,
-        ];
-        let types = std::collections::HashSet::from(["minecraft:home".to_owned()]);
-        let bed = self.free_poi(&types, origin, 48);
-        let Some(bed) = bed else {
+    fn try_birth(
+        &self,
+        id: i32,
+        v: &mut Villager,
+        breedable: &[(i32, bool, String)],
+        births: &mut Vec<Birth>,
+    ) {
+        let Some(bed) = self.take_vacant_bed(v) else {
             self.hub
                 .send(None, inv::entity_event(self.ids.entity_event, id, 13));
             if let Some(partner) = v.breed_partner {
@@ -5182,14 +5251,23 @@ impl PlayPlan {
                     .send(None, inv::entity_event(self.ids.entity_event, partner, 13));
             }
             v.breed_target = None;
+            v.breed_partner = None;
             v.breed_until = 0;
             return;
         };
-        let kind = if rand::random::<u32>().is_multiple_of(2) {
-            v.kind.clone()
-        } else {
-            "minecraft:plains".to_owned()
-        };
+        let partner_kind = v
+            .breed_partner
+            .and_then(|pid| breedable.iter().find(|(bid, _, _)| *bid == pid))
+            .map(|(_, _, kind)| kind.clone())
+            .unwrap_or_else(|| v.kind.clone());
+        // `Villager.getBreedOffspring`: 50% биом, 25% родитель, 25% партнёр.
+        // Биомы в симуляции не моделируются, поэтому ветка биома — plains.
+        let kind = offspring_kind(
+            rand::random::<f64>(),
+            "minecraft:plains",
+            &v.kind,
+            &partner_kind,
+        );
         births.push(Birth {
             parent: id,
             partner: v.breed_partner,
@@ -5224,14 +5302,11 @@ impl PlayPlan {
                 }
                 if let Some(p) = villagers.get_mut(&birth.parent) {
                     p.age = 6000;
-                    // `eatAndDigestFood` родителя при рождении.
-                    self.eat_and_digest_food(p);
                 }
                 if let Some(pid) = birth.partner
                     && let Some(p) = villagers.get_mut(&pid)
                 {
                     p.age = 6000;
-                    self.eat_and_digest_food(p);
                 }
             }
             self.claim_poi(birth.bed, child);
@@ -6107,13 +6182,13 @@ impl PlayPlan {
             .filter(|(_, v)| v.age < 0)
             .map(|(&id, v)| (id, v.uuid.as_u128(), v.pos, v.tag_target))
             .collect();
-        let breedable: Vec<(i32, bool)> = self
+        let breedable: Vec<(i32, bool, String)> = self
             .sim()
             .villagers
             .lock()
             .unwrap()
             .iter()
-            .map(|(&id, v)| (id, self.can_breed(v)))
+            .map(|(&id, v)| (id, self.can_breed(v), v.kind.clone()))
             .collect();
         let profiles: Vec<VillagerProfile> = self
             .sim()
@@ -6204,6 +6279,7 @@ impl PlayPlan {
             .filter_map(|(&id, v)| Some((id, v.pos, v.path_from?, v.path_to?)))
             .collect();
         let mut births: Vec<Birth> = Vec::new();
+        let mut feed: Vec<i32> = Vec::new();
         let mut gossip: Vec<(i32, i32)> = Vec::new();
         let mut gone = Vec::new();
         let mut jobs: Vec<(i32, String, String, i32)> = Vec::new();
@@ -6447,6 +6523,7 @@ impl PlayPlan {
                         &breedable,
                         &babies,
                         &mut births,
+                        &mut feed,
                         &mut gossip,
                     ) {
                         moves.push((id, pos, yaw, v.sent_pos, !v.airborne));
@@ -6540,6 +6617,12 @@ impl PlayPlan {
         }
         for (id, damage, uuid, species, pos) in zombie_hits {
             self.hurt_villager_by_mob(id, damage, uuid, species, pos);
+        }
+        // `eatAndDigestFood` партнёру, который не тикал сам в этот тик.
+        for fid in feed {
+            if let Some(p) = self.sim().villagers.lock().unwrap().get_mut(&fid) {
+                self.eat_and_digest_food(p);
+            }
         }
         self.process_births(births);
         for (a, b) in gossip {
@@ -8205,6 +8288,65 @@ mod tests {
         assert!(sky_spot_ok(true, 64, 64.5));
         assert!(!sky_spot_ok(true, 65, 64.9));
         assert!(!sky_spot_ok(false, 63, 64.0));
+    }
+
+    #[test]
+    fn offspring_kind_matches_vanilla_thresholds() {
+        // `getBreedOffspring`: 50% биом, 25% родитель, 25% партнёр.
+        assert_eq!(
+            offspring_kind(
+                0.0,
+                "minecraft:desert",
+                "minecraft:plains",
+                "minecraft:taiga"
+            ),
+            "minecraft:desert"
+        );
+        assert_eq!(
+            offspring_kind(
+                0.499,
+                "minecraft:desert",
+                "minecraft:plains",
+                "minecraft:taiga"
+            ),
+            "minecraft:desert"
+        );
+        assert_eq!(
+            offspring_kind(
+                0.5,
+                "minecraft:desert",
+                "minecraft:plains",
+                "minecraft:taiga"
+            ),
+            "minecraft:plains"
+        );
+        assert_eq!(
+            offspring_kind(
+                0.749,
+                "minecraft:desert",
+                "minecraft:plains",
+                "minecraft:taiga"
+            ),
+            "minecraft:plains"
+        );
+        assert_eq!(
+            offspring_kind(
+                0.75,
+                "minecraft:desert",
+                "minecraft:plains",
+                "minecraft:taiga"
+            ),
+            "minecraft:taiga"
+        );
+        assert_eq!(
+            offspring_kind(
+                0.999,
+                "minecraft:desert",
+                "minecraft:plains",
+                "minecraft:taiga"
+            ),
+            "minecraft:taiga"
+        );
     }
 
     #[test]
