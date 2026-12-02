@@ -453,9 +453,10 @@ fn should_reset_profession(profession: &str, xp: i32, level: i32) -> bool {
     !matches!(profession, "minecraft:none" | "minecraft:nitwit") && xp == 0 && level <= 1
 }
 
-/// `StrollAroundPoi`: точка POI должна быть ближе `max_sqr`, пауза — 180.
+/// `StrollAroundPoi`/`StrollToPoi`/`StrollToPoiList`: точка POI строго ближе
+/// `max_sqr` от центра блока, повтор — только при `gameTime > lastStroll`.
 fn poi_stroll_ready(dist_sqr: f64, max_sqr: f64, cooldown: i64, now: i64) -> bool {
-    dist_sqr <= max_sqr && now >= cooldown
+    dist_sqr < max_sqr && now > cooldown
 }
 
 /// `VillageBoundRandomStroll`/`DefaultRandomPos.getPosTowards`: 10 точек
@@ -1189,13 +1190,18 @@ fn work_sound(profession: &str) -> Option<String> {
 
 /// `SecondaryJobSiteSensor`: ближайшая грядка в радиусе `radius` от работы.
 impl PlayPlan {
-    /// Все грядки в радиусе `radius` от рабочей точки.
-    fn farmland_candidates(&self, origin: [i32; 3], radius: i32) -> Vec<[i32; 3]> {
+    /// `SecondaryPoiSensor`: грядки в ±4 по XZ и ±2 по Y вокруг жителя.
+    fn secondary_job_sites(&self, pos: [f64; 3]) -> Vec<[i32; 3]> {
+        let base = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
         let mut out = Vec::new();
-        for dx in -radius..=radius {
+        for dx in -4..=4 {
             for dy in -2..=2 {
-                for dz in -radius..=radius {
-                    let p = [origin[0] + dx, origin[1] + dy, origin[2] + dz];
+                for dz in -4..=4 {
+                    let p = [base[0] + dx, base[1] + dy, base[2] + dz];
                     if self
                         .block(p)
                         .is_some_and(|s| self.state_name(s).ends_with("farmland"))
@@ -3097,9 +3103,9 @@ impl PlayPlan {
                         v.pos[1].floor() as i32,
                         v.pos[2].floor() as i32,
                     ]);
-                    let center = [site[0] as f64 + 0.5, site[1] as f64, site[2] as f64 + 0.5];
+                    let center = Self::poi_center(site);
                     let dist = crate::mobs::dist2(v.pos, center);
-                    if dist > 16.0 {
+                    if dist >= 16.0 {
                         v.goal_timer = 0;
                     } else if v.move_target.is_none()
                         && poi_stroll_ready(dist, 16.0, v.stroll_cooldown, now)
@@ -3125,14 +3131,14 @@ impl PlayPlan {
                         v.pos[1].floor() as i32,
                         v.pos[2].floor() as i32,
                     ]);
-                    let center = [site[0] as f64 + 0.5, site[1] as f64, site[2] as f64 + 0.5];
+                    let center = Self::poi_center(site);
                     let dist = crate::mobs::dist2(v.pos, center);
-                    if dist > 36.0 {
+                    if dist >= 36.0 {
                         v.goal_timer = 0;
                     } else if v.move_target.is_none()
                         && poi_stroll_ready(dist, 36.0, v.stroll_cooldown, now)
                     {
-                        let candidate = self.farmland_candidates(site, 6);
+                        let candidate = self.secondary_job_sites(v.pos);
                         if !candidate.is_empty() {
                             let f = candidate[rand::random::<usize>() % candidate.len()];
                             // `StrollToPoiList(..., speed, 1, 6, ...)`.
@@ -3152,9 +3158,9 @@ impl PlayPlan {
                         v.pos[1].floor() as i32,
                         v.pos[2].floor() as i32,
                     ]);
-                    let center = [site[0] as f64 + 0.5, site[1] as f64, site[2] as f64 + 0.5];
+                    let center = Self::poi_center(site);
                     let dist = crate::mobs::dist2(v.pos, center);
-                    if dist > 100.0 {
+                    if dist >= 100.0 {
                         v.goal_timer = 0;
                     } else if v.move_target.is_none()
                         && poi_stroll_ready(dist, 100.0, v.stroll_cooldown, now)
@@ -3189,9 +3195,9 @@ impl PlayPlan {
                         v.goal_timer = 0;
                         return None;
                     };
-                    let center = [bell[0] as f64 + 0.5, bell[1] as f64, bell[2] as f64 + 0.5];
+                    let center = Self::poi_center(bell);
                     let dist = crate::mobs::dist2(v.pos, center);
-                    if dist > 1600.0 {
+                    if dist >= 1600.0 {
                         v.goal_timer = 0;
                     } else if v.move_target.is_none()
                         && poi_stroll_ready(dist, 1600.0, v.stroll_cooldown, now)
@@ -4335,25 +4341,7 @@ impl PlayPlan {
         if v.profession != "minecraft:farmer" {
             return false;
         }
-        let pos = v.pos;
-        let base = [
-            pos[0].floor() as i32,
-            pos[1].floor() as i32,
-            pos[2].floor() as i32,
-        ];
-        for dx in -4..=4 {
-            for dy in -2..=2 {
-                for dz in -4..=4 {
-                    if self
-                        .block([base[0] + dx, base[1] + dy, base[2] + dz])
-                        .is_some_and(|s| self.state_name(s).ends_with("farmland"))
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        !self.secondary_job_sites(v.pos).is_empty()
     }
 
     /// `SetLookAndInteract(PLAYER, 4)`: запомнить игрока в 4 блоках и
@@ -8449,18 +8437,20 @@ mod tests {
 
     #[test]
     fn stroll_to_poi_uses_ten_and_six_block_ranges() {
-        assert!(poi_stroll_ready(100.0, 100.0, 0, 0));
-        assert!(!poi_stroll_ready(100.01, 100.0, 0, 0));
-        assert!(poi_stroll_ready(36.0, 36.0, 0, 0));
-        assert!(!poi_stroll_ready(36.01, 36.0, 0, 0));
+        // `closerToCenterThan`: строго меньше 10² и 6².
+        assert!(poi_stroll_ready(99.0, 100.0, 0, 1));
+        assert!(!poi_stroll_ready(100.0, 100.0, 0, 1));
+        assert!(poi_stroll_ready(35.0, 36.0, 0, 1));
+        assert!(!poi_stroll_ready(36.0, 36.0, 0, 1));
     }
 
     #[test]
     fn stroll_around_poi_checks_range_and_cooldown() {
-        assert!(poi_stroll_ready(16.0, 16.0, 100, 100));
-        assert!(!poi_stroll_ready(16.01, 16.0, 100, 100));
-        assert!(!poi_stroll_ready(1.0, 16.0, 101, 100));
-        assert!(poi_stroll_ready(1.0, 16.0, 100, 101));
+        // `gameTime > lastStroll`: ровно на кулдауне ещё нельзя.
+        assert!(!poi_stroll_ready(15.0, 16.0, 100, 100));
+        assert!(poi_stroll_ready(15.0, 16.0, 100, 101));
+        assert!(!poi_stroll_ready(16.0, 16.0, 100, 101));
+        assert!(!poi_stroll_ready(15.0, 16.0, 101, 100));
     }
 
     #[test]
