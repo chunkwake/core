@@ -248,14 +248,15 @@ struct WalkTargetParams {
     max_time: i64,
 }
 
-/// Параметры памяти по цели: JOB_SITE `(100, 1200)`, HOME `(150, 1200)`,
-/// MEETING_POINT `(150, 200)` из `VillagerGoalPackages` (`closeEnough`
-/// применяется самими поведениями при постановке цели).
+/// Параметры памяти по цели из `VillagerGoalPackages`: JOB_SITE `(100, 1200)`,
+/// HOME `(150, 1200)`, MEETING_POINT — Meet `(100, 200)`, pre-raid `(150, 200)`
+/// (`closeEnough` применяется самими поведениями при постановке цели).
 fn poi_walk_params(
     job_site: Option<[i32; 3]>,
     home: Option<[i32; 3]>,
     meeting_point: Option<[i32; 3]>,
     cell: [i32; 3],
+    activity: Activity,
 ) -> Option<WalkTargetParams> {
     let near = |p: [i32; 3]| {
         (p[0] - cell[0]).abs() <= 2 && (p[1] - cell[1]).abs() <= 2 && (p[2] - cell[2]).abs() <= 2
@@ -271,7 +272,10 @@ fn poi_walk_params(
         return Some(params(150, 1200));
     }
     if meeting_point.is_some_and(near) {
-        return Some(params(150, 200));
+        // Meet: `SetWalkTargetFromBlockMemory(MEETING_POINT, …, 6, 100, 200)`;
+        // pre-raid: `…, 2, 150, 200`.
+        let max_distance = if activity == Activity::Meet { 100 } else { 150 };
+        return Some(params(max_distance, 200));
     }
     None
 }
@@ -2995,7 +2999,7 @@ impl PlayPlan {
                     v.pos[1].floor() as i32,
                     v.pos[2].floor() as i32,
                 ];
-                let params = poi_walk_params(v.job_site, v.home, v.meeting_point, cell);
+                let params = poi_walk_params(v.job_site, v.home, v.meeting_point, cell, v.activity);
                 let far = match params {
                     Some(p) => {
                         let manhattan = (feet[0] - cell[0]).abs()
@@ -8747,13 +8751,19 @@ mod tests {
     #[test]
     fn poi_walk_params_match_goal_packages() {
         let site = [10, 64, 10];
-        let p = poi_walk_params(Some(site), None, None, [11, 64, 10]).expect("job site");
+        let p = poi_walk_params(Some(site), None, None, [11, 64, 10], Activity::Work)
+            .expect("job site");
         assert_eq!((p.max_distance, p.max_time), (100, 1200));
-        let p = poi_walk_params(None, Some(site), None, site).expect("home");
+        let p = poi_walk_params(None, Some(site), None, site, Activity::Rest).expect("home");
         assert_eq!((p.max_distance, p.max_time), (150, 1200));
-        let p = poi_walk_params(None, None, Some(site), [10, 64, 11]).expect("bell");
+        // Meet: 6/100/200; pre-raid: 2/150/200.
+        let p =
+            poi_walk_params(None, None, Some(site), [10, 64, 11], Activity::Meet).expect("bell");
+        assert_eq!((p.max_distance, p.max_time), (100, 200));
+        let p = poi_walk_params(None, None, Some(site), [10, 64, 11], Activity::Work)
+            .expect("bell pre-raid");
         assert_eq!((p.max_distance, p.max_time), (150, 200));
-        assert!(poi_walk_params(None, None, None, site).is_none());
+        assert!(poi_walk_params(None, None, None, site, Activity::Idle).is_none());
     }
 
     #[test]
