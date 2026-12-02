@@ -1094,6 +1094,14 @@ fn meet_weights() -> Vec<(MeetGoal, u32)> {
     vec![(MeetGoal::Stroll, 2), (MeetGoal::Socialize, 2)]
 }
 
+/// `DoNothing(min, max)`: idle 30..60, play/rest 20..40.
+fn do_nothing_ticks(activity: Activity, roll: u32) -> i32 {
+    match activity {
+        Activity::Idle => 30 + i32::try_from(roll % 31).unwrap_or(0),
+        _ => 20 + i32::try_from(roll % 21).unwrap_or(0),
+    }
+}
+
 /// Веса `getRestPackage` RunOne без `HOME`: 1/4/2/2.
 fn rest_weights() -> Vec<(RestGoal, u32)> {
     vec![
@@ -6640,7 +6648,7 @@ impl PlayPlan {
                     .unwrap_or(MeetGoal::Socialize);
                 v.rest_goal = weighted_pick(&rest_weights(), rand::random::<u32>())
                     .unwrap_or(RestGoal::DoNothing);
-                v.branch_timer = 20 + i32::try_from(rand::random::<u32>() % 21).unwrap_or(0);
+                v.branch_timer = do_nothing_ticks(v.activity, rand::random());
                 v.work_active = false;
                 v.goal_timer = 1;
             }
@@ -8970,6 +8978,17 @@ mod tests {
             Some(IdleGoal::InteractVillager)
         );
         assert_eq!(weighted_pick(&idle_weights(), 7), Some(IdleGoal::DoNothing));
+    }
+
+    #[test]
+    fn do_nothing_ranges_match_activity_packages() {
+        // Idle `DoNothing(30, 60)`, play/rest `DoNothing(20, 40)`.
+        assert_eq!(do_nothing_ticks(Activity::Idle, 0), 30);
+        assert_eq!(do_nothing_ticks(Activity::Idle, 30), 60);
+        assert_eq!(do_nothing_ticks(Activity::Play, 0), 20);
+        assert_eq!(do_nothing_ticks(Activity::Play, 20), 40);
+        assert_eq!(do_nothing_ticks(Activity::Rest, 0), 20);
+        assert_eq!(do_nothing_ticks(Activity::Meet, 0), 20);
     }
 
     #[test]
