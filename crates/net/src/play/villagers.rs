@@ -369,6 +369,17 @@ fn trading_follow_allowed(dist_sqr: f64, in_water: bool, hurt_recently: bool) ->
     dist_sqr <= 16.0 && !in_water && !hurt_recently
 }
 
+/// `LivingEntity.wasHurtRecently`: `hurtTime > 0` (10 тиков после удара).
+fn was_hurt_recently(now: i64, hurt_time: i64) -> bool {
+    now < hurt_time
+}
+
+/// `ShowTradesToPlayer`/`GiveGiftToHero` входят только в work/meet/idle
+/// пакеты (`VillagerGoalPackages`), в play/rest/raid их нет.
+fn trades_and_gifts_active(activity: Activity) -> bool {
+    matches!(activity, Activity::Work | Activity::Meet | Activity::Idle)
+}
+
 /// `VillagerPanicTrigger`: `HURT_BY` держится 100 тиков.
 fn panic_hurt_until(now: i64) -> i64 {
     now + 100
@@ -1413,6 +1424,8 @@ pub struct Villager {
     pub last_gossip_time: i64,
     /// `HURT_BY`: до какого тика житель в панике и от кого бежит.
     pub hurt_until: i64,
+    /// `LivingEntity.hurtTime`: до какого тика `wasHurtRecently` истинно.
+    pub hurt_time: i64,
     pub hurt_from: Option<[f64; 3]>,
     /// `AgeableMob.age`: <0 ребёнок, >0 кулдаун размножения.
     pub age: i32,
@@ -1488,6 +1501,8 @@ pub struct Villager {
     pub ambient_timer: i32,
     /// `Villager.tradingPlayer`: игрок с открытым окном торговли.
     pub trading_player: Option<Uuid>,
+    /// `LookAndFollowTradingPlayerSink` активен (для `stop`: стереть цели).
+    pub trading_follow: bool,
     /// `MemoryModuleType.LAST_SLEPT`: когда заснул (для голема).
     pub last_slept: i64,
     /// `MemoryModuleType.LAST_WOKEN`: когда проснулся (`SleepInBed`).
@@ -2814,6 +2829,13 @@ impl PlayPlan {
             v.hide_counter = 0;
         }
         // `LookAndFollowTradingPlayerSink` (приоритет 3 core-пакета).
+        // `stop` (торговля закрыта) стирает WALK_TARGET/LOOK_TARGET.
+        if v.trading_player.is_none() && v.trading_follow {
+            v.trading_follow = false;
+            v.move_target = None;
+            v.move_speed = 0.0;
+            v.look_at = None;
+        }
         if let Some(player) = v.trading_player
             && let Some(step) = self.trading_follow_step(v, player)
         {
@@ -5361,10 +5383,19 @@ impl PlayPlan {
         if !trading_follow_allowed(
             crate::mobs::dist2(v.pos, player),
             in_water,
-            v.hurt_until > now,
+            was_hurt_recently(now, v.hurt_time),
         ) {
+            // `LookAndFollowTradingPlayerSink.stop`: стереть WALK_TARGET
+            // и LOOK_TARGET, чтобы житель не шёл по старой цели.
+            if v.trading_follow {
+                v.trading_follow = false;
+                v.move_target = None;
+                v.move_speed = 0.0;
+                v.look_at = None;
+            }
             return None;
         }
+        v.trading_follow = true;
         v.look_at = Some(player);
         v.look_timer = 45;
         if let Some(target) = stop_point(v.pos, player, 2.0) {
@@ -6015,6 +6046,7 @@ impl PlayPlan {
             interaction_target: None,
             last_gossip_time: 0,
             hurt_until: 0,
+            hurt_time: 0,
             hurt_from: None,
             age: 0,
             food_level: 0,
@@ -6066,6 +6098,7 @@ impl PlayPlan {
             show_held: None,
             ambient_timer: 0,
             trading_player: None,
+            trading_follow: false,
             last_slept: 0,
             last_woken: 0,
             golem_seen: 0,
@@ -6571,9 +6604,26 @@ impl PlayPlan {
                         v.sent_pos = play::quantize(v.pos);
                     }
                 }
-                self.show_trades_step(id, v, &players);
+                if trades_and_gifts_active(v.activity) {
+                    self.show_trades_step(id, v, &players);
+                } else if v.show_player.is_some() || v.show_sent.is_some() {
+                    // Активность без `ShowTradesToPlayer` — `stop`: снять
+                    // предмет и стереть `INTERACTION_TARGET`.
+                    self.stop_showing(id, v);
+                }
             }
-            if v.trader == TraderKind::Villager {
+            if v.trader == TraderKind::Villager
+                && !trades_and_gifts_active(v.activity)
+                && v.gift_wait.is_some()
+            {
+                // `GiveGiftToHero.stop` при смене активности.
+                v.gift_wait = None;
+                v.gift_timer = 600 + (rand::random::<u32>() % 6001) as i32;
+                v.move_target = None;
+                v.move_speed = 0.0;
+                v.look_at = None;
+            }
+            if v.trader == TraderKind::Villager && trades_and_gifts_active(v.activity) {
                 // `GiveGiftToHero` → `NEAREST_VISIBLE_PLAYER` (сенсор 16),
                 // видимость проверяется отдельно.
                 let hero = heroes
@@ -6851,6 +6901,10 @@ impl PlayPlan {
                 return false;
             }
             v.health = (v.health - amount.max(0.0)).max(0.0);
+            // `LivingEntity.hurt`: `hurtTime = hurtDuration` (10 тиков).
+            if amount > 0.0 {
+                v.hurt_time = self.game_time() + 10;
+            }
             if let Some(player) = attacker {
                 // `Villager.setLastHurtByMob` -> `VILLAGER_HURT`.
                 v.add_gossip(player.as_u128(), GossipType::MinorNegative, 25);
@@ -7396,6 +7450,7 @@ impl PlayPlan {
             interaction_target: None,
             last_gossip_time: 0,
             hurt_until: 0,
+            hurt_time: 0,
             hurt_from: None,
             age: 0,
             food_level: 0,
@@ -7447,6 +7502,7 @@ impl PlayPlan {
             show_held: None,
             ambient_timer: 0,
             trading_player: None,
+            trading_follow: false,
             last_slept: 0,
             last_woken: 0,
             golem_seen: 0,
@@ -7764,6 +7820,7 @@ mod tests {
             interaction_target: None,
             last_gossip_time: 0,
             hurt_until: 0,
+            hurt_time: 0,
             hurt_from: None,
             age: 0,
             food_level: 0,
@@ -7815,6 +7872,7 @@ mod tests {
             show_held: None,
             ambient_timer: 0,
             trading_player: None,
+            trading_follow: false,
             last_slept: 0,
             last_woken: 0,
             golem_seen: 0,
@@ -8058,6 +8116,28 @@ mod tests {
         assert_eq!(show_trades_end(1000, 600) - 1000, 1000);
         assert_eq!(show_trades_end(1000, 1200) - 1000, 1600);
         assert_eq!(show_trades_end(0, 600), 1000);
+    }
+
+    #[test]
+    fn gifts_and_trades_only_in_work_meet_idle() {
+        assert!(trades_and_gifts_active(Activity::Work));
+        assert!(trades_and_gifts_active(Activity::Meet));
+        assert!(trades_and_gifts_active(Activity::Idle));
+        assert!(!trades_and_gifts_active(Activity::Play));
+        assert!(!trades_and_gifts_active(Activity::Rest));
+    }
+
+    #[test]
+    fn was_hurt_recently_is_ten_ticks() {
+        // `LivingEntity.hurtTime = 10`, затем декремент каждый тик.
+        assert!(was_hurt_recently(100, 110));
+        assert!(was_hurt_recently(109, 110));
+        assert!(!was_hurt_recently(110, 110));
+        assert!(!was_hurt_recently(111, 110));
+        // `LookAndFollowTradingPlayerSink` использует именно это, а не
+        // 100-тиковый `HURT_BY`.
+        assert!(trading_follow_allowed(16.0, false, false));
+        assert!(!trading_follow_allowed(16.0, false, true));
     }
 
     #[test]
