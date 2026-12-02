@@ -506,6 +506,11 @@ fn farm_action_delay(goal: WorkGoal) -> i64 {
     }
 }
 
+/// `Villager.digestFood(12)`: `foodLevel -= 12` (может уйти в минус).
+fn digest_food(food_level: i32) -> i32 {
+    food_level - 12
+}
+
 /// `SetRaidStatus`/`ResetRaidStatus`: `getRandom().nextInt(20) == 0`.
 fn brain_roll_20(roll: u32) -> bool {
     roll.is_multiple_of(20)
@@ -3136,6 +3141,36 @@ impl PlayPlan {
             .sum()
     }
 
+    /// `Villager.eatAndDigestFood`: есть из инвентаря, пока `foodLevel < 12`,
+    /// затем `digestFood(12)` — `foodLevel -= 12`.
+    fn eat_and_digest_food(&self, v: &mut Villager) {
+        while v.food_level < 12 {
+            let Some(ix) = v.inventory.iter().position(|s| {
+                s.is_some_and(|st| {
+                    self.survival
+                        .items
+                        .get(st.item as usize)
+                        .is_some_and(|i| i.food.is_some())
+                })
+            }) else {
+                break;
+            };
+            let stack = v.inventory[ix].as_mut().unwrap();
+            let nutrition = self
+                .survival
+                .items
+                .get(stack.item as usize)
+                .and_then(|i| i.food)
+                .map_or(0, |f| f.nutrition);
+            v.food_level += nutrition;
+            stack.count -= 1;
+            if stack.count <= 0 {
+                v.inventory[ix] = None;
+            }
+        }
+        v.food_level = digest_food(v.food_level);
+    }
+
     fn has_excess_food(&self, v: &Villager) -> bool {
         self.food_points(v) >= 24
     }
@@ -4205,15 +4240,17 @@ impl PlayPlan {
         }
         let pick = targets[rand::random::<usize>() % targets.len()];
         if v.farm_actions_left == 0 {
+            // Окно прогона: `timeWorkedSoFar < 200` (Harvest) / 80 (Bonemeal)
+            // при паузе 20/40 тиков между действиями.
             v.farm_actions_left = if v.work_goal == WorkGoal::UseBonemeal {
                 2
             } else {
-                5
+                10
             };
         }
         v.farm_target = Some(pick);
         let center = [pick[0] as f64 + 0.5, v.pos[1], pick[2] as f64 + 0.5];
-        self.walk_step(v, center, 0.14)
+        self.walk_step(v, center, 0.5)
     }
 
     /// Одно действие на выбранном блоке (`HarvestFarmland.tick`).
@@ -4313,12 +4350,8 @@ impl PlayPlan {
         v.farm_actions_left -= 1;
         if v.farm_actions_left <= 0 {
             v.farm_actions_left = 0;
-            v.farm_cooldown = self.game_time()
-                + if v.work_goal == WorkGoal::UseBonemeal {
-                    160
-                } else {
-                    200
-                };
+            // `HarvestFarmland.stop`/`UseBonemeal.stop`: nextOkStartTime +40.
+            v.farm_cooldown = self.game_time() + 40;
             v.goal_timer = 0;
         } else {
             // `nextOkStartTime = gameTime + 20` (Harvest) / +40 (Bonemeal).
@@ -4810,22 +4843,25 @@ impl PlayPlan {
                         .send(None, inv::entity_event(self.ids.entity_event, partner, 18));
                 }
             }
-            if dist > 2.25 {
-                return self.walk_step(v, [pos[0], v.pos[1], pos[2]], 0.21);
+            // `BehaviorUtils.lockGazeAndWalkToEachOther(…, 0.5, 2)`.
+            if dist > 5.0
+                && let Some(step) = stop_point(v.pos, *pos, 2.0)
+            {
+                return self.walk_step(v, step, 0.5);
             }
-            // `VillagerMakeLove.tick`: 1/35 — сердечки (12) обоим.
-            if rand::random::<u32>().is_multiple_of(35) {
+            let yaw = look_yaw(v.pos, *pos);
+            v.yaw = yaw;
+            if now >= v.breed_until {
+                // `eatAndDigestFood` обоим и `tryToGiveBirth`.
+                self.try_birth(id, v, births);
+            } else if rand::random::<u32>().is_multiple_of(35) {
+                // `VillagerMakeLove.tick`: 1/35 — сердечки (12) обоим.
                 self.hub
                     .send(None, inv::entity_event(self.ids.entity_event, id, 12));
                 if let Some(partner) = v.breed_partner {
                     self.hub
                         .send(None, inv::entity_event(self.ids.entity_event, partner, 12));
                 }
-            }
-            let yaw = look_yaw(v.pos, *pos);
-            v.yaw = yaw;
-            if now >= v.breed_until {
-                self.try_birth(id, v, births);
             }
             return Some((v.pos, yaw));
         }
@@ -4909,11 +4945,14 @@ impl PlayPlan {
                 }
                 if let Some(p) = villagers.get_mut(&birth.parent) {
                     p.age = 6000;
+                    // `eatAndDigestFood` родителя при рождении.
+                    self.eat_and_digest_food(p);
                 }
                 if let Some(pid) = birth.partner
                     && let Some(p) = villagers.get_mut(&pid)
                 {
                     p.age = 6000;
+                    self.eat_and_digest_food(p);
                 }
             }
             self.claim_poi(birth.bed, child);
@@ -7394,6 +7433,14 @@ mod tests {
         assert!(home_scan_ready(100, 120));
         assert!(!home_distance_ok(4.0));
         assert!(home_distance_ok(4.01));
+    }
+
+    #[test]
+    fn breeding_digests_twelve_food() {
+        // `Villager.digestFood(12)` после `eatUntilFull`.
+        assert_eq!(digest_food(12), 0);
+        assert_eq!(digest_food(20), 8);
+        assert_eq!(digest_food(0), -12);
     }
 
     #[test]
