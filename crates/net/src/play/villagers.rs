@@ -299,9 +299,22 @@ fn next_poi_scan(now: i64, roll: u32) -> i64 {
     now + 20 + i64::from(roll % 20)
 }
 
-/// `SetClosestHomeAsWalkTarget`: проверка не чаще раза в 20 тиков.
+/// `SetClosestHomeAsWalkTarget`: `gameTime - lastScanTime >= 20`; время
+/// следующего скана — `now + random.nextInt(20)`.
 fn home_scan_ready(last: i64, now: i64) -> bool {
-    last == 0 || now.saturating_sub(last) >= 20
+    now.saturating_sub(last) >= 20
+}
+
+/// `SetClosestHomeAsWalkTarget`: следующая проверка через 20..40 тиков.
+fn next_home_scan(now: i64, roll: u32) -> i64 {
+    now + i64::from(roll % 20)
+}
+
+/// `SleepInBed.checkExtraStartConditions`: в 100 тиков после пробуждения
+/// (`LAST_WOKEN`) снова лечь нельзя.
+fn sleep_allowed(last_woken: i64, now: i64) -> bool {
+    let since = now.saturating_sub(last_woken);
+    !(last_woken != 0 && since > 0 && since < 100)
 }
 
 /// `OK_DISTANCE_SQR = 4`: дом ближе 2 блоков целью не считается.
@@ -481,6 +494,16 @@ fn work_start_ready(now: i64, cooldown: i64, roll: u32) -> bool {
 /// `WorkAtPoi.start`: `LAST_WORKED_AT_POI` = текущий тик.
 fn work_started_at(now: i64) -> i64 {
     now
+}
+
+/// `HarvestFarmland`/`UseBonemeal`: `nextOkStartTime = gameTime + 20/40`
+/// после удачного действия.
+fn farm_action_delay(goal: WorkGoal) -> i64 {
+    if goal == WorkGoal::UseBonemeal {
+        40
+    } else {
+        20
+    }
 }
 
 /// `SetRaidStatus`/`ResetRaidStatus`: `getRandom().nextInt(20) == 0`.
@@ -1323,8 +1346,10 @@ pub struct Villager {
     pub ambient_timer: i32,
     /// `Villager.tradingPlayer`: игрок с открытым окном торговли.
     pub trading_player: Option<Uuid>,
-    /// `MemoryModuleType.LAST_SLEPT`: когда проснулся (для голема).
+    /// `MemoryModuleType.LAST_SLEPT`: когда заснул (для голема).
     pub last_slept: i64,
+    /// `MemoryModuleType.LAST_WOKEN`: когда проснулся (`SleepInBed`).
+    pub last_woken: i64,
     /// `GOLEM_DETECTED_RECENTLY`: до какого тика видел голема.
     pub golem_seen: i64,
     /// Узлы текущего шага (`Path.getPreviousNode`/`getNextNode`).
@@ -2390,6 +2415,8 @@ impl PlayPlan {
         self.set_bed_occupied(head, true);
         v.home = Some(head);
         v.sleeping = Some(head);
+        // `SleepInBed.start`: после удачного `startSleeping` — LAST_SLEPT.
+        v.last_slept = self.game_time();
         v.pose = 2;
         v.pos = [
             head[0] as f64 + 0.5,
@@ -2410,8 +2437,8 @@ impl PlayPlan {
 
     /// `WakeUp`/`SleepInBed.stop`: освободить кровать и встать рядом.
     fn stop_villager_sleep(&self, id: i32, v: &mut Villager, others: &[VillagerRef]) {
-        // `Villager.stopSleeping`: `LAST_SLEPT` = текущий тик.
-        v.last_slept = self.game_time();
+        // `Villager.stopSleeping`: `LAST_WOKEN` = текущий тик.
+        v.last_woken = self.game_time();
         if let Some(bed) = v.sleeping.take() {
             self.set_bed_occupied(bed, false);
             // Кровать исчезла: забываем `HOME`, чтобы стек ушёл в `Idle`.
@@ -2781,7 +2808,7 @@ impl PlayPlan {
             match v.rest_goal {
                 RestGoal::ClosestHome => {
                     if v.move_target.is_none() && home_scan_ready(v.last_home_scan, now) {
-                        v.last_home_scan = now;
+                        v.last_home_scan = next_home_scan(now, rand::random());
                         v.failed_homes.retain(|_, until| *until > now);
                         let origin = [
                             v.pos[0].floor() as i32,
@@ -2825,30 +2852,33 @@ impl PlayPlan {
                             }
                         }
                     }
+                    // `SetClosestHomeAsWalkTarget.create(speed)`.
                     if let Some(target) = v.move_target
-                        && let Some(step) = self.walk_step(v, target, 0.14)
+                        && let Some(step) = self.walk_step(v, target, 0.5)
                     {
                         return Some(step);
                     }
                     v.goal_timer = 0;
                 }
                 RestGoal::Brownian => {
+                    // `InsideBrownianWalk.create(speed)`.
                     if v.move_target.is_none() {
                         v.move_target = self.inside_brownian_point(v.pos);
                     }
                     if let Some(target) = v.move_target
-                        && let Some(step) = self.walk_step(v, target, 0.14)
+                        && let Some(step) = self.walk_step(v, target, 0.5)
                     {
                         return Some(step);
                     }
                     v.goal_timer = 0;
                 }
                 RestGoal::ClosestVillage => {
+                    // `GoToClosestVillage.create(speed, 4)`.
                     if v.move_target.is_none() {
                         v.move_target = self.closest_village_point(v.pos);
                     }
                     if let Some(target) = v.move_target
-                        && let Some(step) = self.walk_step(v, target, 0.14)
+                        && let Some(step) = self.walk_step(v, target, 0.5)
                     {
                         return Some(step);
                     }
@@ -3021,11 +3051,12 @@ impl PlayPlan {
             Goal::Work => v.job_site.and_then(|p| self.stand_near(p, v.pos)),
             Goal::Rest => {
                 let home = v.home?;
-                if crate::mobs::dist2(
-                    v.pos,
-                    [home[0] as f64 + 0.5, home[1] as f64, home[2] as f64 + 0.5],
-                ) <= 2.0 * 2.0
-                    && self.game_time() >= v.sleep_cooldown
+                // `SleepInBed.checkExtraStartConditions`: кровать ближе 2 от
+                // центра, не занята, не раньше 100 тиков после пробуждения.
+                let now = self.game_time();
+                if closer_to_center_than(v.pos, home, 2.0)
+                    && now >= v.sleep_cooldown
+                    && sleep_allowed(v.last_woken, now)
                 {
                     self.start_villager_sleep(id, v);
                     return None;
@@ -4112,13 +4143,16 @@ impl PlayPlan {
                 target[1] as f64,
                 target[2] as f64 + 0.5,
             ];
-            if crate::mobs::dist2(v.pos, center) <= 2.25 {
+            // `HarvestFarmland.tick`: `closerToCenterThan(position, 1.0)`.
+            if closer_to_center_than(v.pos, target, 1.0) {
                 self.farm_action(v, target);
                 v.farm_target = None;
-                v.farm_cooldown = now + 40;
+                // `nextOkStartTime = gameTime + 20` после действия.
+                v.farm_cooldown = now + farm_action_delay(v.work_goal);
                 return Some((v.pos, v.yaw));
             }
-            return self.walk_step(v, [center[0], v.pos[1], center[2]], 0.14);
+            // `WalkTarget(aboveFarmlandPos, 0.5, 1)`.
+            return self.walk_step(v, [center[0], v.pos[1], center[2]], 0.5);
         }
         let base = [
             v.pos[0].floor() as i32,
@@ -4287,7 +4321,8 @@ impl PlayPlan {
                 };
             v.goal_timer = 0;
         } else {
-            v.farm_cooldown = self.game_time() + 40;
+            // `nextOkStartTime = gameTime + 20` (Harvest) / +40 (Bonemeal).
+            v.farm_cooldown = self.game_time() + farm_action_delay(v.work_goal);
         }
     }
 
@@ -5601,6 +5636,7 @@ impl PlayPlan {
             ambient_timer: 0,
             trading_player: None,
             last_slept: 0,
+            last_woken: 0,
             golem_seen: 0,
             path_from: None,
             path_to: None,
@@ -6937,6 +6973,7 @@ impl PlayPlan {
             ambient_timer: 0,
             trading_player: None,
             last_slept: 0,
+            last_woken: 0,
             golem_seen: 0,
             path_from: None,
             path_to: None,
@@ -7301,6 +7338,7 @@ mod tests {
             ambient_timer: 0,
             trading_player: None,
             last_slept: 0,
+            last_woken: 0,
             golem_seen: 0,
             path_from: None,
             path_to: None,
@@ -7348,11 +7386,33 @@ mod tests {
 
     #[test]
     fn closest_home_scan_throttle_and_distance() {
-        assert!(home_scan_ready(0, 5));
+        // `lastScanTime` с 0: первый скан не раньше 20-го тика.
+        assert!(!home_scan_ready(0, 5));
+        assert!(!home_scan_ready(0, 19));
+        assert!(home_scan_ready(0, 20));
         assert!(!home_scan_ready(100, 119));
         assert!(home_scan_ready(100, 120));
         assert!(!home_distance_ok(4.0));
         assert!(home_distance_ok(4.01));
+    }
+
+    #[test]
+    fn farm_action_delay_matches_vanilla() {
+        assert_eq!(farm_action_delay(WorkGoal::Harvest), 20);
+        assert_eq!(farm_action_delay(WorkGoal::UseBonemeal), 40);
+        assert_eq!(farm_action_delay(WorkGoal::WorkAtPoi), 20);
+    }
+
+    #[test]
+    fn home_scan_and_sleep_cooldowns_match_vanilla() {
+        // `lastScanTime = now + nextInt(20)` — следующий скан через 20..40.
+        assert_eq!(next_home_scan(100, 0), 100);
+        assert_eq!(next_home_scan(100, 19), 119);
+        // `SleepInBed`: после `LAST_WOKEN` 100 тиков нельзя лечь.
+        assert!(sleep_allowed(0, 50));
+        assert!(!sleep_allowed(100, 101));
+        assert!(!sleep_allowed(100, 199));
+        assert!(sleep_allowed(100, 200));
     }
 
     #[test]
