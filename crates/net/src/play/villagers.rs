@@ -440,6 +440,17 @@ fn bread_from_wheat(bread: i32, wheat: i32) -> i32 {
     if bread > 36 { 0 } else { (wheat / 3).min(3) }
 }
 
+/// `ItemTags.VILLAGER_PLANTABLE_SEEDS` → (предмет-семя, блок культуры).
+fn plantable_crop(item: &str) -> Option<(&'static str, &'static str)> {
+    Some(match item {
+        "minecraft:wheat_seeds" => ("minecraft:wheat_seeds", "minecraft:wheat"),
+        "minecraft:carrot" => ("minecraft:carrot", "minecraft:carrots"),
+        "minecraft:potato" => ("minecraft:potato", "minecraft:potatoes"),
+        "minecraft:beetroot_seeds" => ("minecraft:beetroot_seeds", "minecraft:beetroots"),
+        _ => return None,
+    })
+}
+
 /// `WorkAtComposter.COMPOSTABLE_ITEMS`: шанс слоя компостера.
 fn compost_chance(name: &str) -> Option<f64> {
     let short = name.strip_prefix("minecraft:").unwrap_or(name);
@@ -4606,15 +4617,13 @@ impl PlayPlan {
         false
     }
 
-    /// Семена, которые фермер может посадить (`#villager_plantable_seeds`).
+    /// Семена, которые фермер может посадить (`#villager_plantable_seeds`),
+    /// в порядке слотов инвентаря (как `HarvestFarmland.tick`).
     fn plantable_seed(&self, v: &Villager) -> Option<(&'static str, &'static str)> {
-        const SEEDS: [(&str, &str); 4] = [
-            ("minecraft:wheat_seeds", "minecraft:wheat"),
-            ("minecraft:carrot", "minecraft:carrots"),
-            ("minecraft:potato", "minecraft:potatoes"),
-            ("minecraft:beetroot_seeds", "minecraft:beetroots"),
-        ];
-        SEEDS.into_iter().find(|(seed, _)| self.has_item(v, seed))
+        v.inventory
+            .iter()
+            .flatten()
+            .find_map(|stack| plantable_crop(self.item_name(stack.item)))
     }
 
     /// `HarvestFarmland`/`UseBonemeal`: собрать спелое, посадить семена или
@@ -5973,18 +5982,31 @@ impl PlayPlan {
         let now = self.game_time();
         // `GoToPotentialJobSite`: 1200 тиков на дорогу, `stop` освобождает POI.
         if let Some(site) = v.potential_job_site {
-            let Some(kind) = self
+            let dist = crate::mobs::dist2(v.pos, Self::poi_center(site));
+            let kind = self
                 .block(site)
-                .and_then(|s| poi::of_block(self.state_name(s)))
-            else {
+                .and_then(|s| poi::of_block(self.state_name(s)));
+            // `ValidateNearbyPoi(POTENTIAL_JOB_SITE)`: только ближе 16; при
+            // исчезновении POI память стирается без `release` (claim снимает
+            // `note_poi` при изменении блока).
+            if dist < 16.0 * 16.0 && kind.is_none() {
+                v.potential_job_site = None;
+                v.potential_job_since = 0;
+                return None;
+            }
+            // `GoToPotentialJobSite.stop` по таймауту: `PoiManager.release` +
+            // `eraseMemory`.
+            if potential_job_expired(v.potential_job_since, now) {
                 self.release_poi(site);
                 v.potential_job_site = None;
                 v.potential_job_since = 0;
                 return None;
-            };
+            }
             // `AssignProfessionFromJobSite`: `closerToCenterThan(position, 2.0)`
             // (core-пакет, без привязки к активности).
-            if closer_to_center_than(v.pos, site, 2.0) {
+            if let Some(kind) = kind
+                && closer_to_center_than(v.pos, site, 2.0)
+            {
                 self.claim_poi(site, id);
                 v.job_site = Some(site);
                 v.potential_job_site = None;
@@ -6003,20 +6025,12 @@ impl PlayPlan {
                 return None;
             }
             // `GoToPotentialJobSite.checkExtraStartConditions`: старт только
-            // в IDLE/WORK/PLAY (`since = 0` — поведение ещё не стартовало, POI
-            // не освобождаем и память не стираем).
+            // в IDLE/WORK/PLAY (`since = 0` — поведение ещё не стартовало).
             if v.potential_job_since == 0 {
                 if !potential_job_walk_allowed(v.activity) {
                     return None;
                 }
                 v.potential_job_since = now;
-            }
-            // Таймаут поведения — `stop`: освободить POI и стереть память.
-            if potential_job_expired(v.potential_job_since, now) {
-                self.release_poi(site);
-                v.potential_job_site = None;
-                v.potential_job_since = 0;
-                return None;
             }
             // `tick`: `setWalkAndLookTargetMemories(villager, pos, 0.5, 1)`.
             if let Some(target) = self.stand_near(site, v.pos) {
@@ -8277,6 +8291,27 @@ mod tests {
         assert_eq!(compost_chance("minecraft:wheat_seeds"), Some(0.3));
         assert_eq!(compost_chance("minecraft:wheat"), Some(0.5));
         assert_eq!(compost_chance("minecraft:stone"), None);
+    }
+
+    #[test]
+    fn plantable_seeds_map_to_crops() {
+        assert_eq!(
+            plantable_crop("minecraft:wheat_seeds"),
+            Some(("minecraft:wheat_seeds", "minecraft:wheat"))
+        );
+        assert_eq!(
+            plantable_crop("minecraft:carrot"),
+            Some(("minecraft:carrot", "minecraft:carrots"))
+        );
+        assert_eq!(
+            plantable_crop("minecraft:potato"),
+            Some(("minecraft:potato", "minecraft:potatoes"))
+        );
+        assert_eq!(
+            plantable_crop("minecraft:beetroot_seeds"),
+            Some(("minecraft:beetroot_seeds", "minecraft:beetroots"))
+        );
+        assert_eq!(plantable_crop("minecraft:bone_meal"), None);
     }
 
     #[test]
