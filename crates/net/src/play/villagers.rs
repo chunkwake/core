@@ -978,8 +978,6 @@ type VillagerRef = (i32, u128, [f64; 3]);
 type VillagerPath = (i32, [f64; 3], [i32; 3], [i32; 3]);
 /// Профессия и голод жителя для `TradeWithVillager`.
 type VillagerProfile = (i32, String, bool);
-/// `PoiCompetitorScan`: id, рабочая точка, профессия, Xp, позиция.
-type PoiCompetitor = (i32, [i32; 3], String, i32, [f64; 3]);
 
 /// Отправка движения жителя: id, позиция, yaw, прошлая позиция, on_ground.
 type VillagerMove = (i32, [f64; 3], f32, [i64; 3], bool);
@@ -2314,57 +2312,76 @@ impl PlayPlan {
         }
     }
 
-    /// `PoiCompetitorScan`: жители с одинаковой профессией, претендующие на
-    /// одну рабочую точку и попадающие в сенсорный бокс `8×4×8`, сравниваются
-    /// по `Xp`; проигравший теряет `JOB_SITE`, победитель удерживает claim.
+    /// `PoiCompetitorScan`: жители с одной рабочей точкой и подходящей
+    /// профессией (`heldJobSite`) из `NEAREST_LIVING_ENTITIES` сравниваются
+    /// по `Xp`; при равенстве побеждает конкурент. Проигравшие теряют
+    /// `JOB_SITE`, claim переходит победителю. Сканы идут по одному жителю,
+    /// поэтому более поздний видит уже освобождённые точки.
     fn resolve_poi_competitions(&self) {
         let mut villagers = self.sim().villagers.lock().unwrap();
-        // `NEAREST_LIVING_ENTITIES`: соседи в боксе 8×4×8 вокруг жителя.
-        let snapshot: Vec<PoiCompetitor> = villagers
-            .iter()
-            .filter(|(_, v)| v.health > 0.0)
-            .filter_map(|(&id, v)| Some((id, v.job_site?, v.profession.clone(), v.xp, v.pos)))
-            .collect();
-        let mut holding: std::collections::HashSet<i32> =
-            snapshot.iter().map(|(id, ..)| *id).collect();
-        for (idx, (id, site, prof, xp, pos)) in snapshot.iter().enumerate() {
-            if !holding.contains(id) {
+        let ids: Vec<i32> = villagers.keys().copied().collect();
+        for id in ids {
+            let Some(current) = villagers.get(&id) else {
+                continue;
+            };
+            if current.health <= 0.0 {
                 continue;
             }
-            let competitors: Vec<(i32, i32)> = snapshot
+            let Some(site) = current.job_site else {
+                continue;
+            };
+            // `PoiManager.getType(pos)`: без POI скан ничего не делает.
+            let Some(kind) = self
+                .block(site)
+                .and_then(|s| poi::of_block(self.state_name(s)))
+            else {
+                continue;
+            };
+            let pos = current.pos;
+            let xp = current.xp;
+            // `NEAREST_LIVING_ENTITIES` отсортирован по дистанции.
+            let mut competitors: Vec<(i32, f64)> = villagers
                 .iter()
-                .enumerate()
-                .filter(|(j, (oid, osite, oprof, _, opos))| {
-                    *j != idx
-                        && holding.contains(oid)
-                        && osite == site
-                        && oprof == prof
-                        && sensor_near(*pos, *opos)
+                .filter(|(oid, other)| {
+                    **oid != id && other.health > 0.0 && sensor_near(pos, other.pos)
                 })
-                .map(|(_, (oid, _, _, oxp, _))| (*oid, *oxp))
+                .map(|(oid, other)| (*oid, crate::mobs::dist2(pos, other.pos)))
                 .collect();
-            if competitors.is_empty() {
+            competitors.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let participants: Vec<(i32, i32)> = competitors
+                .into_iter()
+                .filter(|(oid, _)| {
+                    villagers.get(oid).is_some_and(|other| {
+                        other.health > 0.0
+                            && other.job_site == Some(site)
+                            && poi::query(&self.poi_tags, &other.profession)
+                                .is_some_and(|types| types.contains(kind))
+                    })
+                })
+                .map(|(oid, _)| (oid, villagers.get(&oid).map_or(0, |v| v.xp)))
+                .collect();
+            if participants.is_empty() {
                 continue;
             }
-            // `selectWinner`: сравнение по `Xp`, при равенстве побеждает второй.
-            let winner = poi_competitor_winner(*id, *xp, &competitors);
-            for (oid, _) in &competitors {
-                if *oid != winner {
-                    holding.remove(oid);
+            let winner = poi_competitor_winner(id, xp, &participants);
+            for (loser, _) in &participants {
+                if *loser != winner
+                    && let Some(v) = villagers.get_mut(loser)
+                {
+                    v.job_site = None;
                 }
             }
-            if winner != *id {
-                holding.remove(id);
-            }
-            if self.poi_claim_owner(*site) != Some(winner) {
-                self.claim_poi(*site, winner);
-            }
-        }
-        for (id, ..) in &snapshot {
-            if !holding.contains(id)
-                && let Some(v) = villagers.get_mut(id)
+            if winner != id
+                && let Some(v) = villagers.get_mut(&id)
             {
                 v.job_site = None;
+            }
+            if villagers
+                .get(&winner)
+                .is_some_and(|v| v.job_site == Some(site))
+                && self.poi_claim_owner(site) != Some(winner)
+            {
+                self.claim_poi(site, winner);
             }
         }
     }
@@ -9093,6 +9110,15 @@ mod tests {
         assert!(!sensor_near(a, [0.0, 80.1, 0.0]));
         assert!(!sensor_near(a, [0.0, 64.0, 16.1]));
         assert!(sensor_near(a, [0.0, 48.0, 0.0]));
+    }
+
+    #[test]
+    fn poi_competitor_tie_goes_to_later_sensor_entry() {
+        // `NEAREST_LIVING_ENTITIES` отсортирован по дистанции; при равном
+        // `Xp` побеждает более далёкий (позже в списке).
+        assert_eq!(poi_competitor_winner(1, 10, &[(2, 10), (3, 10)]), 3);
+        assert_eq!(poi_competitor_winner(1, 10, &[(2, 20), (3, 15)]), 2);
+        assert_eq!(poi_competitor_winner(1, 30, &[(2, 20), (3, 15)]), 1);
     }
 
     #[test]
