@@ -339,6 +339,41 @@ fn next_poi_scan(now: i64, roll: u32) -> i64 {
     now + 20 + i64::from(roll % 20)
 }
 
+/// `AcquirePoi$JitteredLinearRetry`: задержка растёт на 40..79 (до 400),
+/// запись живёт 400 тиков с последней попытки.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobRetry {
+    pub last: i64,
+    pub next: i64,
+    pub delay: i32,
+}
+
+impl JobRetry {
+    fn new(now: i64) -> Self {
+        let mut retry = Self {
+            last: 0,
+            next: 0,
+            delay: 0,
+        };
+        retry.mark_attempt(now);
+        retry
+    }
+
+    fn mark_attempt(&mut self, now: i64) {
+        self.last = now;
+        self.delay = (self.delay + 40 + i64::from(rand::random::<u32>() % 40) as i32).min(400);
+        self.next = now + i64::from(self.delay);
+    }
+
+    fn still_valid(&self, now: i64) -> bool {
+        now.saturating_sub(self.last) < 400
+    }
+
+    fn should_retry(&self, now: i64) -> bool {
+        now >= self.next
+    }
+}
+
 /// `SetClosestHomeAsWalkTarget`: `gameTime - lastScanTime >= 20`; время
 /// следующего скана — `now + random.nextInt(20)`.
 fn home_scan_ready(last: i64, now: i64) -> bool {
@@ -945,8 +980,6 @@ type VillagerPath = (i32, [f64; 3], [i32; 3], [i32; 3]);
 type VillagerProfile = (i32, String, bool);
 /// `PoiCompetitorScan`: id, рабочая точка, профессия, Xp, позиция.
 type PoiCompetitor = (i32, [i32; 3], String, i32, [f64; 3]);
-/// `YieldJobSite`: дающий, получатель, точка, новая цель ходьбы (если нужна).
-type JobYield = (i32, i32, [i32; 3], Option<[f64; 3]>);
 
 /// Отправка движения жителя: id, позиция, yaw, прошлая позиция, on_ground.
 type VillagerMove = (i32, [f64; 3], f32, [i64; 3], bool);
@@ -1547,8 +1580,8 @@ pub struct Villager {
     /// Тик последней проверки профессии по точкам интереса.
     /// `AcquirePoi`: время следующего сканирования (jitter 20..40).
     pub last_job_check: i64,
-    /// `JitteredLinearRetry`: недостижимые рабочие точки (точка → до тика).
-    pub failed_job_pois: std::collections::HashMap<[i32; 3], i64>,
+    /// `JitteredLinearRetry`: недостижимые рабочие точки (точка → retry).
+    pub failed_job_pois: std::collections::HashMap<[i32; 3], JobRetry>,
     pub custom_name: Option<String>,
     pub persistent: bool,
     /// `GiveGiftToHero.timeUntilNextGift`: тики до подарка.
@@ -2165,27 +2198,25 @@ impl PlayPlan {
 
     /// `YieldJobSite`: безработный взрослый с `POTENTIAL_JOB_SITE` уступает
     /// точку ближайшему подходящему соседу (по `NEAREST_LIVING_ENTITIES`) и
-    /// передаёт ему цель ходьбы; если у соседа уже есть `JOB_SITE` на этой
-    /// точке — только освобождает свою память.
+    /// передаёт ему цель ходьбы/взгляда; если у соседа уже есть `JOB_SITE`
+    /// на этой точке — только освобождает свою память. Жители обрабатываются
+    /// по одному, поэтому следующий дающий видит уже переданную точку.
     fn yield_potential_jobsites(&self) {
         let now = self.game_time();
         let mut villagers = self.sim().villagers.lock().unwrap();
         let ids: Vec<i32> = villagers.keys().copied().collect();
-        // (giver, receiver, site, Option<target>): `None` — получателю не нужен
-        // новый walk target (у него уже `JOB_SITE` на этой точке).
-        let mut transfers: Vec<JobYield> = Vec::new();
         for id in ids {
-            let Some(current) = villagers.get(&id) else {
+            let Some(giver) = villagers.get(&id) else {
                 continue;
             };
-            if current.age < 0
-                || current.trader != TraderKind::Villager
-                || current.profession != "minecraft:none"
-                || current.job_site.is_some()
+            if giver.age < 0
+                || giver.trader != TraderKind::Villager
+                || giver.profession != "minecraft:none"
+                || giver.job_site.is_some()
             {
                 continue;
             }
-            let Some(site) = current.potential_job_site else {
+            let Some(site) = giver.potential_job_site else {
                 continue;
             };
             let Some(kind) = self
@@ -2194,6 +2225,7 @@ impl PlayPlan {
             else {
                 continue;
             };
+            let giver_pos = giver.pos;
             // `NEAREST_LIVING_ENTITIES` отсортирован по дистанции — берём
             // первого (ближайшего) подходящего.
             let mut candidates: Vec<(i32, f64)> = villagers
@@ -2202,12 +2234,12 @@ impl PlayPlan {
                     **oid != id
                         && other.age >= 0
                         && other.trader == TraderKind::Villager
-                        && sensor_near(current.pos, other.pos)
+                        && sensor_near(giver_pos, other.pos)
                 })
-                .map(|(oid, other)| (*oid, crate::mobs::dist2(current.pos, other.pos)))
+                .map(|(oid, other)| (*oid, crate::mobs::dist2(giver_pos, other.pos)))
                 .collect();
             candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let mut receiver = None;
+            let mut chosen: Option<(i32, Option<[f64; 3]>)> = None;
             for (oid, _) in candidates {
                 let Some(other) = villagers.get(&oid) else {
                     continue;
@@ -2252,24 +2284,22 @@ impl PlayPlan {
                     site,
                     target.is_some(),
                 ) {
-                    receiver = Some((oid, target));
+                    chosen = Some((oid, target));
                     break;
                 }
             }
-            if let Some((oid, target)) = receiver {
-                transfers.push((id, oid, site, target));
-            }
-        }
-        for (giver, receiver, site, target) in transfers {
-            self.claim_poi(site, receiver);
-            if let Some(v) = villagers.get_mut(&giver) {
+            let Some((receiver, target)) = chosen else {
+                continue;
+            };
+            // `start`: `eraseMemory(WALK_TARGET/LOOK_TARGET/POTENTIAL_JOB_SITE)`.
+            if let Some(v) = villagers.get_mut(&id) {
                 v.potential_job_site = None;
                 v.potential_job_since = 0;
-                // `stop`: `eraseMemory(WALK_TARGET/LOOK_TARGET)`.
                 v.move_target = None;
                 v.move_speed = 0.0;
                 v.look_at = None;
             }
+            self.claim_poi(site, receiver);
             if let Some(target) = target
                 && let Some(v) = villagers.get_mut(&receiver)
             {
@@ -2278,6 +2308,8 @@ impl PlayPlan {
                 // `setWalkAndLookTargetMemories(other, pos, 0.5, 1)`.
                 v.move_target = Some(target);
                 v.move_speed = 0.5;
+                v.look_at = Some(Self::poi_center(site));
+                v.look_timer = 1200;
             }
         }
     }
@@ -6151,6 +6183,8 @@ impl PlayPlan {
             if let Some(target) = self.stand_near(site, v.pos) {
                 v.move_target = Some(target);
                 v.move_speed = 0.5;
+                v.look_at = Some(Self::poi_center(site));
+                v.look_timer = 40;
             }
             return None;
         }
@@ -6172,11 +6206,15 @@ impl PlayPlan {
             v.pos[1].floor() as i32,
             v.pos[2].floor() as i32,
         ];
-        v.failed_job_pois.retain(|_, until| *until > now);
+        v.failed_job_pois.retain(|_, retry| retry.still_valid(now));
         let mut checked = 0;
         for site in self.free_poi_candidates(&types, origin, 48) {
-            if v.failed_job_pois.contains_key(&site) {
-                continue;
+            // `JitteredLinearRetry.shouldRetry` + `markAttempt`.
+            if let Some(retry) = v.failed_job_pois.get_mut(&site) {
+                if !retry.should_retry(now) {
+                    continue;
+                }
+                retry.mark_attempt(now);
             }
             let Some(kind) = self
                 .block(site)
@@ -6203,7 +6241,7 @@ impl PlayPlan {
                 .is_some()
             });
             if !reachable {
-                v.failed_job_pois.insert(site, now + 40);
+                v.failed_job_pois.insert(site, JobRetry::new(now));
                 checked += 1;
                 if checked >= 5 {
                     break;
@@ -6212,6 +6250,8 @@ impl PlayPlan {
             }
             self.claim_poi(site, id);
             v.potential_job_site = Some(site);
+            // `AcquirePoi`: после удачного `take` карта retry очищается.
+            v.failed_job_pois.clear();
             // `AcquirePoi` только запоминает точку; `GoToPotentialJobSite`
             // стартует в IDLE/WORK/PLAY (`since = 0` — ещё не стартовало).
             v.potential_job_since = 0;
@@ -6220,6 +6260,8 @@ impl PlayPlan {
                 if let Some(target) = self.stand_near(site, v.pos) {
                     v.move_target = Some(target);
                     v.move_speed = 0.5;
+                    v.look_at = Some(Self::poi_center(site));
+                    v.look_timer = 40;
                 }
             }
             return None;
@@ -8384,6 +8426,26 @@ mod tests {
         assert!(potential_job_walk_allowed(Activity::Play));
         assert!(!potential_job_walk_allowed(Activity::Meet));
         assert!(!potential_job_walk_allowed(Activity::Rest));
+    }
+
+    #[test]
+    fn job_retry_grows_linearly_and_expires() {
+        // `JitteredLinearRetry`: 40 + random(40), рост до 400.
+        let mut retry = JobRetry::new(100);
+        assert!((40..80).contains(&retry.delay));
+        assert_eq!(retry.next, 100 + i64::from(retry.delay));
+        assert!(retry.still_valid(100));
+        assert!(retry.still_valid(499));
+        assert!(!retry.still_valid(500));
+        assert!(!retry.should_retry(100));
+        assert!(retry.should_retry(retry.next));
+        let before = retry.delay;
+        retry.mark_attempt(retry.next);
+        assert!(retry.delay >= before + 40 && retry.delay <= 400);
+        for _ in 0..20 {
+            retry.mark_attempt(retry.next);
+        }
+        assert_eq!(retry.delay, 400);
     }
 
     #[test]
