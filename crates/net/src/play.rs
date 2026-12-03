@@ -2343,8 +2343,10 @@ pub(crate) struct DimState {
     dirty: Mutex<FastSet<(i32, i32)>>,
     /// Точки интереса загруженных чанков.
     pois: Mutex<FastMap<(i32, i32), Vec<Poi>>>,
-    /// Занятые рабочие места: точка → id жителя (`PoiManager`-ticket).
-    poi_claims: Mutex<FastMap<[i32; 3], i32>>,
+    /// Занятые точки интереса: точка → id жителей (`PoiManager`-tickets).
+    /// У колокола до 32 владельцев (`PoiType.maxTickets`), у кроватей и
+    /// рабочих мест — один.
+    poi_claims: Mutex<FastMap<[i32; 3], Vec<i32>>>,
     /// Уже прочитанные с диска регионы.
     regions: Mutex<FastSet<(i32, i32)>>,
     /// Регионы, из которых выгружали столбцы: блоки читаются заново при

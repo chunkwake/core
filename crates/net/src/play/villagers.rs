@@ -414,6 +414,12 @@ fn home_distance_ok(dist_sqr: i64) -> bool {
     dist_sqr > 4
 }
 
+/// `PoiType.maxTickets`: колокол принимает 32 жителей, кровати и рабочие
+/// места — одного.
+fn poi_max_tickets(kind: &str) -> usize {
+    if kind == "minecraft:meeting" { 32 } else { 1 }
+}
+
 /// `BlockPos.distSqr`: квадрат расстояния между блоками.
 fn block_dist_sqr(a: [i32; 3], b: [i32; 3]) -> i64 {
     let dx = i64::from(a[0]) - i64::from(b[0]);
@@ -2279,22 +2285,48 @@ impl PlayPlan {
         })
     }
 
+    /// `PoiManager.take`: занять точку (у кроватей/работы один владелец).
     fn claim_poi(&self, pos: [i32; 3], id: i32) {
-        self.dim_state().poi_claims.lock().unwrap().insert(pos, id);
+        self.dim_state()
+            .poi_claims
+            .lock()
+            .unwrap()
+            .insert(pos, vec![id]);
     }
 
-    /// `PoiManager.release`: освободить рабочую точку.
+    /// `PoiManager.take` для POI с несколькими тикетами (колокол — 32):
+    /// добавить владельца, не заменяя остальных.
+    fn add_poi_claim(&self, pos: [i32; 3], id: i32) {
+        let mut claims = self.dim_state().poi_claims.lock().unwrap();
+        let owners = claims.entry(pos).or_default();
+        if !owners.contains(&id) {
+            owners.push(id);
+        }
+    }
+
+    /// `PoiManager.release`: освободить точку.
     pub(crate) fn release_poi(&self, pos: [i32; 3]) {
         self.dim_state().poi_claims.lock().unwrap().remove(&pos);
     }
 
-    fn poi_claim_owner(&self, pos: [i32; 3]) -> Option<i32> {
+    /// `PoiManager.release` для одного владельца (колокол с 32 тикетами).
+    fn release_poi_owner(&self, pos: [i32; 3], id: i32) {
+        let mut claims = self.dim_state().poi_claims.lock().unwrap();
+        if let Some(ids) = claims.get_mut(&pos) {
+            ids.retain(|owner| *owner != id);
+            if ids.is_empty() {
+                claims.remove(&pos);
+            }
+        }
+    }
+
+    fn poi_has_claim(&self, pos: [i32; 3], id: i32) -> bool {
         self.dim_state()
             .poi_claims
             .lock()
             .unwrap()
             .get(&pos)
-            .copied()
+            .is_some_and(|ids| ids.contains(&id))
     }
 
     /// `YieldJobSite`: безработный взрослый с `POTENTIAL_JOB_SITE` уступает
@@ -2482,7 +2514,7 @@ impl PlayPlan {
             if villagers
                 .get(&winner)
                 .is_some_and(|v| v.job_site == Some(site))
-                && self.poi_claim_owner(site) != Some(winner)
+                && !self.poi_has_claim(site, winner)
             {
                 self.claim_poi(site, winner);
             }
@@ -2494,10 +2526,10 @@ impl PlayPlan {
         fallback_towards(pos, target, |p| self.nav_passable(p), rand::random)
     }
 
-    /// `SetWalkTargetFromBlockMemory`: после 1000 тиков недостижимой цели
-    /// освобождаются рабочая точка, дом и колокол, чтобы `AcquirePoi`
+    /// `SetWalkTargetFromBlockMemory`: по таймауту освобождаются рабочая
+    /// точка, дом и колокол (`Villager.releasePoi(memory)`), чтобы `AcquirePoi`
     /// выбрал другую.
-    fn forget_unreachable(&self, v: &mut Villager, cell: [i32; 3]) {
+    fn forget_unreachable(&self, id: i32, v: &mut Villager, cell: [i32; 3]) {
         let near = |p: [i32; 3]| {
             (p[0] - cell[0]).abs() <= 3
                 && (p[1] - cell[1]).abs() <= 2
@@ -2511,7 +2543,9 @@ impl PlayPlan {
             self.release_poi(home);
             v.home = None;
         }
-        if v.meeting_point.is_some_and(near) {
+        if let Some(bell) = v.meeting_point.filter(|p| near(*p)) {
+            // Колокол допускает 32 владельца — снимаем только свой тикет.
+            self.release_poi_owner(bell, id);
             v.meeting_point = None;
         }
         v.move_target = None;
@@ -2541,7 +2575,11 @@ impl PlayPlan {
                 continue;
             }
             for (pos, kind) in list {
-                if *kind != "minecraft:home" || claims.contains_key(pos) {
+                if *kind != "minecraft:home"
+                    || claims
+                        .get(pos)
+                        .is_some_and(|ids| ids.len() >= poi_max_tickets(kind))
+                {
                     continue;
                 }
                 let dist = (pos[0] as i64 - origin[0] as i64).pow(2)
@@ -2633,7 +2671,12 @@ impl PlayPlan {
                 continue;
             }
             for (pos, kind) in list {
-                if !types.contains(*kind) || claims.contains_key(pos) || exclude(*pos) {
+                if !types.contains(*kind)
+                    || claims
+                        .get(pos)
+                        .is_some_and(|ids| ids.len() >= poi_max_tickets(kind))
+                    || exclude(*pos)
+                {
                     continue;
                 }
                 let dist = (pos[0] as i64 - origin[0] as i64).pow(2)
@@ -2648,7 +2691,7 @@ impl PlayPlan {
         all.into_iter().take(5).map(|(p, _)| p).collect()
     }
 
-    /// `PoiManager.getInRange` без учёта занятости (колокол общий).
+    /// `PoiManager.getInRange` с учётом лимита тикетов (`PoiType.maxTickets`).
     fn nearest_poi(
         &self,
         types: &std::collections::HashSet<String>,
@@ -2658,13 +2701,18 @@ impl PlayPlan {
         let (cx, cz) = (origin[0] >> 4, origin[2] >> 4);
         let reach = radius.div_euclid(16) + 1;
         let map = self.dim_state().pois.lock().unwrap();
+        let claims = self.dim_state().poi_claims.lock().unwrap();
         let mut best: Option<([i32; 3], i64)> = None;
         for ((x, z), list) in map.iter() {
             if (x - cx).abs() > reach || (z - cz).abs() > reach {
                 continue;
             }
             for (pos, kind) in list {
-                if !types.contains(*kind) {
+                if !types.contains(*kind)
+                    || claims
+                        .get(pos)
+                        .is_some_and(|ids| ids.len() >= poi_max_tickets(kind))
+                {
                     continue;
                 }
                 let dist = (pos[0] as i64 - origin[0] as i64).pow(2)
@@ -3204,6 +3252,8 @@ impl PlayPlan {
             && let Some(bell) = self.meeting_point_near(v.pos)
         {
             v.meeting_point = Some(bell);
+            // `AcquirePoi(MEETING_POINT)`: `PoiManager.take` (до 32 тикетов).
+            self.add_poi_claim(bell, id);
             // `AcquirePoi(MEETING_POINT, …, Optional.of((byte)14))`.
             self.hub
                 .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
@@ -3343,14 +3393,14 @@ impl PlayPlan {
                 if cant_reach_expired(v.cant_reach_since, now, max_time) {
                     // `SetWalkTargetFromBlockMemory`: по таймауту память
                     // освобождается сразу, без случайного обхода.
-                    self.forget_unreachable(v, cell);
+                    self.forget_unreachable(id, v, cell);
                 } else if far {
                     if let Some(step) = self.fallback_walk_target(feet, cell) {
                         v.move_target = Some(step);
                         v.cant_reach_since = 0;
                         v.cant_reach_target = None;
                     } else {
-                        self.forget_unreachable(v, cell);
+                        self.forget_unreachable(id, v, cell);
                     }
                 }
                 // Старая цель не достигнута; фолбэк мог поставить новую.
@@ -4626,6 +4676,8 @@ impl PlayPlan {
                     && let Some(bell) = self.meeting_point_near(v.pos)
                 {
                     v.meeting_point = Some(bell);
+                    // `AcquirePoi(MEETING_POINT)`: `PoiManager.take`.
+                    self.add_poi_claim(bell, id);
                     // `AcquirePoi(MEETING_POINT, …, Optional.of((byte)14))`.
                     self.hub
                         .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
@@ -7091,7 +7143,8 @@ impl PlayPlan {
                 v.move_target = None;
                 v.move_speed = 0.0;
                 v.wander_timer = 0;
-                v.meeting_point = None;
+                // `MEETING_POINT` — память core-пакета и при смене активности
+                // не стирается (`UpdateActivityFromSchedule` её не трогает).
                 v.interaction_target = None;
                 v.tag_target = None;
                 v.goal_timer = 0;
@@ -7374,7 +7427,10 @@ impl PlayPlan {
                 .poi_claims
                 .lock()
                 .unwrap()
-                .retain(|_, id| alive.contains(id));
+                .retain(|_, ids| {
+                    ids.retain(|id| alive.contains(id));
+                    !ids.is_empty()
+                });
         }
         for (id, kind, profession, level) in jobs {
             self.hub.send(
@@ -8591,6 +8647,15 @@ mod tests {
         assert!(home_cache_accepts(false, 3));
         assert!(!home_cache_accepts(false, 4));
         assert!(!home_cache_accepts(true, 0));
+    }
+
+    #[test]
+    fn poi_ticket_limits_match_poi_types() {
+        // `PoiType.maxTickets`: колокол 32, кровать/работа 1.
+        assert_eq!(poi_max_tickets("minecraft:meeting"), 32);
+        assert_eq!(poi_max_tickets("minecraft:home"), 1);
+        assert_eq!(poi_max_tickets("minecraft:farmer"), 1);
+        assert_eq!(poi_max_tickets("minecraft:librarian"), 1);
     }
 
     #[test]
