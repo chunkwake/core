@@ -780,9 +780,9 @@ fn restock_demand(demand: i32, uses: i32, max_uses: i32) -> i32 {
 }
 
 /// `UseBonemeal.start/stop`: держит костную муку в руке, пока идёт сессия
-/// (`timeWorkedSoFar < 80`, т.е. пока остались действия).
-fn bonemeal_should_hold(work_goal: WorkGoal, activity: Activity, actions_left: i32) -> bool {
-    work_goal == WorkGoal::UseBonemeal && activity == Activity::Work && actions_left > 0
+/// (`timeWorkedSoFar < 80`, т.е. пока `canStillUse` истинно).
+fn bonemeal_should_hold(work_goal: WorkGoal, activity: Activity, session_active: bool) -> bool {
+    work_goal == WorkGoal::UseBonemeal && activity == Activity::Work && session_active
 }
 
 /// `HarvestFarmland`/`UseBonemeal`: `nextOkStartTime = gameTime + 20/40`
@@ -802,6 +802,44 @@ fn farm_session_ticks(goal: WorkGoal) -> i64 {
     } else {
         200
     }
+}
+
+/// `HarvestFarmland.tick`: `gameTime > nextOkStartTime` (строго);
+/// `UseBonemeal.tick`: `gameTime >= nextWorkCycleTime`.
+fn farm_work_ready(now: i64, next: i64, goal: WorkGoal) -> bool {
+    if goal == WorkGoal::UseBonemeal {
+        now >= next
+    } else {
+        now > next
+    }
+}
+
+/// `getValidFarmland`/`pickNextTarget`: равномерно случайная цель.
+fn random_target(targets: &[[i32; 3]]) -> Option<[i32; 3]> {
+    if targets.is_empty() {
+        return None;
+    }
+    Some(targets[rand::random::<usize>() % targets.len()])
+}
+
+/// `validFarmlandAroundVillager.remove(aboveFarmlandPos)`.
+fn drop_farm_target(valid: &mut Vec<[i32; 3]>, current: [i32; 3]) {
+    valid.retain(|p| *p != current);
+}
+
+/// Итог одного тика `HarvestFarmland`/`UseBonemeal.tick`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FarmAct {
+    /// `destroyBlock` спелой культуры (посадка — следующим тиком).
+    Harvested,
+    /// Семена посажены в воздух над грядкой.
+    Planted,
+    /// Костная мука применена (`growCrop`).
+    Bonemealed,
+    /// Текущая цель — недозрелая культура (`HarvestFarmland` меняет цель).
+    Immature,
+    /// Действие не удалось (нет муки/семян/цели).
+    Nothing,
 }
 
 /// `Villager.digestFood(12)`: `foodLevel -= 12` (может уйти в минус).
@@ -825,11 +863,6 @@ fn offspring_kind(roll: f64, biome_kind: &str, parent: &str, partner: &str) -> S
 /// 160 тиков между сессиями (`lastBonemealingSession = villager.tickCount`).
 fn bonemeal_ready(tick_count: i64, last_session: i64) -> bool {
     tick_count % 10 == 0 && (last_session == 0 || last_session + 160 <= tick_count)
-}
-
-/// `HarvestFarmland.start`/`UseBonemeal.start`: `gameTime > nextOkStartTime`.
-fn farm_start_ready(now: i64, next_ok: i64) -> bool {
-    now > next_ok
 }
 
 /// Скорость `WalkTarget`: у поведения своя, иначе общая 0.14.
@@ -1860,11 +1893,13 @@ pub struct Villager {
     pub last_bed_check: i64,
     /// `Entity.onGround`: false в прыжке.
     pub airborne: bool,
-    /// `HarvestFarmland`/`UseBonemeal`: цель и пауза между действиями.
+    /// `HarvestFarmland`: цель и пауза между действиями.
     pub farm_target: Option<[i32; 3]>,
     pub farm_cooldown: i64,
-    /// `Behavior.endTimestamp` текущей сессии: 200 тиков (Harvest) или
-    /// 80 тиков (UseBonemeal), `timeWorkedSoFar`.
+    /// `HarvestFarmland.validFarmlandAroundVillager`: снимок целей сессии.
+    pub farm_valid: Vec<[i32; 3]>,
+    /// `Behavior.endTimestamp`/`timeWorkedSoFar`: сессия 200 тиков
+    /// (Harvest) или 80 (UseBonemeal); 0 — сессии нет.
     pub farm_deadline: i64,
     /// `UseBonemeal.lastBonemealingSession`: тик остановки сессии.
     pub last_bonemeal: i64,
@@ -1885,7 +1920,6 @@ pub struct Villager {
     /// `GoToWantedItem`: id предмета-сущности, к которому идёт житель.
     pub pickup_target: Option<i32>,
     pub stroll_cooldown: i64,
-    pub farm_actions_left: i32,
     /// `UseBonemeal.start/stop`: в основной руке костная мука во время сессии.
     pub bonemeal_holding: bool,
     pub branch_timer: i32,
@@ -5207,7 +5241,7 @@ impl PlayPlan {
     /// ускорить рост костной мукой в 3×3×3 вокруг фермера.
     fn farm_step(&self, v: &mut Villager) -> Option<([f64; 3], f32)> {
         // `HarvestFarmland.checkExtraStartConditions`: только FARMER
-        // (MOB_GRIEFING в сервере всегда включён — геймрулы нет) и
+        // (MOB_GRIEFING в сервере всегда включён — геймрулов нет) и
         // `SECONDARY_JOB_SITE`. У `UseBonemeal` таких требований нет.
         if v.work_goal == WorkGoal::Harvest
             && (v.profession != "minecraft:farmer" || !self.has_secondary_job_site(v))
@@ -5215,18 +5249,9 @@ impl PlayPlan {
             return None;
         }
         let now = self.game_time();
-        // `Behavior.timedOut`: `HarvestFarmland` живёт 200 тиков,
-        // `UseBonemeal` — 80 (`timeWorkedSoFar`).
-        if v.farm_deadline > 0 && now > v.farm_deadline {
-            v.farm_deadline = 0;
-            v.farm_actions_left = 0;
-            v.farm_target = None;
-            v.goal_timer = 0;
-            if v.work_goal == WorkGoal::UseBonemeal {
-                // `UseBonemeal.stop`: `lastBonemealingSession = tickCount`.
-                v.last_bonemeal = v.tick_count;
-                v.farm_cooldown = now + 40;
-            }
+        // `Behavior.canStillUse`: `timeWorkedSoFar < 200` / `80`.
+        if v.farm_deadline > 0 && now >= v.farm_deadline {
+            self.stop_farm_session(v, now);
             return None;
         }
         // `UseBonemeal.checkExtraStartConditions`: `tickCount % 10`, сессии
@@ -5234,8 +5259,12 @@ impl PlayPlan {
         if v.work_goal == WorkGoal::UseBonemeal && !bonemeal_ready(v.tick_count, v.last_bonemeal) {
             return None;
         }
-        // `start`: `gameTime > nextOkStartTime` (строго).
-        if !farm_start_ready(now, v.farm_cooldown) {
+        // `checkExtraStartConditions`: `countItem(BONE_MEAL) > 0` только для
+        // нового старта; сессия с уже потраченной мукой доигрывается до 80.
+        if v.work_goal == WorkGoal::UseBonemeal
+            && v.farm_deadline == 0
+            && !self.has_item(v, "minecraft:bone_meal")
+        {
             return None;
         }
         if let Some(target) = v.farm_target {
@@ -5244,87 +5273,173 @@ impl PlayPlan {
                 target[1] as f64,
                 target[2] as f64 + 0.5,
             ];
-            // `HarvestFarmland.tick`: `closerToCenterThan(position, 1.0)`.
+            // `tick`: `closerToCenterThan(position, 1.0)`.
             if closer_to_center_than(v.pos, target, 1.0) {
-                self.farm_action(v, target);
-                // `HarvestFarmland`: после сбора цель остаётся на тик, чтобы
-                // следующим тиком посадить семена в опустевший блок.
-                if v.farm_target != Some(target) {
-                    v.farm_target = None;
+                if farm_work_ready(now, v.farm_cooldown, v.work_goal) {
+                    match self.farm_action(v, target) {
+                        // `nextOkStartTime` не меняется: следующий тик —
+                        // посадка (воздух) или перевыбор цели (недозрелая).
+                        FarmAct::Harvested | FarmAct::Planted => v.farm_cooldown = now,
+                        FarmAct::Immature => self.next_farm_target(v, now),
+                        FarmAct::Bonemealed => {
+                            v.farm_cooldown = now + farm_action_delay(WorkGoal::UseBonemeal);
+                            if !self.repick_bonemeal_target(v) {
+                                self.stop_farm_session(v, now);
+                            }
+                        }
+                        FarmAct::Nothing => {}
+                    }
                 }
                 return Some((v.pos, v.yaw));
             }
-            // `WalkTarget(aboveFarmlandPos, 0.5, 1)`.
+            // `WalkTarget(aboveFarmlandPos/cropPos, 0.5, 1)`.
             return self.walk_step(v, [center[0], v.pos[1], center[2]], 0.5);
         }
-        let base = [
-            v.pos[0].floor() as i32,
-            v.pos[1].floor() as i32,
-            v.pos[2].floor() as i32,
-        ];
-        let mut targets = Vec::new();
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    let p = [base[0] + dx, base[1] + dy, base[2] + dz];
-                    let Some(state) = self.block(p) else { continue };
-                    let name = self.state_name(state);
-                    let below = self
-                        .block([p[0], p[1] - 1, p[2]])
-                        .map(|s| self.state_name(s))
-                        .unwrap_or("");
-                    if let Some(max) = Self::crop_max_age(name) {
-                        let age = self
-                            .survival
-                            .placement
-                            .prop(state, "age")
-                            .and_then(|a| a.parse::<i32>().ok())
-                            .unwrap_or(0);
-                        // `HarvestFarmland` берёт спелое; `UseBonemeal` —
-                        // только недозрелое (`validPos`: !isMaxAge) и при
-                        // наличии костной муки.
-                        let wanted = match v.work_goal {
-                            WorkGoal::Harvest => age >= max,
-                            WorkGoal::UseBonemeal => {
-                                age < max && self.has_item(v, "minecraft:bone_meal")
-                            }
-                            _ => false,
-                        };
-                        if wanted {
-                            targets.push(p);
-                        }
-                    } else if name.ends_with(":air")
-                        && below.ends_with("farmland")
-                        && v.work_goal == WorkGoal::Harvest
-                        && self.plantable_seed(v).is_some()
-                    {
-                        targets.push(p);
-                    }
-                }
-            }
-        }
+        // `checkExtraStartConditions`/`pickNextTarget`: свежий снимок 3×3×3.
+        let targets = if v.work_goal == WorkGoal::UseBonemeal {
+            self.bonemeal_targets(v)
+        } else {
+            self.harvest_targets(v)
+        };
         if targets.is_empty() {
             return None;
         }
         let pick = targets[rand::random::<usize>() % targets.len()];
-        if v.farm_actions_left == 0 {
-            // Окно прогона: `timeWorkedSoFar < 200` (Harvest) / 80 (Bonemeal)
-            // при паузе 20/40 тиков между действиями.
-            v.farm_actions_left = if v.work_goal == WorkGoal::UseBonemeal {
-                2
-            } else {
-                10
-            };
+        if v.farm_deadline == 0 {
+            // `UseBonemeal.start`: `nextWorkCycleTime = now`; у
+            // `HarvestFarmland.start` нужен `gameTime > nextOkStartTime`.
+            if v.work_goal == WorkGoal::UseBonemeal {
+                v.farm_cooldown = now;
+            } else if !farm_work_ready(now, v.farm_cooldown, WorkGoal::Harvest) {
+                return None;
+            }
             v.farm_deadline = now + farm_session_ticks(v.work_goal);
         }
+        v.farm_valid = targets;
         v.farm_target = Some(pick);
         let center = [pick[0] as f64 + 0.5, v.pos[1], pick[2] as f64 + 0.5];
         self.walk_step(v, center, 0.5)
     }
 
+    /// `HarvestFarmland.checkExtraStartConditions`: 3×3×3; спелая культура
+    /// или воздух над farmland при наличии `#villager_plantable_seeds`.
+    fn harvest_targets(&self, v: &Villager) -> Vec<[i32; 3]> {
+        let mut targets = Vec::new();
+        for p in self.farm_scan(v) {
+            let Some(state) = self.block(p) else { continue };
+            let name = self.state_name(state);
+            if let Some(max) = Self::crop_max_age(name) {
+                let age = self
+                    .survival
+                    .placement
+                    .prop(state, "age")
+                    .and_then(|a| a.parse::<i32>().ok())
+                    .unwrap_or(0);
+                if age >= max {
+                    targets.push(p);
+                }
+            } else if name.ends_with(":air")
+                && self
+                    .block([p[0], p[1] - 1, p[2]])
+                    .is_some_and(|s| self.state_name(s).ends_with("farmland"))
+                && self.plantable_seed(v).is_some()
+            {
+                targets.push(p);
+            }
+        }
+        targets
+    }
+
+    /// `UseBonemeal.pickNextTarget`: 3×3×3, только недозрелые культуры.
+    fn bonemeal_targets(&self, v: &Villager) -> Vec<[i32; 3]> {
+        let mut targets = Vec::new();
+        for p in self.farm_scan(v) {
+            let Some(state) = self.block(p) else { continue };
+            let Some(max) = Self::crop_max_age(self.state_name(state)) else {
+                continue;
+            };
+            let age = self
+                .survival
+                .placement
+                .prop(state, "age")
+                .and_then(|a| a.parse::<i32>().ok())
+                .unwrap_or(0);
+            if age < max {
+                targets.push(p);
+            }
+        }
+        targets
+    }
+
+    /// `BlockPos`-обход 3×3×3 от `villager.blockPosition()`.
+    fn farm_scan(&self, v: &Villager) -> Vec<[i32; 3]> {
+        let base = [
+            v.pos[0].floor() as i32,
+            v.pos[1].floor() as i32,
+            v.pos[2].floor() as i32,
+        ];
+        let mut out = Vec::with_capacity(27);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    out.push([base[0] + dx, base[1] + dy, base[2] + dz]);
+                }
+            }
+        }
+        out
+    }
+
+    /// `HarvestFarmland.tick`: недозрелая цель убирается из списка, затем
+    /// случайная оставшаяся; пустой список — `stop`.
+    fn next_farm_target(&self, v: &mut Villager, now: i64) {
+        if let Some(current) = v.farm_target {
+            drop_farm_target(&mut v.farm_valid, current);
+        }
+        match random_target(&v.farm_valid) {
+            Some(next) => {
+                v.farm_target = Some(next);
+                v.farm_cooldown = now + farm_action_delay(WorkGoal::Harvest);
+            }
+            None => self.stop_farm_session(v, now),
+        }
+    }
+
+    /// `UseBonemeal.tick`: после `growCrop` — новый `pickNextTarget`.
+    fn repick_bonemeal_target(&self, v: &mut Villager) -> bool {
+        match random_target(&self.bonemeal_targets(v)) {
+            Some(next) => {
+                v.farm_target = Some(next);
+                true
+            }
+            None => {
+                v.farm_target = None;
+                false
+            }
+        }
+    }
+
+    /// `HarvestFarmland.stop`/`UseBonemeal.stop`.
+    fn stop_farm_session(&self, v: &mut Villager, now: i64) {
+        v.farm_target = None;
+        v.farm_valid.clear();
+        v.farm_deadline = 0;
+        v.goal_timer = 0;
+        if v.work_goal == WorkGoal::UseBonemeal {
+            // `UseBonemeal.stop`: `lastBonemealingSession = tickCount`;
+            // своего `nextOkStartTime` у поведения нет.
+            v.last_bonemeal = v.tick_count;
+            v.farm_cooldown = 0;
+        } else {
+            // `HarvestFarmland.stop`: `nextOkStartTime = gameTime + 40`.
+            v.farm_cooldown = now + 40;
+        }
+    }
+
     /// Одно действие на выбранном блоке (`HarvestFarmland.tick`).
-    fn farm_action(&self, v: &mut Villager, p: [i32; 3]) {
-        let Some(state) = self.block(p) else { return };
+    fn farm_action(&self, v: &mut Villager, p: [i32; 3]) -> FarmAct {
+        let Some(state) = self.block(p) else {
+            return FarmAct::Nothing;
+        };
         let name = self.state_name(state);
         if let Some(max) = Self::crop_max_age(name) {
             let age = self
@@ -5336,13 +5451,10 @@ impl PlayPlan {
             let harvest_goal = v.work_goal == WorkGoal::Harvest;
             if age >= max {
                 if !harvest_goal {
-                    return;
+                    return FarmAct::Nothing;
                 }
                 self.break_drops(p);
                 self.set_block(p, 0);
-                // `HarvestFarmland.tick`: посадка идёт следующим тиком,
-                // когда блок уже воздух (`state.isAir`), а не сразу.
-                v.farm_target = Some(p);
                 // `destroyBlock(..., drop)`: настоящая block
                 // loot-таблица (`minecraft:blocks/wheat` и т. п.).
                 let short = name.strip_prefix("minecraft:").unwrap_or(name);
@@ -5376,11 +5488,14 @@ impl PlayPlan {
                         items::BLOCK_DELAY,
                     );
                 }
-                self.finish_farm_action(v, 0);
-                return;
+                return FarmAct::Harvested;
             }
-            if !harvest_goal
-                && self.has_item(v, "minecraft:bone_meal")
+            if harvest_goal {
+                // `state` прочитан до разрушения: посадка в тот же тик не
+                // выполняется; недозрелая культура — повод сменить цель.
+                return FarmAct::Immature;
+            }
+            if self.has_item(v, "minecraft:bone_meal")
                 && self.bonemeal_at(p)
                 && self.take_item(v, "minecraft:bone_meal")
             {
@@ -5388,13 +5503,14 @@ impl PlayPlan {
                     None,
                     play::level_event(self.ids.level_event, 1505, p, 15, false),
                 );
-                self.finish_farm_action(v, farm_action_delay(WorkGoal::UseBonemeal));
+                return FarmAct::Bonemealed;
             }
-            return;
+            return FarmAct::Nothing;
         }
         if v.work_goal == WorkGoal::Harvest && self.plant_crop(v, p) {
-            self.finish_farm_action(v, farm_action_delay(WorkGoal::Harvest));
+            return FarmAct::Planted;
         }
+        FarmAct::Nothing
     }
 
     /// `HarvestFarmland.tick`: посадить `#villager_plantable_seeds` в воздух
@@ -5430,30 +5546,10 @@ impl PlayPlan {
         true
     }
 
-    /// Конец одного действия `HarvestFarmland` (200 тиков) или
-    /// `UseBonemeal` (80 тиков), затем пауза `delay` (0 — посадка следующим
-    /// тиком, 20 — после посадки, 40 — костная мука).
-    fn finish_farm_action(&self, v: &mut Villager, delay: i64) {
-        v.farm_actions_left -= 1;
-        if v.farm_actions_left <= 0 {
-            v.farm_actions_left = 0;
-            v.farm_deadline = 0;
-            if v.work_goal == WorkGoal::UseBonemeal {
-                // `UseBonemeal.stop`: `lastBonemealingSession = tickCount`.
-                v.last_bonemeal = v.tick_count;
-            }
-            // `HarvestFarmland.stop`/`UseBonemeal.stop`: nextOkStartTime +40.
-            v.farm_cooldown = self.game_time() + 40;
-            v.goal_timer = 0;
-        } else {
-            v.farm_cooldown = self.game_time() + delay;
-        }
-    }
-
     /// `UseBonemeal.start/stop`: во время сессии (до 80 тиков) в основной руке
     /// костная мука; конец сессии/смена активности убирают предмет.
     fn sync_bonemeal_hand(&self, id: i32, v: &mut Villager) {
-        let hold = bonemeal_should_hold(v.work_goal, v.activity, v.farm_actions_left);
+        let hold = bonemeal_should_hold(v.work_goal, v.activity, v.farm_deadline > 0);
         if hold == v.bonemeal_holding {
             return;
         }
@@ -6904,7 +7000,7 @@ impl PlayPlan {
             last_worked_at: 0,
             pickup_target: None,
             stroll_cooldown: 0,
-            farm_actions_left: 0,
+            farm_valid: Vec::new(),
             farm_deadline: 0,
             bonemeal_holding: false,
             branch_timer: 0,
@@ -7408,6 +7504,11 @@ impl PlayPlan {
                 v.goal_timer = 0;
             }
             if v.trader == TraderKind::Villager && v.goal_timer <= 0 {
+                // Конец ветки `RunOne`: `stop` её поведения сбрасывает
+                // сессию `HarvestFarmland`/`UseBonemeal`.
+                if v.farm_deadline > 0 {
+                    self.stop_farm_session(v, now);
+                }
                 v.work_goal = weighted_pick(&work_weights(&v.profession), rand::random::<u32>())
                     .unwrap_or(WorkGoal::WorkAtPoi);
                 v.idle_goal = weighted_pick(&idle_weights(), rand::random::<u32>())
@@ -8412,7 +8513,7 @@ impl PlayPlan {
             last_worked_at: 0,
             pickup_target: None,
             stroll_cooldown: 0,
-            farm_actions_left: 0,
+            farm_valid: Vec::new(),
             farm_deadline: 0,
             bonemeal_holding: false,
             branch_timer: 0,
@@ -8837,7 +8938,7 @@ mod tests {
             last_worked_at: 0,
             pickup_target: None,
             stroll_cooldown: 0,
-            farm_actions_left: 0,
+            farm_valid: Vec::new(),
             farm_deadline: 0,
             bonemeal_holding: false,
             branch_timer: 0,
@@ -9013,10 +9114,26 @@ mod tests {
         assert_eq!(farm_session_ticks(WorkGoal::Harvest), 200);
         assert_eq!(farm_session_ticks(WorkGoal::UseBonemeal), 80);
         assert_eq!(farm_session_ticks(WorkGoal::WorkAtPoi), 200);
-        // `start`: `gameTime > nextOkStartTime` (строго).
-        assert!(!farm_start_ready(0, 0));
-        assert!(!farm_start_ready(20, 20));
-        assert!(farm_start_ready(21, 20));
+        // `HarvestFarmland.start`: `gameTime > nextOkStartTime` (строго);
+        // `UseBonemeal.tick`: `gameTime >= nextWorkCycleTime`.
+        assert!(!farm_work_ready(0, 0, WorkGoal::Harvest));
+        assert!(!farm_work_ready(20, 20, WorkGoal::Harvest));
+        assert!(farm_work_ready(21, 20, WorkGoal::Harvest));
+        assert!(farm_work_ready(20, 20, WorkGoal::UseBonemeal));
+        assert!(!farm_work_ready(19, 20, WorkGoal::UseBonemeal));
+    }
+
+    #[test]
+    fn farm_targets_are_sampled_uniformly() {
+        assert_eq!(random_target(&[]), None);
+        let one = [[1, 64, 2]];
+        assert_eq!(random_target(&one), Some([1, 64, 2]));
+        // `validFarmlandAroundVillager.remove(aboveFarmlandPos)`.
+        let mut valid = vec![[1, 64, 2], [2, 64, 2], [3, 64, 2]];
+        drop_farm_target(&mut valid, [2, 64, 2]);
+        assert_eq!(valid, vec![[1, 64, 2], [3, 64, 2]]);
+        drop_farm_target(&mut valid, [9, 64, 9]);
+        assert_eq!(valid.len(), 2);
     }
 
     #[test]
@@ -9024,21 +9141,25 @@ mod tests {
         assert!(bonemeal_should_hold(
             WorkGoal::UseBonemeal,
             Activity::Work,
-            2
+            true
         ));
         // Сессия кончилась (`timeWorkedSoFar >= 80`).
         assert!(!bonemeal_should_hold(
             WorkGoal::UseBonemeal,
             Activity::Work,
-            0
+            false
         ));
         // `stop` при смене активности.
         assert!(!bonemeal_should_hold(
             WorkGoal::UseBonemeal,
             Activity::Idle,
-            2
+            true
         ));
-        assert!(!bonemeal_should_hold(WorkGoal::Harvest, Activity::Work, 2));
+        assert!(!bonemeal_should_hold(
+            WorkGoal::Harvest,
+            Activity::Work,
+            true
+        ));
     }
 
     #[test]
