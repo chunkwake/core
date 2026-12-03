@@ -772,6 +772,15 @@ fn farm_action_delay(goal: WorkGoal) -> i64 {
     }
 }
 
+/// `HarvestFarmland`/`UseBonemeal.timeWorkedSoFar`: сессия 200/80 тиков.
+fn farm_session_ticks(goal: WorkGoal) -> i64 {
+    if goal == WorkGoal::UseBonemeal {
+        80
+    } else {
+        200
+    }
+}
+
 /// `Villager.digestFood(12)`: `foodLevel -= 12` (может уйти в минус).
 fn digest_food(food_level: i32) -> i32 {
     food_level - 12
@@ -1810,7 +1819,10 @@ pub struct Villager {
     /// `HarvestFarmland`/`UseBonemeal`: цель и пауза между действиями.
     pub farm_target: Option<[i32; 3]>,
     pub farm_cooldown: i64,
-    /// `UseBonemeal.lastBonemealingSession`: тик последней костной муки.
+    /// `Behavior.endTimestamp` текущей сессии: 200 тиков (Harvest) или
+    /// 80 тиков (UseBonemeal), `timeWorkedSoFar`.
+    pub farm_deadline: i64,
+    /// `UseBonemeal.lastBonemealingSession`: тик остановки сессии.
     pub last_bonemeal: i64,
     /// `InteractWith` с кошкой (`INTERACTION_TARGET`).
     pub cat_target: Option<[f64; 3]>,
@@ -5143,6 +5155,20 @@ impl PlayPlan {
             return None;
         }
         let now = self.game_time();
+        // `Behavior.timedOut`: `HarvestFarmland` живёт 200 тиков,
+        // `UseBonemeal` — 80 (`timeWorkedSoFar`).
+        if v.farm_deadline > 0 && now > v.farm_deadline {
+            v.farm_deadline = 0;
+            v.farm_actions_left = 0;
+            v.farm_target = None;
+            v.goal_timer = 0;
+            if v.work_goal == WorkGoal::UseBonemeal {
+                // `UseBonemeal.stop`: `lastBonemealingSession = tickCount`.
+                v.last_bonemeal = now;
+                v.farm_cooldown = now + 40;
+            }
+            return None;
+        }
         // `UseBonemeal.checkExtraStartConditions`: раз в 10 тиков, сессии
         // не чаще 160 тиков.
         if v.work_goal == WorkGoal::UseBonemeal && !bonemeal_ready(now, v.last_bonemeal) {
@@ -5226,6 +5252,7 @@ impl PlayPlan {
             } else {
                 10
             };
+            v.farm_deadline = now + farm_session_ticks(v.work_goal);
         }
         v.farm_target = Some(pick);
         let center = [pick[0] as f64 + 0.5, v.pos[1], pick[2] as f64 + 0.5];
@@ -5342,13 +5369,14 @@ impl PlayPlan {
     /// Конец одного действия `HarvestFarmland` (200 тиков) или
     /// `UseBonemeal` (80 тиков), затем пауза 200/160.
     fn finish_farm_action(&self, v: &mut Villager) {
-        if v.work_goal == WorkGoal::UseBonemeal {
-            // `UseBonemeal.setCurrentCropAsTarget`: `lastBonemealingSession`.
-            v.last_bonemeal = self.game_time();
-        }
         v.farm_actions_left -= 1;
         if v.farm_actions_left <= 0 {
             v.farm_actions_left = 0;
+            v.farm_deadline = 0;
+            if v.work_goal == WorkGoal::UseBonemeal {
+                // `UseBonemeal.stop`: `lastBonemealingSession = tickCount`.
+                v.last_bonemeal = self.game_time();
+            }
             // `HarvestFarmland.stop`/`UseBonemeal.stop`: nextOkStartTime +40.
             v.farm_cooldown = self.game_time() + 40;
             v.goal_timer = 0;
@@ -6805,6 +6833,7 @@ impl PlayPlan {
             pickup_target: None,
             stroll_cooldown: 0,
             farm_actions_left: 0,
+            farm_deadline: 0,
             bonemeal_holding: false,
             branch_timer: 0,
             look_at: None,
@@ -8264,6 +8293,7 @@ impl PlayPlan {
             pickup_target: None,
             stroll_cooldown: 0,
             farm_actions_left: 0,
+            farm_deadline: 0,
             bonemeal_holding: false,
             branch_timer: 0,
             look_at: None,
@@ -8680,6 +8710,7 @@ mod tests {
             pickup_target: None,
             stroll_cooldown: 0,
             farm_actions_left: 0,
+            farm_deadline: 0,
             bonemeal_holding: false,
             branch_timer: 0,
             look_at: None,
@@ -8850,6 +8881,10 @@ mod tests {
         assert_eq!(farm_action_delay(WorkGoal::Harvest), 20);
         assert_eq!(farm_action_delay(WorkGoal::UseBonemeal), 40);
         assert_eq!(farm_action_delay(WorkGoal::WorkAtPoi), 20);
+        // `timeWorkedSoFar`: 200 тиков Harvest, 80 — UseBonemeal.
+        assert_eq!(farm_session_ticks(WorkGoal::Harvest), 200);
+        assert_eq!(farm_session_ticks(WorkGoal::UseBonemeal), 80);
+        assert_eq!(farm_session_ticks(WorkGoal::WorkAtPoi), 200);
     }
 
     #[test]
