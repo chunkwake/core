@@ -798,6 +798,12 @@ fn walk_target_reached(distance: i32, close: i32) -> bool {
     distance <= close.max(0)
 }
 
+/// `MoveToTargetSink.canStillUse`: смена блока цели (относительно
+/// `lastTargetPos`) останавливает текущую сессию.
+fn walk_target_changed(last: Option<[i32; 3]>, cell: [i32; 3]) -> bool {
+    last.is_some_and(|last| last != cell)
+}
+
 /// `MoveToTargetSink.stop`: застряв, `remainingCooldown = random.nextInt(40)`.
 fn stuck_path_cooldown(roll: u32) -> i64 {
     i64::from(roll % 40)
@@ -1745,6 +1751,8 @@ pub struct Villager {
     pub path_cooldown: i64,
     /// `Behavior.endTimestamp` текущей сессии `MoveToTargetSink` (0 — нет).
     pub walk_deadline: i64,
+    /// `MoveToTargetSink.lastTargetPos`: смена блока цели останавливает сессию.
+    pub walk_target_cell: Option<[i32; 3]>,
     /// Последняя отправленная позиция (`VecDeltaCodec`).
     pub sent_pos: [i64; 3],
     /// `NoAI`: пробы и датапаки отключают мозг.
@@ -3218,6 +3226,8 @@ impl PlayPlan {
         ];
         v.move_target = None;
         v.move_speed = 0.0;
+        v.walk_deadline = 0;
+        v.walk_target_cell = None;
         // `SleepInBed.start` стирает `CANT_REACH_WALK_TARGET_SINCE`.
         v.cant_reach_target = None;
         v.cant_reach_since = 0;
@@ -3410,21 +3420,32 @@ impl PlayPlan {
                 v.move_speed = 0.0;
                 v.move_close = 1;
                 v.walk_deadline = 0;
+                v.walk_target_cell = None;
             } else if now < v.path_cooldown {
                 // `MoveToTargetSink.remainingCooldown`: цель остаётся, но путь
                 // в этом тике не строим.
             } else {
                 // `Behavior.endTimestamp`: сессия `MoveToTargetSink` живёт
                 // 150..250 тиков, затем `timedOut` останавливает её.
-                if v.walk_deadline == 0 {
+                if v.walk_target_cell.is_none() {
+                    v.walk_target_cell = Some(cell);
                     v.walk_deadline = walk_window_end(now, rand::random());
                 }
-                if now > v.walk_deadline {
+                if walk_target_changed(v.walk_target_cell, cell) {
+                    // `canStillUse`: цель сменилась — сессия останавливается,
+                    // `WALK_TARGET`/`PATH` стираются (`stop`).
+                    v.move_target = None;
+                    v.move_speed = 0.0;
+                    v.move_close = 1;
+                    v.walk_deadline = 0;
+                    v.walk_target_cell = None;
+                } else if now > v.walk_deadline {
                     let stuck = block_manhattan(feet, cell) > v.move_close.max(0) + 1;
                     v.move_target = None;
                     v.move_speed = 0.0;
                     v.move_close = 1;
                     v.walk_deadline = 0;
+                    v.walk_target_cell = None;
                     if stuck {
                         v.path_cooldown = now + stuck_path_cooldown(rand::random());
                     }
@@ -3481,6 +3502,7 @@ impl PlayPlan {
                         v.move_speed = 0.0;
                         v.move_close = 1;
                         v.walk_deadline = 0;
+                        v.walk_target_cell = None;
                         if stuck {
                             v.path_cooldown = now + stuck_path_cooldown(rand::random());
                         }
@@ -6727,6 +6749,7 @@ impl PlayPlan {
             move_close: 1,
             path_cooldown: 0,
             walk_deadline: 0,
+            walk_target_cell: None,
             sent_pos: play::quantize(pos),
             no_ai: false,
             wander_timer: 0,
@@ -8185,6 +8208,7 @@ impl PlayPlan {
             move_close: 1,
             path_cooldown: 0,
             walk_deadline: 0,
+            walk_target_cell: None,
             sent_pos: play::quantize([nums[0], nums[1], nums[2]]),
             no_ai: false,
             wander_timer: 0,
@@ -8600,6 +8624,7 @@ mod tests {
             move_close: 1,
             path_cooldown: 0,
             walk_deadline: 0,
+            walk_target_cell: None,
             sent_pos: [0; 3],
             no_ai: false,
             wander_timer: 0,
@@ -8791,6 +8816,10 @@ mod tests {
         assert_eq!(walk_window_end(100, 0), 250);
         assert_eq!(walk_window_end(100, 100), 350);
         assert_eq!(walk_window_end(100, 101), 250);
+        // `canStillUse`: смена блока цели останавливает сессию.
+        assert!(!walk_target_changed(None, [1, 2, 3]));
+        assert!(walk_target_changed(Some([1, 2, 3]), [1, 2, 4]));
+        assert!(!walk_target_changed(Some([1, 2, 3]), [1, 2, 3]));
     }
 
     #[test]
