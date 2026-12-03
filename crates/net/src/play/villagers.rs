@@ -505,9 +505,16 @@ fn potential_job_walk_allowed(activity: Activity) -> bool {
 }
 
 /// `GoToPotentialJobSite`: 1200 тиков на дорогу до потенциальной работы
-/// (с момента старта поведения; `since = 0` — ещё не стартовало).
+/// (`Behavior.endTimestamp`; `since = 0` — ещё не стартовало). Таймаут по
+/// `gameTime > endTimestamp`, то есть на 1201-м тике.
 fn potential_job_expired(since: i64, now: i64) -> bool {
-    since > 0 && now.saturating_sub(since) >= 1200
+    since > 0 && now.saturating_sub(since) > 1200
+}
+
+/// `MoveToTargetSink`: `endTimestamp = gameTime + 150 + random(101)`, после
+/// чего `Behavior.timedOut` (`gameTime > endTimestamp`) останавливает сессию.
+fn walk_window_end(now: i64, roll: u32) -> i64 {
+    now + 150 + i64::from(roll % 101)
 }
 
 /// `YieldJobSite.nearbyWantsJobsite`: получатель — без `POTENTIAL_JOB_SITE`,
@@ -1736,6 +1743,8 @@ pub struct Villager {
     pub move_close: i32,
     /// `MoveToTargetSink.remainingCooldown`: до какого тика не двигаемся.
     pub path_cooldown: i64,
+    /// `Behavior.endTimestamp` текущей сессии `MoveToTargetSink` (0 — нет).
+    pub walk_deadline: i64,
     /// Последняя отправленная позиция (`VecDeltaCodec`).
     pub sent_pos: [i64; 3],
     /// `NoAI`: пробы и датапаки отключают мозг.
@@ -3400,62 +3409,81 @@ impl PlayPlan {
                 v.move_target = None;
                 v.move_speed = 0.0;
                 v.move_close = 1;
+                v.walk_deadline = 0;
             } else if now < v.path_cooldown {
                 // `MoveToTargetSink.remainingCooldown`: цель остаётся, но путь
                 // в этом тике не строим.
             } else {
-                if v.cant_reach_target != Some(cell) {
-                    v.cant_reach_target = Some(cell);
-                    v.cant_reach_since = 0;
+                // `Behavior.endTimestamp`: сессия `MoveToTargetSink` живёт
+                // 150..250 тиков, затем `timedOut` останавливает её.
+                if v.walk_deadline == 0 {
+                    v.walk_deadline = walk_window_end(now, rand::random());
                 }
-                // Скорость из `WalkTarget` (у поведения своя, иначе 0.14).
-                if let Some(step) = self.walk_step(v, target, walk_speed(v.move_speed)) {
-                    return Some(step);
-                }
-                // Путь не построен/житель застрял (`tryComputePath` false).
-                if v.cant_reach_since == 0 {
-                    v.cant_reach_since = now;
-                }
-                // `SetWalkTargetFromBlockMemory`: параметры памяти (JOB_SITE
-                // 9/100/1200, HOME 1/150/1200, MEETING 2/150/200); иначе
-                // общие 9 блоков и 1000 тиков.
-                let params = poi_walk_params(v.job_site, v.home, v.meeting_point, cell, v.activity);
-                let manhattan = block_manhattan(feet, cell);
-                let far = match params {
-                    Some(p) => manhattan > p.max_distance,
-                    None => manhattan > 9,
-                };
-                let max_time = params.map_or(1000, |p| p.max_time);
-                if cant_reach_expired(v.cant_reach_since, now, max_time) {
-                    // `SetWalkTargetFromBlockMemory`: по таймауту память
-                    // освобождается сразу, без случайного обхода.
-                    self.forget_unreachable(id, v, cell);
-                } else if far {
-                    // `SetWalkTargetFromBlockMemory` — 15×7, generic
-                    // `MoveToTargetSink.tryComputePath` — 10×7.
-                    let fallback = if params.is_some() {
-                        self.fallback_walk_target(feet, cell)
-                    } else {
-                        self.sink_fallback_walk_target(feet, cell)
-                    };
-                    if let Some(step) = fallback {
-                        v.move_target = Some(step);
-                        v.cant_reach_since = 0;
-                        v.cant_reach_target = None;
-                    } else {
-                        self.forget_unreachable(id, v, cell);
-                    }
-                }
-                // `MoveToTargetSink.stop`: застряв, цель стирается и
-                // ставится `remainingCooldown = random.nextInt(40)`; простое
-                // приближение к цели (навигация не stuck) кулдауна не даёт.
-                if v.move_target.is_none() || v.move_target == Some(target) {
-                    let stuck = manhattan > v.move_close.max(0) + 1;
+                if now > v.walk_deadline {
+                    let stuck = block_manhattan(feet, cell) > v.move_close.max(0) + 1;
                     v.move_target = None;
                     v.move_speed = 0.0;
                     v.move_close = 1;
+                    v.walk_deadline = 0;
                     if stuck {
                         v.path_cooldown = now + stuck_path_cooldown(rand::random());
+                    }
+                } else {
+                    if v.cant_reach_target != Some(cell) {
+                        v.cant_reach_target = Some(cell);
+                        v.cant_reach_since = 0;
+                    }
+                    // Скорость из `WalkTarget` (у поведения своя, иначе 0.14).
+                    if let Some(step) = self.walk_step(v, target, walk_speed(v.move_speed)) {
+                        return Some(step);
+                    }
+                    // Путь не построен/житель застрял (`tryComputePath` false).
+                    if v.cant_reach_since == 0 {
+                        v.cant_reach_since = now;
+                    }
+                    // `SetWalkTargetFromBlockMemory`: параметры памяти (JOB_SITE
+                    // 9/100/1200, HOME 1/150/1200, MEETING 2/150/200); иначе
+                    // общие 9 блоков и 1000 тиков.
+                    let params =
+                        poi_walk_params(v.job_site, v.home, v.meeting_point, cell, v.activity);
+                    let manhattan = block_manhattan(feet, cell);
+                    let far = match params {
+                        Some(p) => manhattan > p.max_distance,
+                        None => manhattan > 9,
+                    };
+                    let max_time = params.map_or(1000, |p| p.max_time);
+                    if cant_reach_expired(v.cant_reach_since, now, max_time) {
+                        // `SetWalkTargetFromBlockMemory`: по таймауту память
+                        // освобождается сразу, без случайного обхода.
+                        self.forget_unreachable(id, v, cell);
+                    } else if far {
+                        // `SetWalkTargetFromBlockMemory` — 15×7, generic
+                        // `MoveToTargetSink.tryComputePath` — 10×7.
+                        let fallback = if params.is_some() {
+                            self.fallback_walk_target(feet, cell)
+                        } else {
+                            self.sink_fallback_walk_target(feet, cell)
+                        };
+                        if let Some(step) = fallback {
+                            v.move_target = Some(step);
+                            v.cant_reach_since = 0;
+                            v.cant_reach_target = None;
+                        } else {
+                            self.forget_unreachable(id, v, cell);
+                        }
+                    }
+                    // `MoveToTargetSink.stop`: застряв, цель стирается и
+                    // ставится `remainingCooldown = random.nextInt(40)`;
+                    // простое приближение к цели кулдауна не даёт.
+                    if v.move_target.is_none() || v.move_target == Some(target) {
+                        let stuck = manhattan > v.move_close.max(0) + 1;
+                        v.move_target = None;
+                        v.move_speed = 0.0;
+                        v.move_close = 1;
+                        v.walk_deadline = 0;
+                        if stuck {
+                            v.path_cooldown = now + stuck_path_cooldown(rand::random());
+                        }
                     }
                 }
             }
@@ -6698,6 +6726,7 @@ impl PlayPlan {
             move_speed: 0.0,
             move_close: 1,
             path_cooldown: 0,
+            walk_deadline: 0,
             sent_pos: play::quantize(pos),
             no_ai: false,
             wander_timer: 0,
@@ -8155,6 +8184,7 @@ impl PlayPlan {
             move_speed: 0.0,
             move_close: 1,
             path_cooldown: 0,
+            walk_deadline: 0,
             sent_pos: play::quantize([nums[0], nums[1], nums[2]]),
             no_ai: false,
             wander_timer: 0,
@@ -8569,6 +8599,7 @@ mod tests {
             move_speed: 0.0,
             move_close: 1,
             path_cooldown: 0,
+            walk_deadline: 0,
             sent_pos: [0; 3],
             no_ai: false,
             wander_timer: 0,
@@ -8756,6 +8787,10 @@ mod tests {
         assert_eq!(stuck_path_cooldown(39), 39);
         assert_eq!(stuck_path_cooldown(40), 0);
         assert_eq!(stuck_path_cooldown(100), 20);
+        // `Behavior.endTimestamp`: 150..250 тиков (150 + random(101)).
+        assert_eq!(walk_window_end(100, 0), 250);
+        assert_eq!(walk_window_end(100, 100), 350);
+        assert_eq!(walk_window_end(100, 101), 250);
     }
 
     #[test]
@@ -8840,7 +8875,9 @@ mod tests {
         // `since = 0` — поведение ещё не стартовало, таймаута нет.
         assert!(!potential_job_expired(0, 5000));
         assert!(!potential_job_expired(100, 1299));
-        assert!(potential_job_expired(100, 1300));
+        // `gameTime > endTimestamp`: ровно 1200 ещё не таймаут.
+        assert!(!potential_job_expired(100, 1300));
+        assert!(potential_job_expired(100, 1301));
     }
 
     #[test]
