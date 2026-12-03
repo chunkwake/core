@@ -798,10 +798,15 @@ fn offspring_kind(roll: f64, biome_kind: &str, parent: &str, partner: &str) -> S
     }
 }
 
-/// `UseBonemeal.checkExtraStartConditions`: раз в 10 тиков и не чаще
-/// 160 тиков между сессиями (`lastBonemealingSession`).
-fn bonemeal_ready(now: i64, last_session: i64) -> bool {
-    now % 10 == 0 && (last_session == 0 || last_session + 160 <= now)
+/// `UseBonemeal.checkExtraStartConditions`: `tickCount % 10 == 0` и не чаще
+/// 160 тиков между сессиями (`lastBonemealingSession = villager.tickCount`).
+fn bonemeal_ready(tick_count: i64, last_session: i64) -> bool {
+    tick_count % 10 == 0 && (last_session == 0 || last_session + 160 <= tick_count)
+}
+
+/// `HarvestFarmland.start`/`UseBonemeal.start`: `gameTime > nextOkStartTime`.
+fn farm_start_ready(now: i64, next_ok: i64) -> bool {
+    now > next_ok
 }
 
 /// Скорость `WalkTarget`: у поведения своя, иначе общая 0.14.
@@ -1798,6 +1803,8 @@ pub struct Villager {
     pub hurt_from: Option<[f64; 3]>,
     /// `AgeableMob.age`: <0 ребёнок, >0 кулдаун размножения.
     pub age: i32,
+    /// `Entity.tickCount`: тики жизни жителя (UseBonemeal-гейт `% 10`).
+    pub tick_count: i64,
     /// `Villager.foodLevel`.
     pub food_level: i32,
     /// `MemoryModuleType.INTERACTION_TARGET` детской игры в салки.
@@ -5164,17 +5171,18 @@ impl PlayPlan {
             v.goal_timer = 0;
             if v.work_goal == WorkGoal::UseBonemeal {
                 // `UseBonemeal.stop`: `lastBonemealingSession = tickCount`.
-                v.last_bonemeal = now;
+                v.last_bonemeal = v.tick_count;
                 v.farm_cooldown = now + 40;
             }
             return None;
         }
-        // `UseBonemeal.checkExtraStartConditions`: раз в 10 тиков, сессии
+        // `UseBonemeal.checkExtraStartConditions`: `tickCount % 10`, сессии
         // не чаще 160 тиков.
-        if v.work_goal == WorkGoal::UseBonemeal && !bonemeal_ready(now, v.last_bonemeal) {
+        if v.work_goal == WorkGoal::UseBonemeal && !bonemeal_ready(v.tick_count, v.last_bonemeal) {
             return None;
         }
-        if now < v.farm_cooldown {
+        // `start`: `gameTime > nextOkStartTime` (строго).
+        if !farm_start_ready(now, v.farm_cooldown) {
             return None;
         }
         if let Some(target) = v.farm_target {
@@ -5379,7 +5387,7 @@ impl PlayPlan {
             v.farm_deadline = 0;
             if v.work_goal == WorkGoal::UseBonemeal {
                 // `UseBonemeal.stop`: `lastBonemealingSession = tickCount`.
-                v.last_bonemeal = self.game_time();
+                v.last_bonemeal = v.tick_count;
             }
             // `HarvestFarmland.stop`/`UseBonemeal.stop`: nextOkStartTime +40.
             v.farm_cooldown = self.game_time() + 40;
@@ -6809,6 +6817,7 @@ impl PlayPlan {
             hurt_time: 0,
             hurt_from: None,
             age: 0,
+            tick_count: 0,
             food_level: 0,
             tag_target: None,
             raid_phase: RaidPhase::None,
@@ -7131,6 +7140,8 @@ impl PlayPlan {
             let Some(v) = villagers.get_mut(&id) else {
                 continue;
             };
+            // `Entity.baseTick`: `tickCount++` (UseBonemeal-гейт `% 10`).
+            v.tick_count += 1;
             if v.despawn_delay > 0 {
                 v.despawn_delay -= 1;
                 if v.despawn_delay == 0 {
@@ -8269,6 +8280,7 @@ impl PlayPlan {
             hurt_time: 0,
             hurt_from: None,
             age: 0,
+            tick_count: 0,
             food_level: 0,
             tag_target: None,
             raid_phase: RaidPhase::None,
@@ -8686,6 +8698,7 @@ mod tests {
             hurt_time: 0,
             hurt_from: None,
             age: 0,
+            tick_count: 0,
             food_level: 0,
             tag_target: None,
             raid_phase: RaidPhase::None,
@@ -8888,6 +8901,10 @@ mod tests {
         assert_eq!(farm_session_ticks(WorkGoal::Harvest), 200);
         assert_eq!(farm_session_ticks(WorkGoal::UseBonemeal), 80);
         assert_eq!(farm_session_ticks(WorkGoal::WorkAtPoi), 200);
+        // `start`: `gameTime > nextOkStartTime` (строго).
+        assert!(!farm_start_ready(0, 0));
+        assert!(!farm_start_ready(20, 20));
+        assert!(farm_start_ready(21, 20));
     }
 
     #[test]
