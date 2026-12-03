@@ -6293,13 +6293,19 @@ impl PlayPlan {
             }
             return None;
         }
-        let mut reset_profession = false;
         if should_reset_profession(&v.profession, v.xp, v.level) {
             v.profession = "minecraft:none".into();
             v.xp = 0;
             v.level = 1;
+            // `setVillagerData` со сменой профессии обнуляет `offers`;
+            // `refreshBrain` останавливает текущие поведения и пересчитывает
+            // активность по расписанию.
             v.offers.clear();
-            reset_profession = true;
+            v.work_active = false;
+            v.goal_timer = 0;
+            // `ResetProfession` — отдельный OneShot: `AcquirePoi` пойдёт на
+            // следующем скане, а клиент сразу видит профессию `none`.
+            return Some((id, v.kind.clone(), v.profession.clone(), v.level));
         }
         let types = if v.profession == "minecraft:none" {
             poi::job_types()
@@ -6370,9 +6376,6 @@ impl PlayPlan {
                 }
             }
             return None;
-        }
-        if reset_profession {
-            return Some((id, v.kind.clone(), v.profession.clone(), v.level));
         }
         None
     }
