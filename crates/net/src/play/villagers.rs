@@ -411,6 +411,23 @@ fn block_dist_sqr(a: [i32; 3], b: [i32; 3]) -> i64 {
     dx * dx + dy * dy + dz * dz
 }
 
+/// `BlockPos.distManhattan`.
+fn block_manhattan(a: [i32; 3], b: [i32; 3]) -> i32 {
+    (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()
+}
+
+/// `SetWalkTargetFromBlockMemory(MEETING_POINT, …, close 6, maxDist 100)`:
+/// 0 — уже близко, 1 — идти прямо, 2 — случайная точка в сторону колокола.
+fn meet_approach(distance: i32) -> i32 {
+    if distance > 100 {
+        2
+    } else if distance > 6 {
+        1
+    } else {
+        0
+    }
+}
+
 /// `SetClosestHomeAsWalkTarget` extraPredicate: не больше 4 новых домов за
 /// скан; уже закэшированные пропускаются.
 fn home_cache_accepts(cached: bool, inspected: i32) -> bool {
@@ -3280,9 +3297,12 @@ impl PlayPlan {
             && v.move_target.is_none()
             && let Some(site) = v.job_site
         {
-            let d = (site[0] - v.pos[0].floor() as i32).abs()
-                + (site[1] - v.pos[1].floor() as i32).abs()
-                + (site[2] - v.pos[2].floor() as i32).abs();
+            let feet = [
+                v.pos[0].floor() as i32,
+                v.pos[1].floor() as i32,
+                v.pos[2].floor() as i32,
+            ];
+            let d = block_manhattan(feet, site);
             if d > 9
                 && let Some(target) = self.stand_near(site, v.pos)
             {
@@ -3430,6 +3450,33 @@ impl PlayPlan {
         }
         // `TriggerGate` встречи: прогулка у колокола или социализация.
         if v.activity == Activity::Meet {
+            // `SetWalkTargetFromBlockMemory(MEETING_POINT, 0.5, 6, 100, 200)`
+            // (приоритет 2): к колоколу, только если дальше 6 блоков;
+            // дальше 100 — случайная точка в его сторону.
+            if v.move_target.is_none()
+                && let Some(bell) = v.meeting_point
+            {
+                let feet = [
+                    v.pos[0].floor() as i32,
+                    v.pos[1].floor() as i32,
+                    v.pos[2].floor() as i32,
+                ];
+                match meet_approach(block_manhattan(feet, bell)) {
+                    2 => {
+                        if let Some(target) = self.fallback_walk_target(feet, bell) {
+                            v.move_target = Some(target);
+                            v.move_speed = 0.5;
+                        }
+                    }
+                    1 => {
+                        if let Some(target) = self.stand_near(bell, v.pos) {
+                            v.move_target = Some(target);
+                            v.move_speed = 0.5;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             match v.meet_goal {
                 MeetGoal::Socialize => {
                     if let Some(step) = self.socialize_step(id, v, others, profiles, gossip) {
@@ -8465,6 +8512,16 @@ mod tests {
         assert!(home_cache_accepts(false, 3));
         assert!(!home_cache_accepts(false, 4));
         assert!(!home_cache_accepts(true, 0));
+    }
+
+    #[test]
+    fn meeting_point_approach_thresholds() {
+        // `SetWalkTargetFromBlockMemory(MEETING_POINT, …, 6, 100, 200)`.
+        assert_eq!(meet_approach(6), 0);
+        assert_eq!(meet_approach(7), 1);
+        assert_eq!(meet_approach(100), 1);
+        assert_eq!(meet_approach(101), 2);
+        assert_eq!(block_manhattan([0, 64, 0], [3, 65, 4]), 8);
     }
 
     #[test]
