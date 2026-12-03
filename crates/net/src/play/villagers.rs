@@ -6760,10 +6760,10 @@ impl PlayPlan {
             return;
         }
         let now = self.game_time();
-        if now.rem_euclid(20) == 0 {
-            self.resolve_poi_competitions();
-            self.yield_potential_jobsites();
-        }
+        // `PoiCompetitorScan` и `YieldJobSite` — OneShot core-пакета, то есть
+        // проверяются каждый тик, а не раз в 20.
+        self.resolve_poi_competitions();
+        self.yield_potential_jobsites();
         let day = self.day_time.load(Ordering::Relaxed);
         let mut moves: Vec<VillagerMove> = Vec::new();
         let ids: Vec<i32> = self
