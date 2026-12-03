@@ -778,6 +778,16 @@ fn walk_speed(move_speed: f64) -> f64 {
     if move_speed > 0.0 { move_speed } else { 0.14 }
 }
 
+/// `MoveToTargetSink.reachedTarget`: `distManhattan <= closeEnoughDist`.
+fn walk_target_reached(distance: i32, close: i32) -> bool {
+    distance <= close.max(0)
+}
+
+/// `MoveToTargetSink.stop`: застряв, `remainingCooldown = random.nextInt(40)`.
+fn stuck_path_cooldown(roll: u32) -> i64 {
+    i64::from(roll % 40)
+}
+
 /// `Villager.rewardTradeXp`: опыт `3 + nextInt(4)` и +5 при повышении уровня.
 fn trade_xp_orb(roll: i32, leveled: bool) -> i32 {
     3 + roll.rem_euclid(4) + if leveled { 5 } else { 0 }
@@ -1714,6 +1724,10 @@ pub struct Villager {
     pub move_target: Option<[f64; 3]>,
     /// Скорость `WalkTarget` (0.0 — общая 0.14).
     pub move_speed: f64,
+    /// `WalkTarget.getCloseEnoughDist`: `reachedTarget` по Манхэттену.
+    pub move_close: i32,
+    /// `MoveToTargetSink.remainingCooldown`: до какого тика не двигаемся.
+    pub path_cooldown: i64,
     /// Последняя отправленная позиция (`VecDeltaCodec`).
     pub sent_pos: [i64; 3],
     /// `NoAI`: пробы и датапаки отключают мозг.
@@ -3355,39 +3369,44 @@ impl PlayPlan {
                 target[1].floor() as i32,
                 target[2].floor() as i32,
             ];
-            if v.cant_reach_target != Some(cell) {
-                v.cant_reach_target = Some(cell);
+            let feet = [
+                v.pos[0].floor() as i32,
+                v.pos[1].floor() as i32,
+                v.pos[2].floor() as i32,
+            ];
+            // `MoveToTargetSink.reachedTarget`: Манхэттен до блока цели
+            // не больше `WalkTarget.closeEnoughDist`.
+            if walk_target_reached(block_manhattan(feet, cell), v.move_close) {
                 v.cant_reach_since = 0;
-            }
-            // Скорость из `WalkTarget` (у поведения своя, иначе 0.14).
-            if let Some(step) = self.walk_step(v, target, walk_speed(v.move_speed)) {
-                return Some(step);
-            }
-            // `MoveToTargetSink.stop`: цель достигнута или путь застрял.
-            let dx = target[0] - v.pos[0];
-            let dz = target[2] - v.pos[2];
-            let d2 = dx * dx + dz * dz;
-            if d2 >= 0.8 * 0.8 {
+                v.cant_reach_target = None;
+                v.path_cooldown = 0;
+                v.move_target = None;
+                v.move_speed = 0.0;
+                v.move_close = 1;
+            } else if now < v.path_cooldown {
+                // `MoveToTargetSink.remainingCooldown`: цель остаётся, но путь
+                // в этом тике не строим.
+            } else {
+                if v.cant_reach_target != Some(cell) {
+                    v.cant_reach_target = Some(cell);
+                    v.cant_reach_since = 0;
+                }
+                // Скорость из `WalkTarget` (у поведения своя, иначе 0.14).
+                if let Some(step) = self.walk_step(v, target, walk_speed(v.move_speed)) {
+                    return Some(step);
+                }
+                // Путь не построен/житель застрял (`tryComputePath` false).
                 if v.cant_reach_since == 0 {
                     v.cant_reach_since = now;
                 }
                 // `SetWalkTargetFromBlockMemory`: параметры памяти (JOB_SITE
                 // 9/100/1200, HOME 1/150/1200, MEETING 2/150/200); иначе
                 // общие 9 блоков и 1000 тиков.
-                let feet = [
-                    v.pos[0].floor() as i32,
-                    v.pos[1].floor() as i32,
-                    v.pos[2].floor() as i32,
-                ];
                 let params = poi_walk_params(v.job_site, v.home, v.meeting_point, cell, v.activity);
+                let manhattan = block_manhattan(feet, cell);
                 let far = match params {
-                    Some(p) => {
-                        let manhattan = (feet[0] - cell[0]).abs()
-                            + (feet[1] - cell[1]).abs()
-                            + (feet[2] - cell[2]).abs();
-                        manhattan > p.max_distance
-                    }
-                    None => d2 > 9.0 * 9.0,
+                    Some(p) => manhattan > p.max_distance,
+                    None => manhattan > 9,
                 };
                 let max_time = params.map_or(1000, |p| p.max_time);
                 if cant_reach_expired(v.cant_reach_since, now, max_time) {
@@ -3403,15 +3422,18 @@ impl PlayPlan {
                         self.forget_unreachable(id, v, cell);
                     }
                 }
-                // Старая цель не достигнута; фолбэк мог поставить новую.
-                if v.move_target == Some(target) {
+                // `MoveToTargetSink.stop`: застряв, цель стирается и
+                // ставится `remainingCooldown = random.nextInt(40)`; простое
+                // приближение к цели (навигация не stuck) кулдауна не даёт.
+                if v.move_target.is_none() || v.move_target == Some(target) {
+                    let stuck = manhattan > v.move_close.max(0) + 1;
                     v.move_target = None;
                     v.move_speed = 0.0;
+                    v.move_close = 1;
+                    if stuck {
+                        v.path_cooldown = now + stuck_path_cooldown(rand::random());
+                    }
                 }
-            } else {
-                v.cant_reach_since = 0;
-                v.move_target = None;
-                v.move_speed = 0.0;
             }
         }
         // `RunOne` work-пакета: действия выбираются по весам, а ветка
@@ -3434,6 +3456,8 @@ impl PlayPlan {
             {
                 v.move_target = Some(target);
                 v.move_speed = 0.5;
+                // `SetWalkTargetFromBlockMemory(JOB_SITE, …, close 9)`.
+                v.move_close = 9;
             }
         }
         if v.activity == Activity::Work {
@@ -3592,12 +3616,15 @@ impl PlayPlan {
                         if let Some(target) = self.fallback_walk_target(feet, bell) {
                             v.move_target = Some(target);
                             v.move_speed = 0.5;
+                            // `SetWalkTargetFromBlockMemory(MEETING_POINT, …, close 6)`.
+                            v.move_close = 6;
                         }
                     }
                     1 => {
                         if let Some(target) = self.stand_near(bell, v.pos) {
                             v.move_target = Some(target);
                             v.move_speed = 0.5;
+                            v.move_close = 6;
                         }
                     }
                     _ => {}
@@ -6645,6 +6672,8 @@ impl PlayPlan {
             home: None,
             move_target: None,
             move_speed: 0.0,
+            move_close: 1,
+            path_cooldown: 0,
             sent_pos: play::quantize(pos),
             no_ai: false,
             wander_timer: 0,
@@ -8100,6 +8129,8 @@ impl PlayPlan {
             home: None,
             move_target: None,
             move_speed: 0.0,
+            move_close: 1,
+            path_cooldown: 0,
             sent_pos: play::quantize([nums[0], nums[1], nums[2]]),
             no_ai: false,
             wander_timer: 0,
@@ -8512,6 +8543,8 @@ mod tests {
             home: None,
             move_target: None,
             move_speed: 0.0,
+            move_close: 1,
+            path_cooldown: 0,
             sent_pos: [0; 3],
             no_ai: false,
             wander_timer: 0,
@@ -8686,6 +8719,19 @@ mod tests {
         assert!((walk_speed(0.0) - 0.14).abs() < 1e-9);
         assert!((walk_speed(0.5) - 0.5).abs() < 1e-9);
         assert!((walk_speed(0.75) - 0.75).abs() < 1e-9);
+    }
+
+    #[test]
+    fn move_to_target_sink_reach_and_stuck_cooldown() {
+        // `reachedTarget`: Манхэттен <= closeEnoughDist.
+        assert!(walk_target_reached(0, 0));
+        assert!(walk_target_reached(9, 9));
+        assert!(!walk_target_reached(10, 9));
+        // `stop`: `remainingCooldown = random.nextInt(40)`.
+        assert_eq!(stuck_path_cooldown(0), 0);
+        assert_eq!(stuck_path_cooldown(39), 39);
+        assert_eq!(stuck_path_cooldown(40), 0);
+        assert_eq!(stuck_path_cooldown(100), 20);
     }
 
     #[test]
