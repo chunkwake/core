@@ -566,6 +566,13 @@ fn compost_amount(seen: i32, count: i32, budget: i32) -> i32 {
     (seen + count - 10).min(budget).min(count)
 }
 
+/// `ComposterBlock.addLayer`/`ContextIntProviders.compostable`: на уровне 0
+/// слой добавляется всегда (`COMPOSTABLE_ALWAYS_ADD_ONE`), иначе — с шансом
+/// процента (`compostable/low` = 30%).
+fn composter_raises(level: i32, chance: f64, roll: f64) -> bool {
+    level == 0 || roll < chance
+}
+
 /// `WorkAtComposter.COMPOSTABLE_ITEMS`: шанс слоя компостера.
 fn compost_chance(name: &str) -> Option<f64> {
     let short = name.strip_prefix("minecraft:").unwrap_or(name);
@@ -5589,7 +5596,9 @@ impl PlayPlan {
         }
         // `WorkAtComposter.compostItems`: компостируется только избыток
         // `wheat_seeds`/`beetroot_seeds` (сверх 10 каждого, с конца инвентаря),
-        // до 20 попыток; неудачный ролл `insertItem` не расходует предмет.
+        // до 20 попыток. В 26.3 `insertItem` тратит предмет на каждой попытке
+        // (`addLayer` возвращает состояние), а слой добавляется всегда на
+        // уровне 0 и с шансом `compostable` (30% для семян) иначе.
         let seeds = [
             self.item_id("minecraft:wheat_seeds"),
             self.item_id("minecraft:beetroot_seeds"),
@@ -5620,12 +5629,11 @@ impl PlayPlan {
                 if level >= 7 {
                     break;
                 }
-                if rand::random::<f64>() >= chance {
-                    continue;
-                }
-                // `insertItem`: успешный ролл поднимает уровень и тратит предмет.
-                level += 1;
+                // `ComposterBlock.insertItem` -> `stack.shrink(1)`.
                 left -= 1;
+                if composter_raises(level, chance, rand::random()) {
+                    level += 1;
+                }
                 if left <= 0 {
                     break;
                 }
@@ -5651,6 +5659,11 @@ impl PlayPlan {
                     .with_prop(state, "level", &level.to_string())
         {
             self.set_block(site, next);
+        }
+        if level == 7 && original_level < 7 {
+            // `ComposterBlock.addLayer`: `scheduleTick(pos, COMPOSTER, 20)` —
+            // через 20 тиков уровень станет 8 и зазвучит `composter.ready`.
+            self.schedule(site, 20);
         }
         // `spawnComposterFillEffects`: `levelEvent(1500, pos, state != original)`.
         self.hub.send(
@@ -8972,6 +8985,10 @@ mod tests {
         assert_eq!(compost_chance("minecraft:wheat_seeds"), Some(0.3));
         assert_eq!(compost_chance("minecraft:wheat"), Some(0.5));
         assert_eq!(compost_chance("minecraft:stone"), None);
+        // `Compostable`: уровень 0 — всегда +1, иначе шанс процента.
+        assert!(composter_raises(0, 0.0, 0.99));
+        assert!(composter_raises(1, 0.3, 0.29));
+        assert!(!composter_raises(1, 0.3, 0.3));
     }
 
     #[test]

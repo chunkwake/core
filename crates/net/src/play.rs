@@ -23210,6 +23210,17 @@ impl PlayPlan {
             analog: &|p| self.analog_at(p),
             frame: &|q, d| self.item_frame_signal(q, d),
         };
+        if name == "minecraft:composter" {
+            // `ComposterBlock.tick`: запланированный с 7-го уровня тик
+            // переводит компостер в 8 и играет `block.composter.ready`.
+            if pl.prop(state, "level") == Some("7")
+                && let Some(next) = pl.with_prop(state, "level", "8")
+            {
+                self.set_block(pos, next);
+                self.block_sound(None, "minecraft:block.composter.ready", pos, 1.0, 1.0);
+            }
+            return;
+        }
         if matches!(
             name.as_str(),
             "minecraft:open_eyeblossom" | "minecraft:closed_eyeblossom"
