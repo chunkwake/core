@@ -398,9 +398,23 @@ fn sleep_can_still_use(pos: [f64; 3], bed: [i32; 3], rest: bool, home: bool) -> 
     home && rest && pos[1] > f64::from(bed[1]) + 0.4 && closer_to_center_than(pos, bed, 1.14)
 }
 
-/// `OK_DISTANCE_SQR = 4`: дом ближе 2 блоков целью не считается.
-fn home_distance_ok(dist_sqr: f64) -> bool {
-    dist_sqr > 4.0
+/// `OK_DISTANCE_SQR = 4`: ближайший дом ближе 2 блоков целью не считается.
+fn home_distance_ok(dist_sqr: i64) -> bool {
+    dist_sqr > 4
+}
+
+/// `BlockPos.distSqr`: квадрат расстояния между блоками.
+fn block_dist_sqr(a: [i32; 3], b: [i32; 3]) -> i64 {
+    let dx = i64::from(a[0]) - i64::from(b[0]);
+    let dy = i64::from(a[1]) - i64::from(b[1]);
+    let dz = i64::from(a[2]) - i64::from(b[2]);
+    dx * dx + dy * dy + dz * dz
+}
+
+/// `SetClosestHomeAsWalkTarget` extraPredicate: не больше 4 новых домов за
+/// скан; уже закэшированные пропускаются.
+fn home_cache_accepts(cached: bool, inspected: i32) -> bool {
+    !cached && inspected < 4
 }
 
 /// `LookAndFollowTradingPlayerSink.checkExtraStartConditions`.
@@ -3457,47 +3471,59 @@ impl PlayPlan {
             match v.rest_goal {
                 RestGoal::ClosestHome => {
                     if v.move_target.is_none() && home_scan_ready(v.last_home_scan, now) {
-                        v.last_home_scan = next_home_scan(now, rand::random());
-                        v.failed_homes.retain(|_, until| *until > now);
                         let origin = [
                             v.pos[0].floor() as i32,
                             v.pos[1].floor() as i32,
                             v.pos[2].floor() as i32,
                         ];
-                        let from = origin;
-                        let mut checked = 0;
-                        for home in self.home_candidates(origin, 48) {
-                            let center = [
-                                f64::from(home[0]) + 0.5,
-                                f64::from(home[1]),
-                                f64::from(home[2]) + 0.5,
-                            ];
-                            if !home_distance_ok(crate::mobs::dist2(v.pos, center))
-                                || v.failed_homes.contains_key(&home)
-                            {
-                                continue;
+                        let homes = self.home_candidates(origin, 48);
+                        // `findClosest(HOME, ..., 48, ANY)`: скан только если
+                        // ближайший дом дальше 2 блоков (`BlockPos.distSqr > 4`).
+                        let closest = homes.first().copied();
+                        if closest
+                            .is_some_and(|home| home_distance_ok(block_dist_sqr(home, origin)))
+                        {
+                            // `lastScan = gameTime + random.nextInt(20)`.
+                            v.last_home_scan = next_home_scan(now, rand::random());
+                            let expiry = v.last_home_scan + 40;
+                            let from = origin;
+                            let mut inspected = 0;
+                            let mut reached = false;
+                            // `findAllWithType(HOME, extraPredicate, ..., ANY)`:
+                            // до 4 новых домов, каждый кэшируется до `lastScan+40`
+                            // ещё до проверки пути.
+                            for &home in &homes {
+                                if !home_cache_accepts(
+                                    v.failed_homes.contains_key(&home),
+                                    inspected,
+                                ) {
+                                    continue;
+                                }
+                                inspected += 1;
+                                v.failed_homes.insert(home, expiry);
+                                let target = self.stand_near(home, v.pos);
+                                let reachable = target.is_some_and(|t| {
+                                    find_path(
+                                        from,
+                                        [
+                                            t[0].floor() as i32,
+                                            t[1].floor() as i32,
+                                            t[2].floor() as i32,
+                                        ],
+                                        |p| self.nav_passable(p),
+                                    )
+                                    .is_some()
+                                });
+                                if reachable {
+                                    v.move_target = target;
+                                    reached = true;
+                                    break;
+                                }
                             }
-                            let target = self.stand_near(home, v.pos);
-                            let reachable = target.is_some_and(|t| {
-                                find_path(
-                                    from,
-                                    [
-                                        t[0].floor() as i32,
-                                        t[1].floor() as i32,
-                                        t[2].floor() as i32,
-                                    ],
-                                    |p| self.nav_passable(p),
-                                )
-                                .is_some()
-                            });
-                            if reachable {
-                                v.move_target = target;
-                                break;
-                            }
-                            v.failed_homes.insert(home, now + 40);
-                            checked += 1;
-                            if checked >= 5 {
-                                break;
+                            if !reached {
+                                // Неудачный скан чистит записи со сроком ниже
+                                // нового `lastScan`.
+                                v.failed_homes.retain(|_, until| *until >= v.last_home_scan);
                             }
                         }
                     }
@@ -8429,8 +8455,16 @@ mod tests {
         assert!(home_scan_ready(0, 20));
         assert!(!home_scan_ready(100, 119));
         assert!(home_scan_ready(100, 120));
-        assert!(!home_distance_ok(4.0));
-        assert!(home_distance_ok(4.01));
+        // `OK_DISTANCE_SQR = 4` по `BlockPos.distSqr`.
+        assert!(!home_distance_ok(4));
+        assert!(home_distance_ok(5));
+        assert_eq!(block_dist_sqr([0, 64, 0], [2, 64, 0]), 4);
+        assert_eq!(block_dist_sqr([0, 64, 0], [1, 65, 1]), 3);
+        // `extraPredicate`: закэшированные и 5-й новый дом не берутся.
+        assert!(home_cache_accepts(false, 0));
+        assert!(home_cache_accepts(false, 3));
+        assert!(!home_cache_accepts(false, 4));
+        assert!(!home_cache_accepts(true, 0));
     }
 
     #[test]
