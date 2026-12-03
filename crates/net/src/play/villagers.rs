@@ -115,24 +115,52 @@ fn other_villager_on_door(
     })
 }
 
-/// `VillagerPanicTrigger`: угроза — активный `HURT_BY` или монстр в 8 блоках.
-fn panic_threat(
+/// `VillagerHostilesSensor.ACCEPTABLE_DISTANCE_FROM_HOSTILES`: угрозой
+/// считается не каждый монстр, и дальность у типов своя (8/10/12/15).
+fn villager_hostile_range(species: crate::mobs::Species) -> Option<f64> {
+    use crate::mobs::Species;
+    Some(match species {
+        Species::Zombie | Species::ZombieVillager | Species::Drowned | Species::Vex => 8.0,
+        Species::Vindicator => 10.0,
+        Species::Evoker | Species::Ravager => 12.0,
+        Species::Pillager => 15.0,
+        _ => return None,
+    })
+}
+
+/// `VillagerHostilesSensor` (через `NearestVisibleLivingEntities.findClosest`):
+/// ближайший видимый монстр из списка и в пределах своей дальности.
+fn nearest_hostile(
     pos: [f64; 3],
-    hurt_until: i64,
-    now: i64,
-    hurt_from: Option<[f64; 3]>,
-    threats: &[[f64; 3]],
+    threats: &[(crate::mobs::Species, [f64; 3])],
+    visible: impl Fn([f64; 3]) -> bool,
 ) -> Option<[f64; 3]> {
-    if now < hurt_until
-        && let Some(from) = hurt_from
-    {
-        return Some(from);
-    }
     threats
         .iter()
-        .filter(|p| crate::mobs::dist2(pos, **p) <= 8.0 * 8.0)
-        .min_by(|a, b| crate::mobs::dist2(pos, **a).total_cmp(&crate::mobs::dist2(pos, **b)))
-        .copied()
+        .filter(|(species, p)| {
+            villager_hostile_range(*species)
+                .is_some_and(|range| crate::mobs::dist2(pos, *p) <= range * range)
+                && visible(*p)
+        })
+        .min_by(|a, b| crate::mobs::dist2(pos, a.1).total_cmp(&crate::mobs::dist2(pos, b.1)))
+        .map(|(_, p)| *p)
+}
+
+/// `VillagerPanicTrigger.canStillUse`: `HURT_BY` или `NEAREST_HOSTILE`.
+fn panic_trigger_active(hurt_by: bool, hostile: Option<[f64; 3]>) -> bool {
+    hurt_by || hostile.is_some()
+}
+
+/// Panic-пакет: сначала `SetWalkTargetAwayFrom(NEAREST_HOSTILE)`, затем
+/// `SetWalkTargetAwayFrom(HURT_BY_ENTITY)`.
+fn panic_threat(hostile: Option<[f64; 3]>, hurt_from: Option<[f64; 3]>) -> Option<[f64; 3]> {
+    hostile.or(hurt_from)
+}
+
+/// `LivingEntity.getLastDamageSource`: `HURT_BY` виден, пока с удара прошло
+/// не больше 40 тиков (проверка идёт на скане `HurtBySensor`).
+fn hurt_by_present(now: i64, last_hurt: Option<i64>) -> bool {
+    last_hurt.is_some_and(|at| now - at <= 40)
 }
 
 /// Предел раскрытых узлов A* (`WalkNodeEvaluator` не ищет бесконечно).
@@ -487,15 +515,10 @@ fn trades_and_gifts_active(activity: Activity) -> bool {
     matches!(activity, Activity::Work | Activity::Meet | Activity::Idle)
 }
 
-/// `VillagerPanicTrigger`: `HURT_BY` держится 100 тиков.
-fn panic_hurt_until(now: i64) -> i64 {
-    now + 100
-}
-
 /// `SetWalkTargetAwayFrom.entity(..., 6, false)`: уход включается только
-/// когда угроза ближе 6 блоков.
+/// когда `pos.closerThan(threat, 6.0)` — строго ближе 6 блоков.
 fn panic_away_ready(dist_sqr: f64) -> bool {
-    dist_sqr <= 6.0 * 6.0
+    dist_sqr < 6.0 * 6.0
 }
 
 /// `GoToPotentialJobSite.checkExtraStartConditions`:
@@ -1796,11 +1819,25 @@ pub struct Villager {
     pub interaction_target: Option<u128>,
     /// `Villager.lastGossipTime`: 1200 тиков между передачами слухов.
     pub last_gossip_time: i64,
-    /// `HURT_BY`: до какого тика житель в панике и от кого бежит.
-    pub hurt_until: i64,
+    /// `LivingEntity.lastDamageStamp`: тик последнего урона (сырой источник).
+    pub last_hurt_at: Option<i64>,
+    /// `LivingEntity.lastDamageSource.getEntity`: uuid последнего обидчика.
+    pub last_hurt_entity: Option<u128>,
     /// `LivingEntity.hurtTime`: до какого тика `wasHurtRecently` истинно.
     pub hurt_time: i64,
+    /// `HURT_BY`: память `HurtBySensor` (скан раз в 20 тиков).
+    pub hurt_by: bool,
+    /// `HURT_BY_ENTITY`: память о живом обидчике.
+    pub hurt_entity: Option<u128>,
     pub hurt_from: Option<[f64; 3]>,
+    /// `NEAREST_HOSTILE`: ближайший видимый монстр (`VillagerHostilesSensor`).
+    pub nearest_hostile: Option<[f64; 3]>,
+    /// Тики следующих сканов `HurtBySensor`/`VillagerHostilesSensor`; 0 —
+    /// скан ещё не назначен (первый со случайным сдвигом 0..19).
+    pub hurt_scan_at: i64,
+    pub hostile_scan_at: i64,
+    /// `Activity.PANIC` активна (`VillagerPanicTrigger.start`).
+    pub panicking: bool,
     /// `AgeableMob.age`: <0 ребёнок, >0 кулдаун размножения.
     pub age: i32,
     /// `Entity.tickCount`: тики жизни жителя (UseBonemeal-гейт `% 10`).
@@ -3314,7 +3351,6 @@ impl PlayPlan {
         v: &mut Villager,
         others: &[VillagerRef],
         profiles: &[VillagerProfile],
-        threats: &[[f64; 3]],
         cats: &[[f64; 3]],
         breedable: &[(i32, bool, String)],
         babies: &[(i32, u128, [f64; 3], Option<u128>)],
@@ -3334,28 +3370,49 @@ impl PlayPlan {
             self.hub
                 .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
         }
-        // `VillagerPanicTrigger`/`VillagerCalmDown`: бег от угрозы важнее
-        // расписания; после 100 тиков без угрозы возврат к цели.
+        // `VillagerPanicTrigger` (core, priority 0): `HURT_BY` или
+        // `NEAREST_HOSTILE` включают `Activity.PANIC`; `start` один раз
+        // стирает PATH/WALK_TARGET/LOOK_TARGET/BREED_TARGET/INTERACTION_TARGET.
         let now = self.game_time();
-        let threat = panic_threat(v.pos, v.hurt_until, now, v.hurt_from, threats);
-        if let Some(from) = threat {
-            v.hurt_from = Some(from);
+        if !v.panicking && panic_trigger_active(v.hurt_by, v.nearest_hostile) {
+            v.panicking = true;
             v.interaction_target = None;
-            // `SetWalkTargetAwayFrom`: сохраняем уже выбранную точку ухода,
-            // пока она дальше от угрозы; иначе ищем новую.
-            let mut target = None;
-            if panic_away_ready(crate::mobs::dist2(v.pos, from)) {
-                target = v
-                    .move_target
-                    .filter(|t| away_from_target(*t, v.pos, from))
-                    .or_else(|| self.away_point(v.pos, from));
+            v.tag_target = None;
+            v.look_at = None;
+            v.look_timer = 0;
+            v.move_target = None;
+            v.move_speed = 0.0;
+            v.nav_path.clear();
+            v.nav_goal = None;
+            v.path_from = None;
+            v.path_to = None;
+        }
+        if v.panicking {
+            // `VillagerCalmDown`: спокойствие только без `HURT_BY`,
+            // без `HURT_BY_ENTITY` и без `NEAREST_HOSTILE` ближе 6 блоков.
+            let hostile_near = v
+                .nearest_hostile
+                .is_some_and(|hostile| crate::mobs::dist2(v.pos, hostile) < 36.0);
+            if !v.hurt_by && v.hurt_entity.is_none() && !hostile_near {
+                v.hurt_by = false;
+                v.hurt_entity = None;
+                v.hurt_from = None;
+                v.panicking = false;
+            } else if let Some(from) = panic_threat(v.nearest_hostile, v.hurt_from) {
+                // `SetWalkTargetAwayFrom(NEAREST_HOSTILE)` идёт раньше
+                // `SetWalkTargetAwayFrom(HURT_BY_ENTITY)`; обе — priority 1.
+                if panic_away_ready(crate::mobs::dist2(v.pos, from)) {
+                    let target = v
+                        .move_target
+                        .filter(|t| away_from_target(*t, v.pos, from))
+                        .or_else(|| self.away_point(v.pos, from));
+                    v.move_target = target;
+                    v.move_speed = if target.is_some() { 0.75 } else { 0.0 };
+                    return target.and_then(|target| self.walk_step(v, target, 0.75));
+                }
             }
-            // Следом в panic-пакете идёт `VillageBoundRandomStroll(0.75, 2, 2)`;
-            // `SetWalkTargetAwayFrom.entity(..., 0.75, 6, false)`.
-            if target.is_none() {
-                target = self.village_bound_stroll_point(v.pos, 2, 2);
-            }
-            if let Some(target) = target {
+            // Priority 3: `VillageBoundRandomStroll(0.75, 2, 2)`.
+            if let Some(target) = self.village_bound_stroll_point(v.pos, 2, 2) {
                 v.move_target = Some(target);
                 v.move_speed = 0.75;
                 return self.walk_step(v, target, 0.75);
@@ -3363,10 +3420,6 @@ impl PlayPlan {
             v.move_target = None;
             v.move_speed = 0.0;
             return None;
-        }
-        if v.hurt_until != 0 {
-            v.hurt_until = 0;
-            v.hurt_from = None;
         }
         // `SetRaidStatus`: пре-рейд/укрытие важнее расписания.
         if v.raid_phase != RaidPhase::None
@@ -6813,9 +6866,16 @@ impl PlayPlan {
             meeting_point: None,
             interaction_target: None,
             last_gossip_time: 0,
-            hurt_until: 0,
+            last_hurt_at: None,
+            last_hurt_entity: None,
             hurt_time: 0,
+            hurt_by: false,
+            hurt_entity: None,
             hurt_from: None,
+            nearest_hostile: None,
+            hurt_scan_at: 0,
+            hostile_scan_at: 0,
+            panicking: false,
             age: 0,
             tick_count: 0,
             food_level: 0,
@@ -7026,15 +7086,24 @@ impl PlayPlan {
             .iter()
             .map(|(&id, v)| (id, v.profession.clone(), self.wants_more_food(v)))
             .collect();
-        let threats: Vec<[f64; 3]> = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
+        // `VillagerHostilesSensor`: только монстры из таблицы типов и со
+        // своей дальностью. Позиции живых сущностей нужны ещё и для
+        // `HURT_BY_ENTITY` (память живёт, пока обидчик жив).
+        let mobs = self.sim().mobs.lock().unwrap();
+        let threats: Vec<(crate::mobs::Species, [f64; 3])> = mobs
             .values()
             .filter(|e| e.mob.alive() && e.mob.species.is_monster())
-            .map(|e| e.mob.pos)
+            .map(|e| (e.mob.species, e.mob.pos))
             .collect();
+        let mut entity_pos: std::collections::HashMap<u128, [f64; 3]> = mobs
+            .values()
+            .filter(|e| e.mob.alive())
+            .map(|e| (e.mob.uuid, e.mob.pos))
+            .collect();
+        drop(mobs);
+        for (uuid, player) in self.live.lock().unwrap().iter() {
+            entity_pos.insert(uuid.as_u128(), player.pos);
+        }
         let zombies: Vec<(Uuid, [f64; 3], crate::mobs::Species, f32)> = self
             .sim()
             .mobs
@@ -7142,6 +7211,40 @@ impl PlayPlan {
             };
             // `Entity.baseTick`: `tickCount++` (UseBonemeal-гейт `% 10`).
             v.tick_count += 1;
+            // `HurtBySensor`/`VillagerHostilesSensor`: независимые сканы раз
+            // в 20 тиков со случайным первым сдвигом 0..19.
+            if !v.no_ai {
+                if v.hurt_scan_at == 0 {
+                    v.hurt_scan_at = now + i64::from(rand::random::<u32>() % 20);
+                }
+                if now >= v.hurt_scan_at {
+                    v.hurt_scan_at = now + 20;
+                    v.hurt_by = hurt_by_present(now, v.last_hurt_at);
+                    if v.hurt_by
+                        && let Some(uuid) = v.last_hurt_entity
+                        && entity_pos.contains_key(&uuid)
+                    {
+                        v.hurt_entity = Some(uuid);
+                    }
+                    if let Some(uuid) = v.hurt_entity {
+                        match entity_pos.get(&uuid) {
+                            Some(&pos) => v.hurt_from = Some(pos),
+                            None => {
+                                v.hurt_entity = None;
+                                v.hurt_from = None;
+                            }
+                        }
+                    }
+                }
+                if v.hostile_scan_at == 0 {
+                    v.hostile_scan_at = now + i64::from(rand::random::<u32>() % 20);
+                }
+                if now >= v.hostile_scan_at {
+                    v.hostile_scan_at = now + 20;
+                    v.nearest_hostile =
+                        nearest_hostile(v.pos, &threats, |p| self.has_line_of_sight(v.pos, p));
+                }
+            }
             if v.despawn_delay > 0 {
                 v.despawn_delay -= 1;
                 if v.despawn_delay == 0 {
@@ -7231,14 +7334,8 @@ impl PlayPlan {
                 v.golem_seen = now + 599;
             }
             // `VillagerPanicTrigger.tick`: раз в 100 тиков —
-            // `spawnGolemIfNeeded(..., 3)`.
-            if !v.no_ai
-                && now % 100 == 0
-                && (v.hurt_until > now
-                    || threats
-                        .iter()
-                        .any(|t| crate::mobs::dist2(*t, v.pos) <= 64.0))
-            {
+            // `spawnGolemIfNeeded(..., 3)` (пока жива паника).
+            if !v.no_ai && now % 100 == 0 && panic_trigger_active(v.hurt_by, v.nearest_hostile) {
                 golem_checks.push((id, 3));
             }
             if v.age < 0 {
@@ -7363,7 +7460,6 @@ impl PlayPlan {
                         v,
                         &others,
                         &profiles,
-                        &threats,
                         &cats,
                         &breedable,
                         &babies,
@@ -7703,19 +7799,21 @@ impl PlayPlan {
                 return false;
             }
             v.health = (v.health - amount.max(0.0)).max(0.0);
-            // `LivingEntity.hurt`: `hurtTime = hurtDuration` (10 тиков).
+            // `LivingEntity.hurt`: `hurtTime = hurtDuration` (10 тиков) и
+            // `lastDamageStamp = gameTime` (для `HurtBySensor`, окно 40).
             if amount > 0.0 {
-                v.hurt_time = self.game_time() + 10;
+                let now = self.game_time();
+                v.hurt_time = now + 10;
+                v.last_hurt_at = Some(now);
             }
             if let Some(player) = attacker {
                 // `Villager.setLastHurtByMob` -> `VILLAGER_HURT`.
                 v.add_gossip(player.as_u128(), GossipType::MinorNegative, 25);
-                v.hurt_until = panic_hurt_until(self.game_time());
-                v.hurt_from = None;
+                v.last_hurt_entity = Some(player.as_u128());
             }
-            // `VillagerPanicTrigger`: HURT_BY_ENTITY на 100 тиков.
-            if let Some((_, _, from)) = mob {
-                v.hurt_until = panic_hurt_until(self.game_time());
+            // `HURT_BY_ENTITY` запишет скан `HurtBySensor`.
+            if let Some((uuid, _, from)) = mob {
+                v.last_hurt_entity = Some(uuid.as_u128());
                 v.hurt_from = Some(from);
             }
             // `Mob.playHurtSound` -> `resetAmbientSoundTime`.
@@ -8276,9 +8374,16 @@ impl PlayPlan {
             meeting_point: None,
             interaction_target: None,
             last_gossip_time: 0,
-            hurt_until: 0,
+            last_hurt_at: None,
+            last_hurt_entity: None,
             hurt_time: 0,
+            hurt_by: false,
+            hurt_entity: None,
             hurt_from: None,
+            nearest_hostile: None,
+            hurt_scan_at: 0,
+            hostile_scan_at: 0,
+            panicking: false,
             age: 0,
             tick_count: 0,
             food_level: 0,
@@ -8694,9 +8799,16 @@ mod tests {
             meeting_point: None,
             interaction_target: None,
             last_gossip_time: 0,
-            hurt_until: 0,
+            last_hurt_at: None,
+            last_hurt_entity: None,
             hurt_time: 0,
+            hurt_by: false,
+            hurt_entity: None,
             hurt_from: None,
+            nearest_hostile: None,
+            hurt_scan_at: 0,
+            hostile_scan_at: 0,
+            panicking: false,
             age: 0,
             tick_count: 0,
             food_level: 0,
@@ -9093,9 +9205,12 @@ mod tests {
     }
 
     #[test]
-    fn hurt_by_keeps_panic_for_100_ticks() {
-        assert_eq!(panic_hurt_until(500), 600);
-        assert_eq!(panic_hurt_until(0), 100);
+    fn hurt_by_lives_for_forty_ticks_after_damage() {
+        // `LivingEntity.getLastDamageSource(40)`: `gameTime - stamp <= 40`.
+        assert!(hurt_by_present(500, Some(460)));
+        assert!(hurt_by_present(500, Some(480)));
+        assert!(!hurt_by_present(501, Some(460)));
+        assert!(!hurt_by_present(40, None));
     }
 
     #[test]
@@ -9430,7 +9545,9 @@ mod tests {
 
     #[test]
     fn panic_away_only_within_six_blocks() {
-        assert!(panic_away_ready(36.0));
+        // `Vec3.closerThan(threat, 6.0)`: строго меньше 6².
+        assert!(panic_away_ready(35.99));
+        assert!(!panic_away_ready(36.0));
         assert!(!panic_away_ready(36.01));
         assert!(panic_away_ready(0.0));
     }
@@ -9891,21 +10008,62 @@ mod tests {
     }
 
     #[test]
-    fn panic_threat_uses_hurt_and_hostiles() {
+    fn panic_threat_prefers_nearest_hostile() {
+        let hostile = [3.0, 64.0, 0.0];
+        let hurt = [4.0, 64.0, 0.0];
+        assert_eq!(panic_threat(Some(hostile), Some(hurt)), Some(hostile));
+        assert_eq!(panic_threat(None, Some(hurt)), Some(hurt));
+        assert_eq!(panic_threat(None, None), None);
+        // `VillagerPanicTrigger.canStillUse`.
+        assert!(panic_trigger_active(true, None));
+        assert!(panic_trigger_active(false, Some(hostile)));
+        assert!(!panic_trigger_active(false, None));
+    }
+
+    #[test]
+    fn villager_hostiles_match_the_sensor_table() {
+        use crate::mobs::Species;
+        assert_eq!(villager_hostile_range(Species::Zombie), Some(8.0));
+        assert_eq!(villager_hostile_range(Species::ZombieVillager), Some(8.0));
+        assert_eq!(villager_hostile_range(Species::Drowned), Some(8.0));
+        assert_eq!(villager_hostile_range(Species::Vex), Some(8.0));
+        assert_eq!(villager_hostile_range(Species::Vindicator), Some(10.0));
+        assert_eq!(villager_hostile_range(Species::Evoker), Some(12.0));
+        assert_eq!(villager_hostile_range(Species::Ravager), Some(12.0));
+        assert_eq!(villager_hostile_range(Species::Pillager), Some(15.0));
+        // Не из таблицы — не угроза (крипер и скелет жителей не пугают).
+        assert_eq!(villager_hostile_range(Species::Creeper), None);
+        assert_eq!(villager_hostile_range(Species::Skeleton), None);
+        assert_eq!(villager_hostile_range(Species::Witch), None);
+    }
+
+    #[test]
+    fn nearest_hostile_uses_per_type_range_and_line_of_sight() {
+        use crate::mobs::Species;
         let pos = [0.0, 64.0, 0.0];
+        let threats = [
+            (Species::Skeleton, [1.0, 64.0, 0.0]),
+            (Species::Zombie, [7.0, 64.0, 0.0]),
+            (Species::Pillager, [14.0, 64.0, 0.0]),
+        ];
         assert_eq!(
-            panic_threat(pos, 120, 100, Some([4.0, 64.0, 0.0]), &[]),
-            Some([4.0, 64.0, 0.0])
+            nearest_hostile(pos, &threats, |_| true),
+            Some([7.0, 64.0, 0.0])
         );
+        // Скелет игнорируется даже вплотную; у зомби граница 8 включительно.
+        let near = [
+            (Species::Skeleton, [1.0, 64.0, 0.0]),
+            (Species::Zombie, [8.0, 64.0, 0.0]),
+        ];
         assert_eq!(
-            panic_threat(pos, 80, 100, Some([4.0, 64.0, 0.0]), &[]),
+            nearest_hostile(pos, &near, |_| true),
+            Some([8.0, 64.0, 0.0])
+        );
+        // Невидимая цель не попадает в `NEAREST_HOSTILE`.
+        assert_eq!(
+            nearest_hostile(pos, &[(Species::Zombie, [7.0, 64.0, 0.0])], |_| false),
             None
         );
-        assert_eq!(
-            panic_threat(pos, 0, 100, None, &[[9.0, 64.0, 0.0], [3.0, 64.0, 0.0]]),
-            Some([3.0, 64.0, 0.0])
-        );
-        assert_eq!(panic_threat(pos, 0, 100, None, &[[9.0, 64.0, 0.0]]), None);
     }
 
     #[test]
