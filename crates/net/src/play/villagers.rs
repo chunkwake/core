@@ -611,19 +611,39 @@ fn away_from_target(candidate: [f64; 3], pos: [f64; 3], threat: [f64; 3]) -> boo
     crate::mobs::dist2(candidate, threat) > crate::mobs::dist2(pos, threat)
 }
 
-/// `GoToWantedItem`/`Villager.wantsToPickUp`: еда, семена и костная мука.
-fn villager_wants_item(name: &str) -> bool {
+/// `Villager.wantsToPickUp`: `#minecraft:villager_picks_up` (сажаемые семена,
+/// хлеб, пшеница, свёкла) или `VillagerProfession.requestedItems` (у фермера —
+/// пшеница, семена и костная мука). Предметы с `villager_food` (свёкла, хлеб,
+/// морковь, картофель) входят в этот тег.
+fn villager_wants_item(name: &str, profession: &str) -> bool {
+    let short = name.strip_prefix("minecraft:").unwrap_or(name);
     matches!(
-        name.strip_prefix("minecraft:").unwrap_or(name),
-        "bread"
-            | "wheat"
-            | "wheat_seeds"
-            | "beetroot_seeds"
-            | "carrot"
+        short,
+        "wheat_seeds"
             | "potato"
+            | "carrot"
+            | "beetroot_seeds"
+            | "torchflower_seeds"
+            | "pitcher_pod"
+            | "bread"
+            | "wheat"
             | "beetroot"
-            | "bone_meal"
-    )
+    ) || PlayPlan::requested_items(profession).contains(&name)
+}
+
+/// `Mob.getPickupReach = (1, 0, 1)`: хитбокс жителя 0.6×1.95 расширяется и
+/// пересекается с `ItemEntity` 0.25×0.25.
+fn villager_in_reach(v: [f64; 3], item: [f64; 3]) -> bool {
+    crate::items::in_reach_with(v, 0.6, 1.95, [1.0, 0.0, 1.0], item)
+}
+
+/// `NearestItemSensor`: бокс `boundingBox.inflate(32, 16, 32)` и
+/// `item.closerThan(mob, 32)`, только видимые предметы.
+fn villager_sees_item(v: [f64; 3], item: [f64; 3]) -> bool {
+    (v[0] - item[0]).abs() <= 32.0
+        && (v[1] - item[1]).abs() <= 16.0
+        && (v[2] - item[2]).abs() <= 32.0
+        && crate::mobs::dist2(v, item) <= 32.0 * 32.0
 }
 
 /// `WorkAtPoi.checkExtraStartConditions`: `gameTime - lastCheck >= 300`,
@@ -5015,7 +5035,9 @@ impl PlayPlan {
             let mut dropped = self.sim().dropped.lock().unwrap();
             if let Some(id) = v.pickup_target {
                 if let Some(d) = dropped.get(&id) {
-                    if now >= d.pickup_at && villager_wants_item(self.item_name(d.stack.item)) {
+                    if now >= d.pickup_at
+                        && villager_wants_item(self.item_name(d.stack.item), &v.profession)
+                    {
                         found = Some((id, d.pos, d.stack));
                     } else {
                         v.pickup_target = None;
@@ -5025,25 +5047,32 @@ impl PlayPlan {
                 }
             }
             if found.is_none() {
-                let best = dropped
+                // `NearestItemSensor`: ближайший видимый нужный предмет в
+                // 32 блоках; `GoToWantedItem` идёт к нему, только если он
+                // ближе 4 блоков (`closerThan(maxDist = 4)`).
+                let nearest = dropped
                     .iter()
                     .filter(|(_, d)| {
                         now >= d.pickup_at
-                            && villager_wants_item(self.item_name(d.stack.item))
-                            && crate::mobs::dist2(v.pos, d.pos) <= 16.0
+                            && villager_wants_item(self.item_name(d.stack.item), &v.profession)
+                            && villager_sees_item(v.pos, d.pos)
+                            && self.has_line_of_sight(v.pos, d.pos)
                     })
                     .min_by(|a, b| {
                         crate::mobs::dist2(v.pos, a.1.pos)
                             .total_cmp(&crate::mobs::dist2(v.pos, b.1.pos))
                     })
                     .map(|(&id, d)| (id, d.pos, d.stack));
-                if let Some((id, pos, stack)) = best {
+                if let Some((id, pos, stack)) = nearest
+                    && crate::mobs::dist2(v.pos, pos) <= 16.0
+                {
                     v.pickup_target = Some(id);
                     found = Some((id, pos, stack));
                 }
             }
-            if let Some((id, _, stack)) = found
-                && crate::mobs::dist2(v.pos, found.unwrap().1) <= 1.0
+            if let Some((id, pos, stack)) = found
+                && self.vars.flag("mob_griefing")
+                && villager_in_reach(v.pos, pos)
             {
                 let left = self.give_villager_item(v, stack.item, stack.count);
                 v.pickup_target = None;
@@ -5063,6 +5092,33 @@ impl PlayPlan {
         let (_, pos, _) = found?;
         v.move_target = Some(pos);
         self.walk_step(v, pos, 0.3)
+    }
+
+    /// `Mob.aiStep`: каждый тик подбирает предметы, чьи AABB пересекаются с
+    /// хитбоксом жителя + `ITEM_PICKUP_REACH` (`mobGriefing` и `wantsToPickUp`).
+    fn auto_pickup(&self, v: &mut Villager) {
+        let now = std::time::Instant::now();
+        let mut dropped = self.sim().dropped.lock().unwrap();
+        let mut taken = Vec::new();
+        for (&id, d) in dropped.iter_mut() {
+            if now < d.pickup_at
+                || !villager_wants_item(self.item_name(d.stack.item), &v.profession)
+                || !villager_in_reach(v.pos, d.pos)
+            {
+                continue;
+            }
+            let left = self.give_villager_item(v, d.stack.item, d.stack.count);
+            if left > 0 {
+                d.stack.count = left;
+            } else {
+                taken.push(id);
+            }
+        }
+        for id in taken {
+            dropped.remove(&id);
+            self.hub
+                .send(None, play::remove_entities(self.ids.remove_entities, &[id]));
+        }
     }
 
     /// `WorkAtComposter.useWorkstation`: хлеб из пшеницы и компостирование.
@@ -6743,6 +6799,10 @@ impl PlayPlan {
             if v.health > 0.0 {
                 // `LivingEntity.tickEffects`.
                 self.tick_villager_effects(v);
+            }
+            if v.health > 0.0 && self.vars.flag("mob_griefing") {
+                // `Mob.aiStep`: подбор предметов в `ITEM_PICKUP_REACH`.
+                self.auto_pickup(v);
             }
             v.maybe_decay_gossip(now);
             // `Villager.customServerAiStep`: `lastTradedPlayer` -> TRADE (+2)
@@ -8710,12 +8770,41 @@ mod tests {
     }
 
     #[test]
-    fn wanted_items_are_food_and_seeds() {
-        assert!(villager_wants_item("minecraft:bread"));
-        assert!(villager_wants_item("minecraft:wheat_seeds"));
-        assert!(villager_wants_item("minecraft:bone_meal"));
-        assert!(!villager_wants_item("minecraft:stone"));
-        assert!(!villager_wants_item("minecraft:diamond"));
+    fn wanted_items_follow_tag_and_profession() {
+        let none = "minecraft:none";
+        let farmer = "minecraft:farmer";
+        // `#minecraft:villager_picks_up` = plantable seeds + bread/wheat/beetroot.
+        for item in [
+            "minecraft:bread",
+            "minecraft:wheat",
+            "minecraft:beetroot",
+            "minecraft:wheat_seeds",
+            "minecraft:carrot",
+            "minecraft:potato",
+            "minecraft:torchflower_seeds",
+            "minecraft:pitcher_pod",
+        ] {
+            assert!(villager_wants_item(item, none), "{item}");
+        }
+        // `requestedItems` фермера: костная мука только у него.
+        assert!(!villager_wants_item("minecraft:bone_meal", none));
+        assert!(villager_wants_item("minecraft:bone_meal", farmer));
+        assert!(!villager_wants_item("minecraft:stone", none));
+        assert!(!villager_wants_item("minecraft:diamond", none));
+    }
+
+    #[test]
+    fn pickup_reach_and_sensor_boxes_match_vanilla() {
+        let feet = [0.0, 64.0, 0.0];
+        // `ITEM_PICKUP_REACH = (1, 0, 1)`; житель 0.6×1.95, предмет 0.25.
+        assert!(villager_in_reach(feet, [1.2, 64.0, 0.0]));
+        assert!(!villager_in_reach(feet, [1.5, 64.0, 0.0]));
+        assert!(villager_in_reach(feet, [0.0, 65.9, 0.0]));
+        assert!(!villager_in_reach(feet, [0.0, 66.2, 0.0]));
+        // `NearestItemSensor`: inflate(32, 16, 32) + `closerThan(32)`.
+        assert!(villager_sees_item(feet, [30.0, 70.0, 0.0]));
+        assert!(!villager_sees_item(feet, [0.0, 81.0, 0.0]));
+        assert!(!villager_sees_item(feet, [33.0, 64.0, 0.0]));
     }
 
     #[test]

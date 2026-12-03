@@ -172,14 +172,26 @@ pub fn pop_velocity(rx: f64, rz: f64) -> [f64; 3] {
     [rx * 0.2 - 0.1, 0.2, rz * 0.2 - 0.1]
 }
 
+/// Дотянется ли сущность с ногами в `feet` (хитбокс `width`×`height`,
+/// расширенный на `reach`) до предмета 0.25×0.25 (`Mob.aiStep`).
+pub fn in_reach_with(
+    feet: [f64; 3],
+    width: f64,
+    height: f64,
+    reach: [f64; 3],
+    item: [f64; 3],
+) -> bool {
+    let half = width / 2.0;
+    (item[0] - feet[0]).abs() <= half + reach[0] + 0.125
+        && (item[2] - feet[2]).abs() <= half + reach[2] + 0.125
+        && item[1] + 0.25 >= feet[1] - reach[1]
+        && item[1] <= feet[1] + height + reach[1]
+}
+
 /// Дотянется ли игрок с ногами в `feet`: его хитбокс 0.6×1.8, расширенный
 /// на (1, 0.5, 1), против хитбокса предмета 0.25×0.25.
 pub fn in_reach(feet: [f64; 3], item: [f64; 3]) -> bool {
-    const H: f64 = 0.3 + 1.0 + 0.125;
-    (item[0] - feet[0]).abs() <= H
-        && (item[2] - feet[2]).abs() <= H
-        && item[1] + 0.25 >= feet[1] - 0.5
-        && item[1] <= feet[1] + 1.8 + 0.5
+    in_reach_with(feet, 0.6, 1.8, [1.0, 0.5, 1.0], item)
 }
 
 #[cfg(test)]
