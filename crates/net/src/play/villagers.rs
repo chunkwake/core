@@ -1050,6 +1050,11 @@ fn ring_bell_roll(roll: f32) -> bool {
 /// `RingBell.RING_BELL_FROM_DISTANCE`.
 const RING_BELL_FROM_DISTANCE: f64 = 3.0;
 
+/// `SetWalkTargetFromBlockMemory(MEETING_POINT, speed, 2, 150, 200)`.
+const PRE_RAID_CLOSE: i32 = 2;
+const PRE_RAID_MAX_DISTANCE: i32 = 150;
+const PRE_RAID_MAX_TIME: i64 = 200;
+
 /// `Heightmap.Types.MOTION_BLOCKING.isOpaque`: `blocksMotion()` (флаг
 /// `SOLID`) или непустая жидкость (включая waterlogged-блоки). Растения,
 /// факелы и прочие блоки без коллизии столбец не перекрывают.
@@ -4939,11 +4944,15 @@ impl PlayPlan {
                         .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
                 }
                 let Some(bell) = v.meeting_point else {
-                    // Колокола нет — `VillageBoundRandomStroll(0.75)`.
+                    // `VillageBoundRandomStroll(speed * 1.5 = 0.75)`.
                     if v.move_target.is_none() {
-                        v.move_target = self.flee_point(v.pos);
+                        v.move_target = self.village_bound_stroll_point(v.pos, 10, 7);
+                        v.move_speed = 0.75;
                     }
-                    return self.walk_step(v, v.move_target?, 0.75);
+                    return match v.move_target {
+                        Some(target) => self.walk_step(v, target, 0.75),
+                        None => Some((v.pos, v.yaw)),
+                    };
                 };
                 // `RingBell` (приоритет 0): 5% за тик, если блок колокола
                 // ближе 3 по координатам блоков.
@@ -4959,21 +4968,55 @@ impl PlayPlan {
                     // `BellBlockEntity.updateEntities`: слышат все в 32 блоках.
                     self.alert_villagers_bell(bell);
                 }
-                let center = [
-                    f64::from(bell[0]) + 0.5,
-                    f64::from(bell[1]) + 0.5,
-                    f64::from(bell[2]) + 0.5,
-                ];
-                // `SetWalkTargetFromBlockMemory(MEETING_POINT, 0.75, 2, …)`.
-                if closer_to_center_than(v.pos, bell, 2.0) {
+                let now = self.game_time();
+                // `SetWalkTargetFromBlockMemory(MEETING_POINT, 0.75, 2, 150, 200)`:
+                // цель — сам блок колокола, а не соседняя клетка.
+                let manhattan = block_manhattan(feet, bell);
+                if manhattan <= PRE_RAID_CLOSE {
+                    let center = [
+                        f64::from(bell[0]) + 0.5,
+                        f64::from(bell[1]) + 0.5,
+                        f64::from(bell[2]) + 0.5,
+                    ];
                     let yaw = look_yaw(v.pos, center);
                     v.yaw = yaw;
                     v.move_target = None;
                     v.move_speed = 0.0;
+                    v.cant_reach_since = 0;
+                    v.cant_reach_target = None;
                     return Some((v.pos, yaw));
                 }
-                let target = self.stand_near(bell, v.pos)?;
-                self.walk_step(v, target, 0.75)
+                if v.cant_reach_target != Some(bell) {
+                    v.cant_reach_target = Some(bell);
+                    v.cant_reach_since = 0;
+                }
+                // Дальше 200 тиков без пути — `releasePoi(MEETING_POINT)`.
+                if cant_reach_expired(v.cant_reach_since, now, PRE_RAID_MAX_TIME) {
+                    self.forget_unreachable(id, v, bell);
+                    return Some((v.pos, v.yaw));
+                }
+                let target = if manhattan > PRE_RAID_MAX_DISTANCE {
+                    // `getPosTowards(15, 7, …)`; если 1000 попыток пусты —
+                    // освободить колокол.
+                    match self.fallback_walk_target(feet, bell) {
+                        Some(target) => target,
+                        None => {
+                            self.forget_unreachable(id, v, bell);
+                            return Some((v.pos, v.yaw));
+                        }
+                    }
+                } else {
+                    [f64::from(bell[0]) + 0.5, v.pos[1], f64::from(bell[2]) + 0.5]
+                };
+                v.move_target = Some(target);
+                v.move_speed = 0.75;
+                v.move_close = PRE_RAID_CLOSE;
+                let step = self.walk_step(v, target, 0.75);
+                // `MoveToTargetSink` не построил путь — включаем таймаут.
+                if step.is_none() && v.cant_reach_since == 0 {
+                    v.cant_reach_since = now;
+                }
+                step
             }
             // `getRaidPackage`: `LocateHidingPlace(24, 0.7, 1)`.
             RaidPhase::Raid => self.hide_step(v, 24, 0.7, 1.0),
@@ -9501,6 +9544,20 @@ mod tests {
         assert!(!block_closer_than([0, 64, 0], [3, 64, 0], 3.0));
         assert!(!block_closer_than([0, 64, 0], [0, 67, 0], 3.0));
         assert!(block_closer_than([0, 64, 0], [0, 66, 0], 3.0));
+    }
+
+    #[test]
+    fn pre_raid_bell_walk_params_match_package() {
+        // `SetWalkTargetFromBlockMemory(MEETING_POINT, 0.75, 2, 150, 200)`.
+        assert_eq!(PRE_RAID_CLOSE, 2);
+        assert_eq!(PRE_RAID_MAX_DISTANCE, 150);
+        assert_eq!(PRE_RAID_MAX_TIME, 200);
+        // Цель достигнута по Манхэттену блоков.
+        assert!(block_manhattan([10, 64, 10], [12, 64, 10]) <= PRE_RAID_CLOSE);
+        assert!(block_manhattan([10, 64, 10], [11, 65, 10]) <= PRE_RAID_CLOSE);
+        assert!(block_manhattan([10, 64, 10], [13, 64, 10]) > PRE_RAID_CLOSE);
+        // Вне 150 блоков — `getPosTowards(15, 7)`.
+        assert!(block_manhattan([0, 64, 0], [151, 64, 0]) > PRE_RAID_MAX_DISTANCE);
     }
 
     #[test]
