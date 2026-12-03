@@ -2737,6 +2737,51 @@ impl PlayPlan {
         v.home = None;
     }
 
+    /// `ValidateNearbyPoi(JOB_SITE)` (core-пакет, каждый тик): дальше 16 —
+    /// не трогаем; POI исчез/сменил тип — стираем память. Профессию/сделки
+    /// здесь не трогаем: это делает `ResetProfession` (только `Xp=0`,
+    /// уровень 1), поэтому торговавший житель остаётся при профессии.
+    fn validate_villager_job(&self, v: &mut Villager) {
+        let Some(site) = v.job_site else {
+            return;
+        };
+        let dist = crate::mobs::dist2(v.pos, Self::poi_center(site));
+        if dist >= 16.0 * 16.0 {
+            return;
+        }
+        let exists = self
+            .block(site)
+            .and_then(|s| poi::of_block(self.state_name(s)))
+            == Some(v.profession.as_str());
+        if validate_poi(dist, exists, false, false, false) != PoiValidation::Keep {
+            v.job_site = None;
+        }
+    }
+
+    /// `ResetProfession` (work-пакет, каждый тик): без `JOB_SITE` и
+    /// `POTENTIAL_JOB_SITE` профессия не `none`/`nitwit` при `Xp=0` и уровне 1
+    /// сбрасывается в `none` (`RefreshBrain`, очистка `offers`).
+    fn reset_villager_profession(
+        &self,
+        id: i32,
+        v: &mut Villager,
+    ) -> Option<(i32, String, String, i32)> {
+        if v.activity != Activity::Work
+            || v.job_site.is_some()
+            || v.potential_job_site.is_some()
+            || !should_reset_profession(&v.profession, v.xp, v.level)
+        {
+            return None;
+        }
+        v.profession = "minecraft:none".into();
+        v.xp = 0;
+        v.level = 1;
+        v.offers.clear();
+        v.work_active = false;
+        v.goal_timer = 0;
+        Some((id, v.kind.clone(), v.profession.clone(), v.level))
+    }
+
     /// `AcquirePoi(HOME, …, requiresFreeTicket = false)`: свободная кровать в
     /// 48 блоках, до 5 кандидатов, `Optional.of((byte)14)` при занятии.
     fn acquire_villager_home(&self, id: i32, v: &mut Villager) {
@@ -6325,26 +6370,10 @@ impl PlayPlan {
         if !acquire_poi_allowed(true, v.age < 0) {
             return None;
         }
-        if let Some(site) = v.job_site {
-            // `ValidateNearbyPoi(JOB_SITE)`: дальше 16 — память не трогаем;
-            // POI исчез/сменил тип — стираем memory, освобождаем claim и
-            // сбрасываем профессию/сделки (`Villager.releasePoi`).
-            let dist = crate::mobs::dist2(v.pos, Self::poi_center(site));
-            let exists = self
-                .block(site)
-                .and_then(|s| poi::of_block(self.state_name(s)))
-                == Some(v.profession.as_str());
-            match validate_poi(dist, exists, false, false, false) {
-                PoiValidation::Keep => return None,
-                PoiValidation::Erase => {}
-                PoiValidation::EraseAndRelease => self.release_poi(site),
-            }
-            v.job_site = None;
-            v.profession = "minecraft:none".into();
-            v.xp = 0;
-            v.level = 1;
-            v.offers.clear();
-            return Some((id, v.kind.clone(), v.profession.clone(), v.level));
+        if v.job_site.is_some() {
+            // `ValidateNearbyPoi(JOB_SITE)` выполняется каждый тик в тике
+            // жителя; здесь только «уже трудоустроен — не ищем».
+            return None;
         }
         let now = self.game_time();
         // `GoToPotentialJobSite`: 1200 тиков на дорогу, `stop` освобождает POI.
@@ -6407,20 +6436,6 @@ impl PlayPlan {
                 v.look_timer = 40;
             }
             return None;
-        }
-        if should_reset_profession(&v.profession, v.xp, v.level) {
-            v.profession = "minecraft:none".into();
-            v.xp = 0;
-            v.level = 1;
-            // `setVillagerData` со сменой профессии обнуляет `offers`;
-            // `refreshBrain` останавливает текущие поведения и пересчитывает
-            // активность по расписанию.
-            v.offers.clear();
-            v.work_active = false;
-            v.goal_timer = 0;
-            // `ResetProfession` — отдельный OneShot: `AcquirePoi` пойдёт на
-            // следующем скане, а клиент сразу видит профессию `none`.
-            return Some((id, v.kind.clone(), v.profession.clone(), v.level));
         }
         let types = if v.profession == "minecraft:none" {
             poi::job_types()
@@ -7090,6 +7105,11 @@ impl PlayPlan {
             }
             if v.trader == TraderKind::Villager && !v.no_ai {
                 self.validate_meeting_poi(v);
+                // `ValidateNearbyPoi(JOB_SITE)` и `ResetProfession` — каждый тик.
+                self.validate_villager_job(v);
+                if let Some(change) = self.reset_villager_profession(id, v) {
+                    jobs.push(change);
+                }
                 // `ValidateNearbyPoi(HOME)` — каждый тик.
                 self.validate_villager_home(v, &villager_pos);
                 // `AcquirePoi(HOME)`: первый скан 0..19, затем 20..39 тиков.
