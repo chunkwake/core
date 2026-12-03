@@ -385,6 +385,12 @@ fn next_home_scan(now: i64, roll: u32) -> i64 {
     now + i64::from(roll % 20)
 }
 
+/// `SleepInBed.start`: тело выполняется только при `gameTime > nextOkStartTime`
+/// (`stop` ставит `nextOkStartTime = gameTime + 40`).
+fn sleep_start_ready(now: i64, cooldown: i64) -> bool {
+    now > cooldown
+}
+
 /// `SleepInBed.checkExtraStartConditions`: в 100 тиков после пробуждения
 /// (`LAST_WOKEN`) снова лечь нельзя.
 fn sleep_allowed(last_woken: i64, now: i64) -> bool {
@@ -3057,6 +3063,9 @@ impl PlayPlan {
         ];
         v.move_target = None;
         v.move_speed = 0.0;
+        // `SleepInBed.start` стирает `CANT_REACH_WALK_TARGET_SINCE`.
+        v.cant_reach_target = None;
+        v.cant_reach_since = 0;
         v.sent_pos = play::quantize(v.pos);
         self.hub.send(
             None,
@@ -3776,7 +3785,7 @@ impl PlayPlan {
                 // центра, не занята, не раньше 100 тиков после пробуждения.
                 let now = self.game_time();
                 if closer_to_center_than(v.pos, home, 2.0)
-                    && now >= v.sleep_cooldown
+                    && sleep_start_ready(now, v.sleep_cooldown)
                     && sleep_allowed(v.last_woken, now)
                 {
                     self.start_villager_sleep(id, v);
@@ -8588,6 +8597,9 @@ mod tests {
         assert!(!sleep_allowed(100, 101));
         assert!(!sleep_allowed(100, 199));
         assert!(sleep_allowed(100, 200));
+        // `SleepInBed.start`: `gameTime > nextOkStartTime` (строго).
+        assert!(!sleep_start_ready(140, 140));
+        assert!(sleep_start_ready(141, 140));
     }
 
     #[test]
