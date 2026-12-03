@@ -968,21 +968,26 @@ fn reset_raid_status(roll: u32, no_raid: bool) -> bool {
     brain_roll_20(roll) && no_raid
 }
 
-/// `SetHiddenState.create(15, 3)`: HIDE длится 15 секунд (300 тиков).
+/// `SetHiddenState.create(15, 3)`: HIDE длится 15 секунд (300 тиков),
+/// укрытие считается достигнутым ближе 3 блоков.
+const HIDDEN_STATE_TICKS: i64 = 300;
+const HIDDEN_STATE_CLOSE_ENOUGH: f64 = 3.0;
+
+/// `SetHiddenState`: `HEARD_BELL_TIME + 300 <= gameTime`.
 fn bell_hide_until(now: i64) -> i64 {
-    now + 300
+    now + HIDDEN_STATE_TICKS
 }
 
-/// `SetHiddenState`: после окна HIDE память `HIDING_PLACE` очищается и
-/// активность возвращается расписанию.
+/// `SetHiddenState`: после окна HIDE память `HIDING_PLACE`/`HEARD_BELL_TIME`
+/// очищается и активность возвращается расписанию.
 fn hidden_state_expired(until: i64, now: i64) -> bool {
     until != 0 && now >= until
 }
 
-/// `SetHiddenState.create(15, 3)`: пока счётчик `<= 3`, HIDE держится; на
-/// четвёртом тике рядом с укрытием поведение завершает укрытие.
-fn hidden_counter_active(counter: i32) -> bool {
-    counter <= 3
+/// `SetHiddenState`: `counter > 300 || HEARD_BELL_TIME + 300 <= now` —
+/// счётчик растёт только рядом с укрытием, поэтому выход по времени.
+fn hidden_state_should_end(counter: i32, until: i64, now: i64) -> bool {
+    i64::from(counter) > HIDDEN_STATE_TICKS || hidden_state_expired(until, now)
 }
 
 /// `LocateHidingPlace`: `PoiManager.find(…, closeEnough + 1, …)`.
@@ -3461,18 +3466,18 @@ impl PlayPlan {
         {
             return Some(step);
         }
-        // `ReactToBell`: звон без рейда — HIDE на 300 тиков, а `SetHiddenState`
-        // завершает укрытие после 4 тиков рядом с `HIDING_PLACE`.
+        // `ReactToBell`: звон без рейда — HIDE на 300 тиков; `SetHiddenState`
+        // выходит по `counter > 300 || HEARD_BELL_TIME + 300 <= now`, счётчик
+        // растёт только когда укрытие ближе 3 блоков.
         if v.raid_phase == RaidPhase::None && v.bell_hide_until != 0 {
-            let timed_out = hidden_state_expired(v.bell_hide_until, now);
-            if hidden_counter_active(v.hide_counter) && !timed_out {
+            if !hidden_state_should_end(v.hide_counter, v.bell_hide_until, now) {
                 let feet = [
                     v.pos[0].floor() as i32,
                     v.pos[1].floor() as i32,
                     v.pos[2].floor() as i32,
                 ];
                 if v.hiding_place
-                    .is_some_and(|place| block_closer_than(feet, place, 15.0))
+                    .is_some_and(|place| block_closer_than(feet, place, HIDDEN_STATE_CLOSE_ENOUGH))
                 {
                     v.hide_counter += 1;
                 }
@@ -4700,7 +4705,8 @@ impl PlayPlan {
         self.emit_vibration(at, "minecraft:block_change");
     }
 
-    /// `ReactToBell`: звон колокола без активного рейда включает HIDE.
+    /// `BellBlockEntity.updateEntities`: `HEARD_BELL_TIME = gameTime` всем живым
+    /// жителям в 32 блоках; рейд проверяет уже `ReactToBell` при активации HIDE.
     pub(super) fn alert_villagers_bell(&self, bell: [i32; 3]) {
         let now = self.game_time();
         let center = [
@@ -4710,9 +4716,7 @@ impl PlayPlan {
         ];
         let mut villagers = self.sim().villagers.lock().unwrap();
         for v in villagers.values_mut() {
-            if v.trader == TraderKind::Villager
-                && v.raid_phase == RaidPhase::None
-                && bell_alert_range(v.pos, center)
+            if v.trader == TraderKind::Villager && v.health > 0.0 && bell_alert_range(v.pos, center)
             {
                 v.bell_hide_until = bell_hide_until(now);
             }
@@ -7445,12 +7449,10 @@ impl PlayPlan {
                     let phase = self.raid_phase_at(v.pos);
                     if phase != v.raid_phase {
                         v.raid_phase = phase;
-                        v.hiding_place = None;
+                        // `SetRaidStatus` меняет только активность: `HIDING_PLACE`
+                        // и `HEARD_BELL_TIME` живут до `SetHiddenState`.
                         v.move_target = None;
                         v.move_speed = 0.0;
-                        if phase == RaidPhase::None {
-                            v.bell_hide_until = 0;
-                        }
                         // `CelebrateVillagersSurvivedRaid` стартует на победе и
                         // идёт ровно 600 тиков (`canStillUse` — рейд не остановлен).
                         v.celebrate_until = if phase == RaidPhase::Victory {
@@ -7460,10 +7462,9 @@ impl PlayPlan {
                         };
                     }
                 }
-                // `ResetRaidStatus`: 1/20 при отсутствии активного рейда.
+                // `ResetRaidStatus`: 1/20 при отсутствии активного рейда —
+                // `setDefaultActivity(IDLE)` + `updateActivityFromSchedule`.
                 if reset_raid_status(rand::random(), v.raid_phase == RaidPhase::None) {
-                    v.hiding_place = None;
-                    v.bell_hide_until = 0;
                     v.move_target = None;
                     v.move_speed = 0.0;
                     v.celebrate_until = 0;
@@ -9647,13 +9648,16 @@ mod tests {
         assert!(!hidden_state_expired(300, 299));
         assert!(hidden_state_expired(300, 300));
         assert!(hidden_state_expired(300, 301));
-        // `SetHiddenState`: счётчик `<= 3` держит HIDE, на 4-м — выход.
-        assert!(hidden_counter_active(0));
-        assert!(hidden_counter_active(3));
-        assert!(!hidden_counter_active(4));
-        // Рядом с укрытием — `closerThan(..., 15.0)`, строго меньше.
-        assert!(block_closer_than([0, 64, 0], [10, 64, 10], 15.0));
-        assert!(!block_closer_than([0, 64, 0], [15, 64, 0], 15.0));
+        // `SetHiddenState`: `counter > 300 || heard + 300 <= now`.
+        assert!(!hidden_state_should_end(0, 300, 100));
+        assert!(!hidden_state_should_end(300, 300, 100));
+        assert!(hidden_state_should_end(301, 300, 100));
+        assert!(hidden_state_should_end(0, 300, 300));
+        // `SetHiddenState.create(15, 3)`: укрытие ближе 3 блоков.
+        assert!(block_closer_than([0, 64, 0], [2, 64, 2], 3.0));
+        assert!(!block_closer_than([0, 64, 0], [3, 64, 0], 3.0));
+        // 15 блоков больше не считается «рядом».
+        assert!(!block_closer_than([0, 64, 0], [10, 64, 10], 3.0));
     }
 
     #[test]
