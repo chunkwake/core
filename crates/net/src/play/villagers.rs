@@ -434,6 +434,18 @@ fn meet_approach(distance: i32) -> i32 {
     }
 }
 
+/// `SetWalkTargetFromBlockMemory(HOME, …, close 1, maxDist 150)`:
+/// 0 — у кровати, 1 — идти прямо, 2 — фолбэк-точка в сторону дома.
+fn home_approach(distance: i32) -> i32 {
+    if distance > 150 {
+        2
+    } else if distance > 1 {
+        1
+    } else {
+        0
+    }
+}
+
 /// `SetClosestHomeAsWalkTarget` extraPredicate: не больше 4 новых домов за
 /// скан; уже закэшированные пропускаются.
 fn home_cache_accepts(cached: bool, inspected: i32) -> bool {
@@ -3791,7 +3803,18 @@ impl PlayPlan {
                     self.start_villager_sleep(id, v);
                     return None;
                 }
-                self.stand_near(home, v.pos)
+                // `SetWalkTargetFromBlockMemory(HOME, speed, 1, 150, 1200)`:
+                // ближе 1 блока цель не ставится, дальше 150 — фолбэк.
+                let feet = [
+                    v.pos[0].floor() as i32,
+                    v.pos[1].floor() as i32,
+                    v.pos[2].floor() as i32,
+                ];
+                match home_approach(block_manhattan(feet, home)) {
+                    2 => self.fallback_walk_target(feet, home),
+                    1 => self.stand_near(home, v.pos),
+                    _ => None,
+                }
             }
             Goal::Meet => {
                 if let Some(step) = self.socialize_step(id, v, others, profiles, gossip) {
@@ -8524,13 +8547,18 @@ mod tests {
     }
 
     #[test]
-    fn meeting_point_approach_thresholds() {
+    fn meeting_and_home_approach_thresholds() {
         // `SetWalkTargetFromBlockMemory(MEETING_POINT, …, 6, 100, 200)`.
         assert_eq!(meet_approach(6), 0);
         assert_eq!(meet_approach(7), 1);
         assert_eq!(meet_approach(100), 1);
         assert_eq!(meet_approach(101), 2);
         assert_eq!(block_manhattan([0, 64, 0], [3, 65, 4]), 8);
+        // `SetWalkTargetFromBlockMemory(HOME, …, 1, 150, 1200)`.
+        assert_eq!(home_approach(1), 0);
+        assert_eq!(home_approach(2), 1);
+        assert_eq!(home_approach(150), 1);
+        assert_eq!(home_approach(151), 2);
     }
 
     #[test]
