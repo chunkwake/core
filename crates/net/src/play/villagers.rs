@@ -1099,6 +1099,23 @@ fn look_and_interact_near(dist2: f64, visible: bool) -> bool {
     dist2 <= 4.0 && visible
 }
 
+/// `JumpOnBed`: `remainingJumps = 3 + nextInt(4)`, 100 тиков на дорогу,
+/// кулдаун между прыжками 5.
+const JUMP_ON_BED_MIN: i32 = 3;
+const JUMP_ON_BED_ROLL: u32 = 4;
+const JUMP_ON_BED_REACH: i32 = 100;
+const JUMP_ON_BED_COOLDOWN: i32 = 5;
+
+/// `JumpOnBed.start`: `3 + nextInt(4)`.
+fn initial_bed_jumps(roll: u32) -> i32 {
+    JUMP_ON_BED_MIN + i32::try_from(roll % JUMP_ON_BED_ROLL).unwrap_or(0)
+}
+
+/// `JumpOnBed.canStillUse`: `tiredOfWalking || tiredOfJumping`.
+fn jump_on_bed_tired(on_bed: bool, reach: i32, jumps: i32) -> bool {
+    (!on_bed && reach <= 0) || (on_bed && jumps <= 0)
+}
+
 /// `JumpOnBed`: `JumpControl.jump()` ставит `setDeltaMovement(0, 0.42, 0)`,
 /// затем `LivingEntity.travel` каждый тик делает `y += vy; vy = (vy − 0.08) ·
 /// 0.98` — высота прыжка через `ticks` тиков.
@@ -1900,7 +1917,10 @@ pub struct Villager {
     pub jump_cooldown: i32,
     pub jump_phase: i32,
     pub jump_base_y: f64,
-    pub jump_deadline: i64,
+    /// `JumpOnBed.targetBed` (из `NEAREST_BED`).
+    pub jump_target: Option<[i32; 3]>,
+    /// `JumpOnBed.remainingTimeToReachBed`.
+    pub jump_reach: i32,
     pub last_bed_check: i64,
     /// `Entity.onGround`: false в прыжке.
     pub airborne: bool,
@@ -4005,7 +4025,7 @@ impl PlayPlan {
                         v.goal_timer = 0;
                     }
                     Some(IdleGoal::JumpBed) => {
-                        if let Some(step) = self.jump_on_bed_step(v) {
+                        if let Some(step) = self.jump_on_bed_step(id, v) {
                             return Some(step);
                         }
                         v.goal_timer = 0;
@@ -4048,7 +4068,7 @@ impl PlayPlan {
                     v.goal_timer = 0;
                 }
                 IdleGoal::JumpBed if v.age < 0 => {
-                    if let Some(step) = self.jump_on_bed_step(v) {
+                    if let Some(step) = self.jump_on_bed_step(id, v) {
                         return Some(step);
                     }
                     v.goal_timer = 0;
@@ -5888,17 +5908,45 @@ impl PlayPlan {
         );
     }
 
-    /// `JumpOnBed`: малыш идёт к ближайшей кровати и прыгает 3-6 раз с
-    /// паузой 5 тиков; прекращает после 100 тиков ходьбы.
-    fn jump_on_bed_step(&self, v: &mut Villager) -> Option<([f64; 3], f32)> {
-        let now = self.game_time();
+    /// `JumpOnBed`: малыш идёт к `NEAREST_BED`, прыгает `3 + nextInt(4)` раз
+    /// с кулдауном 5 тиков и бросает это после 100 тиков ходьбы.
+    fn jump_on_bed_step(&self, id: i32, v: &mut Villager) -> Option<([f64; 3], f32)> {
+        // `checkExtraStartConditions`: `Mob.isBaby() && nearBed`.
+        if v.age >= 0 {
+            return None;
+        }
+        if v.jump_target.is_none() {
+            // `start`: `targetBed = NEAREST_BED`, 100 тиков на дорогу,
+            // `remainingJumps = 3 + nextInt(4)`, `WalkTarget(bed, speed, 0)`.
+            let bed = v.nearest_bed?;
+            v.jump_target = Some(bed);
+            v.jump_reach = JUMP_ON_BED_REACH;
+            v.jump_left = initial_bed_jumps(rand::random());
+            v.jump_cooldown = 0;
+        }
+        let bed = v.jump_target?;
+        // `canStillUse`: цель всё ещё `#minecraft:beds`.
+        if !self.jumpable_bed_at(bed) {
+            self.stop_jump_on_bed(id, v);
+            return None;
+        }
+        let on_bed = self.on_or_over_bed(v.pos);
+        // `tiredOfWalking` / `tiredOfJumping`.
+        if jump_on_bed_tired(on_bed, v.jump_reach, v.jump_left) {
+            self.stop_jump_on_bed(id, v);
+            return None;
+        }
+        // `tick`: на кровати кулдаун тикает и во время прыжка (5 тиков от
+        // `JumpControl.jump()`); `onOrOverBed` истинно, пока под ногами кровать.
+        if on_bed && v.jump_cooldown > 0 {
+            v.jump_cooldown -= 1;
+        }
         if v.jump_phase > 0 {
             // Тик прыжка: `LivingEntity.travel` — смещение и гравитация.
             v.jump_phase += 1;
             if v.jump_phase >= bed_jump_land_tick() {
                 v.pos[1] = v.jump_base_y;
                 v.jump_phase = 0;
-                v.jump_cooldown = 5;
                 v.airborne = false;
             } else {
                 v.pos[1] = v.jump_base_y + bed_jump_offset(v.jump_phase);
@@ -5906,55 +5954,97 @@ impl PlayPlan {
             }
             return Some((v.pos, v.yaw));
         }
-        if v.jump_cooldown > 0 {
-            v.jump_cooldown -= 1;
-            v.airborne = false;
+        if on_bed {
+            if v.jump_cooldown > 0 || !self.on_bed_surface(v.pos) {
+                return Some((v.pos, v.yaw));
+            }
+            // `JumpControl.jump()`: `remainingJumps--`, `cooldown = 5`.
+            v.jump_left -= 1;
+            v.jump_cooldown = JUMP_ON_BED_COOLDOWN;
+            v.jump_base_y = v.pos[1];
+            v.jump_phase = 1;
+            v.pos[1] = v.jump_base_y + bed_jump_offset(1);
+            v.airborne = true;
             return Some((v.pos, v.yaw));
         }
-        let bed = v.nearest_bed?;
-        if v.jump_left == 0 {
-            v.jump_left = 3 + i32::try_from(rand::random::<u32>() % 4).unwrap_or(0);
-        }
-        let state = self.block(bed)?;
-        if !self.state_name(state).ends_with("_bed") {
-            v.nearest_bed = None;
-            return None;
-        }
+        // `!onOrOverBed`: `remainingTimeToReachBed--` и шаг к кровати
+        // (`WalkTarget(bed, speed, close 0)`).
+        v.jump_reach -= 1;
         let center = [bed[0] as f64 + 0.5, bed[1] as f64, bed[2] as f64 + 0.5];
         let xz = ((v.pos[0] - center[0]).powi(2) + (v.pos[2] - center[2]).powi(2)).sqrt();
-        if xz > 2.0 {
-            if v.jump_deadline == 0 {
-                v.jump_deadline = now + 100;
-            }
-            if now > v.jump_deadline {
-                v.jump_deadline = 0;
-                v.nearest_bed = None;
-                return None;
-            }
-            return self.walk_step(v, [center[0], v.pos[1], center[2]], 0.14);
-        }
-        // Забираемся на поверхность кровати (0.5625 блока).
-        if v.pos[1] < center[1] + 0.5 {
+        // В нашей ходьбе кровать непроходима: у самой цели поднимаемся на
+        // поверхность, как это делает pathfinder ванили.
+        if xz <= 0.85 {
             v.pos = [center[0], center[1] + 0.5625, center[2]];
-            v.jump_deadline = 0;
             v.airborne = false;
             return Some((v.pos, v.yaw));
         }
-        if v.jump_left <= 0 {
+        self.walk_step(v, [center[0], v.pos[1], center[2]], 0.5)
+    }
+
+    /// `JumpOnBed.stop`: сбросить цель и счётчики; в симуляции без физики
+    /// ещё и сойти с кровати на свободное место.
+    fn stop_jump_on_bed(&self, id: i32, v: &mut Villager) {
+        if v.jump_phase > 0 {
+            v.pos[1] = v.jump_base_y;
+            v.jump_phase = 0;
+            v.airborne = false;
+        }
+        if self.on_or_over_bed(v.pos) {
+            let feet = [
+                v.pos[0].floor() as i32,
+                v.pos[1].floor() as i32,
+                v.pos[2].floor() as i32,
+            ];
+            let bed = if self.jumpable_bed_at(feet) {
+                feet
+            } else {
+                [feet[0], feet[1] - 1, feet[2]]
+            };
             if let Some(pos) = self.find_stand_up(bed, v.yaw, -1, &[]) {
                 v.pos = pos;
+            } else if let Some(pos) = self.stand_near(bed, v.pos) {
+                v.pos = pos;
             }
-            v.nearest_bed = None;
-            v.airborne = false;
-            return Some((v.pos, v.yaw));
+            v.sent_pos = play::quantize(v.pos);
+            self.hub.send(
+                None,
+                play::teleport_entity(self.ids.teleport_entity, id, v.pos, v.yaw, 0.0, true),
+            );
         }
-        v.jump_left -= 1;
-        v.jump_base_y = v.pos[1];
-        // `jump()` срабатывает в текущем тике: сразу +0.42 по Y.
-        v.jump_phase = 1;
-        v.pos[1] = v.jump_base_y + bed_jump_offset(1);
-        v.airborne = true;
-        Some((v.pos, v.yaw))
+        v.jump_target = None;
+        v.jump_reach = 0;
+        v.jump_left = 0;
+        v.jump_cooldown = 0;
+        v.move_target = None;
+        v.move_speed = 0.0;
+    }
+
+    /// `JumpOnBed.isJumpable`: блок в
+    /// `#minecraft:villager_babies_can_jump_on_bed` (`#minecraft:beds`).
+    fn jumpable_bed_at(&self, p: [i32; 3]) -> bool {
+        self.block(p)
+            .is_some_and(|s| self.state_name(s).ends_with("_bed"))
+    }
+
+    /// `JumpOnBed.onOrOverBed`: блок ног или блок под ногами — кровать.
+    fn on_or_over_bed(&self, pos: [f64; 3]) -> bool {
+        let feet = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        self.jumpable_bed_at(feet) || self.jumpable_bed_at([feet[0], feet[1] - 1, feet[2]])
+    }
+
+    /// `JumpOnBed.onBedSurface`: блок ног — кровать.
+    fn on_bed_surface(&self, pos: [f64; 3]) -> bool {
+        let feet = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        self.jumpable_bed_at(feet)
     }
 
     /// `PlayTagWithOtherKids`: раз в 10 тиков малыш либо убегает от того,
@@ -7005,7 +7095,8 @@ impl PlayPlan {
             jump_cooldown: 0,
             jump_phase: 0,
             jump_base_y: 0.0,
-            jump_deadline: 0,
+            jump_target: None,
+            jump_reach: 0,
             last_bed_check: 0,
             airborne: false,
             farm_target: None,
@@ -8532,7 +8623,8 @@ impl PlayPlan {
             jump_cooldown: 0,
             jump_phase: 0,
             jump_base_y: 0.0,
-            jump_deadline: 0,
+            jump_target: None,
+            jump_reach: 0,
             last_bed_check: 0,
             airborne: false,
             farm_target: None,
@@ -8957,7 +9049,8 @@ mod tests {
             jump_cooldown: 0,
             jump_phase: 0,
             jump_base_y: 0.0,
-            jump_deadline: 0,
+            jump_target: None,
+            jump_reach: 0,
             last_bed_check: 0,
             airborne: false,
             farm_target: None,
@@ -9488,6 +9581,23 @@ mod tests {
         assert!(bed_jump_offset(11) > 0.0);
         assert!(bed_jump_offset(12) <= 0.0);
         assert_eq!(bed_jump_land_tick(), 12);
+    }
+
+    #[test]
+    fn jump_on_bed_counts_reach_and_cooldown_match_vanilla() {
+        // `start`: `remainingJumps = 3 + nextInt(4)`, `reach = 100`.
+        assert_eq!(initial_bed_jumps(0), 3);
+        assert_eq!(initial_bed_jumps(3), 6);
+        assert_eq!(initial_bed_jumps(4), 3);
+        assert_eq!(JUMP_ON_BED_REACH, 100);
+        // `JumpControl.jump()` ставит `remainingCooldownUntilNextJump = 5`.
+        assert_eq!(JUMP_ON_BED_COOLDOWN, 5);
+        // `tiredOfWalking` — не на кровати и таймер кончился.
+        assert!(jump_on_bed_tired(false, 0, 5));
+        assert!(!jump_on_bed_tired(false, 1, 0));
+        // `tiredOfJumping` — на кровати и прыжки кончились.
+        assert!(jump_on_bed_tired(true, 0, 0));
+        assert!(!jump_on_bed_tired(true, 100, 1));
     }
 
     #[test]
