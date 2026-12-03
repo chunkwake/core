@@ -339,6 +339,11 @@ fn next_poi_scan(now: i64, roll: u32) -> i64 {
     now + 20 + i64::from(roll % 20)
 }
 
+/// `AcquirePoi`: первый скан откладывается на 0..19 тиков (`lastCheck == 0`).
+fn first_poi_scan(now: i64, roll: u32) -> i64 {
+    now + i64::from(roll % 20)
+}
+
 /// `AcquirePoi$JitteredLinearRetry`: задержка растёт на 40..79 (до 400),
 /// запись живёт 400 тиков с последней попытки.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1709,7 +1714,7 @@ pub struct Villager {
     pub no_ai: bool,
     /// Счётчик прогулки в `idle`.
     pub wander_timer: i32,
-    /// Когда последний раз искали кровать.
+    /// `AcquirePoi(HOME)`: тик следующего поиска кровати (0 — ещё не было).
     pub last_home_check: i64,
     /// `LivingEntity.sleepingPos`: кровать, на которой спит житель.
     pub sleeping: Option<[i32; 3]>,
@@ -2698,44 +2703,49 @@ impl PlayPlan {
         }
     }
 
-    /// `AcquirePoi` (`MemoryModuleType.HOME`): свободная кровать в 48 блоках.
-    /// `ValidateNearbyPoi`: дальше 16 — не трогаем, исчезла/занята — стираем.
-    fn update_villager_home(&self, id: i32, v: &mut Villager, villagers_pos: &[[f64; 3]]) {
-        if let Some(home) = v.home {
-            let dist = crate::mobs::dist2(v.pos, Self::poi_center(home));
-            // `closerToCenterThan(position, 16.0)` — строго меньше.
-            if dist >= 16.0 * 16.0 {
-                return;
-            }
-            let state = self.block(home);
-            let exists =
-                state.and_then(|s| poi::of_block(self.state_name(s))) == Some("minecraft:home");
-            let occupied =
-                state.is_some_and(|s| self.survival.placement.prop(s, "occupied") == Some("true"));
-            // Позиции жителей собирает вызывающий код под уже взятым
-            // `villagers`-lock: повторный `lock()` здесь — deadlock.
-            let sleeper = villagers_pos
+    /// `ValidateNearbyPoi(HOME)` (core-пакет, каждый тик): дальше 16 — не
+    /// трогаем; POI исчез — стираем (без `release`); занятая кровать без
+    /// спящего жителя — стираем и освобождаем.
+    fn validate_villager_home(&self, v: &mut Villager, villagers_pos: &[[f64; 3]]) {
+        let Some(home) = v.home else {
+            return;
+        };
+        let dist = crate::mobs::dist2(v.pos, Self::poi_center(home));
+        // `closerToCenterThan(position, 16.0)` — строго меньше.
+        if dist >= 16.0 * 16.0 {
+            return;
+        }
+        let state = self.block(home);
+        let exists =
+            state.and_then(|s| poi::of_block(self.state_name(s))) == Some("minecraft:home");
+        let occupied =
+            state.is_some_and(|s| self.survival.placement.prop(s, "occupied") == Some("true"));
+        // `bedIsOccupiedByVillager` нужен только для занятой кровати, когда
+        // сам житель не спит; позиции собраны под уже взятым lock.
+        let sleeper = occupied
+            && v.sleeping.is_none()
+            && villagers_pos
                 .iter()
                 .any(|pos| villager_touches_block(*pos, home));
-            let action = validate_poi(dist, exists, occupied, v.sleeping.is_some(), sleeper);
-            if action == PoiValidation::Keep {
-                return;
-            }
-            // `release` только для занятой кровати без спящего жителя;
-            // исчезнувший POI освобождается при изменении блока.
-            if action == PoiValidation::EraseAndRelease {
-                self.release_poi(home);
-            }
-            v.home = None;
+        let action = validate_poi(dist, exists, occupied, v.sleeping.is_some(), sleeper);
+        if action == PoiValidation::Keep {
+            return;
         }
+        if action == PoiValidation::EraseAndRelease {
+            self.release_poi(home);
+        }
+        v.home = None;
+    }
+
+    /// `AcquirePoi(HOME, …, requiresFreeTicket = false)`: свободная кровать в
+    /// 48 блоках, до 5 кандидатов, `Optional.of((byte)14)` при занятии.
+    fn acquire_villager_home(&self, id: i32, v: &mut Villager) {
         let types = std::collections::HashSet::from(["minecraft:home".to_owned()]);
         let origin = [
             v.pos[0].floor() as i32,
             v.pos[1].floor() as i32,
             v.pos[2].floor() as i32,
         ];
-        // `AcquirePoi(HOME, …, requiresFreeTicket = false)`: до 5 ближайших
-        // свободных кроватей, достижимость через `findPathToPois`.
         let now = self.game_time();
         v.failed_homes.retain(|_, until| *until > now);
         let mut checked = 0;
@@ -6928,7 +6938,7 @@ impl PlayPlan {
             if v.trader == TraderKind::Villager {
                 if v.last_job_check == 0 {
                     // `AcquirePoi`: первый скан откладывается на 0..19 тиков.
-                    v.last_job_check = next_poi_scan(now, rand::random());
+                    v.last_job_check = first_poi_scan(now, rand::random());
                 } else if now >= v.last_job_check {
                     v.last_job_check = next_poi_scan(now, rand::random());
                     if let Some(change) = self.update_villager_job(id, v) {
@@ -7080,9 +7090,16 @@ impl PlayPlan {
             }
             if v.trader == TraderKind::Villager && !v.no_ai {
                 self.validate_meeting_poi(v);
-                if now - v.last_home_check >= 100 {
-                    v.last_home_check = now;
-                    self.update_villager_home(id, v, &villager_pos);
+                // `ValidateNearbyPoi(HOME)` — каждый тик.
+                self.validate_villager_home(v, &villager_pos);
+                // `AcquirePoi(HOME)`: первый скан 0..19, затем 20..39 тиков.
+                if v.home.is_none() {
+                    if v.last_home_check == 0 {
+                        v.last_home_check = first_poi_scan(now, rand::random());
+                    } else if now >= v.last_home_check {
+                        v.last_home_check = next_poi_scan(now, rand::random());
+                        self.acquire_villager_home(id, v);
+                    }
                 }
                 let bed_gone = v.sleeping.is_some_and(|bed| {
                     self.block(bed)
@@ -8524,6 +8541,10 @@ mod tests {
         assert_eq!(next_poi_scan(100, 0), 120);
         assert_eq!(next_poi_scan(100, 19), 139);
         assert_eq!(next_poi_scan(100, 20), 120);
+        // Первый скан — 0..19 тиков, затем 20..39.
+        assert_eq!(first_poi_scan(100, 0), 100);
+        assert_eq!(first_poi_scan(100, 19), 119);
+        assert_eq!(first_poi_scan(100, 20), 100);
     }
 
     #[test]
