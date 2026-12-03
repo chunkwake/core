@@ -280,22 +280,30 @@ fn poi_walk_params(
     None
 }
 
+/// `DefaultRandomPos.getPosTowards`: радиусы по поведению —
+/// `SetWalkTargetFromBlockMemory` 15×7, `MoveToTargetSink.tryComputePath` 10×7.
+fn fallback_radius(poi: bool) -> (i32, i32) {
+    if poi { (15, 7) } else { (10, 7) }
+}
+
 /// `DefaultRandomPos.getPosTowards`: до 1000 случайных точек в конусе
-/// (±15 по XZ, ±7 по Y) в направлении цели; берётся ближайшая к цели
-/// проходимая точка, которая ближе текущей.
+/// (±half_xz по XZ, ±half_y по Y) в направлении цели; берётся ближайшая к
+/// цели проходимая точка, которая ближе текущей.
 fn fallback_towards(
     pos: [i32; 3],
     target: [i32; 3],
     passable: impl Fn([i32; 3]) -> bool,
     mut rng: impl FnMut() -> f64,
+    half_xz: i32,
+    half_y: i32,
 ) -> Option<[f64; 3]> {
     let (tx, tz) = (target[0] - pos[0], target[2] - pos[2]);
     let current = i64::from(tx) * i64::from(tx) + i64::from(tz) * i64::from(tz);
     let mut best: Option<([i32; 3], i64)> = None;
     for _ in 0..1000 {
-        let ox = (rng() * 31.0) as i32 - 15;
-        let oy = (rng() * 15.0) as i32 - 7;
-        let oz = (rng() * 31.0) as i32 - 15;
+        let ox = (rng() * f64::from(2 * half_xz + 1)) as i32 - half_xz;
+        let oy = (rng() * f64::from(2 * half_y + 1)) as i32 - half_y;
+        let oz = (rng() * f64::from(2 * half_xz + 1)) as i32 - half_xz;
         // Впереди цели, а не позади неё.
         if ox * tx + oz * tz < 0 {
             continue;
@@ -2535,9 +2543,18 @@ impl PlayPlan {
         }
     }
 
-    /// Случайная точка в направлении цели для `SetWalkTargetFromBlockMemory`.
+    /// Случайная точка в направлении цели для `SetWalkTargetFromBlockMemory`
+    /// (`getPosTowards(15, 7, …)`).
     fn fallback_walk_target(&self, pos: [i32; 3], target: [i32; 3]) -> Option<[f64; 3]> {
-        fallback_towards(pos, target, |p| self.nav_passable(p), rand::random)
+        let (xz, y) = fallback_radius(true);
+        fallback_towards(pos, target, |p| self.nav_passable(p), rand::random, xz, y)
+    }
+
+    /// `MoveToTargetSink.tryComputePath`: при отсутствии пути — точка
+    /// `getPosTowards(10, 7, …)` (радиус меньше, чем у POI-поведений).
+    fn sink_fallback_walk_target(&self, pos: [i32; 3], target: [i32; 3]) -> Option<[f64; 3]> {
+        let (xz, y) = fallback_radius(false);
+        fallback_towards(pos, target, |p| self.nav_passable(p), rand::random, xz, y)
     }
 
     /// `SetWalkTargetFromBlockMemory`: по таймауту освобождаются рабочая
@@ -3414,7 +3431,14 @@ impl PlayPlan {
                     // освобождается сразу, без случайного обхода.
                     self.forget_unreachable(id, v, cell);
                 } else if far {
-                    if let Some(step) = self.fallback_walk_target(feet, cell) {
+                    // `SetWalkTargetFromBlockMemory` — 15×7, generic
+                    // `MoveToTargetSink.tryComputePath` — 10×7.
+                    let fallback = if params.is_some() {
+                        self.fallback_walk_target(feet, cell)
+                    } else {
+                        self.sink_fallback_walk_target(feet, cell)
+                    };
+                    if let Some(step) = fallback {
                         v.move_target = Some(step);
                         v.cant_reach_since = 0;
                         v.cant_reach_target = None;
@@ -9487,14 +9511,20 @@ mod tests {
             i += 1;
             v
         };
-        let p = fallback_towards([0, 0, 0], target, passable, &mut rng).unwrap();
+        let p = fallback_towards([0, 0, 0], target, passable, &mut rng, 15, 7).unwrap();
         assert_eq!(p, [5.5, 0.0, 0.5]);
         // Точки позади цели не выбираются.
         assert_eq!(
-            fallback_towards([0, 0, 0], [-10, 0, 0], passable, || 0.5),
+            fallback_towards([0, 0, 0], [-10, 0, 0], passable, || 0.5, 15, 7),
             None
         );
-        assert_eq!(fallback_towards([0, 0, 0], target, |_| false, || 0.5), None);
+        assert_eq!(
+            fallback_towards([0, 0, 0], target, |_| false, || 0.5, 15, 7),
+            None
+        );
+        // `SetWalkTargetFromBlockMemory` 15×7, `MoveToTargetSink` 10×7.
+        assert_eq!(fallback_radius(true), (15, 7));
+        assert_eq!(fallback_radius(false), (10, 7));
     }
 
     #[test]
