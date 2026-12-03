@@ -78,6 +78,8 @@ pub struct TradeSetDef {
 pub struct Trades {
     /// `(профессия без "minecraft:", уровень) -> набор`.
     pub sets: HashMap<(String, i32), TradeSetDef>,
+    /// `TradeSet` по полному id без неймспейса (`wandering_trader/buying`).
+    pub named_sets: HashMap<String, TradeSetDef>,
     /// `id` сделки (`minecraft:farmer/1/wheat_emerald`) -> описание.
     pub defs: HashMap<String, TradeDef>,
     /// Теги зачарований (`minecraft:tradeable` и т.п.).
@@ -88,12 +90,18 @@ impl Trades {
     pub fn set(&self, profession: &str, level: i32) -> Option<&TradeSetDef> {
         self.sets.get(&(profession.to_owned(), level))
     }
+
+    /// `TradeSets.<NAME>`: набор по полному id (`wandering_trader/common`).
+    pub fn named_set(&self, id: &str) -> Option<&TradeSetDef> {
+        self.named_sets.get(id)
+    }
 }
 
 pub fn load(root: &Path) -> Result<Trades, DataError> {
     let enchant_tags = load_tags(root, "enchantment");
     let mut trades = Trades {
         sets: HashMap::new(),
+        named_sets: HashMap::new(),
         defs: HashMap::new(),
         enchant_tags,
     };
@@ -107,18 +115,6 @@ pub fn load(root: &Path) -> Result<Trades, DataError> {
     // Наборы уровней.
     let tags = load_tags(root, "villager_trade");
     for (path, json) in walk_json(&root.join("data/minecraft/trade_set"))? {
-        let (profession, level) = match path.split_once('/') {
-            Some((prof, file)) => {
-                let level = file
-                    .strip_prefix("level_")
-                    .and_then(|n| n.parse::<i32>().ok());
-                match level {
-                    Some(level) => (prof.to_owned(), level),
-                    None => continue,
-                }
-            }
-            None => continue,
-        };
         let amount = json.get("amount").and_then(Value::as_i64).unwrap_or(1) as i32;
         let allow_duplicates = json
             .get("allow_duplicates")
@@ -136,14 +132,23 @@ pub fn load(root: &Path) -> Result<Trades, DataError> {
                 .collect(),
             _ => Vec::new(),
         };
-        trades.sets.insert(
-            (profession, level),
-            TradeSetDef {
-                amount: amount.max(0),
-                trades: list,
-                allow_duplicates,
-            },
-        );
+        let set = TradeSetDef {
+            amount: amount.max(0),
+            trades: list,
+            allow_duplicates,
+        };
+        // `TradeSets.<NAME>` доступен по полному id (`wandering_trader/...`).
+        trades.named_sets.insert(path.clone(), set.clone());
+        let Some((profession, file)) = path.split_once('/') else {
+            continue;
+        };
+        let Some(level) = file
+            .strip_prefix("level_")
+            .and_then(|n| n.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        trades.sets.insert((profession.to_owned(), level), set);
     }
     Ok(trades)
 }
@@ -436,6 +441,47 @@ mod tests {
         assert_eq!(map.search_radius, 100);
         assert!(!def.unsupported);
         assert_eq!(def.additional.unwrap().id, "minecraft:compass");
+    }
+
+    #[test]
+    fn named_trade_sets_load_by_full_id() {
+        let root = std::env::temp_dir().join(format!("chunkwake-trades-{}", std::process::id()));
+        let write = |rel: &str, json: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, json).unwrap();
+        };
+        write(
+            "data/minecraft/trade_set/wandering_trader/buying.json",
+            r##"{"amount": 2, "trades": "#minecraft:wandering_trader/buying"}"##,
+        );
+        write(
+            "data/minecraft/trade_set/farmer/level_1.json",
+            r#"{"amount": 2, "trades": ["minecraft:farmer/x"]}"#,
+        );
+        write(
+            "data/minecraft/tags/villager_trade/wandering_trader/buying.json",
+            r#"{"values": ["minecraft:wandering_trader/water_bottle_emerald"]}"#,
+        );
+        write(
+            "data/minecraft/villager_trade/wandering_trader/water_bottle_emerald.json",
+            r#"{"wants": {"id": "minecraft:water_bottle"}, "gives": {"id": "minecraft:emerald"}, "max_uses": 2, "reputation_discount": 0.05}"#,
+        );
+        let trades = load(&root).unwrap();
+        let set = trades.named_set("wandering_trader/buying").unwrap();
+        assert_eq!(set.amount, 2);
+        assert_eq!(
+            set.trades,
+            vec!["minecraft:wandering_trader/water_bottle_emerald".to_owned()]
+        );
+        assert_eq!(trades.set("farmer", 1).unwrap().amount, 2);
+        let def = trades
+            .defs
+            .get("minecraft:wandering_trader/water_bottle_emerald")
+            .unwrap();
+        assert_eq!(def.max_uses, 2);
+        assert_eq!(def.price_mul, 0.05);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -1935,7 +1935,7 @@ impl PlayPlan {
             return Vec::new();
         }
         if profession == "minecraft:wandering_trader" {
-            return self.wandering_offers();
+            return self.wandering_offers(kind, origin);
         }
         self.offers_for_levels(profession, 1, level.max(1), kind, origin)
     }
@@ -1970,6 +1970,17 @@ impl PlayPlan {
         let Some(set) = self.survival.trades.set(short, level) else {
             return Vec::new();
         };
+        self.offers_from_set(set, kind, origin)
+    }
+
+    /// `addOffersFromTradeSet`: до `amount` случайных сделок из набора
+    /// (`tryAcquireTrade`: пустой оффер не добавляется и убирается из пула).
+    fn offers_from_set(
+        &self,
+        set: &chunkwake_data::trades::TradeSetDef,
+        kind: &str,
+        origin: [f64; 3],
+    ) -> Vec<Offer> {
         let allowed: Vec<&String> = set
             .trades
             .iter()
@@ -6223,83 +6234,20 @@ impl PlayPlan {
         self.survival.villager_types.get(name).copied().unwrap_or(0)
     }
 
-    /// Сделки странствующего торговца (`TradeSets.WANDERING_TRADER_*`):
-    /// 2 покупки, 5 обычных и 2 редких, каждый раз случайная выборка.
-    fn wandering_offers(&self) -> Vec<Offer> {
-        // (цена, товар) для покупки у игрока: `wants` → `gives`.
-        const BUYING: &[(&str, i32, &str, i32, i32)] = &[
-            ("minecraft:water_bottle", 1, "minecraft:emerald", 1, 2),
-            ("minecraft:water_bucket", 1, "minecraft:emerald", 2, 2),
-            ("minecraft:milk_bucket", 1, "minecraft:emerald", 2, 2),
-            (
-                "minecraft:fermented_spider_eye",
-                1,
-                "minecraft:emerald",
-                3,
-                2,
-            ),
-            ("minecraft:baked_potato", 4, "minecraft:emerald", 1, 2),
-            ("minecraft:hay_block", 1, "minecraft:emerald", 1, 2),
-        ];
-        const COMMON: &[(&str, i32, &str, i32, i32)] = &[
-            ("minecraft:emerald", 1, "minecraft:white_dye", 3, 12),
-            ("minecraft:emerald", 1, "minecraft:orange_dye", 3, 12),
-            ("minecraft:emerald", 1, "minecraft:blue_dye", 3, 12),
-            ("minecraft:emerald", 1, "minecraft:red_dye", 3, 12),
-            ("minecraft:emerald", 1, "minecraft:glowstone", 1, 12),
-            ("minecraft:emerald", 1, "minecraft:sea_pickle", 1, 12),
-            ("minecraft:emerald", 1, "minecraft:slime_ball", 1, 12),
-            ("minecraft:emerald", 1, "minecraft:sugar_cane", 1, 12),
-            ("minecraft:emerald", 1, "minecraft:pumpkin", 1, 12),
-            ("minecraft:emerald", 1, "minecraft:kelp", 1, 12),
-            ("minecraft:emerald", 1, "minecraft:cactus", 1, 12),
-            ("minecraft:emerald", 1, "minecraft:sand", 8, 12),
-            ("minecraft:emerald", 1, "minecraft:fern", 1, 12),
-            ("minecraft:emerald", 1, "minecraft:oak_sapling", 1, 12),
-        ];
-        const UNCOMMON: &[(&str, i32, &str, i32, i32)] = &[
-            ("minecraft:emerald", 1, "minecraft:packed_ice", 1, 6),
-            ("minecraft:emerald", 1, "minecraft:blue_ice", 1, 6),
-            ("minecraft:emerald", 1, "minecraft:gunpowder", 4, 2),
-            ("minecraft:emerald", 1, "minecraft:podzol", 3, 6),
-            ("minecraft:emerald", 1, "minecraft:oak_log", 8, 12),
-            ("minecraft:emerald", 1, "minecraft:birch_log", 8, 12),
-            ("minecraft:emerald", 1, "minecraft:acacia_log", 8, 12),
-            ("minecraft:emerald", 5, "minecraft:nautilus_shell", 1, 5),
-            ("minecraft:emerald", 1, "minecraft:name_tag", 1, 5),
-        ];
-        let item = |n: &str| self.item_id(n);
+    /// `WanderingTrader.updateTrades`: `WANDERING_TRADER_BUYING`,
+    /// `WANDERING_TRADER_UNCOMMON`, `WANDERING_TRADER_COMMON` из данных
+    /// (2/2/5 сделок, без повторов внутри набора).
+    fn wandering_offers(&self, kind: &str, origin: [f64; 3]) -> Vec<Offer> {
         let mut out = Vec::new();
-        let mut add = |table: &[(&str, i32, &str, i32, i32)], amount: usize| {
-            let mut picks: Vec<usize> = (0..table.len()).collect();
-            for i in (1..picks.len()).rev() {
-                let j = rand::random::<usize>() % (i + 1);
-                picks.swap(i, j);
+        for id in [
+            "wandering_trader/buying",
+            "wandering_trader/uncommon",
+            "wandering_trader/common",
+        ] {
+            if let Some(set) = self.survival.trades.named_set(id) {
+                out.extend(self.offers_from_set(set, kind, origin));
             }
-            for &k in picks.iter().take(amount) {
-                let (buy_name, buy_count, sell_name, sell_count, max_uses) = table[k];
-                let (Some(buy), Some(sell)) = (item(buy_name), item(sell_name)) else {
-                    continue;
-                };
-                out.push(Offer {
-                    buy: (buy, buy_count),
-                    buy_b: None,
-                    sell: Stack::new(sell, sell_count),
-                    uses: 0,
-                    max_uses,
-                    xp: 0,
-                    price_mul: 0.05,
-                    demand: 0,
-                    special_price: 0,
-                    max_stack: self.max_stack(buy).max(1),
-                    reward_exp: true,
-                    ignore_discounts: false,
-                });
-            }
-        };
-        add(BUYING, 2);
-        add(UNCOMMON, 2);
-        add(COMMON, 5);
+        }
         out
     }
 
