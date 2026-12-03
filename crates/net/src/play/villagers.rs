@@ -1459,6 +1459,29 @@ impl Offer {
         }
     }
 
+    /// `MerchantOffer.take`: списывает цену A (`getModifiedCostCount`) и B
+    /// (сырое количество `ItemCost.count()`); `false` — стеков не хватает.
+    pub(super) fn take(&self, a: &mut Slot, b: &mut Slot) -> bool {
+        if !self.satisfied(*a, *b) {
+            return false;
+        }
+        let shrink = |slot: &mut Slot, item: i32, count: i32| {
+            if let Some(s) = slot
+                && s.item == item
+            {
+                s.count -= count;
+                if s.count <= 0 {
+                    *slot = None;
+                }
+            }
+        };
+        shrink(a, self.buy.0, self.price());
+        if let Some((item, count)) = self.buy_b {
+            shrink(b, item, count);
+        }
+        true
+    }
+
     pub(super) fn price(&self) -> i32 {
         // `MerchantOffer.getModifiedCostCount`: base + demand + specialPrice,
         // clamp(1..=предмет.getMaxStackSize()).
@@ -1484,6 +1507,15 @@ impl Offer {
             self.special_price -= reduction.max(1);
         }
     }
+}
+
+/// `MerchantOffers.getRecipeFor`: подсказка `selectionHint > 0` проверяется
+/// только сама (без fallback), иначе — первая подходящая сделка.
+fn merchant_recipe_for(offers: &[Offer], a: Slot, b: Slot, hint: usize) -> Option<usize> {
+    if hint > 0 && hint < offers.len() {
+        return offers.get(hint).filter(|o| o.satisfied(a, b)).map(|_| hint);
+    }
+    offers.iter().position(|o| o.satisfied(a, b))
 }
 
 #[derive(Clone, Debug)]
@@ -1527,6 +1559,9 @@ pub struct Villager {
     pub gossips: BTreeMap<u128, [i32; 5]>,
     /// `lastGossipDecayTime`.
     pub last_gossip_decay: i64,
+    /// `Villager.lastTradedPlayer`: TRADE-слух и event 14 в следующем
+    /// `customServerAiStep` (не сохраняется в NBT).
+    pub last_traded_player: Option<Uuid>,
     /// `LivingEntity.health`.
     pub health: f32,
     /// `LivingEntity.activeEffects` (из торговли — `regeneration`).
@@ -6317,6 +6352,7 @@ impl PlayPlan {
             gift_wait: None,
             gossips: BTreeMap::new(),
             last_gossip_decay: 0,
+            last_traded_player: None,
             health: 20.0,
             effects: Vec::new(),
             activity: Activity::Idle,
@@ -6649,6 +6685,8 @@ impl PlayPlan {
         let mut gifts: Vec<([f64; 3], [f64; 3], String, bool)> = Vec::new();
         let mut golem_checks: Vec<(i32, usize)> = Vec::new();
         let mut zombie_hits: Vec<(i32, f32, Uuid, crate::mobs::Species, [f64; 3])> = Vec::new();
+        // `Villager.customServerAiStep`: event 14 после `broadcastEntityEvent`.
+        let mut trade_events: Vec<i32> = Vec::new();
         for id in ids {
             let mut villagers = self.sim().villagers.lock().unwrap();
             // `ValidateNearbyPoi.bedIsOccupiedByVillager`: AABB любого жителя
@@ -6700,6 +6738,12 @@ impl PlayPlan {
                 self.tick_villager_effects(v);
             }
             v.maybe_decay_gossip(now);
+            // `Villager.customServerAiStep`: `lastTradedPlayer` -> TRADE (+2)
+            // и `broadcastEntityEvent(14)`, затем сброс.
+            if let Some(p) = v.last_traded_player.take() {
+                v.add_gossip(p.as_u128(), GossipType::Trading, 2);
+                trade_events.push(id);
+            }
             // `Mob.baseTick`: `random(1000) < ambientSoundTime++`;
             // `Villager.getAmbientSound` — ничего во сне,
             // `entity.villager.trade` при торговле, иначе ambient.
@@ -6980,6 +7024,10 @@ impl PlayPlan {
                     }
                 }
             }
+        }
+        for id in trade_events {
+            self.hub
+                .send(None, inv::entity_event(self.ids.entity_event, id, 14));
         }
         for (id, damage, uuid, species, pos) in zombie_hits {
             self.hurt_villager_by_mob(id, damage, uuid, species, pos);
@@ -7429,20 +7477,23 @@ impl PlayPlan {
     pub(super) fn merchant_match(&self, m: MerchantWindow, slots: &[Slot]) -> Option<usize> {
         let villagers = self.sim().villagers.lock().unwrap();
         let v = villagers.get(&m.villager)?;
-        let (a, b) = (*slots.first()?, *slots.get(1)?);
-        let first = m
-            .selected
-            .filter(|&i| {
-                v.offers
-                    .get(i)
-                    .is_some_and(|o| !o.out_of_stock() && o.satisfied(a, b))
-            })
-            .or_else(|| {
-                v.offers
-                    .iter()
-                    .position(|o| !o.out_of_stock() && o.satisfied(a, b))
-            })?;
-        Some(first)
+        // `MerchantContainer.updateSellItem`: если слот 0 пуст, оплата
+        // берётся из слота 1 (`stackB` тогда пуст).
+        let (a, b) = if slots.first().copied().flatten().is_none() {
+            (*slots.get(1)?, None)
+        } else {
+            (*slots.first()?, *slots.get(1)?)
+        };
+        let hint = m.selected.unwrap_or(0);
+        let mut idx = merchant_recipe_for(&v.offers, a, b, hint);
+        // `updateSellItem`: если сделка не найдена или распродана, ваниль
+        // повторяет поиск с переставленными стеками.
+        if idx.is_none_or(|i| v.offers[i].out_of_stock())
+            && let Some(swapped) = merchant_recipe_for(&v.offers, b, a, hint)
+        {
+            idx = Some(swapped);
+        }
+        idx.filter(|&i| !v.offers[i].out_of_stock())
     }
 
     /// Результат обмена для слота 2 (`MerchantOffer.assemble`).
@@ -7461,14 +7512,14 @@ impl PlayPlan {
         if let Some(o) = v.offers.get_mut(idx) {
             o.uses += 1;
         }
-        // `Villager.onReputationEventFrom(TRADE)`: +2 к `trading`
-        // (`customServerAiStep` по `lastTradedPlayer`; у торговца его нет).
-        let wandering = v.trader == TraderKind::Wandering;
-        if !wandering {
-            v.add_gossip(player.as_u128(), GossipType::Trading, 2);
-        }
         // `Villager.rewardTradeXp`: Xp += xp, затем ровно один уровень при
         // `shouldIncreaseLevel`; у странствующего торговца уровня/опыта нет.
+        let wandering = v.trader == TraderKind::Wandering;
+        if !wandering {
+            // `onReputationEvent(TRADE, lastTradedPlayer)` выполняется в
+            // следующем `customServerAiStep`.
+            v.last_traded_player = Some(player);
+        }
         let leveled = if wandering {
             false
         } else {
@@ -7477,7 +7528,8 @@ impl PlayPlan {
             if leveled {
                 v.level += 1;
                 // `increaseMerchantCareer` -> `updateTrades(level)`: сделки
-                // только нового уровня (`VillagerProfession.getTrades`).
+                // только нового уровня (`VillagerProfession.getTrades`) и
+                // пересчёт скидок для текущего торговца.
                 v.offers.extend(self.offers_for_levels(
                     &v.profession,
                     v.level,
@@ -7489,13 +7541,11 @@ impl PlayPlan {
                 if let Some(id) = self.survival.effects.get("minecraft:regeneration").copied() {
                     v.add_effect(crate::survival::Effect::plain(id, 0, 200));
                 }
+                let reputation = v.reputation(player.as_u128());
+                v.update_special_prices(amplifier, reputation);
             }
             leveled
         };
-        if !wandering {
-            let reputation = v.reputation(player.as_u128());
-            v.update_special_prices(amplifier, reputation);
-        }
         let pos = v.pos;
         // `AbstractVillager.notifyTrade`: `ambientSoundTime = -interval`.
         v.ambient_timer = -80;
@@ -7509,10 +7559,6 @@ impl PlayPlan {
             1.0,
             1.0,
         );
-        if !wandering {
-            self.hub
-                .send(None, inv::entity_event(self.ids.entity_event, id, 14));
-        }
         if offer.reward_exp {
             self.spawn_orbs(
                 [pos[0], pos[1] + 0.5, pos[2]],
@@ -7741,6 +7787,7 @@ impl PlayPlan {
             gift_wait: None,
             gossips: BTreeMap::new(),
             last_gossip_decay: 0,
+            last_traded_player: None,
             health: 20.0,
             effects: Vec::new(),
             activity: Activity::Idle,
@@ -8152,6 +8199,7 @@ mod tests {
             gift_wait: None,
             gossips: BTreeMap::new(),
             last_gossip_decay: 0,
+            last_traded_player: None,
             health: 20.0,
             effects: Vec::new(),
             activity: Activity::Idle,
@@ -9090,6 +9138,47 @@ mod tests {
             trade_updated_sound(false, true),
             "minecraft:entity.villager.yes"
         );
+    }
+
+    #[test]
+    fn merchant_recipe_hint_and_take_slot_order() {
+        let mk = |buy: (i32, i32), buy_b: Option<(i32, i32)>| Offer {
+            buy,
+            buy_b,
+            sell: Stack::new(9, 1),
+            uses: 0,
+            max_uses: 12,
+            xp: 1,
+            price_mul: 0.0,
+            demand: 0,
+            special_price: 0,
+            max_stack: 64,
+            reward_exp: true,
+            ignore_discounts: false,
+        };
+        let first = mk((1, 5), None);
+        let second = mk((2, 3), None);
+        let offers = [first, second];
+        let pay_first = Some(Stack::new(1, 5));
+        let pay_second = Some(Stack::new(2, 3));
+        // hint 0 — первая подходящая; hint > 0 проверяется только сам.
+        assert_eq!(merchant_recipe_for(&offers, pay_first, None, 0), Some(0));
+        assert_eq!(merchant_recipe_for(&offers, pay_second, None, 1), Some(1));
+        assert_eq!(merchant_recipe_for(&offers, pay_first, None, 1), None);
+        // `MerchantOffer.take`: оплата может лежать во втором слоте.
+        let mut s0 = None;
+        let mut s1 = Some(Stack::new(1, 5));
+        assert!(!first.take(&mut s0, &mut s1));
+        assert!(first.take(&mut s1, &mut s0));
+        assert!(s1.is_none());
+        // Цена B — сырое `ItemCost.count()` без скидок/спроса.
+        let two_cost = mk((1, 5), Some((2, 3)));
+        let mut a = Some(Stack::new(1, 5));
+        let mut b = Some(Stack::new(2, 2));
+        assert!(!two_cost.take(&mut a, &mut b));
+        b = Some(Stack::new(2, 3));
+        assert!(two_cost.take(&mut a, &mut b));
+        assert!(a.is_none() && b.is_none());
     }
 
     #[test]

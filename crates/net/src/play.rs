@@ -21104,21 +21104,14 @@ impl PlayPlan {
                     && let Some(idx) = self.merchant_match(m, &[slots[0], slots[1]])
                     && let Some(offer) = self.villager_offer(m.villager, idx)
                 {
-                    let pay = |slot: &mut Slot, item: i32, count: i32| {
-                        if let Some(s) = slot
-                            && s.item == item
-                        {
-                            s.count -= count;
-                            if s.count <= 0 {
-                                *slot = None;
-                            }
-                        }
-                    };
-                    pay(&mut slots[0], offer.buy.0, offer.price().max(1));
-                    if let Some((item, count)) = offer.buy_b {
-                        pay(&mut slots[1], item, count);
+                    // `MerchantResultSlot.onTake`: `take(slot0, slot1)`, иначе
+                    // `take(slot1, slot0)` (оплата могла лежать в любом слоте).
+                    let (mut a, mut b) = (slots[0], slots[1]);
+                    if offer.take(&mut a, &mut b) || offer.take(&mut b, &mut a) {
+                        slots[0] = a;
+                        slots[1] = b;
+                        merchant_took = Some((m.villager, idx));
                     }
-                    merchant_took = Some((m.villager, idx));
                 }
                 slots[2] = None;
                 return;
