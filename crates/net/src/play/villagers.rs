@@ -2621,6 +2621,7 @@ impl PlayPlan {
         types: &std::collections::HashSet<String>,
         origin: [i32; 3],
         radius: i32,
+        exclude: impl Fn([i32; 3]) -> bool,
     ) -> Vec<[i32; 3]> {
         let (cx, cz) = (origin[0] >> 4, origin[2] >> 4);
         let reach = radius.div_euclid(16) + 1;
@@ -2632,7 +2633,7 @@ impl PlayPlan {
                 continue;
             }
             for (pos, kind) in list {
-                if !types.contains(*kind) || claims.contains_key(pos) {
+                if !types.contains(*kind) || claims.contains_key(pos) || exclude(*pos) {
                     continue;
                 }
                 let dist = (pos[0] as i64 - origin[0] as i64).pow(2)
@@ -2794,10 +2795,9 @@ impl PlayPlan {
         let now = self.game_time();
         v.failed_homes.retain(|_, until| *until > now);
         let mut checked = 0;
-        for bed in self.free_poi_candidates(&types, origin, 48) {
-            if v.failed_homes.contains_key(&bed) {
-                continue;
-            }
+        for bed in
+            self.free_poi_candidates(&types, origin, 48, |bed| v.failed_homes.contains_key(&bed))
+        {
             let reachable = self.stand_near(bed, v.pos).is_some_and(|target| {
                 find_path(
                     origin,
@@ -6449,7 +6449,13 @@ impl PlayPlan {
         ];
         v.failed_job_pois.retain(|_, retry| retry.still_valid(now));
         let mut checked = 0;
-        for site in self.free_poi_candidates(&types, origin, 48) {
+        // `findNearestPoiPositions` принимает posPredicate: точки с активным
+        // `JitteredLinearRetry` не попадают в пятёрку кандидатов.
+        for site in self.free_poi_candidates(&types, origin, 48, |site| {
+            v.failed_job_pois
+                .get(&site)
+                .is_some_and(|retry| !retry.should_retry(now))
+        }) {
             // `JitteredLinearRetry.shouldRetry` + `markAttempt`.
             if let Some(retry) = v.failed_job_pois.get_mut(&site) {
                 if !retry.should_retry(now) {
