@@ -663,6 +663,17 @@ fn restock_reset(now: i64, last_restock: i64, last_check_day: i64, day: i64) -> 
     now > last_restock + 12_000 || (last_check_day > 0 && day > last_check_day)
 }
 
+/// `Villager.catchUpDemand`: `2 - numberOfRestocksToday` пропущенных пополнений.
+fn catch_up_passes(restocks_today: i32) -> i32 {
+    (2 - restocks_today).max(0)
+}
+
+/// `MerchantOffer.updateDemand`: `demand + uses - (maxUses - uses)`
+/// (Paper `preventNegativeVillagerDemand` — не ниже 0).
+fn restock_demand(demand: i32, uses: i32, max_uses: i32) -> i32 {
+    (demand + uses - (max_uses - uses)).max(0)
+}
+
 /// `UseBonemeal.start/stop`: держит костную муку в руке, пока идёт сессия
 /// (`timeWorkedSoFar < 80`, т.е. пока остались действия).
 fn bonemeal_should_hold(work_goal: WorkGoal, activity: Activity, actions_left: i32) -> bool {
@@ -1422,21 +1433,39 @@ impl PlayPlan {
 
     /// `Villager.shouldRestock` + `restock` (на старте `WorkAtPoi`).
     fn try_restock(&self, v: &mut Villager, now: i64) {
-        let needs = v.offers.iter().any(|o| o.uses > 0);
         // `shouldRestock`: сброс по 12000 тикам или при смене дня.
         let day = now.div_euclid(24_000);
         let reset = restock_reset(now, v.last_restock, v.last_restock_check_day, day);
         v.last_restock_check_day = day;
         if reset {
+            // `resetNumberOfRestocks` -> `catchUpDemand`: сброс `uses` и
+            // `passes` обновлений спроса (перед обнулением счётчика).
+            let passes = catch_up_passes(v.restocks_today);
+            if passes > 0 {
+                for o in &mut v.offers {
+                    o.uses = 0;
+                }
+                for _ in 0..passes {
+                    for o in &mut v.offers {
+                        o.demand = restock_demand(o.demand, o.uses, o.max_uses);
+                    }
+                }
+                if let Some(player) = v.trading_player {
+                    let amplifier = self.hero_amplifier(player);
+                    let reputation = v.reputation(player.as_u128());
+                    v.update_special_prices(amplifier, reputation);
+                }
+            }
             v.last_restock = now;
             v.restocks_today = 0;
         }
+        // `allowedToRestock && needsToRestock`.
         let allowed =
             v.restocks_today == 0 || (v.restocks_today < 2 && now > v.last_restock + 2_400);
-        if allowed && needs {
+        if allowed && v.offers.iter().any(|o| o.uses > 0) {
+            // `restock`: `updateDemand` (uses ещё не сброшены), затем сброс.
             for o in &mut v.offers {
-                // `MerchantOffer.updateDemand` + Paper `preventNegativeVillagerDemand`.
-                o.demand = (o.demand + o.uses - (o.max_uses - o.uses)).max(0);
+                o.demand = restock_demand(o.demand, o.uses, o.max_uses);
                 o.uses = 0;
             }
             v.last_restock = now;
@@ -3261,17 +3290,20 @@ impl PlayPlan {
                     let at_site = v
                         .job_site
                         .is_some_and(|site| closer_to_center_than(v.pos, site, 1.73));
-                    // `WorkAtPoi.checkExtraStartConditions`: `lastCheck`
-                    // обновляется только при успешном старте (300 тиков),
-                    // затем 1/2; `canStillUse` — только дистанция 1.73.
+                    // `WorkAtPoi.checkExtraStartConditions`: гейт 300 тиков +
+                    // 1/2; `lastCheck = gameTime` ставится **до** проверки
+                    // дистанции, поэтому далёкий житель тоже тратит попытку.
+                    let ready = work_start_ready(now, v.work_cooldown, rand::random());
+                    if ready {
+                        v.work_cooldown = now;
+                    }
                     if !at_site {
                         v.work_active = false;
                         v.goal_timer = 0;
                     } else {
                         if !v.work_active {
-                            if work_start_ready(now, v.work_cooldown, rand::random()) {
+                            if ready {
                                 v.work_active = true;
-                                v.work_cooldown = now;
                                 v.last_worked_at = work_started_at(now);
                                 if let Some(sound) = work_sound(&v.profession) {
                                     self.play_sound(
@@ -8839,6 +8871,20 @@ mod tests {
         // Новый день сбрасывает бюджет.
         assert!(restock_reset(100, 50, 3, 4));
         assert!(!restock_reset(100, 50, 4, 4));
+    }
+
+    #[test]
+    fn restock_catch_up_demand_and_offer_demand() {
+        // `catchUpDemand`: `2 - numberOfRestocksToday`.
+        assert_eq!(catch_up_passes(0), 2);
+        assert_eq!(catch_up_passes(1), 1);
+        assert_eq!(catch_up_passes(2), 0);
+        assert_eq!(catch_up_passes(3), 0);
+        // `MerchantOffer.updateDemand`: demand + uses - (maxUses - uses).
+        assert_eq!(restock_demand(5, 12, 12), 17);
+        assert_eq!(restock_demand(10, 0, 4), 6);
+        // Paper `preventNegativeVillagerDemand`.
+        assert_eq!(restock_demand(0, 3, 12), 0);
     }
 
     #[test]
