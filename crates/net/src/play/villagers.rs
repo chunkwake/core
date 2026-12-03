@@ -5186,9 +5186,11 @@ impl PlayPlan {
             // `HarvestFarmland.tick`: `closerToCenterThan(position, 1.0)`.
             if closer_to_center_than(v.pos, target, 1.0) {
                 self.farm_action(v, target);
-                v.farm_target = None;
-                // `nextOkStartTime = gameTime + 20` после действия.
-                v.farm_cooldown = now + farm_action_delay(v.work_goal);
+                // `HarvestFarmland`: после сбора цель остаётся на тик, чтобы
+                // следующим тиком посадить семена в опустевший блок.
+                if v.farm_target != Some(target) {
+                    v.farm_target = None;
+                }
                 return Some((v.pos, v.yaw));
             }
             // `WalkTarget(aboveFarmlandPos, 0.5, 1)`.
@@ -5277,8 +5279,9 @@ impl PlayPlan {
                 }
                 self.break_drops(p);
                 self.set_block(p, 0);
-                // `HarvestFarmland.tick`: сразу после сбора — посадка семян.
-                self.plant_crop(v, p);
+                // `HarvestFarmland.tick`: посадка идёт следующим тиком,
+                // когда блок уже воздух (`state.isAir`), а не сразу.
+                v.farm_target = Some(p);
                 // `destroyBlock(..., drop)`: настоящая block
                 // loot-таблица (`minecraft:blocks/wheat` и т. п.).
                 let short = name.strip_prefix("minecraft:").unwrap_or(name);
@@ -5312,7 +5315,7 @@ impl PlayPlan {
                         items::BLOCK_DELAY,
                     );
                 }
-                self.finish_farm_action(v);
+                self.finish_farm_action(v, 0);
                 return;
             }
             if !harvest_goal
@@ -5324,12 +5327,12 @@ impl PlayPlan {
                     None,
                     play::level_event(self.ids.level_event, 1505, p, 15, false),
                 );
-                self.finish_farm_action(v);
+                self.finish_farm_action(v, farm_action_delay(WorkGoal::UseBonemeal));
             }
             return;
         }
         if v.work_goal == WorkGoal::Harvest && self.plant_crop(v, p) {
-            self.finish_farm_action(v);
+            self.finish_farm_action(v, farm_action_delay(WorkGoal::Harvest));
         }
     }
 
@@ -5367,8 +5370,9 @@ impl PlayPlan {
     }
 
     /// Конец одного действия `HarvestFarmland` (200 тиков) или
-    /// `UseBonemeal` (80 тиков), затем пауза 200/160.
-    fn finish_farm_action(&self, v: &mut Villager) {
+    /// `UseBonemeal` (80 тиков), затем пауза `delay` (0 — посадка следующим
+    /// тиком, 20 — после посадки, 40 — костная мука).
+    fn finish_farm_action(&self, v: &mut Villager, delay: i64) {
         v.farm_actions_left -= 1;
         if v.farm_actions_left <= 0 {
             v.farm_actions_left = 0;
@@ -5381,8 +5385,7 @@ impl PlayPlan {
             v.farm_cooldown = self.game_time() + 40;
             v.goal_timer = 0;
         } else {
-            // `nextOkStartTime = gameTime + 20` (Harvest) / +40 (Bonemeal).
-            v.farm_cooldown = self.game_time() + farm_action_delay(v.work_goal);
+            v.farm_cooldown = self.game_time() + delay;
         }
     }
 
