@@ -439,6 +439,12 @@ fn sleep_allowed(last_woken: i64, now: i64) -> bool {
     !(last_woken != 0 && since > 0 && since < 100)
 }
 
+/// `Brain.isActive(REST)` в нашей модели: расписание REST и нет
+/// вытесняющих активностей — `PANIC`, рейда и `HIDE` (`ReactToBell`).
+fn rest_active(activity: Activity, panicking: bool, raid: bool, hide: bool) -> bool {
+    activity == Activity::Rest && !panicking && !raid && !hide
+}
+
 /// `SleepInBed.canStillUse`: активен REST, дом на месте, `y > bedY + 0.4`
 /// и `bedPos.closerToCenterThan(position, 1.14)`.
 fn sleep_can_still_use(pos: [f64; 3], bed: [i32; 3], rest: bool, home: bool) -> bool {
@@ -3344,23 +3350,17 @@ impl PlayPlan {
         );
     }
 
-    /// `WakeUp`/`SleepInBed.stop`: освободить кровать и встать рядом.
-    fn stop_villager_sleep(&self, id: i32, v: &mut Villager, others: &[VillagerRef]) {
+    /// `WakeUp`/`LivingEntity.stopSleeping`: освободить кровать, поставить
+    /// `LAST_WOKEN` и позу STANDING. `nextOkStartTime` здесь не меняется.
+    /// Возвращает кровать, если житель действительно спал.
+    fn wake_villager(&self, id: i32, v: &mut Villager, others: &[VillagerRef]) -> Option<[i32; 3]> {
         // `Villager.stopSleeping`: `LAST_WOKEN` = текущий тик.
         v.last_woken = self.game_time();
-        if let Some(bed) = v.sleeping.take() {
+        let bed = v.sleeping.take();
+        if let Some(bed) = bed {
             self.set_bed_occupied(bed, false);
-            // Кровать исчезла: забываем `HOME`, чтобы стек ушёл в `Idle`.
-            if self
-                .block(bed)
-                .and_then(|s| poi::of_block(self.state_name(s)))
-                != Some("minecraft:home")
-            {
-                self.release_poi(bed);
-                v.home = None;
-            }
-            // `SleepInBed.stop`: nextOkStartTime = timestamp + 40.
-            v.sleep_cooldown = self.game_time() + 40;
+            // `stopSleeping` оставляет позицию на кровати; в симуляции без
+            // гравитации встаём на свободную клетку рядом.
             if let Some(pos) = self.find_stand_up(bed, v.yaw, id, others) {
                 v.pos = pos;
             } else if let Some(pos) = self.stand_near(bed, v.pos) {
@@ -3379,6 +3379,24 @@ impl PlayPlan {
             None,
             play::teleport_entity(self.ids.teleport_entity, id, v.pos, v.yaw, 0.0, true),
         );
+        bed
+    }
+
+    /// `SleepInBed.stop`: `stopSleeping`, `nextOkStartTime = now + 40`.
+    fn stop_villager_sleep(&self, id: i32, v: &mut Villager, others: &[VillagerRef]) {
+        if let Some(bed) = self.wake_villager(id, v, others) {
+            // Кровать исчезла: забываем `HOME`, чтобы стек ушёл в `Idle`.
+            if self
+                .block(bed)
+                .and_then(|s| poi::of_block(self.state_name(s)))
+                != Some("minecraft:home")
+            {
+                self.release_poi(bed);
+                v.home = None;
+            }
+            // `SleepInBed.stop`: nextOkStartTime = timestamp + 40.
+            v.sleep_cooldown = self.game_time() + 40;
+        }
     }
 
     /// Один шаг `Brain`/`WalkTarget`: работа, встреча у колокола, отдых дома
@@ -7503,6 +7521,11 @@ impl PlayPlan {
                 v.interaction_target = None;
                 v.tag_target = None;
                 v.goal_timer = 0;
+                // `SleepInBed` продолжает тикать и после смены активности:
+                // его `stop` будит с `nextOkStartTime = now + 40`.
+                if !v.no_ai && v.sleeping.is_some() {
+                    self.stop_villager_sleep(id, v, &others);
+                }
             }
             if v.trader == TraderKind::Villager && v.goal_timer <= 0 {
                 // Конец ветки `RunOne`: `stop` её поведения сбрасывает
@@ -7545,13 +7568,25 @@ impl PlayPlan {
                         .and_then(|s| poi::of_block(self.state_name(s)))
                         != Some("minecraft:home")
                 });
-                // `SleepInBed.canStillUse`: REST, дом на месте, `y > bedY + 0.4`
-                // и `closerToCenterThan(position, 1.14)`.
-                let keep_sleeping = v.sleeping.is_some_and(|bed| {
-                    sleep_can_still_use(v.pos, bed, v.activity == Activity::Rest, !bed_gone)
-                });
+                // `SleepInBed.canStillUse`: REST (без паники/рейда/HIDE), дом
+                // на месте, `y > bedY + 0.4` и `closerToCenterThan(…, 1.14)`.
+                let rest = rest_active(
+                    v.activity,
+                    v.panicking,
+                    v.raid_phase != RaidPhase::None,
+                    v.bell_hide_until != 0,
+                ) && !panic_trigger_active(v.hurt_by, v.nearest_hostile);
+                let keep_sleeping = v
+                    .sleeping
+                    .is_some_and(|bed| sleep_can_still_use(v.pos, bed, rest, !bed_gone));
                 if v.sleeping.is_some() && !keep_sleeping {
-                    self.stop_villager_sleep(id, v, &others);
+                    // Замещающая активность/кровать — `SleepInBed.stop` (+40);
+                    // устаревшая поза при уже не-REST — `WakeUp` без кулдауна.
+                    if v.activity == Activity::Rest {
+                        self.stop_villager_sleep(id, v, &others);
+                    } else {
+                        let _ = self.wake_villager(id, v, &others);
+                    }
                 }
                 self.close_villager_doors(id, v, &others, &paths);
                 if v.sleeping.is_none() {
@@ -9639,6 +9674,16 @@ mod tests {
             true,
             false
         ));
+    }
+
+    #[test]
+    fn rest_active_excludes_panic_raid_and_hide() {
+        // `Brain.isActive(REST)`: активность вытесняется PANIC/RAID/HIDE.
+        assert!(rest_active(Activity::Rest, false, false, false));
+        assert!(!rest_active(Activity::Rest, true, false, false));
+        assert!(!rest_active(Activity::Rest, false, true, false));
+        assert!(!rest_active(Activity::Rest, false, false, true));
+        assert!(!rest_active(Activity::Idle, false, false, false));
     }
 
     #[test]
