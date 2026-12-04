@@ -9,8 +9,9 @@
 //!   применения, для Bukkit-события);
 //! - `fx explosion-with <x> <y> <z> <power> <fire> <yield> <blocks>` → `1`;
 //! - `fx explosion <x> <y> <z> <power> <fire> <break-blocks>` → `1`;
-//! - `fx particle <name> <x> <y> <z> <count> <dx> <dy> <dz> <speed> <force> [body-hex]`
-//!   → `1` (пакет `level_particles` зрителям в текущем измерении).
+//! - `fx particle <name> <x> <y> <z> <count> <dx> <dy> <dz> <speedX> <speedY> <speedZ> <randomization> <force> [body-hex]`
+//!   → `1` (пакет `level_particles` зрителям в текущем измерении;
+//!   `randomization` — `Particle.RandomizationType`).
 //!
 //! Молния создаётся в заданной точке, без перенацеливания на громоотвод:
 //! так ведёт себя `CraftWorld.strikeLightning0`. `effect=1` — только визуал,
@@ -23,10 +24,13 @@ pub(super) struct ParticleRequest {
     id: i32,
     pos: [f64; 3],
     delta: [f32; 3],
-    speed: f32,
+    speeds: [f32; 3],
     count: i32,
     force: bool,
-    /// Тело сложной частицы (`dust`: ARGB + scale, `block`: VarInt состояния).
+    /// `Particle.RandomizationType`: 0 — DEFAULT.
+    randomization: i32,
+    /// Тело сложной частицы (`dust`: ARGB + scale, `block`: VarInt состояния,
+    /// `item`: `ItemStackTemplate`).
     body: Option<Vec<u8>>,
 }
 
@@ -155,15 +159,16 @@ impl PlayPlan {
 
     /// Пакет `level_particles` по разобранному запросу.
     pub(super) fn particle_packet(&self, request: &ParticleRequest) -> Vec<u8> {
-        play::level_particles_with(
+        play::level_particles_full(
             self.ids.level_particles,
             request.id,
             request.body.as_deref(),
             request.force,
             request.pos,
             request.delta,
-            request.speed,
+            request.speeds,
             request.count,
+            request.randomization,
         )
     }
 
@@ -281,11 +286,19 @@ pub(super) fn parse_particle<'a>(
     let count = tokens.next()?.parse::<i32>().ok().filter(|v| *v >= 0)?;
     let mut offset = || tokens.next()?.parse::<f32>().ok().filter(|v| v.is_finite());
     let delta = [offset()?, offset()?, offset()?];
-    let speed = tokens
+    let mut speed = || {
+        tokens
+            .next()?
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+    };
+    let speeds = [speed()?, speed()?, speed()?];
+    let randomization = tokens
         .next()?
-        .parse::<f32>()
+        .parse::<i32>()
         .ok()
-        .filter(|v| v.is_finite() && *v >= 0.0)?;
+        .filter(|v| (0..=2).contains(v))?;
     let force = match tokens.next()? {
         "1" | "true" | "force" => true,
         "0" | "false" | "normal" => false,
@@ -299,9 +312,10 @@ pub(super) fn parse_particle<'a>(
         id,
         pos,
         delta,
-        speed,
+        speeds,
         count,
         force,
+        randomization,
         body,
     })
 }

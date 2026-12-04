@@ -51,24 +51,28 @@ final class ParticleWire {
 
     /** Команда для Rust; {@code null} — частицу/данные мост пока не умеет. */
     static String command(Particle particle, double x, double y, double z, int count,
-            double offsetX, double offsetY, double offsetZ, double speed,
-            Object data, boolean force) {
+            double offsetX, double offsetY, double offsetZ,
+            double speedX, double speedY, double speedZ,
+            Particle.RandomizationType randomization, Object data, boolean force) {
         if (particle == null || count < 0
                 || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
                 || !Double.isFinite(offsetX) || !Double.isFinite(offsetY)
-                || !Double.isFinite(offsetZ) || !Double.isFinite(speed)) {
+                || !Double.isFinite(offsetZ) || !Double.isFinite(speedX)
+                || !Double.isFinite(speedY) || !Double.isFinite(speedZ)) {
             return null;
         }
         String body = body(particle, data);
         if (body == null) {
             return null;
         }
+        int random = randomization == null ? 0 : randomization.ordinal();
         StringBuilder out = new StringBuilder("particle ");
         out.append(particle.getKey()).append(' ')
                 .append(x).append(' ').append(y).append(' ').append(z).append(' ')
                 .append(count).append(' ')
                 .append(offsetX).append(' ').append(offsetY).append(' ').append(offsetZ).append(' ')
-                .append(speed).append(force ? " 1" : " 0");
+                .append(speedX).append(' ').append(speedY).append(' ').append(speedZ).append(' ')
+                .append(random).append(force ? " 1" : " 0");
         if (!body.isEmpty()) {
             out.append(' ').append(body);
         }
@@ -115,12 +119,44 @@ final class ParticleWire {
         if (data instanceof Integer value) {
             return hex(varInt(value));
         }
-        if (data instanceof ItemStack) {
-            // ItemParticleOption в текущем протоколе несёт ItemStackTemplate
-            // с реестровым id предмета и патчем компонентов; Java-мост пока
-            // не отдаёт id предмета, поэтому честно пропускаем без пакета.
-            unsupported(particle, "ItemStack data");
-            return null;
+        if (data instanceof Particle.Trail trail) {
+            org.bukkit.Location target = trail.getTarget();
+            if (target == null) {
+                unsupported(particle, "trail without target");
+                return null;
+            }
+            ByteBuffer head = ByteBuffer.allocate(28);
+            head.putDouble(target.getX()).putDouble(target.getY()).putDouble(target.getZ());
+            head.putInt(trail.getColor().asARGB());
+            return hex(concat(head.array(), varInt(trail.getDuration())));
+        }
+        if (data instanceof Particle.Spell spell) {
+            ByteBuffer body = ByteBuffer.allocate(8);
+            body.putInt(spell.getColor().asARGB());
+            body.putFloat(spell.getPower());
+            return hex(body.array());
+        }
+        if (data instanceof Particle.GeyserBase geyser) {
+            return hex(concat(varInt(geyser.getWaterBlocks()),
+                    ByteBuffer.allocate(4).putFloat(geyser.getBurstImpulse()).array()));
+        }
+        if (data instanceof Particle.Geyser geyser) {
+            return hex(varInt(geyser.getWaterBlocks()));
+        }
+        if (data instanceof ItemStack stack) {
+            // `ItemParticleOption` несёт `ItemStackTemplate`: Rust кодирует
+            // id предмета, количество и патч компонентов по строке StackImpl.
+            String line = StackImpl.line(stack);
+            if (line == null) {
+                unsupported(particle, "empty ItemStack data");
+                return null;
+            }
+            String body = Registries.world("itembody " + line);
+            if (body.isEmpty()) {
+                unsupported(particle, "unknown ItemStack data");
+                return null;
+            }
+            return body;
         }
         unsupported(particle, data.getClass().getSimpleName());
         return null;
@@ -164,6 +200,12 @@ final class ParticleWire {
         }
         out[length++] = (byte) value;
         return Arrays.copyOf(out, length);
+    }
+
+    private static byte[] concat(byte[] a, byte[] b) {
+        byte[] out = Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
     }
 
     private static String hex(byte[] bytes) {

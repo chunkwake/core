@@ -552,6 +552,36 @@ mod tests {
         assert_eq!(r.var_int().unwrap(), 0);
         assert!(r.remaining().is_empty());
 
+        // Раздельные скорости и `RandomizationType`.
+        let custom = level_particles_full(
+            48,
+            16,
+            None,
+            true,
+            [0.0; 3],
+            [0.0; 3],
+            [0.1, 0.2, 0.3],
+            7,
+            2,
+        );
+        let mut r = Reader::new(&custom);
+        assert_eq!(r.var_int().unwrap(), 48);
+        assert_eq!(r.var_int().unwrap(), 16);
+        assert!(r.bool().unwrap());
+        assert!(!r.bool().unwrap());
+        for _ in 0..3 {
+            r.f64().unwrap();
+        }
+        for _ in 0..3 {
+            r.f32().unwrap();
+        }
+        assert_eq!(r.f32().unwrap(), 0.1);
+        assert_eq!(r.f32().unwrap(), 0.2);
+        assert_eq!(r.f32().unwrap(), 0.3);
+        assert_eq!(r.var_int().unwrap(), 7);
+        assert_eq!(r.var_int().unwrap(), 2);
+        assert!(r.remaining().is_empty());
+
         // `dust`: тело из цвета ARGB и масштаба идёт сразу после id типа.
         let body = dust_body(0xFF11_2233u32 as i32, 1.5);
         let dust = level_particles_with(48, 14, Some(&body), false, [0.0; 3], [0.0; 3], 0.0, 1);
@@ -751,6 +781,23 @@ pub fn level_particles_with(
     speed: f32,
     count: i32,
 ) -> Vec<u8> {
+    level_particles_full(id, particle, body, force, pos, delta, [speed; 3], count, 0)
+}
+
+/// Как [`level_particles_with`], но с раздельными скоростями по осям и
+/// `Particle.RandomizationType` (`0` — `DEFAULT`).
+#[allow(clippy::too_many_arguments)]
+pub fn level_particles_full(
+    id: i32,
+    particle: i32,
+    body: Option<&[u8]>,
+    force: bool,
+    pos: [f64; 3],
+    delta: [f32; 3],
+    speeds: [f32; 3],
+    count: i32,
+    randomization: i32,
+) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id).var_int(particle);
     if let Some(body) = body {
@@ -764,11 +811,11 @@ pub fn level_particles_with(
         .f32(delta[0])
         .f32(delta[1])
         .f32(delta[2])
-        .f32(speed)
-        .f32(speed)
-        .f32(speed)
+        .f32(speeds[0])
+        .f32(speeds[1])
+        .f32(speeds[2])
         .var_int(count)
-        .var_int(0);
+        .var_int(randomization);
     w.buf
 }
 

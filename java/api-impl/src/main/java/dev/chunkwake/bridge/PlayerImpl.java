@@ -466,8 +466,16 @@ public final class PlayerImpl {
     private void spawnParticle0(Particle particle, double x, double y, double z, int count,
             double offsetX, double offsetY, double offsetZ, double speed,
             Object data, boolean force) {
+        spawnParticle0(particle, x, y, z, count, offsetX, offsetY, offsetZ,
+                speed, speed, speed, Particle.RandomizationType.DEFAULT, data, force);
+    }
+
+    private void spawnParticle0(Particle particle, double x, double y, double z, int count,
+            double offsetX, double offsetY, double offsetZ,
+            double speedX, double speedY, double speedZ,
+            Particle.RandomizationType randomization, Object data, boolean force) {
         String line = ParticleWire.command(particle, x, y, z, count,
-                offsetX, offsetY, offsetZ, speed, data, force);
+                offsetX, offsetY, offsetZ, speedX, speedY, speedZ, randomization, data, force);
         if (line != null) {
             sendParticleCommand(line);
         }
@@ -547,16 +555,14 @@ public final class PlayerImpl {
                 offsetX, offsetY, offsetZ, speed, data, force);
     }
 
-    /**
-     * Paper-ядро `Player.spawnParticle`: скорость по осям в пакете моста
-     * представлена одним значением ({@code speedX}), randomization — DEFAULT.
-     */
+    /** Paper-ядро `Player.spawnParticle`: скорость по осям и randomization. */
     public void spawnParticle(Particle particle, double x, double y, double z, int count,
             double offsetX, double offsetY, double offsetZ,
             double speedX, double speedY, double speedZ, Object data, boolean force,
             Particle.RandomizationType randomizationType) {
         spawnParticle0(particle, x, y, z, count,
-                offsetX, offsetY, offsetZ, speedX, data, force);
+                offsetX, offsetY, offsetZ, speedX, speedY, speedZ,
+                randomizationType, data, force);
     }
 
     public void spawnParticle(Particle particle, org.bukkit.Location location, int count) {

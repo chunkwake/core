@@ -983,8 +983,16 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
     private void spawnParticleWorld(Particle particle, double x, double y, double z, int count,
             double offsetX, double offsetY, double offsetZ, double speed,
             Object data, boolean force) {
+        spawnParticleWorld(particle, x, y, z, count, offsetX, offsetY, offsetZ,
+                speed, speed, speed, Particle.RandomizationType.DEFAULT, data, force);
+    }
+
+    private void spawnParticleWorld(Particle particle, double x, double y, double z, int count,
+            double offsetX, double offsetY, double offsetZ,
+            double speedX, double speedY, double speedZ,
+            Particle.RandomizationType randomization, Object data, boolean force) {
         String line = ParticleWire.command(particle, x, y, z, count,
-                offsetX, offsetY, offsetZ, speed, data, force);
+                offsetX, offsetY, offsetZ, speedX, speedY, speedZ, randomization, data, force);
         if (line != null) {
             request("fx " + line);
         }
@@ -1101,7 +1109,8 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
             double speedX, double speedY, double speedZ,
             T data, boolean force, Particle.RandomizationType randomizationType) {
         String line = ParticleWire.command(particle, x, y, z, count,
-                offsetX, offsetY, offsetZ, speedX, data, force);
+                offsetX, offsetY, offsetZ, speedX, speedY, speedZ,
+                randomizationType, data, force);
         if (line == null) {
             return;
         }

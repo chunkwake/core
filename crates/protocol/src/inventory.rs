@@ -167,6 +167,12 @@ pub fn write_stack(w: &mut Writer, s: Slot) {
     }
 }
 
+/// `ItemStackTemplate.STREAM_CODEC`: ID предмета, количество, патч компонентов.
+pub fn write_stack_template(w: &mut Writer, s: &Stack) {
+    w.var_int(s.item).var_int(s.count.max(1));
+    write_patch(w, s);
+}
+
 /// Одна сделка жителя для `merchant_offers`.
 #[derive(Clone, Copy, Debug)]
 pub struct MerchantOffer {

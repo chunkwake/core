@@ -6630,6 +6630,16 @@ impl PlayPlan {
             };
             return crate::stack_nbt::hex(&chunkwake_world::nbt::write_root(&tag));
         }
+        // `itembody <item count [json]>` -> hex `ItemStackTemplate` для
+        // `ItemParticleOption` (`spawnParticle(..., ItemStack)`).
+        if let Some(rest) = line.strip_prefix("itembody ") {
+            let Some(stack) = crate::stack_nbt::from_line(rest.trim(), |n| self.item_id(n)) else {
+                return String::new();
+            };
+            let mut w = Writer::new();
+            inv::write_stack_template(&mut w, &stack);
+            return crate::stack_nbt::hex(&w.buf);
+        }
         if let Some(rest) = line.strip_prefix("pdc ") {
             let (id, json) = rest.split_once(' ').unwrap_or((rest, ""));
             let Ok(uuid) = Uuid::parse_str(id) else {
