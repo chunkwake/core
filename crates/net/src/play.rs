@@ -4776,6 +4776,15 @@ impl PlayPlan {
         {
             self.wake_bed_state([x, y, z], old);
         }
+        // `BannerBlock.updateShape`/`WallBannerBlock.updateShape`: знамя без
+        // опоры ломается (`destroyBlock`) с сохранением узоров и имени.
+        for (banner, _) in
+            banners::unsupported_after(&self.survival.placement, [x, y, z], state, |q| {
+                self.block(q)
+            })
+        {
+            self.pop_banner(banner);
+        }
     }
 
     /// Пачка правок блоков (`/fill`, `/clone`): тот же итог, что
@@ -19944,9 +19953,13 @@ impl PlayPlan {
                             let full = (0..6).all(|f| pl.sturdy(place, f));
                             let inside = full && feet.is_some_and(|p| player_hits_cube(p, target));
                             let protected = self.spawn_blocked(uuid, target);
-                            if free && in_reach && !inside && !protected && extra.iter().all(|(p, _)| self.block(*p) == Some(AIR)) {
+                            let name = self.state_name(place).to_owned();
+                            // `BannerItem.canPlace`: стоячее знамя требует
+                            // твёрдый блок снизу, настенное — за `facing`.
+                            let standable = banners::banner_color(&name).is_none()
+                                || banners::can_survive(pl, place, target, |p| self.block(p));
+                            if free && in_reach && !inside && !protected && standable && extra.iter().all(|(p, _)| self.block(*p) == Some(AIR)) {
                                 // `BlockPlaceEvent`: отмена — клиенту прежний блок и предмет.
-                                let name = self.state_name(place).to_owned();
                                 if self.cancelled(Event::Place, uuid, || format!(
                                     "{} {} {} {name} {} {} {} {hand}",
                                     target[0], target[1], target[2], u.pos[0], u.pos[1], u.pos[2],
