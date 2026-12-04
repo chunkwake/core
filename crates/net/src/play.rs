@@ -3119,6 +3119,22 @@ fn shelf_slot(face: &str, facing: &str, cursor: [f32; 3]) -> Option<usize> {
     selectable_slot(face, facing, cursor, 1, 3)
 }
 
+/// `CommandBlock.getAnalogOutputSignal`: `SuccessCount` (0..15).
+fn command_block_signal(success: i64) -> i32 {
+    success.clamp(0, 15) as i32
+}
+
+/// `ShelfBlock.getAnalogOutputSignal`: маска трёх слотов.
+fn shelf_analog_signal(slots: &[Slot]) -> i32 {
+    let mut mask = 0;
+    for (i, slot) in slots.iter().take(3).enumerate() {
+        if slot.is_some() {
+            mask |= 1 << i;
+        }
+    }
+    mask
+}
+
 /// Индекс печи в `FURNACES` по имени блока.
 fn furnace_kind(block: &str) -> Option<u8> {
     FURNACES.iter().position(|f| *f == block).map(|i| i as u8)
@@ -5594,6 +5610,19 @@ impl PlayPlan {
                 .unwrap_or(-1);
             return Some(i32::try_from(last + 1).unwrap_or(0).clamp(0, 15));
         }
+        // `CommandBlock.getAnalogOutputSignal`: `SuccessCount`.
+        if matches!(
+            name,
+            "minecraft:command_block"
+                | "minecraft:chain_command_block"
+                | "minecraft:repeating_command_block"
+        ) {
+            let success = self
+                .block_entity(p)
+                .and_then(|be| be.nbt.get("SuccessCount").and_then(Tag::as_i64))
+                .unwrap_or(0);
+            return Some(command_block_signal(success));
+        }
         // `ShelfBlock.getAnalogOutputSignal`: маска трёх слотов, только если
         // направление совпадает с `facing.getOpposite()`.
         if name.ends_with("_shelf") {
@@ -5604,13 +5633,7 @@ impl PlayPlan {
             if dir != crate::redstone::opposite(facing) {
                 return Some(0);
             }
-            let mut mask = 0;
-            for (i, slot) in self.container_items(p).iter().take(3).enumerate() {
-                if slot.is_some() {
-                    mask |= 1 << i;
-                }
-            }
-            return Some(mask);
+            return Some(shelf_analog_signal(&self.container_items(p)));
         }
         let full = |slots: &[Slot]| {
             slots
@@ -19991,6 +20014,38 @@ impl PlayPlan {
                                 // `JukeboxBlock.setPlacedBy`: `block_entity_data`
                                 // с `RecordItem` включает `has_record`, а тики
                                 // продолжают сохранённую песню без события 1010.
+                                // `CommandBlock`/`ChainCommandBlock`/`RepeatingCommandBlock`:
+                                // блок-сущность создаётся при установке, `SuccessCount`
+                                // читает компаратор.
+                                if matches!(
+                                    name.as_str(),
+                                    "minecraft:command_block"
+                                        | "minecraft:chain_command_block"
+                                        | "minecraft:repeating_command_block"
+                                ) {
+                                    let mut nbt = Compound::new();
+                                    if let Some(extra) = hand_slot
+                                        .and_then(|i| state.inv.slots[i])
+                                        .map(|s| s.extra)
+                                        && let Some((bed_id, data)) =
+                                            chunkwake_protocol::components::get(extra)
+                                                .block_entity_data
+                                                .as_ref()
+                                                .and_then(block_entity_data_nbt)
+                                        && bed_id == "minecraft:command_block"
+                                    {
+                                        for (key, value) in data {
+                                            nbt.insert(key, value);
+                                        }
+                                    }
+                                    self.set_block_entity(
+                                        target,
+                                        Some(BlockEntity {
+                                            id: "minecraft:command_block".into(),
+                                            nbt,
+                                        }),
+                                    );
+                                }
                                 if self.state_name(place) == jukebox::JUKEBOX
                                     && let Some(extra) = hand_slot
                                         .and_then(|i| state.inv.slots[i])
@@ -30447,12 +30502,13 @@ mod tests {
         DynamicFactoryFn, DynamicGen, FastMap, GameModeChange, LOAD_GATED_PACKETS,
         acknowledge_player_save, add_banner_pattern, apply_inventory_open_reply,
         block_entity_data_nbt, brush_progress, chiseled_shelf_slot, chunks_around,
-        container_entity, container_size, create_dynamic_world, derived_seed, dominant_axis,
-        dragon_fight_nbt, dynamic_world_args, end_crystal_positions, game_mode_change, in_view,
-        lectern_page_request, parse_dragon_fight, poi_kind_changed, shelf_slot,
-        update_container_viewers, within_pick_range,
+        command_block_signal, container_entity, container_size, create_dynamic_world, derived_seed,
+        dominant_axis, dragon_fight_nbt, dynamic_world_args, end_crystal_positions,
+        game_mode_change, in_view, lectern_page_request, parse_dragon_fight, poi_kind_changed,
+        shelf_analog_signal, shelf_slot, update_container_viewers, within_pick_range,
     };
     use crate::survival::PlayerState;
+    use chunkwake_protocol::inventory::Stack;
     use chunkwake_world::nbt::{Compound, Tag};
     use uuid::Uuid;
 
@@ -31040,6 +31096,19 @@ mod tests {
         assert_eq!(shelf_slot("north", "north", [0.5, 0.1, 0.5]), Some(1));
         assert_eq!(shelf_slot("north", "north", [0.1, 0.5, 0.5]), Some(2));
         assert_eq!(shelf_slot("north", "south", [0.5, 0.5, 0.5]), None);
+    }
+
+    #[test]
+    fn command_block_and_shelf_analog_outputs() {
+        assert_eq!(command_block_signal(0), 0);
+        assert_eq!(command_block_signal(9), 9);
+        assert_eq!(command_block_signal(40), 15);
+        assert_eq!(command_block_signal(-3), 0);
+        assert_eq!(shelf_analog_signal(&[None, None, None]), 0);
+        let book = Some(Stack::new(1, 1));
+        assert_eq!(shelf_analog_signal(&[book, None, None]), 1);
+        assert_eq!(shelf_analog_signal(&[None, book, None]), 2);
+        assert_eq!(shelf_analog_signal(&[book, book, book]), 7);
     }
 
     /// `TypedEntityData` отделяет тип от данных (`stripId`).
