@@ -1230,10 +1230,8 @@ impl RuntimeTrees {
         min_y: i32,
         height: i32,
     ) -> Result<Self, String> {
-        let wg = data_dir.join("data/minecraft/worldgen");
         let read = |dir: &str, name: &str| -> Result<Value, String> {
-            let path = name.strip_prefix("minecraft:").unwrap_or(name);
-            let bytes = std::fs::read(wg.join(dir).join(format!("{path}.json")))
+            let bytes = std::fs::read(crate::worldgen_file(data_dir, dir, name))
                 .map_err(|e| format!("{dir} {name}: {e}"))?;
             serde_json::from_slice(&bytes).map_err(|e| format!("{dir} {name}: {e}"))
         };
@@ -1306,10 +1304,8 @@ impl Features {
         height: i32,
     ) -> Result<Self, String> {
         palette.world_seed = seed;
-        let wg = data_dir.join("data/minecraft/worldgen");
         let read = |dir: &str, name: &str| -> Result<Value, String> {
-            let path = name.strip_prefix("minecraft:").unwrap_or(name);
-            let text = std::fs::read_to_string(wg.join(dir).join(format!("{path}.json")))
+            let text = std::fs::read_to_string(crate::worldgen_file(data_dir, dir, name))
                 .map_err(|e| format!("{dir} {name}: {e}"))?;
             serde_json::from_str(&text).map_err(|e| format!("{dir} {name}: {e}"))
         };

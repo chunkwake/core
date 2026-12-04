@@ -104,9 +104,9 @@ fn worldgen_path(rel: &Path) -> bool {
         })
         .collect();
     matches!(parts.as_slice(), [data, ns, worldgen, ..]
-        if data == "data" && ns == "minecraft" && worldgen == "worldgen")
+        if data == "data" && !ns.is_empty() && worldgen == "worldgen")
         || matches!(parts.as_slice(), [data, ns, tags, worldgen, ..]
-            if data == "data" && ns == "minecraft" && tags == "tags" && worldgen == "worldgen")
+            if data == "data" && !ns.is_empty() && tags == "tags" && worldgen == "worldgen")
 }
 
 fn tag_path(rel: &Path) -> bool {
@@ -118,7 +118,7 @@ fn tag_path(rel: &Path) -> bool {
         })
         .collect();
     matches!(parts.as_slice(), [data, ns, tags, worldgen, ..]
-        if data == "data" && ns == "minecraft" && tags == "tags" && worldgen == "worldgen")
+        if data == "data" && !ns.is_empty() && tags == "tags" && worldgen == "worldgen")
 }
 
 fn overlay_dir(pack: &Path, target: &Path) -> Result<(), String> {
@@ -326,6 +326,10 @@ mod tests {
             &pack.join("data/minecraft/tags/worldgen/structure/test.json"),
             r#"{"replace":false,"values":["minecraft:b"]}"#,
         );
+        write(
+            &pack.join("data/custom/worldgen/noise_settings/custom.json"),
+            r#"{"seed":4}"#,
+        );
         // Данные вне worldgen пак не накладывает.
         write(&pack.join("data/minecraft/recipe/unrelated.json"), "{}");
 
@@ -343,6 +347,11 @@ mod tests {
         assert_eq!(
             tag["values"],
             serde_json::json!(["minecraft:a", "minecraft:b"])
+        );
+        assert_eq!(
+            fs::read_to_string(merged.join("data/custom/worldgen/noise_settings/custom.json"))
+                .unwrap(),
+            r#"{"seed":4}"#
         );
         assert!(!merged.join("data/minecraft/recipe/unrelated.json").exists());
         assert!(!merged.join("chunkwake-derived-v2/worldgen.v1.bin").exists());

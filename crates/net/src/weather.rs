@@ -70,9 +70,11 @@ pub fn load_biomes(data_dir: &Path, names: &[String]) -> Vec<BiomeWeather> {
     names
         .iter()
         .map(|name| {
-            let path = name.strip_prefix("minecraft:").unwrap_or(name);
+            let (ns, path) = name.split_once(':').unwrap_or(("minecraft", name));
             let file = data_dir
-                .join("data/minecraft/worldgen/biome")
+                .join("data")
+                .join(ns)
+                .join("worldgen/biome")
                 .join(format!("{path}.json"));
             let Ok(bytes) = std::fs::read(file) else {
                 return BiomeWeather::default();

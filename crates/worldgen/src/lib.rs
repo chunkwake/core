@@ -231,44 +231,71 @@ fn cache_path(data_dir: &Path) -> std::path::PathBuf {
     data_dir.join(CACHE_DIR).join(CACHE_FILE)
 }
 
-/// `worldgen` целиком: все `noise_settings`, параметры шумов и функции
-/// плотности. Кэш общий: какой файл собирать, выбирает загрузчик.
+/// `data/<ns>/worldgen/<kind>/<path>.json` (без `:` — `minecraft`).
+pub(crate) fn worldgen_file(data_dir: &Path, kind: &str, id: &str) -> std::path::PathBuf {
+    let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    data_dir
+        .join("data")
+        .join(ns)
+        .join("worldgen")
+        .join(kind)
+        .join(format!("{path}.json"))
+}
+
+/// `worldgen` целиком из всех пространств имён: `noise_settings`, параметры
+/// шумов, функции плотности, правила поверхности, карверы и биомы.
+/// Кэш общий: какой файл собирать, выбирает загрузчик.
 fn worldgen_text(data_dir: &Path) -> Result<Vec<(String, String)>, String> {
-    let wg = data_dir.join("data/minecraft/worldgen");
+    let data = data_dir.join("data");
+    let mut namespaces = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&data) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                namespaces.push(entry.file_name());
+            }
+        }
+    }
+    namespaces.sort();
     let mut out = Vec::new();
-    for (name, text) in read_tree(&wg.join("noise_settings"))? {
-        out.push((format!("@noise_settings/{name}"), text));
-    }
-    for (name, text) in read_tree(&wg.join("density_function"))? {
-        out.push((format!("@density_function/{name}"), text));
-    }
-    for (name, text) in read_tree(&wg.join("noise"))? {
-        out.push((format!("@noise/{name}"), text));
-    }
-    for (name, text) in read_tree(&wg.join("material_rule"))? {
-        out.push((format!("@material_rule/{name}"), text));
-    }
-    for (name, text) in read_tree(&wg.join("material_condition"))? {
-        out.push((format!("@material_condition/{name}"), text));
-    }
-    for (name, text) in read_tree(&wg.join("carver"))? {
-        out.push((format!("@carver/{name}"), text));
-    }
-    // Из биома карверам нужен только список: весь файл в кэш не кладём.
-    for (name, text) in read_tree(&wg.join("biome"))? {
-        let v: Value = serde_json::from_str(&text).map_err(|e| format!("biome {name}: {e}"))?;
-        let carvers = serde_json::json!({ "carvers": v["carvers"] });
-        out.push((format!("@biome/{name}"), carvers.to_string()));
+    for ns in namespaces {
+        let ns = ns.to_string_lossy();
+        let wg = data.join(ns.as_ref()).join("worldgen");
+        if !wg.is_dir() {
+            continue;
+        }
+        for (kind, prefix) in [
+            ("noise_settings", "@noise_settings/"),
+            ("density_function", "@density_function/"),
+            ("noise", "@noise/"),
+            ("material_rule", "@material_rule/"),
+            ("material_condition", "@material_condition/"),
+            ("carver", "@carver/"),
+        ] {
+            for (name, text) in read_tree(&wg.join(kind), &ns)? {
+                out.push((format!("{prefix}{name}"), text));
+            }
+        }
+        // Из биома карверам нужен только список: весь файл в кэш не кладём.
+        for (name, text) in read_tree(&wg.join("biome"), &ns)? {
+            let v: Value = serde_json::from_str(&text).map_err(|e| format!("biome {name}: {e}"))?;
+            let carvers = serde_json::json!({ "carvers": v["carvers"] });
+            out.push((format!("@biome/{name}"), carvers.to_string()));
+        }
     }
     Ok(out)
 }
 
-/// Дерево JSON как тексты: `minecraft:<путь без .json>`.
-fn read_tree(root: &Path) -> Result<Vec<(String, String)>, String> {
+/// Дерево JSON как тексты: `<ns>:<путь без .json>`. Нет каталога — пусто:
+/// пространство имён пака может содержать только часть видов `worldgen`.
+fn read_tree(root: &Path, ns: &str) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        };
         for e in entries.flatten() {
             let path = e.path();
             if path.is_dir() {
@@ -282,7 +309,7 @@ fn read_tree(root: &Path) -> Result<Vec<(String, String)>, String> {
                     .replace('\\', "/");
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
-                out.push((format!("minecraft:{rel}"), text));
+                out.push((format!("{ns}:{rel}"), text));
             }
         }
     }
@@ -1618,6 +1645,46 @@ mod tests {
             rows.push(("@material_rule/overworld".to_owned(), "{}".to_owned()));
         }
         rows
+    }
+
+    #[test]
+    fn worldgen_text_reads_custom_namespace() {
+        let cache = temp("namespaced");
+        let root = cache.parent().unwrap().to_path_buf();
+        let wg = root.join("data/custom/worldgen");
+        std::fs::create_dir_all(wg.join("noise_settings")).unwrap();
+        std::fs::create_dir_all(wg.join("density_function")).unwrap();
+        std::fs::create_dir_all(wg.join("biome")).unwrap();
+        std::fs::write(
+            wg.join("noise_settings/custom.json"),
+            r#"{"noise":{"min_y":0}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            wg.join("density_function/df.json"),
+            r#"{"type":"constant","argument":1}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            wg.join("biome/bio.json"),
+            r#"{"carvers":{"air":["custom:cave"]}}"#,
+        )
+        .unwrap();
+        let rows = worldgen_text(&root).unwrap();
+        assert!(
+            rows.iter()
+                .any(|(name, _)| name == "@noise_settings/custom:custom")
+        );
+        assert!(
+            rows.iter()
+                .any(|(name, _)| name == "@density_function/custom:df")
+        );
+        assert!(
+            rows.iter().any(|(name, text)| {
+                name == "@biome/custom:bio" && text.contains("custom:cave")
+            })
+        );
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
