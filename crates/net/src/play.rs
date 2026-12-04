@@ -4675,6 +4675,29 @@ impl PlayPlan {
                 self.leaves_shape(next, n, state);
             }
         }
+        // `FarmlandBlock.updateShape(Direction.UP)`: солидный блок сверху
+        // (не из `#maintains_farmland`) откладывает возврат грядки в землю.
+        let below = [x, y - 1, z];
+        if self
+            .block(below)
+            .is_some_and(|s| self.state_name(s) == "minecraft:farmland")
+            && crate::soil::farmland_cover_breaks(
+                self.survival.placement.solid(state),
+                self.state_name(state),
+            )
+        {
+            self.schedule(below, 1);
+        }
+        // `BushBlock.updateShape`: культура над изменившимся блоком теряет
+        // грядку — отложенный `tick` сломает её с дропом.
+        let above = [x, y + 1, z];
+        if self
+            .block(above)
+            .is_some_and(|s| crate::soil::needs_farmland_support(self.state_name(s)))
+            && self.state_name(state) != "minecraft:farmland"
+        {
+            self.schedule(above, 1);
+        }
         if self.is_kind(old, kinds::BED)
             && (self.state_name(old) != self.state_name(state)
                 || self.survival.placement.prop(old, "part")
@@ -13257,7 +13280,7 @@ impl PlayPlan {
                 }
             } else if !self
                 .block(above)
-                .is_some_and(|s| crate::soil::crop_holds_farmland(self.state_name(s)))
+                .is_some_and(|s| crate::soil::maintains_farmland(self.state_name(s)))
                 && let Some(&dirt) = self.survival.block_defaults.get("minecraft:dirt")
             {
                 self.set_block(pos, dirt);
@@ -13358,7 +13381,7 @@ impl PlayPlan {
         let above = [pos[0], pos[1] + 1, pos[2]];
         if let Some(crop) = self
             .block(above)
-            .filter(|s| crate::soil::crop_holds_farmland(self.state_name(*s)))
+            .filter(|s| crate::soil::needs_farmland_support(self.state_name(*s)))
         {
             self.pop_block(above, crop);
         }
@@ -23201,6 +23224,31 @@ impl PlayPlan {
             return;
         }
         let name = self.state_name(state).to_owned();
+        // `FarmlandBlock.tick`: солидный блок сверху — вернуть базовый блок.
+        if name == "minecraft:farmland" {
+            let above = [pos[0], pos[1] + 1, pos[2]];
+            if self.block(above).is_some_and(|s| {
+                crate::soil::farmland_cover_breaks(
+                    self.survival.placement.solid(s),
+                    self.state_name(s),
+                )
+            }) && let Some(&dirt) = self.survival.block_defaults.get("minecraft:dirt")
+            {
+                self.set_block(pos, dirt);
+            }
+            return;
+        }
+        // `BushBlock.tick`: грядки под культурой больше нет — сломать с дропом.
+        if crate::soil::needs_farmland_support(&name) {
+            let below = [pos[0], pos[1] - 1, pos[2]];
+            if !self
+                .block(below)
+                .is_some_and(|s| self.state_name(s) == "minecraft:farmland")
+            {
+                self.pop_block(pos, state);
+            }
+            return;
+        }
         let pl = &self.survival.placement;
         let at = |p: [i32; 3]| self.block(p).unwrap_or(AIR);
         let w = rs::World {
