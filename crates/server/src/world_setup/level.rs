@@ -29,6 +29,9 @@ pub struct Noise {
     pub settings: String,
     /// `Some` — `minecraft:fixed`. `None` — `multi_noise` оверворлда.
     pub biome: Option<String>,
+    /// Встроенный `multi_noise` из пресета или CSV параметров из `"biomes"`
+    /// (датапак). `None` — `reports/biomes.csv`.
+    pub biome_source: Option<String>,
 }
 
 impl Noise {
@@ -36,6 +39,7 @@ impl Noise {
         Self {
             settings: "minecraft:overworld".into(),
             biome: None,
+            biome_source: None,
         }
     }
 }
@@ -154,10 +158,16 @@ fn biome_override(settings: &str) -> Result<Option<String>, String> {
     Ok(v["biome"].as_str().map(namespaced))
 }
 
-/// Оверворлд пресета `worldgen/world_preset/<имя>.json`.
-fn noise_preset(data_dir: &Path, name: &str, generator_settings: &str) -> Result<Noise, String> {
-    let path = data_dir.join(format!("data/minecraft/worldgen/world_preset/{name}.json"));
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("world preset {name}: {e}"))?;
+/// Оверворлд пресета `worldgen/world_preset/<ns>/<имя>.json`.
+fn noise_preset(data_dir: &Path, preset: &str, generator_settings: &str) -> Result<Noise, String> {
+    let name = namespaced(preset);
+    let (ns, path) = name.split_once(':').unwrap_or(("minecraft", &name));
+    let file = data_dir
+        .join("data")
+        .join(ns)
+        .join("worldgen/world_preset")
+        .join(format!("{path}.json"));
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("world preset {name}: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("world preset {name}: {e}"))?;
     let generator = &v["dimensions"]["minecraft:overworld"]["generator"];
     let typ = generator["type"].as_str().unwrap_or("");
@@ -175,8 +185,15 @@ fn noise_preset(data_dir: &Path, name: &str, generator_settings: &str) -> Result
         }
     };
     let source = &generator["biome_source"];
+    let mut biome_source = None;
     let mut biome = match source["type"].as_str().unwrap_or("") {
-        "minecraft:multi_noise" => None,
+        "minecraft:multi_noise" => {
+            // `MultiNoiseBiomeSource.DIRECT_CODEC`: список точек прямо в пресете.
+            if let Some(list) = source["biomes"].as_array() {
+                biome_source = Some(biome_points_csv(list)?);
+            }
+            None
+        }
         "minecraft:fixed" => Some(namespaced(
             source["biome"].as_str().unwrap_or("minecraft:plains"),
         )),
@@ -193,7 +210,60 @@ fn noise_preset(data_dir: &Path, name: &str, generator_settings: &str) -> Result
     {
         biome = Some(over);
     }
-    Ok(Noise { settings, biome })
+    Ok(Noise {
+        settings,
+        biome,
+        biome_source,
+    })
+}
+
+/// `multi_noise.biomes` → CSV в формате `reports/biomes.csv`:
+/// `имя,мин,макс × 6,offset` в квантованных координатах.
+fn biome_points_csv(list: &[Value]) -> Result<String, String> {
+    if list.is_empty() {
+        return Err("world preset: empty multi_noise biome list".into());
+    }
+    let mut out = String::new();
+    for point in list {
+        let name = namespaced(
+            point["biome"]
+                .as_str()
+                .ok_or("world preset: biome point without biome")?,
+        );
+        let params = &point["parameters"];
+        out.push_str(&name);
+        for axis in [
+            "temperature",
+            "humidity",
+            "continentalness",
+            "erosion",
+            "depth",
+            "weirdness",
+        ] {
+            let param = &params[axis];
+            let (min, max) = match param {
+                Value::Number(n) => (n.as_f64(), n.as_f64()),
+                Value::Array(a) if a.len() >= 2 => (a[0].as_f64(), a[1].as_f64()),
+                Value::Object(o) => (
+                    o.get("min_inclusive").and_then(Value::as_f64),
+                    o.get("max_inclusive").and_then(Value::as_f64),
+                ),
+                _ => (None, None),
+            };
+            let (min, max) = match (min, max) {
+                (Some(a), Some(b)) => (a, b),
+                _ => {
+                    return Err(format!("world preset: biome {name}: bad parameter {axis}"));
+                }
+            };
+            out.push(',');
+            out.push_str(&chunkwake_worldgen::biome::quantize(min as f32).to_string());
+            out.push(',');
+            out.push_str(&chunkwake_worldgen::biome::quantize(max as f32).to_string());
+        }
+        out.push_str(",0\n");
+    }
+    Ok(out)
 }
 
 /// Тип из настроек: плоские слои или шум пресета.
@@ -204,8 +274,14 @@ fn resolve_kind(data_dir: &Path, level_type: &str, settings: &str) -> Result<Kin
         "normal" | "large_biomes" | "amplified" | "single_biome_surface" => {
             Ok(Kind::Noise(noise_preset(data_dir, kind, settings)?))
         }
+        // Пресет из датапака: `level-type=<ns>:<world_preset>`.
+        _ if level_type.trim().contains(':') => Ok(Kind::Noise(noise_preset(
+            data_dir,
+            level_type.trim(),
+            settings,
+        )?)),
         _ => Err(format!(
-            "level-type={level_type}: use minecraft:flat, minecraft:normal, minecraft:large_biomes, minecraft:amplified or minecraft:single_biome_surface"
+            "level-type={level_type}: use minecraft:flat, minecraft:normal, minecraft:large_biomes, minecraft:amplified, minecraft:single_biome_surface or a datapack world preset <namespace>:<name>"
         )),
     }
 }
@@ -588,11 +664,44 @@ mod tests {
                 kind: Kind::Noise(Noise {
                     settings: settings.into(),
                     biome: biome.clone(),
+                    biome_source: None,
                 }),
             };
             let (_, kind) = read_level(&level_nbt(&level, 4000, "w")).unwrap();
             assert_eq!(kind, Some(level.kind), "{settings}");
         }
+    }
+
+    #[test]
+    fn datapack_world_preset_reads_inline_multi_noise() {
+        let root =
+            std::env::temp_dir().join(format!("chunkwake-world-preset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join("data/custom/worldgen/world_preset/test.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"dimensions":{"minecraft:overworld":{"generator":{
+                "type":"minecraft:noise","settings":"minecraft:overworld",
+                "biome_source":{"type":"minecraft:multi_noise","biomes":[
+                    {"biome":"custom:foo","parameters":{
+                        "temperature":[0,0.2],"humidity":0.5,
+                        "continentalness":[-0.1,0.3],"erosion":[0.2,0.4],
+                        "depth":0.1,"weirdness":[-0.5,0.5],"offset":0}}
+                ]}}}}}"#,
+        )
+        .unwrap();
+        let Kind::Noise(noise) = resolve_kind(&root, "custom:test", "").unwrap() else {
+            panic!("custom preset is noise");
+        };
+        let csv = noise.biome_source.expect("inline biome list");
+        assert!(
+            csv.starts_with("custom:foo,0,2000,5000,5000,-1000,3000"),
+            "{csv}"
+        );
+        let source = chunkwake_worldgen::biome::BiomeSource::parse(&csv).unwrap();
+        assert_eq!(source.name_of(0), Some("custom:foo"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -640,6 +749,7 @@ mod tests {
             Kind::Noise(Noise {
                 settings: "minecraft:large_biomes".into(),
                 biome: None,
+                biome_source: None,
             })
         );
         let amplified = resolve_kind(data, "amplified", "").unwrap();
@@ -648,6 +758,7 @@ mod tests {
             Kind::Noise(Noise {
                 settings: "minecraft:amplified".into(),
                 biome: None,
+                biome_source: None,
             })
         );
         let single = resolve_kind(data, "minecraft:single_biome_surface", "").unwrap();
@@ -656,6 +767,7 @@ mod tests {
             Kind::Noise(Noise {
                 settings: "minecraft:overworld".into(),
                 biome: Some("minecraft:plains".into()),
+                biome_source: None,
             })
         );
         let desert = resolve_kind(
@@ -669,6 +781,7 @@ mod tests {
             Kind::Noise(Noise {
                 settings: "minecraft:overworld".into(),
                 biome: Some("minecraft:desert".into()),
+                biome_source: None,
             })
         );
         let normal = resolve_kind(data, "minecraft:normal", "").unwrap();

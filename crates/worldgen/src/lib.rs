@@ -1151,6 +1151,13 @@ impl Generator {
         self.biomes.bind(ids);
     }
 
+    /// Подменить таблицу `MultiNoiseBiomeSource` из `"biomes"` пресета
+    /// датапака (CSV в формате `reports/biomes.csv`).
+    pub fn set_biome_text(&mut self, text: &str) -> Result<(), String> {
+        self.biomes = biome::BiomeSource::parse(text)?;
+        Ok(())
+    }
+
     /// `single_biome_surface`: каждая клетка — этот биом, климат его не выбирает.
     pub fn set_fixed_biome(
         &mut self,

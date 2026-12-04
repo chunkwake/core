@@ -73,6 +73,10 @@ fn load_noise_pipeline(
         ));
     }
     // Биомы выбирает климат (`MultiNoiseBiomeSource`), а не один plains.
+    // Пресет датапака может задать свою таблицу `"biomes"`; иначе — встроенный.
+    if let Some(text) = &noise.biome_source {
+        loaded.set_biome_text(text)?;
+    }
     // `single_biome_surface` подменяет климат одним биомом.
     loaded.bind_biomes(biome_ids.clone());
     if let Some(name) = &noise.biome {
