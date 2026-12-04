@@ -263,6 +263,8 @@ pub(super) struct SweepHit {
     /// Бонус Остроты (`getEnchantedDamage`).
     pub sharpness: f32,
     pub sweeping: i32,
+    /// Уровень `minecraft:breach` у меча (обычно 0 — Breach только на булаве).
+    pub breach: i32,
 }
 
 /// Экипировка сущности для триггеров: слот, имя предмета, прочность.
@@ -1277,6 +1279,7 @@ impl PlayPlan {
                                             Cause::Mob("minecraft:ender_dragon"),
                                             Some(e.mob.pos),
                                             0.4,
+                                            0,
                                         ),
                                     );
                                 }
@@ -1822,6 +1825,7 @@ impl PlayPlan {
                     Cause::SonicBoom("minecraft:warden"),
                     Some(source),
                     0.0,
+                    0,
                 ),
             );
             if let Some(entity) = entity {
@@ -3520,6 +3524,7 @@ impl PlayPlan {
                 Cause::Player(survival::intern_name(&name)),
                 Some(pos),
                 disable,
+                level("minecraft:breach"),
             ),
         ) {
             return None;
@@ -3559,6 +3564,7 @@ impl PlayPlan {
                     item_damage: base,
                     sharpness: bonus,
                     sweeping,
+                    breach: level("minecraft:breach"),
                 },
                 None,
                 Some(target_uuid),
@@ -3852,6 +3858,7 @@ impl PlayPlan {
                     item_damage: base,
                     sharpness: bonus,
                     sweeping,
+                    breach: level("minecraft:breach"),
                 },
                 Some(target),
                 None,
@@ -4203,7 +4210,10 @@ impl PlayPlan {
             }
         }
         for (id, other, at, on_ground) in hits {
-            if !self.push_control(other, Control::Hurt(amount, cause, Some(pos), 0.0)) {
+            if !self.push_control(
+                other,
+                Control::Hurt(amount, cause, Some(pos), 0.0, sweep.breach),
+            ) {
                 continue;
             }
             let (dx, dz) = (at[0] - pos[0], at[2] - pos[2]);
@@ -6804,7 +6814,7 @@ impl PlayPlan {
         };
         let _ = self.push_control(
             target,
-            Control::Hurt(damage, Cause::Mob("minecraft:guardian"), Some(from), 0.0),
+            Control::Hurt(damage, Cause::Mob("minecraft:guardian"), Some(from), 0.0, 0),
         );
     }
 
@@ -6870,7 +6880,7 @@ impl PlayPlan {
         };
         if !self.push_control(
             target,
-            Control::Hurt(damage, Cause::Mob(species.name()), Some(from), 0.0),
+            Control::Hurt(damage, Cause::Mob(species.name()), Some(from), 0.0, 0),
         ) {
             return;
         }

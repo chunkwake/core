@@ -732,7 +732,7 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     };
     let hit_player = ctx
         .plan
-        .push_control(first.uuid, Control::Hurt(amount, cause, origin, 0.0));
+        .push_control(first.uuid, Control::Hurt(amount, cause, origin, 0.0, 0));
     let hit_villager = !hit_player && ctx.plan.hurt_villager(first.entity_id, amount, attacker);
     if hit_player || hit_villager {
         success(

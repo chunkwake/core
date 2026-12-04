@@ -498,6 +498,7 @@ impl PlayPlan {
                             Cause::Magic,
                             None,
                             0.0,
+                            0,
                         ),
                     );
                 }

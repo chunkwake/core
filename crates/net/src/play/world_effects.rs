@@ -150,7 +150,7 @@ impl PlayPlan {
                 let dx = feet[0] - pos[0];
                 let dz = feet[2] - pos[2];
                 if dx * dx + dz * dz <= 9.0 && (feet[1] - pos[1]).abs() <= 6.0 {
-                    self.push_control(uuid, Control::Hurt(5.0, Cause::Fire, Some(pos), 0.0));
+                    self.push_control(uuid, Control::Hurt(5.0, Cause::Fire, Some(pos), 0.0, 0));
                 }
             }
             self.lightning_mobs(pos);

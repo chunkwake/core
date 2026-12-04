@@ -313,7 +313,7 @@ impl PlayPlan {
             self.hub.send(None, packet);
         }
         for (uuid, at) in hits {
-            self.push_control(uuid, Control::Hurt(8.0, Cause::Magic, Some(at), 0.0));
+            self.push_control(uuid, Control::Hurt(8.0, Cause::Magic, Some(at), 0.0, 0));
         }
         let mut roses: Vec<[f64; 3]> = Vec::new();
         if !mob_hits.is_empty() {

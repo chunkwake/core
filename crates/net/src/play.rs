@@ -10364,7 +10364,7 @@ impl PlayPlan {
         for (owner, damage) in blasted {
             self.push_control(
                 owner,
-                Control::Hurt(damage, Cause::Fireworks(None), None, 0.0),
+                Control::Hurt(damage, Cause::Fireworks(None), None, 0.0, 0),
             );
         }
         for (target, damage, pos, owner) in blasts {
@@ -10382,7 +10382,7 @@ impl PlayPlan {
                     });
                     let cause =
                         Cause::Fireworks(attacker.as_deref().map(crate::survival::intern_name));
-                    self.push_control(uuid, Control::Hurt(damage, cause, Some(pos), 0.0));
+                    self.push_control(uuid, Control::Hurt(damage, cause, Some(pos), 0.0, 0));
                 }
                 BlastTarget::Mob(id) => self.firework_hurt_mob(id, damage, pos, owner),
             }
@@ -10440,7 +10440,7 @@ impl PlayPlan {
                             self.teleport_event(uuid, "ENDER_PEARL", (feet, yaw, pitch, dim))
                         {
                             self.push_control(uuid, Control::Teleport(feet, yaw, pitch));
-                            self.push_control(uuid, Control::Hurt(5.0, Cause::Fall, None, 0.0));
+                            self.push_control(uuid, Control::Hurt(5.0, Cause::Fall, None, 0.0, 0));
                         }
                     }
                 }
@@ -10549,7 +10549,7 @@ impl PlayPlan {
             if d <= 0.0 {
                 continue;
             }
-            self.push_control(uuid, Control::Hurt(d, cause, Some(pos), 0.0));
+            self.push_control(uuid, Control::Hurt(d, cause, Some(pos), 0.0, 0));
             if punch > 0 {
                 let h = (vel[0] * vel[0] + vel[2] * vel[2]).sqrt();
                 if h > 1e-6 {
@@ -10814,6 +10814,7 @@ impl PlayPlan {
                                 Cause::Magic,
                                 Some(pos),
                                 0.0,
+                                0,
                             ),
                         );
                         continue;
@@ -12966,7 +12967,7 @@ impl PlayPlan {
             let plo = [feet[0] - 0.3, feet[1], feet[2] - 0.3];
             let phi = [feet[0] + 0.3, feet[1] + 1.8, feet[2] + 0.3];
             if (0..3).all(|i| plo[i] < hi[i] && phi[i] > lo[i]) {
-                self.push_control(uuid, Control::Hurt(5.0, Cause::Fire, Some(pos), 0.0));
+                self.push_control(uuid, Control::Hurt(5.0, Cause::Fire, Some(pos), 0.0, 0));
             }
         }
         self.lightning_mobs(pos);
@@ -13884,7 +13885,7 @@ impl PlayPlan {
         match kind {
             K::SmallFireball => {
                 if let Some(uuid) = player {
-                    self.push_control(uuid, Control::Hurt(5.0, Cause::Fireball, Some(pos), 0.0));
+                    self.push_control(uuid, Control::Hurt(5.0, Cause::Fireball, Some(pos), 0.0, 0));
                     self.push_control(uuid, Control::Ignite(100));
                 } else {
                     let mut animation = None;
@@ -13926,7 +13927,7 @@ impl PlayPlan {
                 if let Some(uuid) = player {
                     self.push_control(
                         uuid,
-                        Control::Hurt(1.0, Cause::WindCharge(owner_name), Some(pos), 0.0),
+                        Control::Hurt(1.0, Cause::WindCharge(owner_name), Some(pos), 0.0, 0),
                     );
                 } else {
                     let mut animation = None;
@@ -14002,7 +14003,7 @@ impl PlayPlan {
             let exposure = self.explosion_exposure(center, eye);
             let damage = crate::tnt::damage(dist, exposure, radius as f32);
             if damage > 0.0 {
-                self.push_control(uuid, Control::Hurt(damage, cause, Some(center), 0.0));
+                self.push_control(uuid, Control::Hurt(damage, cause, Some(center), 0.0, 0));
             }
             let len = dist.max(1e-4);
             let strength = (1.0 - dist / reach) * exposure;
@@ -14402,7 +14403,7 @@ impl PlayPlan {
                 crate::tnt::damage(dist, self.explosion_exposure(center, eye), power),
             );
             if damage > 0.0 {
-                self.push_control(uuid, Control::Hurt(damage, cause, Some(center), 0.0));
+                self.push_control(uuid, Control::Hurt(damage, cause, Some(center), 0.0, 0));
             }
         }
         let mut mobs = self.sim().mobs.lock().unwrap();
@@ -15937,9 +15938,9 @@ impl PlayPlan {
                             }
                             self.send_slots(conn, &mut state.inv, &changed).await?;
                         }
-                        Control::Hurt(d, cause, origin, disable) => {
+                        Control::Hurt(d, cause, origin, disable, breach) => {
                             if !state.vitals.dead && matches!(login.spawn.game_mode, 0 | 2) {
-                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d, cause, origin, disable).await?;
+                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d, cause, origin, disable, breach).await?;
                             }
                         }
                         Control::Ignite(ticks) => {
@@ -16881,7 +16882,7 @@ impl PlayPlan {
                                 feet.map_or(1.0, |p| self.fall_scale(p))
                             };
                             if scale > 0.0 {
-                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d * scale, Cause::Fall, feet, 0.0).await?;
+                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d * scale, Cause::Fall, feet, 0.0, 0).await?;
                             }
                         }
                         if !in_water && landing.is_some_and(|fall| fall > 0.0)
@@ -16902,7 +16903,7 @@ impl PlayPlan {
                             && last_void.is_none_or(|t| t.elapsed() >= TICK * survival::VOID_INTERVAL_TICKS as u32)
                         {
                             last_void = Some(Instant::now());
-                            self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, survival::VOID_DAMAGE, Cause::Void, m.pos, 0.0).await?;
+                            self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, survival::VOID_DAMAGE, Cause::Void, m.pos, 0.0, 0).await?;
                         }
                         // `LivingEntity.baseTick`: за границей мира бьёт
                         // `max(1, floor(-dist * damage))`, где `dist` — расстояние
@@ -16914,7 +16915,7 @@ impl PlayPlan {
                             let per_block = border.damage as f64;
                             if dist < 0.0 && per_block > 0.0 {
                                 let amount = ((-dist) * per_block).floor().max(1.0) as f32;
-                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, amount, Cause::OutsideBorder, m.pos, 0.0).await?;
+                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, amount, Cause::OutsideBorder, m.pos, 0.0, 0).await?;
                             }
                         }
                         if let Some([x, _, z]) = m.pos {
@@ -29832,7 +29833,7 @@ impl PlayPlan {
         amount: f32,
         cause: Cause,
     ) -> Result<(), NetError> {
-        self.hurt_at(conn, me, v, inv, xp, amount, cause, None, 0.0)
+        self.hurt_at(conn, me, v, inv, xp, amount, cause, None, 0.0, 0)
             .await
     }
 
@@ -29848,6 +29849,7 @@ impl PlayPlan {
         cause: Cause,
         origin: Option<[f64; 3]>,
         disable_shield: f32,
+        breach: i32,
     ) -> Result<(), NetError> {
         // `ServerPlayer.isInvulnerableTo`: пока клиент не загрузился, урона нет.
         if !self.client_loaded(me.entry.uuid) {
@@ -29894,7 +29896,14 @@ impl PlayPlan {
                     t + info.map_or(0.0, |n| n.toughness),
                 )
             });
-            amount = survival::after_armor(amount, armor, toughness);
+            // `EnchantmentHelper.modifyArmorEffectiveness`: Breach ослабляет
+            // долю брони, а не сами очки (`CombatRules.getDamageAfterAbsorb`).
+            amount = survival::after_armor_effective(
+                amount,
+                armor,
+                toughness,
+                survival::breach_effectiveness(breach),
+            );
         }
         // Чары брони (Защита, Невесомость…): `bypasses_enchantments` из наших причин нет.
         let prot = {

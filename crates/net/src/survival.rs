@@ -816,9 +816,21 @@ pub fn instant_effect(name: &str, amplifier: u8) -> Instant {
 
 /// `CombatRules.getDamageAfterAbsorb`: броня и toughness до чар защиты.
 pub fn after_armor(amount: f32, armor: f32, toughness: f32) -> f32 {
+    after_armor_effective(amount, armor, toughness, 1.0)
+}
+
+/// То же с `armor_effectiveness` (Breach): доля брони, которая срабатывает.
+/// Ваниль умножает долю брони на `1 − 0.15 × уровень` и зажимает в 0..1.
+pub fn after_armor_effective(amount: f32, armor: f32, toughness: f32, effectiveness: f32) -> f32 {
     let f = 2.0 + toughness / 4.0;
     let g = (armor - amount / f).clamp(armor * 0.2, 20.0);
-    amount * (1.0 - g / 25.0)
+    let ratio = (g / 25.0 * effectiveness).clamp(0.0, 1.0);
+    amount * (1.0 - ratio)
+}
+
+/// `Breach`: `Enchantment.effects.armor_effectiveness` — `−0.15` за уровень.
+pub fn breach_effectiveness(level: i32) -> f32 {
+    (1.0 - 0.15 * level.max(0) as f32).clamp(0.0, 1.0)
 }
 
 /// Урон моба по игроку со сложностью (`Player.hurtServer`, `scalesWithDifficulty`):
@@ -1969,6 +1981,13 @@ mod tests {
         let left = after_armor(4.0, 8.0, 2.0);
         assert!((left - 2.976).abs() < 0.001, "{left}");
         assert_eq!(after_armor(4.0, 0.0, 0.0), 4.0);
+        // Breach 4: эффективность брони ×0.4, урон 3.5904 вместо 2.976.
+        let breach = after_armor_effective(4.0, 8.0, 2.0, breach_effectiveness(4));
+        assert!((breach - 3.5904).abs() < 0.001, "{breach}");
+        assert_eq!(breach_effectiveness(0), 1.0);
+        assert!((breach_effectiveness(1) - 0.85).abs() < 0.001);
+        assert!((breach_effectiveness(4) - 0.4).abs() < 0.001);
+        assert_eq!(breach_effectiveness(7), 0.0);
         assert!(Cause::Magic.bypasses_armor());
         assert!(Cause::Poison.bypasses_armor());
         assert!(!Cause::Fall.bypasses_armor());
