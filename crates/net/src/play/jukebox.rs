@@ -13,7 +13,8 @@
 //!
 //! Нет: `setPlacedBy` с `block_entity_data` (проигрыватель с пластинкой из
 //! предмета), статистики `play_record`; при смене пластинки сенсор слышит
-//! `block_change`. События `jukebox_play` и `jukebox_stop_play` не передаются.
+//! `block_change`. События `jukebox_play` и `jukebox_stop_play` рассылаются
+//! через `GameEvent` (частота 0 — скалк их не слышит).
 
 use super::*;
 use chunkwake_data::world::JukeboxSong;
@@ -118,7 +119,8 @@ impl PlayPlan {
         }
     }
 
-    /// `JukeboxSongPlayer.play`: событие 1010 с номером песни.
+    /// `JukeboxSongPlayer.play`: событие 1010 с номером песни и
+    /// `GameEvent.JUKEBOX_PLAY`.
     fn jukebox_play(&self, pos: [i32; 3], song: JukeboxSong) {
         self.sim()
             .jukeboxes
@@ -129,11 +131,20 @@ impl PlayPlan {
             None,
             play::level_event(self.ids.level_event, EVENT_PLAY, pos, song.id, false),
         );
+        self.emit_game_event(
+            [
+                pos[0] as f64 + 0.5,
+                pos[1] as f64 + 0.5,
+                pos[2] as f64 + 0.5,
+            ],
+            "minecraft:jukebox_play",
+        );
         self.redstone_update(&crate::redstone::around(pos));
         self.mark_work();
     }
 
-    /// `JukeboxSongPlayer.stop`: только если песня шла.
+    /// `JukeboxSongPlayer.stop`: только если песня шла; событие 1011 и
+    /// `GameEvent.JUKEBOX_STOP_PLAY`.
     fn jukebox_stop(&self, pos: [i32; 3]) {
         if self.sim().jukeboxes.lock().unwrap().remove(&pos).is_none() {
             return;
@@ -146,6 +157,14 @@ impl PlayPlan {
         self.hub.send(
             None,
             play::level_event(self.ids.level_event, EVENT_STOP, pos, 0, false),
+        );
+        self.emit_game_event(
+            [
+                pos[0] as f64 + 0.5,
+                pos[1] as f64 + 0.5,
+                pos[2] as f64 + 0.5,
+            ],
+            "minecraft:jukebox_stop_play",
         );
         self.redstone_update(&crate::redstone::around(pos));
     }

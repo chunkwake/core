@@ -2584,6 +2584,9 @@ mod tests {
         assert_eq!(vibration_frequency("minecraft:unknown"), 0);
         assert_eq!(vibration_frequency("minecraft:resonate_16"), 0);
         assert_eq!(vibration_frequency("minecraft:resonate_0"), 0);
+        // `jukebox_play`/`jukebox_stop_play` рассылаются, но скалк их не слышит.
+        assert_eq!(vibration_frequency("minecraft:jukebox_play"), 0);
+        assert_eq!(vibration_frequency("minecraft:jukebox_stop_play"), 0);
     }
 
     /// `getRedstoneStrengthForDistance`: вплотную 15, на границе радиуса 1.

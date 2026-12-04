@@ -154,6 +154,12 @@ impl PlayPlan {
         );
     }
 
+    /// `Level.gameEvent`: разослать событие слушателям. События без частоты
+    /// (например `jukebox_play`/`jukebox_stop_play`) скалк-сенсоры не слышат.
+    pub(super) fn emit_game_event(&self, origin: [f64; 3], event: &str) {
+        self.dispatch_vibration(origin, event);
+    }
+
     /// `GameEventDispatcher.post`: разложить вибрацию по секциям-регистраторам.
     pub(super) fn dispatch_vibration(&self, origin: [f64; 3], event: &str) {
         let frequency = crate::redstone::vibration_frequency(event);
