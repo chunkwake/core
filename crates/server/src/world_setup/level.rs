@@ -266,6 +266,108 @@ fn biome_points_csv(list: &[Value]) -> Result<String, String> {
     Ok(out)
 }
 
+/// CSV параметров → NBT-список `multi_noise.biomes` для `level.dat`.
+fn biome_list_from_csv(csv: &str) -> Result<Tag, String> {
+    let mut list = Vec::new();
+    for (line_no, line) in csv.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split(',');
+        let name = fields.next().unwrap_or_default().to_owned();
+        let mut parameters = Compound::new();
+        for axis in chunkwake_worldgen::biome::AXES {
+            let number = |v: Option<&str>| -> Result<i64, String> {
+                v.and_then(|v| v.trim().parse().ok()).ok_or_else(|| {
+                    format!("world preset: {}: bad number on line {}", name, line_no + 1)
+                })
+            };
+            let min = number(fields.next())?;
+            let max = number(fields.next())?;
+            parameters.insert(
+                axis.to_owned(),
+                Tag::List(vec![
+                    Tag::Float(min as f32 / 10000.0),
+                    Tag::Float(max as f32 / 10000.0),
+                ]),
+            );
+        }
+        let offset = fields
+            .next()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        parameters.insert("offset".into(), Tag::Float(offset as f32 / 10000.0));
+        list.push(Tag::Compound(Compound::from([
+            ("biome".into(), Tag::String(name)),
+            ("parameters".into(), Tag::Compound(parameters)),
+        ])));
+    }
+    if list.is_empty() {
+        return Err("world preset: empty biome list".into());
+    }
+    Ok(Tag::List(list))
+}
+
+/// NBT-список `multi_noise.biomes` → CSV параметров.
+fn biome_csv_from_nbt(list: &[Tag]) -> Result<String, String> {
+    let mut out = String::new();
+    for point in list {
+        let Tag::Compound(point) = point else {
+            continue;
+        };
+        let Some(Tag::String(name)) = point.get("biome") else {
+            continue;
+        };
+        let Some(Tag::Compound(parameters)) = point.get("parameters") else {
+            continue;
+        };
+        out.push_str(name);
+        for axis in chunkwake_worldgen::biome::AXES {
+            let Some(value) = parameters.get(axis) else {
+                return Err(format!("world preset: {name}: no parameter {axis}"));
+            };
+            let (min, max) = match value {
+                Tag::List(range) if range.len() >= 2 => (
+                    tag_number(&range[0])
+                        .ok_or_else(|| format!("world preset: {name}: bad {axis}"))?,
+                    tag_number(&range[1])
+                        .ok_or_else(|| format!("world preset: {name}: bad {axis}"))?,
+                ),
+                other => {
+                    let v = tag_number(other)
+                        .ok_or_else(|| format!("world preset: {name}: bad {axis}"))?;
+                    (v, v)
+                }
+            };
+            out.push(',');
+            out.push_str(&chunkwake_worldgen::biome::quantize(min as f32).to_string());
+            out.push(',');
+            out.push_str(&chunkwake_worldgen::biome::quantize(max as f32).to_string());
+        }
+        let offset = parameters.get("offset").and_then(tag_number).unwrap_or(0.0);
+        out.push(',');
+        out.push_str(&chunkwake_worldgen::biome::quantize(offset as f32).to_string());
+        out.push('\n');
+    }
+    if out.is_empty() {
+        return Err("world preset: no biome points".into());
+    }
+    Ok(out)
+}
+
+fn tag_number(tag: &Tag) -> Option<f64> {
+    match tag {
+        Tag::Byte(v) => Some(*v as f64),
+        Tag::Short(v) => Some(*v as f64),
+        Tag::Int(v) => Some(*v as f64),
+        Tag::Long(v) => Some(*v as f64),
+        Tag::Float(v) => Some(*v as f64),
+        Tag::Double(v) => Some(*v),
+        _ => None,
+    }
+}
+
 /// Тип из настроек: плоские слои или шум пресета.
 fn resolve_kind(data_dir: &Path, level_type: &str, settings: &str) -> Result<Kind, String> {
     let kind = preset_key(level_type);
@@ -322,16 +424,20 @@ fn read_level(root: &Compound) -> Option<(i64, Option<Kind>)> {
                 if let Some(Tag::String(s)) = g.get("settings") {
                     noise.settings = s.clone();
                 }
-                noise.biome = match g.get("biome_source") {
-                    Some(Tag::Compound(src)) => match src.get("type") {
+                if let Some(Tag::Compound(src)) = g.get("biome_source") {
+                    if let Some(Tag::List(list)) = src.get("biomes")
+                        && let Ok(csv) = biome_csv_from_nbt(list)
+                    {
+                        noise.biome_source = Some(csv);
+                    }
+                    noise.biome = match src.get("type") {
                         Some(Tag::String(t)) if t == "minecraft:fixed" => match src.get("biome") {
                             Some(Tag::String(b)) => Some(b.clone()),
                             _ => Some("minecraft:plains".into()),
                         },
                         _ => None,
-                    },
-                    _ => None,
-                };
+                    };
+                }
                 return Some(Kind::Noise(noise));
             }
             Some(Tag::String(t)) if t == "minecraft:flat" => {}
@@ -370,19 +476,26 @@ fn read_level(root: &Compound) -> Option<(i64, Option<Kind>)> {
     Some((*seed, generator))
 }
 
-fn level_nbt(level: &Level, data_version: i32, name: &str) -> Compound {
+fn level_nbt(level: &Level, data_version: i32, name: &str) -> Result<Compound, String> {
     let s = |v: &str| Tag::String(v.to_owned());
     let generator = match &level.kind {
         Kind::Noise(noise) => {
-            let biome_source = match &noise.biome {
-                None => Compound::from([
+            let biome_source = if let Some(csv) = &noise.biome_source {
+                Compound::from([
                     ("type".into(), s("minecraft:multi_noise")),
-                    ("preset".into(), s("minecraft:overworld")),
-                ]),
-                Some(biome) => Compound::from([
-                    ("type".into(), s("minecraft:fixed")),
-                    ("biome".into(), s(biome)),
-                ]),
+                    ("biomes".into(), biome_list_from_csv(csv)?),
+                ])
+            } else {
+                match &noise.biome {
+                    None => Compound::from([
+                        ("type".into(), s("minecraft:multi_noise")),
+                        ("preset".into(), s("minecraft:overworld")),
+                    ]),
+                    Some(biome) => Compound::from([
+                        ("type".into(), s("minecraft:fixed")),
+                        ("biome".into(), s(biome)),
+                    ]),
+                }
             };
             Compound::from([
                 ("type".into(), s("minecraft:noise")),
@@ -438,7 +551,7 @@ fn level_nbt(level: &Level, data_version: i32, name: &str) -> Compound {
         ("version".into(), Tag::Int(19133)),
         ("WorldGenSettings".into(), Tag::Compound(gen_settings)),
     ]);
-    Compound::from([("Data".into(), Tag::Compound(data))])
+    Ok(Compound::from([("Data".into(), Tag::Compound(data))]))
 }
 
 /// Дописывает в `level.dat` измерения, которых там ещё нет: Ад и Край есть
@@ -568,7 +681,7 @@ pub fn load_or_create(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("world");
-    nbt::write_gzip_file(&path, &level_nbt(&level, data_version, name))?;
+    nbt::write_gzip_file(&path, &level_nbt(&level, data_version, name)?)?;
     Ok(level)
 }
 
@@ -618,7 +731,7 @@ mod tests {
                 features: false,
             }),
         };
-        let (seed, kind) = read_level(&level_nbt(&level, 4000, "w")).unwrap();
+        let (seed, kind) = read_level(&level_nbt(&level, 4000, "w").unwrap()).unwrap();
         assert_eq!(seed, -42);
         assert_eq!(kind, Some(level.kind));
     }
@@ -633,7 +746,7 @@ mod tests {
                 features: true,
             }),
         };
-        let (_, kind) = read_level(&level_nbt(&level, 4000, "w")).unwrap();
+        let (_, kind) = read_level(&level_nbt(&level, 4000, "w").unwrap()).unwrap();
         let Some(Kind::Flat(flat)) = kind else {
             panic!("expected flat");
         };
@@ -647,7 +760,7 @@ mod tests {
             seed: 7,
             kind: Kind::Noise(Noise::overworld()),
         };
-        let (seed, kind) = read_level(&level_nbt(&level, 4000, "w")).unwrap();
+        let (seed, kind) = read_level(&level_nbt(&level, 4000, "w").unwrap()).unwrap();
         assert_eq!(seed, 7);
         assert_eq!(kind, Some(level.kind));
     }
@@ -667,7 +780,7 @@ mod tests {
                     biome_source: None,
                 }),
             };
-            let (_, kind) = read_level(&level_nbt(&level, 4000, "w")).unwrap();
+            let (_, kind) = read_level(&level_nbt(&level, 4000, "w").unwrap()).unwrap();
             assert_eq!(kind, Some(level.kind), "{settings}");
         }
     }
@@ -694,13 +807,21 @@ mod tests {
         let Kind::Noise(noise) = resolve_kind(&root, "custom:test", "").unwrap() else {
             panic!("custom preset is noise");
         };
-        let csv = noise.biome_source.expect("inline biome list");
+        let csv = noise.biome_source.clone().expect("inline biome list");
         assert!(
             csv.starts_with("custom:foo,0,2000,5000,5000,-1000,3000"),
             "{csv}"
         );
         let source = chunkwake_worldgen::biome::BiomeSource::parse(&csv).unwrap();
         assert_eq!(source.name_of(0), Some("custom:foo"));
+        // Inline-список сохраняется в level.dat и читается обратно.
+        let level = Level {
+            seed: 5,
+            kind: Kind::Noise(noise),
+        };
+        let (seed, kind) = read_level(&level_nbt(&level, 4000, "w").unwrap()).unwrap();
+        assert_eq!(seed, 5);
+        assert_eq!(kind, Some(level.kind));
         let _ = std::fs::remove_dir_all(root);
     }
 
