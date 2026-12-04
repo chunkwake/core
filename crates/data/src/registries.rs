@@ -89,17 +89,27 @@ impl RegistryData {
     /// То же, но `registries.json` уже прочитан вызывающим: в образе запуска
     /// он разбирается один раз на весь сервер.
     pub fn load_with(root: &Path, builtin: &Builtin) -> Result<Self, DataError> {
-        let data = root.join("data/minecraft");
+        let data = root.join("data");
+        let namespaces = namespaces(&data)?;
         let mut ids = builtin.clone();
 
         let mut synchronized = Vec::new();
         for name in SYNCHRONIZED {
-            let dir = data.join(name);
-            let mut entries: Vec<String> = json_files(&dir)?
+            // Встроенные записи идут первыми и в прежнем порядке: их сетевые
+            // ID не должны сдвигаться от появления пака.
+            let mut entries: Vec<String> = json_files(&data.join("minecraft").join(name))?
                 .into_iter()
                 .map(|rel| format!("minecraft:{rel}"))
                 .collect();
             entries.sort();
+            for ns in namespaces.iter().filter(|ns| *ns != "minecraft") {
+                let mut more: Vec<String> = json_files(&data.join(ns).join(name))?
+                    .into_iter()
+                    .map(|rel| format!("{ns}:{rel}"))
+                    .collect();
+                more.sort();
+                entries.extend(more);
+            }
             ids.insert(
                 name.to_string(),
                 entries
@@ -119,11 +129,14 @@ impl RegistryData {
         let mut names: Vec<&String> = ids.keys().collect();
         names.sort();
         for name in names {
-            let dir = data.join("tags").join(name);
-            if !dir.is_dir() {
-                continue;
+            let mut resolved = Vec::new();
+            for ns in &namespaces {
+                let dir = data.join(ns).join("tags").join(name);
+                if !dir.is_dir() {
+                    continue;
+                }
+                resolved.extend(resolve_tags(&dir, &ids[name], ns)?);
             }
-            let resolved = resolve_tags(&dir, &ids[name])?;
             if !resolved.is_empty() {
                 tags.push(RegistryTags {
                     registry: name.clone(),
@@ -302,10 +315,29 @@ fn json_files(dir: &Path) -> Result<Vec<String>, DataError> {
 }
 
 /// Разворачивает теги: ссылки `#minecraft:x`, записи `{"id", "required"}`.
+/// Каталоги пространств имён в `data/`, по возрастанию.
+fn namespaces(data: &Path) -> Result<Vec<String>, DataError> {
+    let mut out = Vec::new();
+    let rd = match std::fs::read_dir(data) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(DataError::Io(format!("read {}: {e}", data.display()))),
+    };
+    for entry in rd {
+        let entry = entry.map_err(|e| DataError::Io(format!("read {}: {e}", data.display())))?;
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            out.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// Неизвестные записи пропускаются (как необязательные).
 fn resolve_tags(
     dir: &Path,
     ids: &HashMap<String, i32>,
+    ns: &str,
 ) -> Result<Vec<(String, Vec<i32>)>, DataError> {
     let mut raw: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for rel in json_files(dir)? {
@@ -321,7 +353,7 @@ fn resolve_tags(
                 _ => None,
             })
             .collect();
-        raw.insert(format!("minecraft:{rel}"), values);
+        raw.insert(format!("{ns}:{rel}"), values);
     }
 
     fn expand(
@@ -365,6 +397,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn custom_namespace_entries_append_after_minecraft() {
+        let root = std::env::temp_dir().join(format!(
+            "chunkwake-registries-custom-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let biome = root.join("data/minecraft/worldgen/biome/plains.json");
+        std::fs::create_dir_all(biome.parent().unwrap()).unwrap();
+        std::fs::write(&biome, "{}").unwrap();
+        let custom = root.join("data/custom/worldgen/biome/foo.json");
+        std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
+        std::fs::write(&custom, "{}").unwrap();
+        let tag = root.join("data/custom/tags/worldgen/biome/test.json");
+        std::fs::create_dir_all(tag.parent().unwrap()).unwrap();
+        std::fs::write(&tag, r#"{"values":["custom:foo"]}"#).unwrap();
+
+        let data = RegistryData::load_with(&root, &Builtin::new()).unwrap();
+        let biomes = data
+            .synchronized
+            .iter()
+            .find(|r| r.name == "worldgen/biome")
+            .unwrap();
+        assert_eq!(
+            biomes.entries,
+            vec!["minecraft:plains".to_owned(), "custom:foo".to_owned()]
+        );
+        let tags = data
+            .tags
+            .iter()
+            .find(|t| t.registry == "worldgen/biome")
+            .unwrap();
+        assert_eq!(
+            tags.tags
+                .iter()
+                .find(|(name, _)| name == "custom:test")
+                .unwrap()
+                .1,
+            vec![1]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn tag_references_and_dedup() {
         let dir = std::env::temp_dir().join(format!("chunkwake-tags-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("mineable")).unwrap();
@@ -382,7 +457,7 @@ mod tests {
             ("minecraft:oak_log".to_owned(), 5),
             ("minecraft:barrel".to_owned(), 9),
         ]);
-        let tags = resolve_tags(&dir, &ids).unwrap();
+        let tags = resolve_tags(&dir, &ids, "minecraft").unwrap();
         assert_eq!(
             tags,
             vec![

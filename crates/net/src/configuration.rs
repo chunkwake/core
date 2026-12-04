@@ -117,9 +117,10 @@ impl ConfigurationPlan {
                     .entries
                     .iter()
                     .map(|e| {
-                        let path = e.strip_prefix("minecraft:").unwrap_or(e);
+                        let (ns, path) = e.split_once(':').unwrap_or(("minecraft", e));
                         let file = dir
-                            .join("data/minecraft")
+                            .join("data")
+                            .join(ns)
                             .join(&r.name)
                             .join(format!("{path}.json"));
                         let text = std::fs::read_to_string(&file)
@@ -163,21 +164,39 @@ impl ConfigurationPlan {
             let id = r.var_int()?;
             if id == self.ids.sb_select_known_packs && !synced {
                 let packs = cfg::read_known_packs(&mut r)?;
-                // Клиент без нашего пака (другая версия через ViaVersion, моды):
-                // реестры уходят с данными записей, как у ванилы.
-                let full = if packs.contains(&self.pack) {
-                    None
-                } else {
+                // Клиент без нашего пака (ViaVersion, моды) или реестр с
+                // записями из датапака: нужны NBT-данные записей, иначе клиент
+                // не знает новых биомов и других кастомных элементов.
+                let has_custom = self.registries.iter().any(|r| {
+                    r.entries
+                        .iter()
+                        .any(|entry| !entry.starts_with("minecraft:"))
+                });
+                let need_full = !packs.contains(&self.pack) || has_custom;
+                let full = if need_full {
                     match self.full_sync() {
                         Ok(full) => Some(full),
                         Err(error) => {
-                            tracing::warn!(
-                                "registry data for a client without the vanilla pack: {error}"
-                            );
+                            tracing::warn!("registry data with entry payloads: {error}");
                             None
                         }
                     }
+                } else {
+                    None
                 };
+                if need_full && full.is_none() {
+                    let msg = if packs.contains(&self.pack) {
+                        "Server could not send datapack registry data".to_owned()
+                    } else {
+                        format!(
+                            "Your client does not have the vanilla data pack {}:{}:{}",
+                            self.pack.namespace, self.pack.id, self.pack.version
+                        )
+                    };
+                    conn.send(&cfg::disconnect(self.ids.disconnect, &msg))
+                        .await?;
+                    return Ok(Outcome::Rejected);
+                }
                 if let Some(full) = full {
                     for p in full {
                         conn.send(p).await?;

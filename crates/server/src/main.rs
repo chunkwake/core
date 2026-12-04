@@ -233,9 +233,20 @@ async fn serve(dir: &Path) -> Result<(), String> {
     // данных нет, остаётся прежний путь: кэш, а без него генератор из jar.
     let cache_root = props.generated_path(dir);
     let data_dir = vanilla_data(&props, &version, dir, &cache_root)?;
+    // `worldgen/*` и data-driven реестры из `<world>/datapacks` накладываются
+    // на встроенные данные; без паков возвращается исходный каталог.
+    let world_dir = dir.join(&props.level_name);
+    let gen_data_dir = match chunkwake_server::datapack::merged_data_dir(&data_dir, &world_dir) {
+        Ok(path) => path,
+        Err(error) => {
+            // Как ваниль: сломанный пак не мешает запуску.
+            tracing::warn!("datapacks: {error}; using built-in data");
+            data_dir.clone()
+        }
+    };
     let boot = {
         let started = std::time::Instant::now();
-        let boot = chunkwake_data::boot::load_or_build(&data_dir).map_err(|e| e.to_string())?;
+        let boot = chunkwake_data::boot::load_or_build(&gen_data_dir).map_err(|e| e.to_string())?;
         tracing::info!(
             "data: {} packet ids, {} registries (boot image in {} ms)",
             boot.packets.len(),
@@ -250,7 +261,7 @@ async fn serve(dir: &Path) -> Result<(), String> {
     let plan =
         chunkwake_net::configuration::ConfigurationPlan::build(packets, registries, &version.name)
             .map_err(|e| e.to_string())?
-            .with_data_dir(&data_dir);
+            .with_data_dir(&gen_data_dir);
     tracing::info!(
         "prepared {} synchronized registries and tags for {} registries ({} KiB)",
         registries.synchronized.len(),
@@ -266,18 +277,6 @@ async fn serve(dir: &Path) -> Result<(), String> {
     tracing::info!("listening on {bind}");
 
     let started = std::time::Instant::now();
-    // `worldgen/*` из `<world>/datapacks` накладывается на встроенные данные;
-    // без паков возвращается исходный каталог.
-    let world_dir = dir.join(&props.level_name);
-    let gen_data_dir = match chunkwake_server::datapack::merged_data_dir(&data_dir, &world_dir) {
-        Ok(path) => path,
-        Err(error) => {
-            // Как ваниль: сломанный пак не мешает запуску, генерация идёт по
-            // встроенным данным.
-            tracing::warn!("datapacks: {error}; using built-in worldgen");
-            data_dir.clone()
-        }
-    };
     let (play, storage) = world_setup::build_play_plan(&gen_data_dir, boot, &props, &world_dir)?;
     let (play, storage) = (std::sync::Arc::new(play), std::sync::Arc::new(storage));
     // Измерения, объявленные клиенту, сразу получают свои каталоги регионов.

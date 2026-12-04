@@ -184,6 +184,57 @@ async fn client_without_vanilla_pack_is_disconnected() {
     assert!(players.try_recv().is_err());
 }
 
+/// Кастомная запись реестра из датапака заставляет отправить NBT-данные даже
+/// клиенту с нашим паком: иначе он не знает новый биом/элемент.
+#[tokio::test]
+async fn custom_registry_entry_forces_full_sync() {
+    let dir = std::env::temp_dir().join(format!("chunkwake-cfg-custom-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let vanilla = dir.join("data/minecraft/worldgen/biome/plains.json");
+    std::fs::create_dir_all(vanilla.parent().unwrap()).unwrap();
+    std::fs::write(&vanilla, "{}").unwrap();
+    let custom = dir.join("data/custom/worldgen/biome/foo.json");
+    std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
+    std::fs::write(&custom, r#"{"temperature":0.5}"#).unwrap();
+
+    let packets = PacketTable::parse(PACKETS).unwrap();
+    let registries = RegistryData {
+        synchronized: vec![Registry {
+            name: "worldgen/biome".into(),
+            entries: vec!["minecraft:plains".into(), "custom:foo".into()],
+        }],
+        tags: Vec::new(),
+    };
+    let plan = ConfigurationPlan::build(&packets, &registries, "26.3")
+        .unwrap()
+        .with_data_dir(&dir);
+    let (addr, _players) = start_with(plan).await;
+    let mut c = login(addr).await;
+    expect_greeting(&mut c).await;
+    c.send(&select_known_packs(
+        SB_SELECT_KNOWN_PACKS,
+        &[KnownPack::vanilla("26.3")],
+    ))
+    .await
+    .unwrap();
+
+    let p = c.read_packet().await.unwrap();
+    let mut r = Reader::new(&p);
+    assert_eq!(r.var_int().unwrap(), CB_REGISTRY_DATA);
+    assert_eq!(r.string(256).unwrap(), "minecraft:worldgen/biome");
+    assert_eq!(r.var_int().unwrap(), 2);
+    assert_eq!(r.string(256).unwrap(), "minecraft:plains");
+    assert!(r.bool().unwrap(), "known entry carries its data too");
+    let needle = b"custom:foo";
+    let at = p
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("custom entry in packet");
+    assert_eq!(p[at + needle.len()], 1, "custom entry carries NBT data");
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Клиент без пака нашей версии (другая версия через ViaVersion): реестры
 /// с данными записей из JSON датапака, как у ванилы.
 #[tokio::test]
