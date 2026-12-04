@@ -1819,6 +1819,11 @@ mod tests {
         assert_eq!(fullness([(64, 64)], 27), 1);
         assert_eq!(fullness((0..27).map(|_| (64, 64)), 27), 15);
         assert_eq!(fullness([], 27), 0);
+        // `DecoratedPotBlockEntity`: ровно один слот.
+        assert_eq!(fullness([(1, 64)], 1), 1);
+        assert_eq!(fullness([(32, 64)], 1), 8);
+        assert_eq!(fullness([(64, 64)], 1), 15);
+        assert_eq!(fullness([], 1), 0);
         assert_eq!(
             plate_power("minecraft:heavy_weighted_pressure_plate", 11),
             2

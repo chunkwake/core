@@ -2993,6 +2993,8 @@ fn container_entity(block: &str) -> Option<&'static str> {
         // страница, по ним считается сигнал компаратора.
         "minecraft:lectern" => Some("minecraft:lectern"),
         "minecraft:crafter" => Some("minecraft:crafter"),
+        // `DecoratedPotBlockEntity`: один слот, NBT-ключ `item`.
+        "minecraft:decorated_pot" => Some("minecraft:decorated_pot"),
         _ => None,
     }
 }
@@ -3072,6 +3074,7 @@ fn container_size(block: &str) -> usize {
         "minecraft:hopper" => 5,
         "minecraft:brewing_stand" => 5,
         "minecraft:dispenser" | "minecraft:dropper" | "minecraft:crafter" => 9,
+        "minecraft:decorated_pot" => 1,
         _ => 27,
     }
 }
@@ -18792,6 +18795,66 @@ impl PlayPlan {
                             }
                         }
                         let clicked = self.state_name(self.block(u.pos).unwrap_or(AIR)).to_owned();
+                        // `DecoratedPotBlock.useItemOn`/`useWithoutItem`: один слот;
+                        // вставка только совместимого предмета, забрать рукой в 26.3
+                        // нельзя (только воронкой/поломкой), на отказ — fail-звук.
+                        if !state.vitals.dead
+                            && login.spawn.game_mode != 3
+                            && clicked == "minecraft:decorated_pot"
+                        {
+                            let slot = if u.hand == 0 {
+                                state.inv.held_slot()
+                            } else {
+                                survival::OFFHAND
+                            };
+                            let held = state.inv.slots[slot];
+                            let mut inserted = false;
+                            if let Some(held) = held {
+                                let existing =
+                                    self.container_items(u.pos).first().copied().flatten();
+                                let max = self.max_stack(held.item).max(1);
+                                let allowed = match existing {
+                                    None => true,
+                                    Some(cur) => cur.same_kind(&held) && cur.count < max,
+                                };
+                                if allowed {
+                                    let next = match existing {
+                                        Some(mut cur) => {
+                                            cur.count = (cur.count + 1).min(max);
+                                            cur
+                                        }
+                                        None => Stack { count: 1, ..held },
+                                    };
+                                    if login.spawn.game_mode != 1 {
+                                        state.inv.consume_at(slot);
+                                    }
+                                    self.save_container(u.pos, &[Some(next)]);
+                                    let fill = next.count as f32 / max as f32;
+                                    self.block_sound(
+                                        Some(uuid),
+                                        "minecraft:block.decorated_pot.insert",
+                                        u.pos,
+                                        1.0,
+                                        0.7 + 0.5 * fill,
+                                    );
+                                    self.send_slots(conn, &mut state.inv, &[slot]).await?;
+                                    inserted = true;
+                                }
+                            }
+                            if !inserted {
+                                self.block_sound(
+                                    Some(uuid),
+                                    "minecraft:block.decorated_pot.insert_fail",
+                                    u.pos,
+                                    1.0,
+                                    1.0,
+                                );
+                            }
+                            conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
+                                .await?;
+                            self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut swing);
+                            continue;
+                        }
                         // `EndCrystalItem.useOn`: кристалл на обсидиан/бедрок в Крае.
                         if !state.vitals.dead
                             && login.spawn.game_mode != 3
@@ -27711,6 +27774,20 @@ impl PlayPlan {
                 .get(&id)
                 .map_or_else(Vec::new, |p| p.slots.clone());
         }
+        if self
+            .block(pos)
+            .is_some_and(|s| self.state_name(s) == "minecraft:decorated_pot")
+        {
+            // `DecoratedPotBlockEntity.TAG_ITEM = "item"`: один слот, а не
+            // список `Items` с `Slot`.
+            let item = self.block_entity(pos).and_then(|be| {
+                be.nbt
+                    .get("item")
+                    .and_then(Tag::as_compound)
+                    .and_then(|c| crate::stack_nbt::from_nbt(c, |n| self.item_id(n)))
+            });
+            return vec![item];
+        }
         let size = self
             .block(pos)
             .map_or(27, |s| container_size(self.state_name(s)));
@@ -27742,6 +27819,33 @@ impl PlayPlan {
             if let Some(p) = self.plugin_invs.lock().unwrap().get_mut(&id) {
                 p.slots = slots.to_vec();
             }
+            return;
+        }
+        if self
+            .block(pos)
+            .is_some_and(|s| self.state_name(s) == "minecraft:decorated_pot")
+        {
+            // `DecoratedPotBlockEntity`: `item` (одиночный `ItemStack`), прочие
+            // ключи (`sherds`) сохраняются.
+            let mut nbt = self.block_entity(pos).map(|b| b.nbt).unwrap_or_default();
+            match slots.first().copied().flatten() {
+                Some(stack) => {
+                    if let Some(tag) = crate::stack_nbt::to_nbt(stack, self.item_name(stack.item)) {
+                        nbt.insert("item".into(), Tag::Compound(tag));
+                    }
+                }
+                None => {
+                    nbt.remove("item");
+                }
+            }
+            self.set_block_entity(
+                pos,
+                Some(BlockEntity {
+                    id: "minecraft:decorated_pot".into(),
+                    nbt,
+                }),
+            );
+            self.redstone_update(&crate::redstone::around(pos));
             return;
         }
         let id = self
@@ -30050,7 +30154,7 @@ mod tests {
         CHEST_SINGLE, CUSTOM_FIRST, ChestState, ClientLoading, DimSpec, Dimension,
         DynamicFactoryFn, DynamicGen, FastMap, GameModeChange, LOAD_GATED_PACKETS,
         acknowledge_player_save, add_banner_pattern, apply_inventory_open_reply,
-        block_entity_data_nbt, brush_progress, chunks_around, container_entity,
+        block_entity_data_nbt, brush_progress, chunks_around, container_entity, container_size,
         create_dynamic_world, derived_seed, dominant_axis, dragon_fight_nbt, dynamic_world_args,
         end_crystal_positions, game_mode_change, in_view, lectern_page_request, parse_dragon_fight,
         poi_kind_changed, update_container_viewers, within_pick_range,
@@ -30580,6 +30684,16 @@ mod tests {
             assert_eq!(container_entity(name), Some("minecraft:chest"));
         }
         assert!(!base.same_family(ChestState { copper: 0, ..base }));
+    }
+
+    #[test]
+    fn decorated_pot_is_a_single_slot_container() {
+        assert_eq!(
+            container_entity("minecraft:decorated_pot"),
+            Some("minecraft:decorated_pot")
+        );
+        assert_eq!(container_size("minecraft:decorated_pot"), 1);
+        assert_eq!(container_size("minecraft:chest"), 27);
     }
 
     /// `TypedEntityData` отделяет тип от данных (`stripId`).
