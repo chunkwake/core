@@ -409,6 +409,7 @@ dependencies = [
  "mimalloc",
  "rand 0.8.8",
  "ratatui",
+ "regex",
  "serde_json",
  "sha2",
  "tokio",

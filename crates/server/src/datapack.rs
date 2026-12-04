@@ -13,6 +13,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+use regex::Regex;
 use serde_json::{Map, Value};
 
 /// Каталог собранных данных внутри мира. Пересоздаётся на каждом запуске,
@@ -34,6 +35,12 @@ pub fn merged_data_dir(generated: &Path, world: &Path) -> Result<PathBuf, String
         .map_err(|e| format!("datapacks: create {}: {e}", target.display()))?;
     copy_tree(generated, &target)?;
     for pack in packs {
+        // `pack.mcmeta.filter.block` скрывает ресурсы паков ниже по приоритету;
+        // собственные файлы пака применяются уже после фильтра.
+        let filters = pack_filter(&pack)?;
+        if !filters.is_empty() {
+            remove_filtered(&target, &filters)?;
+        }
         if pack.is_dir() {
             overlay_dir(&pack, &target)?;
         } else {
@@ -63,6 +70,130 @@ fn pack_paths(dir: &Path) -> Result<Vec<PathBuf>, String> {
     }
     packs.sort();
     Ok(packs)
+}
+
+/// Правило `pack.mcmeta.filter.block`: `namespace`/`path` — regex.
+struct Filter {
+    namespace: Option<Regex>,
+    path: Option<Regex>,
+}
+
+impl Filter {
+    fn matches(&self, namespace: &str, path: &str) -> bool {
+        self.namespace
+            .as_ref()
+            .is_none_or(|re| re.is_match(namespace))
+            && self.path.as_ref().is_none_or(|re| re.is_match(path))
+    }
+}
+
+fn compile_pattern(text: &str) -> Option<Regex> {
+    // `IdentifierPattern` сравнивает строку целиком.
+    Regex::new(&format!("^(?:{text})$")).ok()
+}
+
+/// `filter.block` из `pack.mcmeta` пака (каталог или zip).
+fn pack_filter(pack: &Path) -> Result<Vec<Filter>, String> {
+    let text = if pack.is_dir() {
+        match fs::read_to_string(pack.join("pack.mcmeta")) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(format!(
+                    "datapacks: {}: {error}",
+                    pack.join("pack.mcmeta").display()
+                ));
+            }
+        }
+    } else {
+        let file =
+            File::open(pack).map_err(|e| format!("datapacks: open {}: {e}", pack.display()))?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|e| format!("datapacks: zip {}: {e}", pack.display()))?;
+        match archive.by_name("pack.mcmeta") {
+            Ok(mut entry) => {
+                let mut text = String::new();
+                entry
+                    .read_to_string(&mut text)
+                    .map_err(|e| format!("datapacks: zip {}: {e}", pack.display()))?;
+                Some(text)
+            }
+            Err(_) => None,
+        }
+    };
+    let Some(text) = text else {
+        return Ok(Vec::new());
+    };
+    let value: Value =
+        serde_json::from_str(&text).map_err(|e| format!("datapacks: pack.mcmeta: {e}"))?;
+    let Some(block) = value
+        .get("filter")
+        .and_then(|f| f.get("block"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for rule in block {
+        let namespace = rule.get("namespace").and_then(Value::as_str);
+        let path = rule.get("path").and_then(Value::as_str);
+        if namespace.is_none() && path.is_none() {
+            continue;
+        }
+        out.push(Filter {
+            namespace: namespace.and_then(compile_pattern),
+            path: path.and_then(compile_pattern),
+        });
+    }
+    Ok(out)
+}
+
+/// Удаляет из уже собранного каталога ресурсы, попавшие под фильтр пака.
+fn remove_filtered(root: &Path, filters: &[Filter]) -> Result<(), String> {
+    fn walk(root: &Path, dir: &Path, filters: &[Filter]) -> Result<(), String> {
+        for entry in
+            fs::read_dir(dir).map_err(|e| format!("datapacks: read {}: {e}", dir.display()))?
+        {
+            let entry = entry.map_err(|e| format!("datapacks: read {}: {e}", dir.display()))?;
+            let path = entry.path();
+            let ty = entry
+                .file_type()
+                .map_err(|e| format!("datapacks: type {}: {e}", path.display()))?;
+            if ty.is_dir() {
+                walk(root, &path, filters)?;
+                continue;
+            }
+            if !ty.is_file() {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let rel = rel.with_extension("").to_string_lossy().replace('\\', "/");
+            let mut parts = rel.splitn(3, '/');
+            let Some(kind) = parts.next() else {
+                continue;
+            };
+            if kind != "data" && kind != "assets" {
+                continue;
+            }
+            let Some(namespace) = parts.next() else {
+                continue;
+            };
+            let Some(resource) = parts.next() else {
+                continue;
+            };
+            if filters
+                .iter()
+                .any(|filter| filter.matches(namespace, resource))
+            {
+                fs::remove_file(&path)
+                    .map_err(|e| format!("datapacks: remove {}: {e}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+    walk(root, root, filters)
 }
 
 /// Встроенные данные в собранный каталог. Кэши не копируются: иначе
@@ -365,6 +496,69 @@ mod tests {
         );
         assert!(!merged.join("data/minecraft/recipe/unrelated.json").exists());
         assert!(!merged.join("chunkwake-derived-v2/worldgen.v1.bin").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn filter_pack_hides_lower_priority_resources() {
+        let root = temp("filter");
+        let generated_dir = root.join("generated");
+        generated(&generated_dir);
+        // Эти файлы не подпадают под фильтр и должны остаться.
+        write(
+            &generated_dir.join("data/minecraft/worldgen/noise_settings/keep.json"),
+            r#"{"seed":9}"#,
+        );
+        write(
+            &generated_dir.join("data/minecraft/worldgen/noise_settings/removed.json"),
+            r#"{"seed":8}"#,
+        );
+        write(
+            &generated_dir.join("data/custom/worldgen/biome/hidden.json"),
+            "{}",
+        );
+        let pack = root.join("world/datapacks/a-filter");
+        write(
+            &pack.join("pack.mcmeta"),
+            r#"{"pack":{"pack_format":61},"filter":{"block":[
+                {"namespace":"minecraft","path":"worldgen/noise_settings/overworld"},
+                {"namespace":"minecraft","path":"worldgen/noise_settings/removed"},
+                {"namespace":"custom"}
+            ]}}"#,
+        );
+        // Пак выше приоритетом возвращает отфильтрованный ресурс.
+        let provider = root.join("world/datapacks/b-provider");
+        write(
+            &provider.join("pack.mcmeta"),
+            r#"{"pack":{"pack_format":61}}"#,
+        );
+        write(
+            &provider.join("data/minecraft/worldgen/noise_settings/overworld.json"),
+            r#"{"seed":3}"#,
+        );
+        let merged = merged_data_dir(&generated_dir, &root.join("world")).unwrap();
+        assert_eq!(
+            fs::read_to_string(
+                merged.join("data/minecraft/worldgen/noise_settings/overworld.json")
+            )
+            .unwrap(),
+            r#"{"seed":3}"#
+        );
+        assert!(
+            !merged
+                .join("data/minecraft/worldgen/noise_settings/removed.json")
+                .exists()
+        );
+        assert!(
+            merged
+                .join("data/minecraft/worldgen/noise_settings/keep.json")
+                .exists()
+        );
+        assert!(
+            !merged
+                .join("data/custom/worldgen/biome/hidden.json")
+                .exists()
+        );
         let _ = fs::remove_dir_all(root);
     }
 
