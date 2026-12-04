@@ -231,15 +231,61 @@ fn cache_path(data_dir: &Path) -> std::path::PathBuf {
     data_dir.join(CACHE_DIR).join(CACHE_FILE)
 }
 
-/// `data/<ns>/worldgen/<kind>/<path>.json` (без `:` — `minecraft`).
-pub(crate) fn worldgen_file(data_dir: &Path, kind: &str, id: &str) -> std::path::PathBuf {
+/// `data/<ns>/<folder>/<path>.<ext>` (без `:` — `minecraft`).
+pub(crate) fn data_file(data_dir: &Path, folder: &str, id: &str, ext: &str) -> std::path::PathBuf {
     let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
     data_dir
         .join("data")
         .join(ns)
-        .join("worldgen")
-        .join(kind)
-        .join(format!("{path}.json"))
+        .join(folder)
+        .join(path)
+        .with_extension(ext)
+}
+
+/// `data/<ns>/worldgen/<kind>/<path>.json` (без `:` — `minecraft`).
+pub(crate) fn worldgen_file(data_dir: &Path, kind: &str, id: &str) -> std::path::PathBuf {
+    data_file(data_dir, &format!("worldgen/{kind}"), id, "json")
+}
+
+/// Пространства имён в `data/`, по возрастанию; `minecraft` первым.
+pub(crate) fn namespaces(data_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(data_dir.join("data")) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                out.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    out.sort();
+    out.sort_by_key(|ns| ns != "minecraft");
+    out
+}
+
+/// Имена `data/<ns>/<folder>/*.json` как `ns:путь`; `minecraft` первым,
+/// затем пространства имён и пути по возрастанию.
+pub(crate) fn json_names(data_dir: &Path, folder: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for ns in namespaces(data_dir) {
+        let dir = data_dir.join("data").join(&ns).join(folder);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        };
+        let mut names = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|x| x == "json")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            {
+                names.push(stem.to_owned());
+            }
+        }
+        names.sort();
+        out.extend(names.into_iter().map(|name| format!("{ns}:{name}")));
+    }
+    Ok(out)
 }
 
 /// `worldgen` целиком из всех пространств имён: `noise_settings`, параметры

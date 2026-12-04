@@ -1787,24 +1787,39 @@ fn expand_tag(
 /// Имена `worldgen/structure` и их `#теги` для подсказок `/locate structure`.
 pub fn structure_names(data_dir: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
-    collect_json_ids(
-        &data_dir.join("data/minecraft/worldgen/structure"),
-        "",
-        false,
-        &mut out,
-    );
-    collect_json_ids(
-        &data_dir.join("data/minecraft/tags/worldgen/structure"),
-        "",
-        true,
-        &mut out,
-    );
+    let data = data_dir.join("data");
+    let mut namespaces = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&data) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                namespaces.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    namespaces.sort();
+    for ns in namespaces {
+        let root = data.join(&ns);
+        collect_json_ids(&root.join("worldgen/structure"), "", false, &ns, &mut out);
+        collect_json_ids(
+            &root.join("tags/worldgen/structure"),
+            "",
+            true,
+            &ns,
+            &mut out,
+        );
+    }
     out.sort();
     out.dedup();
     out
 }
 
-fn collect_json_ids(dir: &std::path::Path, prefix: &str, tag: bool, out: &mut Vec<String>) {
+fn collect_json_ids(
+    dir: &std::path::Path,
+    prefix: &str,
+    tag: bool,
+    ns: &str,
+    out: &mut Vec<String>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -1819,7 +1834,7 @@ fn collect_json_ids(dir: &std::path::Path, prefix: &str, tag: bool, out: &mut Ve
             } else {
                 format!("{prefix}/{name}")
             };
-            collect_json_ids(&path, &next, tag, out);
+            collect_json_ids(&path, &next, tag, ns, out);
             continue;
         }
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -1834,9 +1849,9 @@ fn collect_json_ids(dir: &std::path::Path, prefix: &str, tag: bool, out: &mut Ve
             format!("{prefix}/{stem}")
         };
         if tag {
-            out.push(format!("#minecraft:{id}"));
+            out.push(format!("#{ns}:{id}"));
         } else {
-            out.push(format!("minecraft:{id}"));
+            out.push(format!("{ns}:{id}"));
         }
     }
 }

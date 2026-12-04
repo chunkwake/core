@@ -219,27 +219,29 @@ pub fn all_keys(
     for r in &data.synchronized {
         out.insert(r.name.clone(), r.entries.clone());
     }
-    let dir = root.join("data/minecraft/worldgen/structure");
-    let structures = json_files(&dir)?;
+    let mut structures = Vec::new();
+    for ns in namespaces(&root.join("data"))? {
+        let dir = root.join("data").join(&ns).join("worldgen/structure");
+        for s in json_files(&dir)? {
+            structures.push((format!("{ns}:{s}"), dir.join(format!("{s}.json"))));
+        }
+    }
     // Служебные «реестры» со свойствами записей: `ключ значение…` по строке.
     // `Structure.getStructureType` — поле `type` файла структуры.
     out.insert(
         "#structure_type".into(),
         structures
             .iter()
-            .map(|s| {
-                let json = read_json(&dir.join(format!("{s}.json")))?;
+            .map(|(s, path)| {
+                let json = read_json(path)?;
                 let kind = json["type"].as_str().unwrap_or("minecraft:jigsaw");
-                Ok(format!("minecraft:{s} {kind}"))
+                Ok(format!("{s} {kind}"))
             })
             .collect::<Result<_, DataError>>()?,
     );
     out.insert(
         "worldgen/structure".into(),
-        structures
-            .into_iter()
-            .map(|s| format!("minecraft:{s}"))
-            .collect(),
+        structures.into_iter().map(|(s, _)| s).collect(),
     );
     // `MusicInstrument`: `ключ звук длительность дальность`.
     let dir = root.join("data/minecraft/instrument");

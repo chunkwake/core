@@ -539,17 +539,7 @@ impl Structures {
             .iter()
             .filter_map(|b| biome_ids.get(b).copied())
             .collect();
-        let mut names = Vec::new();
-        let dir = data_dir.join("data/minecraft/worldgen/structure_set");
-        for entry in std::fs::read_dir(&dir).map_err(|e| format!("structure sets: {e}"))? {
-            let path = entry.map_err(|e| format!("structure sets: {e}"))?.path();
-            if path.extension().and_then(|s| s.to_str()) == Some("json")
-                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-            {
-                names.push(format!("minecraft:{stem}"));
-            }
-        }
-        names.sort();
+        let names = crate::json_names(data_dir, "worldgen/structure_set")?;
         let mut sets = Vec::new();
         let mut failures = Vec::new();
         for name in names {
@@ -2656,34 +2646,25 @@ fn aliased(aliases: &HashMap<String, String>, name: &str) -> String {
 }
 
 fn feature_seeds(data_dir: &Path) -> Result<HashMap<String, (i32, i32)>, String> {
-    let dir = data_dir.join("data/minecraft/worldgen/structure");
+    let names = crate::json_names(data_dir, "worldgen/structure")?;
     let mut rows = Vec::new();
-    for entry in std::fs::read_dir(&dir).map_err(|e| format!("structures: {e}"))? {
-        let entry = entry.map_err(|e| format!("structures: {e}"))?;
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| format!("structure name {}", path.display()))?;
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{stem}: {e}"))?;
-        let v: Value = serde_json::from_str(&text).map_err(|e| format!("{stem}: {e}"))?;
+    for name in names {
+        let path = crate::worldgen_file(data_dir, "structure", &name);
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{name}: {e}"))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| format!("{name}: {e}"))?;
         let step_name = v["step"].as_str().unwrap_or("surface_structures");
         let step = DECORATION
             .iter()
             .position(|name| *name == step_name)
-            .ok_or_else(|| format!("{stem}: step {step_name}"))? as i32;
-        rows.push((stem.to_owned(), step));
+            .ok_or_else(|| format!("{name}: step {step_name}"))? as i32;
+        rows.push((name, step));
     }
-    rows.sort();
     let mut count = [0i32; DECORATION.len()];
     let mut out = HashMap::new();
     for (name, step) in rows {
         let index = count[step as usize];
         count[step as usize] += 1;
-        out.insert(format!("minecraft:{name}"), (step, index));
+        out.insert(name, (step, index));
     }
     Ok(out)
 }
@@ -3576,12 +3557,7 @@ impl Loader<'_> {
             if !seen.insert(tag.clone()) {
                 return Ok(());
             }
-            let path = tag.strip_prefix("minecraft:").unwrap_or(&tag);
-            let file = self
-                .data_dir
-                .join("data/minecraft/tags/worldgen/biome")
-                .join(path)
-                .with_extension("json");
+            let file = crate::data_file(self.data_dir, "tags/worldgen/biome", &tag, "json");
             let text =
                 std::fs::read_to_string(&file).map_err(|e| format!("biome tag {tag}: {e}"))?;
             let v: Value =
@@ -3997,25 +3973,18 @@ fn normalize_id(raw: &str) -> String {
 
 /// Теги `worldgen/structure`: имя тега → id, включая вложенные `#`.
 fn load_structure_tags(data_dir: &Path) -> Result<HashMap<String, HashSet<String>>, String> {
-    let dir = data_dir.join("data/minecraft/tags/worldgen/structure");
     let mut raw: HashMap<String, Vec<String>> = HashMap::new();
-    for ent in std::fs::read_dir(&dir).map_err(|e| format!("structure tags: {e}"))? {
-        let path = ent.map_err(|e| format!("structure tags: {e}"))?.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{stem}: {e}"))?;
-        let v: Value = serde_json::from_str(&text).map_err(|e| format!("{stem}: {e}"))?;
+    for name in crate::json_names(data_dir, "tags/worldgen/structure")? {
+        let path = crate::data_file(data_dir, "tags/worldgen/structure", &name, "json");
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{name}: {e}"))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| format!("{name}: {e}"))?;
         let values = v["values"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|x| x.as_str().map(str::to_owned))
             .collect();
-        raw.insert(format!("minecraft:{stem}"), values);
+        raw.insert(name, values);
     }
     let mut out = HashMap::new();
     for name in raw.keys() {
@@ -4151,6 +4120,37 @@ mod tests {
         let inside = |b: ([i32; 3], [i32; 3])| (0..3).all(|i| gap[i] >= b.0[i] && gap[i] <= b.1[i]);
         assert!(inside((min, max)));
         assert!(pieces.iter().all(|&b| !inside(b)), "точка между кусками");
+    }
+
+    #[test]
+    fn custom_namespace_structures_and_tags_are_loaded() {
+        let root =
+            std::env::temp_dir().join(format!("chunkwake-structure-ns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "data/minecraft/worldgen/structure/plain.json",
+            r#"{"step":"surface_structures"}"#,
+        );
+        write(
+            "data/custom/worldgen/structure/foo.json",
+            r#"{"step":"surface_structures"}"#,
+        );
+        write(
+            "data/custom/tags/worldgen/structure/test.json",
+            r#"{"values":["custom:foo"]}"#,
+        );
+        let seeds = feature_seeds(&root).unwrap();
+        let minecraft = seeds["minecraft:plain"];
+        assert_eq!(seeds["custom:foo"].0, minecraft.0, "тот же шаг декорации");
+        assert!(seeds["custom:foo"].1 > minecraft.1, "кастомная — следующая");
+        let tags = load_structure_tags(&root).unwrap();
+        assert!(tags["custom:test"].contains("custom:foo"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
