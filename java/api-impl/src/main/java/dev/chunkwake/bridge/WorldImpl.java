@@ -1118,6 +1118,29 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
 
     // --- мировые эффекты: молния, взрыв, стрелы ---
 
+    public void playEffect(Location location, org.bukkit.Effect effect, int data) {
+        playEffect(location, effect, data, 64);
+    }
+
+    public <T> void playEffect(Location location, org.bukkit.Effect effect, T data, int radius) {
+        int value = data instanceof Number number ? number.intValue() : 0;
+        playEffect(location, effect, value, radius);
+    }
+
+    public void playEffect(Location location, org.bukkit.Effect effect, int data, int radius) {
+        if (location == null) {
+            throw new IllegalArgumentException("Location cannot be null");
+        }
+        if (effect == null) {
+            throw new IllegalArgumentException("Effect cannot be null");
+        }
+        if (location.getWorld() == null) {
+            throw new IllegalArgumentException("World of Location cannot be null");
+        }
+        request("fx effect " + effect.getId() + " " + location.getX() + " "
+                + location.getY() + " " + location.getZ() + " " + data + " " + radius);
+    }
+
     public org.bukkit.entity.LightningStrike strikeLightning(Location loc) {
         return strikeLightning0(loc, false);
     }

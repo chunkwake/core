@@ -3,6 +3,8 @@
 //! `PlayPlan::world_request`:
 //!
 //! - `fx lightning <x> <y> <z> <effect>` → `<id>` (id сущности молнии);
+//! - `fx effect <id> <x> <y> <z> <data> <radius>` → `1` (level event
+//!   игрокам измерения в радиусе);
 //! - `fx explosion <x> <y> <z> <power> <fire> <break-blocks>` → `1`;
 //! - `fx particle <name> <x> <y> <z> <count> <dx> <dy> <dz> <speed> <force> [body-hex]`
 //!   → `1` (пакет `level_particles` зрителям в текущем измерении).
@@ -40,6 +42,41 @@ impl PlayPlan {
                     effect,
                 )
                 .map_or_else(String::new, |id| id.to_string())
+            }
+            Some("effect") => {
+                let (Some(effect), Some(x), Some(y), Some(z), Some(data), Some(radius)) = (
+                    num(1).map(|v| v as i32),
+                    num(2),
+                    num(3),
+                    num(4),
+                    num(5).map(|v| v as i32),
+                    num(6),
+                ) else {
+                    return "0".into();
+                };
+                let pos = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
+                let packet = play::level_event(self.ids.level_event, effect, pos, data, false);
+                let dim = self.active_dim();
+                let radius = radius.max(0.0);
+                let viewers: Vec<Uuid> = self
+                    .hub
+                    .players
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .filter(|p| {
+                        if p.dimension != dim {
+                            return false;
+                        }
+                        let (dx, dy, dz) = (p.pos[0] - x, p.pos[1] - y, p.pos[2] - z);
+                        dx * dx + dy * dy + dz * dz <= radius * radius
+                    })
+                    .map(|p| p.entry.uuid)
+                    .collect();
+                for uuid in viewers {
+                    self.send_to(uuid, packet.clone());
+                }
+                "1".into()
             }
             Some("explosion") => {
                 let (Some(x), Some(y), Some(z), Some(power)) = (num(1), num(2), num(3), num(4))
