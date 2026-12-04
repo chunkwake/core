@@ -4704,20 +4704,17 @@ impl PlayPlan {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         self.sim().arrows.lock().unwrap().insert(id, rocket);
         self.mark_work();
-        self.hub.send(
-            None,
-            play::add_entity_moving(
-                self.ids.add_entity,
-                id,
-                Uuid::from_u128(rand::random()),
-                self.survival.firework_entity_type,
-                eye,
-                [0.0; 3],
-                0.0,
-                0.0,
-                0,
-            ),
-        );
+        if let Some(packets) = self.arrow_spawn(id) {
+            let range = self.tracking_range(self.survival.firework_entity_type);
+            self.hub.spawn_tracked(
+                Tracked {
+                    id,
+                    pos: eye,
+                    range,
+                },
+                packets,
+            );
+        }
     }
 
     /// `RingBell`: удар в колокол без игрока.

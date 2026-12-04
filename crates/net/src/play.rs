@@ -1192,6 +1192,12 @@ pub(crate) struct Tracked {
     pub range: i32,
 }
 
+/// UUID сущности для спавна и `entity_uuid` (селекторы/плагины). Детерминирован
+/// по ID, чтобы пакет `add_entity` и UUID сущности совпадали.
+pub(super) fn entity_uuid(id: i32) -> Uuid {
+    Uuid::from_u128(u128::from(id as u32).rotate_left(32))
+}
+
 /// `EntityType.Builder.clientTrackingRange` по умолчанию: 5 чанков.
 const DEFAULT_TRACKING_RANGE: i32 = 5 * 16;
 /// Игрок: `clientTrackingRange(32)`.
@@ -2226,7 +2232,8 @@ pub(crate) struct DimSim {
     /// Летящие глаза Края (`EyeOfEnder`) по ID сущности.
     eyes: Mutex<FastMap<i32, EnderEye>>,
     tnt: Mutex<FastMap<i32, crate::tnt::Primed>>,
-    lightning: Mutex<Vec<(i32, i64)>>,
+    /// Молнии измерения: ID, тик конца вспышки и позиция.
+    lightning: Mutex<Vec<(i32, i64, [f64; 3])>>,
     /// Отложенные тики жидкостей (`FlowingFluid`): место и тик.
     fluid_ticks: Mutex<crate::ticks::TickQueue>,
     /// Переключения факелов за последние тики — для перегорания.
@@ -10404,8 +10411,8 @@ impl PlayPlan {
             } else {
                 crate::arrows::EVENT_BREAK
             };
-            self.hub.send(
-                None,
+            self.hub.send_about(
+                id,
                 chunkwake_protocol::inventory::entity_event(self.ids.entity_event, id, event),
             );
         }
@@ -10484,16 +10491,19 @@ impl PlayPlan {
         for id in frame_hits {
             self.projectile_item_frame(id);
         }
-        for (id, pos, vel) in trident_syncs {
-            self.hub.send(
-                None,
-                play::teleport_entity(self.ids.teleport_entity, id, pos, 0.0, 0.0, false),
-            );
-            self.hub.send(
-                None,
-                play::set_entity_motion(self.ids.set_entity_motion, id, vel),
-            );
-        }
+        self.hub
+            .send_many_about(trident_syncs.into_iter().flat_map(|(id, pos, vel)| {
+                [
+                    (
+                        id,
+                        play::teleport_entity(self.ids.teleport_entity, id, pos, 0.0, 0.0, false),
+                    ),
+                    (
+                        id,
+                        play::set_entity_motion(self.ids.set_entity_motion, id, vel),
+                    ),
+                ]
+            }));
         for (_, item, pos, creative_only) in trident_returns {
             if !creative_only && let Some(stack) = item {
                 self.drop_item(
@@ -10504,15 +10514,19 @@ impl PlayPlan {
                 );
             }
         }
-        for (id, pos) in stuck {
-            self.hub.send(
-                None,
-                play::teleport_entity(self.ids.teleport_entity, id, pos, 0.0, 0.0, false),
-            );
-            self.hub.send(
-                None,
-                play::set_entity_motion(self.ids.set_entity_motion, id, [0.0; 3]),
-            );
+        self.hub.send_many_about(stuck.iter().flat_map(|(id, pos)| {
+            [
+                (
+                    *id,
+                    play::teleport_entity(self.ids.teleport_entity, *id, *pos, 0.0, 0.0, false),
+                ),
+                (
+                    *id,
+                    play::set_entity_motion(self.ids.set_entity_motion, *id, [0.0; 3]),
+                ),
+            ]
+        }));
+        for (_, pos) in stuck {
             self.block_sound(
                 None,
                 "minecraft:entity.arrow.hit",
@@ -10521,16 +10535,19 @@ impl PlayPlan {
                 1.0,
             );
         }
-        for (id, pos, vel) in bounced {
-            self.hub.send(
-                None,
-                play::teleport_entity(self.ids.teleport_entity, id, pos, 0.0, 0.0, false),
-            );
-            self.hub.send(
-                None,
-                play::set_entity_motion(self.ids.set_entity_motion, id, vel),
-            );
-        }
+        self.hub
+            .send_many_about(bounced.into_iter().flat_map(|(id, pos, vel)| {
+                [
+                    (
+                        id,
+                        play::teleport_entity(self.ids.teleport_entity, id, pos, 0.0, 0.0, false),
+                    ),
+                    (
+                        id,
+                        play::set_entity_motion(self.ids.set_entity_motion, id, vel),
+                    ),
+                ]
+            }));
         for ((uuid, entity), d, punch, vel, owner, pos) in hurt {
             // Стрела моба: урон `arrow` со стрелком-не-игроком растёт со сложностью.
             let shooter = owner.and_then(|o| {
@@ -10678,7 +10695,7 @@ impl PlayPlan {
                         ));
                     }
                     self.hub
-                        .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                        .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
                 }
             }
             drop(mobs);
@@ -10729,10 +10746,7 @@ impl PlayPlan {
                 self.emit_vibration(pos, "minecraft:entity_die");
             }
         }
-        if !gone.is_empty() {
-            self.hub
-                .send(None, play::remove_entities(self.ids.remove_entities, &gone));
-        }
+        self.hub.remove_tracked(&gone);
     }
 
     /// Эффекты из `potion_contents` предмета-зелья (базовый зелья + свои).
@@ -10947,28 +10961,10 @@ impl PlayPlan {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         self.sim().eyes.lock().unwrap().insert(id, eye);
         self.mark_work();
-        self.hub.send(
-            None,
-            play::add_entity_moving(
-                self.ids.add_entity,
-                id,
-                Uuid::from_u128(rand::random()),
-                self.survival.eye_entity_type,
-                pos,
-                [0.0; 3],
-                0.0,
-                0.0,
-                0,
-            ),
-        );
-        self.hub.send(
-            None,
-            play::entity_meta(
-                self.ids.set_entity_data,
-                id,
-                &[(EYE_ITEM_META, play::Meta::Slot(Some(stack)))],
-            ),
-        );
+        if let Some(packets) = self.eye_spawn(id) {
+            let range = self.tracking_range(self.survival.eye_entity_type);
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+        }
         let pitch = 0.33 + rand::random::<f32>() * (0.5 - 0.33);
         self.play_sound(
             None,
@@ -11009,28 +11005,10 @@ impl PlayPlan {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         self.sim().eyes.lock().unwrap().insert(id, eye);
         self.mark_work();
-        self.hub.send(
-            None,
-            play::add_entity_moving(
-                self.ids.add_entity,
-                id,
-                Uuid::from_u128(rand::random()),
-                self.survival.eye_entity_type,
-                pos,
-                vel,
-                0.0,
-                0.0,
-                0,
-            ),
-        );
-        self.hub.send(
-            None,
-            play::entity_meta(
-                self.ids.set_entity_data,
-                id,
-                &[(EYE_ITEM_META, play::Meta::Slot(Some(stack)))],
-            ),
-        );
+        if let Some(packets) = self.eye_spawn(id) {
+            let range = self.tracking_range(self.survival.eye_entity_type);
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+        }
         Some(id)
     }
 
@@ -11067,13 +11045,13 @@ impl PlayPlan {
         }
         for (id, pos, vel, sync) in moved {
             if sync {
-                self.hub.send(
-                    None,
+                self.hub.send_about(
+                    id,
                     play::teleport_entity(self.ids.teleport_entity, id, pos, 0.0, 0.0, false),
                 );
             }
-            self.hub.send(
-                None,
+            self.hub.send_about(
+                id,
                 play::set_entity_motion(self.ids.set_entity_motion, id, vel),
             );
         }
@@ -11086,8 +11064,7 @@ impl PlayPlan {
                 1.0,
                 1.0,
             );
-            self.hub
-                .send(None, play::remove_entities(self.ids.remove_entities, &[id]));
+            self.hub.remove_tracked(&[id]);
             if survive {
                 self.drop_item(pos, [0.0; 3], stack, Duration::ZERO);
             } else {
@@ -11195,21 +11172,10 @@ impl PlayPlan {
             .unwrap()
             .insert(id, crate::arrows::Arrow::flight(pos, vel, false));
         self.mark_work();
-        let (yaw, pitch) = crate::arrows::rotation(vel);
-        self.hub.send(
-            None,
-            play::add_entity_moving(
-                self.ids.add_entity,
-                id,
-                Uuid::from_u128(rand::random()),
-                self.survival.arrow_entity_type,
-                pos,
-                vel,
-                yaw,
-                pitch,
-                0,
-            ),
-        );
+        if let Some(packets) = self.arrow_spawn(id) {
+            let range = self.tracking_range(self.survival.arrow_entity_type);
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+        }
         Some(id)
     }
 
@@ -11361,21 +11327,10 @@ impl PlayPlan {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         self.sim().arrows.lock().unwrap().insert(id, arrow);
         self.mark_work();
-        let (yaw, pitch) = crate::arrows::rotation(vel);
-        self.hub.send(
-            None,
-            play::add_entity_moving(
-                self.ids.add_entity,
-                id,
-                Uuid::from_u128(rand::random()),
-                self.trident_type()?,
-                pos,
-                vel,
-                yaw,
-                pitch,
-                0,
-            ),
-        );
+        if let Some(packets) = self.arrow_spawn(id) {
+            let range = self.tracking_range(self.trident_type()?);
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+        }
         Some(id)
     }
 
@@ -11388,57 +11343,23 @@ impl PlayPlan {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         self.sim().arrows.lock().unwrap().insert(id, arrow);
         self.mark_work();
-        let (yaw, pitch) = crate::arrows::rotation(vel);
-        self.hub.send(
-            None,
-            play::add_entity_moving(
-                self.ids.add_entity,
-                id,
-                Uuid::from_u128(rand::random()),
-                self.trident_type()?,
-                pos,
-                vel,
-                yaw,
-                pitch,
-                0,
-            ),
-        );
+        if let Some(packets) = self.arrow_spawn(id) {
+            let range = self.tracking_range(self.trident_type()?);
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+        }
         Some(id)
     }
 
     fn launch(&self, entity_type: i32, arrow: crate::arrows::Arrow) {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let (pos, vel) = (arrow.pos, arrow.vel);
-        // Клиент рисует звёзды по стеку ракеты (`DATA_ID_FIREWORKS_ITEM`).
-        let firework_item = arrow.firework_item;
+        let pos = arrow.pos;
         self.sim().arrows.lock().unwrap().insert(id, arrow);
         // `Projectile.tick` посылает `PROJECTILE_SHOOT` один раз перед первым движением.
         self.emit_vibration(pos, "minecraft:projectile_shoot");
         self.mark_work();
-        let (yaw, pitch) = crate::arrows::rotation(vel);
-        self.hub.send(
-            None,
-            play::add_entity_moving(
-                self.ids.add_entity,
-                id,
-                Uuid::from_u128(rand::random()),
-                entity_type,
-                pos,
-                vel,
-                yaw,
-                pitch,
-                0,
-            ),
-        );
-        if let Some(stack) = firework_item {
-            self.hub.send(
-                None,
-                chunkwake_protocol::inventory::set_entity_item(
-                    self.ids.set_entity_data,
-                    id,
-                    Some(stack),
-                ),
-            );
+        if let Some(packets) = self.arrow_spawn(id) {
+            let range = self.tracking_range(entity_type);
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
         }
     }
 
@@ -12915,26 +12836,16 @@ impl PlayPlan {
             target[1] as f64,
             target[2] as f64 + 0.5,
         ];
-        self.hub.send(
-            None,
-            play::add_entity_moving(
-                self.ids.add_entity,
-                id,
-                Uuid::from_u128(rand::random()),
-                self.survival.lightning_entity_type,
-                pos,
-                [0.0; 3],
-                0.0,
-                0.0,
-                0,
-            ),
-        );
-        self.sim()
-            .lightning
-            .lock()
-            .unwrap()
-            .push((id, self.game_time.load(Ordering::Relaxed) + 2));
+        self.sim().lightning.lock().unwrap().push((
+            id,
+            self.game_time.load(Ordering::Relaxed) + 2,
+            pos,
+        ));
         self.mark_work();
+        if let Some(packets) = self.lightning_spawn(id) {
+            let range = self.tracking_range(self.survival.lightning_entity_type);
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+        }
         self.play_sound(
             None,
             "minecraft:entity.lightning_bolt.thunder",
@@ -12982,16 +12893,13 @@ impl PlayPlan {
         let mut flashes = self.sim().lightning.lock().unwrap();
         let expired: Vec<_> = flashes
             .iter()
-            .filter(|(_, due)| *due <= now)
-            .map(|(id, _)| *id)
+            .filter(|(_, due, _)| *due <= now)
+            .map(|(id, _, _)| *id)
             .collect();
-        flashes.retain(|(_, due)| *due > now);
+        flashes.retain(|(_, due, _)| *due > now);
         drop(flashes);
         if !expired.is_empty() {
-            self.hub.send(
-                None,
-                play::remove_entities(self.ids.remove_entities, &expired),
-            );
+            self.hub.remove_tracked(&expired);
         }
     }
 
@@ -13736,24 +13644,10 @@ impl PlayPlan {
         };
         self.sim().tnt.lock().unwrap().insert(id, tnt);
         self.mark_work();
-        self.hub.send(
-            None,
-            play::add_entity_moving(
-                self.ids.add_entity,
-                id,
-                Uuid::from_u128(rand::random()),
-                self.survival.tnt_entity_type,
-                pos,
-                [0.0; 3],
-                0.0,
-                0.0,
-                0,
-            ),
-        );
-        self.hub.send(
-            None,
-            chunkwake_protocol::inventory::set_tnt_fuse(self.ids.set_entity_data, id, tnt.fuse),
-        );
+        if let Some(packets) = self.tnt_spawn(id) {
+            let range = self.tracking_range(self.survival.tnt_entity_type);
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+        }
         Some(id)
     }
 
@@ -13763,24 +13657,17 @@ impl PlayPlan {
         let tnt = crate::tnt::Primed::new(origin, angle, fuse);
         self.sim().tnt.lock().unwrap().insert(id, tnt);
         self.mark_work();
-        self.hub.send(
-            None,
-            play::add_entity_moving(
-                self.ids.add_entity,
-                id,
-                Uuid::from_u128(rand::random()),
-                self.survival.tnt_entity_type,
-                tnt.pos,
-                tnt.vel,
-                0.0,
-                0.0,
-                0,
-            ),
-        );
-        self.hub.send(
-            None,
-            chunkwake_protocol::inventory::set_tnt_fuse(self.ids.set_entity_data, id, fuse),
-        );
+        if let Some(packets) = self.tnt_spawn(id) {
+            let range = self.tracking_range(self.survival.tnt_entity_type);
+            self.hub.spawn_tracked(
+                Tracked {
+                    id,
+                    pos: tnt.pos,
+                    range,
+                },
+                packets,
+            );
+        }
         self.play_sound(
             None,
             "minecraft:entity.tnt.primed",
@@ -13833,22 +13720,34 @@ impl PlayPlan {
                 entities.remove(&id);
             }
         }
-        for (id, pos, vel) in moved {
-            if due.iter().any(|(gone, _)| *gone == id) {
-                continue;
-            }
-            self.hub.send(
-                None,
-                play::teleport_entity(self.ids.teleport_entity, id, pos, 0.0, 0.0, false),
-            );
-            self.hub.send(
-                None,
-                play::set_entity_motion(self.ids.set_entity_motion, id, vel),
-            );
-        }
-        for (id, pos) in due {
-            self.hub
-                .send(None, play::remove_entities(self.ids.remove_entities, &[id]));
+        let gone: FastSet<i32> = due.iter().map(|(id, _)| *id).collect();
+        self.hub.send_many_about(
+            moved
+                .into_iter()
+                .filter(|(id, _, _)| !gone.contains(id))
+                .flat_map(|(id, pos, vel)| {
+                    [
+                        (
+                            id,
+                            play::teleport_entity(
+                                self.ids.teleport_entity,
+                                id,
+                                pos,
+                                0.0,
+                                0.0,
+                                false,
+                            ),
+                        ),
+                        (
+                            id,
+                            play::set_entity_motion(self.ids.set_entity_motion, id, vel),
+                        ),
+                    ]
+                }),
+        );
+        self.hub
+            .remove_tracked(&due.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        for (_, pos) in due {
             self.explode_tnt(pos);
         }
     }
@@ -17128,10 +17027,12 @@ impl PlayPlan {
                     }
                     if id == ids.sb_pick_item_from_block {
                         let pos = play::unpack_block_pos(r.i64()?);
-                        let _include_data = r.bool()?;
-                        if !state.vitals.dead && let Some(item) = self.clone_item(uuid, pos) {
+                        let include_data = r.bool()?;
+                        if !state.vitals.dead
+                            && let Some(item) = self.clone_item(uuid, pos, include_data)
+                        {
                             let creative = login.spawn.game_mode == 1;
-                            if let Some(changed) = state.inv.pick(item, creative) {
+                            if let Some(changed) = state.inv.pick_stack(item, creative) {
                                 if !changed.is_empty() {
                                     self.send_slots(conn, &mut state.inv, &changed).await?;
                                 }
@@ -20561,7 +20462,9 @@ impl PlayPlan {
     }
 
     /// Предмет средней кнопки: блок в досягаемости, тот же предмет, что у блока.
-    fn clone_item(&self, uuid: Uuid, pos: [i32; 3]) -> Option<i32> {
+    /// `include_data` — `getCloneItemStack(..., includeData)`: у знамени
+    /// добавляет узоры и имя из блок-сущности, настенное отдаёт стоячим.
+    fn clone_item(&self, uuid: Uuid, pos: [i32; 3], _include_data: bool) -> Option<Stack> {
         let (feet, _, _) = self.player_at(uuid)?;
         let (dx, dy, dz) = (
             feet[0] - (pos[0] as f64 + 0.5),
@@ -20571,14 +20474,27 @@ impl PlayPlan {
         if dx * dx + dy * dy + dz * dz > 64.0 {
             return None;
         }
-        let name = match self.state_name(self.block(pos)?) {
+        let state_name = self.state_name(self.block(pos)?).to_owned();
+        // `AbstractBannerBlock.getCloneItemStack` → `BannerBlockEntity.getItem`:
+        // цвет даёт предмет, узоры/имя — `copy_components`.
+        if let Some(color) = banners::banner_color(&state_name) {
+            let dye = chunkwake_protocol::components::DYE_COLORS.get(color as usize)?;
+            let item = self.item_id(&format!("minecraft:{dye}_banner"))?;
+            // `AbstractBannerBlock.getCloneItemStack` не смотрит `includeData`:
+            // `BannerBlockEntity.getItem` отдаёт узоры и имя всегда.
+            let be = self.block_entity(pos);
+            return self
+                .dress_banner_loot(be.as_ref(), vec![Stack::new(item, 1)])
+                .pop();
+        }
+        let name = match state_name.as_str() {
             "minecraft:water" => "minecraft:water_bucket",
             "minecraft:lava" => "minecraft:lava_bucket",
             "minecraft:powder_snow" => "minecraft:powder_snow_bucket",
             "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air" => return None,
             name => name,
         };
-        self.item_id(name)
+        self.item_id(name).map(|id| Stack::new(id, 1))
     }
 
     /// Центр сущности, с которой клиент просит взаимодействовать.
@@ -30548,14 +30464,25 @@ mod tests {
         block_entity_data_nbt, brush_progress, chiseled_shelf_slot, chunks_around,
         command_block_signal, container_entity, container_size, creaking_heart_signal,
         create_dynamic_world, derived_seed, dominant_axis, dragon_fight_nbt, dynamic_world_args,
-        end_crystal_positions, game_mode_change, in_view, lectern_page_request, parse_dragon_fight,
-        poi_kind_changed, shelf_analog_signal, shelf_slot, update_container_viewers,
-        within_pick_range,
+        end_crystal_positions, entity_uuid, game_mode_change, in_view, lectern_page_request,
+        parse_dragon_fight, poi_kind_changed, shelf_analog_signal, shelf_slot,
+        update_container_viewers, within_pick_range,
     };
     use crate::survival::PlayerState;
     use chunkwake_protocol::inventory::Stack;
     use chunkwake_world::nbt::{Compound, Tag};
     use uuid::Uuid;
+
+    #[test]
+    fn tracked_entity_uuid_is_stable_and_distinct_per_id() {
+        // Один и тот же ID — один UUID в спавне, селекторах и плагинах.
+        assert_eq!(entity_uuid(42), entity_uuid(42));
+        assert_ne!(entity_uuid(42), entity_uuid(43));
+        assert_eq!(
+            entity_uuid(1).to_string(),
+            "00000000-0000-0000-0000-000100000000"
+        );
+    }
 
     #[test]
     fn poi_claim_survives_only_unchanged_poi_kind() {

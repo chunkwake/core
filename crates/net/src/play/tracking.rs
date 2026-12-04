@@ -38,7 +38,74 @@ impl PlayPlan {
         self.track_item_frames(&mut out);
         self.track_paintings(&mut out);
         self.track_armor_stands(&mut out);
+        self.track_arrows(&mut out);
+        self.track_tnt(&mut out);
+        self.track_eyes(&mut out);
+        self.track_lightning(&mut out);
         *self.dim_state().tracked.lock().unwrap() = Arc::new(out);
+    }
+
+    /// Снаряды (`AbstractArrow` и метательные): тип и дальность — из реестра.
+    fn track_arrows(&self, out: &mut Vec<Tracked>) {
+        out.extend(
+            self.sim()
+                .arrows
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|(&id, a)| {
+                    let ty = *self.survival.entity_types.get(a.entity_name())?;
+                    Some(Tracked {
+                        id,
+                        pos: a.pos,
+                        range: self.tracking_range(ty),
+                    })
+                }),
+        );
+    }
+
+    fn track_tnt(&self, out: &mut Vec<Tracked>) {
+        let range = self.tracking_range(self.survival.tnt_entity_type);
+        out.extend(
+            self.sim()
+                .tnt
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(&id, t)| Tracked {
+                    id,
+                    pos: t.pos,
+                    range,
+                }),
+        );
+    }
+
+    fn track_eyes(&self, out: &mut Vec<Tracked>) {
+        let range = self.tracking_range(self.survival.eye_entity_type);
+        out.extend(
+            self.sim()
+                .eyes
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(&id, e)| Tracked {
+                    id,
+                    pos: e.pos,
+                    range,
+                }),
+        );
+    }
+
+    fn track_lightning(&self, out: &mut Vec<Tracked>) {
+        let range = self.tracking_range(self.survival.lightning_entity_type);
+        out.extend(
+            self.sim()
+                .lightning
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|&(id, _, pos)| Tracked { id, pos, range }),
+        );
     }
 
     /// Пакеты спавна сущности для нового зрителя.
@@ -54,6 +121,106 @@ impl PlayPlan {
             .or_else(|| self.item_frame_spawn(id))
             .or_else(|| self.painting_spawn(id))
             .or_else(|| self.armor_stand_spawn(id))
+            .or_else(|| self.arrow_spawn(id))
+            .or_else(|| self.tnt_spawn(id))
+            .or_else(|| self.eye_spawn(id))
+            .or_else(|| self.lightning_spawn(id))
+    }
+
+    /// `ServerEntity.sendPairingData` снаряда: `add_entity` и данные ракеты.
+    pub(super) fn arrow_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
+        let (pos, vel, name, firework) = {
+            let arrows = self.sim().arrows.lock().unwrap();
+            let a = arrows.get(&id)?;
+            (a.pos, a.vel, a.entity_name(), a.firework_item)
+        };
+        let ty = *self.survival.entity_types.get(name)?;
+        let (yaw, pitch) = crate::arrows::rotation(vel);
+        let mut packets = vec![play::add_entity_moving(
+            self.ids.add_entity,
+            id,
+            entity_uuid(id),
+            ty,
+            pos,
+            vel,
+            yaw,
+            pitch,
+            0,
+        )];
+        if let Some(stack) = firework {
+            packets.push(chunkwake_protocol::inventory::set_entity_item(
+                self.ids.set_entity_data,
+                id,
+                Some(stack),
+            ));
+        }
+        Some(packets)
+    }
+
+    pub(super) fn tnt_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
+        let tnt = *self.sim().tnt.lock().unwrap().get(&id)?;
+        Some(vec![
+            play::add_entity_moving(
+                self.ids.add_entity,
+                id,
+                entity_uuid(id),
+                self.survival.tnt_entity_type,
+                tnt.pos,
+                tnt.vel,
+                0.0,
+                0.0,
+                0,
+            ),
+            chunkwake_protocol::inventory::set_tnt_fuse(self.ids.set_entity_data, id, tnt.fuse),
+        ])
+    }
+
+    pub(super) fn eye_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
+        let (pos, vel, stack) = {
+            let eyes = self.sim().eyes.lock().unwrap();
+            let e = eyes.get(&id)?;
+            (e.pos, e.vel, e.stack)
+        };
+        Some(vec![
+            play::add_entity_moving(
+                self.ids.add_entity,
+                id,
+                entity_uuid(id),
+                self.survival.eye_entity_type,
+                pos,
+                vel,
+                0.0,
+                0.0,
+                0,
+            ),
+            play::entity_meta(
+                self.ids.set_entity_data,
+                id,
+                &[(EYE_ITEM_META, play::Meta::Slot(Some(stack)))],
+            ),
+        ])
+    }
+
+    pub(super) fn lightning_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
+        let pos = self
+            .sim()
+            .lightning
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(i, _, _)| *i == id)
+            .map(|(_, _, pos)| *pos)?;
+        Some(vec![play::add_entity_moving(
+            self.ids.add_entity,
+            id,
+            entity_uuid(id),
+            self.survival.lightning_entity_type,
+            pos,
+            [0.0; 3],
+            0.0,
+            0.0,
+            0,
+        )])
     }
 
     /// Тик слежения одного игрока (`TrackedEntity.updatePlayer` по всем

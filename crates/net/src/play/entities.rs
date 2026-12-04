@@ -21,7 +21,7 @@ use super::*;
 /// Стабильный UUID сущности плагина: тот же вывод, что `entity_uuid` в
 /// `commands/access.rs` и `execute.rs`.
 fn plugin_uuid(id: i32) -> Uuid {
-    Uuid::from_u128(u128::from(id as u32).rotate_left(32))
+    super::entity_uuid(id)
 }
 
 /// Немобовая сущность в виде, который получает Java.

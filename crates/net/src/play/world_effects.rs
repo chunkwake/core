@@ -100,26 +100,16 @@ impl PlayPlan {
     fn strike_lightning_api(&self, at: [i32; 3], effect: bool) -> Option<i32> {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let pos = [at[0] as f64 + 0.5, at[1] as f64, at[2] as f64 + 0.5];
-        self.hub.send(
-            None,
-            play::add_entity_moving(
-                self.ids.add_entity,
-                id,
-                Uuid::from_u128(rand::random()),
-                self.survival.lightning_entity_type,
-                pos,
-                [0.0; 3],
-                0.0,
-                0.0,
-                0,
-            ),
-        );
-        self.sim()
-            .lightning
-            .lock()
-            .unwrap()
-            .push((id, self.game_time.load(Ordering::Relaxed) + 2));
+        self.sim().lightning.lock().unwrap().push((
+            id,
+            self.game_time.load(Ordering::Relaxed) + 2,
+            pos,
+        ));
         self.mark_work();
+        if let Some(packets) = self.lightning_spawn(id) {
+            let range = self.tracking_range(self.survival.lightning_entity_type);
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+        }
         self.play_sound(
             None,
             "minecraft:entity.lightning_bolt.thunder",
