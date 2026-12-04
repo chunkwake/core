@@ -359,12 +359,35 @@ pub fn build_play_plan(
     // мир и пустота тоже получают обычные `nether` и `end`. Строятся в своих
     // потоках, пока этот строит оверворлд: генераторы независимы, а старт
     // сервера раньше ждал все три по очереди.
+    let (nether_over, end_over) = match &level.kind {
+        level::Kind::Noise(noise) => (
+            noise.dimensions.get("minecraft:the_nether").cloned(),
+            noise.dimensions.get("minecraft:the_end").cloned(),
+        ),
+        level::Kind::Flat(_) => (None, None),
+    };
+    let nether_key = nether_over
+        .as_ref()
+        .and_then(|o| o.dimension_type.clone())
+        .unwrap_or_else(|| "minecraft:the_nether".into());
+    let end_key = end_over
+        .as_ref()
+        .and_then(|o| o.dimension_type.clone())
+        .unwrap_or_else(|| "minecraft:the_end".into());
     let nether_type = registries
-        .network_id("dimension_type", "minecraft:the_nether")
+        .network_id("dimension_type", &nether_key)
+        .or_else(|_| registries.network_id("dimension_type", "minecraft:the_nether"))
         .map_err(s)?;
     let end_type = registries
-        .network_id("dimension_type", "minecraft:the_end")
+        .network_id("dimension_type", &end_key)
+        .or_else(|_| registries.network_id("dimension_type", "minecraft:the_end"))
         .map_err(s)?;
+    let nether_settings = nether_over
+        .as_ref()
+        .map_or_else(|| "minecraft:nether".to_owned(), |o| o.settings.clone());
+    let end_settings = end_over
+        .as_ref()
+        .map_or_else(|| "minecraft:end".to_owned(), |o| o.settings.clone());
     let (overworld_parts, nether_dim, end_dim) = std::thread::scope(|scope| {
         let nether = scope.spawn(|| {
             build_dimension(
@@ -374,11 +397,13 @@ pub fn build_play_plan(
                 &blocks,
                 &biome_ids,
                 nether_type,
-                "minecraft:the_nether",
-                "minecraft:nether",
+                &nether_key,
+                &nether_settings,
                 "minecraft:netherrack",
                 "minecraft:lava",
                 "minecraft:nether_wastes",
+                nether_over.as_ref().and_then(|o| o.biome_source.as_deref()),
+                nether_over.as_ref().and_then(|o| o.biome.as_deref()),
                 memory,
                 palette.clone(),
             )
@@ -391,11 +416,13 @@ pub fn build_play_plan(
                 &blocks,
                 &biome_ids,
                 end_type,
-                "minecraft:the_end",
-                "minecraft:end",
+                &end_key,
+                &end_settings,
                 "minecraft:end_stone",
                 "minecraft:air",
                 "minecraft:the_end",
+                end_over.as_ref().and_then(|o| o.biome_source.as_deref()),
+                end_over.as_ref().and_then(|o| o.biome.as_deref()),
                 memory,
                 palette.clone(),
             )
@@ -1891,11 +1918,9 @@ fn command_language(data_dir: &Path) -> HashMap<String, String> {
 #[allow(clippy::too_many_arguments)]
 /// `dimension_type/<имя>.json`: полная высота измерения.
 fn dimension_height(data_dir: &Path, key: &str) -> Option<i32> {
-    let name = key.strip_prefix("minecraft:").unwrap_or(key);
-    let path = data_dir.join(format!("data/minecraft/dimension_type/{name}.json"));
-    let json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-    json["height"].as_i64().map(|h| h as i32)
+    chunkwake_data::world::DimensionType::load(data_dir, key)
+        .ok()
+        .map(|kind| kind.height)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1911,6 +1936,8 @@ fn build_dimension(
     default_block: &str,
     default_fluid: &str,
     fallback_biome: &str,
+    biome_source: Option<&str>,
+    fixed_biome: Option<&str>,
     memory: crate::config::MemoryBudget,
     palette: chunkwake_worldgen::feature::Palette,
 ) -> Result<Option<chunkwake_net::play::DimSpec>, String> {
@@ -1926,7 +1953,13 @@ fn build_dimension(
             return Ok(None);
         }
     };
+    if let Some(text) = biome_source {
+        noise.set_biome_text(text)?;
+    }
     noise.bind_biomes(biome_ids.clone());
+    if let Some(name) = fixed_biome {
+        noise.set_fixed_biome(name, biome_ids)?;
+    }
     let sea_level = noise.sea_level;
     let min_y = noise.min_y;
     let height = noise.height;

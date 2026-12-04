@@ -34,6 +34,17 @@ pub struct Noise {
     pub biome_source: Option<String>,
     /// `dimensions.minecraft:overworld.type` из пресета; `None` — встроенный.
     pub dimension_type: Option<String>,
+    /// Переопределения Ада и Края из `world_preset` (по ключу измерения).
+    pub dimensions: std::collections::HashMap<String, DimensionOverride>,
+}
+
+/// Генератор измерения (`minecraft:noise`) из `world_preset`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DimensionOverride {
+    pub dimension_type: Option<String>,
+    pub settings: String,
+    pub biome: Option<String>,
+    pub biome_source: Option<String>,
 }
 
 impl Noise {
@@ -43,6 +54,7 @@ impl Noise {
             biome: None,
             biome_source: None,
             dimension_type: None,
+            dimensions: std::collections::HashMap::new(),
         }
     }
 }
@@ -161,6 +173,101 @@ fn biome_override(settings: &str) -> Result<Option<String>, String> {
     Ok(v["biome"].as_str().map(namespaced))
 }
 
+/// Одно измерение `world_preset` с генератором `minecraft:noise`.
+fn dimension_override(dimension: &Value, name: &str) -> Result<DimensionOverride, String> {
+    let dimension_type = dimension["type"]
+        .as_str()
+        .filter(|kind| *kind != "minecraft:overworld")
+        .map(namespaced);
+    let generator = &dimension["generator"];
+    let typ = generator["type"].as_str().unwrap_or("");
+    if typ != "minecraft:noise" {
+        return Err(format!(
+            "world preset {name}: generator is {typ}, not minecraft:noise"
+        ));
+    }
+    let settings = generator["settings"]
+        .as_str()
+        .map(namespaced)
+        .ok_or_else(|| format!("world preset {name}: inline noise settings are not supported"))?;
+    let source = &generator["biome_source"];
+    let mut biome_source = None;
+    let biome = match source["type"].as_str().unwrap_or("") {
+        "minecraft:multi_noise" => {
+            if let Some(list) = source["biomes"].as_array() {
+                biome_source = Some(biome_points_csv(list)?);
+            }
+            None
+        }
+        "minecraft:fixed" => Some(namespaced(
+            source["biome"].as_str().unwrap_or("minecraft:plains"),
+        )),
+        // Встроенные источники Ада и Края: генератор узнаёт их по настройкам.
+        "minecraft:the_end" | "minecraft:nether" => None,
+        other => {
+            return Err(format!(
+                "world preset {name}: biome source {other} is not supported"
+            ));
+        }
+    };
+    Ok(DimensionOverride {
+        dimension_type,
+        settings,
+        biome,
+        biome_source,
+    })
+}
+
+/// NBT измерения из `level.dat` → переопределение для `build_dimension`.
+fn dimension_from_nbt(dimension: &Compound, name: &str) -> Result<DimensionOverride, String> {
+    let dimension_type = match dimension.get("type") {
+        Some(Tag::String(t)) if t != name => Some(t.clone()),
+        _ => None,
+    };
+    let Some(Tag::Compound(generator)) = dimension.get("generator") else {
+        return Err(format!("level.dat {name}: no generator"));
+    };
+    if !matches!(generator.get("type"), Some(Tag::String(t)) if t == "minecraft:noise") {
+        return Err(format!("level.dat {name}: generator is not noise"));
+    }
+    let settings = match generator.get("settings") {
+        Some(Tag::String(s)) => namespaced(s),
+        _ => return Err(format!("level.dat {name}: no settings")),
+    };
+    let mut biome = None;
+    let mut biome_source = None;
+    if let Some(Tag::Compound(source)) = generator.get("biome_source") {
+        match source.get("type") {
+            Some(Tag::String(t)) if t == "minecraft:fixed" => {
+                biome = source.get("biome").and_then(Tag::as_str).map(str::to_owned);
+            }
+            Some(Tag::String(t)) if t == "minecraft:multi_noise" => {
+                if let Some(Tag::List(list)) = source.get("biomes") {
+                    biome_source = biome_csv_from_nbt(list).ok();
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(DimensionOverride {
+        dimension_type,
+        settings,
+        biome,
+        biome_source,
+    })
+}
+
+fn is_default_dimension(name: &str, over: &DimensionOverride) -> bool {
+    over.dimension_type.is_none()
+        && over.biome.is_none()
+        && over.biome_source.is_none()
+        && over.settings
+            == match name {
+                "minecraft:the_nether" => "minecraft:nether",
+                _ => "minecraft:end",
+            }
+}
+
 /// Оверворлд пресета `worldgen/world_preset/<ns>/<имя>.json`.
 fn noise_preset(data_dir: &Path, preset: &str, generator_settings: &str) -> Result<Noise, String> {
     let name = namespaced(preset);
@@ -205,6 +312,8 @@ fn noise_preset(data_dir: &Path, preset: &str, generator_settings: &str) -> Resu
         "minecraft:fixed" => Some(namespaced(
             source["biome"].as_str().unwrap_or("minecraft:plains"),
         )),
+        // Встроенные источники Ада и Края: генератор узнаёт их по настройкам.
+        "minecraft:the_end" | "minecraft:nether" => None,
         other => {
             return Err(format!(
                 "world preset {name}: biome source {other} is not supported"
@@ -218,11 +327,21 @@ fn noise_preset(data_dir: &Path, preset: &str, generator_settings: &str) -> Resu
     {
         biome = Some(over);
     }
+    let mut dimensions = std::collections::HashMap::new();
+    for key in ["minecraft:the_nether", "minecraft:the_end"] {
+        if let Some(value) = v["dimensions"].get(key) {
+            let over = dimension_override(value, key)?;
+            if !is_default_dimension(key, &over) {
+                dimensions.insert(key.to_owned(), over);
+            }
+        }
+    }
     Ok(Noise {
         settings,
         biome,
         biome_source,
         dimension_type,
+        dimensions,
     })
 }
 
@@ -452,6 +571,14 @@ fn read_level(root: &Compound) -> Option<(i64, Option<Kind>)> {
                         _ => None,
                     };
                 }
+                for key in ["minecraft:the_nether", "minecraft:the_end"] {
+                    if let Some(Tag::Compound(dim)) = dims.get(key)
+                        && let Ok(over) = dimension_from_nbt(dim, key)
+                        && !is_default_dimension(key, &over)
+                    {
+                        noise.dimensions.insert(key.to_owned(), over);
+                    }
+                }
                 return Some(Kind::Noise(noise));
             }
             Some(Tag::String(t)) if t == "minecraft:flat" => {}
@@ -553,13 +680,23 @@ fn level_nbt(level: &Level, data_version: i32, name: &str) -> Result<Compound, S
         ("type".into(), s(overworld_type)),
         ("generator".into(), Tag::Compound(generator)),
     ]);
+    let (nether_over, end_over) = match &level.kind {
+        Kind::Noise(noise) => (
+            noise.dimensions.get("minecraft:the_nether"),
+            noise.dimensions.get("minecraft:the_end"),
+        ),
+        Kind::Flat(_) => (None, None),
+    };
     // Ад и Край: в каждом `world_preset` ванили, плоский мир тоже.
     let mut dimensions = Compound::from([("minecraft:overworld".into(), Tag::Compound(overworld))]);
     dimensions.insert(
         "minecraft:the_nether".into(),
-        Tag::Compound(nether_dimension()),
+        Tag::Compound(nether_dimension_with(nether_over)?),
     );
-    dimensions.insert("minecraft:the_end".into(), Tag::Compound(end_dimension()));
+    dimensions.insert(
+        "minecraft:the_end".into(),
+        Tag::Compound(end_dimension_with(end_over)?),
+    );
     let gen_settings = Compound::from([
         ("seed".into(), Tag::Long(level.seed)),
         ("generate_features".into(), Tag::Byte(1)),
@@ -618,6 +755,69 @@ fn add_missing_dimensions(
     nbt::write_gzip_file(path, &root)?;
     tracing::info!("level.dat: дописаны измерения {}", added.join(", "));
     Ok(())
+}
+
+/// Одно измерение `level.dat`; `over` — настройки из `world_preset`.
+fn dimension_compound(
+    dimension: &str,
+    default_settings: &str,
+    default_source: Compound,
+    over: Option<&DimensionOverride>,
+) -> Result<Compound, String> {
+    let s = |v: &str| Tag::String(v.to_owned());
+    let settings = over.map_or(default_settings, |o| o.settings.as_str());
+    let source = match over {
+        Some(o) if o.biome_source.is_some() => Compound::from([
+            ("type".into(), s("minecraft:multi_noise")),
+            (
+                "biomes".into(),
+                biome_list_from_csv(o.biome_source.as_deref().unwrap_or_default())?,
+            ),
+        ]),
+        Some(o) if o.biome.is_some() => Compound::from([
+            ("type".into(), s("minecraft:fixed")),
+            (
+                "biome".into(),
+                s(o.biome.as_deref().unwrap_or("minecraft:plains")),
+            ),
+        ]),
+        _ => default_source,
+    };
+    let dimension_type = over
+        .and_then(|o| o.dimension_type.as_deref())
+        .unwrap_or(dimension);
+    Ok(Compound::from([
+        ("type".into(), s(dimension_type)),
+        (
+            "generator".into(),
+            Tag::Compound(Compound::from([
+                ("type".into(), s("minecraft:noise")),
+                ("settings".into(), s(settings)),
+                ("biome_source".into(), Tag::Compound(source)),
+            ])),
+        ),
+    ]))
+}
+
+fn nether_dimension_with(over: Option<&DimensionOverride>) -> Result<Compound, String> {
+    dimension_compound(
+        "minecraft:the_nether",
+        "minecraft:nether",
+        Compound::from([
+            ("type".into(), Tag::String("minecraft:multi_noise".into())),
+            ("preset".into(), Tag::String("minecraft:nether".into())),
+        ]),
+        over,
+    )
+}
+
+fn end_dimension_with(over: Option<&DimensionOverride>) -> Result<Compound, String> {
+    dimension_compound(
+        "minecraft:the_end",
+        "minecraft:end",
+        Compound::from([("type".into(), Tag::String("minecraft:the_end".into()))]),
+        over,
+    )
 }
 
 /// Генератор Края для `level.dat`: `biome_source` `minecraft:the_end`.
@@ -800,6 +1000,7 @@ mod tests {
                     biome: biome.clone(),
                     biome_source: None,
                     dimension_type: None,
+                    dimensions: Default::default(),
                 }),
             };
             let (_, kind) = read_level(&level_nbt(&level, 4000, "w").unwrap()).unwrap();
@@ -844,6 +1045,49 @@ mod tests {
         };
         let (seed, kind) = read_level(&level_nbt(&level, 4000, "w").unwrap()).unwrap();
         assert_eq!(seed, 5);
+        assert_eq!(kind, Some(level.kind));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn datapack_world_preset_reads_custom_nether_and_end() {
+        let root = std::env::temp_dir().join(format!(
+            "chunkwake-world-preset-dims-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join("data/custom/worldgen/world_preset/test.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"dimensions":{
+                "minecraft:overworld":{"generator":{"type":"minecraft:noise",
+                    "settings":"minecraft:overworld",
+                    "biome_source":{"type":"minecraft:multi_noise","preset":"minecraft:overworld"}}},
+                "minecraft:the_nether":{"type":"custom:nether_type",
+                    "generator":{"type":"minecraft:noise","settings":"custom:nether",
+                    "biome_source":{"type":"minecraft:nether"}}},
+                "minecraft:the_end":{"type":"custom:end_type",
+                    "generator":{"type":"minecraft:noise","settings":"custom:end",
+                    "biome_source":{"type":"minecraft:the_end"}}}
+            }}"#,
+        )
+        .unwrap();
+        let Kind::Noise(noise) = resolve_kind(&root, "custom:test", "").unwrap() else {
+            panic!("custom preset is noise");
+        };
+        let nether = &noise.dimensions["minecraft:the_nether"];
+        assert_eq!(nether.dimension_type.as_deref(), Some("custom:nether_type"));
+        assert_eq!(nether.settings, "custom:nether");
+        assert!(nether.biome.is_none() && nether.biome_source.is_none());
+        let end = &noise.dimensions["minecraft:the_end"];
+        assert_eq!(end.dimension_type.as_deref(), Some("custom:end_type"));
+        assert_eq!(end.settings, "custom:end");
+        let level = Level {
+            seed: 5,
+            kind: Kind::Noise(noise),
+        };
+        let (_, kind) = read_level(&level_nbt(&level, 4000, "w").unwrap()).unwrap();
         assert_eq!(kind, Some(level.kind));
         let _ = std::fs::remove_dir_all(root);
     }
@@ -895,6 +1139,7 @@ mod tests {
                 biome: None,
                 biome_source: None,
                 dimension_type: None,
+                dimensions: Default::default(),
             })
         );
         let amplified = resolve_kind(data, "amplified", "").unwrap();
@@ -905,6 +1150,7 @@ mod tests {
                 biome: None,
                 biome_source: None,
                 dimension_type: None,
+                dimensions: Default::default(),
             })
         );
         let single = resolve_kind(data, "minecraft:single_biome_surface", "").unwrap();
@@ -915,6 +1161,7 @@ mod tests {
                 biome: Some("minecraft:plains".into()),
                 biome_source: None,
                 dimension_type: None,
+                dimensions: Default::default(),
             })
         );
         let desert = resolve_kind(
@@ -930,6 +1177,7 @@ mod tests {
                 biome: Some("minecraft:desert".into()),
                 biome_source: None,
                 dimension_type: None,
+                dimensions: Default::default(),
             })
         );
         let normal = resolve_kind(data, "minecraft:normal", "").unwrap();
