@@ -266,8 +266,19 @@ async fn serve(dir: &Path) -> Result<(), String> {
     tracing::info!("listening on {bind}");
 
     let started = std::time::Instant::now();
-    let (play, storage) =
-        world_setup::build_play_plan(&data_dir, boot, &props, &dir.join(&props.level_name))?;
+    // `worldgen/*` из `<world>/datapacks` накладывается на встроенные данные;
+    // без паков возвращается исходный каталог.
+    let world_dir = dir.join(&props.level_name);
+    let gen_data_dir = match chunkwake_server::datapack::merged_data_dir(&data_dir, &world_dir) {
+        Ok(path) => path,
+        Err(error) => {
+            // Как ваниль: сломанный пак не мешает запуску, генерация идёт по
+            // встроенным данным.
+            tracing::warn!("datapacks: {error}; using built-in worldgen");
+            data_dir.clone()
+        }
+    };
+    let (play, storage) = world_setup::build_play_plan(&gen_data_dir, boot, &props, &world_dir)?;
     let (play, storage) = (std::sync::Arc::new(play), std::sync::Arc::new(storage));
     // Измерения, объявленные клиенту, сразу получают свои каталоги регионов.
     for (dimension, template, min_y) in play.dimension_layouts() {

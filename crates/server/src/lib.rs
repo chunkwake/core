@@ -5,6 +5,7 @@
 //! подделку. Всё, что не нужно снаружи, остаётся приватным.
 
 pub mod config;
+pub mod datapack;
 pub mod players;
 pub mod storage;
 pub mod world_setup;

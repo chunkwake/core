@@ -1,0 +1,404 @@
+//! `worldgen/*` из датапаков поверх встроенных данных.
+//!
+//! Ваниль после встроенного датапака читает паки из `<world>/datapacks`
+//! (каталог или `.zip`). Здесь для генерации собирается временный каталог:
+//! встроенные данные копируются как есть, затем из паков накладываются
+//! `data/minecraft/worldgen/**` и `data/minecraft/tags/worldgen/**`.
+//! Теги без `"replace": true` дополняются, как в ванили.
+//!
+//! Пользовательские пространства имён (`data/<ns>/worldgen`) и новые
+//! измерения пока не подключаются: генератор знает три встроенных мира.
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+/// Каталог собранных данных внутри мира. Пересоздаётся на каждом запуске,
+/// чтобы правка пака не оставляла старый `worldgen`.
+const MERGED_DIR: &str = ".chunkwake-datapack-data";
+
+/// Корень данных для генерации: встроенный, если паков нет, иначе собранный.
+pub fn merged_data_dir(generated: &Path, world: &Path) -> Result<PathBuf, String> {
+    let packs = pack_paths(&world.join("datapacks"))?;
+    if packs.is_empty() {
+        return Ok(generated.to_path_buf());
+    }
+    let target = world.join(MERGED_DIR);
+    if target.exists() {
+        fs::remove_dir_all(&target)
+            .map_err(|e| format!("datapacks: remove {}: {e}", target.display()))?;
+    }
+    fs::create_dir_all(&target)
+        .map_err(|e| format!("datapacks: create {}: {e}", target.display()))?;
+    copy_tree(generated, &target)?;
+    for pack in packs {
+        if pack.is_dir() {
+            overlay_dir(&pack, &target)?;
+        } else {
+            overlay_zip(&pack, &target)?;
+        }
+    }
+    Ok(target)
+}
+
+/// Паки в порядке применения: имена по возрастанию, как в `DatapackRepository`.
+fn pack_paths(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("datapacks: read {}: {error}", dir.display())),
+    };
+    let mut packs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path.join("pack.mcmeta").is_file() {
+                packs.push(path);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "zip") {
+            packs.push(path);
+        }
+    }
+    packs.sort();
+    Ok(packs)
+}
+
+/// Встроенные данные в собранный каталог. Кэши не копируются: иначе
+/// `worldgen.v1.bin` перекрыл бы файлы пака.
+fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(src).map_err(|e| format!("datapacks: read {}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| format!("datapacks: read {}: {e}", src.display()))?;
+        let name = entry.file_name();
+        let text = name.to_string_lossy();
+        if text.starts_with("chunkwake-derived-") || text.starts_with(".chunkwake-") {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(&name);
+        let ty = entry
+            .file_type()
+            .map_err(|e| format!("datapacks: type {}: {e}", from.display()))?;
+        if ty.is_dir() {
+            fs::create_dir_all(&to)
+                .map_err(|e| format!("datapacks: create {}: {e}", to.display()))?;
+            copy_tree(&from, &to)?;
+        } else if ty.is_file() {
+            fs::copy(&from, &to).map_err(|e| {
+                format!("datapacks: copy {} → {}: {e}", from.display(), to.display())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Файл пака, который влияет на генерацию: только `minecraft/worldgen` и
+/// его теги. Остальные данные пака сюда не попадают.
+fn worldgen_path(rel: &Path) -> bool {
+    let parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    matches!(parts.as_slice(), [data, ns, worldgen, ..]
+        if data == "data" && ns == "minecraft" && worldgen == "worldgen")
+        || matches!(parts.as_slice(), [data, ns, tags, worldgen, ..]
+            if data == "data" && ns == "minecraft" && tags == "tags" && worldgen == "worldgen")
+}
+
+fn tag_path(rel: &Path) -> bool {
+    let parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    matches!(parts.as_slice(), [data, ns, tags, worldgen, ..]
+        if data == "data" && ns == "minecraft" && tags == "tags" && worldgen == "worldgen")
+}
+
+fn overlay_dir(pack: &Path, target: &Path) -> Result<(), String> {
+    let mut stack = vec![pack.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in
+            fs::read_dir(&dir).map_err(|e| format!("datapacks: read {}: {e}", dir.display()))?
+        {
+            let entry = entry.map_err(|e| format!("datapacks: read {}: {e}", dir.display()))?;
+            let path = entry.path();
+            let ty = entry
+                .file_type()
+                .map_err(|e| format!("datapacks: type {}: {e}", path.display()))?;
+            if ty.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !ty.is_file() {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(pack) else {
+                continue;
+            };
+            if !worldgen_path(rel) {
+                continue;
+            }
+            let to = target.join(rel);
+            if tag_path(rel) {
+                merge_tag(&path, &to)?;
+            } else {
+                if let Some(parent) = to.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("datapacks: create {}: {e}", parent.display()))?;
+                }
+                fs::copy(&path, &to).map_err(|e| {
+                    format!("datapacks: copy {} → {}: {e}", path.display(), to.display())
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn overlay_zip(pack: &Path, target: &Path) -> Result<(), String> {
+    let file = File::open(pack).map_err(|e| format!("datapacks: open {}: {e}", pack.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("datapacks: zip {}: {e}", pack.display()))?;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("datapacks: zip {} #{i}: {e}", pack.display()))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(rel) = safe_zip_path(entry.name()) else {
+            continue;
+        };
+        if !worldgen_path(&rel) {
+            continue;
+        }
+        let to = target.join(&rel);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("datapacks: create {}: {e}", parent.display()))?;
+        }
+        if tag_path(&rel) {
+            let mut text = String::new();
+            entry
+                .read_to_string(&mut text)
+                .map_err(|e| format!("datapacks: zip {}: {e}", pack.display()))?;
+            merge_tag_text(&text, &to)?;
+        } else {
+            let mut out = File::create(&to)
+                .map_err(|e| format!("datapacks: create {}: {e}", to.display()))?;
+            io::copy(&mut entry, &mut out)
+                .map_err(|e| format!("datapacks: unzip {}: {e}", to.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Путь из zip без `..`, абсолютных корней и префиксов диска.
+fn safe_zip_path(name: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(name.replace('\\', "/"));
+    if path.components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return None;
+    }
+    Some(path)
+}
+
+fn merge_tag(from: &Path, to: &Path) -> Result<(), String> {
+    let text =
+        fs::read_to_string(from).map_err(|e| format!("datapacks: tag {}: {e}", from.display()))?;
+    merge_tag_text(&text, to)
+}
+
+/// Ванильный тег: `replace: true` перекрывает файл целиком, иначе значения
+/// дополняются к уже собранным.
+fn merge_tag_text(text: &str, to: &Path) -> Result<(), String> {
+    let incoming: Value =
+        serde_json::from_str(text).map_err(|e| format!("datapacks: tag {}: {e}", to.display()))?;
+    let replace = incoming
+        .get("replace")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut merged = if !replace && to.is_file() {
+        let old =
+            fs::read_to_string(to).map_err(|e| format!("datapacks: tag {}: {e}", to.display()))?;
+        serde_json::from_str(&old).map_err(|e| format!("datapacks: tag {}: {e}", to.display()))?
+    } else {
+        Value::Object(Map::new())
+    };
+    let object = merged
+        .as_object_mut()
+        .ok_or_else(|| format!("datapacks: tag {}: not an object", to.display()))?;
+    let values = object
+        .entry("values")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let list = values
+        .as_array_mut()
+        .ok_or_else(|| format!("datapacks: tag {}: values not an array", to.display()))?;
+    if replace {
+        list.clear();
+    }
+    if let Some(more) = incoming.get("values").and_then(Value::as_array) {
+        for value in more {
+            if replace || !list.contains(value) {
+                list.push(value.clone());
+            }
+        }
+    }
+    if replace {
+        object.insert("replace".into(), Value::Bool(true));
+    }
+    let encoded =
+        serde_json::to_vec(&merged).map_err(|e| format!("datapacks: tag {}: {e}", to.display()))?;
+    fs::write(to, encoded).map_err(|e| format!("datapacks: tag {}: {e}", to.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use zip::write::SimpleFileOptions;
+
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "chunkwake-datapack-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn generated(root: &Path) {
+        write(
+            &root.join("data/minecraft/worldgen/noise_settings/overworld.json"),
+            r#"{"seed":1}"#,
+        );
+        write(
+            &root.join("data/minecraft/tags/worldgen/structure/test.json"),
+            r#"{"replace":false,"values":["minecraft:a"]}"#,
+        );
+        write(
+            &root.join("chunkwake-derived-v2/worldgen.v1.bin"),
+            "stale cache",
+        );
+    }
+
+    #[test]
+    fn no_packs_uses_generated_data() {
+        let root = temp("none");
+        generated(&root.join("generated"));
+        let merged = merged_data_dir(&root.join("generated"), &root.join("world")).unwrap();
+        assert_eq!(merged, root.join("generated"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn directory_pack_overrides_worldgen_and_merges_tags() {
+        let root = temp("dir");
+        let generated_dir = root.join("generated");
+        generated(&generated_dir);
+        let pack = root.join("world/datapacks/pack");
+        write(&pack.join("pack.mcmeta"), r#"{"pack":{"pack_format":61}}"#);
+        write(
+            &pack.join("data/minecraft/worldgen/noise_settings/overworld.json"),
+            r#"{"seed":2}"#,
+        );
+        write(
+            &pack.join("data/minecraft/tags/worldgen/structure/test.json"),
+            r#"{"replace":false,"values":["minecraft:b"]}"#,
+        );
+        // Данные вне worldgen пак не накладывает.
+        write(&pack.join("data/minecraft/recipe/unrelated.json"), "{}");
+
+        let merged = merged_data_dir(&generated_dir, &root.join("world")).unwrap();
+        let noise = fs::read_to_string(
+            merged.join("data/minecraft/worldgen/noise_settings/overworld.json"),
+        )
+        .unwrap();
+        assert_eq!(noise, r#"{"seed":2}"#);
+        let tag: Value = serde_json::from_str(
+            &fs::read_to_string(merged.join("data/minecraft/tags/worldgen/structure/test.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            tag["values"],
+            serde_json::json!(["minecraft:a", "minecraft:b"])
+        );
+        assert!(!merged.join("data/minecraft/recipe/unrelated.json").exists());
+        assert!(!merged.join("chunkwake-derived-v2/worldgen.v1.bin").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn zip_pack_overrides_worldgen() {
+        let root = temp("zip");
+        let generated_dir = root.join("generated");
+        generated(&generated_dir);
+        let world = root.join("world");
+        fs::create_dir_all(world.join("datapacks")).unwrap();
+        let zip_path = world.join("datapacks/pack.zip");
+        let file = File::create(&zip_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        zip.start_file("pack.mcmeta", opts).unwrap();
+        io::Write::write_all(&mut zip, br#"{"pack":{"pack_format":61}}"#).unwrap();
+        zip.start_file(
+            "data/minecraft/worldgen/noise_settings/overworld.json",
+            opts,
+        )
+        .unwrap();
+        io::Write::write_all(&mut zip, br#"{"seed":3}"#).unwrap();
+        zip.finish().unwrap();
+
+        let merged = merged_data_dir(&generated_dir, &world).unwrap();
+        let noise = fs::read_to_string(
+            merged.join("data/minecraft/worldgen/noise_settings/overworld.json"),
+        )
+        .unwrap();
+        assert_eq!(noise, r#"{"seed":3}"#);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn zip_path_traversal_is_ignored() {
+        let root = temp("slip");
+        let generated_dir = root.join("generated");
+        generated(&generated_dir);
+        let world = root.join("world");
+        fs::create_dir_all(world.join("datapacks")).unwrap();
+        let file = File::create(world.join("datapacks/evil.zip")).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        zip.start_file("../escape/worldgen.json", opts).unwrap();
+        io::Write::write_all(&mut zip, b"x").unwrap();
+        zip.finish().unwrap();
+        let merged = merged_data_dir(&generated_dir, &world).unwrap();
+        assert!(!root.join("escape/worldgen.json").exists());
+        assert!(
+            !merged
+                .join("data/minecraft/worldgen/escape/worldgen.json")
+                .exists()
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+}
