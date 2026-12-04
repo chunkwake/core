@@ -28,13 +28,12 @@ impl SwingState {
         true
     }
 
-    /// `SwingState.tick`: `ticks++`, и взмах заканчивается, когда прежнее
-    /// значение уже больше длительности.
+    /// `SwingState.tick`: `ticks++`, взмах заканчивается, когда новое значение
+    /// уже больше длительности (`ticks > duration`).
     pub fn tick(&mut self) {
         let Some(cur) = self.current else { return };
-        let before = self.ticks;
         self.ticks += 1;
-        if before > cur {
+        if self.ticks > cur {
             self.current = None;
         }
     }
@@ -86,12 +85,13 @@ mod tests {
     fn swing_ends_after_duration() {
         let mut s = SwingState::default();
         assert!(s.start_if_able(2));
-        s.advance(3);
+        // `tick`: `ticks++`, затем `ticks > duration` завершает взмах.
+        s.advance(2);
         assert_eq!(
             s,
             SwingState {
                 current: Some(2),
-                ticks: 3
+                ticks: 2
             }
         );
         s.advance(1);
@@ -99,7 +99,7 @@ mod tests {
             s,
             SwingState {
                 current: None,
-                ticks: 4
+                ticks: 3
             }
         );
         assert!(s.start_if_able(2));
