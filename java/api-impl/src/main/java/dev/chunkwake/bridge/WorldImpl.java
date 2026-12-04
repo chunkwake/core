@@ -13,6 +13,7 @@ import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
@@ -1173,79 +1174,143 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         return (org.bukkit.entity.LightningStrike) bolt.api;
     }
 
-    /** Общая точка входа {@code createExplosion}; Bukkit-события взрыва пока не поднимаются. */
-    private boolean explode(Location loc, float power, boolean setFire, boolean breakBlocks) {
+    /** Общая точка входа {@code createExplosion}; при разрушении блоков — Bukkit-событие. */
+    private boolean explode(Location loc, float power, boolean setFire, boolean breakBlocks,
+            Entity source) {
         if (loc == null) {
             throw new IllegalArgumentException("Location cannot be null");
         }
-        request("fx explosion " + loc.getX() + " " + loc.getY() + " " + loc.getZ()
-                + " " + power + " " + (setFire ? 1 : 0) + " " + (breakBlocks ? 1 : 0));
+        if (loc.getWorld() == null) {
+            throw new IllegalArgumentException("World of Location cannot be null");
+        }
+        if (!breakBlocks) {
+            request("fx explosion " + loc.getX() + " " + loc.getY() + " " + loc.getZ()
+                    + " " + power + " " + (setFire ? 1 : 0) + " 0");
+            return true;
+        }
+        String raw = requestLarge("fx explosion-blocks " + loc.getX() + " " + loc.getY()
+                + " " + loc.getZ() + " " + power).trim();
+        List<Block> blocks = new ArrayList<>();
+        if (!raw.isEmpty()) {
+            for (String item : raw.split(";")) {
+                String[] f = item.split(",");
+                if (f.length != 3) {
+                    continue;
+                }
+                try {
+                    blocks.add(api.getBlockAt(Integer.parseInt(f[0]),
+                            Integer.parseInt(f[1]), Integer.parseInt(f[2])));
+                } catch (NumberFormatException ignored) {
+                    // Битый ответ Rust — событие получит уже разобранные клетки.
+                }
+            }
+        }
+        float yield = 0.3f;
+        if (source != null) {
+            var event = new org.bukkit.event.entity.EntityExplodeEvent(
+                    source, loc, blocks, yield, org.bukkit.ExplosionResult.DESTROY_WITH_DECAY);
+            server.api.getPluginManager().callEvent(event);
+            if (event.isCancelled()) {
+                return false;
+            }
+            blocks = event.blockList();
+            yield = event.getYield();
+        } else {
+            var event = new org.bukkit.event.block.BlockExplodeEvent(
+                    loc.getBlock(), loc.getBlock().getState(), blocks, yield,
+                    org.bukkit.ExplosionResult.DESTROY_WITH_DECAY);
+            server.api.getPluginManager().callEvent(event);
+            if (event.isCancelled()) {
+                return false;
+            }
+            blocks = event.blockList();
+            yield = event.getYield();
+        }
+        StringBuilder list = new StringBuilder();
+        for (Block block : blocks) {
+            if (list.length() > 0) {
+                list.append(';');
+            }
+            list.append(block.getX()).append(',').append(block.getY())
+                    .append(',').append(block.getZ());
+        }
+        request("fx explosion-with " + loc.getX() + " " + loc.getY() + " " + loc.getZ()
+                + " " + power + " " + (setFire ? 1 : 0) + " " + yield + " " + list);
         return true;
     }
 
     public boolean createExplosion(Location loc, float power) {
-        return explode(loc, power, false, true);
+        return explode(loc, power, false, true, null);
     }
 
     public boolean createExplosion(Location loc, float power, boolean setFire) {
-        return explode(loc, power, setFire, true);
+        return explode(loc, power, setFire, true, null);
     }
 
     public boolean createExplosion(Location loc, float power, boolean setFire, boolean breakBlocks) {
-        return explode(loc, power, setFire, breakBlocks);
+        return explode(loc, power, setFire, breakBlocks, null);
     }
 
-    public boolean createExplosion(Location loc, float power, boolean setFire, boolean breakBlocks,
-            Entity source) {
-        return explode(loc, power, setFire, breakBlocks);
+    public boolean createExplosion(double x, double y, double z, float power) {
+        return explode(new Location(api, x, y, z), power, false, true, null);
+    }
+
+    public boolean createExplosion(double x, double y, double z, float power, boolean setFire) {
+        return explode(new Location(api, x, y, z), power, setFire, true, null);
+    }
+
+    public boolean createExplosion(double x, double y, double z, float power, boolean setFire,
+            boolean breakBlocks) {
+        return explode(new Location(api, x, y, z), power, setFire, breakBlocks, null);
     }
 
     public boolean createExplosion(Entity source, Location loc, float power) {
-        return explode(loc, power, false, true);
+        return explode(loc, power, false, true, source);
     }
 
     public boolean createExplosion(Entity source, Location loc, float power, boolean setFire) {
-        return explode(loc, power, setFire, true);
+        return explode(loc, power, setFire, true, source);
     }
 
     public boolean createExplosion(Entity source, Location loc, float power, boolean setFire,
             boolean breakBlocks) {
-        return explode(loc, power, setFire, breakBlocks);
+        return explode(loc, power, setFire, breakBlocks, source);
     }
 
     public boolean createExplosion(Entity source, Location loc, float power, boolean setFire,
             boolean breakBlocks, boolean excludeSource) {
-        return explode(loc, power, setFire, breakBlocks);
+        return explode(loc, power, setFire, breakBlocks, source);
     }
 
-    public boolean createExplosion(double x, double y, double z, float power) {
-        return explode(new Location(api, x, y, z), power, false, true);
+    public boolean createExplosion(Entity source, double x, double y, double z, float power) {
+        return explode(new Location(api, x, y, z), power, false, true, source);
     }
 
-    public boolean createExplosion(double x, double y, double z, float power, boolean setFire) {
-        return explode(new Location(api, x, y, z), power, setFire, true);
+    public boolean createExplosion(Entity source, double x, double y, double z, float power,
+            boolean setFire) {
+        return explode(new Location(api, x, y, z), power, setFire, true, source);
     }
 
-    public boolean createExplosion(double x, double y, double z, float power, boolean setFire,
-            boolean breakBlocks) {
-        return explode(new Location(api, x, y, z), power, setFire, breakBlocks);
+    public boolean createExplosion(Entity source, double x, double y, double z, float power,
+            boolean setFire, boolean breakBlocks) {
+        return explode(new Location(api, x, y, z), power, setFire, breakBlocks, source);
     }
 
-    public boolean createExplosion(double x, double y, double z, float power, boolean setFire,
-            boolean breakBlocks, Entity source) {
-        return explode(new Location(api, x, y, z), power, setFire, breakBlocks);
+    public boolean createExplosion(Entity source, double x, double y, double z, float power,
+            boolean setFire, boolean breakBlocks, boolean excludeSource) {
+        return explode(new Location(api, x, y, z), power, setFire, breakBlocks, source);
     }
 
     public boolean createExplosion(Entity source, float power) {
-        return source != null && explode(source.getLocation(), power, false, true);
+        return source != null && explode(source.getLocation(), power, false, true, source);
     }
 
     public boolean createExplosion(Entity source, float power, boolean setFire) {
-        return source != null && explode(source.getLocation(), power, setFire, true);
+        return source != null && explode(source.getLocation(), power, setFire, true, source);
     }
 
     public boolean createExplosion(Entity source, float power, boolean setFire, boolean breakBlocks) {
-        return source != null && explode(source.getLocation(), power, setFire, breakBlocks);
+        return source != null && explode(source.getLocation(), power, setFire, breakBlocks, source);
     }
 
     public org.bukkit.entity.Arrow spawnArrow(Location loc, org.bukkit.util.Vector direction,

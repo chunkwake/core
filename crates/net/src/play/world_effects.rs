@@ -5,6 +5,9 @@
 //! - `fx lightning <x> <y> <z> <effect>` → `<id>` (id сущности молнии);
 //! - `fx effect <id> <x> <y> <z> <data> <radius>` → `1` (level event
 //!   игрокам измерения в радиусе);
+//! - `fx explosion-blocks <x> <y> <z> <power>` → `x,y,z;…` (клетки до
+//!   применения, для Bukkit-события);
+//! - `fx explosion-with <x> <y> <z> <power> <fire> <yield> <blocks>` → `1`;
 //! - `fx explosion <x> <y> <z> <power> <fire> <break-blocks>` → `1`;
 //! - `fx particle <name> <x> <y> <z> <count> <dx> <dy> <dz> <speed> <force> [body-hex]`
 //!   → `1` (пакет `level_particles` зрителям в текущем измерении).
@@ -42,6 +45,37 @@ impl PlayPlan {
                     effect,
                 )
                 .map_or_else(String::new, |id| id.to_string())
+            }
+            Some("explosion-blocks") => {
+                let (Some(x), Some(y), Some(z), Some(power)) = (num(1), num(2), num(3), num(4))
+                else {
+                    return String::new();
+                };
+                let blocks = self.blast_blocks([x, y, z], power as f32, false, None);
+                blocks
+                    .iter()
+                    .map(|p| format!("{},{},{}", p[0], p[1], p[2]))
+                    .collect::<Vec<_>>()
+                    .join(";")
+            }
+            Some("explosion-with") => {
+                let (Some(x), Some(y), Some(z), Some(power), Some(fire), Some(yield_drop)) =
+                    (num(1), num(2), num(3), num(4), f.get(5).copied(), num(6))
+                else {
+                    return "0".into();
+                };
+                let fire = matches!(fire, "1" | "true");
+                let Some(blocks) = f.get(7).and_then(|text| decode_blocks(text)) else {
+                    return "0".into();
+                };
+                self.explode_api_selected(
+                    [x, y, z],
+                    power as f32,
+                    fire,
+                    &blocks,
+                    yield_drop as f32,
+                );
+                "1".into()
             }
             Some("effect") => {
                 let (Some(effect), Some(x), Some(y), Some(z), Some(data), Some(radius)) = (
@@ -186,9 +220,44 @@ impl PlayPlan {
         Some(id)
     }
 
-    /// `World.createExplosion`: без Bukkit-событий пока; `break_blocks=false` сохраняет блоки.
+    /// `World.createExplosion`: `break_blocks=false` сохраняет блоки.
     fn explode_api(&self, center: [f64; 3], power: f32, fire: bool, break_blocks: bool) {
-        self.explode_full(center, power, false, fire, None, None, break_blocks, None);
+        self.explode_full(
+            center,
+            power,
+            false,
+            fire,
+            None,
+            None,
+            break_blocks,
+            None,
+            None,
+            None,
+        );
+    }
+
+    /// Взрыв после Bukkit-события: ломаются ровно клетки из `blocks`,
+    /// `yield` задаёт шанс дропа.
+    fn explode_api_selected(
+        &self,
+        center: [f64; 3],
+        power: f32,
+        fire: bool,
+        blocks: &[[i32; 3]],
+        yield_drop: f32,
+    ) {
+        self.explode_full(
+            center,
+            power,
+            false,
+            fire,
+            None,
+            None,
+            true,
+            None,
+            Some(blocks),
+            Some(yield_drop),
+        );
     }
 }
 
@@ -237,6 +306,25 @@ pub(super) fn parse_particle<'a>(
     })
 }
 
+/// `x,y,z;x,y,z` → клетки; пустая строка — пустой список.
+fn decode_blocks(text: &str) -> Option<Vec<[i32; 3]>> {
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for item in text.split(';') {
+        let mut parts = item.split(',');
+        let x = parts.next()?.parse().ok()?;
+        let y = parts.next()?.parse().ok()?;
+        let z = parts.next()?.parse().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        out.push([x, y, z]);
+    }
+    Some(out)
+}
+
 /// Тело частицы из hex-строки (байты уже в порядке сетевого кодека).
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) || text.len() > 4096 {
@@ -248,4 +336,20 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
         out.push(u8::from_str_radix(pair, 16).ok()?);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_blocks;
+
+    #[test]
+    fn explosion_block_list_round_trips() {
+        assert_eq!(
+            decode_blocks("1,2,3;-4,5,-6"),
+            Some(vec![[1, 2, 3], [-4, 5, -6]])
+        );
+        assert_eq!(decode_blocks(""), Some(Vec::new()));
+        assert_eq!(decode_blocks("1,2"), None);
+        assert_eq!(decode_blocks("1,2,3,4"), None);
+    }
 }

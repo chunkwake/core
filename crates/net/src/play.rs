@@ -14057,6 +14057,8 @@ impl PlayPlan {
             None,
             true,
             None,
+            None,
+            None,
         );
     }
 
@@ -14079,30 +14081,37 @@ impl PlayPlan {
             None,
             true,
             Some(Cause::BadRespawnPoint),
+            None,
+            None,
         );
     }
 
     /// Взрыв моба (`ExplosionInteraction.MOB`): блоки рушатся только при
     /// `mob_griefing`, а дроп — с шансом `1 / мощность` (`mob_explosion_drop_decay`).
     pub(super) fn explode_mob(&self, center: [f64; 3], power: f32, species: &'static str) {
-        self.explode_full(center, power, false, false, None, Some(species), true, None);
+        self.explode_full(
+            center,
+            power,
+            false,
+            false,
+            None,
+            Some(species),
+            true,
+            None,
+            None,
+            None,
+        );
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn explode_full(
+    /// Клетки взрыва (`ServerExplosion.calculateExplodedPositions`) без правок
+    /// мира: нужны Bukkit-событиям до применения.
+    pub(super) fn blast_blocks(
         &self,
         center: [f64; 3],
         power: f32,
         rails_safe: bool,
-        fire: bool,
         water_shield: Option<[i32; 3]>,
-        mob: Option<&'static str>,
-        break_blocks: bool,
-        cause: Option<Cause>,
-    ) {
-        let keep_blocks = !break_blocks || (mob.is_some() && !self.vars.flag("mob_griefing"));
-        let drop_chance = if mob.is_some() { 1.0 / power } else { 0.25 };
-        let cause = cause.unwrap_or_else(|| mob.map_or(Cause::Explosion, Cause::MobExplosion));
+    ) -> Vec<[i32; 3]> {
         let cache = std::cell::RefCell::new(HashMap::<[i32; 3], Option<f32>>::new());
         let is_rail = |p: [i32; 3]| {
             self.block(p)
@@ -14161,14 +14170,40 @@ impl PlayPlan {
             },
             rand::random,
         );
-        let mut touched = Vec::new();
-        let mut chain = Vec::new();
         let mut blocks: Vec<_> = affected
             .into_iter()
             .filter(|&p| !(rails_safe && (is_rail(p) || is_rail([p[0], p[1] + 1, p[2]]))))
-            .filter(|_| !keep_blocks)
             .collect();
         blocks.sort_unstable();
+        blocks
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn explode_full(
+        &self,
+        center: [f64; 3],
+        power: f32,
+        rails_safe: bool,
+        fire: bool,
+        water_shield: Option<[i32; 3]>,
+        mob: Option<&'static str>,
+        break_blocks: bool,
+        cause: Option<Cause>,
+        selected: Option<&[[i32; 3]]>,
+        drop: Option<f32>,
+    ) {
+        let keep_blocks = !break_blocks || (mob.is_some() && !self.vars.flag("mob_griefing"));
+        let drop_chance = drop.unwrap_or_else(|| if mob.is_some() { 1.0 / power } else { 0.25 });
+        let cause = cause.unwrap_or_else(|| mob.map_or(Cause::Explosion, Cause::MobExplosion));
+        let mut touched = Vec::new();
+        let mut chain = Vec::new();
+        let mut blocks = match selected {
+            Some(list) => list.to_vec(),
+            None => self.blast_blocks(center, power, rails_safe, water_shield),
+        };
+        if keep_blocks {
+            blocks.clear();
+        }
         self.damage_tnt_targets(center, power, cause);
         let fire_at: Vec<[i32; 3]> = if fire { blocks.clone() } else { Vec::new() };
         for block in blocks {
