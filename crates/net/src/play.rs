@@ -2997,6 +2997,8 @@ fn container_entity(block: &str) -> Option<&'static str> {
         "minecraft:decorated_pot" => Some("minecraft:decorated_pot"),
         // `ChiseledBookShelfBlockEntity`: 6 слотов, `Items` + `last_interacted_slot`.
         "minecraft:chiseled_bookshelf" => Some("minecraft:chiseled_bookshelf"),
+        // `ShelfBlockEntity`: 3 слота, у каждого дерева свой блок.
+        n if n.ends_with("_shelf") => Some("minecraft:shelf"),
         _ => None,
     }
 }
@@ -3078,13 +3080,20 @@ fn container_size(block: &str) -> usize {
         "minecraft:dispenser" | "minecraft:dropper" | "minecraft:crafter" => 9,
         "minecraft:decorated_pot" => 1,
         "minecraft:chiseled_bookshelf" => 6,
+        n if n.ends_with("_shelf") => 3,
         _ => 27,
     }
 }
 
-/// `SelectableSlotContainer.getHitSlot`: 2 ряда × 3 колонки, грань должна
-/// совпадать с `facing`; слот = колонка + ряд·3.
-fn chiseled_shelf_slot(face: &str, facing: &str, cursor: [f32; 3]) -> Option<usize> {
+/// `SelectableSlotContainer.getHitSlot`: `rows`×`columns`, грань должна
+/// совпадать с `facing`; слот = колонка + ряд·columns.
+fn selectable_slot(
+    face: &str,
+    facing: &str,
+    cursor: [f32; 3],
+    rows: i32,
+    columns: i32,
+) -> Option<usize> {
     if face != facing {
         return None;
     }
@@ -3095,9 +3104,19 @@ fn chiseled_shelf_slot(face: &str, facing: &str, cursor: [f32; 3]) -> Option<usi
         "east" => (1.0 - cursor[2], cursor[1]),
         _ => return None,
     };
-    let column = ((u * 3.0).floor() as i32).clamp(0, 2);
-    let row = (((1.0 - v) * 2.0).floor() as i32).clamp(0, 1);
-    Some((column + row * 3) as usize)
+    let column = ((u * columns as f32).floor() as i32).clamp(0, columns - 1);
+    let row = (((1.0 - v) * rows as f32).floor() as i32).clamp(0, rows - 1);
+    Some((column + row * columns) as usize)
+}
+
+/// `ChiseledBookShelfBlock`: 2 ряда × 3 колонки.
+fn chiseled_shelf_slot(face: &str, facing: &str, cursor: [f32; 3]) -> Option<usize> {
+    selectable_slot(face, facing, cursor, 2, 3)
+}
+
+/// `ShelfBlock`: 1 ряд × 3 колонки.
+fn shelf_slot(face: &str, facing: &str, cursor: [f32; 3]) -> Option<usize> {
+    selectable_slot(face, facing, cursor, 1, 3)
 }
 
 /// Индекс печи в `FURNACES` по имени блока.
@@ -5522,8 +5541,9 @@ impl PlayPlan {
         self.comparator_output(p)
     }
 
-    /// Заполненность контейнера в `p` для компаратора.
-    fn analog_at(&self, p: [i32; 3]) -> Option<i32> {
+    /// Заполненность контейнера в `p` для компаратора; `dir` — аргумент
+    /// `getAnalogOutputSignal` (`facing.getOpposite()` компаратора).
+    fn analog_at(&self, p: [i32; 3], dir: usize) -> Option<i32> {
         let s = self.block(p)?;
         let name = self.state_name(s);
         // `DetectorRailBlock.getAnalogOutputSignal`: нажатый рельс отдаёт
@@ -5573,6 +5593,24 @@ impl PlayPlan {
                 .and_then(|be| be.nbt.get("last_interacted_slot").and_then(Tag::as_i64))
                 .unwrap_or(-1);
             return Some(i32::try_from(last + 1).unwrap_or(0).clamp(0, 15));
+        }
+        // `ShelfBlock.getAnalogOutputSignal`: маска трёх слотов, только если
+        // направление совпадает с `facing.getOpposite()`.
+        if name.ends_with("_shelf") {
+            let facing = self.survival.placement.prop(s, "facing").unwrap_or("");
+            let Some(facing) = crate::redstone::DIRS.iter().position(|d| *d == facing) else {
+                return Some(0);
+            };
+            if dir != crate::redstone::opposite(facing) {
+                return Some(0);
+            }
+            let mut mask = 0;
+            for (i, slot) in self.container_items(p).iter().take(3).enumerate() {
+                if slot.is_some() {
+                    mask |= 1 << i;
+                }
+            }
+            return Some(mask);
         }
         let full = |slots: &[Slot]| {
             slots
@@ -18975,6 +19013,77 @@ impl PlayPlan {
                                 continue;
                             }
                         }
+                        // `ShelfBlock.useItemOn`: обычная полка меняет стак в
+                        // выбранном слоте, включённая (`powered`) — три слота
+                        // с хотбаром 6..8; грань и слот через `getHitSlot`.
+                        if !state.vitals.dead
+                            && login.spawn.game_mode != 3
+                            && u.hand == 0
+                            && clicked.ends_with("_shelf")
+                        {
+                            let facing = self
+                                .block(u.pos)
+                                .and_then(|s| self.survival.placement.prop(s, "facing"))
+                                .unwrap_or("")
+                                .to_owned();
+                            let hit_face = face.to_ascii_lowercase();
+                            if let Some(shelf_slot) = shelf_slot(&hit_face, &facing, u.cursor) {
+                                let powered = self
+                                    .block(u.pos)
+                                    .is_some_and(|s| self.survival.placement.prop(s, "powered") == Some("true"));
+                                let mut slots = self.container_items(u.pos);
+                                let mut sound = None;
+                                let mut moved = false;
+                                if powered {
+                                    // `swapHotbar`: одна полка — слоты 6..8.
+                                    for i in 0..3 {
+                                        let hotbar = 6 + i;
+                                        let held = state.inv.slots[hotbar];
+                                        let removed = slots.get(i).copied().flatten();
+                                        if held.is_none() && removed.is_none() {
+                                            continue;
+                                        }
+                                        slots[i] = held;
+                                        state.inv.slots[hotbar] = removed;
+                                        moved = true;
+                                    }
+                                    if moved {
+                                        sound = Some("minecraft:block.shelf.multi_swap");
+                                    }
+                                } else {
+                                    let hotbar = state.inv.held_slot();
+                                    let held = state.inv.slots[hotbar];
+                                    let removed = slots.get(shelf_slot).copied().flatten();
+                                    slots[shelf_slot] = held;
+                                    if removed.is_some() {
+                                        state.inv.slots[hotbar] = removed;
+                                    } else if login.spawn.game_mode != 1 {
+                                        state.inv.slots[hotbar] = None;
+                                    }
+                                    moved = removed.is_some() || held.is_some();
+                                    sound = match (removed.is_some(), held.is_some()) {
+                                        (true, false) => Some("minecraft:block.shelf.take_item"),
+                                        (true, true) => Some("minecraft:block.shelf.single_swap"),
+                                        (false, true) => Some("minecraft:block.shelf.place_item"),
+                                        (false, false) => None,
+                                    };
+                                }
+                                if moved {
+                                    self.save_container(u.pos, &slots);
+                                    if let Some(sound) = sound {
+                                        self.block_sound(Some(uuid), sound, u.pos, 1.0, 1.0);
+                                    }
+                                    self.send_inventory(conn, &mut state.inv).await?;
+                                }
+                                conn.send(&play::block_changed_ack(
+                                    ids.block_changed_ack,
+                                    u.sequence,
+                                ))
+                                .await?;
+                                self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut swing);
+                                continue;
+                            }
+                        }
                         // `EndCrystalItem.useOn`: кристалл на обсидиан/бедрок в Крае.
                         if !state.vitals.dead
                             && login.spawn.game_mode != 3
@@ -23438,7 +23547,7 @@ impl PlayPlan {
             pl,
             at: &at,
             output: &|p| self.redstone_output(p),
-            analog: &|p| self.analog_at(p),
+            analog: &|p, d| self.analog_at(p, d),
             frame: &|q, d| self.item_frame_signal(q, d),
         };
         if name == "minecraft:composter" {
@@ -23673,7 +23782,7 @@ impl PlayPlan {
                 pl,
                 at: &at,
                 output: &|p| self.redstone_output(p),
-                analog: &|p| self.analog_at(p),
+                analog: &|p, d| self.analog_at(p, d),
                 frame: &|q, d| self.item_frame_signal(q, d),
             };
             let mut next: Vec<[i32; 3]> = Vec::new();
@@ -23918,7 +24027,7 @@ impl PlayPlan {
             pl,
             at: &at,
             output: &|q| self.redstone_output(q),
-            analog: &|q| self.analog_at(q),
+            analog: &|q, d| self.analog_at(q, d),
             frame: &|q, d| self.item_frame_signal(q, d),
         };
         let hardness = |st: u32| {
@@ -24214,7 +24323,7 @@ impl PlayPlan {
                         pl,
                         at: &at,
                         output: &|q| self.redstone_output(q),
-                        analog: &|q| self.analog_at(q),
+                        analog: &|q, d| self.analog_at(q, d),
                         frame: &|q, d| self.item_frame_signal(q, d),
                     };
                     touched.extend_from_slice(&crate::redstone::around(w.observer_back(p)));
@@ -25831,7 +25940,7 @@ impl PlayPlan {
             pl: &self.survival.placement,
             at: &at,
             output: &|p| self.redstone_output(p),
-            analog: &|p| self.analog_at(p),
+            analog: &|p, d| self.analog_at(p, d),
             frame: &|q, d| self.item_frame_signal(q, d),
         }
         .powered(pos)
@@ -26826,7 +26935,7 @@ impl PlayPlan {
                 pl,
                 at: &at,
                 output: &|p| self.redstone_output(p),
-                analog: &|p| self.analog_at(p),
+                analog: &|p, d| self.analog_at(p, d),
                 frame: &|q, d| self.item_frame_signal(q, d),
             };
             let signal = w.signal(back, crate::redstone::opposite(facing), true);
@@ -27176,7 +27285,7 @@ impl PlayPlan {
             pl,
             at: &at,
             output: &|p| self.redstone_output(p),
-            analog: &|p| self.analog_at(p),
+            analog: &|p, d| self.analog_at(p, d),
             frame: &|q, d| self.item_frame_signal(q, d),
         };
         let signal = w.powered(pos);
@@ -30340,8 +30449,8 @@ mod tests {
         block_entity_data_nbt, brush_progress, chiseled_shelf_slot, chunks_around,
         container_entity, container_size, create_dynamic_world, derived_seed, dominant_axis,
         dragon_fight_nbt, dynamic_world_args, end_crystal_positions, game_mode_change, in_view,
-        lectern_page_request, parse_dragon_fight, poi_kind_changed, update_container_viewers,
-        within_pick_range,
+        lectern_page_request, parse_dragon_fight, poi_kind_changed, shelf_slot,
+        update_container_viewers, within_pick_range,
     };
     use crate::survival::PlayerState;
     use chunkwake_world::nbt::{Compound, Tag};
@@ -30918,6 +31027,19 @@ mod tests {
         );
         // `getHitSlot`: грань не совпала с `facing` — слота нет.
         assert_eq!(chiseled_shelf_slot("north", "south", [0.5, 0.5, 0.5]), None);
+    }
+
+    #[test]
+    fn shelf_is_three_slots_with_one_row() {
+        assert_eq!(
+            container_entity("minecraft:oak_shelf"),
+            Some("minecraft:shelf")
+        );
+        assert_eq!(container_size("minecraft:oak_shelf"), 3);
+        assert_eq!(shelf_slot("north", "north", [0.9, 0.9, 0.5]), Some(0));
+        assert_eq!(shelf_slot("north", "north", [0.5, 0.1, 0.5]), Some(1));
+        assert_eq!(shelf_slot("north", "north", [0.1, 0.5, 0.5]), Some(2));
+        assert_eq!(shelf_slot("north", "south", [0.5, 0.5, 0.5]), None);
     }
 
     /// `TypedEntityData` отделяет тип от данных (`stripId`).

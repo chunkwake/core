@@ -464,7 +464,7 @@ impl Track for PlanTrack<'_> {
             pl: &self.0.survival.placement,
             at: &at,
             output: &|_| 0,
-            analog: &|_| None,
+            analog: &|_, _| None,
             frame: &|_, _| None,
         };
         w.conductor(at(p))
