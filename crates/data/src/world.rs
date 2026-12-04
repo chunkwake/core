@@ -1092,9 +1092,14 @@ pub struct DimensionType {
 }
 
 impl DimensionType {
-    /// `name` — путь без namespace, например `overworld`.
+    /// `name` — `overworld`, `minecraft:overworld` или `ns:path`.
     pub fn load(root: &Path, name: &str) -> Result<Self, DataError> {
-        let path = root.join(format!("data/minecraft/dimension_type/{name}.json"));
+        let (ns, name) = name.split_once(':').unwrap_or(("minecraft", name));
+        let path = root
+            .join("data")
+            .join(ns)
+            .join("dimension_type")
+            .join(format!("{name}.json"));
         let json = read_json(&path)?;
         let int = |k: &str| {
             json[k]
@@ -1724,6 +1729,21 @@ mod tests {
         let source = LootSource::load_in_background(&dir);
         // Первое обращение ждёт разбора, а не отдаёт пустые таблицы.
         assert!(source.tables.contains_key("minecraft:blocks/stone"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dimension_type_loads_from_custom_namespace() {
+        let dir =
+            std::env::temp_dir().join(format!("chunkwake-dimension-type-{}", std::process::id()));
+        let path = dir.join("data/custom/dimension_type/deep.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"min_y":-128,"height":256,"has_skylight":false}"#).unwrap();
+        let kind = DimensionType::load(&dir, "custom:deep").unwrap();
+        assert_eq!(
+            (kind.min_y, kind.height, kind.has_skylight),
+            (-128, 256, false)
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

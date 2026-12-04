@@ -258,6 +258,19 @@ pub fn build_play_plan(
         &props.generator_settings,
         data_version,
     )?;
+    // `dimensions.minecraft:overworld.type` пресета: своя высота/небо.
+    let dimension_type = match &level.kind {
+        level::Kind::Noise(noise) => noise
+            .dimension_type
+            .as_deref()
+            .unwrap_or("minecraft:overworld"),
+        level::Kind::Flat(_) => "minecraft:overworld",
+    };
+    let dim = if dimension_type == "minecraft:overworld" {
+        dim
+    } else {
+        chunkwake_data::world::DimensionType::load(data_dir, dimension_type).unwrap_or(dim)
+    };
     match &level.kind {
         level::Kind::Noise(noise) => {
             if let Some(biome) = &noise.biome {
@@ -615,7 +628,8 @@ pub fn build_play_plan(
         dimensions: {
             let overworld = chunkwake_net::play::DimSpec {
                 dimension_type: registries
-                    .network_id("dimension_type", "minecraft:overworld")
+                    .network_id("dimension_type", dimension_type)
+                    .or_else(|_| registries.network_id("dimension_type", "minecraft:overworld"))
                     .map_err(s)?,
                 template: chunk.clone(),
                 terrain,

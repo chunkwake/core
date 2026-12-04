@@ -107,6 +107,8 @@ fn worldgen_path(rel: &Path) -> bool {
         if data == "data" && !ns.is_empty() && worldgen == "worldgen")
         || matches!(parts.as_slice(), [data, ns, tags, worldgen, ..]
             if data == "data" && !ns.is_empty() && tags == "tags" && worldgen == "worldgen")
+        || matches!(parts.as_slice(), [data, ns, kind, ..]
+            if data == "data" && !ns.is_empty() && kind == "dimension_type")
 }
 
 fn tag_path(rel: &Path) -> bool {
@@ -330,6 +332,10 @@ mod tests {
             &pack.join("data/custom/worldgen/noise_settings/custom.json"),
             r#"{"seed":4}"#,
         );
+        write(
+            &pack.join("data/custom/dimension_type/custom.json"),
+            r#"{"min_y":0,"height":256}"#,
+        );
         // Данные вне worldgen пак не накладывает.
         write(&pack.join("data/minecraft/recipe/unrelated.json"), "{}");
 
@@ -352,6 +358,10 @@ mod tests {
             fs::read_to_string(merged.join("data/custom/worldgen/noise_settings/custom.json"))
                 .unwrap(),
             r#"{"seed":4}"#
+        );
+        assert_eq!(
+            fs::read_to_string(merged.join("data/custom/dimension_type/custom.json")).unwrap(),
+            r#"{"min_y":0,"height":256}"#
         );
         assert!(!merged.join("data/minecraft/recipe/unrelated.json").exists());
         assert!(!merged.join("chunkwake-derived-v2/worldgen.v1.bin").exists());

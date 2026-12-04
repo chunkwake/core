@@ -32,6 +32,8 @@ pub struct Noise {
     /// Встроенный `multi_noise` из пресета или CSV параметров из `"biomes"`
     /// (датапак). `None` — `reports/biomes.csv`.
     pub biome_source: Option<String>,
+    /// `dimensions.minecraft:overworld.type` из пресета; `None` — встроенный.
+    pub dimension_type: Option<String>,
 }
 
 impl Noise {
@@ -40,6 +42,7 @@ impl Noise {
             settings: "minecraft:overworld".into(),
             biome: None,
             biome_source: None,
+            dimension_type: None,
         }
     }
 }
@@ -169,7 +172,12 @@ fn noise_preset(data_dir: &Path, preset: &str, generator_settings: &str) -> Resu
         .join(format!("{path}.json"));
     let text = std::fs::read_to_string(&file).map_err(|e| format!("world preset {name}: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("world preset {name}: {e}"))?;
-    let generator = &v["dimensions"]["minecraft:overworld"]["generator"];
+    let dimension = &v["dimensions"]["minecraft:overworld"];
+    let dimension_type = dimension["type"]
+        .as_str()
+        .filter(|kind| *kind != "minecraft:overworld")
+        .map(namespaced);
+    let generator = &dimension["generator"];
     let typ = generator["type"].as_str().unwrap_or("");
     if typ != "minecraft:noise" {
         return Err(format!(
@@ -214,6 +222,7 @@ fn noise_preset(data_dir: &Path, preset: &str, generator_settings: &str) -> Resu
         settings,
         biome,
         biome_source,
+        dimension_type,
     })
 }
 
@@ -424,6 +433,11 @@ fn read_level(root: &Compound) -> Option<(i64, Option<Kind>)> {
                 if let Some(Tag::String(s)) = g.get("settings") {
                     noise.settings = s.clone();
                 }
+                if let Some(Tag::String(t)) = ow.get("type")
+                    && t != "minecraft:overworld"
+                {
+                    noise.dimension_type = Some(t.clone());
+                }
                 if let Some(Tag::Compound(src)) = g.get("biome_source") {
                     if let Some(Tag::List(list)) = src.get("biomes")
                         && let Ok(csv) = biome_csv_from_nbt(list)
@@ -528,8 +542,15 @@ fn level_nbt(level: &Level, data_version: i32, name: &str) -> Result<Compound, S
             ])
         }
     };
+    let overworld_type = match &level.kind {
+        Kind::Noise(noise) => noise
+            .dimension_type
+            .as_deref()
+            .unwrap_or("minecraft:overworld"),
+        Kind::Flat(_) => "minecraft:overworld",
+    };
     let overworld = Compound::from([
-        ("type".into(), s("minecraft:overworld")),
+        ("type".into(), s(overworld_type)),
         ("generator".into(), Tag::Compound(generator)),
     ]);
     // Ад и Край: в каждом `world_preset` ванили, плоский мир тоже.
@@ -778,6 +799,7 @@ mod tests {
                     settings: settings.into(),
                     biome: biome.clone(),
                     biome_source: None,
+                    dimension_type: None,
                 }),
             };
             let (_, kind) = read_level(&level_nbt(&level, 4000, "w").unwrap()).unwrap();
@@ -794,7 +816,7 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(
             &file,
-            r#"{"dimensions":{"minecraft:overworld":{"generator":{
+            r#"{"dimensions":{"minecraft:overworld":{"type":"custom:dim","generator":{
                 "type":"minecraft:noise","settings":"minecraft:overworld",
                 "biome_source":{"type":"minecraft:multi_noise","biomes":[
                     {"biome":"custom:foo","parameters":{
@@ -807,6 +829,7 @@ mod tests {
         let Kind::Noise(noise) = resolve_kind(&root, "custom:test", "").unwrap() else {
             panic!("custom preset is noise");
         };
+        assert_eq!(noise.dimension_type.as_deref(), Some("custom:dim"));
         let csv = noise.biome_source.clone().expect("inline biome list");
         assert!(
             csv.starts_with("custom:foo,0,2000,5000,5000,-1000,3000"),
@@ -871,6 +894,7 @@ mod tests {
                 settings: "minecraft:large_biomes".into(),
                 biome: None,
                 biome_source: None,
+                dimension_type: None,
             })
         );
         let amplified = resolve_kind(data, "amplified", "").unwrap();
@@ -880,6 +904,7 @@ mod tests {
                 settings: "minecraft:amplified".into(),
                 biome: None,
                 biome_source: None,
+                dimension_type: None,
             })
         );
         let single = resolve_kind(data, "minecraft:single_biome_surface", "").unwrap();
@@ -889,6 +914,7 @@ mod tests {
                 settings: "minecraft:overworld".into(),
                 biome: Some("minecraft:plains".into()),
                 biome_source: None,
+                dimension_type: None,
             })
         );
         let desert = resolve_kind(
@@ -903,6 +929,7 @@ mod tests {
                 settings: "minecraft:overworld".into(),
                 biome: Some("minecraft:desert".into()),
                 biome_source: None,
+                dimension_type: None,
             })
         );
         let normal = resolve_kind(data, "minecraft:normal", "").unwrap();
