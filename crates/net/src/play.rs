@@ -3124,6 +3124,18 @@ fn command_block_signal(success: i64) -> i32 {
     success.clamp(0, 15) as i32
 }
 
+/// `CreakingHeartBlockEntity.computeAnalogOutputSignal`: `uprooted` или нет
+/// крикуна — 0, иначе `15 - floor(clamp(distance, 0, 32) / 32 · 15)`.
+fn creaking_heart_signal(state: &str, distance: Option<f64>) -> i32 {
+    if state == "uprooted" {
+        return 0;
+    }
+    let Some(distance) = distance else {
+        return 0;
+    };
+    15 - (distance.clamp(0.0, 32.0) / 32.0 * 15.0).floor() as i32
+}
+
 /// `ShelfBlock.getAnalogOutputSignal`: маска трёх слотов.
 fn shelf_analog_signal(slots: &[Slot]) -> i32 {
     let mut mask = 0;
@@ -5622,6 +5634,16 @@ impl PlayPlan {
                 .and_then(|be| be.nbt.get("SuccessCount").and_then(Tag::as_i64))
                 .unwrap_or(0);
             return Some(command_block_signal(success));
+        }
+        // `CreakingHeartBlock.getAnalogOutputSignal`: кэш `outputSignal`
+        // (`uprooted`/нет крикуна → 0).
+        if name == "minecraft:creaking_heart" {
+            let state = self
+                .survival
+                .placement
+                .prop(s, "creaking_heart_state")
+                .unwrap_or("");
+            return Some(creaking_heart_signal(state, None));
         }
         // `ShelfBlock.getAnalogOutputSignal`: маска трёх слотов, только если
         // направление совпадает с `facing.getOpposite()`.
@@ -30502,10 +30524,11 @@ mod tests {
         DynamicFactoryFn, DynamicGen, FastMap, GameModeChange, LOAD_GATED_PACKETS,
         acknowledge_player_save, add_banner_pattern, apply_inventory_open_reply,
         block_entity_data_nbt, brush_progress, chiseled_shelf_slot, chunks_around,
-        command_block_signal, container_entity, container_size, create_dynamic_world, derived_seed,
-        dominant_axis, dragon_fight_nbt, dynamic_world_args, end_crystal_positions,
-        game_mode_change, in_view, lectern_page_request, parse_dragon_fight, poi_kind_changed,
-        shelf_analog_signal, shelf_slot, update_container_viewers, within_pick_range,
+        command_block_signal, container_entity, container_size, creaking_heart_signal,
+        create_dynamic_world, derived_seed, dominant_axis, dragon_fight_nbt, dynamic_world_args,
+        end_crystal_positions, game_mode_change, in_view, lectern_page_request, parse_dragon_fight,
+        poi_kind_changed, shelf_analog_signal, shelf_slot, update_container_viewers,
+        within_pick_range,
     };
     use crate::survival::PlayerState;
     use chunkwake_protocol::inventory::Stack;
@@ -31109,6 +31132,13 @@ mod tests {
         assert_eq!(shelf_analog_signal(&[book, None, None]), 1);
         assert_eq!(shelf_analog_signal(&[None, book, None]), 2);
         assert_eq!(shelf_analog_signal(&[book, book, book]), 7);
+        // `CreakingHeartBlockEntity`: 0 без крикуна/uprooted, иначе по расстоянию.
+        assert_eq!(creaking_heart_signal("uprooted", Some(0.0)), 0);
+        assert_eq!(creaking_heart_signal("active", None), 0);
+        assert_eq!(creaking_heart_signal("active", Some(0.0)), 15);
+        assert_eq!(creaking_heart_signal("active", Some(16.0)), 8);
+        assert_eq!(creaking_heart_signal("active", Some(32.0)), 0);
+        assert_eq!(creaking_heart_signal("active", Some(64.0)), 0);
     }
 
     /// `TypedEntityData` отделяет тип от данных (`stripId`).
