@@ -733,6 +733,28 @@ pub(crate) fn block_analog(pl: &crate::placement::Placement, state: u32) -> Opti
             let charges = pl.prop(state, "charges")?.parse::<i32>().ok()?;
             Some(charges * 15 / 4)
         }
+        // `EndPortalFrameBlock`: глаз → 15.
+        "minecraft:end_portal_frame" => Some(if pl.prop(state, "eye") == Some("true") {
+            15
+        } else {
+            0
+        }),
+        // `CopperBulbBlock`: включённая лампа → 15.
+        n if n.ends_with("copper_bulb") => Some(if pl.prop(state, "lit") == Some("true") {
+            15
+        } else {
+            0
+        }),
+        // `CopperGolemStatueBlock`: `pose.ordinal() + 1`.
+        n if n.ends_with("copper_golem_statue") => {
+            Some(match pl.prop(state, "copper_golem_pose")? {
+                "standing" => 1,
+                "sitting" => 2,
+                "running" => 3,
+                "star" => 4,
+                _ => 0,
+            })
+        }
         _ => None,
     }
 }
@@ -2037,6 +2059,72 @@ mod tests {
                 vec![("charges".into(), charges.to_string())],
             )));
             cases.push((id, expected));
+        }
+        let mut sturdy = vec![0; states.len()];
+        sturdy[1] = 63;
+        let pl = Placement::new(states, sturdy, Default::default());
+        for (id, expected) in cases {
+            assert_eq!(block_analog(&pl, id), Some(expected));
+            for through_block in [false, true] {
+                let mut blocks = HashMap::from([([0, 0, 0], 2u32)]);
+                if through_block {
+                    blocks.insert([0, 0, -1], 1);
+                    blocks.insert([0, 0, -2], id);
+                } else {
+                    blocks.insert([0, 0, -1], id);
+                }
+                let at = |p: [i32; 3]| blocks.get(&p).copied().unwrap_or(0);
+                let w = World {
+                    pl: &pl,
+                    at: &at,
+                    output: &|_| 0,
+                    analog: &|p| block_analog(&pl, at(p)),
+                    frame: &|_, _| None,
+                };
+                assert_eq!(w.comparator_target([0, 0, 0]), expected);
+            }
+        }
+    }
+
+    /// `EndPortalFrameBlock`/`CopperBulbBlock`/`CopperGolemStatueBlock`:
+    /// сигнал по состоянию, напрямую и через проводник.
+    #[test]
+    fn state_sources_feed_comparator_directly_and_through_block() {
+        let mut states = vec![
+            Some(("minecraft:air".into(), vec![])),
+            Some(("minecraft:stone".into(), vec![])),
+            Some((
+                "minecraft:comparator".into(),
+                vec![
+                    ("facing".into(), "north".into()),
+                    ("mode".into(), "compare".into()),
+                ],
+            )),
+        ];
+        let mut cases = Vec::new();
+        for eye in [false, true] {
+            let id = states.len() as u32;
+            states.push(Some((
+                "minecraft:end_portal_frame".into(),
+                vec![("eye".into(), eye.to_string())],
+            )));
+            cases.push((id, if eye { 15 } else { 0 }));
+        }
+        for lit in [false, true] {
+            let id = states.len() as u32;
+            states.push(Some((
+                "minecraft:copper_bulb".into(),
+                vec![("lit".into(), lit.to_string())],
+            )));
+            cases.push((id, if lit { 15 } else { 0 }));
+        }
+        for (pose, signal) in [("standing", 1), ("sitting", 2), ("running", 3), ("star", 4)] {
+            let id = states.len() as u32;
+            states.push(Some((
+                "minecraft:copper_golem_statue".into(),
+                vec![("copper_golem_pose".into(), pose.into())],
+            )));
+            cases.push((id, signal));
         }
         let mut sturdy = vec![0; states.len()];
         sturdy[1] = 63;
