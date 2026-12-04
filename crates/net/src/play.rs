@@ -2995,6 +2995,8 @@ fn container_entity(block: &str) -> Option<&'static str> {
         "minecraft:crafter" => Some("minecraft:crafter"),
         // `DecoratedPotBlockEntity`: один слот, NBT-ключ `item`.
         "minecraft:decorated_pot" => Some("minecraft:decorated_pot"),
+        // `ChiseledBookShelfBlockEntity`: 6 слотов, `Items` + `last_interacted_slot`.
+        "minecraft:chiseled_bookshelf" => Some("minecraft:chiseled_bookshelf"),
         _ => None,
     }
 }
@@ -3075,8 +3077,27 @@ fn container_size(block: &str) -> usize {
         "minecraft:brewing_stand" => 5,
         "minecraft:dispenser" | "minecraft:dropper" | "minecraft:crafter" => 9,
         "minecraft:decorated_pot" => 1,
+        "minecraft:chiseled_bookshelf" => 6,
         _ => 27,
     }
+}
+
+/// `SelectableSlotContainer.getHitSlot`: 2 ряда × 3 колонки, грань должна
+/// совпадать с `facing`; слот = колонка + ряд·3.
+fn chiseled_shelf_slot(face: &str, facing: &str, cursor: [f32; 3]) -> Option<usize> {
+    if face != facing {
+        return None;
+    }
+    let (u, v) = match face {
+        "north" => (1.0 - cursor[0], cursor[1]),
+        "south" => (cursor[0], cursor[1]),
+        "west" => (cursor[2], cursor[1]),
+        "east" => (1.0 - cursor[2], cursor[1]),
+        _ => return None,
+    };
+    let column = ((u * 3.0).floor() as i32).clamp(0, 2);
+    let row = (((1.0 - v) * 2.0).floor() as i32).clamp(0, 1);
+    Some((column + row * 3) as usize)
 }
 
 /// Индекс печи в `FURNACES` по имени блока.
@@ -5544,6 +5565,14 @@ impl PlayPlan {
         if crate::redstone::is_lectern(name) {
             let (has_book, page, pages) = self.lectern_page_state(p);
             return Some(crate::redstone::lectern_analog(has_book, page, pages));
+        }
+        // `ChiseledBookShelfBlock.getAnalogOutputSignal`: `last_interacted_slot + 1`.
+        if name == "minecraft:chiseled_bookshelf" {
+            let last = self
+                .block_entity(p)
+                .and_then(|be| be.nbt.get("last_interacted_slot").and_then(Tag::as_i64))
+                .unwrap_or(-1);
+            return Some(i32::try_from(last + 1).unwrap_or(0).clamp(0, 15));
         }
         let full = |slots: &[Slot]| {
             slots
@@ -18855,6 +18884,97 @@ impl PlayPlan {
                             self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut swing);
                             continue;
                         }
+                        // `ChiseledBookShelfBlock.useItemOn`/`useWithoutItem`:
+                        // слот по месту удара; книга в пустой слот, из занятого —
+                        // забрать в инвентарь (или выбросить, если не влезла).
+                        if !state.vitals.dead
+                            && login.spawn.game_mode != 3
+                            && clicked == "minecraft:chiseled_bookshelf"
+                        {
+                            let facing = self
+                                .block(u.pos)
+                                .and_then(|s| self.survival.placement.prop(s, "facing"))
+                                .unwrap_or("")
+                                .to_owned();
+                            let hit_face = face.to_ascii_lowercase();
+                            if let Some(shelf_slot) =
+                                chiseled_shelf_slot(&hit_face, &facing, u.cursor)
+                            {
+                                let inv_slot = if u.hand == 0 {
+                                    state.inv.held_slot()
+                                } else {
+                                    survival::OFFHAND
+                                };
+                                let held = state.inv.slots[inv_slot];
+                                let mut slots = self.container_items(u.pos);
+                                let occupied = slots.get(shelf_slot).is_some_and(|s| s.is_some());
+                                let is_book = held.is_some_and(|h| {
+                                    self.survival
+                                        .item_tags
+                                        .get("minecraft:bookshelf_books")
+                                        .is_some_and(|t| t.contains(self.item_name(h.item)))
+                                });
+                                if occupied {
+                                    let book = slots.get_mut(shelf_slot).and_then(|s| s.take());
+                                    self.save_container(u.pos, &slots);
+                                    if let Some(book) = book {
+                                        let enchanted =
+                                            self.item_name(book.item) == "minecraft:enchanted_book";
+                                        self.block_sound(
+                                            Some(uuid),
+                                            if enchanted {
+                                                "minecraft:block.chiseled_bookshelf.pickup_enchanted"
+                                            } else {
+                                                "minecraft:block.chiseled_bookshelf.pickup"
+                                            },
+                                            u.pos,
+                                            1.0,
+                                            1.0,
+                                        );
+                                        if let Some(left) = state
+                                            .inv
+                                            .add_stack(book, self.max_stack(book.item))
+                                            && let Some((feet, yaw, pitch)) = self.player_at(uuid)
+                                        {
+                                            self.throw(uuid, feet, yaw, pitch, left);
+                                        }
+                                        self.send_inventory(conn, &mut state.inv).await?;
+                                    }
+                                } else if let Some(held) = held
+                                    && is_book
+                                {
+                                    let next = Stack { count: 1, ..held };
+                                    if login.spawn.game_mode != 1 {
+                                        state.inv.consume_at(inv_slot);
+                                    }
+                                    if let Some(dst) = slots.get_mut(shelf_slot) {
+                                        *dst = Some(next);
+                                    }
+                                    self.save_container(u.pos, &slots);
+                                    let enchanted =
+                                        self.item_name(held.item) == "minecraft:enchanted_book";
+                                    self.block_sound(
+                                        Some(uuid),
+                                        if enchanted {
+                                            "minecraft:block.chiseled_bookshelf.insert_enchanted"
+                                        } else {
+                                            "minecraft:block.chiseled_bookshelf.insert"
+                                        },
+                                        u.pos,
+                                        1.0,
+                                        1.0,
+                                    );
+                                    self.send_slots(conn, &mut state.inv, &[inv_slot]).await?;
+                                }
+                                conn.send(&play::block_changed_ack(
+                                    ids.block_changed_ack,
+                                    u.sequence,
+                                ))
+                                .await?;
+                                self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut swing);
+                                continue;
+                            }
+                        }
                         // `EndCrystalItem.useOn`: кристалл на обсидиан/бедрок в Крае.
                         if !state.vitals.dead
                             && login.spawn.game_mode != 3
@@ -24321,6 +24441,16 @@ impl PlayPlan {
         if t.name == crafter::CRAFTER {
             return (self.crafter_allowed(t.parts[0], &t.slots, st), max);
         }
+        if t.name == "minecraft:chiseled_bookshelf" {
+            // `ChiseledBookShelfBlockEntity.acceptsItemType`:
+            // только `#minecraft:bookshelf_books`, по одному в слот.
+            let book = self
+                .survival
+                .item_tags
+                .get("minecraft:bookshelf_books")
+                .is_some_and(|tag| tag.contains(self.item_name(st.item)));
+            return (if book { (0..6).collect() } else { Vec::new() }, 1);
+        }
         if t.name == "minecraft:brewing_stand" {
             let item = self.item_name(st.item);
             let bottle = matches!(
@@ -27807,6 +27937,14 @@ impl PlayPlan {
 
     /// Сохраняет слоты сундука в его блок-сущность (`Items` как в ванилле).
     fn save_container(&self, pos: [i32; 3], slots: &[Slot]) {
+        let bookshelf = self
+            .block(pos)
+            .is_some_and(|s| self.state_name(s) == "minecraft:chiseled_bookshelf");
+        let old_books = if bookshelf {
+            self.container_items(pos)
+        } else {
+            Vec::new()
+        };
         if let Some(id) = cart_of(pos) {
             self.set_minecart_slots(id, slots);
             return;
@@ -27861,6 +27999,51 @@ impl PlayPlan {
         }
         // Компараторы рядом читают заполненность.
         self.redstone_update(&crate::redstone::around(pos));
+        if bookshelf {
+            let changed =
+                (0..slots.len()).find(|&i| old_books.get(i).copied().flatten() != slots[i]);
+            let last = changed.map(|i| i as i64).unwrap_or_else(|| {
+                self.block_entity(pos)
+                    .and_then(|be| be.nbt.get("last_interacted_slot").and_then(Tag::as_i64))
+                    .unwrap_or(-1)
+            });
+            self.refresh_chiseled_bookshelf(pos, last);
+        }
+    }
+
+    /// `ChiseledBookShelfBlockEntity.updateState`: `last_interacted_slot` и
+    /// `slot_0..5_occupied` по содержимому.
+    fn refresh_chiseled_bookshelf(&self, pos: [i32; 3], last: i64) {
+        if let Some(mut be) = self.block_entity(pos) {
+            be.id = "minecraft:chiseled_bookshelf".into();
+            be.nbt.insert(
+                "last_interacted_slot".into(),
+                Tag::Int(last.clamp(-1, 5) as i32),
+            );
+            self.set_block_entity(pos, Some(be));
+        }
+        let slots = self.container_items(pos);
+        let Some(state) = self.block(pos) else {
+            return;
+        };
+        let mut next = state;
+        for i in 0..6 {
+            let value = if slots.get(i).is_some_and(|s| s.is_some()) {
+                "true"
+            } else {
+                "false"
+            };
+            if let Some(updated) =
+                self.survival
+                    .placement
+                    .with_prop(next, &format!("slot_{i}_occupied"), value)
+            {
+                next = updated;
+            }
+        }
+        if next != state {
+            self.set_block(pos, next);
+        }
     }
 
     /// Позиции одного инвентаря: двойной сундук — обе половины, левая первой.
@@ -30154,10 +30337,11 @@ mod tests {
         CHEST_SINGLE, CUSTOM_FIRST, ChestState, ClientLoading, DimSpec, Dimension,
         DynamicFactoryFn, DynamicGen, FastMap, GameModeChange, LOAD_GATED_PACKETS,
         acknowledge_player_save, add_banner_pattern, apply_inventory_open_reply,
-        block_entity_data_nbt, brush_progress, chunks_around, container_entity, container_size,
-        create_dynamic_world, derived_seed, dominant_axis, dragon_fight_nbt, dynamic_world_args,
-        end_crystal_positions, game_mode_change, in_view, lectern_page_request, parse_dragon_fight,
-        poi_kind_changed, update_container_viewers, within_pick_range,
+        block_entity_data_nbt, brush_progress, chiseled_shelf_slot, chunks_around,
+        container_entity, container_size, create_dynamic_world, derived_seed, dominant_axis,
+        dragon_fight_nbt, dynamic_world_args, end_crystal_positions, game_mode_change, in_view,
+        lectern_page_request, parse_dragon_fight, poi_kind_changed, update_container_viewers,
+        within_pick_range,
     };
     use crate::survival::PlayerState;
     use chunkwake_world::nbt::{Compound, Tag};
@@ -30694,6 +30878,46 @@ mod tests {
         );
         assert_eq!(container_size("minecraft:decorated_pot"), 1);
         assert_eq!(container_size("minecraft:chest"), 27);
+    }
+
+    #[test]
+    fn chiseled_shelf_is_six_slots() {
+        assert_eq!(
+            container_entity("minecraft:chiseled_bookshelf"),
+            Some("minecraft:chiseled_bookshelf")
+        );
+        assert_eq!(container_size("minecraft:chiseled_bookshelf"), 6);
+    }
+
+    #[test]
+    fn chiseled_shelf_hit_slot_matches_vanilla_grid() {
+        // Север: u = 1 - x, ряд 0 — верх (v = 1).
+        assert_eq!(
+            chiseled_shelf_slot("north", "north", [0.9, 0.9, 0.5]),
+            Some(0)
+        );
+        assert_eq!(
+            chiseled_shelf_slot("north", "north", [0.1, 0.9, 0.5]),
+            Some(2)
+        );
+        assert_eq!(
+            chiseled_shelf_slot("north", "north", [0.9, 0.1, 0.5]),
+            Some(3)
+        );
+        assert_eq!(
+            chiseled_shelf_slot("south", "south", [0.1, 0.9, 0.5]),
+            Some(0)
+        );
+        assert_eq!(
+            chiseled_shelf_slot("west", "west", [0.5, 0.9, 0.1]),
+            Some(0)
+        );
+        assert_eq!(
+            chiseled_shelf_slot("east", "east", [0.5, 0.9, 0.1]),
+            Some(2)
+        );
+        // `getHitSlot`: грань не совпала с `facing` — слота нет.
+        assert_eq!(chiseled_shelf_slot("north", "south", [0.5, 0.5, 0.5]), None);
     }
 
     /// `TypedEntityData` отделяет тип от данных (`stripId`).
