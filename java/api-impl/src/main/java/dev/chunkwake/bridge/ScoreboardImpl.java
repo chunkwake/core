@@ -117,6 +117,11 @@ final class ScoreboardImpl implements Scoreboard {
         return this.backend.request("sb " + String.join("\t", fields));
     }
 
+    /** Запрос к Rust `teamapi`; поля через пробел, JSON — последним. */
+    String teamRequest(String... fields) {
+        return this.remote ? this.backend.request("teamapi " + String.join(" ", fields)) : "";
+    }
+
     static String json(Component component) {
         return GSON.serialize(component == null ? Component.empty() : component);
     }
@@ -524,12 +529,15 @@ final class ScoreboardImpl implements Scoreboard {
         }
         TeamImpl team = new TeamImpl(this, name);
         this.teams.put(name, team);
+        teamRequest("create", name, json(team.displayName()));
         return team;
     }
 
     void unregisterTeam(TeamImpl team) {
         synchronized (this) {
-            this.teams.remove(team.getName());
+            if (this.teams.remove(team.getName()) != null) {
+                teamRequest("remove", team.getName());
+            }
             team.markRemoved();
         }
     }

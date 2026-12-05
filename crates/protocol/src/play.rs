@@ -1540,6 +1540,44 @@ pub enum NumberFormat {
     Fixed(serde_json::Value),
 }
 
+/// `ClientboundSetPlayerTeamPacket` (`set_player_team`).
+///
+/// `mode`: 0 — создать, 1 — удалить, 2 — обновить параметры, 3 — добавить
+/// участников, 4 — убрать участников.
+#[allow(clippy::too_many_arguments)]
+pub fn set_player_team(
+    id: i32,
+    name: &str,
+    mode: u8,
+    display: &serde_json::Value,
+    flags: u8,
+    nametag: &str,
+    collision: &str,
+    color: i32,
+    prefix: &serde_json::Value,
+    suffix: &serde_json::Value,
+    players: &[String],
+) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).string(name).u8(mode);
+    if mode == 0 || mode == 2 {
+        crate::text::write_component(&mut w, display);
+        w.u8(flags);
+        w.string(nametag);
+        w.string(collision);
+        w.var_int(color);
+        crate::text::write_component(&mut w, prefix);
+        crate::text::write_component(&mut w, suffix);
+    }
+    if mode == 0 || mode == 3 || mode == 4 {
+        w.var_int(players.len() as i32);
+        for player in players {
+            w.string(player);
+        }
+    }
+    w.buf
+}
+
 /// `ClientboundSetObjectivePacket`: `mode` 0 — создать, 1 — убрать, 2 — обновить.
 pub fn set_objective(
     id: i32,

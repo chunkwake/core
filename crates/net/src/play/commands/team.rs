@@ -104,7 +104,147 @@ const COLORS: &[&str] = &[
 const VISIBILITY: &[&str] = &["always", "never", "hideForOtherTeams", "hideForOwnTeam"];
 const COLLISION: &[&str] = &["always", "never", "pushOtherTeams", "pushOwnTeam"];
 
+fn team_color_id(color: &str) -> i32 {
+    let name = color.strip_prefix("minecraft:").unwrap_or(color);
+    if name == "reset" {
+        return 21;
+    }
+    COLORS
+        .iter()
+        .position(|candidate| *candidate == name)
+        .map_or(15, |index| index as i32)
+}
+
 impl PlayPlan {
+    /// Мост Bukkit `Team` → Rust: `teamapi <create|remove|set|join|leave> …`.
+    pub(crate) fn team_api(&self, line: &str) -> String {
+        let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match cmd {
+            "create" => {
+                let (name, display) = rest.split_once(' ').unwrap_or((rest, ""));
+                let value = serde_json::from_str(display).unwrap_or_else(|_| json!({"text": name}));
+                let mut board = self.teams.lock().unwrap();
+                if board.teams.contains_key(name) {
+                    return "0".into();
+                }
+                let team = Team::new(name, value);
+                board.teams.insert(name.to_owned(), team.clone());
+                drop(board);
+                self.team_broadcast(&team, 0, &[]);
+                "1".into()
+            }
+            "remove" => {
+                let mut board = self.teams.lock().unwrap();
+                let Some(team) = board.teams.remove(rest) else {
+                    return "0".into();
+                };
+                drop(board);
+                self.team_broadcast(&team, 1, &[]);
+                "1".into()
+            }
+            "set" => {
+                let mut parts = rest.splitn(3, ' ');
+                let (Some(name), Some(field), Some(value)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    return "0".into();
+                };
+                let mut board = self.teams.lock().unwrap();
+                let Some(team) = board.teams.get_mut(name) else {
+                    return "0".into();
+                };
+                match field {
+                    "display" => {
+                        if let Ok(v) = serde_json::from_str(value) {
+                            team.display = v;
+                        }
+                    }
+                    "prefix" => {
+                        if let Ok(v) = serde_json::from_str(value) {
+                            team.prefix = v;
+                        }
+                    }
+                    "suffix" => {
+                        if let Ok(v) = serde_json::from_str(value) {
+                            team.suffix = v;
+                        }
+                    }
+                    "color" => team.color = value.to_owned(),
+                    "friendly_fire" => team.friendly_fire = value == "1",
+                    "see_friendly_invisibles" => team.see_friendly_invisibles = value == "1",
+                    "nametag" => team.nametag = value.to_owned(),
+                    "collision" => team.collision = value.to_owned(),
+                    "death_message" => team.death_message = value.to_owned(),
+                    _ => return "0".into(),
+                }
+                let team = team.clone();
+                drop(board);
+                self.team_broadcast(&team, 2, &[]);
+                "1".into()
+            }
+            "join" => {
+                let Some((team_name, entry)) = rest.split_once(' ') else {
+                    return "0".into();
+                };
+                let mut board = self.teams.lock().unwrap();
+                let mut left = None;
+                for team in board.teams.values_mut() {
+                    if team.members.remove(entry) {
+                        left = Some(team.clone());
+                    }
+                }
+                let Some(team) = board.teams.get_mut(team_name) else {
+                    return "0".into();
+                };
+                team.members.insert(entry.to_owned());
+                let joined = team.clone();
+                drop(board);
+                if let Some(left) = left {
+                    self.team_broadcast(&left, 4, &[entry.to_owned()]);
+                }
+                self.team_broadcast(&joined, 3, &[entry.to_owned()]);
+                "1".into()
+            }
+            "leave" => {
+                let entry = rest;
+                let mut board = self.teams.lock().unwrap();
+                let mut left = None;
+                for team in board.teams.values_mut() {
+                    if team.members.remove(entry) {
+                        left = Some(team.clone());
+                    }
+                }
+                drop(board);
+                if let Some(team) = left {
+                    self.team_broadcast(&team, 4, &[entry.to_owned()]);
+                    "1".into()
+                } else {
+                    "0".into()
+                }
+            }
+            _ => String::new(),
+        }
+    }
+
+    fn team_broadcast(&self, team: &Team, mode: u8, players: &[String]) {
+        let flags = u8::from(team.friendly_fire) | (u8::from(team.see_friendly_invisibles) << 1);
+        let color = team_color_id(&team.color);
+        let packet = chunkwake_protocol::play::set_player_team(
+            self.ids.set_player_team,
+            &team.name,
+            mode,
+            &team.display,
+            flags,
+            &team.nametag,
+            &team.collision,
+            color,
+            &team.prefix,
+            &team.suffix,
+            players,
+        );
+        self.hub.send(None, packet);
+    }
+
     /// Игроки онлайн из команды `name`. `None` — отправитель ни в одной команде.
     pub(crate) fn team_recipients(&self, name: &str) -> Option<Vec<Uuid>> {
         let members: Vec<String> = {

@@ -55,6 +55,38 @@ final class TeamImpl implements Team {
 
     void markRemoved() { this.removed = true; }
 
+    /** Передаёт параметры команды в Rust; пакет уйдёт всем клиентам. */
+    private void sync() {
+        if (this.removed) {
+            return;
+        }
+        this.scoreboard.teamRequest("set", this.name, "display",
+                ScoreboardImpl.json(this.displayName));
+        this.scoreboard.teamRequest("set", this.name, "prefix",
+                ScoreboardImpl.json(this.prefix));
+        this.scoreboard.teamRequest("set", this.name, "suffix",
+                ScoreboardImpl.json(this.suffix));
+        this.scoreboard.teamRequest("set", this.name, "color",
+                this.chatColor == null ? "reset" : this.chatColor.name().toLowerCase(Locale.ROOT));
+        this.scoreboard.teamRequest("set", this.name, "friendly_fire",
+                this.friendlyFire ? "1" : "0");
+        this.scoreboard.teamRequest("set", this.name, "see_friendly_invisibles",
+                this.seeFriendlyInvisibles ? "1" : "0");
+        this.scoreboard.teamRequest("set", this.name, "nametag",
+                optionName(getOption(Option.NAME_TAG_VISIBILITY), true));
+        this.scoreboard.teamRequest("set", this.name, "collision",
+                optionName(getOption(Option.COLLISION_RULE), false));
+    }
+
+    private static String optionName(OptionStatus status, boolean nametag) {
+        return switch (status) {
+            case ALWAYS -> "always";
+            case NEVER -> "never";
+            case FOR_OTHER_TEAMS -> nametag ? "hideForOtherTeams" : "pushOtherTeams";
+            case FOR_OWN_TEAM -> nametag ? "hideForOwnTeam" : "pushOwnTeam";
+        };
+    }
+
     void checkActive() {
         if (this.removed) {
             throw new IllegalStateException("Team " + this.name + " is not registered");
@@ -68,6 +100,7 @@ final class TeamImpl implements Team {
     @Override public void displayName(Component displayName) {
         checkActive();
         this.displayName = Objects.requireNonNull(displayName, "displayName");
+        sync();
     }
 
     @Override public Component prefix() { return this.prefix; }
@@ -75,6 +108,7 @@ final class TeamImpl implements Team {
     @Override public void prefix(Component prefix) {
         checkActive();
         this.prefix = Objects.requireNonNull(prefix, "prefix");
+        sync();
     }
 
     @Override public Component suffix() { return this.suffix; }
@@ -82,6 +116,7 @@ final class TeamImpl implements Team {
     @Override public void suffix(Component suffix) {
         checkActive();
         this.suffix = Objects.requireNonNull(suffix, "suffix");
+        sync();
     }
 
     @Override public boolean hasColor() { return this.textColor != null || this.chatColor != null; }
@@ -92,6 +127,7 @@ final class TeamImpl implements Team {
         checkActive();
         this.textColor = color;
         this.chatColor = color == null ? null : chatColor(color);
+        sync();
     }
 
     private static ChatColor chatColor(NamedTextColor color) {
@@ -129,10 +165,12 @@ final class TeamImpl implements Team {
         this.chatColor = color;
         if (color == null || color == ChatColor.RESET) {
             this.textColor = null;
+            sync();
             return;
         }
         NamedTextColor named = NamedTextColor.NAMES.value(color.name().toLowerCase(Locale.ROOT));
         this.textColor = named;
+        sync();
     }
 
     @Override public boolean allowFriendlyFire() { return this.friendlyFire; }
@@ -140,6 +178,7 @@ final class TeamImpl implements Team {
     @Override public void setAllowFriendlyFire(boolean friendlyFire) {
         checkActive();
         this.friendlyFire = friendlyFire;
+        sync();
     }
 
     @Override public boolean canSeeFriendlyInvisibles() { return this.seeFriendlyInvisibles; }
@@ -147,6 +186,7 @@ final class TeamImpl implements Team {
     @Override public void setCanSeeFriendlyInvisibles(boolean visible) {
         checkActive();
         this.seeFriendlyInvisibles = visible;
+        sync();
     }
 
     @Override public NameTagVisibility getNameTagVisibility() {
@@ -281,6 +321,7 @@ final class TeamImpl implements Team {
         Objects.requireNonNull(option, "option");
         Objects.requireNonNull(status, "status");
         this.options.put(option, status);
+        sync();
     }
 
     private static OptionStatus optionStatus(NameTagVisibility visibility) {
@@ -308,10 +349,15 @@ final class TeamImpl implements Team {
 
     void addEntryInternal(String entry) {
         this.entries.add(entry);
+        this.scoreboard.teamRequest("join", this.name, entry);
     }
 
     boolean removeEntryInternal(String entry) {
-        return this.entries.remove(entry);
+        boolean removed = this.entries.remove(entry);
+        if (removed) {
+            this.scoreboard.teamRequest("leave", entry);
+        }
+        return removed;
     }
 
     @Override public String toString() { return "Team{" + this.name + ", entries=" + this.entries.size() + "}"; }

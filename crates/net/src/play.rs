@@ -239,6 +239,7 @@ struct Ids {
     set_score: i32,
     reset_score: i32,
     set_display_objective: i32,
+    set_player_team: i32,
     transfer: i32,
     map_item_data: i32,
 }
@@ -3970,6 +3971,7 @@ impl PlayPlan {
                 set_score: cb("set_score")?,
                 reset_score: cb("reset_score")?,
                 set_display_objective: cb("set_display_objective")?,
+                set_player_team: cb("set_player_team")?,
                 transfer: cb("transfer")?,
                 map_item_data: cb("map_item_data")?,
             },
@@ -6101,6 +6103,9 @@ impl PlayPlan {
         // Счёт общий для измерений, префикс `@<мир>` для него не нужен.
         if let Some(rest) = line.strip_prefix("sb ") {
             return self.scoreboard_request(rest);
+        }
+        if let Some(rest) = line.strip_prefix("teamapi ") {
+            return self.team_api(rest);
         }
         // `player <uuid> …`: пакеты только одному игроку (звук, title, блок).
         if let Some(reply) = self.player_effect_request(line) {
