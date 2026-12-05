@@ -395,8 +395,20 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         return switch (dim) {
             case NETHER -> World.Environment.NETHER;
             case END -> World.Environment.THE_END;
-            default -> World.Environment.NORMAL;
+            case OVERWORLD -> World.Environment.NORMAL;
+            default -> switch (request("environment").trim()) {
+                case "NETHER" -> World.Environment.NETHER;
+                case "THE_END" -> World.Environment.THE_END;
+                default -> World.Environment.NORMAL;
+            };
         };
+    }
+
+    /** `World.getWorldType`: у динамического мира — `WorldCreator.type()`. */
+    public org.bukkit.WorldType getWorldType() {
+        String name = isDynamic() ? request("worldtype").trim() : "NORMAL";
+        org.bukkit.WorldType type = org.bukkit.WorldType.getByName(name);
+        return type == null ? org.bukkit.WorldType.NORMAL : type;
     }
 
     /** `World.getTime`: время суток 0..24000 (не путать с `getFullTime`). */
@@ -444,16 +456,25 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
 
     public java.io.File getWorldFolder() { return getWorldPath().toFile(); }
 
-    /** Высоты из {@code dimension_type}: оверворлд −64..320, Ад и Край 0..256. */
-    public int getMinHeight() { return dim.equals(OVERWORLD) ? -64 : 0; }
-    public int getMaxHeight() { return dim.equals(OVERWORLD) ? 320 : 256; }
-    public int getLogicalHeight() { return dim.equals(NETHER) ? 128 : getMaxHeight() - getMinHeight(); }
+    /** Высоты из {@code dimension_type}: обычный мир −64..320, Ад и Край 0..256. */
+    public int getMinHeight() {
+        return getEnvironment() == World.Environment.NORMAL ? -64 : 0;
+    }
+
+    public int getMaxHeight() {
+        return getEnvironment() == World.Environment.NORMAL ? 320 : 256;
+    }
+
+    public int getLogicalHeight() {
+        return getEnvironment() == World.Environment.NETHER
+                ? 128 : getMaxHeight() - getMinHeight();
+    }
 
     /** {@code NoiseGeneratorSettings.seaLevel}: 63, Ад 32, Край 0. */
     public int getSeaLevel() {
-        return switch (dim) {
+        return switch (getEnvironment()) {
             case NETHER -> 32;
-            case END -> 0;
+            case THE_END -> 0;
             default -> {
                 String value = request("sealevel").trim();
                 yield value.isEmpty() ? 63 : Integer.parseInt(value);
@@ -461,14 +482,16 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         };
     }
 
-    public boolean isNatural() { return dim.equals(OVERWORLD); }
-    public boolean isUltraWarm() { return dim.equals(NETHER); }
-    public boolean hasSkyLight() { return dim.equals(OVERWORLD); }
-    public boolean hasCeiling() { return dim.equals(NETHER); }
-    public boolean isPiglinSafe() { return dim.equals(NETHER); }
-    public boolean isBedWorks() { return dim.equals(OVERWORLD); }
-    public boolean isRespawnAnchorWorks() { return dim.equals(NETHER); }
-    public double getCoordinateScale() { return dim.equals(NETHER) ? 8.0 : 1.0; }
+    public boolean isNatural() { return getEnvironment() == World.Environment.NORMAL; }
+    public boolean isUltraWarm() { return getEnvironment() == World.Environment.NETHER; }
+    public boolean hasSkyLight() { return getEnvironment() == World.Environment.NORMAL; }
+    public boolean hasCeiling() { return getEnvironment() == World.Environment.NETHER; }
+    public boolean isPiglinSafe() { return getEnvironment() == World.Environment.NETHER; }
+    public boolean isBedWorks() { return getEnvironment() == World.Environment.NORMAL; }
+    public boolean isRespawnAnchorWorks() { return getEnvironment() == World.Environment.NETHER; }
+    public double getCoordinateScale() {
+        return getEnvironment() == World.Environment.NETHER ? 8.0 : 1.0;
+    }
 
     // --- UUID и PDC мира: файлы Paper в `data/paper/` измерения ---
 

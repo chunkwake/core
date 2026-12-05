@@ -148,23 +148,118 @@ fn terrain_from_pipeline(
     })
 }
 
-/// Фабрика генераторов динамических миров (`WorldCreator.seed`): тот же мир и
-/// настройки шума, что у базового оверворлда, но свой сид. Строится лениво —
-/// предвыделенные слоты не держат девять копий генератора.
+/// Базовые параметры измерения для динамической фабрики: Ад и Край строятся
+/// тем же `build_dimension`, что и ванильные измерения, но со своим сидом.
+#[derive(Clone)]
+struct DynamicBase {
+    key: String,
+    dimension_type: i32,
+    settings: String,
+    default_block: String,
+    default_fluid: String,
+    fallback_biome: String,
+    biome_source: Option<String>,
+    fixed_biome: Option<String>,
+    height: i32,
+    sky: bool,
+}
+
+impl DynamicBase {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        data_dir: &Path,
+        key: &str,
+        dimension_type: i32,
+        settings: &str,
+        default_block: &str,
+        default_fluid: &str,
+        fallback_biome: &str,
+        biome_source: Option<&str>,
+        fixed_biome: Option<&str>,
+    ) -> Self {
+        let dim = chunkwake_data::world::DimensionType::load(data_dir, key).ok();
+        Self {
+            key: key.to_owned(),
+            dimension_type,
+            settings: settings.to_owned(),
+            default_block: default_block.to_owned(),
+            default_fluid: default_fluid.to_owned(),
+            fallback_biome: fallback_biome.to_owned(),
+            biome_source: biome_source.map(str::to_owned),
+            fixed_biome: fixed_biome.map(str::to_owned),
+            height: dim.as_ref().map_or(256, |dim| dim.height),
+            sky: dim.as_ref().is_some_and(|dim| dim.has_skylight),
+        }
+    }
+}
+
+/// Плоский динамический мир: слои из `WorldCreator.generatorSettings`
+/// (`{"layers":…}`), пресета или `classic_flat`.
+#[allow(clippy::too_many_arguments)]
+fn dynamic_flat_generator(
+    data_dir: &Path,
+    settings: Option<&str>,
+    states: &HashMap<String, u32>,
+    biome_ids: &HashMap<String, u32>,
+    fallback_biome: u32,
+    block_bits: u32,
+    biome_bits: u32,
+    seed: i64,
+    height: i32,
+    sky: bool,
+) -> Result<chunkwake_net::play::DynamicGen, String> {
+    let flat = level::flat_settings(data_dir, settings.unwrap_or(""))?;
+    let layers = flat
+        .layers
+        .iter()
+        .map(|(name, count)| {
+            states
+                .get(name)
+                .map(|state| (*state, *count))
+                .ok_or_else(|| format!("flat layer: неизвестный блок {name}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if layers.is_empty() {
+        return Err("flat: нет слоёв".into());
+    }
+    let biome = biome_ids
+        .get(&flat.biome)
+        .copied()
+        .unwrap_or(fallback_biome);
+    let sections = (height.div_euclid(16)).max(1) as usize;
+    let template = ChunkColumn::flat(&layers, sections, biome, block_bits, biome_bits, sky);
+    let terrain: chunkwake_net::play::TerrainFn =
+        std::sync::Arc::new(move |_, _| Some(template.clone()));
+    Ok(chunkwake_net::play::DynamicGen {
+        seed,
+        terrain: Some(terrain),
+        trim_idle: None,
+        locate_biome: None,
+        locate_structure: None,
+        structures_at: None,
+        structures_full_at: None,
+    })
+}
+
+/// Фабрика генераторов динамических миров (`WorldCreator`): окружение, тип,
+/// `generatorSettings` и свой сид. Строится лениво — предвыделенные слоты не
+/// держат копии генераторов до создания мира.
 #[allow(clippy::too_many_arguments)]
 fn dynamic_world_factory(
     data_dir: &Path,
     data_version: i32,
-    noise: &level::Noise,
+    base_noise: Option<&level::Noise>,
     blocks: &Blocks,
     biome_ids: &HashMap<String, u32>,
     fallback_biome: u32,
     dim: chunkwake_data::world::DimensionType,
+    nether: Option<DynamicBase>,
+    end: Option<DynamicBase>,
     memory: crate::config::MemoryBudget,
     palette: chunkwake_worldgen::feature::Palette,
 ) -> chunkwake_net::play::DynamicFactoryFn {
     let data_dir = data_dir.to_path_buf();
-    let noise = noise.clone();
+    let base_noise = base_noise.cloned();
     // Имена → состояния по умолчанию: `Blocks` целиком не нужен, а `Arc`
     // позволяет фабрике жить в `PlayPlan` без заимствований.
     let states = std::sync::Arc::new(blocks.defaults());
@@ -173,11 +268,97 @@ fn dynamic_world_factory(
     let biome_bits = bits_for(biome_ids.len());
     let (min_y, height) = (dim.min_y, dim.height);
     let sky = dim.has_skylight;
-    std::sync::Arc::new(move |seed| {
+    std::sync::Arc::new(move |spec: &chunkwake_net::play::DynamicSpec| {
+        use chunkwake_net::play::{DynamicEnvironment, DynamicWorldType};
         let state = |name: &str| states.get(name).copied();
+        let base = match spec.environment {
+            DynamicEnvironment::Normal => None,
+            DynamicEnvironment::Nether => nether.as_ref(),
+            DynamicEnvironment::End => end.as_ref(),
+        };
+        let (env_height, env_sky) = match base {
+            Some(base) => (base.height, base.sky),
+            None => (height, sky),
+        };
+        let flat_like = spec.world_type == DynamicWorldType::Flat
+            || spec.generator_settings.as_deref().is_some_and(|settings| {
+                settings.trim_start().starts_with('{') && settings.contains("\"layers\"")
+            });
+        if flat_like {
+            return dynamic_flat_generator(
+                &data_dir,
+                spec.generator_settings.as_deref(),
+                &states,
+                &biome_ids,
+                fallback_biome,
+                block_bits,
+                biome_bits,
+                spec.seed,
+                env_height,
+                env_sky,
+            );
+        }
+        if let Some(base) = base {
+            let built = build_dimension_with_state(
+                &data_dir,
+                spec.seed,
+                data_version,
+                &state,
+                block_bits,
+                &biome_ids,
+                base.dimension_type,
+                &base.key,
+                &base.settings,
+                &base.default_block,
+                &base.default_fluid,
+                &base.fallback_biome,
+                base.biome_source.as_deref(),
+                base.fixed_biome.as_deref(),
+                memory,
+                palette.clone(),
+            )?;
+            let Some(dim) = built else {
+                return Err(format!("{}: генератор не собрался", base.key));
+            };
+            return Ok(chunkwake_net::play::DynamicGen {
+                seed: spec.seed,
+                terrain: dim.terrain,
+                trim_idle: dim.trim_idle,
+                locate_biome: dim.locate_biome,
+                locate_structure: dim.locate_structure,
+                structures_at: dim.structures_at,
+                structures_full_at: dim.structures_full_at,
+            });
+        }
+        let mut noise = base_noise.clone().unwrap_or_else(level::Noise::overworld);
+        match spec.world_type {
+            DynamicWorldType::LargeBiomes => noise.settings = "minecraft:large_biomes".into(),
+            DynamicWorldType::Amplified => noise.settings = "minecraft:amplified".into(),
+            DynamicWorldType::SingleBiomeSurface => {
+                noise.biome = spec
+                    .generator_settings
+                    .clone()
+                    .or(noise.biome)
+                    .map(|biome| biome.trim().to_owned())
+                    .filter(|biome| !biome.is_empty());
+            }
+            DynamicWorldType::Normal | DynamicWorldType::Flat => {
+                if let Some(settings) = spec.generator_settings.as_deref() {
+                    let settings = settings.trim();
+                    // Идентификатор пресета/`noise_settings`; JSON шума не
+                    // поддерживаем — он уже обработан как плоский выше.
+                    if !settings.is_empty() && !settings.starts_with('{') {
+                        noise.settings = settings.to_owned();
+                    }
+                }
+            }
+            DynamicWorldType::DebugAllBlockStates => {
+                return Err("DEBUG_ALL_BLOCK_STATES: отдельный debug-мир не поддержан".into());
+            }
+        }
         let pipeline = load_noise_pipeline(
             &data_dir,
-            seed,
+            spec.seed,
             Some(data_version),
             &noise,
             &state,
@@ -210,7 +391,7 @@ fn dynamic_world_factory(
         let structures_full_at: chunkwake_net::play::StructuresAtFn =
             std::sync::Arc::new(move |pos| structures_full_world.structures_full_at(pos));
         Ok(chunkwake_net::play::DynamicGen {
-            seed,
+            seed: spec.seed,
             terrain: Some(terrain),
             trim_idle: Some(trim_idle),
             locate_biome: Some(locate_biome),
@@ -635,21 +816,50 @@ pub fn build_play_plan(
         enchantment_names,
         enchantment_lines,
     };
-    let dynamic_factory = match &level.kind {
-        level::Kind::Noise(noise) => Some(dynamic_world_factory(
+    let nether_base = nether_dim.as_ref().map(|_| {
+        DynamicBase::new(
             data_dir,
-            data_version,
-            noise,
-            &blocks,
-            &biome_ids,
-            biome as u32,
-            dim,
-            memory,
-            palette.clone(),
-        )),
-        // Плоскому миру генератор не нужен: сид на слои не влияет.
-        level::Kind::Flat(_) => None,
-    };
+            &nether_key,
+            nether_type,
+            &nether_settings,
+            "minecraft:netherrack",
+            "minecraft:lava",
+            "minecraft:nether_wastes",
+            nether_over.as_ref().and_then(|o| o.biome_source.as_deref()),
+            nether_over.as_ref().and_then(|o| o.biome.as_deref()),
+        )
+    });
+    let end_base = end_dim.as_ref().map(|_| {
+        DynamicBase::new(
+            data_dir,
+            &end_key,
+            end_type,
+            &end_settings,
+            "minecraft:end_stone",
+            "minecraft:air",
+            "minecraft:the_end",
+            end_over.as_ref().and_then(|o| o.biome_source.as_deref()),
+            end_over.as_ref().and_then(|o| o.biome.as_deref()),
+        )
+    });
+    // Фабрика есть и у плоского базового мира: `WorldCreator.type(NORMAL)`
+    // должен получить шумовой генератор, а FLAT — свои слои.
+    let dynamic_factory = Some(dynamic_world_factory(
+        data_dir,
+        data_version,
+        match &level.kind {
+            level::Kind::Noise(noise) => Some(noise),
+            level::Kind::Flat(_) => None,
+        },
+        &blocks,
+        &biome_ids,
+        biome as u32,
+        dim,
+        nether_base,
+        end_base,
+        memory,
+        palette.clone(),
+    ));
     let world = WorldSpec {
         template: chunk.clone(),
         dimensions: {
@@ -670,22 +880,32 @@ pub fn build_play_plan(
                 seed: level.seed,
             };
             let mut list = vec![(chunkwake_net::play::Dimension::Overworld, overworld.clone())];
-            if let Some(nether) = nether_dim {
+            if let Some(nether) = nether_dim.clone() {
                 list.push((chunkwake_net::play::Dimension::Nether, nether));
             }
-            if let Some(end) = end_dim {
+            if let Some(end) = end_dim.clone() {
                 list.push((chunkwake_net::play::Dimension::End, end));
             }
-            // Слоты под `WorldCreator`: тот же шаблон и базовый генератор как
-            // запасной. Настоящий генератор со своим сидом ставится лениво при
-            // создании мира; пока плагин его не создал, слот выключен.
-            for slot in 0..chunkwake_net::play::CUSTOM_SLOTS {
-                list.push((
-                    chunkwake_net::play::Dimension::Custom(
-                        chunkwake_net::play::CUSTOM_FIRST + slot as u8,
-                    ),
-                    overworld.clone(),
-                ));
+            // Слоты под `WorldCreator` сгруппированы по окружению: слот
+            // нормального мира наследует шаблон/высоту оверворлда, адо­вый —
+            // Ада, крайний — Края. Настоящий генератор со своим сидом ставится
+            // лениво при создании мира; пока плагин его не создал, слот выключен.
+            let custom_first = chunkwake_net::play::CUSTOM_FIRST;
+            let per_env = chunkwake_net::play::CUSTOM_PER_ENV;
+            let nether_spec = nether_dim.unwrap_or_else(|| overworld.clone());
+            let end_spec = end_dim.unwrap_or_else(|| overworld.clone());
+            for slot in 0..per_env {
+                let mut add = |base: &chunkwake_net::play::DimSpec, offset: usize| {
+                    list.push((
+                        chunkwake_net::play::Dimension::Custom(
+                            custom_first + (offset + slot) as u8,
+                        ),
+                        base.clone(),
+                    ));
+                };
+                add(&overworld, 0);
+                add(&nether_spec, per_env);
+                add(&end_spec, per_env * 2);
             }
             list
         },
@@ -1941,6 +2161,48 @@ fn build_dimension(
     memory: crate::config::MemoryBudget,
     palette: chunkwake_worldgen::feature::Palette,
 ) -> Result<Option<chunkwake_net::play::DimSpec>, String> {
+    let state = |name: &str| blocks.default_state(name).ok().map(|s| s as u32);
+    build_dimension_with_state(
+        data_dir,
+        seed,
+        data_version,
+        &state,
+        bits_for(blocks.state_count()),
+        biome_ids,
+        dimension_type,
+        dimension_key,
+        settings,
+        default_block,
+        default_fluid,
+        fallback_biome,
+        biome_source,
+        fixed_biome,
+        memory,
+        palette,
+    )
+}
+
+/// [`build_dimension`] без `Blocks`: фабрике динамических миров нужна только
+/// таблица состояний по умолчанию, а `Blocks` живёт в сборке сервера.
+#[allow(clippy::too_many_arguments)]
+fn build_dimension_with_state(
+    data_dir: &Path,
+    seed: i64,
+    data_version: i32,
+    state: &dyn Fn(&str) -> Option<u32>,
+    block_bits: u32,
+    biome_ids: &HashMap<String, u32>,
+    dimension_type: i32,
+    dimension_key: &str,
+    settings: &str,
+    default_block: &str,
+    default_fluid: &str,
+    fallback_biome: &str,
+    biome_source: Option<&str>,
+    fixed_biome: Option<&str>,
+    memory: crate::config::MemoryBudget,
+    palette: chunkwake_worldgen::feature::Palette,
+) -> Result<Option<chunkwake_net::play::DimSpec>, String> {
     let mut noise = match chunkwake_worldgen::Generator::load_settings(
         data_dir,
         seed,
@@ -1968,7 +2230,6 @@ fn build_dimension(
     let dim_height = dimension_height(data_dir, dimension_key)
         .unwrap_or(height)
         .max(height);
-    let state = |name: &str| blocks.default_state(name).ok().map(|s| s as u32);
     let air = state("minecraft:air").unwrap_or(0);
     let built = chunkwake_worldgen::pipeline::Overworld::new_for(
         std::sync::Arc::new(noise),
@@ -1989,7 +2250,6 @@ fn build_dimension(
         }
     }
     let built = std::sync::Arc::new(built);
-    let block_bits = bits_for(blocks.state_count());
     let biome_bits = bits_for(biome_ids.len());
     let fallback = *biome_ids.get(fallback_biome).unwrap_or(&0);
     // Шаблон: основной блок измерения, без неба.
@@ -2228,19 +2488,36 @@ mod tests {
         let state = |name: &str| blocks.default_state(name).ok().map(|s| s as u32);
         let palette = chunkwake_worldgen::feature::Palette::new(&data, &blocks.states(), &state);
         let dim = DimensionType::load(&data, "overworld").expect("dimension_type");
+        let nether_base = super::DynamicBase::new(
+            &data,
+            "minecraft:the_nether",
+            0,
+            "minecraft:nether",
+            "minecraft:netherrack",
+            "minecraft:lava",
+            "minecraft:nether_wastes",
+            None,
+            None,
+        );
         let factory = super::dynamic_world_factory(
             &data,
             0,
-            &super::level::Noise::overworld(),
+            Some(&super::level::Noise::overworld()),
             &blocks,
             &biome_ids,
             1,
             dim,
+            Some(nether_base),
+            None,
             crate::config::MemoryBudget::resolve(crate::config::MemoryProfile::Normal, 10),
             palette,
         );
         let terrain = |seed: i64| {
-            let generator = factory(seed).expect("генератор динамического мира");
+            let spec = chunkwake_net::play::DynamicSpec {
+                seed,
+                ..chunkwake_net::play::DynamicSpec::default()
+            };
+            let generator = factory(&spec).expect("генератор динамического мира");
             generator.terrain.expect("terrain").clone()(0, 0)
                 .expect("новый чанк")
                 .encode_body()
@@ -2250,5 +2527,52 @@ mod tests {
         let other = terrain(2);
         assert_eq!(first, same, "тот же сид — тот же столбец");
         assert_ne!(first, other, "разные сиды — разный рельеф");
+
+        // `WorldCreator.type(FLAT)` + generatorSettings: слои из JSON.
+        let flat = factory(&chunkwake_net::play::DynamicSpec {
+            seed: 1,
+            world_type: chunkwake_net::play::DynamicWorldType::Flat,
+            generator_settings: Some(
+                r#"{"layers":[{"block":"bedrock","height":1},{"block":"stone","height":3}],"biome":"minecraft:plains"}"#
+                    .into(),
+            ),
+            ..chunkwake_net::play::DynamicSpec::default()
+        })
+        .expect("плоский генератор");
+        let column = flat.terrain.expect("flat terrain")(0, 0).expect("чанк");
+        assert_eq!(
+            column.block(0, 0, 0),
+            blocks.default_state("minecraft:bedrock").unwrap() as u32
+        );
+        assert_eq!(
+            column.block(0, 1, 0),
+            blocks.default_state("minecraft:stone").unwrap() as u32
+        );
+        assert_eq!(
+            column.block(0, 3, 0),
+            blocks.default_state("minecraft:stone").unwrap() as u32
+        );
+
+        // `environment(NETHER)`: свой генератор и блок измерения.
+        let nether = factory(&chunkwake_net::play::DynamicSpec {
+            seed: 7,
+            environment: chunkwake_net::play::DynamicEnvironment::Nether,
+            ..chunkwake_net::play::DynamicSpec::default()
+        })
+        .expect("адский генератор");
+        let column = nether.terrain.expect("nether terrain")(0, 0).expect("чанк");
+        let netherrack = blocks.default_state("minecraft:netherrack").unwrap() as u32;
+        let mut found = false;
+        'scan: for y in 0..256 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    if column.block(x, y, z) == netherrack {
+                        found = true;
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        assert!(found, "адский мир заполнен netherrack");
     }
 }

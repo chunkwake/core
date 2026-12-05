@@ -1105,11 +1105,28 @@ final class ChunkwakeServer {
         if (creator == null || creator.name() == null || creator.name().isBlank()) {
             return null;
         }
-        // Явный сид уходит в Rust: динамический мир получает свой генератор.
-        // Без сида Rust выводит стабильный сид из имени мира.
-        Long seed = creator.seed();
-        String key = Bridge.world("createworld " + creator.name()
-                + (seed == null ? "" : " " + seed));
+        // Параметры `WorldCreator` уходят в Rust одним JSON: имя может
+        // содержать пробелы, а generatorSettings — произвольный JSON.
+        com.google.gson.JsonObject request = new com.google.gson.JsonObject();
+        request.addProperty("name", creator.name());
+        request.addProperty("seed", creator.seed());
+        World.Environment environment = creator.environment();
+        request.addProperty("environment", environment == null ? "NORMAL" : environment.name());
+        org.bukkit.WorldType type = creator.type();
+        request.addProperty("type", type == null ? "NORMAL" : type.name());
+        String settings = creator.generatorSettings();
+        if (settings != null && !settings.isEmpty()) {
+            request.addProperty("generatorSettings", settings);
+        }
+        org.bukkit.generator.ChunkGenerator generator = creator.generator();
+        if (generator != null) {
+            // Rust генерирует чанки сам; Java-генератор смог бы только через
+            // обратный мост, которого пока нет. Не молчим: плагин увидит
+            // предупреждение, а мир соберётся по environment/type/settings.
+            logger.warning("createWorld: ChunkGenerator " + generator.getClass().getName()
+                    + " для " + creator.name() + " не применяется, используется стандартный генератор");
+        }
+        String key = Bridge.world("createworld " + request);
         if (key == null || key.isBlank()) {
             logger.warning("createWorld: Rust не выдал слот для " + creator.name());
             return null;

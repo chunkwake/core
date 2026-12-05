@@ -515,6 +515,98 @@ pub type LocateFn =
 /// `StructureManager.getStructureAt`: имена структур в точке (радиус кусков).
 pub type StructuresAtFn = Arc<dyn Fn([i32; 3]) -> HashSet<String> + Send + Sync>;
 
+/// Окружение динамического мира (`WorldCreator.environment()`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DynamicEnvironment {
+    #[default]
+    Normal,
+    Nether,
+    End,
+}
+
+impl DynamicEnvironment {
+    /// Имя `World.Environment` из Bukkit (`NORMAL`, `NETHER`, `THE_END`).
+    pub fn from_bukkit(name: &str) -> Self {
+        match name.trim().to_ascii_uppercase().as_str() {
+            "NETHER" | "THE_NETHER" => Self::Nether,
+            "THE_END" | "END" => Self::End,
+            _ => Self::Normal,
+        }
+    }
+
+    pub fn bukkit_name(self) -> &'static str {
+        match self {
+            Self::Normal => "NORMAL",
+            Self::Nether => "NETHER",
+            Self::End => "THE_END",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Normal => 0,
+            Self::Nether => 1,
+            Self::End => 2,
+        }
+    }
+}
+
+/// Тип мира (`WorldCreator.type()`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DynamicWorldType {
+    #[default]
+    Normal,
+    Flat,
+    LargeBiomes,
+    Amplified,
+    SingleBiomeSurface,
+    DebugAllBlockStates,
+}
+
+impl DynamicWorldType {
+    pub fn from_bukkit(name: &str) -> Self {
+        match name.trim().to_ascii_uppercase().as_str() {
+            "FLAT" => Self::Flat,
+            "LARGE_BIOMES" => Self::LargeBiomes,
+            "AMPLIFIED" => Self::Amplified,
+            "SINGLE_BIOME_SURFACE" => Self::SingleBiomeSurface,
+            "DEBUG_ALL_BLOCK_STATES" => Self::DebugAllBlockStates,
+            _ => Self::Normal,
+        }
+    }
+
+    pub fn bukkit_name(self) -> &'static str {
+        match self {
+            Self::Normal => "NORMAL",
+            Self::Flat => "FLAT",
+            Self::LargeBiomes => "LARGE_BIOMES",
+            Self::Amplified => "AMPLIFIED",
+            Self::SingleBiomeSurface => "SINGLE_BIOME_SURFACE",
+            Self::DebugAllBlockStates => "DEBUG_ALL_BLOCK_STATES",
+        }
+    }
+}
+
+/// Параметры генератора динамического мира без имени: их получает фабрика.
+#[derive(Clone, Debug, Default)]
+pub struct DynamicSpec {
+    pub seed: i64,
+    pub environment: DynamicEnvironment,
+    pub world_type: DynamicWorldType,
+    /// `WorldCreator.generatorSettings()`: JSON плоского мира, пресет или биом.
+    pub generator_settings: Option<String>,
+}
+
+/// `WorldCreator` целиком: имя, сид и параметры генератора.
+#[derive(Clone, Debug, Default)]
+pub struct DynamicWorldOptions {
+    pub name: String,
+    pub seed: Option<i64>,
+    pub environment: DynamicEnvironment,
+    pub world_type: DynamicWorldType,
+    pub generator_settings: Option<String>,
+}
+
 /// Генератор динамического мира (`WorldCreator`), собранный под его сид.
 ///
 /// Хранится отдельно от `DimSpec`: слоты предвыделены, но тяжёлый генератор
@@ -529,8 +621,8 @@ pub struct DynamicGen {
     pub structures_full_at: Option<StructuresAtFn>,
 }
 
-/// Собирает [`DynamicGen`] по сиду: тот же тип мира, что у базового уровня.
-pub type DynamicFactoryFn = Arc<dyn Fn(i64) -> Result<DynamicGen, String> + Send + Sync>;
+/// Собирает [`DynamicGen`] по параметрам `WorldCreator`.
+pub type DynamicFactoryFn = Arc<dyn Fn(&DynamicSpec) -> Result<DynamicGen, String> + Send + Sync>;
 /// `EyeOfEnder.DATA_ITEM_STACK`: индекс после данных `Entity`.
 const EYE_ITEM_META: u8 = 8;
 
@@ -1078,6 +1170,9 @@ pub trait PlayerSource: Send + Sync {
 /// Источник сохранённых чанков: регион 32×32 читается целиком при первом обращении.
 pub trait ChunkSource: Send + Sync {
     fn load_region(&self, rx: i32, rz: i32) -> Result<Vec<LoadedChunk>, String>;
+    /// Создан динамический мир: хранилищу нужен шаблон столбца и нижняя
+    /// граница измерения для чтения и записи его регионов.
+    fn register_dimension(&self, _dimension: &str, _template: ChunkColumn, _min_y: i32) {}
     /// Корни NBT чанков `entities/*.mca` региона.
     fn load_entities(&self, _rx: i32, _rz: i32) -> Result<Vec<StoredEntities>, String> {
         Ok(Vec::new())
@@ -1931,37 +2026,89 @@ pub enum Dimension {
     Custom(u8),
 }
 
-/// Сколько динамических миров можно создать без перестройки `PlayPlan`.
-pub const CUSTOM_SLOTS: usize = 8;
+/// Сколько слотов предвыделено на каждое окружение динамических миров.
+pub const CUSTOM_PER_ENV: usize = 8;
+/// Всего динамических миров: Normal, Nether и End группами.
+pub const CUSTOM_SLOTS: usize = CUSTOM_PER_ENV * 3;
 /// Первый слот динамического мира (0..2 заняты ванильными).
 pub const CUSTOM_FIRST: u8 = 3;
 
-/// Имена динамических миров: `None` — слот ещё не создан.
-static CUSTOM_NAMES: Mutex<Vec<Option<&'static str>>> = Mutex::new(Vec::new());
+/// Занятый динамический слот: имя, окружение и тип мира.
+#[derive(Clone, Copy, Debug)]
+struct CustomWorld {
+    key: &'static str,
+    environment: DynamicEnvironment,
+    world_type: DynamicWorldType,
+    /// `generatorSettings` для записи в `chunkwake_worlds.json`.
+    generator_settings: Option<&'static str>,
+}
+
+/// Динамические миры: `None` — слот ещё не создан. Слоты сгруппированы по
+/// окружению, потому что `DimSpec` (высота, небо, dimension_type) известен
+/// только при сборке плана.
+static CUSTOM_WORLDS: Mutex<Vec<Option<CustomWorld>>> = Mutex::new(Vec::new());
 
 /// Выделить слоты под динамические миры (идемпотентно).
 pub(crate) fn init_custom_slots() {
-    let mut names = CUSTOM_NAMES.lock().unwrap();
-    if names.len() < CUSTOM_SLOTS {
-        names.resize(CUSTOM_SLOTS, None);
+    let mut worlds = CUSTOM_WORLDS.lock().unwrap();
+    if worlds.len() < CUSTOM_SLOTS {
+        worlds.resize(CUSTOM_SLOTS, None);
     }
+}
+
+/// Информация о динамическом мире по слоту.
+fn custom_world(slot: u8) -> Option<CustomWorld> {
+    let worlds = CUSTOM_WORLDS.lock().unwrap();
+    let index = slot.checked_sub(CUSTOM_FIRST)? as usize;
+    worlds.get(index).copied().flatten()
 }
 
 /// Имя динамического мира по слоту.
 pub(crate) fn custom_name(slot: u8) -> Option<&'static str> {
-    let names = CUSTOM_NAMES.lock().unwrap();
-    let index = slot.checked_sub(CUSTOM_FIRST)? as usize;
-    names.get(index).copied().flatten()
+    custom_world(slot).map(|world| world.key)
 }
 
-/// Занять свободный слот и сразу записать в него имя: между выбором слота и
-/// записью имени другой поток не должен получить тот же слот.
-fn reserve_custom_slot(key: &str) -> Option<u8> {
+/// Окружение динамического мира по слоту.
+pub(crate) fn custom_environment(slot: u8) -> Option<DynamicEnvironment> {
+    custom_world(slot).map(|world| world.environment)
+}
+
+/// Тип динамического мира по слоту.
+pub(crate) fn custom_world_type(slot: u8) -> Option<DynamicWorldType> {
+    custom_world(slot).map(|world| world.world_type)
+}
+
+/// Слот уже занятого мира с этим именем (в любом окружении).
+fn find_custom_slot(key: &str) -> Option<u8> {
     init_custom_slots();
-    let mut names = CUSTOM_NAMES.lock().unwrap();
-    let index = names.iter().position(|name| name.is_none())?;
+    let worlds = CUSTOM_WORLDS.lock().unwrap();
+    worlds
+        .iter()
+        .position(|world| world.is_some_and(|world| world.key == key))
+        .map(|index| index as u8 + CUSTOM_FIRST)
+}
+
+/// Занять свободный слот нужного окружения и сразу записать в него мир:
+/// между выбором слота и записью имени другой поток не получит тот же слот.
+fn reserve_custom_slot(
+    key: &str,
+    environment: DynamicEnvironment,
+    world_type: DynamicWorldType,
+    generator_settings: Option<&str>,
+) -> Option<u8> {
+    init_custom_slots();
+    let mut worlds = CUSTOM_WORLDS.lock().unwrap();
+    let start = environment.index() * CUSTOM_PER_ENV;
+    let end = start + CUSTOM_PER_ENV;
+    let index = start + worlds.get(start..end)?.iter().position(Option::is_none)?;
     // `'static` — только у занятого слота: неудачный вызов не течёт.
-    names[index] = Some(Box::leak(key.to_owned().into_boxed_str()));
+    worlds[index] = Some(CustomWorld {
+        key: Box::leak(key.to_owned().into_boxed_str()),
+        environment,
+        world_type,
+        generator_settings: generator_settings
+            .map(|settings| &*Box::leak(settings.to_owned().into_boxed_str())),
+    });
     Some(index as u8 + CUSTOM_FIRST)
 }
 
@@ -1975,6 +2122,50 @@ fn dynamic_world_args(rest: &str) -> (&str, Option<i64>) {
         },
         _ => (rest, None),
     }
+}
+
+/// `WorldCreator` из JSON Java-моста. Старый формат `<имя> [сид]` тоже
+/// принимается: стабильный сид тогда выводится из имени.
+fn parse_dynamic_world(rest: &str) -> Option<DynamicWorldOptions> {
+    let rest = rest.trim();
+    if rest.starts_with('{') {
+        let value: serde_json::Value = serde_json::from_str(rest).ok()?;
+        return dynamic_options_from_json(&value);
+    }
+    let (name, seed) = dynamic_world_args(rest);
+    let name = name.trim();
+    (!name.is_empty()).then(|| DynamicWorldOptions {
+        name: name.to_owned(),
+        seed,
+        ..DynamicWorldOptions::default()
+    })
+}
+
+/// Поля `WorldCreator` из JSON: имя, сид, окружение, тип и generatorSettings.
+fn dynamic_options_from_json(value: &serde_json::Value) -> Option<DynamicWorldOptions> {
+    let name = value.get("name")?.as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some(DynamicWorldOptions {
+        name: name.to_owned(),
+        seed: value.get("seed").and_then(|v| v.as_i64()),
+        environment: value
+            .get("environment")
+            .and_then(|v| v.as_str())
+            .map(DynamicEnvironment::from_bukkit)
+            .unwrap_or_default(),
+        world_type: value
+            .get("type")
+            .and_then(|v| v.as_str())
+            .map(DynamicWorldType::from_bukkit)
+            .unwrap_or_default(),
+        generator_settings: value
+            .get("generatorSettings")
+            .and_then(|v| v.as_str())
+            .filter(|settings| !settings.is_empty())
+            .map(str::to_owned),
+    })
 }
 
 /// Сид динамического мира без `WorldCreator.seed()`: FNV-1a от имени.
@@ -1995,10 +2186,10 @@ fn derived_seed(name: &str) -> i64 {
 fn create_dynamic_world(
     dims: &FastMap<Dimension, DimState>,
     factory: Option<&DynamicFactoryFn>,
-    name: &str,
-    seed: Option<i64>,
+    options: &DynamicWorldOptions,
 ) -> Option<String> {
-    let clean: String = name
+    let clean: String = options
+        .name
         .to_ascii_lowercase()
         .chars()
         .map(|c| {
@@ -2017,21 +2208,20 @@ fn create_dynamic_world(
     let key = format!("minecraft:{clean}");
     // Повторный `WorldCreator` для уже загруженного мира возвращает его же,
     // как `CraftServer.createWorld`: сид и тип существующего мира не меняются.
-    if let Some(slot) = {
-        init_custom_slots();
-        let names = CUSTOM_NAMES.lock().unwrap();
-        names
-            .iter()
-            .position(|name| *name == Some(key.as_str()))
-            .map(|i| i as u8 + CUSTOM_FIRST)
-    } && dims
-        .get(&Dimension::Custom(slot))
-        .is_some_and(|state| state.enabled.load(std::sync::atomic::Ordering::Acquire))
+    if let Some(slot) = find_custom_slot(&key)
+        && dims
+            .get(&Dimension::Custom(slot))
+            .is_some_and(|state| state.enabled.load(std::sync::atomic::Ordering::Acquire))
     {
         return Some(key);
     }
-    let seed = seed.unwrap_or_else(|| derived_seed(clean));
-    let slot = reserve_custom_slot(&key)?;
+    let seed = options.seed.unwrap_or_else(|| derived_seed(clean));
+    let slot = reserve_custom_slot(
+        &key,
+        options.environment,
+        options.world_type,
+        options.generator_settings.as_deref(),
+    )?;
     let dim = Dimension::Custom(slot);
     let Some(state) = dims.get(&dim) else {
         clear_custom_name(slot);
@@ -2039,8 +2229,14 @@ fn create_dynamic_world(
     };
     state.reset_custom();
     state.set_seed(seed);
+    let spec = DynamicSpec {
+        seed,
+        environment: options.environment,
+        world_type: options.world_type,
+        generator_settings: options.generator_settings.clone(),
+    };
     if let Some(factory) = factory {
-        match factory(seed) {
+        match factory(&spec) {
             Ok(generator) => state.install_generator(generator),
             Err(e) => {
                 // Без генератора мир молча получил бы рельеф оверворлда:
@@ -2056,9 +2252,9 @@ fn create_dynamic_world(
 }
 
 fn clear_custom_name(slot: u8) {
-    let mut names = CUSTOM_NAMES.lock().unwrap();
+    let mut worlds = CUSTOM_WORLDS.lock().unwrap();
     if let Some(index) = slot.checked_sub(CUSTOM_FIRST).map(|s| s as usize)
-        && let Some(entry) = names.get_mut(index)
+        && let Some(entry) = worlds.get_mut(index)
     {
         *entry = None;
     }
@@ -2071,7 +2267,7 @@ fn dynamic_worlds_path(world_dir: &std::path::Path) -> std::path::PathBuf {
     world_dir.join("data").join("chunkwake_worlds.json")
 }
 
-/// Список загруженных динамических миров: `{"worlds":[{"name","seed"}]}`.
+/// Список загруженных динамических миров: имя, сид и параметры генератора.
 fn dynamic_worlds_json(dims: &FastMap<Dimension, DimState>) -> serde_json::Value {
     let mut worlds: Vec<serde_json::Value> = dims
         .iter()
@@ -2082,11 +2278,14 @@ fn dynamic_worlds_json(dims: &FastMap<Dimension, DimState>) -> serde_json::Value
             if !state.enabled.load(std::sync::atomic::Ordering::Acquire) {
                 return None;
             }
-            let key = custom_name(slot)?;
-            let name = key.strip_prefix("minecraft:").unwrap_or(key);
+            let world = custom_world(slot)?;
+            let name = world.key.strip_prefix("minecraft:").unwrap_or(world.key);
             Some(serde_json::json!({
                 "name": name,
                 "seed": state.seed.load(std::sync::atomic::Ordering::Relaxed),
+                "environment": world.environment.bukkit_name(),
+                "type": world.world_type.bukkit_name(),
+                "generatorSettings": world.generator_settings,
             }))
         })
         .collect();
@@ -2132,16 +2331,11 @@ fn restore_dynamic_worlds(
         return;
     };
     for entry in list {
-        let Some(name) = entry
-            .get("name")
-            .and_then(|v| v.as_str())
-            .filter(|name| !name.trim().is_empty())
-        else {
+        let Some(options) = dynamic_options_from_json(entry) else {
             continue;
         };
-        let seed = entry.get("seed").and_then(|v| v.as_i64());
-        if create_dynamic_world(dims, factory, name, seed).is_none() {
-            tracing::warn!("dynamic world {name}: не восстановлен");
+        if create_dynamic_world(dims, factory, &options).is_none() {
+            tracing::warn!("dynamic world {}: не восстановлен", options.name);
         }
     }
 }
@@ -2162,15 +2356,26 @@ impl Dimension {
             "minecraft:overworld" | "overworld" => Self::Overworld,
             "minecraft:the_nether" | "the_nether" | "nether" => Self::Nether,
             "minecraft:the_end" | "the_end" | "end" => Self::End,
-            _ => {
-                let names = CUSTOM_NAMES.lock().unwrap();
-                let slot = names
-                    .iter()
-                    .position(|name| *name == Some(key))
-                    .map(|i| i as u8 + CUSTOM_FIRST)?;
-                Self::Custom(slot)
-            }
+            _ => Self::Custom(find_custom_slot(key)?),
         })
+    }
+
+    /// Окружение измерения: у динамического мира — из `WorldCreator`.
+    pub fn environment(self) -> DynamicEnvironment {
+        match self {
+            Self::Overworld => DynamicEnvironment::Normal,
+            Self::Nether => DynamicEnvironment::Nether,
+            Self::End => DynamicEnvironment::End,
+            Self::Custom(slot) => custom_environment(slot).unwrap_or_default(),
+        }
+    }
+
+    /// Тип мира (`World.getWorldType`): у динамического — из `WorldCreator`.
+    pub fn world_type(self) -> DynamicWorldType {
+        match self {
+            Self::Custom(slot) => custom_world_type(slot).unwrap_or_default(),
+            _ => DynamicWorldType::Normal,
+        }
     }
 
     /// Номер для `PlayPlan::active`: активное измерение читается на каждом
@@ -2199,9 +2404,9 @@ impl Dimension {
     /// `Level.NETHER_COORDINATE_SCALE`: оверворлд → Ад делит на 8, обратно
     /// умножает. У Края масштаб 1.
     pub fn coordinate_scale(self, to: Self) -> f64 {
-        match (self, to) {
-            (Self::Overworld, Self::Nether) => 1.0 / 8.0,
-            (Self::Nether, Self::Overworld) => 8.0,
+        match (self.environment(), to.environment()) {
+            (DynamicEnvironment::Normal, DynamicEnvironment::Nether) => 1.0 / 8.0,
+            (DynamicEnvironment::Nether, DynamicEnvironment::Normal) => 8.0,
             _ => 1.0,
         }
     }
@@ -6208,11 +6413,13 @@ impl PlayPlan {
         if let Some(reply) = self.player_effect_request(line) {
             return reply;
         }
-        // `createworld <name> [seed]`: занять динамический слот (`WorldCreator`).
-        // Старый формат без сида тоже принимается: сид выводится из имени.
+        // `createworld <json>`: занять динамический слот (`WorldCreator`);
+        // старый формат `<имя> [сид]` тоже принимается.
         if let Some(rest) = line.strip_prefix("createworld ") {
-            let (name, seed) = dynamic_world_args(rest);
-            return self.create_world(name, seed).unwrap_or_default();
+            let Some(options) = parse_dynamic_world(rest) else {
+                return String::new();
+            };
+            return self.create_world(&options).unwrap_or_default();
         }
         if let Some(key) = line.strip_prefix("unloadworld ") {
             return if self.unload_world(key.trim()) {
@@ -6221,6 +6428,14 @@ impl PlayPlan {
                 "0"
             }
             .into();
+        }
+        // `environment` / `worldtype`: `World.getEnvironment()` и
+        // `World.getWorldType()` динамического мира.
+        if line == "environment" {
+            return self.active_dim().environment().bukkit_name().to_owned();
+        }
+        if line == "worldtype" {
+            return self.active_dim().world_type().bukkit_name().to_owned();
         }
         // `@<ключ измерения> <запрос>`: запрос в мире плагина (`World` Nether/End),
         // а не в измерении текущей работы. Нет такого мира — пусто.
@@ -8390,7 +8605,14 @@ impl PlayPlan {
     /// Ключи всех включённых измерений — их объявляют клиенту и открывают
     /// каталоги регионов.
     pub fn dimension_keys(&self) -> Vec<String> {
-        self.dims.keys().map(|d| d.key().to_owned()).collect()
+        self.dims
+            .iter()
+            .filter(|(dim, state)| {
+                !matches!(dim, Dimension::Custom(_))
+                    || state.enabled.load(std::sync::atomic::Ordering::Acquire)
+            })
+            .map(|(d, _)| d.key().to_owned())
+            .collect()
     }
 
     /// Измерения с шаблоном столбца и нижней границей: хранилищу нужно знать
@@ -8398,6 +8620,10 @@ impl PlayPlan {
     pub fn dimension_layouts(&self) -> Vec<(Dimension, ChunkColumn, i32)> {
         self.dims
             .iter()
+            .filter(|(dim, state)| {
+                !matches!(dim, Dimension::Custom(_))
+                    || state.enabled.load(std::sync::atomic::Ordering::Acquire)
+            })
             .map(|(d, s)| (*d, s.template.clone(), s.min_y))
             .collect()
     }
@@ -8407,14 +8633,22 @@ impl PlayPlan {
         self.dims.contains_key(&dim)
     }
 
-    /// `WorldCreator.createWorld`: занять предвыделенный слот, очистить его,
-    /// собрать генератор под `seed` и вернуть ключ измерения
+    /// `WorldCreator.createWorld`: занять предвыделенный слот нужного
+    /// окружения, очистить его, собрать генератор и вернуть ключ измерения
     /// (`minecraft:<name>`). `None` — слоты кончились или генератор не собрался.
     ///
     /// `seed == None` — стабильный производный сид из имени: мир после
     /// перезапуска и повторного создания получает тот же рельеф.
-    pub fn create_world(&self, name: &str, seed: Option<i64>) -> Option<String> {
-        let key = create_dynamic_world(&self.dims, self.dynamic_factory.as_ref(), name, seed)?;
+    pub fn create_world(&self, options: &DynamicWorldOptions) -> Option<String> {
+        let key = create_dynamic_world(&self.dims, self.dynamic_factory.as_ref(), options)?;
+        // Хранилище должно узнать шаблон и высоту нового измерения до того,
+        // как генератор попросит регион (у Ада и Края они свои).
+        if let Some(dim) = Dimension::from_key(&key)
+            && let Some(state) = self.dims.get(&dim)
+            && let Some(source) = self.source.get()
+        {
+            source.register_dimension(dim.key(), state.template.clone(), state.min_y);
+        }
         self.save_dynamic_worlds();
         Some(key)
     }
@@ -31151,15 +31385,16 @@ fn chunks_around(c: (i32, i32), r: i32, skip: Option<((i32, i32), i32)>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::{
-        CHEST_SINGLE, CUSTOM_FIRST, ChestState, ClientLoading, DimSpec, Dimension,
-        DynamicFactoryFn, DynamicGen, FastMap, GameModeChange, LOAD_GATED_PACKETS,
-        acknowledge_player_save, add_banner_pattern, apply_inventory_open_reply,
-        block_entity_data_nbt, brush_progress, bump_container_revisions, chiseled_shelf_slot,
-        chunks_around, command_block_signal, container_entity, container_revision_of,
-        container_size, creaking_heart_signal, create_dynamic_world, derived_seed, dominant_axis,
-        dragon_fight_nbt, dynamic_world_args, end_crystal_positions, entity_uuid, game_mode_change,
-        in_view, lectern_page_request, parse_dragon_fight, poi_kind_changed, shelf_analog_signal,
-        shelf_slot, update_container_viewers, within_pick_range,
+        CHEST_SINGLE, CUSTOM_FIRST, CUSTOM_PER_ENV, ChestState, ClientLoading, DimSpec, Dimension,
+        DynamicEnvironment, DynamicFactoryFn, DynamicGen, DynamicSpec, DynamicWorldOptions,
+        DynamicWorldType, FastMap, GameModeChange, LOAD_GATED_PACKETS, acknowledge_player_save,
+        add_banner_pattern, apply_inventory_open_reply, block_entity_data_nbt, brush_progress,
+        bump_container_revisions, chiseled_shelf_slot, chunks_around, command_block_signal,
+        container_entity, container_revision_of, container_size, creaking_heart_signal,
+        create_dynamic_world, derived_seed, dominant_axis, dragon_fight_nbt, dynamic_world_args,
+        end_crystal_positions, entity_uuid, game_mode_change, in_view, lectern_page_request,
+        parse_dragon_fight, poi_kind_changed, shelf_analog_signal, shelf_slot,
+        update_container_viewers, within_pick_range,
     };
     use crate::survival::PlayerState;
     use chunkwake_protocol::inventory::Stack;
@@ -32197,14 +32432,16 @@ mod tests {
         };
         let first = Dimension::Custom(CUSTOM_FIRST);
         let second = Dimension::Custom(CUSTOM_FIRST + 1);
+        let nether = Dimension::Custom(CUSTOM_FIRST + CUSTOM_PER_ENV as u8);
         let mut dims: FastMap<Dimension, super::DimState> = FastMap::default();
         dims.insert(first, super::DimState::from_spec(make_spec(), false));
         dims.insert(second, super::DimState::from_spec(make_spec(), false));
+        dims.insert(nether, super::DimState::from_spec(make_spec(), false));
 
-        let factory: DynamicFactoryFn = std::sync::Arc::new(|seed| {
-            let state = if seed == 1 { 101 } else { 202 };
+        let factory: DynamicFactoryFn = std::sync::Arc::new(|spec: &DynamicSpec| {
+            let state = if spec.seed == 1 { 101 } else { 202 };
             Ok(DynamicGen {
-                seed,
+                seed: spec.seed,
                 terrain: Some(std::sync::Arc::new(move |_, _| {
                     Some(chunkwake_world::ChunkColumn::flat(
                         &[(state, 1)],
@@ -32230,21 +32467,51 @@ mod tests {
             .expect("чанк новый")
             .block(0, 0, 0)
         };
+        let options =
+            |name: &str, seed: Option<i64>, environment: DynamicEnvironment| DynamicWorldOptions {
+                name: name.into(),
+                seed,
+                environment,
+                ..DynamicWorldOptions::default()
+            };
 
-        let key_a =
-            create_dynamic_world(&dims, Some(&factory), "dynamic-test-a", Some(1)).expect("мир a");
-        let key_b =
-            create_dynamic_world(&dims, Some(&factory), "dynamic-test-b", Some(2)).expect("мир b");
+        let key_a = create_dynamic_world(
+            &dims,
+            Some(&factory),
+            &options("dynamic-test-a", Some(1), DynamicEnvironment::Normal),
+        )
+        .expect("мир a");
+        let key_b = create_dynamic_world(
+            &dims,
+            Some(&factory),
+            &options("dynamic-test-b", Some(2), DynamicEnvironment::Normal),
+        )
+        .expect("мир b");
+        let key_n = create_dynamic_world(
+            &dims,
+            Some(&factory),
+            &options("dynamic-test-nether", Some(3), DynamicEnvironment::Nether),
+        )
+        .expect("мир nether");
         assert_eq!(Dimension::from_key(&key_a), Some(first));
         assert_eq!(Dimension::from_key(&key_b), Some(second));
+        assert_eq!(Dimension::from_key(&key_n), Some(nether), "адский слот");
+        assert_eq!(
+            Dimension::from_key(&key_n).unwrap().environment(),
+            DynamicEnvironment::Nether
+        );
         assert_eq!(block(first), 101);
         assert_eq!(block(second), 202);
 
         // Выгрузка отпускает генератор, слот можно занять снова.
         dims.get(&first).unwrap().disable_custom();
         super::clear_custom_name(CUSTOM_FIRST);
-        let key_c =
-            create_dynamic_world(&dims, Some(&factory), "dynamic-test-c", Some(1)).expect("мир c");
+        let key_c = create_dynamic_world(
+            &dims,
+            Some(&factory),
+            &options("dynamic-test-c", Some(1), DynamicEnvironment::Normal),
+        )
+        .expect("мир c");
         assert_eq!(Dimension::from_key(&key_c), Some(first));
         assert_eq!(block(first), 101);
 
@@ -32252,8 +32519,14 @@ mod tests {
         dims.get(&first).unwrap().disable_custom();
         assert_eq!(block(first), 7);
         dims.get(&second).unwrap().disable_custom();
-        super::clear_custom_name(CUSTOM_FIRST);
-        super::clear_custom_name(CUSTOM_FIRST + 1);
+        dims.get(&nether).unwrap().disable_custom();
+        for slot in [
+            CUSTOM_FIRST,
+            CUSTOM_FIRST + 1,
+            CUSTOM_FIRST + CUSTOM_PER_ENV as u8,
+        ] {
+            super::clear_custom_name(slot);
+        }
     }
 
     /// Динамические миры переживают рестарт: имя и сид пишутся в
@@ -32277,9 +32550,9 @@ mod tests {
             min_y: 0,
             seed: 42,
         };
-        let factory: DynamicFactoryFn = std::sync::Arc::new(|seed| {
+        let factory: DynamicFactoryFn = std::sync::Arc::new(|spec: &DynamicSpec| {
             Ok(DynamicGen {
-                seed,
+                seed: spec.seed,
                 terrain: None,
                 trim_idle: None,
                 locate_biome: None,
@@ -32297,8 +32570,14 @@ mod tests {
             Dimension::Custom(CUSTOM_FIRST + 1),
             super::DimState::from_spec(make_spec(), false),
         );
-        let key = create_dynamic_world(&dims, Some(&factory), "restore-test-a", Some(11))
-            .expect("мир создан");
+        let options = DynamicWorldOptions {
+            name: "restore-test-a".into(),
+            seed: Some(11),
+            environment: DynamicEnvironment::Normal,
+            world_type: DynamicWorldType::Flat,
+            generator_settings: Some("minecraft:classic_flat".into()),
+        };
+        let key = create_dynamic_world(&dims, Some(&factory), &options).expect("мир создан");
         assert_eq!(
             Dimension::from_key(&key),
             Some(Dimension::Custom(CUSTOM_FIRST))
@@ -32306,8 +32585,12 @@ mod tests {
 
         // Повторный `WorldCreator` с тем же именем — тот же мир, новый слот не
         // занимается и сид не меняется.
+        let repeated = DynamicWorldOptions {
+            seed: Some(99),
+            ..options.clone()
+        };
         assert_eq!(
-            create_dynamic_world(&dims, Some(&factory), "restore-test-a", Some(99)),
+            create_dynamic_world(&dims, Some(&factory), &repeated),
             Some(key.clone())
         );
         assert_eq!(
@@ -32330,6 +32613,12 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["worlds"][0]["name"], "restore-test-a");
         assert_eq!(value["worlds"][0]["seed"], 11);
+        assert_eq!(value["worlds"][0]["environment"], "NORMAL");
+        assert_eq!(value["worlds"][0]["type"], "FLAT");
+        assert_eq!(
+            value["worlds"][0]["generatorSettings"],
+            "minecraft:classic_flat"
+        );
 
         // Рестарт: реестр имён пуст, слоты выключены, пока мир не восстановлен
         // из файла.
@@ -32353,6 +32642,8 @@ mod tests {
         let state = fresh.get(&restored).expect("слот восстановлен");
         assert!(state.enabled.load(std::sync::atomic::Ordering::Acquire));
         assert_eq!(state.seed.load(std::sync::atomic::Ordering::Relaxed), 11);
+        assert_eq!(restored.world_type(), DynamicWorldType::Flat);
+        assert_eq!(restored.environment(), DynamicEnvironment::Normal);
 
         let _ = std::fs::remove_dir_all(&dir);
         dims.get(&Dimension::Custom(CUSTOM_FIRST))
@@ -32365,6 +32656,30 @@ mod tests {
             .get(&Dimension::Custom(CUSTOM_FIRST))
             .unwrap()
             .disable_custom();
+    }
+
+    /// JSON `WorldCreator` из Java-моста: имя с пробелами, окружение, тип и
+    /// generatorSettings доходят до фабрики без потерь.
+    #[test]
+    fn dynamic_world_json_carries_creator_options() {
+        let options = super::parse_dynamic_world(
+            r#"{"name":"My World","seed":42,"environment":"NETHER","type":"FLAT","generatorSettings":"{\"layers\":[]}"}"#,
+        )
+        .expect("JSON WorldCreator");
+        assert_eq!(options.name, "My World");
+        assert_eq!(options.seed, Some(42));
+        assert_eq!(options.environment, DynamicEnvironment::Nether);
+        assert_eq!(options.world_type, DynamicWorldType::Flat);
+        assert_eq!(
+            options.generator_settings.as_deref(),
+            Some(r#"{"layers":[]}"#)
+        );
+
+        // Старый формат без JSON остаётся рабочим.
+        let legacy = super::parse_dynamic_world("world 7").expect("старый формат");
+        assert_eq!(legacy.name, "world");
+        assert_eq!(legacy.seed, Some(7));
+        assert_eq!(legacy.environment, DynamicEnvironment::Normal);
     }
 
     #[test]

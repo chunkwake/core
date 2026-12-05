@@ -478,6 +478,10 @@ impl ChunkSource for WorldStorage {
         self.load_region_in("minecraft:overworld", rx, rz)
     }
 
+    fn register_dimension(&self, dimension: &str, template: ChunkColumn, min_y: i32) {
+        self.enable_dimension_with(dimension, template, min_y);
+    }
+
     fn load_region_in(
         &self,
         dimension: &str,
