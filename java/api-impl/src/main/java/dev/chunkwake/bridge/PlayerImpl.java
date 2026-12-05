@@ -110,10 +110,12 @@ public final class PlayerImpl {
             throw new IllegalArgumentException("Scoreboard cannot be null");
         }
         this.scoreboard = board;
+        if (board instanceof ScoreboardImpl impl) {
+            impl.pushTo(this.api);
+        }
         if (!this.warnedScoreboard && board != server.mainScoreboard()) {
             this.warnedScoreboard = true;
-            server.logger.warning("Player " + name + " uses a per-player scoreboard; "
-                    + "Chunkwake currently sends only the main scoreboard to clients");
+            server.logger.fine("Player " + name + " uses a per-player scoreboard; state is sent to the client");
         }
     }
 

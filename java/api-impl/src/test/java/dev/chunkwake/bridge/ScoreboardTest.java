@@ -191,6 +191,21 @@ class ScoreboardTest {
     }
 
     @Test
+    void localBoardJsonContainsObjectivesScoresAndTeams() {
+        ScoreboardImpl board = new ScoreboardImpl(null, false);
+        Objective objective = board.registerNewObjective("kills", "dummy",
+                Component.text("Kills"), RenderType.INTEGER);
+        objective.getScore("Alice").setScore(7);
+        objective.setDisplaySlot(DisplaySlot.SIDEBAR);
+        board.registerNewTeam("red").addEntry("Alice");
+        String json = board.toJson();
+        assertTrue(json.contains("\"kills\""), json);
+        assertTrue(json.contains("\"Alice\""), json);
+        assertTrue(json.contains("\"red\""), json);
+        assertTrue(json.contains("\"sidebar\""), json);
+    }
+
+    @Test
     void readsTeamsCreatedByTeamCommand() {
         FakeBackend rust = new FakeBackend();
         ScoreboardImpl board = new ScoreboardImpl(null, true, rust);

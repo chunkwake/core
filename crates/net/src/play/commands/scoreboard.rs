@@ -56,7 +56,7 @@ pub struct Objective {
 }
 
 /// Состояние счёта: цели, значения и отображаемые слоты.
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct Scoreboard {
     /// Цели по имени, в порядке создания.
     pub objectives: BTreeMap<String, Objective>,
@@ -66,6 +66,8 @@ pub struct Scoreboard {
     pub display: BTreeMap<String, String>,
     /// Формат отдельного счёта. В пакет значения не пишется.
     pub score_formats: BTreeMap<(String, String), chunkwake_protocol::play::NumberFormat>,
+    /// Своё имя отдельного счёта (`Score.customName`).
+    pub custom_names: BTreeMap<(String, String), Value>,
     /// Открытые trigger-счета: `(держатель, цель)`. Закрытый счёт `/trigger` не берёт.
     pub primed: BTreeSet<(String, String)>,
 }
@@ -107,6 +109,13 @@ impl Scoreboard {
                 json!({"holder": holder, "objective": objective, "format": format_json(format)})
             })
             .collect();
+        let score_custom: Vec<Value> = self
+            .custom_names
+            .iter()
+            .map(|((holder, objective), name)| {
+                json!({"holder": holder, "objective": objective, "name": name})
+            })
+            .collect();
         let primed: Vec<Value> = self
             .primed
             .iter()
@@ -117,6 +126,7 @@ impl Scoreboard {
             "scores": scores,
             "display": self.display,
             "score_formats": score_formats,
+            "score_custom": score_custom,
             "primed": primed,
         })
     }
@@ -192,6 +202,19 @@ impl Scoreboard {
                 };
                 out.score_formats
                     .insert((holder.to_owned(), objective.to_owned()), format);
+            }
+        }
+        if let Some(list) = value.get("score_custom").and_then(Value::as_array) {
+            for entry in list {
+                let (Some(holder), Some(objective), Some(name)) = (
+                    entry.get("holder").and_then(Value::as_str),
+                    entry.get("objective").and_then(Value::as_str),
+                    entry.get("name"),
+                ) else {
+                    continue;
+                };
+                out.custom_names
+                    .insert((holder.to_owned(), objective.to_owned()), name.clone());
             }
         }
         if let Some(list) = value.get("primed").and_then(Value::as_array) {

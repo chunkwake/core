@@ -1480,7 +1480,14 @@ impl PlayPlan {
         if opened {
             self.hub.send(
                 None,
-                chunkwake_protocol::play::set_score(self.ids.set_score, holder, objective, 0, None),
+                chunkwake_protocol::play::set_score(
+                    self.ids.set_score,
+                    holder,
+                    objective,
+                    0,
+                    None,
+                    None,
+                ),
             );
         }
         Ok(opened)
@@ -1501,7 +1508,14 @@ impl PlayPlan {
             .pull_trigger(holder, objective, value, add)?;
         self.hub.send(
             None,
-            chunkwake_protocol::play::set_score(self.ids.set_score, holder, objective, next, None),
+            chunkwake_protocol::play::set_score(
+                self.ids.set_score,
+                holder,
+                objective,
+                next,
+                None,
+                None,
+            ),
         );
         Ok(next)
     }
@@ -2584,6 +2598,7 @@ impl PlayPlan {
                 holder,
                 objective,
                 value,
+                None,
                 None,
             ),
             None => {

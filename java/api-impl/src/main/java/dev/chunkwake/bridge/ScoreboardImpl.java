@@ -44,7 +44,22 @@ final class ScoreboardImpl implements Scoreboard {
     interface Backend {
         String request(String line);
 
-        Backend NATIVE = line -> Bridge.table == null ? "" : Bridge.world(line);
+        default String requestLarge(String line) {
+            return request(line);
+        }
+
+        Backend NATIVE = new Backend() {
+            @Override
+            public String request(String line) {
+                return Bridge.table == null ? "" : Bridge.world(line);
+            }
+
+            @Override
+            public String requestLarge(String line) {
+                return Bridge.table == null ? ""
+                        : new String(Bridge.worldBytes(line, 4 << 20), java.nio.charset.StandardCharsets.UTF_8);
+            }
+        };
         Backend LOCAL = line -> "";
     }
 
@@ -114,12 +129,124 @@ final class ScoreboardImpl implements Scoreboard {
         // `PlayPlan::world_request` разбирает scoreboard-команды по префиксу
         // `sb `; поля внутри — через табуляцию (entry/JSON могут содержать
         // пробелы).
-        return this.backend.request("sb " + String.join("\t", fields));
+        return this.backend.requestLarge("sb " + String.join("\t", fields));
     }
 
     /** Запрос к Rust `teamapi`; поля через пробел, JSON — последним. */
     String teamRequest(String... fields) {
-        return this.remote ? this.backend.request("teamapi " + String.join(" ", fields)) : "";
+        return this.remote ? this.backend.requestLarge("teamapi " + String.join(" ", fields)) : "";
+    }
+
+    /** Полное состояние для `player … scoreboardpush`. */
+    String toJson() {
+        com.google.gson.JsonObject root = new com.google.gson.JsonObject();
+        com.google.gson.JsonArray objectives = new com.google.gson.JsonArray();
+        for (ObjectiveImpl objective : this.objectives.values()) {
+            com.google.gson.JsonObject entry = new com.google.gson.JsonObject();
+            entry.addProperty("name", objective.getName());
+            entry.add("display_name",
+                    com.google.gson.JsonParser.parseString(json(objective.displayName())));
+            entry.addProperty("criterion", "other");
+            entry.addProperty("criteria", objective.getCriteria());
+            entry.addProperty("render_type",
+                    objective.getRenderType() == RenderType.HEARTS ? 1 : 0);
+            com.google.gson.JsonObject format = formatJson(objective.numberFormat());
+            if (format != null) {
+                entry.add("number_format", format);
+            }
+            objectives.add(entry);
+        }
+        root.add("objectives", objectives);
+
+        com.google.gson.JsonArray scores = new com.google.gson.JsonArray();
+        for (var objective : this.localScores.entrySet()) {
+            for (var score : objective.getValue().entrySet()) {
+                com.google.gson.JsonObject entry = new com.google.gson.JsonObject();
+                entry.addProperty("objective", objective.getKey());
+                entry.addProperty("holder", score.getKey());
+                entry.addProperty("value", score.getValue());
+                scores.add(entry);
+            }
+        }
+        root.add("scores", scores);
+
+        com.google.gson.JsonObject display = new com.google.gson.JsonObject();
+        for (var slot : this.localDisplay.entrySet()) {
+            display.addProperty(slot.getKey(), slot.getValue());
+        }
+        root.add("display", display);
+
+        com.google.gson.JsonArray custom = new com.google.gson.JsonArray();
+        for (var entry : this.customNames.entrySet()) {
+            com.google.gson.JsonObject item = new com.google.gson.JsonObject();
+            item.addProperty("holder", entry.getKey().entry());
+            item.addProperty("objective", entry.getKey().objective());
+            item.add("name", com.google.gson.JsonParser.parseString(json(entry.getValue())));
+            custom.add(item);
+        }
+        root.add("score_custom", custom);
+
+        com.google.gson.JsonArray formats = new com.google.gson.JsonArray();
+        for (var entry : this.scoreFormats.entrySet()) {
+            com.google.gson.JsonObject format = formatJson(entry.getValue());
+            if (format == null) {
+                continue;
+            }
+            com.google.gson.JsonObject item = new com.google.gson.JsonObject();
+            item.addProperty("holder", entry.getKey().entry());
+            item.addProperty("objective", entry.getKey().objective());
+            item.add("format", format);
+            formats.add(item);
+        }
+        root.add("score_formats", formats);
+
+        com.google.gson.JsonArray teams = new com.google.gson.JsonArray();
+        for (TeamImpl team : this.teams.values()) {
+            com.google.gson.JsonObject item = new com.google.gson.JsonObject();
+            item.addProperty("name", team.getName());
+            item.add("display", com.google.gson.JsonParser.parseString(json(team.displayName())));
+            item.addProperty("color", team.getColor().name().toLowerCase(java.util.Locale.ROOT));
+            item.add("prefix", com.google.gson.JsonParser.parseString(json(team.prefix())));
+            item.add("suffix", com.google.gson.JsonParser.parseString(json(team.suffix())));
+            item.addProperty("friendly_fire", team.allowFriendlyFire());
+            item.addProperty("see_friendly_invisibles", team.canSeeFriendlyInvisibles());
+            item.addProperty("nametag", optionName(team.getOption(Team.Option.NAME_TAG_VISIBILITY), true));
+            item.addProperty("collision", optionName(team.getOption(Team.Option.COLLISION_RULE), false));
+            com.google.gson.JsonArray members = new com.google.gson.JsonArray();
+            team.getEntries().forEach(members::add);
+            item.add("members", members);
+            teams.add(item);
+        }
+        root.add("teams", teams);
+        return root.toString();
+    }
+
+    void pushTo(org.bukkit.entity.Player player) {
+        if (this.remote) {
+            Bridge.playerControl(player.getUniqueId(), "scoreboardsync");
+        } else {
+            Bridge.playerControl(player.getUniqueId(), "scoreboardpush " + toJson());
+        }
+    }
+
+    private static com.google.gson.JsonObject formatJson(NumberFormat format) {
+        String[] fields = formatFields(format);
+        if (fields[0].isEmpty()) {
+            return null;
+        }
+        com.google.gson.JsonObject out = new com.google.gson.JsonObject();
+        out.addProperty("kind", fields[0]);
+        out.add("value", com.google.gson.JsonParser.parseString(fields[1]));
+        return out;
+    }
+
+    private static String optionName(Team.OptionStatus status, boolean nametag) {
+        return switch (status) {
+            case ALWAYS -> "always";
+            case NEVER -> "never";
+            case FOR_OTHER_TEAMS -> nametag ? "hideForOtherTeams" : "pushOtherTeams";
+            case FOR_OWN_TEAM -> nametag ? "hideForOwnTeam" : "pushOwnTeam";
+        };
     }
 
     static String json(Component component) {

@@ -1631,6 +1631,7 @@ pub fn set_score(
     objective: &str,
     value: i32,
     display_name: Option<&serde_json::Value>,
+    format: Option<&NumberFormat>,
 ) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id).string(holder).var_int(value);
@@ -1638,6 +1639,15 @@ pub fn set_score(
         Some(name) => {
             w.bool(true);
             crate::text::write_component(&mut w, name);
+        }
+        None => {
+            w.bool(false);
+        }
+    }
+    match format {
+        Some(format) => {
+            w.bool(true);
+            write_number_format(&mut w, format);
         }
         None => {
             w.bool(false);

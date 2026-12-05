@@ -166,6 +166,10 @@ impl Board {
     pub(crate) fn team_of(&self, member: &str) -> Option<String> {
         self.of_member(member).map(|team| team.name.clone())
     }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Team> {
+        self.teams.values()
+    }
 }
 
 const COLORS: &[&str] = &[
@@ -338,9 +342,14 @@ impl PlayPlan {
     }
 
     fn team_broadcast(&self, team: &Team, mode: u8, players: &[String]) {
+        let packet = self.team_packet(team, mode, players);
+        self.hub.send(None, packet);
+    }
+
+    pub(crate) fn team_packet(&self, team: &Team, mode: u8, players: &[String]) -> Vec<u8> {
         let flags = u8::from(team.friendly_fire) | (u8::from(team.see_friendly_invisibles) << 1);
         let color = team_color_id(&team.color);
-        let packet = chunkwake_protocol::play::set_player_team(
+        chunkwake_protocol::play::set_player_team(
             self.ids.set_player_team,
             &team.name,
             mode,
@@ -352,8 +361,7 @@ impl PlayPlan {
             &team.prefix,
             &team.suffix,
             players,
-        );
-        self.hub.send(None, packet);
+        )
     }
 
     /// Игроки онлайн из команды `name`. `None` — отправитель ни в одной команде.
