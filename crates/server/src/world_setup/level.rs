@@ -177,7 +177,7 @@ fn biome_override(settings: &str) -> Result<Option<String>, String> {
 fn dimension_override(dimension: &Value, name: &str) -> Result<DimensionOverride, String> {
     let dimension_type = dimension["type"]
         .as_str()
-        .filter(|kind| *kind != "minecraft:overworld")
+        .filter(|kind| *kind != name)
         .map(namespaced);
     let generator = &dimension["generator"];
     let typ = generator["type"].as_str().unwrap_or("");
