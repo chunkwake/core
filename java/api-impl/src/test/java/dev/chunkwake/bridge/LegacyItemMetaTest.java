@@ -128,6 +128,23 @@ class LegacyItemMetaTest {
     }
 
     @Test
+    void attributeModifiersRoundTripInMetaData() {
+        StackImpl.Data data = StackImpl.Data.parse(
+                "{\"attribute_modifiers\":[{\"attribute\":\"minecraft:generic.attack_damage\","
+                + "\"id\":\"minecraft:test_bonus\",\"amount\":2.5,"
+                + "\"operation\":\"add_value\",\"slot\":\"mainhand\"}]}");
+        String json = data.json();
+        assertTrue(json.contains("\"attribute_modifiers\""), json);
+        assertTrue(json.contains("\"attribute\":\"minecraft:generic.attack_damage\""), json);
+        assertTrue(json.contains("\"amount\":2.5"), json);
+        StackImpl.Data back = StackImpl.Data.parse(json);
+        assertEquals(data, back);
+        assertEquals(1, back.attributeModifiers.size());
+        assertEquals("minecraft:test_bonus", back.attributeModifiers.get(0).id());
+        assertEquals(2.5, back.attributeModifiers.get(0).amount());
+    }
+
+    @Test
     void mapIdRoundTripsThroughBridge() {
         StackImpl map = new StackImpl(Material.FILLED_MAP, 1);
         MapMeta mapMeta = (MapMeta) map.getItemMeta();

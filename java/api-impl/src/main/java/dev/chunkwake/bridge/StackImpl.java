@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -369,6 +370,12 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
         final List<EffectData> potionEffects = new ArrayList<>();
         /** potion_contents.custom_color: RGB. */
         Integer potionColor;
+        /** attribute_modifiers: модификаторы атрибутов предмета. */
+        final List<AttrData> attributeModifiers = new ArrayList<>();
+
+        record AttrData(String attribute, String id, double amount,
+                String operation, String slot) {
+        }
 
         record EffectData(String effect, int amplifier, int duration,
                 boolean ambient, boolean particles, boolean icon) {
@@ -405,7 +412,8 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                     && potion == null && fireworkFlight == null && fireworkShots.isEmpty()
                     && instrument == null && customModelData == null && !unbreakable
                     && bannerPatterns.isEmpty() && mapId == null
-                    && potionEffects.isEmpty() && potionColor == null;
+                    && potionEffects.isEmpty() && potionColor == null
+                    && attributeModifiers.isEmpty();
         }
 
         Data copy() {
@@ -425,6 +433,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             d.potion = potion;
             d.potionEffects.addAll(potionEffects);
             d.potionColor = potionColor;
+            d.attributeModifiers.addAll(attributeModifiers);
             d.fireworkFlight = fireworkFlight;
             d.fireworkShots.addAll(fireworkShots);
             d.instrument = instrument;
@@ -503,6 +512,20 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                     }
                 }
             }
+            if (j.has("attribute_modifiers")) {
+                for (JsonElement modifier : j.getAsJsonArray("attribute_modifiers")) {
+                    JsonObject o = modifier.getAsJsonObject();
+                    if (o.has("attribute")) {
+                        d.attributeModifiers.add(new Data.AttrData(
+                                o.get("attribute").getAsString(),
+                                o.has("id") ? o.get("id").getAsString() : "",
+                                o.has("amount") ? o.get("amount").getAsDouble() : 0.0,
+                                o.has("operation") ? o.get("operation").getAsString() : "add_value",
+                                o.has("slot") && !o.get("slot").isJsonNull()
+                                        ? o.get("slot").getAsString() : null));
+                    }
+                }
+            }
             if (j.has("instrument")) d.instrument = j.get("instrument").getAsString();
             if (j.has("custom_model_data")) d.customModelData = j.get("custom_model_data").getAsInt();
             if (j.has("unbreakable")) d.unbreakable = j.get("unbreakable").getAsBoolean();
@@ -576,6 +599,21 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                 }
                 j.add("potion_effects", effects);
             }
+            if (!attributeModifiers.isEmpty()) {
+                JsonArray modifiers = new JsonArray();
+                for (AttrData modifier : attributeModifiers) {
+                    JsonObject o = new JsonObject();
+                    o.addProperty("attribute", modifier.attribute());
+                    o.addProperty("id", modifier.id());
+                    o.addProperty("amount", modifier.amount());
+                    o.addProperty("operation", modifier.operation());
+                    if (modifier.slot() != null) {
+                        o.addProperty("slot", modifier.slot());
+                    }
+                    modifiers.add(o);
+                }
+                j.add("attribute_modifiers", modifiers);
+            }
             if (instrument != null) j.addProperty("instrument", instrument);
             if (customModelData != null) j.addProperty("custom_model_data", customModelData);
             if (unbreakable) j.addProperty("unbreakable", true);
@@ -629,6 +667,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                     && Objects.equals(d.potion, potion)
                     && d.potionEffects.equals(potionEffects)
                     && Objects.equals(d.potionColor, potionColor)
+                    && d.attributeModifiers.equals(attributeModifiers)
                     && Objects.equals(d.fireworkFlight, fireworkFlight)
                     && d.fireworkShots.equals(fireworkShots)
                     && Objects.equals(d.instrument, instrument)
@@ -643,7 +682,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
         public int hashCode() {
             return Objects.hash(damage, enchants, name, lore, raw, stored, book, itemName,
                     itemModel, tooltipStyle, hideTooltip, glintOverride, potion,
-                    potionEffects, potionColor,
+                    potionEffects, potionColor, attributeModifiers,
                     fireworkFlight, fireworkShots, instrument, customModelData, unbreakable,
                     bannerPatterns, mapId, PdcImpl.Nbt.encode(customOut()));
         }
@@ -1084,6 +1123,154 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
 
         public void setColor(org.bukkit.Color color) {
             data.potionColor = color == null ? null : color.asRGB();
+        }
+
+        // --- attribute modifiers ---
+
+        private static String operationName(org.bukkit.attribute.AttributeModifier.Operation op) {
+            return switch (op) {
+                case ADD_NUMBER -> "add_value";
+                case ADD_SCALAR -> "add_multiplied_base";
+                case MULTIPLY_SCALAR_1 -> "add_multiplied_total";
+            };
+        }
+
+        private static org.bukkit.attribute.AttributeModifier.Operation operation(String name) {
+            return switch (name) {
+                case "add_multiplied_base" -> org.bukkit.attribute.AttributeModifier.Operation.ADD_SCALAR;
+                case "add_multiplied_total" ->
+                        org.bukkit.attribute.AttributeModifier.Operation.MULTIPLY_SCALAR_1;
+                default -> org.bukkit.attribute.AttributeModifier.Operation.ADD_NUMBER;
+            };
+        }
+
+        private static org.bukkit.inventory.EquipmentSlotGroup slotGroup(String name) {
+            if (name == null) {
+                return org.bukkit.inventory.EquipmentSlotGroup.ANY;
+            }
+            org.bukkit.inventory.EquipmentSlotGroup group =
+                    org.bukkit.inventory.EquipmentSlotGroup.getByName(name);
+            return group == null ? org.bukkit.inventory.EquipmentSlotGroup.ANY : group;
+        }
+
+        private static String slotName(org.bukkit.inventory.EquipmentSlotGroup group) {
+            return group == null
+                    ? "any"
+                    : group.toString().toLowerCase(java.util.Locale.ROOT);
+        }
+
+        private static org.bukkit.attribute.Attribute attribute(String key) {
+            NamespacedKey name = NamespacedKey.fromString(key);
+            return name == null ? null : Registry.ATTRIBUTE.get(name);
+        }
+
+        private static String modifierId(org.bukkit.attribute.AttributeModifier modifier) {
+            String name = modifier.getName();
+            return name == null || name.isEmpty()
+                    ? modifier.getUniqueId().toString()
+                    : name;
+        }
+
+        private static Data.AttrData attrData(org.bukkit.attribute.Attribute attribute,
+                org.bukkit.attribute.AttributeModifier modifier) {
+            return new Data.AttrData(attribute.getKey().toString(), modifierId(modifier),
+                    modifier.getAmount(), operationName(modifier.getOperation()),
+                    slotName(modifier.getSlotGroup()));
+        }
+
+        private org.bukkit.attribute.AttributeModifier modifier(Data.AttrData stored) {
+            org.bukkit.attribute.AttributeModifier.Operation operation =
+                    operation(stored.operation());
+            org.bukkit.inventory.EquipmentSlotGroup group = slotGroup(stored.slot());
+            NamespacedKey key = NamespacedKey.fromString(stored.id());
+            if (key != null) {
+                return new org.bukkit.attribute.AttributeModifier(
+                        key, stored.amount(), operation, group);
+            }
+            java.util.UUID uuid;
+            try {
+                uuid = java.util.UUID.fromString(stored.id());
+            } catch (IllegalArgumentException e) {
+                uuid = java.util.UUID.nameUUIDFromBytes(
+                        stored.id().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            return new org.bukkit.attribute.AttributeModifier(
+                    uuid, stored.id(), stored.amount(), operation, group);
+        }
+
+        public boolean hasAttributeModifiers() {
+            return !data.attributeModifiers.isEmpty();
+        }
+
+        public com.google.common.collect.Multimap<org.bukkit.attribute.Attribute,
+                org.bukkit.attribute.AttributeModifier> getAttributeModifiers() {
+            com.google.common.collect.Multimap<org.bukkit.attribute.Attribute,
+                    org.bukkit.attribute.AttributeModifier> out =
+                    com.google.common.collect.ArrayListMultimap.create();
+            for (Data.AttrData stored : data.attributeModifiers) {
+                org.bukkit.attribute.Attribute attribute = attribute(stored.attribute());
+                if (attribute != null) {
+                    out.put(attribute, modifier(stored));
+                }
+            }
+            return out;
+        }
+
+        public com.google.common.collect.Multimap<org.bukkit.attribute.Attribute,
+                org.bukkit.attribute.AttributeModifier> getAttributeModifiers(
+                        org.bukkit.inventory.EquipmentSlot slot) {
+            com.google.common.collect.Multimap<org.bukkit.attribute.Attribute,
+                    org.bukkit.attribute.AttributeModifier> out =
+                    com.google.common.collect.ArrayListMultimap.create();
+            for (Data.AttrData stored : data.attributeModifiers) {
+                if (!slotGroup(stored.slot()).test(slot)) {
+                    continue;
+                }
+                org.bukkit.attribute.Attribute attribute = attribute(stored.attribute());
+                if (attribute != null) {
+                    out.put(attribute, modifier(stored));
+                }
+            }
+            return out;
+        }
+
+        public Collection<org.bukkit.attribute.AttributeModifier> getAttributeModifiers(
+                org.bukkit.attribute.Attribute attribute) {
+            List<org.bukkit.attribute.AttributeModifier> out = new ArrayList<>();
+            String key = attribute.getKey().toString();
+            for (Data.AttrData stored : data.attributeModifiers) {
+                if (stored.attribute().equals(key)) {
+                    out.add(modifier(stored));
+                }
+            }
+            return out;
+        }
+
+        public boolean addAttributeModifier(org.bukkit.attribute.Attribute attribute,
+                org.bukkit.attribute.AttributeModifier modifier) {
+            Objects.requireNonNull(attribute, "attribute");
+            Objects.requireNonNull(modifier, "modifier");
+            data.attributeModifiers.add(attrData(attribute, modifier));
+            return true;
+        }
+
+        public boolean removeAttributeModifier(org.bukkit.attribute.Attribute attribute) {
+            String key = attribute == null ? null : attribute.getKey().toString();
+            return key != null && data.attributeModifiers.removeIf(stored ->
+                    stored.attribute().equals(key));
+        }
+
+        public boolean removeAttributeModifier(org.bukkit.inventory.EquipmentSlot slot) {
+            return data.attributeModifiers.removeIf(stored ->
+                    slotGroup(stored.slot()).test(slot));
+        }
+
+        public boolean removeAttributeModifier(org.bukkit.attribute.Attribute attribute,
+                org.bukkit.attribute.AttributeModifier modifier) {
+            Objects.requireNonNull(attribute, "attribute");
+            Objects.requireNonNull(modifier, "modifier");
+            return data.attributeModifiers.removeIf(stored ->
+                    stored.equals(attrData(attribute, modifier)));
         }
 
         // --- FireworkMeta ---

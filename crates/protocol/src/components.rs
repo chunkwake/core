@@ -88,6 +88,8 @@ pub struct Extra {
     pub hide_tooltip: bool,
     /// `minecraft:enchantment_glint_override`: prinuditelnyy blesk.
     pub glint_override: Option<bool>,
+    /// `minecraft:attribute_modifiers`: модификаторы атрибутов предмета.
+    pub attribute_modifiers: Vec<AttributeModifier>,
     /// `minecraft:potion_contents.potion`: id в реестре зелий.
     pub potion: Option<i32>,
     /// `minecraft:potion_contents.custom_effects`: свои эффекты зелья.
@@ -141,6 +143,22 @@ pub struct PotionEffect {
     pub ambient: bool,
     pub show_particles: bool,
     pub show_icon: bool,
+}
+
+/// Модификатор атрибута (`AttributeModifier` в `attribute_modifiers`).
+///
+/// `amount_bits` — `f64::to_bits`: так `Extra` остаётся `Eq`/`Hash`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AttributeModifier {
+    /// Ключ атрибута (`minecraft:generic.attack_damage`).
+    pub attribute: String,
+    /// Идентификатор модификатора (`minecraft:modifier` или UUID).
+    pub id: String,
+    pub amount_bits: u64,
+    /// `add_value` / `add_multiplied_base` / `add_multiplied_total`.
+    pub operation: String,
+    /// Группа слотов (`mainhand`, `armor`, …); `None` — `any`.
+    pub slot: Option<String>,
 }
 
 pub type Filterable = (String, Option<String>);
@@ -215,6 +233,7 @@ impl Extra {
             && self.entity_data.is_none()
             && !self.hide_tooltip
             && self.glint_override.is_none()
+            && self.attribute_modifiers.is_empty()
             && self.potion.is_none()
             && self.potion_effects.is_empty()
             && self.potion_color.is_none()

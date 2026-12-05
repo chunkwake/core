@@ -171,6 +171,29 @@ pub fn named_nbt(
             Tag::Byte(i8::from(v)),
         );
     }
+    if !e.attribute_modifiers.is_empty() {
+        let modifiers = e
+            .attribute_modifiers
+            .iter()
+            .map(|m| {
+                let mut c = Compound::new();
+                c.insert("type".into(), Tag::String(m.attribute.clone()));
+                c.insert("id".into(), Tag::String(m.id.clone()));
+                c.insert("amount".into(), Tag::Double(f64::from_bits(m.amount_bits)));
+                c.insert("operation".into(), Tag::String(m.operation.clone()));
+                if let Some(slot) = &m.slot {
+                    c.insert("slot".into(), Tag::String(slot.clone()));
+                }
+                Tag::Compound(c)
+            })
+            .collect();
+        let mut component = Compound::new();
+        component.insert("modifiers".into(), Tag::List(modifiers));
+        comps.insert(
+            "minecraft:attribute_modifiers".into(),
+            Tag::Compound(component),
+        );
+    }
     if e.potion.is_some() || !e.potion_effects.is_empty() || e.potion_color.is_some() {
         let mut contents = Compound::new();
         if let Some(name) = e.potion.and_then(components::potion_name) {
@@ -455,6 +478,37 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
             .get("minecraft:enchantment_glint_override")
             .and_then(Tag::as_i64)
             .map(|v| v != 0);
+        let attribute_modifiers = m.get("minecraft:attribute_modifiers").and_then(|tag| {
+            tag.as_list().or_else(|| {
+                tag.as_compound()
+                    .and_then(|c| c.get("modifiers"))
+                    .and_then(Tag::as_list)
+            })
+        });
+        e.attribute_modifiers = attribute_modifiers
+            .map(|list| {
+                list.iter()
+                    .filter_map(Tag::as_compound)
+                    .filter_map(|c| {
+                        Some(components::AttributeModifier {
+                            attribute: c
+                                .get("type")
+                                .or_else(|| c.get("attribute"))?
+                                .as_str()?
+                                .to_owned(),
+                            id: c.get("id").and_then(Tag::as_str).unwrap_or("").to_owned(),
+                            amount_bits: tag_f64(c.get("amount")?).unwrap_or(0.0).to_bits(),
+                            operation: c
+                                .get("operation")
+                                .and_then(Tag::as_str)
+                                .unwrap_or("add_value")
+                                .to_owned(),
+                            slot: c.get("slot").and_then(Tag::as_str).map(str::to_owned),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let potion_contents = m
             .get("minecraft:potion_contents")
             .and_then(Tag::as_compound);
@@ -872,6 +926,24 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if let Some(v) = e.glint_override {
         j.insert("glint_override".into(), Value::Bool(v));
     }
+    if !e.attribute_modifiers.is_empty() {
+        let modifiers: Vec<Value> = e
+            .attribute_modifiers
+            .iter()
+            .map(|m| {
+                let amount = f64::from_bits(m.amount_bits);
+                let amount = if amount.is_finite() { amount } else { 0.0 };
+                serde_json::json!({
+                    "attribute": m.attribute,
+                    "id": m.id,
+                    "amount": amount,
+                    "operation": m.operation,
+                    "slot": m.slot,
+                })
+            })
+            .collect();
+        j.insert("attribute_modifiers".into(), Value::Array(modifiers));
+    }
     if let Some(name) = e.potion.and_then(components::potion_name) {
         j.insert("potion".into(), Value::from(name));
     }
@@ -1070,6 +1142,31 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
             .and_then(Value::as_bool)
             .unwrap_or(false);
         e.glint_override = j.get("glint_override").and_then(Value::as_bool);
+        e.attribute_modifiers = j
+            .get("attribute_modifiers")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|m| {
+                        Some(components::AttributeModifier {
+                            attribute: m.get("attribute").and_then(Value::as_str)?.to_owned(),
+                            id: m.get("id").and_then(Value::as_str).unwrap_or("").to_owned(),
+                            amount_bits: m
+                                .get("amount")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0)
+                                .to_bits(),
+                            operation: m
+                                .get("operation")
+                                .and_then(Value::as_str)
+                                .unwrap_or("add_value")
+                                .to_owned(),
+                            slot: m.get("slot").and_then(Value::as_str).map(str::to_owned),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         e.potion = j
             .get("potion")
             .and_then(Value::as_str)
@@ -1331,6 +1428,18 @@ fn firework_shape_id(name: &str) -> Option<u8> {
         "burst" => 4,
         _ => return None,
     })
+}
+
+fn tag_f64(tag: &Tag) -> Option<f64> {
+    match tag {
+        Tag::Double(v) => Some(*v),
+        Tag::Float(v) => Some(f64::from(*v)),
+        Tag::Int(v) => Some(f64::from(*v)),
+        Tag::Long(v) => Some(*v as f64),
+        Tag::Short(v) => Some(f64::from(*v)),
+        Tag::Byte(v) => Some(f64::from(*v)),
+        _ => None,
+    }
 }
 
 fn int_list(tag: Option<&Tag>) -> Vec<i32> {
@@ -1733,6 +1842,52 @@ mod tests {
     }
 
     #[test]
+    fn attribute_modifiers_round_trip_nbt_and_line() {
+        let stack = Stack {
+            extra: components::intern(Extra {
+                attribute_modifiers: vec![
+                    components::AttributeModifier {
+                        attribute: "minecraft:generic.attack_damage".into(),
+                        id: "minecraft:test_bonus".into(),
+                        amount_bits: 2.5f64.to_bits(),
+                        operation: "add_value".into(),
+                        slot: Some("mainhand".into()),
+                    },
+                    components::AttributeModifier {
+                        attribute: "minecraft:generic.armor".into(),
+                        id: "minecraft:test_armor".into(),
+                        amount_bits: 0.25f64.to_bits(),
+                        operation: "add_multiplied_base".into(),
+                        slot: None,
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Stack::new(7, 1)
+        };
+        let id = |n: &str| (n == "minecraft:diamond_sword").then_some(7);
+        let nbt = to_nbt(stack, "minecraft:diamond_sword").unwrap();
+        let comps = nbt.get("components").and_then(Tag::as_compound).unwrap();
+        let modifiers = comps
+            .get("minecraft:attribute_modifiers")
+            .and_then(Tag::as_compound)
+            .and_then(|c| c.get("modifiers"))
+            .and_then(Tag::as_list)
+            .unwrap();
+        assert_eq!(modifiers.len(), 2);
+        assert_eq!(
+            modifiers[0]
+                .as_compound()
+                .and_then(|c| c.get("id"))
+                .and_then(Tag::as_str),
+            Some("minecraft:test_bonus")
+        );
+        assert_eq!(from_nbt(&nbt, id).unwrap(), stack);
+        let line = to_line(stack, "minecraft:diamond_sword");
+        assert_eq!(from_line(&line, id).unwrap(), stack);
+    }
+
+    #[test]
     fn potion_custom_effects_round_trip_nbt_and_line() {
         components::set_effects(vec!["minecraft:speed".into(), "minecraft:poison".into()]);
         components::set_potions(vec!["minecraft:water".into()]);
@@ -1857,6 +2012,7 @@ mod tests {
             hide_tooltip: true,
             glint_override: Some(false),
             potion: Some(0),
+            attribute_modifiers: Vec::new(),
             potion_effects: Vec::new(),
             potion_color: None,
             instrument: Some(0),
