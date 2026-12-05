@@ -732,6 +732,8 @@ impl PlayPlan {
         if let Some(board) = crate::play::commands::scoreboard::Scoreboard::from_json(&value) {
             *self.scoreboard.lock().unwrap() = board;
         }
+        *self.teams.lock().unwrap() =
+            crate::play::commands::team::Board::from_json(value.get("teams"));
     }
 
     /// Пишет счётчик в `data/chunkwake_scoreboard.json`.
@@ -740,6 +742,8 @@ impl PlayPlan {
             return;
         };
         let value = self.scoreboard.lock().unwrap().to_json();
+        let mut value = value;
+        value["teams"] = self.teams.lock().unwrap().to_json();
         let path = dir.join("data").join("chunkwake_scoreboard.json");
         if let Some(parent) = path.parent()
             && let Err(e) = std::fs::create_dir_all(parent)

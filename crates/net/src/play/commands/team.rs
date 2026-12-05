@@ -52,6 +52,93 @@ pub struct Board {
 }
 
 impl Board {
+    /// Команды для `data/chunkwake_scoreboard.json`.
+    pub(crate) fn to_json(&self) -> Value {
+        let teams: Vec<Value> = self
+            .teams
+            .values()
+            .map(|team| {
+                json!({
+                    "name": team.name,
+                    "display": team.display,
+                    "color": team.color,
+                    "prefix": team.prefix,
+                    "suffix": team.suffix,
+                    "friendly_fire": team.friendly_fire,
+                    "see_friendly_invisibles": team.see_friendly_invisibles,
+                    "nametag": team.nametag,
+                    "collision": team.collision,
+                    "death_message": team.death_message,
+                    "members": team.members,
+                })
+            })
+            .collect();
+        Value::Array(teams)
+    }
+
+    /// Обратное чтение; битые записи пропускаются.
+    pub(crate) fn from_json(value: Option<&Value>) -> Self {
+        let mut board = Board::default();
+        let Some(list) = value.and_then(Value::as_array) else {
+            return board;
+        };
+        for entry in list {
+            let Some(name) = entry.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let display = entry
+                .get("display")
+                .cloned()
+                .unwrap_or_else(|| json!({"text": name}));
+            let mut team = Team::new(name, display);
+            team.color = entry
+                .get("color")
+                .and_then(Value::as_str)
+                .unwrap_or("white")
+                .to_owned();
+            team.prefix = entry
+                .get("prefix")
+                .cloned()
+                .unwrap_or_else(|| json!({"text": ""}));
+            team.suffix = entry
+                .get("suffix")
+                .cloned()
+                .unwrap_or_else(|| json!({"text": ""}));
+            team.friendly_fire = entry
+                .get("friendly_fire")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            team.see_friendly_invisibles = entry
+                .get("see_friendly_invisibles")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            team.nametag = entry
+                .get("nametag")
+                .and_then(Value::as_str)
+                .unwrap_or("always")
+                .to_owned();
+            team.collision = entry
+                .get("collision")
+                .and_then(Value::as_str)
+                .unwrap_or("always")
+                .to_owned();
+            team.death_message = entry
+                .get("death_message")
+                .and_then(Value::as_str)
+                .unwrap_or("always")
+                .to_owned();
+            if let Some(members) = entry.get("members").and_then(Value::as_array) {
+                for member in members {
+                    if let Some(member) = member.as_str() {
+                        team.members.insert(member.to_owned());
+                    }
+                }
+            }
+            board.teams.insert(name.to_owned(), team);
+        }
+        board
+    }
+
     fn of_member(&self, name: &str) -> Option<&Team> {
         self.teams.values().find(|team| team.members.contains(name))
     }
@@ -221,6 +308,30 @@ impl PlayPlan {
                 } else {
                     "0".into()
                 }
+            }
+            "get" => {
+                let board = self.teams.lock().unwrap();
+                let Some(team) = board.teams.get(rest) else {
+                    return String::new();
+                };
+                json!({
+                    "name": team.name,
+                    "display": team.display,
+                    "color": team.color,
+                    "prefix": team.prefix,
+                    "suffix": team.suffix,
+                    "friendly_fire": team.friendly_fire,
+                    "see_friendly_invisibles": team.see_friendly_invisibles,
+                    "nametag": team.nametag,
+                    "collision": team.collision,
+                    "death_message": team.death_message,
+                    "members": team.members,
+                })
+                .to_string()
+            }
+            "list" => {
+                let board = self.teams.lock().unwrap();
+                board.teams.keys().cloned().collect::<Vec<_>>().join("\n")
             }
             _ => String::new(),
         }
@@ -710,6 +821,25 @@ mod tests {
         t.members = members.iter().map(|m| (*m).to_owned()).collect();
         board.teams.insert(team.to_owned(), t);
         board
+    }
+
+    #[test]
+    fn json_roundtrip_keeps_team_options_and_members() {
+        let mut before = board("red", false, &["Alice", "Bob"]);
+        let team = before.teams.get_mut("red").unwrap();
+        team.color = "red".into();
+        team.prefix = json!({"text": "[R] "});
+        team.nametag = "hideForOtherTeams".into();
+        team.collision = "pushOtherTeams".into();
+        let back = Board::from_json(Some(&before.to_json()));
+        let team = back.teams.get("red").unwrap();
+        assert!(!team.friendly_fire);
+        assert_eq!(team.color, "red");
+        assert_eq!(team.prefix, json!({"text": "[R] "}));
+        assert_eq!(team.nametag, "hideForOtherTeams");
+        assert_eq!(team.collision, "pushOtherTeams");
+        assert_eq!(team.members.len(), 2);
+        assert!(team.members.contains("Alice"));
     }
 
     #[test]
