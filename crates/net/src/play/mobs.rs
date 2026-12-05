@@ -7642,6 +7642,27 @@ mod tests {
     }
 
     #[test]
+    fn cat_and_parrot_tame_sitting_owner_roundtrip() {
+        let owner = 0x1111_2222_3333_4444_5555_6666_7777_8888u128;
+        for species in [Species::Cat, Species::Parrot] {
+            let mut m = Mob::new(species, [1.5, 64.0, -3.25], 1);
+            m.tamed = true;
+            m.sitting = true;
+            m.owner = Some(owner);
+            let back = mob_from_nbt(
+                &mob_to_nbt(&m, &std::collections::HashMap::new(), &[]),
+                &std::collections::HashMap::new(),
+                &std::collections::HashMap::new(),
+            )
+            .unwrap();
+            assert_eq!(back.species, species);
+            assert!(back.tamed);
+            assert!(back.sitting);
+            assert_eq!(back.owner, Some(owner));
+        }
+    }
+
+    #[test]
     fn zombie_villager_nbt_roundtrip() {
         assert_eq!(
             Species::from_name("minecraft:zombie_villager"),
