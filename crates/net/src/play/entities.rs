@@ -64,7 +64,15 @@ impl PlayPlan {
                 // в своём измерении; `yaw` пока не применяется (см. модуль).
                 let _yaw = num(5).unwrap_or(0.0);
                 let id = match kind {
-                    "minecraft:arrow" => self.summon_arrow([x, y, z], [0.0; 3]),
+                    "minecraft:arrow" => {
+                        self.summon_arrow_kind([x, y, z], [0.0; 3], "minecraft:arrow")
+                    }
+                    "minecraft:spectral_arrow" => {
+                        self.summon_arrow_kind([x, y, z], [0.0; 3], "minecraft:spectral_arrow")
+                    }
+                    "minecraft:tipped_arrow" => {
+                        self.summon_arrow_kind([x, y, z], [0.0; 3], "minecraft:tipped_arrow")
+                    }
                     "minecraft:trident" => self.summon_trident([x, y, z], None),
                     "minecraft:tnt" => self.summon_tnt([x, y, z], crate::tnt::FUSE),
                     "minecraft:experience_orb" => self.summon_orb([x, y, z], 1),
@@ -91,7 +99,15 @@ impl PlayPlan {
                 };
                 let id = match kind {
                     "minecraft:trident" => self.summon_trident_vel([x, y, z], [vx, vy, vz]),
-                    "minecraft:arrow" => self.summon_arrow([x, y, z], [vx, vy, vz]),
+                    "minecraft:arrow" => {
+                        self.summon_arrow_kind([x, y, z], [vx, vy, vz], "minecraft:arrow")
+                    }
+                    "minecraft:spectral_arrow" => {
+                        self.summon_arrow_kind([x, y, z], [vx, vy, vz], "minecraft:spectral_arrow")
+                    }
+                    "minecraft:tipped_arrow" => {
+                        self.summon_arrow_kind([x, y, z], [vx, vy, vz], "minecraft:tipped_arrow")
+                    }
                     _ => None,
                 };
                 id.map_or_else(String::new, |id| format!("{id} {}", plugin_uuid(id)))
@@ -234,8 +250,14 @@ impl PlayPlan {
         {
             let arrows = self.sim().arrows.lock().unwrap();
             for (&id, arrow) in arrows.iter() {
-                let kind = arrow.entity_name();
-                if !matches!(kind, "minecraft:arrow" | "minecraft:trident") {
+                let kind = arrow.plugin_kind();
+                if !matches!(
+                    kind,
+                    "minecraft:arrow"
+                        | "minecraft:spectral_arrow"
+                        | "minecraft:tipped_arrow"
+                        | "minecraft:trident"
+                ) {
                     continue;
                 }
                 let (yaw, pitch) = crate::arrows::rotation(arrow.vel);
@@ -330,7 +352,13 @@ impl PlayPlan {
         {
             let arrows = self.sim().arrows.lock().unwrap();
             if let Some(a) = arrows.get(&id)
-                && matches!(a.entity_name(), "minecraft:arrow" | "minecraft:trident")
+                && matches!(
+                    a.plugin_kind(),
+                    "minecraft:arrow"
+                        | "minecraft:spectral_arrow"
+                        | "minecraft:tipped_arrow"
+                        | "minecraft:trident"
+                )
             {
                 return Some(a.vel);
             }
@@ -362,7 +390,13 @@ impl PlayPlan {
         {
             let mut arrows = self.sim().arrows.lock().unwrap();
             if let Some(a) = arrows.get_mut(&id)
-                && matches!(a.entity_name(), "minecraft:arrow" | "minecraft:trident")
+                && matches!(
+                    a.plugin_kind(),
+                    "minecraft:arrow"
+                        | "minecraft:spectral_arrow"
+                        | "minecraft:tipped_arrow"
+                        | "minecraft:trident"
+                )
             {
                 a.vel = vel;
                 found = true;
@@ -404,8 +438,14 @@ impl PlayPlan {
 
     fn plugin_entity(&self, id: i32) -> Option<PluginEntity> {
         if let Some(arrow) = self.sim().arrows.lock().unwrap().get(&id) {
-            let kind = arrow.entity_name();
-            if !matches!(kind, "minecraft:arrow" | "minecraft:trident") {
+            let kind = arrow.plugin_kind();
+            if !matches!(
+                kind,
+                "minecraft:arrow"
+                    | "minecraft:spectral_arrow"
+                    | "minecraft:tipped_arrow"
+                    | "minecraft:trident"
+            ) {
                 return None;
             }
             let (yaw, pitch) = crate::arrows::rotation(arrow.vel);

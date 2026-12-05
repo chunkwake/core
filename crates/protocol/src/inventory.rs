@@ -1275,6 +1275,19 @@ pub fn set_entity_item(id: i32, entity_id: i32, stack: Slot) -> Vec<u8> {
     w.buf
 }
 
+/// Цвет зелья у стрелы (`Arrow.DATA_EFFECT_COLOR`, индекс 11, int):
+/// `-1` — обычная стрела, иначе цвет облачка/наконечника.
+pub fn set_arrow_effect_color(id: i32, entity_id: i32, color: i32) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id)
+        .var_int(entity_id)
+        .u8(11)
+        .var_int(1)
+        .var_int(color)
+        .u8(0xff);
+    w.buf
+}
+
 /// Величина сферы опыта (`ExperienceOrb.DATA_VALUE`, индекс 8, int).
 pub fn set_orb_value(id: i32, entity_id: i32, value: i32) -> Vec<u8> {
     let mut w = Writer::new();
@@ -1914,6 +1927,15 @@ mod tests {
         let mut w = Writer::new();
         w.var_int(1).var_int(1).var_int(1000).var_int(0);
         assert!(read_stack_at(&mut Reader::new(&w.buf), 0).is_err());
+    }
+
+    #[test]
+    fn arrow_effect_color_uses_index_eleven() {
+        let bytes = set_arrow_effect_color(64, 7, -1);
+        assert_eq!(
+            bytes,
+            vec![0x40, 7, 11, 1, 0xff, 0xff, 0xff, 0xff, 0x0f, 0xff]
+        );
     }
 
     #[test]

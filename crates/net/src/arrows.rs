@@ -99,11 +99,23 @@ pub struct Arrow {
     /// `FireworkRocketEntity.DATA_ID_FIREWORKS_ITEM`: стек ракеты, по нему
     /// клиент рисует звёзды взрыва.
     pub firework_item: Option<Stack>,
+    /// Явный вид (`spectral_arrow`/`tipped_arrow`); `None` — обычная стрела.
+    pub entity: Option<&'static str>,
+    /// Что останется в мире/инвентаре после подбора (`pickupItemStack`).
+    /// `None` — обычная стрела.
+    pub pickup_item: Option<Stack>,
 }
 
 impl Arrow {
     /// Тип сущности для `@e[type=…]` и `/summon` (`Projectile.getType`).
+    /// У зельевой стрелы своего вида нет: это `minecraft:arrow` с зельем.
     pub fn entity_name(&self) -> &'static str {
+        if self.entity == Some("minecraft:tipped_arrow") {
+            return "minecraft:arrow";
+        }
+        if let Some(name) = self.entity {
+            return name;
+        }
         if self.firework {
             return "minecraft:firework_rocket";
         }
@@ -121,6 +133,11 @@ impl Arrow {
             Some(ThrownKind::WindCharge) => "minecraft:wind_charge",
             None => "minecraft:arrow",
         }
+    }
+
+    /// Вид для плагинов: зельевая стрела отличается от обычной.
+    pub fn plugin_kind(&self) -> &'static str {
+        self.entity.unwrap_or_else(|| self.entity_name())
     }
 
     pub fn flight(pos: [f64; 3], vel: [f64; 3], thrown: bool) -> Self {
@@ -155,6 +172,8 @@ impl Arrow {
             dealt_damage: false,
             trident_item: None,
             firework_item: None,
+            entity: None,
+            pickup_item: None,
         }
     }
 }
@@ -521,6 +540,19 @@ pub fn in_cell(feet: [f64; 3], cell: [i32; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tipped_arrow_is_arrow_for_selectors_but_tipped_for_plugins() {
+        let mut tipped = Arrow::flight([0.0; 3], [0.0; 3], false);
+        tipped.entity = Some("minecraft:tipped_arrow");
+        assert_eq!(tipped.entity_name(), "minecraft:arrow");
+        assert_eq!(tipped.plugin_kind(), "minecraft:tipped_arrow");
+
+        let mut spectral = Arrow::flight([0.0; 3], [0.0; 3], false);
+        spectral.entity = Some("minecraft:spectral_arrow");
+        assert_eq!(spectral.entity_name(), "minecraft:spectral_arrow");
+        assert_eq!(spectral.plugin_kind(), "minecraft:spectral_arrow");
+    }
 
     #[test]
     fn firework_damage_falls_off_with_distance() {

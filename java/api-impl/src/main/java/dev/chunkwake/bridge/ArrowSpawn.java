@@ -20,6 +20,30 @@ final class ArrowSpawn {
     private ArrowSpawn() {
     }
 
+    /** Ванильный `EntityType` для класса стрелы (`CraftWorld.spawnArrow`). */
+    static EntityType type(Class<? extends AbstractArrow> clazz) {
+        if (Trident.class.isAssignableFrom(clazz)) {
+            return EntityType.TRIDENT;
+        }
+        if (SpectralArrow.class.isAssignableFrom(clazz)) {
+            return EntityType.SPECTRAL_ARROW;
+        }
+        // У зельевой стрелы нет своего `EntityType`: это вариант `arrow`.
+        return EntityType.ARROW;
+    }
+
+    /** Имя вида для Rust: `TippedArrow` отличается только содержимым зелья. */
+    static String kind(Class<? extends AbstractArrow> clazz) {
+        if (TippedArrow.class.isAssignableFrom(clazz)) {
+            return "minecraft:tipped_arrow";
+        }
+        return switch (type(clazz)) {
+            case TRIDENT -> "minecraft:trident";
+            case SPECTRAL_ARROW -> "minecraft:spectral_arrow";
+            default -> "minecraft:arrow";
+        };
+    }
+
     @SuppressWarnings("unchecked")
     static <T extends AbstractArrow> T spawn(WorldImpl world, Location location, Vector direction,
             float speed, float spread, Class<T> clazz) {
@@ -32,16 +56,7 @@ final class ArrowSpawn {
         if (clazz == null) {
             throw new IllegalArgumentException("clazz Entity for the arrow cannot be null");
         }
-        EntityType type;
-        if (Trident.class.isAssignableFrom(clazz)) {
-            type = EntityType.TRIDENT;
-        } else if (SpectralArrow.class.isAssignableFrom(clazz)
-                || TippedArrow.class.isAssignableFrom(clazz)) {
-            throw new UnsupportedOperationException(
-                    "chunkwake: spawnArrow " + clazz.getSimpleName());
-        } else {
-            type = EntityType.ARROW;
-        }
+        EntityType type = type(clazz);
         Vector velocity = direction.clone();
         if (velocity.lengthSquared() != 0.0) {
             velocity.normalize().multiply(speed);
@@ -52,7 +67,7 @@ final class ArrowSpawn {
                     random.nextGaussian() * factor,
                     random.nextGaussian() * factor));
         }
-        String kind = type == EntityType.TRIDENT ? "minecraft:trident" : "minecraft:arrow";
+        String kind = kind(clazz);
         String reply = world.request("entity spawnarrow " + kind + " "
                 + location.getX() + " " + location.getY() + " " + location.getZ() + " "
                 + velocity.getX() + " " + velocity.getY() + " " + velocity.getZ()).trim();
@@ -69,7 +84,13 @@ final class ArrowSpawn {
         } catch (IllegalArgumentException e) {
             throw new IllegalStateException("chunkwake: spawnArrow " + kind + " uuid: " + f[1], e);
         }
-        Entity entity = NonMobImpl.wrap(world, Integer.parseInt(f[0]), kind, uuid, type);
+        Class<? extends Entity> implClass = type.getEntityClass();
+        if ((TippedArrow.class.isAssignableFrom(clazz)
+                || SpectralArrow.class.isAssignableFrom(clazz)) && clazz.isInterface()) {
+            implClass = clazz;
+        }
+        Entity entity = NonMobImpl.wrap(
+                world, Integer.parseInt(f[0]), kind, uuid, type, implClass);
         return (T) entity;
     }
 }

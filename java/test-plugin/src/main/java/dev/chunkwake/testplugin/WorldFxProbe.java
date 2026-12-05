@@ -6,6 +6,8 @@ import org.bukkit.World;
 import org.bukkit.entity.Arrow;
 import org.bukkit.entity.LightningStrike;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.SpectralArrow;
+import org.bukkit.entity.TippedArrow;
 import org.bukkit.entity.Trident;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -16,9 +18,9 @@ import org.bukkit.util.Vector;
 
 /**
  * Живая проба мировых эффектов: молния/молния-эффект, createExplosion с
- * сохранением и разрушением блоков, spawnArrow (стрела и трезубец).
- * Включается {@code CHUNKWAKE_WORLD_FX_PROBE}; отмена молнии —
- * {@code CHUNKWAKE_WORLD_FX_CANCEL}.
+ * сохранением и разрушением блоков, spawnArrow (стрела, спектральная,
+ * зельевая и трезубец). Включается {@code CHUNKWAKE_WORLD_FX_PROBE}; отмена
+ * молнии — {@code CHUNKWAKE_WORLD_FX_CANCEL}.
  */
 final class WorldFxProbe implements Listener {
     private final JavaPlugin plugin;
@@ -91,6 +93,22 @@ final class WorldFxProbe implements Listener {
                     + " uuid=" + trident.getUniqueId() + " found=" + tridentFound);
             check(tridentFound && !trident.isDead(), "spawnArrow-trident");
             trident.remove();
+
+            SpectralArrow spectral = world.spawnArrow(at.clone().add(0, 5, 3),
+                    new Vector(0, 0, -1), 1.0f, 0.0f, SpectralArrow.class);
+            boolean spectralFound = world.getEntity(spectral.getUniqueId()) != null;
+            plugin.getLogger().info("WORLDFX spectral type=" + spectral.getType()
+                    + " uuid=" + spectral.getUniqueId() + " found=" + spectralFound);
+            check(spectralFound && !spectral.isDead(), "spawnArrow-spectral");
+            spectral.remove();
+
+            TippedArrow tipped = world.spawnArrow(at.clone().add(0, 5, -3),
+                    new Vector(0, 0, 1), 1.0f, 0.0f, TippedArrow.class);
+            boolean tippedFound = world.getEntity(tipped.getUniqueId()) != null;
+            plugin.getLogger().info("WORLDFX tipped type=" + tipped.getType()
+                    + " uuid=" + tipped.getUniqueId() + " found=" + tippedFound);
+            check(tippedFound && !tipped.isDead(), "spawnArrow-tipped");
+            tipped.remove();
         } catch (Throwable t) {
             bad++;
             plugin.getLogger().log(java.util.logging.Level.WARNING, "WORLDFX error", t);

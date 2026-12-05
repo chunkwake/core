@@ -24,6 +24,7 @@ final class NonMobImpl {
     /** Виды, у которых есть серверный хелпер `summon_*` в Rust. */
     private static final EntityType[] DIRECT = {
         EntityType.ARROW,
+        EntityType.SPECTRAL_ARROW,
         EntityType.TRIDENT,
         EntityType.TNT,
         EntityType.EXPERIENCE_ORB,
@@ -52,12 +53,24 @@ final class NonMobImpl {
     private volatile boolean removed;
 
     private NonMobImpl(WorldImpl world, int id, String kind, UUID uuid, EntityType type) {
+        this(world, id, kind, uuid, type, apiClass(type, kind));
+    }
+
+    /** Java-интерфейс обёртки; у зельевой стрелы нет своего `EntityType`. */
+    private static Class<? extends Entity> apiClass(EntityType type, String kind) {
+        if ("minecraft:tipped_arrow".equals(kind)) {
+            return org.bukkit.entity.TippedArrow.class;
+        }
+        return type.getEntityClass();
+    }
+
+    private NonMobImpl(WorldImpl world, int id, String kind, UUID uuid, EntityType type,
+            Class<? extends Entity> cls) {
         this.world = world;
         this.id = id;
         this.kind = kind;
         this.uuid = uuid;
         this.type = type;
-        Class<? extends Entity> cls = type.getEntityClass();
         if (cls == null) {
             throw new UnsupportedOperationException("chunkwake: spawn " + type);
         }
@@ -146,6 +159,12 @@ final class NonMobImpl {
         return new NonMobImpl(world, id, kind, uuid, type).api;
     }
 
+    /** То же с явным Java-интерфейсом (у `TippedArrow` нет своего `EntityType`). */
+    static Entity wrap(WorldImpl world, int id, String kind, UUID uuid, EntityType type,
+            Class<? extends Entity> cls) {
+        return new NonMobImpl(world, id, kind, uuid, type, cls).api;
+    }
+
     /** Все поддерживаемые немобовые сущности мира, страницами до 7 КБ. */
     static List<Entity> all(WorldImpl world) {
         List<Entity> out = new ArrayList<>();
@@ -209,6 +228,10 @@ final class NonMobImpl {
     }
 
     private static EntityType byKind(String kind) {
+        // `TippedArrow` — вариант `arrow` без отдельного `EntityType`.
+        if ("minecraft:tipped_arrow".equals(kind)) {
+            return EntityType.ARROW;
+        }
         return BY_KEY.get(kind);
     }
 

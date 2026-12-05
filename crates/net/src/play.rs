@@ -9715,19 +9715,40 @@ impl PlayPlan {
         vetoed: &HashSet<i32>,
     ) -> Vec<usize> {
         let mut changed = Vec::new();
-        let near: Vec<i32> = self
+        let near: Vec<(i32, Option<chunkwake_protocol::inventory::Stack>)> = self
             .arrow_candidates(feet)
             .into_iter()
             .map(|(id, _)| id)
             .filter(|id| !vetoed.contains(id))
+            .map(|id| {
+                let pickup = self
+                    .sim()
+                    .arrows
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .and_then(|a| a.pickup_item);
+                (id, pickup)
+            })
             .collect();
-        let Some(item) = self.item_id("minecraft:arrow").filter(|_| !near.is_empty()) else {
+        let default = self.item_id("minecraft:arrow");
+        if default.is_none() && near.iter().all(|(_, stack)| stack.is_none()) {
             return changed;
-        };
+        }
         let mut taken = Vec::new();
-        for id in near {
+        for (id, pickup) in near {
+            let Some(stack) = pickup.or_else(|| {
+                default.map(|item| chunkwake_protocol::inventory::Stack {
+                    item,
+                    count: 1,
+                    damage: 0,
+                    extra: 0,
+                })
+            }) else {
+                continue;
+            };
             let mut trial = inv.clone();
-            let (slots, left) = trial.add(item, 1, 64);
+            let (slots, left) = trial.add_components(stack.item, 1, 64, stack.extra, stack.damage);
             if left > 0 || self.sim().arrows.lock().unwrap().remove(&id).is_none() {
                 continue;
             }
@@ -11190,15 +11211,48 @@ impl PlayPlan {
 
     /// `/summon minecraft:arrow`: стрела с заданной `Motion` (`SummonCommand`).
     pub(super) fn summon_arrow(&self, pos: [f64; 3], vel: [f64; 3]) -> Option<i32> {
+        self.summon_arrow_kind(pos, vel, "minecraft:arrow")
+    }
+
+    /// `World.spawnArrow`: обычная, спектральная или зельевая стрела.
+    pub(super) fn summon_arrow_kind(
+        &self,
+        pos: [f64; 3],
+        vel: [f64; 3],
+        kind: &'static str,
+    ) -> Option<i32> {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        self.sim()
-            .arrows
-            .lock()
-            .unwrap()
-            .insert(id, crate::arrows::Arrow::flight(pos, vel, false));
+        let mut arrow = crate::arrows::Arrow::flight(pos, vel, false);
+        arrow.entity = Some(kind);
+        arrow.pickup_item = match kind {
+            "minecraft:spectral_arrow" => self.item_id("minecraft:spectral_arrow").map(|item| {
+                chunkwake_protocol::inventory::Stack {
+                    item,
+                    count: 1,
+                    damage: 0,
+                    extra: 0,
+                }
+            }),
+            "minecraft:tipped_arrow" => self.item_id("minecraft:tipped_arrow").map(|item| {
+                let extra = self.with_potion(item, 0, "minecraft:water").unwrap_or(0);
+                chunkwake_protocol::inventory::Stack {
+                    item,
+                    count: 1,
+                    damage: 0,
+                    extra,
+                }
+            }),
+            _ => None,
+        };
+        self.sim().arrows.lock().unwrap().insert(id, arrow);
         self.mark_work();
         if let Some(packets) = self.arrow_spawn(id) {
-            let range = self.tracking_range(self.survival.arrow_entity_type);
+            let ty = *self
+                .survival
+                .entity_types
+                .get(kind)
+                .unwrap_or(&self.survival.arrow_entity_type);
+            let range = self.tracking_range(ty);
             self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
         }
         Some(id)
