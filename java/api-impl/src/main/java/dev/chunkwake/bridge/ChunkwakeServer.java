@@ -488,6 +488,7 @@ final class ChunkwakeServer {
         // `CraftServer.enablePlugins(POSTWORLD)`: `/help` — запасной, после плагинов.
         // Paper: LifecycleEvents.COMMANDS выполняются после onEnable всех
         // плагинов (Incendo Cloud ожидает именно этот порядок).
+        flushLifecycleTags();
         flushLifecycleCommands();
         commands.setFallbackCommands();
         help.rebuild(commands.getCommands());
@@ -1500,6 +1501,8 @@ final class ChunkwakeServer {
      */
     /** Отложенные обработчики {@code LifecycleEvents.COMMANDS}. */
     private final java.util.List<Runnable> pendingCommands = new java.util.ArrayList<>();
+    /** Отложенные обработчики {@code LifecycleEvents.TAGS}. */
+    private final java.util.List<Runnable> pendingTags = new java.util.ArrayList<>();
 
     void runLifecycleCommands(String owner, Object configuration, LifecycleEventHandler<?> handler) {
         // Paper запускает COMMANDS после onEnable всех плагинов; синхронный
@@ -1564,6 +1567,28 @@ final class ChunkwakeServer {
                 logger.log(Level.SEVERE, "lifecycle[" + owner + "]: caused by "
                         + cause.getClass().getName() + ": " + cause.getMessage(), cause);
             }
+        }
+    }
+
+    /** {@code TAGS}: post/pre-flatten по реестру после загрузки тегов паков. */
+    void runLifecycleTags(String owner, String phase, Object registry, LifecycleEventHandler<?> handler) {
+        pendingTags.add(() -> {
+            try {
+                callHandler(handler, Tags.event(phase, registry));
+            } catch (Throwable t) {
+                if (!Internals.report(logger, owner, "tag lifecycle", t)) {
+                    logger.log(Level.SEVERE, "lifecycle[" + owner + "]: tag event failed", t);
+                }
+            }
+        });
+    }
+
+    /** Выполняет отложенные TAGS-обработчики после включения всех плагинов. */
+    void flushLifecycleTags() {
+        java.util.List<Runnable> queued = new java.util.ArrayList<>(this.pendingTags);
+        this.pendingTags.clear();
+        for (Runnable runnable : queued) {
+            runnable.run();
         }
     }
 

@@ -9,6 +9,8 @@ import io.papermc.paper.datapack.DatapackSource;
 import io.papermc.paper.datapack.DiscoveredDatapack;
 import io.papermc.paper.plugin.configuration.PluginMeta;
 import io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent;
+import io.papermc.paper.tag.PostFlattenTagRegistrar;
+import io.papermc.paper.tag.PreFlattenTagRegistrar;
 import java.io.IOException;
 import java.io.Reader;
 import java.net.URI;
@@ -273,6 +275,186 @@ final class Tags {
     /** Событие {@code DATAPACK_DISCOVERY}. */
     record DiscoveryEvent(DatapackRegistrar registrar) implements ReloadableRegistrarEvent<DatapackRegistrar> {
         @Override public Cause cause() { return Cause.INITIAL; }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static ReloadableRegistrarEvent<?> event(String phase, Object registry) {
+        io.papermc.paper.registry.RegistryKey key =
+                (io.papermc.paper.registry.RegistryKey) registry;
+        if (phase.equals("pre_flatten")) {
+            return new PreEvent(new PreRegistrar(key));
+        }
+        return new PostEvent(new PostRegistrar(key));
+    }
+
+    static final class PostEvent<T> implements ReloadableRegistrarEvent<PostFlattenTagRegistrar<T>> {
+        private final PostFlattenTagRegistrar<T> registrar;
+        PostEvent(PostFlattenTagRegistrar<T> registrar) { this.registrar = registrar; }
+        @Override public PostFlattenTagRegistrar<T> registrar() { return registrar; }
+        @Override public Cause cause() { return Cause.INITIAL; }
+    }
+
+    static final class PreEvent<T> implements ReloadableRegistrarEvent<PreFlattenTagRegistrar<T>> {
+        private final PreFlattenTagRegistrar<T> registrar;
+        PreEvent(PreFlattenTagRegistrar<T> registrar) { this.registrar = registrar; }
+        @Override public PreFlattenTagRegistrar<T> registrar() { return registrar; }
+        @Override public Cause cause() { return Cause.INITIAL; }
+    }
+
+    private static String kind(io.papermc.paper.registry.RegistryKey<?> key) {
+        if (key == io.papermc.paper.registry.RegistryKey.BLOCK) return "block";
+        if (key == io.papermc.paper.registry.RegistryKey.ITEM) return "item";
+        if (key == io.papermc.paper.registry.RegistryKey.ENTITY_TYPE) return "entity_types";
+        if (key == io.papermc.paper.registry.RegistryKey.FLUID) return "fluid";
+        if (key == io.papermc.paper.registry.RegistryKey.GAME_EVENT) return "game_event";
+        return null;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static final class PostRegistrar<T> implements PostFlattenTagRegistrar<T> {
+        private final io.papermc.paper.registry.RegistryKey<T> registry;
+        private final String kind;
+
+        PostRegistrar(io.papermc.paper.registry.RegistryKey<T> registry) {
+            this.registry = registry;
+            this.kind = kind(registry);
+        }
+
+        private java.util.Map<String, PackTag> tags() {
+            return kind == null ? Map.of() : PACKS.getOrDefault(kind, Map.of());
+        }
+
+        @Override public io.papermc.paper.registry.RegistryKey<T> registryKey() { return registry; }
+
+        @Override public Map<io.papermc.paper.registry.tag.TagKey<T>,
+                java.util.Collection<io.papermc.paper.registry.TypedKey<T>>> getAllTags() {
+            Map<io.papermc.paper.registry.tag.TagKey<T>,
+                    java.util.Collection<io.papermc.paper.registry.TypedKey<T>>> out =
+                    new LinkedHashMap<>();
+            for (String name : tags().keySet()) {
+                io.papermc.paper.registry.tag.TagKey<T> tag =
+                        io.papermc.paper.registry.tag.TagKey.create(registry, name);
+                Set<String> ids = resolve(kind, name, new HashSet<>());
+                List<io.papermc.paper.registry.TypedKey<T>> values = new ArrayList<>();
+                if (ids != null) {
+                    for (String id : ids) {
+                        values.add(io.papermc.paper.registry.TypedKey.create(registry, id));
+                    }
+                }
+                out.put(tag, values);
+            }
+            return out;
+        }
+
+        @Override public boolean hasTag(io.papermc.paper.registry.tag.TagKey<T> tag) {
+            return tags().containsKey(tag.key().asString());
+        }
+
+        @Override public java.util.Collection<io.papermc.paper.registry.TypedKey<T>> getTag(
+                io.papermc.paper.registry.tag.TagKey<T> tag) {
+            var all = getAllTags();
+            return all.getOrDefault(tag, List.of());
+        }
+
+        @Override public void addToTag(io.papermc.paper.registry.tag.TagKey<T> tag,
+                java.util.Collection<io.papermc.paper.registry.TypedKey<T>> values) {
+            if (kind != null) {
+                merge(kind, tag.key().asString(), false, ids(values));
+            }
+        }
+
+        @Override public void setTag(io.papermc.paper.registry.tag.TagKey<T> tag,
+                java.util.Collection<io.papermc.paper.registry.TypedKey<T>> values) {
+            if (kind != null) {
+                merge(kind, tag.key().asString(), true, ids(values));
+            }
+        }
+
+        private static <T> List<String> ids(
+                java.util.Collection<io.papermc.paper.registry.TypedKey<T>> values) {
+            List<String> out = new ArrayList<>();
+            for (var value : values) {
+                out.add(value.key().asString());
+            }
+            return out;
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static final class PreRegistrar<T> implements PreFlattenTagRegistrar<T> {
+        private final io.papermc.paper.registry.RegistryKey<T> registry;
+        private final String kind;
+
+        PreRegistrar(io.papermc.paper.registry.RegistryKey<T> registry) {
+            this.registry = registry;
+            this.kind = kind(registry);
+        }
+
+        private java.util.Map<String, PackTag> tags() {
+            return kind == null ? Map.of() : PACKS.getOrDefault(kind, Map.of());
+        }
+
+        @Override public io.papermc.paper.registry.RegistryKey<T> registryKey() { return registry; }
+
+        @Override public Map<io.papermc.paper.registry.tag.TagKey<T>,
+                java.util.Collection<io.papermc.paper.tag.TagEntry<T>>> getAllTags() {
+            Map<io.papermc.paper.registry.tag.TagKey<T>,
+                    java.util.Collection<io.papermc.paper.tag.TagEntry<T>>> out =
+                    new LinkedHashMap<>();
+            for (var entry : tags().entrySet()) {
+                io.papermc.paper.registry.tag.TagKey<T> tag =
+                        io.papermc.paper.registry.tag.TagKey.create(registry, entry.getKey());
+                List<io.papermc.paper.tag.TagEntry<T>> values = new ArrayList<>();
+                for (String value : entry.getValue().values()) {
+                    values.add(value.startsWith("#")
+                            ? io.papermc.paper.tag.TagEntry.tagEntry(
+                                    io.papermc.paper.registry.tag.TagKey.create(
+                                            registry, value.substring(1)))
+                            : io.papermc.paper.tag.TagEntry.valueEntry(
+                                    io.papermc.paper.registry.TypedKey.create(registry, value)));
+                }
+                out.put(tag, values);
+            }
+            return out;
+        }
+
+        @Override public boolean hasTag(io.papermc.paper.registry.tag.TagKey<T> tag) {
+            return tags().containsKey(tag.key().asString());
+        }
+
+        @Override public List<io.papermc.paper.tag.TagEntry<T>> getTag(
+                io.papermc.paper.registry.tag.TagKey<T> tag) {
+            return new ArrayList<>(getAllTags().getOrDefault(tag, List.of()));
+        }
+
+        @Override public void addToTag(io.papermc.paper.registry.tag.TagKey<T> tag,
+                java.util.Collection<io.papermc.paper.tag.TagEntry<T>> values) {
+            if (kind != null) {
+                merge(kind, tag.key().asString(), false, entries(values));
+            }
+        }
+
+        @Override public void setTag(io.papermc.paper.registry.tag.TagKey<T> tag,
+                java.util.Collection<io.papermc.paper.tag.TagEntry<T>> values) {
+            if (kind != null) {
+                merge(kind, tag.key().asString(), true, entries(values));
+            }
+        }
+
+        private static <T> List<String> entries(
+                java.util.Collection<io.papermc.paper.tag.TagEntry<T>> values) {
+            List<String> out = new ArrayList<>();
+            for (var value : values) {
+                out.add((value.isTag() ? "#" : "") + value.key().asString());
+            }
+            return out;
+        }
+    }
+
+    private static void merge(String kind, String name, boolean replace, List<String> values) {
+        PACKS.computeIfAbsent(kind, k -> new ConcurrentHashMap<>())
+                .merge(name, new PackTag(replace, values), Tags::merge);
+        RESOLVED.clear();
     }
 
     private record SimpleTag<T extends Keyed>(NamespacedKey key, Set<T> values) implements Tag<T> {

@@ -24,11 +24,9 @@ import java.util.function.Supplier;
  * живёт в пакете paper-api ({@code io.papermc.paper.plugin.lifecycle.event.types})
  * и только делегирует сюда: здесь типы собираются без ограничений пакета.
  *
- * Диспетчеризации у нас нет — регистрация обработчика запоминается и проходит
- * без ошибки, но сам обработчик не вызывается: события бумажного жизненного
- * цикла (команды через {@code LifecycleEvents.COMMANDS}, теги) в Chunkwake не
- * наступают. Команды плагинов регистрируются обычным путём через
- * {@code plugin.yml}.
+ * Диспетчеризация: {@code COMMANDS} выполняются после включения плагинов,
+ * {@code DATAPACK_DISCOVERY} — сразу при регистрации, {@code TAGS}
+ * (pre/post-flatten) — после загрузки тегов датапаков.
  */
 public final class Lifecycle {
     /**
@@ -76,9 +74,19 @@ public final class Lifecycle {
             implements LifecycleEventType.Prioritizable<O, E>, Named {
 
         private final String name;
+        private final Object registry;
 
         Prioritized(String name) {
+            this(name, null);
+        }
+
+        Prioritized(String name, Object registry) {
             this.name = name;
+            this.registry = registry;
+        }
+
+        Object registry() {
+            return registry;
         }
 
         @Override
@@ -89,7 +97,7 @@ public final class Lifecycle {
         @Override
         public PrioritizedLifecycleEventHandlerConfiguration<O> newHandler(
                 LifecycleEventHandler<? super E> handler) {
-            return new PriorityConfig<>(name, handler);
+            return new PriorityConfig<>(name, handler, registry);
         }
 
         @Override
@@ -135,12 +143,22 @@ public final class Lifecycle {
 
         private final String name;
         private final LifecycleEventHandler<?> handler;
+        private final Object registry;
         private int priority;
         private boolean monitor;
 
         PriorityConfig(String name, LifecycleEventHandler<?> handler) {
+            this(name, handler, null);
+        }
+
+        PriorityConfig(String name, LifecycleEventHandler<?> handler, Object registry) {
             this.name = name;
             this.handler = handler;
+            this.registry = registry;
+        }
+
+        Object registry() {
+            return registry;
         }
 
         @Override
@@ -177,13 +195,13 @@ public final class Lifecycle {
         @Override
         public <T> LifecycleEventType.Prioritizable<BootstrapContext, ReloadableRegistrarEvent<PreFlattenTagRegistrar<T>>>
                 preFlatten(RegistryKey<T> key) {
-            return new Prioritized<>("pre_flatten");
+            return new Prioritized<>("pre_flatten", key);
         }
 
         @Override
         public <T> LifecycleEventType.Prioritizable<BootstrapContext, ReloadableRegistrarEvent<PostFlattenTagRegistrar<T>>>
                 postFlatten(RegistryKey<T> key) {
-            return new Prioritized<>("post_flatten");
+            return new Prioritized<>("post_flatten", key);
         }
     }
 
@@ -224,8 +242,13 @@ public final class Lifecycle {
         // события у нас не наступают. Каждому обработчику — своё событие:
         // раньше все получали регистратор команд и падали на приведении.
         String name = configuration instanceof Named n ? n.name() : "";
+        Object registry = configuration instanceof PriorityConfig<?> c ? c.registry() : null;
         if (name.equals("datapack_discovery")) {
             server.runLifecycleDatapacks(manager.ownerName(), handler);
+            return;
+        }
+        if (name.equals("pre_flatten") || name.equals("post_flatten")) {
+            server.runLifecycleTags(manager.ownerName(), name, registry, handler);
             return;
         }
         if (!name.equals("commands")) {
