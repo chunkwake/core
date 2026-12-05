@@ -123,6 +123,9 @@ final class ContainerStateImpl {
     public Inventory getInventory() { return inventory().api; }
     public Inventory getSnapshotInventory() { return inventory().api; }
     public Inventory getBlockInventory() { return inventory().api; }
+    public java.util.List<org.bukkit.entity.HumanEntity> getViewers() {
+        return inventory().getViewers();
+    }
 
     public Block getBlock() { return block; }
     public Material getType() { return material; }

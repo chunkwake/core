@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -309,7 +310,41 @@ final class ContainerInventory {
         return -1;
     }
 
-    public List<HumanEntity> getViewers() { return List.of(); }
+    public List<HumanEntity> getViewers() {
+        java.util.List<UUID> ids = viewers();
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        java.util.List<HumanEntity> out = new java.util.ArrayList<>();
+        for (org.bukkit.entity.Player player : block.getWorld().getPlayers()) {
+            if (ids.contains(player.getUniqueId())) {
+                out.add(player);
+            }
+        }
+        return out;
+    }
+
+    /** UUID игроков, у которых открыто окно этого блока. */
+    private java.util.List<UUID> viewers() {
+        String data = request("container viewers " + pos());
+        if (data.isBlank()) {
+            return java.util.List.of();
+        }
+        java.util.List<UUID> out = new java.util.ArrayList<>();
+        for (String line : data.split("\n")) {
+            String text = line.trim();
+            if (text.isEmpty()) {
+                continue;
+            }
+            try {
+                out.add(UUID.fromString(text));
+            } catch (IllegalArgumentException ignored) {
+                // битый ответ моста — просто пропускаем
+            }
+        }
+        return out;
+    }
+
     public int close() { return 0; }
 
     public java.util.ListIterator<ItemStack> iterator() {

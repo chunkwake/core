@@ -2317,6 +2317,8 @@ pub(crate) struct DimSim {
     entity_new: Mutex<FastSet<(i32, i32)>>,
     /// Кто смотрит сундук или бочку: крышка открыта, пока список не пуст.
     open_blocks: Mutex<FastMap<[i32; 3], Vec<Uuid>>>,
+    /// Ревизия содержимого контейнера: открытые окна догоняют её тиком.
+    container_revisions: Mutex<FastMap<[i32; 3], u64>>,
     /// Состав, для которого посчитан `simulated`: радиус и чанки игроков.
     /// Пока он тот же, набор не пересобирается.
     simulated_key: Mutex<Option<SimulatedKey>>,
@@ -2697,6 +2699,8 @@ struct Window {
     crafter: [i32; 10],
     /// Торговля жителя: кто и выбранная сделка.
     merchant: Option<villagers::MerchantWindow>,
+    /// Последняя учтённая ревизия block entity.
+    revision: u64,
 }
 
 impl Window {
@@ -3092,6 +3096,23 @@ fn update_container_viewers(
         out.push((pos, n));
     }
     out
+}
+
+/// Увеличивает ревизию всех частей контейнера (двойной сундук — две).
+fn bump_container_revisions(map: &mut FastMap<[i32; 3], u64>, positions: &[[i32; 3]]) {
+    for &pos in positions {
+        *map.entry(pos).or_default() += 1;
+    }
+}
+
+/// Максимальная ревизия среди частей; `0` — контейнер ещё не меняли из API.
+fn container_revision_of(map: &FastMap<[i32; 3], u64>, positions: &[[i32; 3]]) -> u64 {
+    positions
+        .iter()
+        .filter_map(|pos| map.get(pos))
+        .copied()
+        .max()
+        .unwrap_or(0)
 }
 
 /// Слотов в контейнере: воронка 5, раздатчик и выбрасыватель 9, сундук и бочка 27.
@@ -16018,7 +16039,7 @@ impl PlayPlan {
                                 self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
                                 next_window = next_window % 100 + 1;
                                 let pos = plugin_pos(pid);
-                                let mut w = Window { id: next_window, kind: Kind::Chest(size), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None };
+                                let mut w = Window { id: next_window, kind: Kind::Chest(size), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0 };
                                 w.slots = self.window_slots(&w);
                                 let title = serde_json::from_str(&title).unwrap_or_else(|_| serde_json::json!({"translate": "container.chest"}));
                                 conn.send(&chunkwake_protocol::inventory::open_screen(ids.open_screen, w.id, menu, &title)).await?;
@@ -16258,6 +16279,16 @@ impl PlayPlan {
                 }
                 _ = food_ticker.tick() => {
                     game_ticks += 1;
+                    // Плагин мог изменить block entity через `Container.getInventory()`:
+                    // открытое окно догоняет ревизию, не дожидаясь клика.
+                    if let Some(w) = window.as_mut() {
+                        let revision = self.container_revision(&w.positions());
+                        if revision > w.revision {
+                            w.slots = self.window_slots(w);
+                            w.revision = revision;
+                            self.send_window(conn, &mut state.inv, Some(&*w), w.id).await?;
+                        }
+                    }
                     state.vitals.tick_attack(state.inv.held().map(|s| s.item));
                     // `ServerPlayer.updateUsingItem`: триггер каждый тик, пока
                     // предмет используется: труба, лук/арбалет, еда, зелья,
@@ -17622,7 +17653,7 @@ impl PlayPlan {
                                 vpos[1].floor() as i32,
                                 vpos[2].floor() as i32,
                             ];
-                            let mut w = Window { id: next_window, kind: Kind::Merchant, pos, second: None, slots: vec![None; 3], data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: Some(villagers::MerchantWindow { villager: it.entity, selected: None }) };
+                            let mut w = Window { id: next_window, kind: Kind::Merchant, pos, second: None, slots: vec![None; 3], data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: Some(villagers::MerchantWindow { villager: it.entity, selected: None }), revision: 0 };
                             let menu = self.survival.menu_merchant;
                             let title = self.villager_title(it.entity);
                             if !self.inventory_open_allowed(uuid, &mut w, &title).await {
@@ -17671,7 +17702,7 @@ impl PlayPlan {
                                     next_window = next_window % 100 + 1;
                                     let menu = if size == 5 { self.survival.menu_hopper } else { self.survival.menu_chest };
                                     let pos = cart_pos(it.entity);
-                                    let mut w = Window { id: next_window, kind: Kind::Chest(size), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None };
+                                    let mut w = Window { id: next_window, kind: Kind::Chest(size), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0 };
                                     w.slots = self.window_slots(&w);
                                     if !self.inventory_open_allowed(uuid, &mut w, &title).await {
                                         continue;
@@ -17792,7 +17823,7 @@ impl PlayPlan {
                                     self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
                                     next_window = next_window % 100 + 1;
                                     let pos = boat_pos(it.entity);
-                                    let mut w = Window { id: next_window, kind: Kind::Chest(size), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None };
+                                    let mut w = Window { id: next_window, kind: Kind::Chest(size), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0 };
                                     w.slots = self.window_slots(&w);
                                     if !self.inventory_open_allowed(uuid, &mut w, &title).await {
                                         continue;
@@ -17840,7 +17871,7 @@ impl PlayPlan {
                                         let columns = self.mob_mount_columns(it.entity);
                                         let pos = mount_pos(it.entity);
                                         let title = self.mob_mount_title(it.entity);
-                                        let mut w = Window { id: next_window, kind: Kind::Mount(columns), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None };
+                                        let mut w = Window { id: next_window, kind: Kind::Mount(columns), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0 };
                                         w.slots = self.window_slots(&w);
                                         if !self.inventory_open_allowed(uuid, &mut w, &title).await {
                                             continue;
@@ -19683,7 +19714,7 @@ impl PlayPlan {
                                 _ if clicked.ends_with("shulker_box") => (self.survival.menu_chest, "container.shulkerBox"),
                                 _ => (self.survival.menu_chest, "container.chest"),
                             };
-                            let mut w = Window { id: next_window, kind, pos, second, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None };
+                            let mut w = Window { id: next_window, kind, pos, second, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0 };
                             if kind == Kind::EnderChest {
                                 if state.ender.len() < survival::ENDER_SLOTS {
                                     state.ender.resize(survival::ENDER_SLOTS, None);
@@ -22299,7 +22330,29 @@ impl PlayPlan {
         add: bool,
     ) -> Vec<([i32; 3], usize)> {
         let mut map = self.sim().open_blocks.lock().unwrap();
-        update_container_viewers(&mut map, uuid, positions, add)
+        let closed = update_container_viewers(&mut map, uuid, positions, add);
+        drop(map);
+        if !add {
+            let mut revisions = self.sim().container_revisions.lock().unwrap();
+            for (pos, viewers) in &closed {
+                if *viewers == 0 {
+                    revisions.remove(pos);
+                }
+            }
+        }
+        closed
+    }
+
+    /// Помечает содержимое контейнера изменённым: открытые окна догонят
+    /// ревизию на следующем тике.
+    fn bump_container(&self, positions: &[[i32; 3]]) {
+        let mut revisions = self.sim().container_revisions.lock().unwrap();
+        bump_container_revisions(&mut revisions, positions);
+    }
+
+    fn container_revision(&self, positions: &[[i32; 3]]) -> u64 {
+        let revisions = self.sim().container_revisions.lock().unwrap();
+        container_revision_of(&revisions, positions)
     }
 
     /// Крышка сундука — `block_event`, бочка — свойство `open`.
@@ -28326,6 +28379,7 @@ impl PlayPlan {
                 return false;
             }
             self.set_furnace_slots(pos, [slots[0], slots[1], slots[2]], Uuid::nil());
+            self.bump_container(&self.container_positions(pos));
             return true;
         }
         if name == "minecraft:brewing_stand" {
@@ -28337,6 +28391,7 @@ impl PlayPlan {
                 [slots[0], slots[1], slots[2], slots[3], slots[4]],
                 Uuid::nil(),
             );
+            self.bump_container(&self.container_positions(pos));
             return true;
         }
         let positions = self.container_positions(pos);
@@ -28350,6 +28405,7 @@ impl PlayPlan {
         for (i, &part) in positions.iter().enumerate() {
             self.save_container(part, &slots[i * per..(i + 1) * per]);
         }
+        self.bump_container(&positions);
         true
     }
 
@@ -28379,6 +28435,24 @@ impl PlayPlan {
                     out.push_str(&self.slot_line(slot));
                 }
                 out
+            }
+            "viewers" => {
+                let Some((pos, _)) = split_pos(rest) else {
+                    return String::new();
+                };
+                self.sim()
+                    .open_blocks
+                    .lock()
+                    .unwrap()
+                    .get(&pos)
+                    .map(|viewers| {
+                        viewers
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default()
             }
             "get" => {
                 let Some((pos, tail)) = split_pos(rest) else {
@@ -30580,12 +30654,12 @@ mod tests {
         CHEST_SINGLE, CUSTOM_FIRST, ChestState, ClientLoading, DimSpec, Dimension,
         DynamicFactoryFn, DynamicGen, FastMap, GameModeChange, LOAD_GATED_PACKETS,
         acknowledge_player_save, add_banner_pattern, apply_inventory_open_reply,
-        block_entity_data_nbt, brush_progress, chiseled_shelf_slot, chunks_around,
-        command_block_signal, container_entity, container_size, creaking_heart_signal,
-        create_dynamic_world, derived_seed, dominant_axis, dragon_fight_nbt, dynamic_world_args,
-        end_crystal_positions, entity_uuid, game_mode_change, in_view, lectern_page_request,
-        parse_dragon_fight, poi_kind_changed, shelf_analog_signal, shelf_slot,
-        update_container_viewers, within_pick_range,
+        block_entity_data_nbt, brush_progress, bump_container_revisions, chiseled_shelf_slot,
+        chunks_around, command_block_signal, container_entity, container_revision_of,
+        container_size, creaking_heart_signal, create_dynamic_world, derived_seed, dominant_axis,
+        dragon_fight_nbt, dynamic_world_args, end_crystal_positions, entity_uuid, game_mode_change,
+        in_view, lectern_page_request, parse_dragon_fight, poi_kind_changed, shelf_analog_signal,
+        shelf_slot, update_container_viewers, within_pick_range,
     };
     use crate::survival::PlayerState;
     use chunkwake_protocol::inventory::Stack;
@@ -31094,6 +31168,19 @@ mod tests {
             vec![(halves[0], 0), (halves[1], 0)]
         );
         assert!(map.is_empty());
+    }
+
+    #[test]
+    fn container_revision_tracks_all_halves() {
+        let mut revisions = FastMap::default();
+        let halves = [[2, 64, 3], [3, 64, 3]];
+        assert_eq!(container_revision_of(&revisions, &halves), 0);
+        bump_container_revisions(&mut revisions, &halves[..1]);
+        assert_eq!(container_revision_of(&revisions, &halves), 1);
+        bump_container_revisions(&mut revisions, &halves[1..]);
+        assert_eq!(container_revision_of(&revisions, &halves), 1);
+        bump_container_revisions(&mut revisions, &halves);
+        assert_eq!(container_revision_of(&revisions, &halves), 2);
     }
 
     #[test]
