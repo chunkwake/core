@@ -163,8 +163,11 @@ impl PlayPlan {
                 let Some(arrow) = arrows.get(&id) else {
                     return String::new();
                 };
+                if let Some([x, y, z]) = arrow.owner_block {
+                    return format!("b {x} {y} {z}");
+                }
                 arrow.owner.map_or_else(String::new, |owner| {
-                    format!("{owner} {}", u8::from(arrow.left_owner))
+                    format!("e {owner} {}", u8::from(arrow.left_owner))
                 })
             }
             Some("setshooter") => {
@@ -186,7 +189,26 @@ impl PlayPlan {
                     return "0".into();
                 };
                 arrow.owner = owner;
+                arrow.owner_block = None;
                 arrow.left_owner = owner.is_none();
+                "1".into()
+            }
+            Some("setshooterblock") => {
+                let (Some(id), Some(x), Some(y), Some(z)) = (
+                    f.get(1).and_then(|v| v.parse::<i32>().ok()),
+                    f.get(2).and_then(|v| v.parse::<i32>().ok()),
+                    f.get(3).and_then(|v| v.parse::<i32>().ok()),
+                    f.get(4).and_then(|v| v.parse::<i32>().ok()),
+                ) else {
+                    return "0".into();
+                };
+                let mut arrows = self.sim().arrows.lock().unwrap();
+                let Some(arrow) = arrows.get_mut(&id) else {
+                    return "0".into();
+                };
+                arrow.owner = None;
+                arrow.owner_block = Some([x, y, z]);
+                arrow.left_owner = true;
                 "1".into()
             }
             Some("setleftshooter") => {
@@ -201,6 +223,33 @@ impl PlayPlan {
                     return "0".into();
                 };
                 arrow.left_owner = left == "1";
+                "1".into()
+            }
+            Some("shot") => {
+                let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
+                    return String::new();
+                };
+                self.sim()
+                    .arrows
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .map_or_else(String::new, |arrow| {
+                        u8::from(arrow.has_been_shot).to_string()
+                    })
+            }
+            Some("setshot") => {
+                let (Some(id), Some(shot)) = (
+                    f.get(1).and_then(|v| v.parse::<i32>().ok()),
+                    f.get(2).copied(),
+                ) else {
+                    return "0".into();
+                };
+                let mut arrows = self.sim().arrows.lock().unwrap();
+                let Some(arrow) = arrows.get_mut(&id) else {
+                    return "0".into();
+                };
+                arrow.has_been_shot = shot == "1";
                 "1".into()
             }
             Some("xp") => {

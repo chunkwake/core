@@ -11457,9 +11457,10 @@ impl PlayPlan {
         Some(id)
     }
 
-    fn launch(&self, entity_type: i32, arrow: crate::arrows::Arrow) {
+    fn launch(&self, entity_type: i32, mut arrow: crate::arrows::Arrow) {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let pos = arrow.pos;
+        arrow.has_been_shot = true;
         self.sim().arrows.lock().unwrap().insert(id, arrow);
         // `Projectile.tick` посылает `PROJECTILE_SHOOT` один раз перед первым движением.
         self.emit_vibration(pos, "minecraft:projectile_shoot");

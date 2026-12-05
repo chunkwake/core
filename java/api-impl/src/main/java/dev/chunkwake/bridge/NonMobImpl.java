@@ -316,19 +316,43 @@ final class NonMobImpl {
             return null;
         }
         try {
-            return Bridge.server.getPlayer(UUID.fromString(f[0]));
+            if (f[0].equals("e") && f.length >= 2) {
+                Entity owner = Bridge.server.getEntity(UUID.fromString(f[1]));
+                return owner instanceof org.bukkit.projectiles.ProjectileSource source
+                        ? source : null;
+            }
+            if (f[0].equals("b") && f.length >= 4) {
+                return blockSource(Integer.parseInt(f[1]), Integer.parseInt(f[2]),
+                        Integer.parseInt(f[3]));
+            }
         } catch (IllegalArgumentException e) {
             return null;
         }
+        return null;
+    }
+
+    private org.bukkit.projectiles.BlockProjectileSource blockSource(int x, int y, int z) {
+        Object impl = new Object() {
+            public org.bukkit.block.Block getBlock() {
+                return world.getBlockAt(x, y, z);
+            }
+
+            @Override
+            public String toString() {
+                return "BlockProjectileSource{" + x + "," + y + "," + z + "}";
+            }
+        };
+        return (org.bukkit.projectiles.BlockProjectileSource) Stub.of(
+                org.bukkit.projectiles.BlockProjectileSource.class, impl);
     }
 
     public java.util.UUID getOwnerUniqueId() {
         String[] f = shooter();
-        if (f.length < 1 || f[0].isEmpty()) {
+        if (f.length < 2 || !f[0].equals("e")) {
             return null;
         }
         try {
-            return UUID.fromString(f[0]);
+            return UUID.fromString(f[1]);
         } catch (IllegalArgumentException e) {
             return null;
         }
@@ -339,8 +363,14 @@ final class NonMobImpl {
             world.request("entity setshooter " + id + " -");
             return;
         }
-        if (source instanceof org.bukkit.entity.Player player) {
-            world.request("entity setshooter " + id + " " + player.getUniqueId());
+        if (source instanceof org.bukkit.projectiles.BlockProjectileSource block) {
+            org.bukkit.block.Block at = block.getBlock();
+            world.request("entity setshooterblock " + id + " "
+                    + at.getX() + " " + at.getY() + " " + at.getZ());
+            return;
+        }
+        if (source instanceof org.bukkit.entity.Entity entity) {
+            world.request("entity setshooter " + id + " " + entity.getUniqueId());
             return;
         }
         throw new IllegalArgumentException("chunkwake: unsupported shooter " + source);
@@ -348,7 +378,8 @@ final class NonMobImpl {
 
     public boolean hasLeftShooter() {
         String[] f = shooter();
-        return f.length >= 2 && f[1].equals("1");
+        return f.length >= 3 && f[0].equals("e") && f[2].equals("1")
+                || f.length >= 1 && f[0].equals("b");
     }
 
     public void setHasLeftShooter(boolean left) {
@@ -357,8 +388,12 @@ final class NonMobImpl {
 
     public boolean doesBounce() { return false; }
     public void setBounce(boolean bounce) {}
-    public boolean hasBeenShot() { return true; }
-    public void setHasBeenShot(boolean shot) {}
+    public boolean hasBeenShot() {
+        return "1".equals(world.request("entity shot " + id).trim());
+    }
+    public void setHasBeenShot(boolean shot) {
+        world.request("entity setshot " + id + " " + (shot ? "1" : "0"));
+    }
     public boolean canHitEntity(Entity entity) { return true; }
     public void hitEntity(Entity entity) {}
     public void hitEntity(Entity entity, org.bukkit.util.Vector velocity) {}

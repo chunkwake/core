@@ -104,6 +104,10 @@ pub struct Arrow {
     /// Что останется в мире/инвентаре после подбора (`pickupItemStack`).
     /// `None` — обычная стрела.
     pub pickup_item: Option<Stack>,
+    /// Блок-источник (раздатчик), если стрелу выпустил не Entity.
+    pub owner_block: Option<[i32; 3]>,
+    /// `AbstractArrow.hasBeenShot`: `/summon` даёт `false`, выстрел — `true`.
+    pub has_been_shot: bool,
 }
 
 impl Arrow {
@@ -174,6 +178,8 @@ impl Arrow {
             firework_item: None,
             entity: None,
             pickup_item: None,
+            owner_block: None,
+            has_been_shot: false,
         }
     }
 }
