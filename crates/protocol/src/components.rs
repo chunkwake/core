@@ -90,6 +90,10 @@ pub struct Extra {
     pub glint_override: Option<bool>,
     /// `minecraft:potion_contents.potion`: id в реестре зелий.
     pub potion: Option<i32>,
+    /// `minecraft:potion_contents.custom_effects`: свои эффекты зелья.
+    pub potion_effects: Vec<PotionEffect>,
+    /// `minecraft:potion_contents.custom_color`: RGB, если задан вручную.
+    pub potion_color: Option<i32>,
     /// `minecraft:fireworks`: длительность полёта и взрывы.
     pub fireworks: Option<Fireworks>,
     /// `minecraft:instrument`: id инструмента (MusicInstrumentMeta).
@@ -125,6 +129,18 @@ pub struct Explosion {
     pub fade: Vec<i32>,
     pub trail: bool,
     pub twinkle: bool,
+}
+
+/// Свой эффект зелья (`MobEffectInstance` в `potion_contents`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PotionEffect {
+    /// Сетевой id эффекта в реестре `mob_effect`.
+    pub effect: i32,
+    pub amplifier: i32,
+    pub duration: i32,
+    pub ambient: bool,
+    pub show_particles: bool,
+    pub show_icon: bool,
 }
 
 pub type Filterable = (String, Option<String>);
@@ -200,6 +216,8 @@ impl Extra {
             && !self.hide_tooltip
             && self.glint_override.is_none()
             && self.potion.is_none()
+            && self.potion_effects.is_empty()
+            && self.potion_color.is_none()
             && self.fireworks.is_none()
             && self.instrument.is_none()
             && self.custom_model_data.is_none()
@@ -348,6 +366,23 @@ pub fn potion_name(id: i32) -> Option<&'static str> {
 
 pub fn potion_id(name: &str) -> Option<i32> {
     Some(POTION_NAMES.get()?.iter().position(|n| n == name)? as i32)
+}
+
+static EFFECT_NAMES: OnceLock<Vec<String>> = OnceLock::new();
+
+pub fn set_effects(names: Vec<String>) {
+    let _ = EFFECT_NAMES.set(names);
+}
+
+pub fn effect_name(id: i32) -> Option<&'static str> {
+    EFFECT_NAMES
+        .get()?
+        .get(id.max(0) as usize)
+        .map(String::as_str)
+}
+
+pub fn effect_id(name: &str) -> Option<i32> {
+    Some(EFFECT_NAMES.get()?.iter().position(|n| n == name)? as i32)
 }
 
 /// `minecraft:fireworks` ракеты из сырого патча: `(flight_duration, число

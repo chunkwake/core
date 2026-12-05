@@ -109,6 +109,25 @@ class LegacyItemMetaTest {
     }
 
     @Test
+    void potionEffectsAndColorRoundTripInMetaData() {
+        StackImpl.Data data = StackImpl.Data.parse(
+                "{\"potion_effects\":[{\"effect\":\"minecraft:speed\",\"amplifier\":1,"
+                + "\"duration\":200,\"ambient\":false,\"particles\":true,\"icon\":true}],"
+                + "\"potion_color\":1193046}");
+        String json = data.json();
+        assertTrue(json.contains("\"potion_effects\""), json);
+        assertTrue(json.contains("\"effect\":\"minecraft:speed\""), json);
+        assertTrue(json.contains("\"potion_color\":1193046"), json);
+        StackImpl.Data back = StackImpl.Data.parse(json);
+        assertEquals(data, back);
+        assertEquals(1, back.potionEffects.size());
+        assertEquals("minecraft:speed", back.potionEffects.get(0).effect());
+        assertEquals(1, back.potionEffects.get(0).amplifier());
+        assertEquals(200, back.potionEffects.get(0).duration());
+        assertEquals(Integer.valueOf(0x123456), back.potionColor);
+    }
+
+    @Test
     void mapIdRoundTripsThroughBridge() {
         StackImpl map = new StackImpl(Material.FILLED_MAP, 1);
         MapMeta mapMeta = (MapMeta) map.getItemMeta();

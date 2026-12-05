@@ -171,9 +171,35 @@ pub fn named_nbt(
             Tag::Byte(i8::from(v)),
         );
     }
-    if let Some(name) = e.potion.and_then(components::potion_name) {
+    if e.potion.is_some() || !e.potion_effects.is_empty() || e.potion_color.is_some() {
         let mut contents = Compound::new();
-        contents.insert("potion".into(), Tag::String(name.to_owned()));
+        if let Some(name) = e.potion.and_then(components::potion_name) {
+            contents.insert("potion".into(), Tag::String(name.to_owned()));
+        }
+        if let Some(color) = e.potion_color {
+            contents.insert("custom_color".into(), Tag::Int(color));
+        }
+        if !e.potion_effects.is_empty() {
+            let effects = e
+                .potion_effects
+                .iter()
+                .filter_map(|effect| {
+                    let id = components::effect_name(effect.effect)?;
+                    let mut c = Compound::new();
+                    c.insert("id".into(), Tag::String(id.to_owned()));
+                    c.insert("amplifier".into(), Tag::Byte(effect.amplifier as i8));
+                    c.insert("duration".into(), Tag::Int(effect.duration));
+                    c.insert("ambient".into(), Tag::Byte(i8::from(effect.ambient)));
+                    c.insert(
+                        "show_particles".into(),
+                        Tag::Byte(i8::from(effect.show_particles)),
+                    );
+                    c.insert("show_icon".into(), Tag::Byte(i8::from(effect.show_icon)));
+                    Some(Tag::Compound(c))
+                })
+                .collect();
+            contents.insert("custom_effects".into(), Tag::List(effects));
+        }
         comps.insert("minecraft:potion_contents".into(), Tag::Compound(contents));
     }
     if let Some(fw) = &e.fireworks {
@@ -429,12 +455,48 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
             .get("minecraft:enchantment_glint_override")
             .and_then(Tag::as_i64)
             .map(|v| v != 0);
-        e.potion = m
+        let potion_contents = m
             .get("minecraft:potion_contents")
-            .and_then(Tag::as_compound)
+            .and_then(Tag::as_compound);
+        e.potion = potion_contents
             .and_then(|c| c.get("potion"))
             .and_then(Tag::as_str)
             .and_then(components::potion_id);
+        e.potion_color = potion_contents
+            .and_then(|c| c.get("custom_color"))
+            .and_then(Tag::as_i64)
+            .map(|v| v as i32);
+        e.potion_effects = potion_contents
+            .and_then(|c| c.get("custom_effects"))
+            .and_then(Tag::as_list)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Tag::as_compound)
+                    .filter_map(|c| {
+                        Some(components::PotionEffect {
+                            effect: c
+                                .get("id")
+                                .and_then(Tag::as_str)
+                                .and_then(components::effect_id)?,
+                            amplifier: c.get("amplifier").and_then(Tag::as_i64).unwrap_or(0) as i32,
+                            duration: c.get("duration").and_then(Tag::as_i64).unwrap_or(0) as i32,
+                            ambient: c
+                                .get("ambient")
+                                .and_then(Tag::as_i64)
+                                .is_some_and(|v| v != 0),
+                            show_particles: c
+                                .get("show_particles")
+                                .and_then(Tag::as_i64)
+                                .is_some_and(|v| v != 0),
+                            show_icon: c
+                                .get("show_icon")
+                                .and_then(Tag::as_i64)
+                                .is_some_and(|v| v != 0),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         e.fireworks = m
             .get("minecraft:fireworks")
             .and_then(Tag::as_compound)
@@ -813,6 +875,26 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if let Some(name) = e.potion.and_then(components::potion_name) {
         j.insert("potion".into(), Value::from(name));
     }
+    if let Some(color) = e.potion_color {
+        j.insert("potion_color".into(), Value::from(color));
+    }
+    if !e.potion_effects.is_empty() {
+        let effects: Vec<Value> = e
+            .potion_effects
+            .iter()
+            .filter_map(|effect| {
+                Some(serde_json::json!({
+                    "effect": components::effect_name(effect.effect)?,
+                    "amplifier": effect.amplifier,
+                    "duration": effect.duration,
+                    "ambient": effect.ambient,
+                    "particles": effect.show_particles,
+                    "icon": effect.show_icon,
+                }))
+            })
+            .collect();
+        j.insert("potion_effects".into(), Value::Array(effects));
+    }
     if let Some(fw) = &e.fireworks {
         let explosions: Vec<Value> = fw
             .explosions
@@ -992,6 +1074,39 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
             .get("potion")
             .and_then(Value::as_str)
             .and_then(components::potion_id);
+        e.potion_color = j
+            .get("potion_color")
+            .and_then(Value::as_i64)
+            .map(|v| v as i32);
+        e.potion_effects = j
+            .get("potion_effects")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|effect| {
+                        Some(components::PotionEffect {
+                            effect: effect
+                                .get("effect")
+                                .and_then(Value::as_str)
+                                .and_then(components::effect_id)?,
+                            amplifier: effect.get("amplifier").and_then(Value::as_i64).unwrap_or(0)
+                                as i32,
+                            duration: effect.get("duration").and_then(Value::as_i64).unwrap_or(0)
+                                as i32,
+                            ambient: effect
+                                .get("ambient")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            show_particles: effect
+                                .get("particles")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true),
+                            show_icon: effect.get("icon").and_then(Value::as_bool).unwrap_or(true),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         e.fireworks = j.get("fireworks").map(|fw| components::Fireworks {
             flight: fw.get("flight").and_then(Value::as_i64).unwrap_or(0) as i32,
             explosions: fw
@@ -1618,6 +1733,64 @@ mod tests {
     }
 
     #[test]
+    fn potion_custom_effects_round_trip_nbt_and_line() {
+        components::set_effects(vec!["minecraft:speed".into(), "minecraft:poison".into()]);
+        components::set_potions(vec!["minecraft:water".into()]);
+        let stack = Stack {
+            extra: components::intern(Extra {
+                potion: Some(0),
+                potion_effects: vec![
+                    components::PotionEffect {
+                        effect: 0,
+                        amplifier: 1,
+                        duration: 200,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                    },
+                    components::PotionEffect {
+                        effect: 1,
+                        amplifier: 0,
+                        duration: 60,
+                        ambient: true,
+                        show_particles: false,
+                        show_icon: true,
+                    },
+                ],
+                potion_color: Some(0x12_34_56),
+                ..Default::default()
+            }),
+            ..Stack::new(7, 1)
+        };
+        let id = |n: &str| (n == "minecraft:potion").then_some(7);
+        let nbt = to_nbt(stack, "minecraft:potion").unwrap();
+        let comps = nbt.get("components").and_then(Tag::as_compound).unwrap();
+        let contents = comps
+            .get("minecraft:potion_contents")
+            .and_then(Tag::as_compound)
+            .unwrap();
+        assert_eq!(
+            contents.get("custom_color").and_then(Tag::as_i64),
+            Some(0x12_34_56)
+        );
+        let effects = contents
+            .get("custom_effects")
+            .and_then(Tag::as_list)
+            .unwrap();
+        assert_eq!(effects.len(), 2);
+        assert_eq!(
+            effects[0]
+                .as_compound()
+                .and_then(|c| c.get("id"))
+                .and_then(Tag::as_str),
+            Some("minecraft:speed")
+        );
+        assert_eq!(from_nbt(&nbt, id).unwrap(), stack);
+        let line = to_line(stack, "minecraft:potion");
+        assert_eq!(from_line(&line, id).unwrap(), stack);
+    }
+
+    #[test]
     fn container_contents_survive_nbt() {
         let names = |id: i32| {
             Some(
@@ -1684,6 +1857,8 @@ mod tests {
             hide_tooltip: true,
             glint_override: Some(false),
             potion: Some(0),
+            potion_effects: Vec::new(),
+            potion_color: None,
             instrument: Some(0),
             fireworks: Some(components::Fireworks {
                 flight: 2,

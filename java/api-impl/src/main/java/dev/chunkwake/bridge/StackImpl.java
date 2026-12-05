@@ -365,6 +365,14 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
         Boolean glintOverride;
         /** potion_contents.potion: ключ зелья. */
         String potion;
+        /** potion_contents.custom_effects: свои эффекты. */
+        final List<EffectData> potionEffects = new ArrayList<>();
+        /** potion_contents.custom_color: RGB. */
+        Integer potionColor;
+
+        record EffectData(String effect, int amplifier, int duration,
+                boolean ambient, boolean particles, boolean icon) {
+        }
         /** fireworks: длительность полёта и взрывы. */
         Integer fireworkFlight;
         final List<Shot> fireworkShots = new ArrayList<>();
@@ -396,7 +404,8 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                     && !hideTooltip && glintOverride == null
                     && potion == null && fireworkFlight == null && fireworkShots.isEmpty()
                     && instrument == null && customModelData == null && !unbreakable
-                    && bannerPatterns.isEmpty() && mapId == null;
+                    && bannerPatterns.isEmpty() && mapId == null
+                    && potionEffects.isEmpty() && potionColor == null;
         }
 
         Data copy() {
@@ -414,6 +423,8 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             d.hideTooltip = hideTooltip;
             d.glintOverride = glintOverride;
             d.potion = potion;
+            d.potionEffects.addAll(potionEffects);
+            d.potionColor = potionColor;
             d.fireworkFlight = fireworkFlight;
             d.fireworkShots.addAll(fireworkShots);
             d.instrument = instrument;
@@ -477,6 +488,21 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             if (j.has("hide_tooltip")) d.hideTooltip = j.get("hide_tooltip").getAsBoolean();
             if (j.has("glint_override")) d.glintOverride = j.get("glint_override").getAsBoolean();
             if (j.has("potion")) d.potion = j.get("potion").getAsString();
+            if (j.has("potion_color")) d.potionColor = j.get("potion_color").getAsInt();
+            if (j.has("potion_effects")) {
+                for (JsonElement effect : j.getAsJsonArray("potion_effects")) {
+                    JsonObject o = effect.getAsJsonObject();
+                    if (o.has("effect")) {
+                        d.potionEffects.add(new Data.EffectData(
+                                o.get("effect").getAsString(),
+                                o.has("amplifier") ? o.get("amplifier").getAsInt() : 0,
+                                o.has("duration") ? o.get("duration").getAsInt() : 0,
+                                o.has("ambient") && o.get("ambient").getAsBoolean(),
+                                !o.has("particles") || o.get("particles").getAsBoolean(),
+                                !o.has("icon") || o.get("icon").getAsBoolean()));
+                    }
+                }
+            }
             if (j.has("instrument")) d.instrument = j.get("instrument").getAsString();
             if (j.has("custom_model_data")) d.customModelData = j.get("custom_model_data").getAsInt();
             if (j.has("unbreakable")) d.unbreakable = j.get("unbreakable").getAsBoolean();
@@ -535,6 +561,21 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             if (hideTooltip) j.addProperty("hide_tooltip", true);
             if (glintOverride != null) j.addProperty("glint_override", glintOverride);
             if (potion != null) j.addProperty("potion", potion);
+            if (potionColor != null) j.addProperty("potion_color", potionColor);
+            if (!potionEffects.isEmpty()) {
+                JsonArray effects = new JsonArray();
+                for (EffectData effect : potionEffects) {
+                    JsonObject o = new JsonObject();
+                    o.addProperty("effect", effect.effect());
+                    o.addProperty("amplifier", effect.amplifier());
+                    o.addProperty("duration", effect.duration());
+                    o.addProperty("ambient", effect.ambient());
+                    o.addProperty("particles", effect.particles());
+                    o.addProperty("icon", effect.icon());
+                    effects.add(o);
+                }
+                j.add("potion_effects", effects);
+            }
             if (instrument != null) j.addProperty("instrument", instrument);
             if (customModelData != null) j.addProperty("custom_model_data", customModelData);
             if (unbreakable) j.addProperty("unbreakable", true);
@@ -586,6 +627,8 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                     && d.hideTooltip == hideTooltip
                     && Objects.equals(d.glintOverride, glintOverride)
                     && Objects.equals(d.potion, potion)
+                    && d.potionEffects.equals(potionEffects)
+                    && Objects.equals(d.potionColor, potionColor)
                     && Objects.equals(d.fireworkFlight, fireworkFlight)
                     && d.fireworkShots.equals(fireworkShots)
                     && Objects.equals(d.instrument, instrument)
@@ -600,6 +643,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
         public int hashCode() {
             return Objects.hash(damage, enchants, name, lore, raw, stored, book, itemName,
                     itemModel, tooltipStyle, hideTooltip, glintOverride, potion,
+                    potionEffects, potionColor,
                     fireworkFlight, fireworkShots, instrument, customModelData, unbreakable,
                     bannerPatterns, mapId, PdcImpl.Nbt.encode(customOut()));
         }
@@ -961,6 +1005,85 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
 
         public void setBasePotionType(org.bukkit.potion.PotionType type) {
             data.potion = type == null ? null : type.getKey().toString();
+        }
+
+        private static org.bukkit.potion.PotionEffectType effectType(String key) {
+            NamespacedKey name = NamespacedKey.fromString(key);
+            return name == null ? null : Registry.EFFECT.get(name);
+        }
+
+        private static String effectKey(org.bukkit.potion.PotionEffectType type) {
+            return type == null ? null : type.getKey().toString();
+        }
+
+        public boolean hasCustomEffects() {
+            return !data.potionEffects.isEmpty();
+        }
+
+        public List<org.bukkit.potion.PotionEffect> getCustomEffects() {
+            List<org.bukkit.potion.PotionEffect> out = new ArrayList<>();
+            for (Data.EffectData effect : data.potionEffects) {
+                org.bukkit.potion.PotionEffectType type = effectType(effect.effect());
+                if (type != null) {
+                    out.add(new org.bukkit.potion.PotionEffect(type, effect.duration(),
+                            effect.amplifier(), effect.ambient(), effect.particles(),
+                            effect.icon()));
+                }
+            }
+            return out;
+        }
+
+        public boolean addCustomEffect(org.bukkit.potion.PotionEffect effect,
+                boolean overwrite) {
+            Objects.requireNonNull(effect, "effect");
+            String key = effectKey(effect.getType());
+            if (key == null) {
+                return false;
+            }
+            for (int i = 0; i < data.potionEffects.size(); i++) {
+                if (data.potionEffects.get(i).effect().equals(key)) {
+                    if (!overwrite) {
+                        return false;
+                    }
+                    data.potionEffects.set(i, new Data.EffectData(key, effect.getAmplifier(),
+                            effect.getDuration(), effect.isAmbient(), effect.hasParticles(),
+                            effect.hasIcon()));
+                    return true;
+                }
+            }
+            data.potionEffects.add(new Data.EffectData(key, effect.getAmplifier(),
+                    effect.getDuration(), effect.isAmbient(), effect.hasParticles(),
+                    effect.hasIcon()));
+            return true;
+        }
+
+        public boolean hasCustomEffect(org.bukkit.potion.PotionEffectType type) {
+            String key = effectKey(type);
+            return key != null && data.potionEffects.stream()
+                    .anyMatch(effect -> effect.effect().equals(key));
+        }
+
+        public boolean removeCustomEffect(org.bukkit.potion.PotionEffectType type) {
+            String key = effectKey(type);
+            return key != null && data.potionEffects.removeIf(effect -> effect.effect().equals(key));
+        }
+
+        public boolean clearCustomEffects() {
+            boolean had = !data.potionEffects.isEmpty();
+            data.potionEffects.clear();
+            return had;
+        }
+
+        public boolean hasColor() {
+            return data.potionColor != null;
+        }
+
+        public org.bukkit.Color getColor() {
+            return data.potionColor == null ? null : org.bukkit.Color.fromRGB(data.potionColor);
+        }
+
+        public void setColor(org.bukkit.Color color) {
+            data.potionColor = color == null ? null : color.asRGB();
         }
 
         // --- FireworkMeta ---

@@ -1566,6 +1566,13 @@ fn survival_data(
                 }
             }
             chunkwake_protocol::components::set_potions(names.clone());
+            chunkwake_protocol::components::set_effects(
+                registries
+                    .synchronized
+                    .iter()
+                    .find(|r| r.name == "mob_effect")
+                    .map_or(Vec::new(), |r| r.entries.clone()),
+            );
             if let Some(reg) = registries
                 .synchronized
                 .iter()
