@@ -190,6 +190,22 @@ class ScoreboardTest {
         assertEquals("dummy", Criteria.DUMMY.getName());
     }
 
+    @Test
+    void readsTeamsCreatedByTeamCommand() {
+        FakeBackend rust = new FakeBackend();
+        ScoreboardImpl board = new ScoreboardImpl(null, true, rust);
+        Team red = board.getTeam("red");
+        assertNotNull(red);
+        assertEquals(ChatColor.RED, red.getColor());
+        assertFalse(red.allowFriendlyFire());
+        assertTrue(red.hasEntry("Alice"));
+        assertEquals(Team.OptionStatus.FOR_OTHER_TEAMS,
+                red.getOption(Team.Option.NAME_TAG_VISIBILITY));
+        assertEquals(Team.OptionStatus.FOR_OTHER_TEAMS,
+                red.getOption(Team.Option.COLLISION_RULE));
+        assertEquals(1, board.getTeams().size());
+    }
+
     /** Небольшой Rust-стор: отвечает на те же строки, что PlayPlan::world_request. */
     private static final class FakeBackend implements ScoreboardImpl.Backend {
         final List<String> lines = new ArrayList<>();
@@ -197,6 +213,18 @@ class ScoreboardTest {
         @Override
         public String request(String line) {
             this.lines.add(line);
+            if (line.equals("teamapi list")) {
+                return "red";
+            }
+            if (line.equals("teamapi get red")) {
+                return "{\"name\":\"red\",\"display\":{\"text\":\"Red\"},"
+                        + "\"color\":\"red\",\"prefix\":{\"text\":\"[R] \"},"
+                        + "\"suffix\":{\"text\":\"\"},\"friendly_fire\":false,"
+                        + "\"see_friendly_invisibles\":true,"
+                        + "\"nametag\":\"hideForOtherTeams\","
+                        + "\"collision\":\"pushOtherTeams\","
+                        + "\"members\":[\"Alice\"]}";
+            }
             if (line.startsWith("sb ")) {
                 line = line.substring(3);
             }

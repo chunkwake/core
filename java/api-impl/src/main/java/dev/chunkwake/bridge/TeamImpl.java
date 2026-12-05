@@ -55,6 +55,50 @@ final class TeamImpl implements Team {
 
     void markRemoved() { this.removed = true; }
 
+    /** Применяет состояние из Rust (`teamapi get`), не отправляя его обратно. */
+    void applyRustJson(com.google.gson.JsonObject json) {
+        if (json.has("display")) {
+            this.displayName = ScoreboardImpl.component(json.get("display").toString(), this.name);
+        }
+        if (json.has("prefix")) {
+            this.prefix = ScoreboardImpl.component(json.get("prefix").toString(), "");
+        }
+        if (json.has("suffix")) {
+            this.suffix = ScoreboardImpl.component(json.get("suffix").toString(), "");
+        }
+        if (json.has("color")) {
+            String color = json.get("color").getAsString();
+            this.chatColor = "reset".equals(color)
+                    ? ChatColor.RESET
+                    : ChatColor.valueOf(color.toUpperCase(Locale.ROOT));
+            this.textColor = NamedTextColor.NAMES.value(color.toLowerCase(Locale.ROOT));
+        }
+        this.friendlyFire = !json.has("friendly_fire") || json.get("friendly_fire").getAsBoolean();
+        this.seeFriendlyInvisibles = !json.has("see_friendly_invisibles")
+                || json.get("see_friendly_invisibles").getAsBoolean();
+        this.options.put(Option.NAME_TAG_VISIBILITY,
+                optionStatus(json.has("nametag") ? json.get("nametag").getAsString() : "always"));
+        this.options.put(Option.COLLISION_RULE,
+                optionStatus(json.has("collision") ? json.get("collision").getAsString() : "always"));
+        this.entries.clear();
+        if (json.has("members") && json.get("members").isJsonArray()) {
+            for (var member : json.getAsJsonArray("members")) {
+                if (member.isJsonPrimitive()) {
+                    this.entries.add(member.getAsString());
+                }
+            }
+        }
+    }
+
+    private static OptionStatus optionStatus(String value) {
+        return switch (value) {
+            case "never" -> OptionStatus.NEVER;
+            case "hideForOtherTeams", "pushOtherTeams" -> OptionStatus.FOR_OTHER_TEAMS;
+            case "hideForOwnTeam", "pushOwnTeam" -> OptionStatus.FOR_OWN_TEAM;
+            default -> OptionStatus.ALWAYS;
+        };
+    }
+
     /** Передаёт параметры команды в Rust; пакет уйдёт всем клиентам. */
     private void sync() {
         if (this.removed) {

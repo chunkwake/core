@@ -489,6 +489,33 @@ final class ScoreboardImpl implements Scoreboard {
         }
     }
 
+    /** Подмешивает команды, созданные `/team`, в Java-объекты. */
+    private synchronized void refreshTeams() {
+        if (!this.remote) {
+            return;
+        }
+        String list = teamRequest("list");
+        Set<String> seen = new HashSet<>();
+        for (String line : list.split("\n", -1)) {
+            String name = line.trim();
+            if (name.isEmpty()) {
+                continue;
+            }
+            seen.add(name);
+            TeamImpl team = this.teams.computeIfAbsent(name, n -> new TeamImpl(this, n));
+            String json = teamRequest("get", name).trim();
+            if (!json.isEmpty()) {
+                try {
+                    team.applyRustJson(
+                            com.google.gson.JsonParser.parseString(json).getAsJsonObject());
+                } catch (RuntimeException ignored) {
+                    // битый ответ моста — оставляем предыдущее состояние
+                }
+            }
+        }
+        this.teams.keySet().retainAll(seen);
+    }
+
     // --- команды ---
 
     @Override
@@ -503,6 +530,7 @@ final class ScoreboardImpl implements Scoreboard {
         if (entry == null) {
             return null;
         }
+        refreshTeams();
         for (TeamImpl team : this.teams.values()) {
             if (team.hasEntry(entry)) {
                 return team;
@@ -513,11 +541,16 @@ final class ScoreboardImpl implements Scoreboard {
 
     @Override
     public synchronized Team getTeam(String teamName) {
-        return teamName == null ? null : this.teams.get(teamName);
+        if (teamName == null) {
+            return null;
+        }
+        refreshTeams();
+        return this.teams.get(teamName);
     }
 
     @Override
     public synchronized Set<Team> getTeams() {
+        refreshTeams();
         return Collections.unmodifiableSet(new LinkedHashSet<>(this.teams.values()));
     }
 
