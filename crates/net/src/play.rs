@@ -2015,6 +2015,21 @@ fn create_dynamic_world(
         clean.as_str()
     };
     let key = format!("minecraft:{clean}");
+    // Повторный `WorldCreator` для уже загруженного мира возвращает его же,
+    // как `CraftServer.createWorld`: сид и тип существующего мира не меняются.
+    if let Some(slot) = {
+        init_custom_slots();
+        let names = CUSTOM_NAMES.lock().unwrap();
+        names
+            .iter()
+            .position(|name| *name == Some(key.as_str()))
+            .map(|i| i as u8 + CUSTOM_FIRST)
+    } && dims
+        .get(&Dimension::Custom(slot))
+        .is_some_and(|state| state.enabled.load(std::sync::atomic::Ordering::Acquire))
+    {
+        return Some(key);
+    }
     let seed = seed.unwrap_or_else(|| derived_seed(clean));
     let slot = reserve_custom_slot(&key)?;
     let dim = Dimension::Custom(slot);
@@ -2046,6 +2061,88 @@ fn clear_custom_name(slot: u8) {
         && let Some(entry) = names.get_mut(index)
     {
         *entry = None;
+    }
+}
+
+/// Файл динамических миров: имя и сид, чтобы после рестарта `Server.getWorlds()`
+/// снова их показывал. Ванильный `level.dat` перечисляет измерения пресета,
+/// а миры `WorldCreator` живут только в своих каталогах и списке Bukkit.
+fn dynamic_worlds_path(world_dir: &std::path::Path) -> std::path::PathBuf {
+    world_dir.join("data").join("chunkwake_worlds.json")
+}
+
+/// Список загруженных динамических миров: `{"worlds":[{"name","seed"}]}`.
+fn dynamic_worlds_json(dims: &FastMap<Dimension, DimState>) -> serde_json::Value {
+    let mut worlds: Vec<serde_json::Value> = dims
+        .iter()
+        .filter_map(|(dim, state)| {
+            let Dimension::Custom(slot) = *dim else {
+                return None;
+            };
+            if !state.enabled.load(std::sync::atomic::Ordering::Acquire) {
+                return None;
+            }
+            let key = custom_name(slot)?;
+            let name = key.strip_prefix("minecraft:").unwrap_or(key);
+            Some(serde_json::json!({
+                "name": name,
+                "seed": state.seed.load(std::sync::atomic::Ordering::Relaxed),
+            }))
+        })
+        .collect();
+    worlds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    serde_json::json!({ "worlds": worlds })
+}
+
+/// Записать [`dynamic_worlds_json`] в каталог мира.
+fn save_dynamic_worlds_file(dims: &FastMap<Dimension, DimState>, world_dir: &std::path::Path) {
+    let path = dynamic_worlds_path(world_dir);
+    if let Some(parent) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        tracing::warn!("dynamic worlds dir: {e}");
+        return;
+    }
+    match serde_json::to_vec(&dynamic_worlds_json(dims)) {
+        Ok(bytes) => {
+            if let Err(e) = std::fs::write(&path, bytes) {
+                tracing::warn!("write dynamic worlds: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("encode dynamic worlds: {e}"),
+    }
+}
+
+/// Поднять миры из файла: тот же имя и сид, что до перезапуска. Сбой одного
+/// мира не мешает остальным, как и в `CraftServer.loadWorlds`.
+fn restore_dynamic_worlds(
+    dims: &FastMap<Dimension, DimState>,
+    factory: Option<&DynamicFactoryFn>,
+    world_dir: &std::path::Path,
+) {
+    let path = dynamic_worlds_path(world_dir);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        tracing::warn!("dynamic worlds: битый {}", path.display());
+        return;
+    };
+    let Some(list) = value.get("worlds").and_then(|v| v.as_array()) else {
+        return;
+    };
+    for entry in list {
+        let Some(name) = entry
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|name| !name.trim().is_empty())
+        else {
+            continue;
+        };
+        let seed = entry.get("seed").and_then(|v| v.as_i64());
+        if create_dynamic_world(dims, factory, name, seed).is_none() {
+            tracing::warn!("dynamic world {name}: не восстановлен");
+        }
     }
 }
 
@@ -6372,14 +6469,18 @@ impl PlayPlan {
         }
         // `spawnpos` / `spawnpos x y z`: точка появления мира.
         if line == "spawnpos" {
-            let spawn = self.vars.world_spawn().unwrap_or(self.spawn);
+            let spawn = self
+                .vars
+                .world_spawn(self.active_dim().key())
+                .unwrap_or(self.spawn);
             return format!("{} {} {}", spawn[0], spawn[1], spawn[2]);
         }
         if let Some(rest) = line.strip_prefix("spawnpos ") {
             let n = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite());
             let pos: Vec<f64> = rest.split(' ').filter_map(n).collect();
             if let [x, y, z] = pos[..] {
-                self.vars.set_world_spawn([x, y, z]);
+                self.vars
+                    .set_world_spawn(self.active_dim().key(), [x, y, z]);
                 self.broadcast_world_spawn();
             }
             return String::new();
@@ -8313,7 +8414,22 @@ impl PlayPlan {
     /// `seed == None` — стабильный производный сид из имени: мир после
     /// перезапуска и повторного создания получает тот же рельеф.
     pub fn create_world(&self, name: &str, seed: Option<i64>) -> Option<String> {
-        create_dynamic_world(&self.dims, self.dynamic_factory.as_ref(), name, seed)
+        let key = create_dynamic_world(&self.dims, self.dynamic_factory.as_ref(), name, seed)?;
+        self.save_dynamic_worlds();
+        Some(key)
+    }
+
+    /// Запомнить загруженные динамические миры (`data/chunkwake_worlds.json`).
+    pub fn save_dynamic_worlds(&self) {
+        if let Some(dir) = self.world_dir.as_ref() {
+            save_dynamic_worlds_file(&self.dims, dir);
+        }
+    }
+
+    /// Вернуть динамические миры после рестарта, до `onEnable` плагинов:
+    /// Bukkit-миры из каталогов должны появляться в `getWorlds()` сами.
+    pub fn restore_dynamic_worlds(&self, world_dir: &std::path::Path) {
+        restore_dynamic_worlds(&self.dims, self.dynamic_factory.as_ref(), world_dir);
     }
 
     /// `Bukkit.unloadWorld`: погасить динамический мир и освободить слот.
@@ -8329,6 +8445,7 @@ impl PlayPlan {
         };
         state.disable_custom();
         clear_custom_name(slot);
+        self.save_dynamic_worlds();
         true
     }
 
@@ -8523,7 +8640,7 @@ impl PlayPlan {
         if at.dim == Dimension::Overworld {
             at.pos
         } else {
-            self.vars.world_spawn().unwrap_or(self.spawn)
+            self.vars.world_spawn(at.dim.key()).unwrap_or(self.spawn)
         }
     }
 
@@ -15672,7 +15789,10 @@ impl PlayPlan {
     async fn send_map_markers(&self, conn: &mut Connection) -> Result<(), NetError> {
         // `/setworldspawn` важнее спавна создания мира: карта и возрождение
         // должны идти за ним.
-        let here = self.vars.world_spawn().unwrap_or(self.spawn);
+        let here = self
+            .vars
+            .world_spawn(&self.login.spawn.dimension)
+            .unwrap_or(self.spawn);
         let pos = [
             here[0].floor() as i32,
             here[1].floor() as i32,
@@ -31046,6 +31166,10 @@ mod tests {
     use chunkwake_world::nbt::{Compound, Tag};
     use uuid::Uuid;
 
+    /// Слоты динамических миров — общий статический реестр процесса: тесты,
+    /// которые их занимают, не должны идти параллельно.
+    static CUSTOM_SLOTS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn tracked_entity_uuid_is_stable_and_distinct_per_id() {
         // Один и тот же ID — один UUID в спавне, селекторах и плагинах.
@@ -32044,6 +32168,9 @@ mod tests {
     /// выгрузка снимает генератор, слот можно занять снова.
     #[test]
     fn dynamic_worlds_get_their_own_generator() {
+        let _guard = CUSTOM_SLOTS_TEST
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let template = chunkwake_world::ChunkColumn::flat(&[(1, 1)], 1, 0, 15, 6, true);
         let make_spec = || DimSpec {
             dimension_type: 0,
@@ -32127,6 +32254,117 @@ mod tests {
         dims.get(&second).unwrap().disable_custom();
         super::clear_custom_name(CUSTOM_FIRST);
         super::clear_custom_name(CUSTOM_FIRST + 1);
+    }
+
+    /// Динамические миры переживают рестарт: имя и сид пишутся в
+    /// `data/chunkwake_worlds.json` и поднимаются до `onEnable`.
+    #[test]
+    fn dynamic_worlds_survive_restart() {
+        let _guard = CUSTOM_SLOTS_TEST
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let template = chunkwake_world::ChunkColumn::flat(&[(1, 1)], 1, 0, 15, 6, true);
+        let make_spec = || DimSpec {
+            dimension_type: 0,
+            template: template.clone(),
+            terrain: None,
+            trim_idle: None,
+            locate_biome: None,
+            locate_structure: None,
+            structures_at: None,
+            structures_full_at: None,
+            void_platform: None,
+            min_y: 0,
+            seed: 42,
+        };
+        let factory: DynamicFactoryFn = std::sync::Arc::new(|seed| {
+            Ok(DynamicGen {
+                seed,
+                terrain: None,
+                trim_idle: None,
+                locate_biome: None,
+                locate_structure: None,
+                structures_at: None,
+                structures_full_at: None,
+            })
+        });
+        let mut dims: FastMap<Dimension, super::DimState> = FastMap::default();
+        dims.insert(
+            Dimension::Custom(CUSTOM_FIRST),
+            super::DimState::from_spec(make_spec(), false),
+        );
+        dims.insert(
+            Dimension::Custom(CUSTOM_FIRST + 1),
+            super::DimState::from_spec(make_spec(), false),
+        );
+        let key = create_dynamic_world(&dims, Some(&factory), "restore-test-a", Some(11))
+            .expect("мир создан");
+        assert_eq!(
+            Dimension::from_key(&key),
+            Some(Dimension::Custom(CUSTOM_FIRST))
+        );
+
+        // Повторный `WorldCreator` с тем же именем — тот же мир, новый слот не
+        // занимается и сид не меняется.
+        assert_eq!(
+            create_dynamic_world(&dims, Some(&factory), "restore-test-a", Some(99)),
+            Some(key.clone())
+        );
+        assert_eq!(
+            Dimension::from_key("minecraft:restore-test-b"),
+            None,
+            "второй слот свободен"
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "chunkwake-worlds-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::save_dynamic_worlds_file(&dims, &dir);
+        let text = std::fs::read_to_string(super::dynamic_worlds_path(&dir)).expect("файл миров");
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["worlds"][0]["name"], "restore-test-a");
+        assert_eq!(value["worlds"][0]["seed"], 11);
+
+        // Рестарт: реестр имён пуст, слоты выключены, пока мир не восстановлен
+        // из файла.
+        dims.get(&Dimension::Custom(CUSTOM_FIRST))
+            .unwrap()
+            .disable_custom();
+        for slot in CUSTOM_FIRST..CUSTOM_FIRST + 2 {
+            super::clear_custom_name(slot);
+        }
+        let mut fresh: FastMap<Dimension, super::DimState> = FastMap::default();
+        fresh.insert(
+            Dimension::Custom(CUSTOM_FIRST),
+            super::DimState::from_spec(make_spec(), false),
+        );
+        fresh.insert(
+            Dimension::Custom(CUSTOM_FIRST + 1),
+            super::DimState::from_spec(make_spec(), false),
+        );
+        super::restore_dynamic_worlds(&fresh, Some(&factory), &dir);
+        let restored = Dimension::from_key("minecraft:restore-test-a").expect("имя вернулось");
+        let state = fresh.get(&restored).expect("слот восстановлен");
+        assert!(state.enabled.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(state.seed.load(std::sync::atomic::Ordering::Relaxed), 11);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        dims.get(&Dimension::Custom(CUSTOM_FIRST))
+            .unwrap()
+            .disable_custom();
+        for slot in CUSTOM_FIRST..CUSTOM_FIRST + 2 {
+            super::clear_custom_name(slot);
+        }
+        fresh
+            .get(&Dimension::Custom(CUSTOM_FIRST))
+            .unwrap()
+            .disable_custom();
     }
 
     #[test]

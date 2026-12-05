@@ -92,7 +92,10 @@ pub struct PlanConfig<'a> {
 impl<'a> Context<'a> {
     /// Точка появления мира (`setworldspawn` важнее настроек).
     pub fn spawn(&self) -> [f64; 3] {
-        self.plan.vars.world_spawn().unwrap_or(self.plan.spawn)
+        self.plan
+            .vars
+            .world_spawn(self.plan.active_dimension().key())
+            .unwrap_or(self.plan.spawn)
     }
 
     /// Позиция и поворот игрока по UUID.

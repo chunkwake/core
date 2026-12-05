@@ -1361,7 +1361,8 @@ fn setworldspawn(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         }
         _ => call.position(ctx),
     };
-    ctx.vars().set_world_spawn(pos);
+    ctx.vars()
+        .set_world_spawn(ctx.plan.active_dimension().key(), pos);
     ctx.plan.broadcast_world_spawn();
     Outcome::Feedback(translate(
         "commands.setworldspawn.success",

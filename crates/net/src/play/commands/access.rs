@@ -713,6 +713,9 @@ impl PlayPlan {
         self.world_dir = Some(world_dir.to_owned());
         self.load_scoreboard(world_dir);
         self.load_dragon_fight(world_dir);
+        // Миры `WorldCreator` из прошлого запуска должны быть видны плагинам
+        // уже в `onEnable`, как миры из `bukkit.yml` у CraftBukkit.
+        self.restore_dynamic_worlds(world_dir);
         self.whitelist_enabled
             .store(props.whitelist, std::sync::atomic::Ordering::Relaxed);
         self.allow_flight
@@ -978,7 +981,9 @@ impl PlayPlan {
 
     /// Точка появления мира для тестов и команд.
     pub fn spawn_point(&self) -> [f64; 3] {
-        self.vars.world_spawn().unwrap_or(self.spawn)
+        self.vars
+            .world_spawn(self.active_dim().key())
+            .unwrap_or(self.spawn)
     }
 
     /// Правила сервера: чтение из тестов и `/top`.
@@ -2391,19 +2396,23 @@ impl PlayPlan {
     /// `set_default_spawn_position`, а не из `login`: без рассылки команда
     /// меняла только сервер.
     pub(crate) fn broadcast_world_spawn(&self) {
+        let dim = self.active_dim();
         let here = self.spawn_point();
         let pos = [
             here[0].floor() as i32,
             here[1].floor() as i32,
             here[2].floor() as i32,
         ];
-        self.broadcast_packet(chunkwake_protocol::play::set_default_spawn_position(
-            self.ids.set_default_spawn_position,
-            &self.login.spawn.dimension,
-            pos,
-            0.0,
-            0.0,
-        ));
+        self.hub.send_in(
+            dim,
+            chunkwake_protocol::play::set_default_spawn_position(
+                self.ids.set_default_spawn_position,
+                dim.key(),
+                pos,
+                0.0,
+                0.0,
+            ),
+        );
     }
 
     /// Выбрасывает предмет в мир (`/loot spawn`): тот же путь, что у дропа блока.

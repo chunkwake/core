@@ -442,7 +442,10 @@ fn weather_and_worldspawn() {
     assert!(run(&plan, "weather rain 1200").contains("commands.weather"));
     assert!(plan.server_vars().weather().rain);
     run(&plan, "setworldspawn 5 70 5");
-    assert_eq!(plan.server_vars().world_spawn(), Some([5.0, 70.0, 5.0]));
+    assert_eq!(
+        plan.server_vars().world_spawn("minecraft:overworld"),
+        Some([5.0, 70.0, 5.0])
+    );
 }
 
 #[test]
@@ -1645,7 +1648,10 @@ fn setworldspawn_broadcasts_the_new_spawn() {
     let uuid = chunkwake_net::Uuid::from_u128(96);
     plan.present_player(uuid, "Ada");
     run(&plan, "setworldspawn 40 70 40");
-    assert_eq!(plan.server_vars().world_spawn(), Some([40.0, 70.0, 40.0]));
+    assert_eq!(
+        plan.server_vars().world_spawn("minecraft:overworld"),
+        Some([40.0, 70.0, 40.0])
+    );
     assert_eq!(plan.spawn_point(), [40.0, 70.0, 40.0]);
 }
 

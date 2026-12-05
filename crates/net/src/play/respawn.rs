@@ -250,7 +250,10 @@ impl PlayPlan {
     pub(super) fn respawn_target(&self, uuid: Uuid, use_block: bool) -> RespawnAt {
         let world = RespawnAt {
             dim: Dimension::Overworld,
-            pos: self.vars.world_spawn().unwrap_or(self.spawn),
+            pos: self
+                .vars
+                .world_spawn(Dimension::Overworld.key())
+                .unwrap_or(self.spawn),
             look: (0.0, 0.0),
             missing: false,
             bed: false,

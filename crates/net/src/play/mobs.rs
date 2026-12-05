@@ -6996,7 +6996,7 @@ impl PlayPlan {
                 mb::MonsterLight::OVERWORLD
             },
             world_spawn: if dim == Dimension::Overworld {
-                self.vars.world_spawn()
+                self.vars.world_spawn(dim.key())
             } else {
                 None
             },

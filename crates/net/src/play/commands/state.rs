@@ -149,8 +149,9 @@ pub fn defaults() -> BTreeMap<String, RuleValue> {
 #[derive(Debug)]
 pub struct ServerVars {
     rules: Mutex<BTreeMap<String, RuleValue>>,
-    /// Точка возрождения мира; `None` — спавн из настроек мира.
-    world_spawn: Mutex<Option<[f64; 3]>>,
+    /// Точка возрождения каждого измерения (ключ `dimension`); `None` в карте —
+    /// спавн из настроек мира.
+    world_spawns: Mutex<BTreeMap<String, [f64; 3]>>,
     /// `advance_weather` не трогает явно выставленную погоду, пока она не сменится.
     weather: Mutex<Weather>,
     /// `setidletimeout`: минуты; 0 — выключено.
@@ -536,8 +537,10 @@ fn border_fits(x: f64, z: f64, diameter: f64) -> bool {
 struct Saved {
     #[serde(default = "defaults")]
     rules: BTreeMap<String, RuleValue>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     world_spawn: Option<[f64; 3]>,
+    #[serde(default)]
+    world_spawns: BTreeMap<String, [f64; 3]>,
     #[serde(default)]
     access: AccessLists,
     /// Старые миры хранили только границу обычного мира.
@@ -559,7 +562,7 @@ impl ServerVars {
     pub fn ephemeral() -> Self {
         Self {
             rules: Mutex::new(defaults()),
-            world_spawn: Mutex::new(None),
+            world_spawns: Mutex::new(BTreeMap::new()),
             weather: Mutex::new(Weather::default()),
             idle_timeout: Mutex::new(0),
             whitelist: Mutex::new(AccessLists::default()),
@@ -610,7 +613,7 @@ impl ServerVars {
             .and_then(|text| serde_json::from_str::<Saved>(&text).ok());
         let mut rules = defaults();
         let mut borders = default_borders();
-        let (spawn, access) = match saved {
+        let (spawns, access) = match saved {
             Some(saved) => {
                 // Незнакомые правила из файла сохраняем: их могла записать
                 // другая версия сервера, и терять их при сохранении нельзя.
@@ -623,13 +626,20 @@ impl ServerVars {
                         borders.insert(dim, border.into());
                     }
                 }
-                (saved.world_spawn, saved.access)
+                let mut spawns = saved.world_spawns;
+                // Старый файл хранил одну точку — это спавн оверворлда.
+                if let Some(old) = saved.world_spawn {
+                    spawns
+                        .entry(Dimension::Overworld.key().to_owned())
+                        .or_insert(old);
+                }
+                (spawns, saved.access)
             }
-            None => (None, AccessLists::default()),
+            None => (BTreeMap::new(), AccessLists::default()),
         };
         Self {
             rules: Mutex::new(rules),
-            world_spawn: Mutex::new(spawn),
+            world_spawns: Mutex::new(spawns),
             weather: Mutex::new(Weather::default()),
             idle_timeout: Mutex::new(0),
             whitelist: Mutex::new(access),
@@ -743,12 +753,15 @@ impl ServerVars {
         (before != (weather.rain, weather.thunder)).then_some(*weather)
     }
 
-    pub fn world_spawn(&self) -> Option<[f64; 3]> {
-        *self.world_spawn.lock().unwrap()
+    pub fn world_spawn(&self, key: &str) -> Option<[f64; 3]> {
+        self.world_spawns.lock().unwrap().get(key).copied()
     }
 
-    pub fn set_world_spawn(&self, pos: [f64; 3]) {
-        *self.world_spawn.lock().unwrap() = Some(pos);
+    pub fn set_world_spawn(&self, key: &str, pos: [f64; 3]) {
+        self.world_spawns
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), pos);
         self.save();
     }
 
@@ -1232,7 +1245,8 @@ impl ServerVars {
             .collect();
         let saved = Saved {
             rules: self.rules.lock().unwrap().clone(),
-            world_spawn: *self.world_spawn.lock().unwrap(),
+            world_spawn: None,
+            world_spawns: self.world_spawns.lock().unwrap().clone(),
             access: self.whitelist.lock().unwrap().clone(),
             border: None,
             borders,
@@ -1648,12 +1662,21 @@ mod tests {
         {
             let vars = ServerVars::load(&dir);
             vars.set_rule("keep_inventory", RuleValue::Bool(true));
-            vars.set_world_spawn([1.0, 2.0, 3.0]);
+            vars.set_world_spawn(Dimension::Overworld.key(), [1.0, 2.0, 3.0]);
+            vars.set_world_spawn(Dimension::Nether.key(), [4.0, 5.0, 6.0]);
             vars.update_access(AccessList::BannedPlayers, "Griefer", Some(true));
         }
         let vars = ServerVars::load(&dir);
         assert!(vars.flag("keep_inventory"));
-        assert_eq!(vars.world_spawn(), Some([1.0, 2.0, 3.0]));
+        assert_eq!(
+            vars.world_spawn(Dimension::Overworld.key()),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert_eq!(
+            vars.world_spawn(Dimension::Nether.key()),
+            Some([4.0, 5.0, 6.0])
+        );
+        assert_eq!(vars.world_spawn(Dimension::End.key()), None);
         assert!(vars.is_allowed(AccessList::BannedPlayers, "Griefer"));
         let _ = std::fs::remove_dir_all(dir);
     }
