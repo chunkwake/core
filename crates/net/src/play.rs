@@ -9255,7 +9255,14 @@ impl PlayPlan {
     }
 
     /// `ExperienceOrb.award`: сферы на `amount` очков в точке `pos`.
-    fn spawn_orbs(&self, pos: [f64; 3], amount: i32) {
+    fn spawn_orbs_with(
+        &self,
+        pos: [f64; 3],
+        amount: i32,
+        reason: u8,
+        trigger: Option<Uuid>,
+        source: Option<Uuid>,
+    ) {
         for value in crate::orbs::award(amount) {
             // `tryMergeToExisting`: та же величина рядом — в неё (+1 к счёту).
             {
@@ -9280,6 +9287,9 @@ impl PlayPlan {
                 value,
                 count: 1,
                 age: 0,
+                reason,
+                trigger,
+                source,
             };
             self.sim().orbs.lock().unwrap().insert(id, orb);
             self.mark_work();
@@ -9299,6 +9309,9 @@ impl PlayPlan {
             value: value.max(1),
             count: 1,
             age: 0,
+            reason: crate::orbs::REASON_UNKNOWN,
+            trigger: None,
+            source: None,
         };
         self.sim().orbs.lock().unwrap().insert(id, orb);
         self.mark_work();
@@ -10540,7 +10553,13 @@ impl PlayPlan {
                     );
                     let bonus =
                         (rand::random::<u8>() % 5) as i32 + (rand::random::<u8>() % 5) as i32;
-                    self.spawn_orbs(pos, 3 + bonus);
+                    self.spawn_orbs_with(
+                        pos,
+                        3 + bonus,
+                        crate::orbs::REASON_EXP_BOTTLE,
+                        owner,
+                        None,
+                    );
                 }
                 // Разобраны отдельно: урон/поджог/порыв, а не «снаряд разбился».
                 ar::ThrownKind::SmallFireball | ar::ThrownKind::WindCharge => {}
@@ -20842,13 +20861,16 @@ impl PlayPlan {
         {
             let n = rand::Rng::gen_range(&mut rand::thread_rng(), lo..=hi);
             if n > 0 {
-                self.spawn_orbs(
+                self.spawn_orbs_with(
                     [
                         pos[0] as f64 + 0.5,
                         pos[1] as f64 + 0.5,
                         pos[2] as f64 + 0.5,
                     ],
                     n,
+                    crate::orbs::REASON_BLOCK_BREAK,
+                    Some(uuid),
+                    None,
                 );
             }
         }
@@ -21038,13 +21060,16 @@ impl PlayPlan {
             // Опыт за сготовленное — сферами на месте печи.
             let xp = e.f.take_xp(rand::random());
             if xp > 0 {
-                self.spawn_orbs(
+                self.spawn_orbs_with(
                     [
                         pos[0] as f64 + 0.5,
                         pos[1] as f64 + 0.5,
                         pos[2] as f64 + 0.5,
                     ],
                     xp,
+                    crate::orbs::REASON_FURNACE,
+                    Some(uuid),
+                    None,
                 );
             }
             self.save_furnace(pos, &e.f);
@@ -21989,7 +22014,7 @@ impl PlayPlan {
             thrown.extend(inv.add_stack(s, self.max_stack(s.item)));
         }
         if grind_took && let Some(pos) = window.as_ref().map(|w| w.pos) {
-            self.grind_taken(pos, grind_xp);
+            self.grind_taken(pos, grind_xp, me);
         }
         if anvil_took {
             if !creative {
@@ -22151,7 +22176,7 @@ impl PlayPlan {
     }
 
     /// Забор результата: сферы в центре блока и звук точила.
-    fn grind_taken(&self, pos: [i32; 3], n: i32) {
+    fn grind_taken(&self, pos: [i32; 3], n: i32, trigger: Uuid) {
         let roll = if n <= 0 {
             0
         } else {
@@ -22160,13 +22185,16 @@ impl PlayPlan {
         };
         let amount = crate::grindstone::xp_amount(n, roll);
         if amount > 0 {
-            self.spawn_orbs(
+            self.spawn_orbs_with(
                 [
                     pos[0] as f64 + 0.5,
                     pos[1] as f64 + 0.5,
                     pos[2] as f64 + 0.5,
                 ],
                 amount,
+                crate::orbs::REASON_GRINDSTONE,
+                Some(trigger),
+                None,
             );
         }
         self.hub.send(
@@ -22731,7 +22759,7 @@ impl PlayPlan {
         if xp > 0
             && let Some((feet, _, _)) = self.player_at(me)
         {
-            self.spawn_orbs(feet, xp);
+            self.spawn_orbs_with(feet, xp, crate::orbs::REASON_FURNACE, Some(me), None);
         }
         self.redstone_update(&crate::redstone::around(pos));
         self.save_furnace(pos, &fur);
@@ -30591,7 +30619,17 @@ impl PlayPlan {
             }
             if let Some((feet, _, _)) = self.player_at(me.entry.uuid) {
                 if dropped_xp > 0 {
-                    self.spawn_orbs(feet, dropped_xp);
+                    let killer = match &cause {
+                        Cause::Player(name) => self.player_uuid_by_name(name),
+                        _ => None,
+                    };
+                    self.spawn_orbs_with(
+                        feet,
+                        dropped_xp,
+                        crate::orbs::REASON_PLAYER_DEATH,
+                        Some(me.entry.uuid),
+                        killer,
+                    );
                 }
                 for s in drops {
                     let vel = items::scatter_velocity(rand::random(), rand::random());

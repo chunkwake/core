@@ -398,8 +398,12 @@ final class NonMobImpl {
     public void hitEntity(Entity entity) {}
     public void hitEntity(Entity entity, org.bukkit.util.Vector velocity) {}
 
+    private String[] xpFields() {
+        return world.request("entity xp " + id).trim().split(" ");
+    }
+
     public int getExperience() {
-        String[] f = world.request("entity xp " + id).trim().split(" ");
+        String[] f = xpFields();
         try {
             return f.length > 0 ? Integer.parseInt(f[0]) : 0;
         } catch (NumberFormatException e) {
@@ -413,7 +417,7 @@ final class NonMobImpl {
     }
 
     public int getCount() {
-        String[] f = world.request("entity xp " + id).trim().split(" ");
+        String[] f = xpFields();
         try {
             return f.length > 1 ? Integer.parseInt(f[1]) : 1;
         } catch (NumberFormatException e) {
@@ -426,10 +430,31 @@ final class NonMobImpl {
                 + Math.max(1, count));
     }
 
-    public java.util.UUID getTriggerEntityId() { return null; }
-    public java.util.UUID getSourceEntityId() { return null; }
+    private java.util.UUID xpId(int index) {
+        String[] f = xpFields();
+        if (f.length <= index || f[index].isBlank() || f[index].equals("-")) {
+            return null;
+        }
+        try {
+            return java.util.UUID.fromString(f[index]);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    public java.util.UUID getTriggerEntityId() { return xpId(3); }
+    public java.util.UUID getSourceEntityId() { return xpId(4); }
     public org.bukkit.entity.ExperienceOrb.SpawnReason getSpawnReason() {
-        return org.bukkit.entity.ExperienceOrb.SpawnReason.UNKNOWN;
+        String[] f = xpFields();
+        try {
+            int index = f.length > 2 ? Integer.parseInt(f[2]) : -1;
+            var values = org.bukkit.entity.ExperienceOrb.SpawnReason.values();
+            return index >= 0 && index < values.length
+                    ? values[index]
+                    : org.bukkit.entity.ExperienceOrb.SpawnReason.UNKNOWN;
+        } catch (NumberFormatException e) {
+            return org.bukkit.entity.ExperienceOrb.SpawnReason.UNKNOWN;
+        }
     }
 
     public Location getLocation(Location into) {

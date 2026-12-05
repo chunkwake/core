@@ -1,6 +1,20 @@
 //! Сферы опыта (`ExperienceOrb`): дробление награды, физика, притяжение к
 //! ближайшему игроку и починка Починкой (`repairPlayerItems`).
 
+use uuid::Uuid;
+
+pub const REASON_PLAYER_DEATH: u8 = 0;
+pub const REASON_ENTITY_DEATH: u8 = 1;
+pub const REASON_FURNACE: u8 = 2;
+pub const REASON_BREED: u8 = 3;
+pub const REASON_VILLAGER_TRADE: u8 = 4;
+pub const REASON_FISHING: u8 = 5;
+pub const REASON_BLOCK_BREAK: u8 = 6;
+pub const REASON_CUSTOM: u8 = 7;
+pub const REASON_EXP_BOTTLE: u8 = 8;
+pub const REASON_GRINDSTONE: u8 = 9;
+pub const REASON_UNKNOWN: u8 = 10;
+
 /// Сфера на земле или в полёте.
 #[derive(Clone, Copy, Debug)]
 pub struct Orb {
@@ -12,6 +26,12 @@ pub struct Orb {
     pub count: u32,
     /// Тиков с появления; исчезает через 6000.
     pub age: u32,
+    /// `ExperienceOrb.SpawnReason` (порядок Bukkit-перечисления).
+    pub reason: u8,
+    /// `getTriggerEntityId`.
+    pub trigger: Option<Uuid>,
+    /// `getSourceEntityId`.
+    pub source: Option<Uuid>,
 }
 
 pub const LIFETIME_TICKS: u32 = 6000;
@@ -172,6 +192,9 @@ mod tests {
             value: 7,
             count: 1,
             age: 0,
+            reason: REASON_UNKNOWN,
+            trigger: None,
+            source: None,
         };
         assert!(can_absorb_spawn(43, 3, 7, &o));
         assert!(!can_absorb_spawn(44, 3, 7, &o));
@@ -189,6 +212,9 @@ mod tests {
             value: 1,
             count: 1,
             age: 0,
+            reason: REASON_UNKNOWN,
+            trigger: None,
+            source: None,
         };
         for _ in 0..200 {
             step(&mut o, None, |p| p[1] < 0);

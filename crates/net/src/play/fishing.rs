@@ -418,9 +418,12 @@ impl PlayPlan {
             ];
             self.drop_item(b.pos, vel, stack, Duration::ZERO);
         }
-        self.spawn_orbs(
+        self.spawn_orbs_with(
             [feet[0], feet[1] + 0.5, feet[2]],
             rand::random::<i32>() % 6 + 1,
+            crate::orbs::REASON_FISHING,
+            Some(uuid),
+            None,
         );
         self.award_stat(uuid, "minecraft:custom", "minecraft:fish_caught", 1);
         if let Some(name) = caught {

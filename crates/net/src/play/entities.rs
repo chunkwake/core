@@ -261,7 +261,16 @@ impl PlayPlan {
                     .lock()
                     .unwrap()
                     .get(&id)
-                    .map_or_else(String::new, |orb| format!("{} {}", orb.value, orb.count))
+                    .map_or_else(String::new, |orb| {
+                        format!(
+                            "{} {} {} {} {}",
+                            orb.value,
+                            orb.count,
+                            orb.reason,
+                            orb.trigger.map_or_else(|| "-".into(), |u| u.to_string()),
+                            orb.source.map_or_else(|| "-".into(), |u| u.to_string())
+                        )
+                    })
             }
             Some("setxp") => {
                 let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {

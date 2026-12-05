@@ -2641,7 +2641,13 @@ impl PlayPlan {
             self.drop_item(center, vel, stack, items::BLOCK_DELAY);
         }
         if xp > 0 {
-            self.spawn_orbs(m.pos, xp);
+            self.spawn_orbs_with(
+                m.pos,
+                xp,
+                crate::orbs::REASON_ENTITY_DEATH,
+                Some(Uuid::from_u128(m.uuid)),
+                e.killer.map(|(uuid, _)| uuid),
+            );
         }
         // `SculkCatalystBlockEntity`: смерть моба рядом со скалк-катализатором.
         let charge = m.xp(rand::random()).max(1);
@@ -5326,7 +5332,7 @@ impl PlayPlan {
                 None => {}
             }
             if xp > 0 {
-                self.spawn_orbs(pos, xp);
+                self.spawn_orbs_with(pos, xp, crate::orbs::REASON_BREED, cause, None);
             }
             if let Some(cause) = cause {
                 self.advancement_bred_animals(

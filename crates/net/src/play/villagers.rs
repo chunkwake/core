@@ -8393,9 +8393,12 @@ impl PlayPlan {
             1.0,
         );
         if offer.reward_exp {
-            self.spawn_orbs(
+            self.spawn_orbs_with(
                 [pos[0], pos[1] + 0.5, pos[2]],
                 trade_xp_orb(rand::random::<i32>(), leveled),
+                crate::orbs::REASON_VILLAGER_TRADE,
+                Some(player),
+                None,
             );
         }
         Some((offer, leveled))
