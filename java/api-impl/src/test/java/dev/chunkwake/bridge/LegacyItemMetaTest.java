@@ -9,6 +9,7 @@ import java.util.List;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.meta.MapMeta;
 import org.bukkit.inventory.meta.components.CustomModelDataComponent;
 import org.junit.jupiter.api.Test;
 
@@ -105,5 +106,19 @@ class LegacyItemMetaTest {
         cleared.setUnbreakable(false);
         parsed.setItemMeta(cleared);
         assertEquals("minecraft:diamond_sword 1", StackImpl.line(parsed));
+    }
+
+    @Test
+    void mapIdRoundTripsThroughBridge() {
+        StackImpl map = new StackImpl(Material.FILLED_MAP, 1);
+        MapMeta mapMeta = (MapMeta) map.getItemMeta();
+        assertFalse(mapMeta.hasMapId());
+        mapMeta.setMapId(42);
+        map.setItemMeta(mapMeta);
+        String mapLine = StackImpl.line(map);
+        assertTrue(mapLine.contains("\"map_id\":42"), mapLine);
+        MapMeta mapBack = (MapMeta) StackImpl.parse(mapLine).getItemMeta();
+        assertTrue(mapBack.hasMapId());
+        assertEquals(42, mapBack.getMapId());
     }
 }

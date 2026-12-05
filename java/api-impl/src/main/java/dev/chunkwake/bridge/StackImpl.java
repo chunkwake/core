@@ -374,6 +374,10 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
         Integer customModelData;
         /** unbreakable: unit-компонент, null-значения нет. */
         boolean unbreakable;
+        /** banner_patterns: слои знамени (`minecraft:banner_patterns`). */
+        final List<org.bukkit.block.banner.Pattern> bannerPatterns = new ArrayList<>();
+        /** map_id: номер карты (`minecraft:map_id`). */
+        Integer mapId;
 
         /** {@code custom_data} без пустого {@code PublicBukkitValues} (пустой PDC не сохраняется). */
         Map<String, Object> customOut() {
@@ -391,7 +395,8 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                     && itemName == null && itemModel == null && tooltipStyle == null
                     && !hideTooltip && glintOverride == null
                     && potion == null && fireworkFlight == null && fireworkShots.isEmpty()
-                    && instrument == null && customModelData == null && !unbreakable;
+                    && instrument == null && customModelData == null && !unbreakable
+                    && bannerPatterns.isEmpty() && mapId == null;
         }
 
         Data copy() {
@@ -414,6 +419,8 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             d.instrument = instrument;
             d.customModelData = customModelData;
             d.unbreakable = unbreakable;
+            d.bannerPatterns.addAll(bannerPatterns);
+            d.mapId = mapId;
             @SuppressWarnings("unchecked")
             Map<String, Object> c = (Map<String, Object>) PdcImpl.copy(custom);
             d.custom = c;
@@ -430,6 +437,19 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                 out[i] = a.get(i).getAsInt();
             }
             return out;
+        }
+
+        private static org.bukkit.block.banner.PatternType patternType(String name) {
+            String id = name.contains(":") ? name.substring(name.indexOf(':') + 1) : name;
+            return org.bukkit.block.banner.PatternType.getByIdentifier(id);
+        }
+
+        private static org.bukkit.DyeColor dyeColor(String name) {
+            try {
+                return org.bukkit.DyeColor.valueOf(name.toUpperCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
         }
 
         static Data parse(String json) {
@@ -460,6 +480,18 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             if (j.has("instrument")) d.instrument = j.get("instrument").getAsString();
             if (j.has("custom_model_data")) d.customModelData = j.get("custom_model_data").getAsInt();
             if (j.has("unbreakable")) d.unbreakable = j.get("unbreakable").getAsBoolean();
+            if (j.has("map_id")) d.mapId = j.get("map_id").getAsInt();
+            if (j.has("banner_patterns")) {
+                for (JsonElement layer : j.getAsJsonArray("banner_patterns")) {
+                    JsonObject o = layer.getAsJsonObject();
+                    org.bukkit.block.banner.PatternType type =
+                            patternType(o.get("pattern").getAsString());
+                    org.bukkit.DyeColor color = dyeColor(o.get("color").getAsString());
+                    if (type != null && color != null) {
+                        d.bannerPatterns.add(new org.bukkit.block.banner.Pattern(color, type));
+                    }
+                }
+            }
             if (j.has("fireworks")) {
                 JsonObject fw = j.getAsJsonObject("fireworks");
                 if (fw.has("flight")) d.fireworkFlight = fw.get("flight").getAsInt();
@@ -506,6 +538,18 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             if (instrument != null) j.addProperty("instrument", instrument);
             if (customModelData != null) j.addProperty("custom_model_data", customModelData);
             if (unbreakable) j.addProperty("unbreakable", true);
+            if (mapId != null) j.addProperty("map_id", mapId);
+            if (!bannerPatterns.isEmpty()) {
+                JsonArray layers = new JsonArray();
+                for (org.bukkit.block.banner.Pattern pattern : bannerPatterns) {
+                    JsonObject o = new JsonObject();
+                    o.addProperty("pattern", pattern.getPattern().getKey().toString());
+                    o.addProperty("color",
+                            pattern.getColor().name().toLowerCase(java.util.Locale.ROOT));
+                    layers.add(o);
+                }
+                j.add("banner_patterns", layers);
+            }
             if (fireworkFlight != null || !fireworkShots.isEmpty()) {
                 JsonObject fw = new JsonObject();
                 fw.addProperty("flight", fireworkFlight == null ? 0 : fireworkFlight);
@@ -547,6 +591,8 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                     && Objects.equals(d.instrument, instrument)
                     && Objects.equals(d.customModelData, customModelData)
                     && d.unbreakable == unbreakable
+                    && d.bannerPatterns.equals(bannerPatterns)
+                    && Objects.equals(d.mapId, mapId)
                     && PdcImpl.Nbt.encode(d.customOut()).equals(PdcImpl.Nbt.encode(customOut()));
         }
 
@@ -555,7 +601,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             return Objects.hash(damage, enchants, name, lore, raw, stored, book, itemName,
                     itemModel, tooltipStyle, hideTooltip, glintOverride, potion,
                     fireworkFlight, fireworkShots, instrument, customModelData, unbreakable,
-                    PdcImpl.Nbt.encode(customOut()));
+                    bannerPatterns, mapId, PdcImpl.Nbt.encode(customOut()));
         }
 
         @Override
@@ -674,10 +720,11 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                     ? (ItemMeta) Stub.ofAll(new Class<?>[] {
                             org.bukkit.inventory.meta.BookMeta.class,
                             ItemMeta.class}, this)
-                    : type != null && (type == Material.SHIELD || type.name().endsWith("_BANNER"))
-                            ? (ItemMeta) Stub.ofAll(new Class<?>[] {
-                                    org.bukkit.inventory.meta.BlockStateMeta.class, ItemMeta.class}, this)
-                            : skull
+                    : type != null && type.name().endsWith("_BANNER")
+                            ? Stub.of(org.bukkit.inventory.meta.BannerMeta.class, this)
+                            : type == Material.SHIELD
+                                    ? Stub.of(org.bukkit.inventory.meta.BlockStateMeta.class, this)
+                                    : skull
                                     ? new SkullMetaImpl(
                                             new net.minecraft.world.item.component.ResolvableProfile())
                                     : potion
@@ -976,6 +1023,81 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
 
         public void setInstrument(org.bukkit.MusicInstrument instrument) {
             data.instrument = instrument == null ? null : instrument.getKey().toString();
+        }
+
+        // --- BannerMeta ---
+
+        public List<org.bukkit.block.banner.Pattern> getPatterns() {
+            return List.copyOf(data.bannerPatterns);
+        }
+
+        public void setPatterns(List<org.bukkit.block.banner.Pattern> patterns) {
+            data.bannerPatterns.clear();
+            if (patterns != null) {
+                for (org.bukkit.block.banner.Pattern pattern : patterns) {
+                    if (pattern != null) {
+                        data.bannerPatterns.add(pattern);
+                    }
+                }
+            }
+        }
+
+        public void addPattern(org.bukkit.block.banner.Pattern pattern) {
+            if (pattern != null) {
+                data.bannerPatterns.add(pattern);
+            }
+        }
+
+        public org.bukkit.block.banner.Pattern getPattern(int index) {
+            return data.bannerPatterns.get(index);
+        }
+
+        public org.bukkit.block.banner.Pattern removePattern(int index) {
+            return data.bannerPatterns.remove(index);
+        }
+
+        public void setPattern(int index, org.bukkit.block.banner.Pattern pattern) {
+            data.bannerPatterns.set(index, Objects.requireNonNull(pattern, "pattern"));
+        }
+
+        public int numberOfPatterns() {
+            return data.bannerPatterns.size();
+        }
+
+        // --- MapMeta ---
+
+        private org.bukkit.map.MapView mapView() {
+            if (data.mapId == null) {
+                return null;
+            }
+            org.bukkit.Server server = org.bukkit.Bukkit.getServer();
+            return server == null ? null : server.getMap(data.mapId);
+        }
+
+        public boolean hasMapId() { return data.mapId != null; }
+        public int getMapId() { return data.mapId == null ? -1 : data.mapId; }
+        public void setMapId(int id) { data.mapId = id; }
+        public boolean hasMapView() { return mapView() != null; }
+        public org.bukkit.map.MapView getMapView() { return mapView(); }
+        public void setMapView(org.bukkit.map.MapView view) {
+            data.mapId = view == null ? null : view.getId();
+        }
+
+        public boolean isScaling() {
+            org.bukkit.map.MapView view = mapView();
+            return view != null && view.getScale() != org.bukkit.map.MapView.Scale.CLOSEST;
+        }
+
+        public void setScaling(boolean scaling) {
+            org.bukkit.map.MapView view = mapView();
+            if (view == null) {
+                return;
+            }
+            if (!scaling) {
+                view.setScale(org.bukkit.map.MapView.Scale.CLOSEST);
+            } else if (view.getScale() == org.bukkit.map.MapView.Scale.CLOSEST) {
+                view.setScale(org.bukkit.map.MapView.Scale.NORMAL);
+            }
         }
 
         public boolean hasDamage() { return data.damage > 0; }
