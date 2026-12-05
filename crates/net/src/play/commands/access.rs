@@ -586,6 +586,7 @@ impl PlayPlan {
             // Пишем только после успешного допуска: иначе отказ по бану или
             // белому списку позволял бы перезаписать адрес чужого ника.
             self.vars.ensure_known_ip(name, addr.ip());
+            self.vars.ensure_known_uuid(name, uuid);
         }
         denied
     }

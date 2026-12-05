@@ -133,12 +133,8 @@ final class OfflinePlayerImpl {
             if ("forever".equalsIgnoreCase(expires)) {
                 return true;
             }
-            try {
-                java.time.Instant until = java.time.OffsetDateTime.parse(expires).toInstant();
-                return until.isAfter(java.time.Instant.now());
-            } catch (RuntimeException ignored) {
-                return true;
-            }
+            java.util.Date until = BanListImpl.parseDate(expires);
+            return until == null || until.after(new java.util.Date());
         }
         return false;
     }

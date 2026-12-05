@@ -360,6 +360,7 @@ dependencies = [
  "chunkwake-world",
  "chunkwake-worldgen",
  "crossbeam-channel",
+ "md-5",
  "rand 0.8.8",
  "rayon",
  "reqwest",

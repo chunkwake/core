@@ -180,7 +180,12 @@ fn ban_common(ctx: &Context<'_>, call: &Call<'_>, list: AccessList) -> Outcome {
     } else {
         name.to_owned()
     };
-    let changed = ctx.vars().update_access(list, &target, Some(true));
+    let changed = ctx.vars().update_access_reason(
+        list,
+        &target,
+        Some(true),
+        (!reason.is_empty()).then_some(reason.as_str()),
+    );
     if !changed {
         let key = if list == AccessList::BannedIps {
             "commands.banip.failed"

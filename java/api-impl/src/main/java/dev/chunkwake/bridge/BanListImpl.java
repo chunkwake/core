@@ -53,7 +53,7 @@ final class BanListImpl implements org.bukkit.BanList {
         return date == null ? "forever" : DATE.format(date.toInstant());
     }
 
-    private static Date parseDate(String text) {
+    static Date parseDate(String text) {
         if (text == null || text.isBlank() || "forever".equalsIgnoreCase(text)) {
             return null;
         }
@@ -61,6 +61,11 @@ final class BanListImpl implements org.bukkit.BanList {
             return Date.from(OffsetDateTime.parse(text).toInstant());
         } catch (RuntimeException ignored) {
             // дата Paper: yyyy-MM-dd HH:mm:ss Z
+        }
+        try {
+            return Date.from(DATE.parse(text, Instant::from));
+        } catch (RuntimeException ignored) {
+            // ISO_INSTANT без зоны в OffsetDateTime
         }
         try {
             return Date.from(ISO.parse(text, Instant::from));
@@ -132,6 +137,8 @@ final class BanListImpl implements org.bukkit.BanList {
     }
 
     private synchronized BanEntryImpl entry(String target) {
+        // Файл мог обновить Rust (`/ban`, `/pardon`), пока список жил в памяти.
+        load();
         return target == null ? null : entries.get(key(target));
     }
 
@@ -147,6 +154,7 @@ final class BanListImpl implements org.bukkit.BanList {
             throw new IllegalArgumentException("target cannot be empty");
         }
         synchronized (this) {
+            load();
             BanEntryImpl entry = entries.computeIfAbsent(key(target),
                     ignored -> new BanEntryImpl(this, target, new Date(), source, expires, reason));
             entry.setCreated(new Date());
@@ -175,6 +183,7 @@ final class BanListImpl implements org.bukkit.BanList {
     }
 
     @Override public synchronized Set<org.bukkit.BanEntry> getBanEntries() {
+        load();
         return new LinkedHashSet<>(entries.values());
     }
 
@@ -202,6 +211,7 @@ final class BanListImpl implements org.bukkit.BanList {
     }
 
     @Override public synchronized void pardon(String target) {
+        load();
         if (target != null && entries.remove(key(target)) != null) {
             save();
         }

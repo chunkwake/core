@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
+use uuid::Uuid;
 
 /// Значение геймрула: ванила хранит числа, флаги и строки.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -159,6 +160,8 @@ pub struct ServerVars {
     /// Последний адрес входа по имени: `/ban-ip <игрок>` банит адрес, как
     /// ваниль, а не строку с ником.
     known_ips: Mutex<BTreeMap<String, IpAddr>>,
+    /// Последний UUID входа по имени: нужен для `whitelist.json`.
+    known_uuids: Mutex<BTreeMap<String, Uuid>>,
     /// `save-off` — автосейв приостановлен.
     saving: Mutex<bool>,
     /// Открыт ли сервер в LAN (`/publish`).
@@ -200,6 +203,70 @@ pub fn canonical_ip(ip: IpAddr) -> IpAddr {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
         IpAddr::V4(_) => ip,
     }
+}
+
+/// `UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(UTF_8))`.
+fn offline_uuid(name: &str) -> Uuid {
+    use md5::Digest;
+    let digest = md5::Md5::digest(format!("OfflinePlayer:{name}").as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest);
+    bytes[6] = (bytes[6] & 0x0f) | 0x30;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+fn json_str<'a>(entry: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    entry.get(key).and_then(serde_json::Value::as_str)
+}
+
+fn read_json_array(path: &std::path::Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn write_json(path: &std::path::Path, value: &[serde_json::Value]) {
+    match serde_json::to_string(value) {
+        Ok(text) => {
+            if let Err(e) = std::fs::write(path, text) {
+                tracing::error!("write {}: {e}", path.display());
+            }
+        }
+        Err(e) => tracing::error!("encode {}: {e}", path.display()),
+    }
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    // Howard Hinnant, `civil_from_days`.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    (year + i64::from(month <= 2), month, day)
+}
+
+/// Текущее время в формате ISO-8601 UTC (`2026-05-12T10:30:00Z`).
+fn now_iso() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs() as i64);
+    let days = seconds.div_euclid(86_400);
+    let rest = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
 }
 
 /// Диаметр ванильной границы: `WorldBorder.MAX_SIZE`.
@@ -497,6 +564,7 @@ impl ServerVars {
             idle_timeout: Mutex::new(0),
             whitelist: Mutex::new(AccessLists::default()),
             known_ips: Mutex::new(BTreeMap::new()),
+            known_uuids: Mutex::new(BTreeMap::new()),
             saving: Mutex::new(true),
             published: Mutex::new(None),
             borders: Mutex::new(default_borders()),
@@ -566,6 +634,7 @@ impl ServerVars {
             idle_timeout: Mutex::new(0),
             whitelist: Mutex::new(access),
             known_ips: Mutex::new(BTreeMap::new()),
+            known_uuids: Mutex::new(BTreeMap::new()),
             saving: Mutex::new(true),
             published: Mutex::new(None),
             borders: Mutex::new(borders),
@@ -804,6 +873,17 @@ impl ServerVars {
 
     /// Изменение списков: `Some(true)` — добавить, `Some(false)` — убрать.
     pub fn update_access(&self, list: AccessList, name: &str, add: Option<bool>) -> bool {
+        self.update_access_reason(list, name, add, None)
+    }
+
+    /// То же с причиной бана: она попадает в `banned-*.json` для новой записи.
+    pub fn update_access_reason(
+        &self,
+        list: AccessList,
+        name: &str,
+        add: Option<bool>,
+        reason: Option<&str>,
+    ) -> bool {
         let mut access = self.whitelist.lock().unwrap();
         let names = match list {
             AccessList::Whitelist => &mut access.whitelist,
@@ -826,8 +906,94 @@ impl ServerVars {
         drop(access);
         if changed {
             self.save();
+            self.save_access_files(reason);
         }
         changed
+    }
+
+    /// Пишет канонические `whitelist.json`/`banned-*.json` после команд,
+    /// чтобы API и внешние инструменты видели то же, что и проверка входа.
+    fn save_access_files(&self, reason: Option<&str>) {
+        let Some(server_dir) = self
+            .path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .and_then(std::path::Path::parent)
+        else {
+            return;
+        };
+        let access = self.whitelist.lock().unwrap().clone();
+        let now = now_iso();
+        let reason = reason.unwrap_or("Banned by an operator.");
+
+        let old = read_json_array(&server_dir.join("whitelist.json"));
+        let mut whitelist = Vec::new();
+        for name in &access.whitelist {
+            if let Some(entry) = old
+                .iter()
+                .find(|entry| json_str(entry, "name").is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            {
+                whitelist.push(entry.clone());
+            } else {
+                whitelist.push(serde_json::json!({
+                    "uuid": self.access_uuid(name),
+                    "name": name,
+                }));
+            }
+        }
+        write_json(&server_dir.join("whitelist.json"), &whitelist);
+
+        let old = read_json_array(&server_dir.join("banned-players.json"));
+        let mut banned_players = Vec::new();
+        for name in &access.banned_players {
+            if let Some(entry) = old
+                .iter()
+                .find(|entry| json_str(entry, "name").is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            {
+                banned_players.push(entry.clone());
+            } else {
+                banned_players.push(serde_json::json!({
+                    "uuid": self.access_uuid(name),
+                    "name": name,
+                    "created": now,
+                    "source": "Server",
+                    "expires": "forever",
+                    "reason": reason,
+                }));
+            }
+        }
+        write_json(&server_dir.join("banned-players.json"), &banned_players);
+
+        let old = read_json_array(&server_dir.join("banned-ips.json"));
+        let mut banned_ips = Vec::new();
+        for ip in &access.banned_ips {
+            if let Some(entry) = old
+                .iter()
+                .find(|entry| json_str(entry, "ip").is_some_and(|v| v.eq_ignore_ascii_case(ip)))
+            {
+                banned_ips.push(entry.clone());
+            } else {
+                banned_ips.push(serde_json::json!({
+                    "ip": ip,
+                    "created": now,
+                    "source": "Server",
+                    "expires": "forever",
+                    "reason": reason,
+                }));
+            }
+        }
+        write_json(&server_dir.join("banned-ips.json"), &banned_ips);
+    }
+
+    /// UUID для новой записи `whitelist.json`: известный вход, иначе
+    /// ванильный офлайн-UUID `UUID.nameUUIDFromBytes("OfflinePlayer:" + name)`.
+    fn access_uuid(&self, name: &str) -> Uuid {
+        self.known_uuids
+            .lock()
+            .unwrap()
+            .get(&name.to_ascii_lowercase())
+            .copied()
+            .unwrap_or_else(|| offline_uuid(name))
     }
 
     /// IPv4-mapped IPv6 (`::ffff:127.0.0.1`) банится тем же адресом, что
@@ -843,6 +1009,17 @@ impl ServerVars {
             ips.pop_first();
         }
         ips.insert(key, canonical_ip(ip));
+    }
+
+    /// Запоминает UUID входа: он нужен `/whitelist add` для `whitelist.json`.
+    pub fn ensure_known_uuid(&self, name: &str, uuid: Uuid) {
+        const MAX: usize = 4096;
+        let key = name.to_ascii_lowercase();
+        let mut uuids = self.known_uuids.lock().unwrap();
+        if !uuids.contains_key(&key) && uuids.len() >= MAX {
+            uuids.pop_first();
+        }
+        uuids.insert(key, uuid);
     }
 
     /// Адрес последнего входа игрока с таким именем.
@@ -1275,6 +1452,14 @@ mod tests {
     }
 
     #[test]
+    fn offline_uuid_matches_java_name_uuid() {
+        assert_eq!(
+            offline_uuid("Notch").to_string(),
+            "b50ad385-829d-3141-a216-7e7d7539ba7f"
+        );
+    }
+
+    #[test]
     fn access_lists_add_and_remove() {
         let vars = ServerVars::ephemeral();
         assert!(vars.update_access(AccessList::Whitelist, "Alice", Some(true)));
@@ -1326,6 +1511,58 @@ mod tests {
         assert!(vars.reload_access(&dir));
         assert!(vars.is_allowed(AccessList::Whitelist, "Alice"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn access_commands_write_canonical_files() {
+        let root = std::env::temp_dir().join(format!(
+            "chunkwake-access-write-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let world = root.join("world");
+        std::fs::create_dir_all(&world).unwrap();
+        let vars = ServerVars::load(&world);
+        let alice = Uuid::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888);
+        vars.ensure_known_uuid("Alice", alice);
+
+        assert!(vars.update_access(AccessList::Whitelist, "Alice", Some(true)));
+        assert!(vars.update_access_reason(
+            AccessList::BannedPlayers,
+            "Griefer",
+            Some(true),
+            Some("griefing")
+        ));
+        assert!(vars.update_access(AccessList::BannedIps, "10.0.0.7", Some(true)));
+
+        let read = |name: &str| {
+            let text = std::fs::read_to_string(root.join(name)).unwrap();
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()
+        };
+        let whitelist = read("whitelist.json");
+        assert_eq!(whitelist[0]["uuid"], alice.to_string());
+        assert_eq!(whitelist[0]["name"], "Alice");
+
+        let banned = read("banned-players.json");
+        assert_eq!(banned[0]["name"], "Griefer");
+        assert_eq!(banned[0]["uuid"], offline_uuid("Griefer").to_string());
+        assert_eq!(banned[0]["expires"], "forever");
+        assert_eq!(banned[0]["reason"], "griefing");
+        assert_eq!(banned[0]["source"], "Server");
+
+        let ips = read("banned-ips.json");
+        assert_eq!(ips[0]["ip"], "10.0.0.7");
+        assert_eq!(ips[0]["expires"], "forever");
+
+        // `/pardon` убирает запись, но остальные файлы не трогает.
+        assert!(vars.update_access(AccessList::BannedPlayers, "Griefer", Some(false)));
+        let banned = read("banned-players.json");
+        assert_eq!(banned.as_array().unwrap().len(), 0);
+        assert_eq!(read("whitelist.json")[0]["name"], "Alice");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
