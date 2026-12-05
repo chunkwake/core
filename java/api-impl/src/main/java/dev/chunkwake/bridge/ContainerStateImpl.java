@@ -80,6 +80,9 @@ final class ContainerStateImpl {
         if (key.equals("crafter")) {
             return org.bukkit.block.Crafter.class;
         }
+        if (key.equals("chiseled_bookshelf")) {
+            return org.bukkit.block.ChiseledBookshelf.class;
+        }
         if (key.equals("ender_chest")) {
             return org.bukkit.block.EnderChest.class;
         }
@@ -102,6 +105,7 @@ final class ContainerStateImpl {
             case "dropper" -> InventoryType.DROPPER;
             case "brewing_stand" -> InventoryType.BREWING;
             case "crafter" -> InventoryType.CRAFTER;
+            case "chiseled_bookshelf" -> InventoryType.CHISELED_BOOKSHELF;
             default -> key.endsWith("shulker_box")
                     ? InventoryType.SHULKER_BOX : InventoryType.CHEST;
         };
@@ -111,6 +115,7 @@ final class ContainerStateImpl {
         return switch (type) {
             case FURNACE, BLAST_FURNACE, SMOKER -> FurnaceInventory.class;
             case BREWING -> BrewerInventory.class;
+            case CHISELED_BOOKSHELF -> org.bukkit.inventory.ChiseledBookshelfInventory.class;
             default -> Inventory.class;
         };
     }
@@ -243,12 +248,32 @@ final class ContainerStateImpl {
     public boolean isTriggered() { return stateInt("triggered", 0) != 0; }
     public void setTriggered(boolean value) { setState("triggered", value ? "1" : "0"); }
 
+    // --- ChiseledBookshelf ---
+
+    public int getLastInteractedSlot() { return stateInt("last_slot", -1); }
+    public void setLastInteractedSlot(int value) {
+        setState("last_slot", Integer.toString(value));
+    }
+    public int getSlot(org.bukkit.util.Vector vector) {
+        if (vector == null
+                || !(block.getBlockData() instanceof org.bukkit.block.data.Directional data)) {
+            return -1;
+        }
+        String facing = data.getFacing().name().toLowerCase(java.util.Locale.ROOT);
+        String line = WorldImpl.request(block.getWorld(),
+                "container shelfslot " + pos() + " " + facing + " " + facing + " "
+                        + vector.getX() + " " + vector.getY() + " " + vector.getZ());
+        try {
+            return Integer.parseInt(line.trim());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
     // --- EnderChest ---
 
-    public boolean isOpen() {
-        return !WorldImpl.request(block.getWorld(), "container viewers " + pos()).isBlank();
-    }
-    public void open() {}
-    public void close() {}
-    public boolean isBlocked() { return false; }
+    public boolean isOpen() { return stateInt("open", 0) != 0; }
+    public void open() { setState("open", "1"); }
+    public void close() { setState("open", "0"); }
+    public boolean isBlocked() { return stateInt("blocked", 0) != 0; }
 }

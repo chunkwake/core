@@ -2319,6 +2319,8 @@ pub(crate) struct DimSim {
     open_blocks: Mutex<FastMap<[i32; 3], Vec<Uuid>>>,
     /// Ревизия содержимого контейнера: открытые окна догоняют её тиком.
     container_revisions: Mutex<FastMap<[i32; 3], u64>>,
+    /// Эндер-сундуки, открытые через API `EnderChest.open()`.
+    ender_open: Mutex<FastSet<[i32; 3]>>,
     /// Состав, для которого посчитан `simulated`: радиус и чанки игроков.
     /// Пока он тот же, набор не пересобирается.
     simulated_key: Mutex<Option<SimulatedKey>>,
@@ -22355,10 +22357,33 @@ impl PlayPlan {
         container_revision_of(&revisions, positions)
     }
 
+    /// Крышка эндер-сундука: `EnderChestBlockEntity.triggerEvent(1, openers)`.
+    fn update_ender_lid(&self, pos: [i32; 3]) {
+        let viewers = self
+            .sim()
+            .open_blocks
+            .lock()
+            .unwrap()
+            .get(&pos)
+            .map_or(0, Vec::len);
+        let manual = self.sim().ender_open.lock().unwrap().contains(&pos);
+        let count = viewers + usize::from(manual);
+        if let Some(&block) = self.survival.block_types.get("minecraft:ender_chest") {
+            self.hub.send(
+                None,
+                play::block_event(self.ids.block_event, pos, 1, count.min(255) as u8, block),
+            );
+        }
+    }
+
     /// Крышка сундука — `block_event`, бочка — свойство `open`.
     fn show_container(&self, pos: [i32; 3], viewers: usize, opening: bool) {
         let Some(state) = self.block(pos) else { return };
         let name = self.state_name(state).to_owned();
+        if name == "minecraft:ender_chest" {
+            self.update_ender_lid(pos);
+            return;
+        }
         // Звук — на первом открытии и последнем закрытии (`ContainerOpenersCounter`).
         let kind = match name.as_str() {
             "minecraft:barrel" => Some("barrel"),
@@ -28467,6 +28492,33 @@ impl PlayPlan {
                 self.crafter_disabled(pos)
             );
         }
+        if name == "minecraft:chiseled_bookshelf" {
+            let last = self
+                .block_entity(pos)
+                .and_then(|be| be.nbt.get("last_interacted_slot").and_then(Tag::as_i64))
+                .unwrap_or(-1);
+            return format!("shelf\nlast_slot {last}");
+        }
+        if name == "minecraft:ender_chest" {
+            let viewers = self
+                .sim()
+                .open_blocks
+                .lock()
+                .unwrap()
+                .get(&pos)
+                .map_or(0, Vec::len);
+            let manual = self.sim().ender_open.lock().unwrap().contains(&pos);
+            let blocked = self
+                .block([pos[0], pos[1] + 1, pos[2]])
+                .is_some_and(|state| {
+                    chunkwake_world::state_flags(state) & chunkwake_world::flags::SOLID != 0
+                });
+            return format!(
+                "ender\nopen {}\nblocked {}",
+                u8::from(viewers > 0 || manual),
+                u8::from(blocked)
+            );
+        }
         String::new()
     }
 
@@ -28567,6 +28619,27 @@ impl PlayPlan {
                 _ => false,
             };
         }
+        if name == "minecraft:chiseled_bookshelf" && key == "last_slot" {
+            if let Ok(last) = value.trim().parse::<i64>() {
+                self.refresh_chiseled_bookshelf(pos, last);
+                return true;
+            }
+            return false;
+        }
+        if name == "minecraft:ender_chest" && key == "open" {
+            let on = value.trim().parse::<i32>().is_ok_and(|v| v != 0);
+            let mut open = self.sim().ender_open.lock().unwrap();
+            let changed = if on {
+                open.insert(pos)
+            } else {
+                open.remove(&pos)
+            };
+            drop(open);
+            if changed {
+                self.update_ender_lid(pos);
+            }
+            return true;
+        }
         false
     }
 
@@ -28629,6 +28702,22 @@ impl PlayPlan {
                     return "0".into();
                 };
                 u8::from(self.set_container_state(pos, key, value)).to_string()
+            }
+            "shelfslot" => {
+                let Some((_pos, tail)) = split_pos(rest) else {
+                    return "-1".into();
+                };
+                let mut parts = tail.split_whitespace();
+                let face = parts.next().unwrap_or("");
+                let facing = parts.next().unwrap_or("");
+                let cursor = [0, 1, 2].map(|_| {
+                    parts
+                        .next()
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .unwrap_or(0.0)
+                });
+                chiseled_shelf_slot(face, facing, cursor)
+                    .map_or_else(|| "-1".into(), |slot| slot.to_string())
             }
             "get" => {
                 let Some((pos, tail)) = split_pos(rest) else {
