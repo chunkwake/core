@@ -1,7 +1,7 @@
 //! Точка возрождения: якорь возрождения, кровать вне оверворлда и выбор места
 //! после смерти (`ServerPlayer.findRespawnPositionAndUseSpawnBlock`).
 
-use super::{AIR, Dimension, PlayPlan, SpawnPoint, with_dim};
+use super::{AIR, Dimension, DynamicEnvironment, PlayPlan, SpawnPoint, with_dim};
 use crate::Uuid;
 
 const ANCHOR: &str = "minecraft:respawn_anchor";
@@ -225,7 +225,7 @@ impl PlayPlan {
             }
             return at.map(|v| (v, (look_at_yaw(v, pos), 0.0)));
         }
-        if name.ends_with("_bed") && point.dim == Dimension::Overworld {
+        if name.ends_with("_bed") && point.dim.environment() == DynamicEnvironment::Normal {
             return self
                 .bed_spawn(pos, uuid)
                 .map(|v| (v, (look_at_yaw(v, pos), 0.0)));

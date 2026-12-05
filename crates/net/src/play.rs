@@ -15555,6 +15555,11 @@ impl PlayPlan {
         p.dirty = true;
     }
 
+    /// Номер последнего серверного тика: один на все измерения.
+    pub fn server_tick(&self) -> u64 {
+        self.server_ticks.load(Ordering::Relaxed)
+    }
+
     /// Один тик мира. Отдельный метод, а не тело `spawn_tick`: его зовут и
     /// бенчмарки, и тесты, и по нему же видно, где стоит ранний выход простоя.
     ///
@@ -15563,6 +15568,11 @@ impl PlayPlan {
     /// дороже самого тика, поэтому в выключенном состоянии фаз не меряем.
     pub fn tick_once(&self) {
         use chunkwake_metrics::profile::*;
+        // Счётчик тиков — один на сервер, как `ServerLevel.tick` у ванили:
+        // раньше его двигал `tick_redstone` каждого измерения, и задержки
+        // блоков в Аду/Краю/динамических мирах умножались на число миров.
+        self.server_ticks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let started = Instant::now();
         if !self.profiling.load(Ordering::Relaxed) {
             if self.idle() {
@@ -19284,7 +19294,7 @@ impl PlayPlan {
                             && let Some((head, foot)) = self.bed_pair(u.pos)
                         {
                             // `bed_rule` Ада и Края: `destroy_on_use` — взрыв.
-                            if self.active_dim() != Dimension::Overworld {
+                            if self.active_dim().environment() != DynamicEnvironment::Normal {
                                 self.explode_bed(head, foot);
                                 conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence)).await?;
                                 continue;
@@ -19293,7 +19303,7 @@ impl PlayPlan {
                             self.spawn_points.lock().unwrap().insert(
                                 uuid,
                                 Some(SpawnPoint {
-                                    dim: Dimension::Overworld,
+                                    dim: self.active_dim(),
                                     pos: head,
                                     angle: [look_yaw, look_pitch],
                                     forced: false,
@@ -23393,10 +23403,7 @@ impl PlayPlan {
                 }
             };
         }
-        let now = self
-            .server_ticks
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            + 1;
+        let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
         let simulated = self.block_ticking_set();
         let deferred = std::mem::take(&mut *self.sim().deferred_updates.lock().unwrap());
         self.run_block_regions(deferred, move |p| {

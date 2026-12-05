@@ -6559,7 +6559,7 @@ impl PlayPlan {
     /// Затемнение неба сейчас (`Level.skyDarken`): по таймлайну дня и погоде. В Аду и Краю времени суток нет — «светло снаружи» там не
     /// бывает, поэтому 11, как ночью.
     pub(crate) fn sky_darken_now(&self, dim: Dimension, rain: bool, thunder: bool) -> i32 {
-        if dim != Dimension::Overworld {
+        if dim.environment() != DynamicEnvironment::Normal {
             return 11;
         }
         let day = self.day_time.load(Ordering::Relaxed).rem_euclid(24000) as f32;
@@ -6990,12 +6990,12 @@ impl PlayPlan {
         let light = SpawnLight {
             darken: self.sky_darken_now(dim, weather.rain, weather.thunder),
             thundering: weather.thunder,
-            rules: if dim == Dimension::Nether {
+            rules: if dim.environment() == DynamicEnvironment::Nether {
                 mb::MonsterLight::NETHER
             } else {
                 mb::MonsterLight::OVERWORLD
             },
-            world_spawn: if dim == Dimension::Overworld {
+            world_spawn: if dim.environment() == DynamicEnvironment::Normal {
                 self.vars.world_spawn(dim.key())
             } else {
                 None

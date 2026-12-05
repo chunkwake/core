@@ -1656,6 +1656,86 @@ fn setworldspawn_broadcasts_the_new_spawn() {
 }
 
 #[test]
+fn non_overworld_ticks_blocks_once_per_server_tick() {
+    let Some(plan) = world() else {
+        return;
+    };
+    let before = plan.server_tick();
+    plan.tick_once();
+    assert_eq!(plan.server_tick(), before + 1, "один тик на сервер");
+
+    // Чанк Ада не у игрока, а на forceload: он всё равно должен тикать.
+    let _ = run(
+        &plan,
+        "execute in minecraft:the_nether run forceload add 8 8",
+    );
+    // Соседние чанки тоже должны существовать: отложенный тик жидкости ждёт
+    // полное кольцо, как в ванильном `ChunkMap`.
+    for (x, z) in [
+        (-8, -8),
+        (8, -8),
+        (24, -8),
+        (-8, 8),
+        (8, 8),
+        (24, 8),
+        (-8, 24),
+        (8, 24),
+        (24, 24),
+    ] {
+        let _ = run(
+            &plan,
+            &format!("execute in minecraft:the_nether run setblock {x} 63 {z} minecraft:stone"),
+        );
+    }
+    let placed = run(
+        &plan,
+        "execute in minecraft:the_nether run setblock 8 64 8 minecraft:water",
+    );
+    assert!(placed.contains("commands.setblock.success"), "{placed}");
+    let mut expected = before + 1;
+    for _ in 0..6 {
+        plan.tick_once();
+        expected += 1;
+        assert_eq!(plan.server_tick(), expected, "счётчик растёт на один");
+    }
+    let source = run(
+        &plan,
+        "execute in minecraft:the_nether if block 8 64 8 minecraft:water run say source",
+    );
+    let spread = run(
+        &plan,
+        "execute in minecraft:the_nether if block 9 64 8 minecraft:air run say air",
+    );
+    assert!(source.contains("source"), "источник воды остался: {source}");
+    assert!(!spread.contains("air"), "вода растеклась в Аду: {spread}");
+
+    // Сущность в Аду тоже тикает: фитиль ТНТ догорает и взрывается.
+    let _ = run(
+        &plan,
+        "execute in minecraft:the_nether run summon minecraft:tnt 8 80 8",
+    );
+    let armed = run(
+        &plan,
+        "execute in minecraft:the_nether if entity @e[type=minecraft:tnt] run say tnt",
+    );
+    assert!(armed.contains("tnt"), "ТНТ появился: {armed}");
+    for _ in 0..90 {
+        plan.tick_once();
+        expected += 1;
+    }
+    let gone = run(
+        &plan,
+        "execute in minecraft:the_nether if entity @e[type=minecraft:tnt] run say tnt",
+    );
+    assert!(!gone.contains("tnt"), "ТНТ догорел в Аду: {gone}");
+    assert_eq!(
+        plan.server_tick(),
+        expected,
+        "счётчик не сбился на сущностях"
+    );
+}
+
+#[test]
 fn place_template_builds_a_real_structure() {
     let plan = world!();
     let y = plan.spawn_point()[1].floor() as i32;
