@@ -52,6 +52,56 @@ final class NonMobImpl {
     private volatile boolean present = true;
     private volatile boolean removed;
 
+    private static final java.util.concurrent.ConcurrentHashMap<UUID, PdcImpl> PDCS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Set<String> PDC_LOADED =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static void loadPdc(WorldImpl world) {
+        String uid = world.getUID().toString();
+        if (!PDC_LOADED.add(uid)) {
+            return;
+        }
+        java.nio.file.Path file = world.getWorldPath().resolve("chunkwake_entity_pdc.json");
+        if (!java.nio.file.Files.isRegularFile(file)) {
+            return;
+        }
+        try {
+            var parsed = com.google.gson.JsonParser.parseString(
+                    java.nio.file.Files.readString(file, java.nio.charset.StandardCharsets.UTF_8));
+            if (!parsed.isJsonObject()) {
+                return;
+            }
+            for (var entry : parsed.getAsJsonObject().entrySet()) {
+                UUID id;
+                try {
+                    id = UUID.fromString(entry.getKey());
+                } catch (IllegalArgumentException invalid) {
+                    continue;
+                }
+                var tags = PdcImpl.Nbt.decode(entry.getValue().getAsJsonObject());
+                PDCS.put(id, new PdcImpl(tags, ignored -> savePdc(world)));
+            }
+        } catch (Exception ignored) {
+            // битый файл — начинаем с пустых PDC
+        }
+    }
+
+    private static void savePdc(WorldImpl world) {
+        com.google.gson.JsonObject root = new com.google.gson.JsonObject();
+        for (var entry : PDCS.entrySet()) {
+            root.add(entry.getKey().toString(), PdcImpl.Nbt.encode(entry.getValue().tags));
+        }
+        java.nio.file.Path file = world.getWorldPath().resolve("chunkwake_entity_pdc.json");
+        try {
+            java.nio.file.Files.createDirectories(file.getParent());
+            java.nio.file.Files.writeString(file, root.toString(),
+                    java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            // ошибка записи не ломает вызов плагина
+        }
+    }
+
     private NonMobImpl(WorldImpl world, int id, String kind, UUID uuid, EntityType type) {
         this(world, id, kind, uuid, type, apiClass(type, kind));
     }
@@ -397,6 +447,12 @@ final class NonMobImpl {
     public boolean canHitEntity(Entity entity) { return true; }
     public void hitEntity(Entity entity) {}
     public void hitEntity(Entity entity, org.bukkit.util.Vector velocity) {}
+
+    public org.bukkit.persistence.PersistentDataContainer getPersistentDataContainer() {
+        loadPdc(this.world);
+        return PDCS.computeIfAbsent(this.uuid,
+                ignored -> new PdcImpl(new java.util.LinkedHashMap<>(), tags -> savePdc(this.world))).api;
+    }
 
     private String[] xpFields() {
         return world.request("entity xp " + id).trim().split(" ");

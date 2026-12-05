@@ -14,9 +14,55 @@ final class ChunkImpl {
     private final int x;
     private final int z;
     private final java.util.Set<Plugin> tickets = java.util.concurrent.ConcurrentHashMap.newKeySet();
-    /** PDC чанков: пока in-memory, ключ — UUID мира + координаты. */
+    /** PDC чанков: ключ — UUID мира + координаты, файл в каталоге измерения. */
     private static final java.util.concurrent.ConcurrentHashMap<String, PdcImpl> PDCS =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Set<String> LOADED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static void load(WorldImpl world) {
+        String uid = world.getUID().toString();
+        if (!LOADED.add(uid)) {
+            return;
+        }
+        java.nio.file.Path file = world.getWorldPath().resolve("chunkwake_chunk_pdc.json");
+        if (!java.nio.file.Files.isRegularFile(file)) {
+            return;
+        }
+        try {
+            var parsed = com.google.gson.JsonParser.parseString(
+                    java.nio.file.Files.readString(file, java.nio.charset.StandardCharsets.UTF_8));
+            if (!parsed.isJsonObject()) {
+                return;
+            }
+            for (var entry : parsed.getAsJsonObject().entrySet()) {
+                if (!entry.getKey().startsWith(uid + ":") || !entry.getValue().isJsonObject()) {
+                    continue;
+                }
+                var tags = PdcImpl.Nbt.decode(entry.getValue().getAsJsonObject());
+                PDCS.put(entry.getKey(), new PdcImpl(tags, ignored -> save(world)));
+            }
+        } catch (Exception ignored) {
+            // битый файл — начинаем с пустых PDC
+        }
+    }
+
+    private static void save(WorldImpl world) {
+        String uid = world.getUID().toString();
+        com.google.gson.JsonObject root = new com.google.gson.JsonObject();
+        for (var entry : PDCS.entrySet()) {
+            if (entry.getKey().startsWith(uid + ":")) {
+                root.add(entry.getKey(), PdcImpl.Nbt.encode(entry.getValue().tags));
+            }
+        }
+        java.nio.file.Path file = world.getWorldPath().resolve("chunkwake_chunk_pdc.json");
+        try {
+            java.nio.file.Files.createDirectories(file.getParent());
+            java.nio.file.Files.writeString(file, root.toString(),
+                    java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            // как Bukkit: ошибка записи не ломает вызов плагина
+        }
+    }
     private boolean forceLoaded;
 
     ChunkImpl(WorldImpl world, int x, int z) {
@@ -145,8 +191,10 @@ final class ChunkImpl {
         return java.util.Set.copyOf(this.tickets);
     }
     public org.bukkit.persistence.PersistentDataContainer getPersistentDataContainer() {
+        load(world);
         String key = world.getUID() + ":" + x + ":" + z;
-        return PDCS.computeIfAbsent(key, ignored -> new PdcImpl(new java.util.LinkedHashMap<>())).api;
+        return PDCS.computeIfAbsent(key,
+                ignored -> new PdcImpl(new java.util.LinkedHashMap<>(), tags -> save(world))).api;
     }
 
     public long getInhabitedTime() { return 0L; }
