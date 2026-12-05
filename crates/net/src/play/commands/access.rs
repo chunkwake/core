@@ -711,12 +711,50 @@ impl PlayPlan {
         self.reload_dir = Some(props.server_dir.to_owned());
         self.debug_dir = world_dir.to_owned();
         self.world_dir = Some(world_dir.to_owned());
+        self.load_scoreboard(world_dir);
         self.load_dragon_fight(world_dir);
         self.whitelist_enabled
             .store(props.whitelist, std::sync::atomic::Ordering::Relaxed);
         self.allow_flight
             .store(props.allow_flight, std::sync::atomic::Ordering::Relaxed);
         self.vars.seed_pvp(props.pvp);
+    }
+
+    /// Читает `data/chunkwake_scoreboard.json`; битый файл — пустой счётчик.
+    fn load_scoreboard(&self, world_dir: &std::path::Path) {
+        let path = world_dir.join("data").join("chunkwake_scoreboard.json");
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return;
+        };
+        if let Some(board) = crate::play::commands::scoreboard::Scoreboard::from_json(&value) {
+            *self.scoreboard.lock().unwrap() = board;
+        }
+    }
+
+    /// Пишет счётчик в `data/chunkwake_scoreboard.json`.
+    pub fn save_scoreboard(&self) {
+        let Some(dir) = self.world_dir.as_ref() else {
+            return;
+        };
+        let value = self.scoreboard.lock().unwrap().to_json();
+        let path = dir.join("data").join("chunkwake_scoreboard.json");
+        if let Some(parent) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            tracing::error!("scoreboard dir: {e}");
+            return;
+        }
+        match serde_json::to_vec(&value) {
+            Ok(bytes) => {
+                if let Err(e) = std::fs::write(&path, bytes) {
+                    tracing::error!("write scoreboard: {e}");
+                }
+            }
+            Err(e) => tracing::error!("encode scoreboard: {e}"),
+        }
     }
 
     /// Учёт входящего пакета play-соединения.

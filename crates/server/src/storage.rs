@@ -338,6 +338,7 @@ impl WorldStorage {
                 Err(e) => errors.push(format!("save entities {}: {e}", dim.key())),
             }
         }
+        plan.save_scoreboard();
         if errors.is_empty() {
             Ok(saved)
         } else {

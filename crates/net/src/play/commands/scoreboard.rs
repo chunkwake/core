@@ -71,6 +71,142 @@ pub struct Scoreboard {
 }
 
 impl Scoreboard {
+    /// Состояние для `data/chunkwake_scoreboard.json`.
+    pub fn to_json(&self) -> Value {
+        let objectives: Vec<Value> = self
+            .objectives
+            .values()
+            .map(|o| {
+                json!({
+                    "name": o.name,
+                    "display_name": o.display_name,
+                    "criterion": match o.criterion {
+                        Criterion::Dummy => "dummy",
+                        Criterion::Trigger => "trigger",
+                        Criterion::Other => "other",
+                    },
+                    "criteria": o.criteria,
+                    "render_type": o.render_type,
+                    "number_format": o.number_format.as_ref().map(format_json),
+                })
+            })
+            .collect();
+        let scores: Vec<Value> = self
+            .scores
+            .iter()
+            .flat_map(|(objective, entries)| {
+                entries.iter().map(move |(holder, value)| {
+                    json!({"objective": objective, "holder": holder, "value": value})
+                })
+            })
+            .collect();
+        let score_formats: Vec<Value> = self
+            .score_formats
+            .iter()
+            .map(|((holder, objective), format)| {
+                json!({"holder": holder, "objective": objective, "format": format_json(format)})
+            })
+            .collect();
+        let primed: Vec<Value> = self
+            .primed
+            .iter()
+            .map(|(holder, objective)| json!({"holder": holder, "objective": objective}))
+            .collect();
+        json!({
+            "objectives": objectives,
+            "scores": scores,
+            "display": self.display,
+            "score_formats": score_formats,
+            "primed": primed,
+        })
+    }
+
+    /// Обратное чтение; битые записи пропускаются.
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let mut out = Scoreboard::default();
+        if let Some(list) = value.get("objectives").and_then(Value::as_array) {
+            for entry in list {
+                let Some(name) = entry.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let criterion = match entry.get("criterion").and_then(Value::as_str) {
+                    Some("trigger") => Criterion::Trigger,
+                    Some("other") => Criterion::Other,
+                    _ => Criterion::Dummy,
+                };
+                let display_name = entry
+                    .get("display_name")
+                    .cloned()
+                    .unwrap_or_else(|| json!({"text": name}));
+                out.objectives.insert(
+                    name.to_owned(),
+                    Objective {
+                        name: name.to_owned(),
+                        display_name,
+                        criterion,
+                        criteria: entry
+                            .get("criteria")
+                            .and_then(Value::as_str)
+                            .unwrap_or("dummy")
+                            .to_owned(),
+                        render_type: entry
+                            .get("render_type")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0) as i32,
+                        number_format: entry.get("number_format").and_then(format_from),
+                    },
+                );
+                out.scores.entry(name.to_owned()).or_default();
+            }
+        }
+        if let Some(list) = value.get("scores").and_then(Value::as_array) {
+            for entry in list {
+                let (Some(objective), Some(holder), Some(score)) = (
+                    entry.get("objective").and_then(Value::as_str),
+                    entry.get("holder").and_then(Value::as_str),
+                    entry.get("value").and_then(Value::as_i64),
+                ) else {
+                    continue;
+                };
+                out.scores
+                    .entry(objective.to_owned())
+                    .or_default()
+                    .insert(holder.to_owned(), score as i32);
+            }
+        }
+        if let Some(display) = value.get("display").and_then(Value::as_object) {
+            for (slot, name) in display {
+                if let Some(name) = name.as_str() {
+                    out.display.insert(slot.clone(), name.to_owned());
+                }
+            }
+        }
+        if let Some(list) = value.get("score_formats").and_then(Value::as_array) {
+            for entry in list {
+                let (Some(holder), Some(objective), Some(format)) = (
+                    entry.get("holder").and_then(Value::as_str),
+                    entry.get("objective").and_then(Value::as_str),
+                    entry.get("format").and_then(format_from),
+                ) else {
+                    continue;
+                };
+                out.score_formats
+                    .insert((holder.to_owned(), objective.to_owned()), format);
+            }
+        }
+        if let Some(list) = value.get("primed").and_then(Value::as_array) {
+            for entry in list {
+                if let (Some(holder), Some(objective)) = (
+                    entry.get("holder").and_then(Value::as_str),
+                    entry.get("objective").and_then(Value::as_str),
+                ) {
+                    out.primed.insert((holder.to_owned(), objective.to_owned()));
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// Значение счёта; `None` — нет такого держателя или цели.
     pub fn get(&self, holder: &str, objective: &str) -> Option<i32> {
         self.scores
@@ -228,6 +364,31 @@ impl Scoreboard {
             .unwrap_or_default();
         out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         out
+    }
+}
+
+fn format_json(format: &chunkwake_protocol::play::NumberFormat) -> Value {
+    match format {
+        chunkwake_protocol::play::NumberFormat::Blank => json!({"kind": "blank"}),
+        chunkwake_protocol::play::NumberFormat::Styled(value) => {
+            json!({"kind": "styled", "value": value})
+        }
+        chunkwake_protocol::play::NumberFormat::Fixed(value) => {
+            json!({"kind": "fixed", "value": value})
+        }
+    }
+}
+
+fn format_from(value: &Value) -> Option<chunkwake_protocol::play::NumberFormat> {
+    match value.get("kind").and_then(Value::as_str)? {
+        "blank" => Some(chunkwake_protocol::play::NumberFormat::Blank),
+        "styled" => Some(chunkwake_protocol::play::NumberFormat::Styled(
+            value.get("value")?.clone(),
+        )),
+        "fixed" => Some(chunkwake_protocol::play::NumberFormat::Fixed(
+            value.get("value")?.clone(),
+        )),
+        _ => None,
     }
 }
 
@@ -838,6 +999,36 @@ mod tests {
             number_format: None,
         });
         board
+    }
+
+    #[test]
+    fn json_roundtrip_keeps_objectives_scores_display_and_formats() {
+        let mut board = board();
+        board.set("Alice", "kills", Some(7));
+        board.display.insert("sidebar".into(), "kills".into());
+        board.score_formats.insert(
+            ("Alice".into(), "kills".into()),
+            chunkwake_protocol::play::NumberFormat::Fixed(json!({"text": "7"})),
+        );
+        board.primed.insert(("Alice".into(), "kills".into()));
+        board.objectives.get_mut("kills").unwrap().number_format =
+            Some(chunkwake_protocol::play::NumberFormat::Blank);
+        let back = Scoreboard::from_json(&board.to_json()).unwrap();
+        assert_eq!(
+            back.objectives["kills"].display_name,
+            json!({"text": "Kills"})
+        );
+        assert_eq!(back.get("Alice", "kills"), Some(7));
+        assert_eq!(back.display["sidebar"], "kills");
+        assert_eq!(
+            back.score_formats[&("Alice".into(), "kills".into())],
+            chunkwake_protocol::play::NumberFormat::Fixed(json!({"text": "7"}))
+        );
+        assert!(back.primed.contains(&("Alice".into(), "kills".into())));
+        assert_eq!(
+            back.objectives["kills"].number_format,
+            Some(chunkwake_protocol::play::NumberFormat::Blank)
+        );
     }
 
     #[test]
