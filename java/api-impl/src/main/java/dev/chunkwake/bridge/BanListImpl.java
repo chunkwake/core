@@ -125,6 +125,7 @@ final class BanListImpl implements org.bukkit.BanList {
             }
             Files.createDirectories(file.getParent());
             Files.writeString(file, out.toString(), StandardCharsets.UTF_8);
+            Bridge.reloadAccess();
         } catch (Exception ignored) {
             // как Bukkit: ошибка записи не ломает вызов плагина
         }

@@ -423,6 +423,14 @@ public final class Bridge {
         }
     }
 
+    /** Перечитать `whitelist.json` и файлы банов после правки из плагина. */
+    static void reloadAccess() {
+        if (world == null) {
+            return; // Java-тесты без запущенного Rust.
+        }
+        world("@" + WorldImpl.OVERWORLD + " access reload");
+    }
+
     /** Большой ответ мира (hex-снимок чанка): байты без UTF-8 перекодирования. */
     static byte[] worldBytes(String line, int cap) {
         try (Arena a = Arena.ofConfined()) {

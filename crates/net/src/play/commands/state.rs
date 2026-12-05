@@ -695,6 +695,113 @@ impl ServerVars {
         self.whitelist.lock().unwrap().clone()
     }
 
+    /// Перечитывает `whitelist.json`, `banned-players.json` и `banned-ips.json`
+    /// из каталога сервера. Отсутствующий файл список не очищает: его мог не
+    /// создать ни один плагин, а правила из `gamerules.json` уже загружены.
+    pub fn reload_access(&self, server_dir: &std::path::Path) -> bool {
+        fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+            // Howard Hinnant, `days_from_civil`.
+            let y = year - i64::from(month <= 2);
+            let era = if y >= 0 { y } else { y - 399 } / 400;
+            let yoe = y - era * 400;
+            let mp = month + if month > 2 { -3 } else { 9 };
+            let doy = (153 * mp + 2) / 5 + day - 1;
+            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+            era * 146_097 + doe - 719_468
+        }
+
+        /// ISO-8601 с `Z`, `+0000` или `+00:00` → секунды Unix.
+        fn parse_utc(text: &str) -> Option<i64> {
+            let text = text.trim();
+            let (date, rest) = text.split_once('T').or_else(|| text.split_once(' '))?;
+            let mut date = date.split('-');
+            let year = date.next()?.parse::<i64>().ok()?;
+            let month = date.next()?.parse::<i64>().ok()?;
+            let day = date.next()?.parse::<i64>().ok()?;
+            let (time, offset) = match rest.strip_suffix('Z') {
+                Some(time) => (time, 0),
+                None => match rest.rfind(['+', '-']) {
+                    Some(pos) => {
+                        let (time, zone) = rest.split_at(pos);
+                        let sign = if zone.starts_with('-') { -1 } else { 1 };
+                        let digits: String = zone.chars().filter(char::is_ascii_digit).collect();
+                        let (hours, minutes) = match digits.len() {
+                            4 => (&digits[..2], &digits[2..]),
+                            2 => (&digits[..2], "0"),
+                            _ => return None,
+                        };
+                        (
+                            time,
+                            sign * (hours.parse::<i64>().ok()? * 60
+                                + minutes.parse::<i64>().ok()?),
+                        )
+                    }
+                    None => (rest, 0),
+                },
+            };
+            let mut time = time.trim().split(':');
+            let hours = time.next()?.parse::<i64>().ok()?;
+            let minutes = time.next()?.parse::<i64>().ok()?;
+            let seconds = time.next()?.split('.').next()?.parse::<i64>().ok()?;
+            Some(
+                days_from_civil(year, month, day) * 86_400 + hours * 3_600 + minutes * 60 + seconds
+                    - offset * 60,
+            )
+        }
+
+        fn read(file: &std::path::Path, key: &str, expiring: bool) -> Option<Vec<String>> {
+            let text = std::fs::read_to_string(file).ok()?;
+            let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs() as i64;
+            let mut names = Vec::new();
+            for entry in value.as_array()? {
+                let expires = entry
+                    .get("expires")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("forever");
+                if expiring
+                    && !expires.eq_ignore_ascii_case("forever")
+                    && parse_utc(expires).is_some_and(|until| until <= now)
+                {
+                    continue;
+                }
+                let Some(name) = entry
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                else {
+                    continue;
+                };
+                if !names
+                    .iter()
+                    .any(|seen: &String| seen.eq_ignore_ascii_case(name))
+                {
+                    names.push(name.to_owned());
+                }
+            }
+            Some(names)
+        }
+        let mut access = self.whitelist.lock().unwrap();
+        let mut changed = false;
+        if let Some(names) = read(&server_dir.join("whitelist.json"), "name", false) {
+            access.whitelist = names;
+            changed = true;
+        }
+        if let Some(names) = read(&server_dir.join("banned-players.json"), "name", true) {
+            access.banned_players = names;
+            changed = true;
+        }
+        if let Some(names) = read(&server_dir.join("banned-ips.json"), "ip", true) {
+            access.banned_ips = names;
+            changed = true;
+        }
+        changed
+    }
+
     /// Изменение списков: `Some(true)` — добавить, `Some(false)` — убрать.
     pub fn update_access(&self, list: AccessList, name: &str, add: Option<bool>) -> bool {
         let mut access = self.whitelist.lock().unwrap();
@@ -1175,6 +1282,50 @@ mod tests {
         assert!(vars.is_allowed(AccessList::Whitelist, "alice"));
         assert!(vars.update_access(AccessList::Whitelist, "Alice", Some(false)));
         assert!(!vars.is_allowed(AccessList::Whitelist, "Alice"));
+    }
+
+    #[test]
+    fn access_files_reload_into_server_lists() {
+        let dir = std::env::temp_dir().join(format!(
+            "chunkwake-access-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("whitelist.json"),
+            r#"[{"uuid":"00000000-0000-0000-0000-000000000001","name":"Alice"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("banned-players.json"),
+            r#"[{"uuid":"00000000-0000-0000-0000-000000000002","name":"Griefer"},
+                {"name":"Old","expires":"2000-01-01 00:00:00 +0000"},
+                {"name":"Future","expires":"2999-01-01T00:00:00Z"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("banned-ips.json"),
+            r#"[{"ip":"10.0.0.7"},{"ip":"10.0.0.8","expires":"2000-01-01 00:00:00 +0000"}]"#,
+        )
+        .unwrap();
+
+        let vars = ServerVars::ephemeral();
+        assert!(vars.reload_access(&dir));
+        assert!(vars.is_allowed(AccessList::Whitelist, "alice"));
+        assert!(vars.is_allowed(AccessList::BannedPlayers, "griefer"));
+        assert!(vars.is_allowed(AccessList::BannedPlayers, "future"));
+        assert!(!vars.is_allowed(AccessList::BannedPlayers, "old"));
+        assert!(vars.is_allowed(AccessList::BannedIps, "10.0.0.7"));
+        assert!(!vars.is_allowed(AccessList::BannedIps, "10.0.0.8"));
+        // Отсутствующий файл не очищает уже загруженный список.
+        std::fs::remove_file(dir.join("whitelist.json")).unwrap();
+        assert!(vars.reload_access(&dir));
+        assert!(vars.is_allowed(AccessList::Whitelist, "Alice"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -6131,6 +6131,11 @@ impl PlayPlan {
                 None => String::new(),
             };
         }
+        // `access reload`: перечитать `whitelist.json`/`banned-*.json`
+        // (Bukkit `OfflinePlayer.setWhitelisted`, `BanList`).
+        if line == "access reload" {
+            return u8::from(self.reload_access()).to_string();
+        }
         // `occluding <block>`: `BlockType/Typed#isOccluding` (1/0): полный
         // непрозрачный куб по данным Rust (все 6 граней + не стекло/листва/лёд).
         if let Some(rest) = line.strip_prefix("occluding ") {

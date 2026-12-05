@@ -701,6 +701,7 @@ impl PlayPlan {
     /// `server.properties`. Вызывается до первого тика и до первого игрока.
     pub fn configure(&mut self, props: &super::PlanConfig<'_>, world_dir: &std::path::Path) {
         self.vars = super::state::ServerVars::load(world_dir);
+        self.vars.reload_access(props.server_dir);
         self.level_name = props.level_name.to_owned();
         self.motd = props.motd.to_owned();
         self.seed = props.seed;
@@ -1208,12 +1209,22 @@ impl PlayPlan {
             Ok(list) => self.set_ops(list),
             Err(e) => tracing::error!("reload ops.json: {e}"),
         }
+        self.reload_access();
+    }
+
+    /// Перечитать `whitelist.json` и файлы банов (`/whitelist reload`,
+    /// `/reload`). Белый список и баны в Rust общие для сервера, измерение
+    /// запроса не важно.
+    pub(crate) fn reload_access(&self) -> bool {
+        let Some(dir) = self.reload_dir.as_ref() else {
+            return false;
+        };
+        self.vars.reload_access(dir)
     }
 
     /// Перечитать белый список: он хранится вместе с правилами.
     pub(crate) fn reload_whitelist(&self) {
-        // Списки живут в `gamerules.json` и читаются при старте: `/reload`
-        // перечитывает файл целиком.
+        self.reload_access();
     }
 
     /// NBT блок-сущности вместе с `id` и координатами. `None` — блок её не хранит.

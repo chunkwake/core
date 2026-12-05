@@ -169,6 +169,7 @@ final class OfflinePlayerImpl {
             entries.add(entry);
         }
         writeAccess("whitelist.json", entries);
+        Bridge.reloadAccess();
     }
     public boolean isOp() { return Bridge.opLevel(this.id) > 0; }
     public void setOp(boolean value) { Bridge.setOp(this.id, value); }
