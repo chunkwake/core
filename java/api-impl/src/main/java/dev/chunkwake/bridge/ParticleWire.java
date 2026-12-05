@@ -119,6 +119,35 @@ final class ParticleWire {
         if (data instanceof Integer value) {
             return hex(varInt(value));
         }
+        if (data instanceof org.bukkit.Vibration vibration) {
+            var destination = vibration.getDestination();
+            ByteBuffer body = ByteBuffer.allocate(32);
+            if (destination instanceof org.bukkit.Vibration.Destination.BlockDestination block) {
+                var at = block.getLocation();
+                if (at == null) {
+                    unsupported(particle, "vibration block without location");
+                    return null;
+                }
+                body.put(varInt(0));
+                body.putLong(packedBlockPos(
+                        at.getBlockX(), at.getBlockY(), at.getBlockZ()));
+            } else if (destination
+                    instanceof org.bukkit.Vibration.Destination.EntityDestination entity) {
+                var target = entity.getEntity();
+                if (target == null) {
+                    unsupported(particle, "vibration entity without entity");
+                    return null;
+                }
+                body.put(varInt(1));
+                body.put(varInt(target.getEntityId()));
+                body.putFloat(0.0F);
+            } else {
+                unsupported(particle, "unknown vibration destination");
+                return null;
+            }
+            body.put(varInt(vibration.getArrivalTime()));
+            return hex(Arrays.copyOf(body.array(), body.position()));
+        }
         if (data instanceof Particle.Trail trail) {
             org.bukkit.Location target = trail.getTarget();
             if (target == null) {
@@ -200,6 +229,13 @@ final class ParticleWire {
         }
         out[length++] = (byte) value;
         return Arrays.copyOf(out, length);
+    }
+
+    /** `BlockPos.asLong`: X 26 бит, Y 12, Z 26. */
+    private static long packedBlockPos(int x, int y, int z) {
+        return ((long) (x & 0x3FFFFFF) << 38)
+                | (y & 0xFFF)
+                | ((long) (z & 0x3FFFFFF) << 12);
     }
 
     private static byte[] concat(byte[] a, byte[] b) {

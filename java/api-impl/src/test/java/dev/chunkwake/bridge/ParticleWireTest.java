@@ -40,6 +40,15 @@ final class ParticleWireTest {
     }
 
     @Test
+    void vibrationBlockDestinationBody() {
+        var destination = new org.bukkit.Vibration.Destination.BlockDestination(
+                new org.bukkit.Location(null, 1, 2, 3));
+        assertEquals("00000000400000300214",
+                ParticleWire.body(Particle.VIBRATION,
+                        new org.bukkit.Vibration(destination, 20)));
+    }
+
+    @Test
     void commandCarriesPerAxisSpeedsAndRandomization() {
         assertEquals(
                 "particle minecraft:flame 1.0 2.0 3.0 4 0.1 0.2 0.3 0.4 0.5 0.6 2 1",
