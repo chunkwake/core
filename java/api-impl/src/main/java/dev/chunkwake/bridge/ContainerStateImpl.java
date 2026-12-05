@@ -205,13 +205,87 @@ final class ContainerStateImpl {
         setState("speed", Double.toString(value));
     }
     public java.util.Map<org.bukkit.inventory.CookingRecipe<?>, Integer> getRecipesUsed() {
-        return java.util.Map.of();
+        java.util.Map<org.bukkit.inventory.CookingRecipe<?>, Integer> out =
+                new java.util.LinkedHashMap<>();
+        for (String line : WorldImpl.request(block.getWorld(), "container state " + pos())
+                .split("\n", -1)) {
+            String[] p = line.trim().split(" ", -1);
+            if (p.length != 9 || !p[0].equals("recipe")) {
+                continue;
+            }
+            int count;
+            int kind;
+            int resultCount;
+            int time;
+            float experience;
+            try {
+                count = Integer.parseInt(p[2]);
+                kind = Integer.parseInt(p[3]);
+                resultCount = Integer.parseInt(p[6]);
+                time = Integer.parseInt(p[7]);
+                experience = Float.parseFloat(p[8]);
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            org.bukkit.NamespacedKey key = org.bukkit.NamespacedKey.fromString(p[1]);
+            org.bukkit.Material input = org.bukkit.Material.matchMaterial(p[4]);
+            org.bukkit.Material result = org.bukkit.Material.matchMaterial(p[5]);
+            if (key == null || input == null || result == null || result.isAir()) {
+                continue;
+            }
+            org.bukkit.inventory.ItemStack item =
+                    new org.bukkit.inventory.ItemStack(result, Math.max(1, resultCount));
+            org.bukkit.inventory.CookingRecipe<?> recipe = switch (kind) {
+                case 1 -> new org.bukkit.inventory.BlastingRecipe(
+                        key, item, input, experience, time);
+                case 2 -> new org.bukkit.inventory.SmokingRecipe(
+                        key, item, input, experience, time);
+                default -> new org.bukkit.inventory.FurnaceRecipe(
+                        key, item, input, experience, time);
+            };
+            out.put(recipe, count);
+        }
+        return out;
     }
-    public int getRecipeUsedCount(org.bukkit.NamespacedKey key) { return 0; }
-    public boolean hasRecipeUsedCount(org.bukkit.NamespacedKey key) { return false; }
-    public void setRecipeUsedCount(org.bukkit.inventory.CookingRecipe<?> recipe, int count) {}
+
+    public int getRecipeUsedCount(org.bukkit.NamespacedKey key) {
+        if (key == null) {
+            return 0;
+        }
+        for (String line : WorldImpl.request(block.getWorld(), "container state " + pos())
+                .split("\n", -1)) {
+            String[] parts = line.trim().split(" ", -1);
+            if (parts.length >= 3 && parts[0].equals("recipe")
+                    && parts[1].equals(key.toString())) {
+                try {
+                    return Integer.parseInt(parts[2]);
+                } catch (NumberFormatException e) {
+                    return 0;
+                }
+            }
+        }
+        return 0;
+    }
+
+    public boolean hasRecipeUsedCount(org.bukkit.NamespacedKey key) {
+        return getRecipeUsedCount(key) > 0;
+    }
+
+    public void setRecipeUsedCount(org.bukkit.inventory.CookingRecipe<?> recipe, int count) {
+        if (recipe != null) {
+            setState("recipe", recipe.getKey() + " " + Math.max(0, count));
+        }
+    }
+
     public void setRecipesUsed(
-            java.util.Map<org.bukkit.inventory.CookingRecipe<?>, Integer> recipes) {}
+            java.util.Map<org.bukkit.inventory.CookingRecipe<?>, Integer> recipes) {
+        setState("recipes_clear", "1");
+        if (recipes != null) {
+            for (var entry : recipes.entrySet()) {
+                setRecipeUsedCount(entry.getKey(), entry.getValue() == null ? 0 : entry.getValue());
+            }
+        }
+    }
 
     // --- BrewingStand ---
 

@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Версия формата. Меняется вместе с любым полем образа.
-const SCHEMA: u32 = 11;
+const SCHEMA: u32 = 12;
 const MAGIC: u32 = 0x434B_424F; // "CKBO"
 const FILE: &str = "boot.v11.bin";
 
@@ -577,6 +577,7 @@ fn w_recipes(w: &mut W, r: &Recipes) {
     }
     w.u32(cooking.len() as u32);
     for c in cooking {
+        w.str(&c.id);
         w.u8(c.kind);
         w_ingredient(w, &c.ingredient);
         w.i32(c.result.0);
@@ -1207,6 +1208,7 @@ fn r_recipes(r: &mut R<'_>) -> Result<Recipes, DataError> {
     let mut cooking = Vec::with_capacity(n);
     for _ in 0..n {
         cooking.push(Cooking {
+            id: r.str()?,
             kind: r.u8()?,
             ingredient: r_ingredient(r)?,
             result: (r.i32()?, r.i32()?),
@@ -1525,6 +1527,7 @@ mod tests {
                 result: (2, 4),
             }],
             vec![Cooking {
+                id: "minecraft:test_cooking".into(),
                 kind: 0,
                 ingredient: Arc::new(HashSet::from([1])),
                 result: (2, 1),

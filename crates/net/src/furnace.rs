@@ -20,6 +20,8 @@ pub struct Furnace {
     pub speed: f32,
     /// Накопленный опыт рецептов (`recipesUsed`): отдаётся, когда забирают результат.
     pub xp: f32,
+    /// Сколько раз приготовлен каждый рецепт (индекс в `Recipes::cooking`).
+    pub used: std::collections::BTreeMap<u32, u32>,
 }
 
 /// Рецепт для печи: результат, количество, время готовки.
@@ -28,6 +30,8 @@ pub struct Cook {
     pub result: i32,
     pub count: i32,
     pub time: i32,
+    /// Индекс рецепта в загруженном списке.
+    pub recipe: u32,
     /// Опыт рецепта за единицу.
     pub experience: f32,
 }
@@ -54,6 +58,7 @@ impl Furnace {
             cook_total: 0,
             speed: 1.0,
             xp: 0.0,
+            used: std::collections::BTreeMap::new(),
         }
     }
 
@@ -147,6 +152,7 @@ impl Furnace {
                         if self.cook >= self.cook_total {
                             self.cook = 0;
                             self.cook_total = self.total_time(c);
+                            *self.used.entry(c.recipe).or_default() += 1;
                             self.burn(c, env);
                             changed = true;
                         }
@@ -250,6 +256,7 @@ mod tests {
                 result: INGOT,
                 count: 1,
                 time: 200,
+                recipe: 0,
                 experience: 0.7,
             })
         };
@@ -318,6 +325,7 @@ mod tests {
         // Без сырья горение продолжается, затем гаснет.
         run(&mut f, false, 400);
         assert_eq!(f.slots[RESULT], st(INGOT, 3));
+        assert_eq!(f.used.get(&0), Some(&3));
         run(&mut f, false, 1001);
         assert!(!f.lit());
     }

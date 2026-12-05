@@ -46,6 +46,8 @@ impl Recipe {
 /// Рецепт печи: `kind` — индекс в `world::FURNACES` (плавка, доменная, копчение).
 #[derive(Clone, Debug)]
 pub struct Cooking {
+    /// `minecraft:<имя файла>` — ключ рецепта для `getRecipesUsed`.
+    pub id: String,
     pub kind: u8,
     pub ingredient: Ingredient,
     pub result: (i32, i32),
@@ -332,6 +334,26 @@ impl Recipes {
             .map(|&i| &self.cooking[i])
     }
 
+    /// Индекс рецепта в списке — стабильный ключ для счётчиков печи.
+    pub fn cooking_index(&self, kind: u8, item: i32) -> Option<usize> {
+        self.cooking_at.get(&(kind, item)).copied()
+    }
+
+    /// Имя рецепта по индексу.
+    pub fn cooking_id(&self, index: usize) -> Option<&str> {
+        self.cooking.get(index).map(|c| c.id.as_str())
+    }
+
+    /// Рецепт по индексу (для `recipesUsed`).
+    pub fn cooking_at(&self, index: usize) -> Option<&Cooking> {
+        self.cooking.get(index)
+    }
+
+    /// Индекс по имени рецепта (загрузка `recipesUsed` из NBT).
+    pub fn cooking_index_by_id(&self, id: &str) -> Option<usize> {
+        self.cooking.iter().position(|c| c.id == id)
+    }
+
     /// Рецепт костра для предмета (первый подходящий).
     pub fn campfire(&self, item: i32) -> Option<&CampfireCook> {
         self.campfire_at.get(&item).map(|&i| &self.campfire[i])
@@ -589,6 +611,7 @@ pub fn load_recipes(root: &Path, items: &HashMap<String, i32>) -> Result<Recipes
                 (tags.ingredient(&json["ingredient"]), result(&json, items))
         {
             cooking_list.push(Cooking {
+                id: recipe_id,
                 kind: kind as u8,
                 ingredient,
                 result,
@@ -826,6 +849,7 @@ mod tests {
     fn cooking_index_keeps_the_first_recipe() {
         let set = |id| Arc::new(HashSet::from([id]));
         let cook = |kind, item, result| Cooking {
+            id: format!("minecraft:test_{kind}_{item}_{result}"),
             kind,
             ingredient: set(item),
             result: (result, 1),
@@ -851,6 +875,10 @@ mod tests {
         ];
         let r = Recipes::from_parts(Vec::new(), cooking, campfire, Vec::new());
         assert_eq!(r.cooking(0, 5).unwrap().result.0, 10);
+        assert_eq!(r.cooking(0, 5).unwrap().id, "minecraft:test_0_5_10");
+        assert_eq!(r.cooking_index(0, 5), Some(0));
+        assert_eq!(r.cooking_index_by_id("minecraft:test_1_5_12"), Some(2));
+        assert_eq!(r.cooking_id(0), Some("minecraft:test_0_5_10"));
         assert_eq!(r.cooking(1, 5).unwrap().result.0, 12);
         assert!(r.cooking(0, 6).is_none());
         assert_eq!(r.campfire(7).unwrap().result.0, 8);

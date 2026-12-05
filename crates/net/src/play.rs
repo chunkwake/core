@@ -22625,6 +22625,22 @@ impl PlayPlan {
                 if let Some(Tag::Float(x)) = be.nbt.get("chunkwake:experience") {
                     fur.xp = *x;
                 }
+                if let Some(Tag::List(list)) = be.nbt.get("chunkwake:recipes_used") {
+                    for entry in list {
+                        let Tag::Compound(entry) = entry else {
+                            continue;
+                        };
+                        let Some(id) = entry.get("id").and_then(Tag::as_str) else {
+                            continue;
+                        };
+                        let Some(count) = entry.get("count").and_then(Tag::as_i64) else {
+                            continue;
+                        };
+                        if let Some(index) = self.survival.recipes.cooking_index_by_id(id) {
+                            fur.used.insert(index as u32, count.max(0) as u32);
+                        }
+                    }
+                }
                 if let Some(Tag::Float(s)) = be.nbt.get("speed_multiplier") {
                     fur.speed = *s;
                 }
@@ -22646,15 +22662,16 @@ impl PlayPlan {
     fn furnace_tick(&self, f: &mut Furnace) -> bool {
         let k = f.kind;
         let recipe = |item: i32| {
-            self.survival
-                .recipes
-                .cooking(k, item)
-                .map(|c| furnace::Cook {
+            self.survival.recipes.cooking(k, item).map(|c| {
+                let recipe = self.survival.recipes.cooking_index(k, item).unwrap_or(0) as u32;
+                furnace::Cook {
                     result: c.result.0,
                     count: c.result.1,
                     time: c.time,
+                    recipe,
                     experience: c.experience,
-                })
+                }
+            })
         };
         let fuel = |item: i32| {
             let f = self.survival.items.get(item as usize)?.fuel?;
@@ -22675,15 +22692,16 @@ impl PlayPlan {
     fn set_furnace_slots(&self, pos: [i32; 3], slots: [Slot; 3], me: Uuid) {
         let k = self.with_furnace(pos, |e| e.f.kind).unwrap_or(0);
         let recipe = |item: i32| {
-            self.survival
-                .recipes
-                .cooking(k, item)
-                .map(|c| furnace::Cook {
+            self.survival.recipes.cooking(k, item).map(|c| {
+                let recipe = self.survival.recipes.cooking_index(k, item).unwrap_or(0) as u32;
+                furnace::Cook {
                     result: c.result.0,
                     count: c.result.1,
                     time: c.time,
+                    recipe,
                     experience: c.experience,
-                })
+                }
+            })
         };
         let none = |_: i32| None;
         let max = |item: i32| self.max_stack(item);
@@ -22739,6 +22757,18 @@ impl PlayPlan {
         if f.xp > 0.0 {
             nbt.insert("chunkwake:experience".into(), Tag::Float(f.xp));
         }
+        let used: Vec<Tag> = f
+            .used
+            .iter()
+            .filter_map(|(&index, &count)| {
+                let id = self.survival.recipes.cooking_id(index as usize)?;
+                let mut entry = Compound::new();
+                entry.insert("id".into(), Tag::String(id.to_owned()));
+                entry.insert("count".into(), Tag::Int(count as i32));
+                Some(Tag::Compound(entry))
+            })
+            .collect();
+        nbt.insert("chunkwake:recipes_used".into(), Tag::List(used));
         let id = FURNACES[f.kind as usize];
         self.set_block_entity(pos, Some(BlockEntity { id: id.into(), nbt }));
     }
@@ -28459,12 +28489,36 @@ impl PlayPlan {
             return String::new();
         };
         if furnace_kind(&name).is_some() {
-            let Some((burn, cook, total, speed)) = self.with_furnace(pos, |e| {
-                (e.f.lit_remaining, e.f.cook, e.f.cook_total, e.f.speed)
+            let Some((burn, cook, total, speed, used)) = self.with_furnace(pos, |e| {
+                (
+                    e.f.lit_remaining,
+                    e.f.cook,
+                    e.f.cook_total,
+                    e.f.speed,
+                    e.f.used.iter().map(|(&i, &n)| (i, n)).collect::<Vec<_>>(),
+                )
             }) else {
                 return String::new();
             };
-            return format!("furnace\nburn {burn}\ncook {cook}\ncook_total {total}\nspeed {speed}");
+            let mut out =
+                format!("furnace\nburn {burn}\ncook {cook}\ncook_total {total}\nspeed {speed}");
+            for (index, count) in used {
+                let Some(recipe) = self.survival.recipes.cooking_at(index as usize) else {
+                    continue;
+                };
+                let input = recipe.ingredient.iter().copied().min().unwrap_or(0);
+                out.push_str(&format!(
+                    "\nrecipe {} {count} {} {} {} {} {} {}",
+                    recipe.id,
+                    recipe.kind,
+                    self.item_name(input),
+                    self.item_name(recipe.result.0),
+                    recipe.result.1,
+                    recipe.time,
+                    recipe.experience
+                ));
+            }
+            return out;
         }
         if name == "minecraft:brewing_stand" {
             let stand = self.brewing_stand(pos).unwrap_or_default();
@@ -28530,6 +28584,14 @@ impl PlayPlan {
         if furnace_kind(&name).is_some() {
             let number = value.trim().parse::<i32>().ok();
             let float = value.trim().parse::<f32>().ok();
+            let recipe = if key == "recipe" {
+                value.split_once(' ').and_then(|(id, count)| {
+                    let index = self.survival.recipes.cooking_index_by_id(id)?;
+                    Some((index as u32, count.trim().parse::<u32>().ok()?))
+                })
+            } else {
+                None
+            };
             let Some(fur) = self.with_furnace(pos, |e| {
                 match key {
                     "burn" => {
@@ -28552,6 +28614,15 @@ impl PlayPlan {
                             e.f.speed = v.max(0.0);
                         }
                     }
+                    "recipe" => {
+                        let (index, count) = recipe?;
+                        if count == 0 {
+                            e.f.used.remove(&index);
+                        } else {
+                            e.f.used.insert(index, count);
+                        }
+                    }
+                    "recipes_clear" => e.f.used.clear(),
                     _ => return None,
                 }
                 Some(e.f.clone())
