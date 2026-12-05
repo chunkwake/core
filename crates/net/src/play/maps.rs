@@ -174,6 +174,35 @@ impl PlayPlan {
         self.with_map(&mut store, id, |m| (m.scale, m.locked))
     }
 
+    /// Данные `MapView`: масштаб, центр, измерение и флаги.
+    pub(crate) fn map_view_info(
+        &self,
+        id: i32,
+    ) -> Option<(u8, i32, i32, String, bool, bool, bool)> {
+        let mut store = self.maps.lock().unwrap();
+        self.with_map(&mut store, id, |m| {
+            (
+                m.scale,
+                m.center[0],
+                m.center[1],
+                m.dimension.clone(),
+                m.tracking,
+                m.unlimited,
+                m.locked,
+            )
+        })
+    }
+
+    /// Правка `MapView` (`setScale`, `setCenter`, флаги, измерение).
+    pub(crate) fn edit_map(&self, id: i32, f: impl FnOnce(&mut MapData)) -> bool {
+        let mut store = self.maps.lock().unwrap();
+        self.with_map(&mut store, id, |m| {
+            f(m);
+            m.dirty = true;
+        })
+        .is_some()
+    }
+
     /// Стопка заполненной карты с номером.
     pub(crate) fn filled_map(&self, id: i32) -> Option<Stack> {
         let item = self.item_id("minecraft:filled_map")?;

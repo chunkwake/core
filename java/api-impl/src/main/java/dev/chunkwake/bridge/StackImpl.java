@@ -1377,11 +1377,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
         // --- MapMeta ---
 
         private org.bukkit.map.MapView mapView() {
-            if (data.mapId == null) {
-                return null;
-            }
-            org.bukkit.Server server = org.bukkit.Bukkit.getServer();
-            return server == null ? null : server.getMap(data.mapId);
+            return data.mapId == null ? null : new MapViewImpl(data.mapId);
         }
 
         public boolean hasMapId() { return data.mapId != null; }

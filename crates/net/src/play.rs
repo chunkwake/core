@@ -6437,6 +6437,68 @@ impl PlayPlan {
         if line == "worldtype" {
             return self.active_dim().world_type().bukkit_name().to_owned();
         }
+        // `mapview <id> [поле значение…]`: данные `MapView` для MapMeta.
+        if let Some(rest) = line.strip_prefix("mapview ") {
+            let mut parts = rest.split(' ');
+            let Some(id) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
+                return String::new();
+            };
+            match parts.next() {
+                None => {
+                    return self.map_view_info(id).map_or_else(String::new, |m| {
+                        format!(
+                            "{} {} {} {} {} {} {}",
+                            m.0, m.1, m.2, m.3, m.4 as u8, m.5 as u8, m.6 as u8
+                        )
+                    });
+                }
+                Some("scale") => {
+                    let Some(scale) = parts.next().and_then(|v| v.parse::<i64>().ok()) else {
+                        return String::new();
+                    };
+                    let scale = scale.clamp(0, crate::maps::MAX_SCALE as i64) as u8;
+                    return (self.edit_map(id, |m| m.scale = scale) as u8).to_string();
+                }
+                Some("center") => {
+                    let (Some(x), Some(z)) = (
+                        parts.next().and_then(|v| v.parse::<i32>().ok()),
+                        parts.next().and_then(|v| v.parse::<i32>().ok()),
+                    ) else {
+                        return String::new();
+                    };
+                    return (self.edit_map(id, |m| m.center = [x, z]) as u8).to_string();
+                }
+                Some("tracking") => {
+                    let Some(value) = parts.next() else {
+                        return String::new();
+                    };
+                    let value = value == "1";
+                    return (self.edit_map(id, |m| m.tracking = value) as u8).to_string();
+                }
+                Some("unlimited") => {
+                    let Some(value) = parts.next() else {
+                        return String::new();
+                    };
+                    let value = value == "1";
+                    return (self.edit_map(id, |m| m.unlimited = value) as u8).to_string();
+                }
+                Some("locked") => {
+                    let Some(value) = parts.next() else {
+                        return String::new();
+                    };
+                    let value = value == "1";
+                    return (self.edit_map(id, |m| m.locked = value) as u8).to_string();
+                }
+                Some("world") => {
+                    let Some(dimension) = parts.next() else {
+                        return String::new();
+                    };
+                    return (self.edit_map(id, |m| m.dimension = dimension.to_owned()) as u8)
+                        .to_string();
+                }
+                Some(_) => return String::new(),
+            }
+        }
         // `@<ключ измерения> <запрос>`: запрос в мире плагина (`World` Nether/End),
         // а не в измерении текущей работы. Нет такого мира — пусто.
         if let Some(rest) = line.strip_prefix('@') {
