@@ -19825,7 +19825,7 @@ impl PlayPlan {
                                 w.crafter = data;
                             }
                             window = Some(w);
-                            if matches!(kind, Kind::Chest(_)) {
+                            if matches!(kind, Kind::Chest(_) | Kind::EnderChest) {
                                 let positions = window.as_ref().map(Window::positions).unwrap_or_default();
                                 for (pos, n) in self.container_viewers(uuid, &positions, true) {
                                     self.show_container(pos, n, true);
@@ -22491,7 +22491,13 @@ impl PlayPlan {
                         self.set_mob_mount_slots(id, &w.slots[2..]);
                     }
                 }
-                Kind::EnderChest | Kind::Player => {}
+                Kind::EnderChest => {
+                    let positions = w.positions();
+                    for (pos, n) in self.container_viewers(uuid, &positions, false) {
+                        self.show_container(pos, n, false);
+                    }
+                }
+                Kind::Player => {}
             }
         }
         back.extend(inv.carried.take());
@@ -22730,6 +22736,11 @@ impl PlayPlan {
         if let Some(be) = self.block_entity(pos) {
             stand.time = be.nbt.get("BrewTime").and_then(Tag::as_i64).unwrap_or(0) as i32;
             stand.fuel = be.nbt.get("Fuel").and_then(Tag::as_i64).unwrap_or(0) as i32;
+            stand.total_time = be
+                .nbt
+                .get("chunkwake:total_brew_time")
+                .and_then(Tag::as_i64)
+                .map_or(400, |v| v.max(1) as i32);
             stand.ingredient = be
                 .nbt
                 .get("chunkwake:brewing_ingredient")
@@ -22749,6 +22760,14 @@ impl PlayPlan {
         nbt.insert("Items".into(), Tag::List(self.items_nbt(&stand.slots)));
         nbt.insert("BrewTime".into(), Tag::Short(stand.time as i16));
         nbt.insert("Fuel".into(), Tag::Byte(stand.fuel as i8));
+        if stand.total_time != 400 {
+            nbt.insert(
+                "chunkwake:total_brew_time".into(),
+                Tag::Int(stand.total_time),
+            );
+        } else {
+            nbt.remove("chunkwake:total_brew_time");
+        }
         if let Some(item) = stand.ingredient {
             nbt.insert("chunkwake:brewing_ingredient".into(), Tag::Int(item));
         } else {
@@ -28409,7 +28428,149 @@ impl PlayPlan {
         true
     }
 
-    /// `container ...` — block state inventory (`Chest/Barrel/Furnace.getInventory`).
+    /// Состояние печи/варилки/крафтера для `Container.getState()`.
+    fn container_state(&self, pos: [i32; 3]) -> String {
+        let Some(name) = self.block(pos).map(|s| self.state_name(s).to_owned()) else {
+            return String::new();
+        };
+        if furnace_kind(&name).is_some() {
+            let Some((burn, cook, total, speed)) = self.with_furnace(pos, |e| {
+                (e.f.lit_remaining, e.f.cook, e.f.cook_total, e.f.speed)
+            }) else {
+                return String::new();
+            };
+            return format!("furnace\nburn {burn}\ncook {cook}\ncook_total {total}\nspeed {speed}");
+        }
+        if name == "minecraft:brewing_stand" {
+            let stand = self.brewing_stand(pos).unwrap_or_default();
+            return format!(
+                "brewing\nbrew_time {}\nbrew_total {}\nfuel {}",
+                stand.time, stand.total_time, stand.fuel
+            );
+        }
+        if name == "minecraft:crafter" {
+            let ticks = self
+                .sim()
+                .crafters
+                .lock()
+                .unwrap()
+                .get(&pos)
+                .copied()
+                .unwrap_or_else(|| {
+                    self.block_entity(pos)
+                        .and_then(|be| be.nbt.get("crafting_ticks_remaining").and_then(Tag::as_i64))
+                        .unwrap_or(0) as i32
+                });
+            return format!(
+                "crafter\ncrafting_ticks {ticks}\ntriggered {}\ndisabled {}",
+                self.crafter_data(pos)[9],
+                self.crafter_disabled(pos)
+            );
+        }
+        String::new()
+    }
+
+    /// Установка состояния печи/варилки/крафтера из Bukkit API.
+    fn set_container_state(&self, pos: [i32; 3], key: &str, value: &str) -> bool {
+        let Some(name) = self.block(pos).map(|s| self.state_name(s).to_owned()) else {
+            return false;
+        };
+        if furnace_kind(&name).is_some() {
+            let number = value.trim().parse::<i32>().ok();
+            let float = value.trim().parse::<f32>().ok();
+            let Some(fur) = self.with_furnace(pos, |e| {
+                match key {
+                    "burn" => {
+                        if let Some(v) = number {
+                            e.f.lit_remaining = v.clamp(0, i16::MAX as i32);
+                        }
+                    }
+                    "cook" => {
+                        if let Some(v) = number {
+                            e.f.cook = v.clamp(0, e.f.cook_total.max(0));
+                        }
+                    }
+                    "cook_total" => {
+                        if let Some(v) = number {
+                            e.f.cook_total = v.max(0);
+                        }
+                    }
+                    "speed" => {
+                        if let Some(v) = float {
+                            e.f.speed = v.max(0.0);
+                        }
+                    }
+                    _ => return None,
+                }
+                Some(e.f.clone())
+            }) else {
+                return false;
+            };
+            let Some(fur) = fur else {
+                return false;
+            };
+            self.save_furnace(pos, &fur);
+            for tx in self.controls.lock().unwrap().values() {
+                let _ = tx.send(Control::Furnace(pos, fur.data(), false));
+            }
+            return true;
+        }
+        if name == "minecraft:brewing_stand" {
+            let Some(mut stand) = self.brewing_stand(pos) else {
+                return false;
+            };
+            match key {
+                "brew_time" => {
+                    if let Ok(v) = value.trim().parse::<i32>() {
+                        stand.time = v.max(0);
+                    }
+                }
+                "brew_total" => {
+                    if let Ok(v) = value.trim().parse::<i32>() {
+                        stand.total_time = v.max(1);
+                    }
+                }
+                "fuel" => {
+                    if let Ok(v) = value.trim().parse::<i32>() {
+                        stand.fuel = v.max(0);
+                    }
+                }
+                _ => return false,
+            }
+            self.save_brewing(pos, &stand);
+            for tx in self.controls.lock().unwrap().values() {
+                let _ = tx.send(Control::Brewing(pos, stand.data(), false));
+            }
+            return true;
+        }
+        if name == "minecraft:crafter" {
+            return match key {
+                "crafting_ticks" => value
+                    .trim()
+                    .parse::<i32>()
+                    .is_ok_and(|ticks| self.crafter_set_crafting_ticks(pos, ticks)),
+                "triggered" => value.trim().parse::<i32>().is_ok_and(|on| {
+                    self.crafter_set_triggered(pos, on != 0);
+                    true
+                }),
+                "slot" => {
+                    let mut parts = value.split_whitespace();
+                    let slot = parts.next().and_then(|v| v.parse::<i32>().ok());
+                    let disabled = parts.next().and_then(|v| v.parse::<i32>().ok());
+                    if let (Some(slot), Some(disabled)) = (slot, disabled) {
+                        self.crafter_set_slot_state(pos, slot, disabled == 0);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+        }
+        false
+    }
+
+    /// `container ...` - block state inventory (`Chest/Barrel/Furnace.getInventory`).
     fn container_request(&self, line: &str) -> String {
         let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
         fn split_pos(text: &str) -> Option<([i32; 3], &str)> {
@@ -28453,6 +28614,21 @@ impl PlayPlan {
                             .join("\n")
                     })
                     .unwrap_or_default()
+            }
+            "state" => {
+                let Some((pos, _)) = split_pos(rest) else {
+                    return String::new();
+                };
+                self.container_state(pos)
+            }
+            "setstate" => {
+                let Some((pos, tail)) = split_pos(rest) else {
+                    return String::new();
+                };
+                let Some((key, value)) = tail.trim().split_once(' ') else {
+                    return "0".into();
+                };
+                u8::from(self.set_container_state(pos, key, value)).to_string()
             }
             "get" => {
                 let Some((pos, tail)) = split_pos(rest) else {

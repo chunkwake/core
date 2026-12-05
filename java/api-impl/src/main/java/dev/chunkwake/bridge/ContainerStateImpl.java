@@ -80,6 +80,9 @@ final class ContainerStateImpl {
         if (key.equals("crafter")) {
             return org.bukkit.block.Crafter.class;
         }
+        if (key.equals("ender_chest")) {
+            return org.bukkit.block.EnderChest.class;
+        }
         if (key.equals("chest") || key.equals("trapped_chest")
                 || key.endsWith("copper_chest")) {
             return org.bukkit.block.Chest.class;
@@ -146,4 +149,106 @@ final class ContainerStateImpl {
 
     public void setType(Material type) { block.setType(type); }
     public void setBlockData(org.bukkit.block.data.BlockData data) { block.setBlockData(data); }
+
+    /** Печь/варилка/крафтер: поля `Container.getState()`. */
+    private String pos() {
+        return block.getX() + " " + block.getY() + " " + block.getZ();
+    }
+
+    private java.util.Map<String, String> state() {
+        String data = WorldImpl.request(block.getWorld(), "container state " + pos());
+        java.util.Map<String, String> out = new java.util.HashMap<>();
+        for (String line : data.split("\n", -1)) {
+            int space = line.indexOf(' ');
+            if (space > 0) {
+                out.put(line.substring(0, space), line.substring(space + 1).trim());
+            }
+        }
+        return out;
+    }
+
+    private int stateInt(String key, int fallback) {
+        try {
+            return Integer.parseInt(state().getOrDefault(key, Integer.toString(fallback)));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private double stateDouble(String key, double fallback) {
+        try {
+            return Double.parseDouble(state().getOrDefault(key, Double.toString(fallback)));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private void setState(String key, String value) {
+        WorldImpl.request(block.getWorld(), "container setstate " + pos() + " " + key + " " + value);
+    }
+
+    // --- Furnace ---
+
+    public short getBurnTime() { return (short) stateInt("burn", 0); }
+    public void setBurnTime(short value) { setState("burn", Short.toString(value)); }
+    public short getCookTime() { return (short) stateInt("cook", 0); }
+    public void setCookTime(short value) { setState("cook", Short.toString(value)); }
+    public int getCookTimeTotal() { return stateInt("cook_total", 0); }
+    public void setCookTimeTotal(int value) { setState("cook_total", Integer.toString(value)); }
+    public double getCookSpeedMultiplier() { return stateDouble("speed", 1.0); }
+    public void setCookSpeedMultiplier(double value) {
+        setState("speed", Double.toString(value));
+    }
+    public java.util.Map<org.bukkit.inventory.CookingRecipe<?>, Integer> getRecipesUsed() {
+        return java.util.Map.of();
+    }
+    public int getRecipeUsedCount(org.bukkit.NamespacedKey key) { return 0; }
+    public boolean hasRecipeUsedCount(org.bukkit.NamespacedKey key) { return false; }
+    public void setRecipeUsedCount(org.bukkit.inventory.CookingRecipe<?> recipe, int count) {}
+    public void setRecipesUsed(
+            java.util.Map<org.bukkit.inventory.CookingRecipe<?>, Integer> recipes) {}
+
+    // --- BrewingStand ---
+
+    public int getBrewingTime() { return stateInt("brew_time", 0); }
+    public void setBrewingTime(int value) { setState("brew_time", Integer.toString(value)); }
+    public int getRecipeBrewTime() { return stateInt("brew_total", 400); }
+    public void setRecipeBrewTime(int value) {
+        if (value <= 0) {
+            throw new IllegalArgumentException("recipeBrewTime must be positive");
+        }
+        setState("brew_total", Integer.toString(value));
+    }
+    public int getFuelLevel() { return stateInt("fuel", 0); }
+    public void setFuelLevel(int value) { setState("fuel", Integer.toString(value)); }
+
+    // --- Crafter ---
+
+    public int getCraftingTicks() { return stateInt("crafting_ticks", 0); }
+    public void setCraftingTicks(int value) {
+        setState("crafting_ticks", Integer.toString(Math.max(0, value)));
+    }
+    public boolean isSlotDisabled(int slot) {
+        if (slot < 0 || slot > 8) {
+            throw new IllegalArgumentException("slot must be 0..8");
+        }
+        return (stateInt("disabled", 0) & (1 << slot)) != 0;
+    }
+    public void setSlotDisabled(int slot, boolean disabled) {
+        if (slot < 0 || slot > 8) {
+            throw new IllegalArgumentException("slot must be 0..8");
+        }
+        setState("slot", slot + " " + (disabled ? "1" : "0"));
+    }
+    public boolean isTriggered() { return stateInt("triggered", 0) != 0; }
+    public void setTriggered(boolean value) { setState("triggered", value ? "1" : "0"); }
+
+    // --- EnderChest ---
+
+    public boolean isOpen() {
+        return !WorldImpl.request(block.getWorld(), "container viewers " + pos()).isBlank();
+    }
+    public void open() {}
+    public void close() {}
+    public boolean isBlocked() { return false; }
 }

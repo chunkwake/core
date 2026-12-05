@@ -82,6 +82,29 @@ impl PlayPlan {
         self.crafter_notify(pos);
     }
 
+    /// `Crafter.setCraftingTicks`: записать оставшиеся тики и разбудить меню.
+    pub(super) fn crafter_set_crafting_ticks(&self, pos: [i32; 3], ticks: i32) -> bool {
+        if !self
+            .block(pos)
+            .is_some_and(|s| self.state_name(s) == CRAFTER)
+        {
+            return false;
+        }
+        let ticks = ticks.max(0);
+        self.crafter_edit(pos, |n| {
+            n.insert("crafting_ticks_remaining".into(), Tag::Int(ticks));
+        });
+        let mut map = self.sim().crafters.lock().unwrap();
+        if ticks > 0 {
+            map.insert(pos, ticks);
+        } else {
+            map.remove(&pos);
+        }
+        drop(map);
+        self.crafter_notify(pos);
+        true
+    }
+
     /// `setSlotState`: выключить можно только пустой слот.
     pub(super) fn crafter_set_slot_state(&self, pos: [i32; 3], slot: i32, enabled: bool) {
         if !(0..9).contains(&slot) || self.container_items(pos)[slot as usize].is_some() {

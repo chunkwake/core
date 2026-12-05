@@ -3,12 +3,26 @@
 use chunkwake_data::recipes::BrewingData;
 use chunkwake_protocol::inventory::{Slot, Stack};
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stand {
     pub slots: [Slot; 5],
     pub time: i32,
     pub fuel: i32,
     pub ingredient: Option<i32>,
+    /// `totalBrewTime`: сколько тиков длится текущая варка.
+    pub total_time: i32,
+}
+
+impl Default for Stand {
+    fn default() -> Self {
+        Self {
+            slots: [None; 5],
+            time: 0,
+            fuel: 0,
+            ingredient: None,
+            total_time: 400,
+        }
+    }
 }
 
 impl Stand {
@@ -65,7 +79,7 @@ impl Stand {
             }
         } else if can_brew && self.fuel > 0 {
             self.fuel -= 1;
-            self.time = 400;
+            self.time = self.total_time.max(1);
             self.ingredient = reagent;
         }
         (*self != before, leftover)
@@ -117,6 +131,54 @@ mod tests {
                 .all(|s| s.is_some_and(|s| s.damage == 11))
         );
         assert_eq!(stand.fuel, 19);
+    }
+
+    #[test]
+    fn custom_total_brew_time_controls_countdown() {
+        let mut recipes = BrewingData::default();
+        recipes.recipes.insert((1, 10, 3), (1, 11));
+        let mut stand = Stand {
+            total_time: 100,
+            ..Stand::default()
+        };
+        stand.slots[0] = Some(Stack::new(1, 1));
+        stand.slots[3] = Some(Stack::new(3, 1));
+        stand.fuel = 1;
+        stand.tick(
+            &recipes,
+            4,
+            |_| Some(10),
+            |mut s, _, potion| {
+                s.damage = potion;
+                s
+            },
+            |_| None,
+        );
+        assert_eq!(stand.time, 100);
+        for _ in 0..99 {
+            stand.tick(
+                &recipes,
+                4,
+                |_| Some(10),
+                |mut s, _, potion| {
+                    s.damage = potion;
+                    s
+                },
+                |_| None,
+            );
+        }
+        assert_eq!(stand.time, 1);
+        stand.tick(
+            &recipes,
+            4,
+            |_| Some(10),
+            |mut s, _, potion| {
+                s.damage = potion;
+                s
+            },
+            |_| None,
+        );
+        assert_eq!(stand.slots[0].unwrap().damage, 11);
     }
 
     #[test]
