@@ -49,6 +49,8 @@ final class NonMobImpl {
         EntityType.HOPPER_MINECART,
         EntityType.FURNACE_MINECART,
         EntityType.TNT_MINECART,
+        EntityType.COMMAND_BLOCK_MINECART,
+        EntityType.SPAWNER_MINECART,
     };
 
     /** Все ключи {@code EntityType} — для разбора строк {@code entity list}. */

@@ -59,7 +59,9 @@ final class NonMobTest {
                 EntityType.CHEST_MINECART,
                 EntityType.HOPPER_MINECART,
                 EntityType.FURNACE_MINECART,
-                EntityType.TNT_MINECART)) {
+                EntityType.TNT_MINECART,
+                EntityType.COMMAND_BLOCK_MINECART,
+                EntityType.SPAWNER_MINECART)) {
             assertTrue(NonMobImpl.supported(type), type.name());
         }
     }
@@ -85,8 +87,6 @@ final class NonMobTest {
     @Test
     void keepsUnsupportedNonMobEntitiesUnsupported() {
         for (EntityType type : List.of(
-                EntityType.COMMAND_BLOCK_MINECART,
-                EntityType.SPAWNER_MINECART,
                 EntityType.VILLAGER,
                 EntityType.INTERACTION,
                 EntityType.ITEM_DISPLAY)) {
