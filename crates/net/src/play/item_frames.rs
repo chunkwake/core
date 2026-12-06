@@ -405,6 +405,48 @@ impl PlayPlan {
         true
     }
 
+    /// `World.spawnEntity(ITEM_FRAME)`: рамка лицом на север в клетке спавна.
+    pub(super) fn summon_item_frame(&self, pos: [f64; 3], glow: bool) -> Option<i32> {
+        let at = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        let facing = 2;
+        if self.block(at).is_none() || !self.frame_survives(None, at, facing, false) {
+            return None;
+        }
+        let f = ItemFrame::new(glow, at, facing);
+        self.play_sound(
+            None,
+            &f.sound("place"),
+            crate::sounds::NEUTRAL,
+            f.center(),
+            1.0,
+            1.0,
+        );
+        Some(self.add_item_frame(f))
+    }
+
+    pub(super) fn plugin_item_frames(&self) -> Vec<(i32, &'static str, [f64; 3])> {
+        self.sim()
+            .item_frames
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(&id, f)| (id, f.kind(), f.center()))
+            .collect()
+    }
+
+    pub(super) fn plugin_item_frame(&self, id: i32) -> Option<(&'static str, [f64; 3])> {
+        self.sim()
+            .item_frames
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|f| (f.kind(), f.center()))
+    }
+
     /// `ItemFrame.interact`: в пустую — предмет из руки, в занятую — поворот.
     /// `Some(true)` — рука тратит один предмет; `None` — не рамка или мимо.
     pub(super) fn use_item_frame(&self, target: i32, held: Slot) -> Option<bool> {

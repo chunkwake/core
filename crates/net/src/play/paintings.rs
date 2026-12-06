@@ -330,6 +330,66 @@ impl PlayPlan {
         })
     }
 
+    /// `World.spawnEntity(PAINTING)`: самая большая картина, которая влезает.
+    pub(super) fn summon_painting(&self, pos: [f64; 3]) -> Option<i32> {
+        let at = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        let facing = 2;
+        self.block(at)?;
+        let mut best: Vec<&PaintingVariant> = Vec::new();
+        let mut area = 0;
+        for variant in &self.painting_variants {
+            let p = Painting::new(Uuid::nil(), at, facing, variant.clone());
+            if !self.painting_survives(None, &p) {
+                continue;
+            }
+            let a = variant.width * variant.height;
+            if a > area {
+                area = a;
+                best.clear();
+                best.push(variant);
+            } else if a == area {
+                best.push(variant);
+            }
+        }
+        if best.is_empty() {
+            return None;
+        }
+        let variant = best[rand::random::<usize>() % best.len()].clone();
+        let p = Painting::new(Uuid::from_u128(rand::random()), at, facing, variant);
+        self.play_sound(
+            None,
+            "minecraft:entity.painting.place",
+            crate::sounds::NEUTRAL,
+            p.center(),
+            1.0,
+            1.0,
+        );
+        Some(self.add_painting(p))
+    }
+
+    pub(super) fn plugin_paintings(&self) -> Vec<(i32, [f64; 3])> {
+        self.sim()
+            .paintings
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(&id, p)| (id, p.center()))
+            .collect()
+    }
+
+    pub(super) fn plugin_painting(&self, id: i32) -> Option<[f64; 3]> {
+        self.sim()
+            .paintings
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(Painting::center)
+    }
+
     /// `Painting.create`: выбрать самый большой вариант, который влезает.
     pub(super) fn place_painting(
         &self,

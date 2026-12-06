@@ -99,6 +99,9 @@ impl PlayPlan {
                     "minecraft:falling_block" => self.summon_falling_block([x, y, z]),
                     "minecraft:lightning_bolt" => Some(self.summon_lightning([x, y, z])),
                     "minecraft:end_crystal" => self.summon_end_crystal([x, y, z]),
+                    "minecraft:item_frame" => self.summon_item_frame([x, y, z], false),
+                    "minecraft:glow_item_frame" => self.summon_item_frame([x, y, z], true),
+                    "minecraft:painting" => self.summon_painting([x, y, z]),
                     "minecraft:tnt" => self.summon_tnt([x, y, z], crate::tnt::FUSE),
                     "minecraft:experience_orb" => self.summon_orb([x, y, z], 1),
                     "minecraft:area_effect_cloud" => self.summon_cloud([x, y, z], None),
@@ -476,6 +479,24 @@ impl PlayPlan {
                 }
             }
         }
+        for (id, kind, pos) in self.plugin_item_frames() {
+            out.push(PluginEntity {
+                id,
+                kind: kind.to_owned(),
+                pos,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+        }
+        for (id, pos) in self.plugin_paintings() {
+            out.push(PluginEntity {
+                id,
+                kind: "minecraft:painting".into(),
+                pos,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+        }
         out
     }
 
@@ -686,6 +707,24 @@ impl PlayPlan {
                 id,
                 kind: "minecraft:end_crystal".into(),
                 pos: entry.mob.pos,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+        }
+        if let Some((kind, pos)) = self.plugin_item_frame(id) {
+            return Some(PluginEntity {
+                id,
+                kind: kind.to_owned(),
+                pos,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+        }
+        if let Some(pos) = self.plugin_painting(id) {
+            return Some(PluginEntity {
+                id,
+                kind: "minecraft:painting".into(),
+                pos,
                 yaw: 0.0,
                 pitch: 0.0,
             });

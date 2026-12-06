@@ -1098,6 +1098,20 @@ impl PlayPlan {
                 .unwrap()
                 .remove(&entity_id)
                 .is_some()
+            | self
+                .sim()
+                .item_frames
+                .lock()
+                .unwrap()
+                .remove(&entity_id)
+                .is_some()
+            | self
+                .sim()
+                .paintings
+                .lock()
+                .unwrap()
+                .remove(&entity_id)
+                .is_some()
             | self.sim().fish.lock().unwrap().remove(&entity_id).is_some();
         if let Some(b) = boat {
             self.remove_boat(entity_id, &b);
