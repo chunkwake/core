@@ -2073,6 +2073,10 @@ pub enum Meta {
     OptBlockPos(Option<[i32; 3]>),
     /// `EntityDataSerializers.POSE` (id 20): `Pose` как VarInt.
     Pose(u8),
+    /// `EntityDataSerializers.VECTOR3` (id 39): три `FLOAT`.
+    Vector3([f32; 3]),
+    /// `EntityDataSerializers.QUATERNION` (id 40): четыре `FLOAT` (x, y, z, w).
+    Quaternion([f32; 4]),
 }
 
 /// `set_entity_data` с произвольными полями `(индекс, значение)`.
@@ -2156,6 +2160,18 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
             }
             Meta::Pose(pose) => {
                 w.u8(*i).var_int(20).var_int(i32::from(*pose));
+            }
+            Meta::Vector3(v) => {
+                w.u8(*i).var_int(39);
+                for n in v {
+                    w.f32(*n);
+                }
+            }
+            Meta::Quaternion(q) => {
+                w.u8(*i).var_int(40);
+                for n in q {
+                    w.f32(*n);
+                }
             }
         };
     }

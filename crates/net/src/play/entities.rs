@@ -196,6 +196,7 @@ impl PlayPlan {
                 self.plugin_entity(id)
                     .map_or_else(String::new, |e| e.line().trim_end().to_owned())
             }
+            Some("display") => self.display_request(&f),
             Some("shooter") => {
                 let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
                     return String::new();

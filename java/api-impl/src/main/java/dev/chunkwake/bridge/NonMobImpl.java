@@ -4,10 +4,21 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.block.data.BlockData;
+import org.bukkit.entity.Display;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Interaction;
+import org.bukkit.entity.ItemDisplay;
+import org.bukkit.entity.TextDisplay;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.util.Transformation;
+import org.joml.Matrix4f;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
 /**
  * Немобовая сущность (стрела, трезубец, ТНТ, сфера опыта, облако зелья, глаз
@@ -346,6 +357,332 @@ final class NonMobImpl {
     public UUID getUniqueId() { return uuid; }
 
     public EntityType getType() { return type; }
+
+    // --- Display / Interaction ------------------------------------------------
+
+    private String display(String field) {
+        return world.request("entity display " + id + " " + field).trim();
+    }
+
+    private void display(String field, String value) {
+        world.request("entity display " + id + " " + field + " " + value);
+    }
+
+    private int displayInt(String field, int fallback) {
+        String value = display(field);
+        try {
+            return value.isEmpty() ? fallback : Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private float displayFloat(String field, float fallback) {
+        String value = display(field);
+        try {
+            return value.isEmpty() ? fallback : Float.parseFloat(value);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static String floats(float... values) {
+        StringBuilder out = new StringBuilder();
+        for (float value : values) {
+            if (!out.isEmpty()) {
+                out.append(' ');
+            }
+            out.append(value);
+        }
+        return out.toString();
+    }
+
+    public Transformation getTransformation() {
+        String[] f = display("transformation").trim().split(" ");
+        Vector3f translation = new Vector3f();
+        Vector3f scale = new Vector3f(1.0f, 1.0f, 1.0f);
+        Quaternionf left = new Quaternionf();
+        Quaternionf right = new Quaternionf();
+        if (f.length >= 14) {
+            try {
+                translation.set(Float.parseFloat(f[0]), Float.parseFloat(f[1]),
+                        Float.parseFloat(f[2]));
+                scale.set(Float.parseFloat(f[3]), Float.parseFloat(f[4]),
+                        Float.parseFloat(f[5]));
+                left.set(Float.parseFloat(f[6]), Float.parseFloat(f[7]),
+                        Float.parseFloat(f[8]), Float.parseFloat(f[9]));
+                right.set(Float.parseFloat(f[10]), Float.parseFloat(f[11]),
+                        Float.parseFloat(f[12]), Float.parseFloat(f[13]));
+            } catch (NumberFormatException ignored) {
+                // битый ответ — оставляем тождественное преобразование
+            }
+        }
+        return new Transformation(translation, left, scale, right);
+    }
+
+    public void setTransformation(Transformation transformation) {
+        if (transformation == null) {
+            throw new IllegalArgumentException("Transformation cannot be null");
+        }
+        Vector3f translation = transformation.getTranslation();
+        Vector3f scale = transformation.getScale();
+        Quaternionf left = transformation.getLeftRotation();
+        Quaternionf right = transformation.getRightRotation();
+        display("transformation", floats(translation.x(), translation.y(), translation.z(),
+                scale.x(), scale.y(), scale.z(), left.x(), left.y(), left.z(), left.w(),
+                right.x(), right.y(), right.z(), right.w()));
+    }
+
+    public void setTransformationMatrix(Matrix4f matrix) {
+        if (matrix == null) {
+            throw new IllegalArgumentException("Matrix cannot be null");
+        }
+        Vector3f translation = matrix.getTranslation(new Vector3f());
+        Vector3f scale = matrix.getScale(new Vector3f());
+        Quaternionf rotation = matrix.getUnnormalizedRotation(new Quaternionf());
+        setTransformation(new Transformation(translation, rotation, scale, new Quaternionf()));
+    }
+
+    public int getInterpolationDuration() { return displayInt("intduration", 0); }
+
+    public void setInterpolationDuration(int duration) {
+        display("intduration", Integer.toString(Math.max(0, duration)));
+    }
+
+    public int getTeleportDuration() { return displayInt("teleport", 0); }
+
+    public void setTeleportDuration(int duration) {
+        display("teleport", Integer.toString(Math.max(0, duration)));
+    }
+
+    public int getInterpolationDelay() { return displayInt("intdelay", 0); }
+
+    public void setInterpolationDelay(int delay) {
+        display("intdelay", Integer.toString(Math.max(0, delay)));
+    }
+
+    public float getViewRange() { return displayFloat("viewrange", 1.0f); }
+
+    public void setViewRange(float range) { display("viewrange", Float.toString(range)); }
+
+    public float getShadowRadius() { return displayFloat("shadowradius", 0.0f); }
+
+    public void setShadowRadius(float radius) { display("shadowradius", Float.toString(radius)); }
+
+    public float getShadowStrength() { return displayFloat("shadowstrength", 1.0f); }
+
+    public void setShadowStrength(float strength) {
+        display("shadowstrength", Float.toString(strength));
+    }
+
+    public float getDisplayWidth() { return displayFloat("dwidth", 0.0f); }
+
+    public void setDisplayWidth(float width) { display("dwidth", Float.toString(width)); }
+
+    public float getDisplayHeight() { return displayFloat("dheight", 0.0f); }
+
+    public void setDisplayHeight(float height) { display("dheight", Float.toString(height)); }
+
+    public Display.Billboard getBillboard() {
+        Display.Billboard[] values = Display.Billboard.values();
+        int index = displayInt("billboard", 0);
+        return index >= 0 && index < values.length ? values[index] : Display.Billboard.FIXED;
+    }
+
+    public void setBillboard(Display.Billboard billboard) {
+        if (billboard == null) {
+            throw new IllegalArgumentException("Billboard cannot be null");
+        }
+        display("billboard", Integer.toString(billboard.ordinal()));
+    }
+
+    public org.bukkit.Color getGlowColorOverride() {
+        int argb = displayInt("glow", -1);
+        return argb == -1 ? null : org.bukkit.Color.fromARGB(argb);
+    }
+
+    public void setGlowColorOverride(org.bukkit.Color color) {
+        display("glow", Integer.toString(color == null ? -1 : color.asARGB()));
+    }
+
+    public Display.Brightness getBrightness() {
+        int packed = displayInt("brightness", -1);
+        if (packed == -1) {
+            return null;
+        }
+        return new Display.Brightness((packed >> 4) & 15, (packed >> 20) & 15);
+    }
+
+    public void setBrightness(Display.Brightness brightness) {
+        if (brightness == null) {
+            display("brightness", "-1");
+            return;
+        }
+        int packed = (brightness.getBlockLight() & 15) << 4
+                | (brightness.getSkyLight() & 15) << 20;
+        display("brightness", Integer.toString(packed));
+    }
+
+    // ItemDisplay
+
+    public ItemStack getItemStack() {
+        String line = display("item");
+        ItemStack stack = line.isEmpty() ? null : ItemBridge.parse(line);
+        return stack == null ? new ItemStack(org.bukkit.Material.AIR) : stack;
+    }
+
+    public void setItemStack(ItemStack item) {
+        if (item == null || item.getType() == org.bukkit.Material.AIR) {
+            display("item", "-");
+            return;
+        }
+        display("item", ItemBridge.line(item));
+    }
+
+    public ItemDisplay.ItemDisplayTransform getItemDisplayTransform() {
+        ItemDisplay.ItemDisplayTransform[] values = ItemDisplay.ItemDisplayTransform.values();
+        int index = displayInt("itemtransform", 0);
+        return index >= 0 && index < values.length
+                ? values[index]
+                : ItemDisplay.ItemDisplayTransform.NONE;
+    }
+
+    public void setItemDisplayTransform(ItemDisplay.ItemDisplayTransform transform) {
+        if (transform == null) {
+            throw new IllegalArgumentException("ItemDisplayTransform cannot be null");
+        }
+        display("itemtransform", Integer.toString(transform.ordinal()));
+    }
+
+    // BlockDisplay
+
+    public BlockData getBlock() {
+        return BlockDataImpl.fromId(displayInt("block", 0));
+    }
+
+    public void setBlock(BlockData block) {
+        if (block == null) {
+            throw new IllegalArgumentException("BlockData cannot be null");
+        }
+        display("block", Integer.toString(BlockDataImpl.stateId(block)));
+    }
+
+    // TextDisplay
+
+    private String textJson() {
+        String json = display("text");
+        return json.isEmpty() ? "{\"text\":\"\"}" : json;
+    }
+
+    private Component textComponent() {
+        try {
+            return net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson()
+                    .deserialize(textJson());
+        } catch (RuntimeException e) {
+            return Component.empty();
+        }
+    }
+
+    private void setTextComponent(Component component) {
+        Component value = component == null ? Component.empty() : component;
+        display("text", net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson()
+                .serialize(value));
+    }
+
+    public String getText() {
+        return net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection()
+                .serialize(textComponent());
+    }
+
+    public void setText(String text) {
+        setTextComponent(text == null
+                ? Component.empty()
+                : net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
+                        .legacySection().deserialize(text));
+    }
+
+    public Component text() { return textComponent(); }
+
+    public void text(Component component) { setTextComponent(component); }
+
+    public int getLineWidth() { return displayInt("linewidth", 200); }
+
+    public void setLineWidth(int width) { display("linewidth", Integer.toString(width)); }
+
+    public org.bukkit.Color getBackgroundColor() {
+        return org.bukkit.Color.fromARGB(displayInt("background", 0x4000_0000));
+    }
+
+    public void setBackgroundColor(org.bukkit.Color color) {
+        display("background", Integer.toString(color == null ? 0x4000_0000 : color.asARGB()));
+    }
+
+    public byte getTextOpacity() { return (byte) displayInt("opacity", -1); }
+
+    public void setTextOpacity(byte opacity) { display("opacity", Byte.toString(opacity)); }
+
+    private int textFlags() { return displayInt("flags", 0); }
+
+    private void setTextFlag(int bit, boolean on) {
+        int flags = textFlags();
+        flags = on ? flags | bit : flags & ~bit;
+        display("flags", Integer.toString(flags));
+    }
+
+    public boolean isShadowed() { return (textFlags() & 1) != 0; }
+
+    public void setShadowed(boolean shadowed) { setTextFlag(1, shadowed); }
+
+    public boolean isSeeThrough() { return (textFlags() & 2) != 0; }
+
+    public void setSeeThrough(boolean seeThrough) { setTextFlag(2, seeThrough); }
+
+    public boolean isDefaultBackground() { return (textFlags() & 4) != 0; }
+
+    public void setDefaultBackground(boolean defaultBackground) {
+        setTextFlag(4, defaultBackground);
+    }
+
+    public TextDisplay.TextAlignment getAlignment() {
+        int flags = textFlags();
+        if ((flags & 8) != 0) {
+            return TextDisplay.TextAlignment.LEFT;
+        }
+        return (flags & 16) != 0 ? TextDisplay.TextAlignment.RIGHT : TextDisplay.TextAlignment.CENTER;
+    }
+
+    public void setAlignment(TextDisplay.TextAlignment alignment) {
+        if (alignment == null) {
+            throw new IllegalArgumentException("TextAlignment cannot be null");
+        }
+        int flags = textFlags() & ~(8 | 16);
+        if (alignment == TextDisplay.TextAlignment.LEFT) {
+            flags |= 8;
+        } else if (alignment == TextDisplay.TextAlignment.RIGHT) {
+            flags |= 16;
+        }
+        display("flags", Integer.toString(flags));
+    }
+
+    // Interaction
+
+    public float getInteractionWidth() { return displayFloat("iwidth", 1.0f); }
+
+    public void setInteractionWidth(float width) { display("iwidth", Float.toString(width)); }
+
+    public float getInteractionHeight() { return displayFloat("iheight", 1.0f); }
+
+    public void setInteractionHeight(float height) { display("iheight", Float.toString(height)); }
+
+    public boolean isResponsive() { return displayInt("responsive", 1) != 0; }
+
+    public void setResponsive(boolean responsive) {
+        display("responsive", responsive ? "1" : "0");
+    }
+
+    public Interaction.PreviousInteraction getLastAttack() { return null; }
+
+    public Interaction.PreviousInteraction getLastInteraction() { return null; }
 
     public World getWorld() { return world.api; }
 

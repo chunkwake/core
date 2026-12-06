@@ -93,6 +93,29 @@ public final class BlockDataImpl {
         return (BlockData) Stub.ofAll(ifaces.toArray(new Class<?>[0]), this);
     }
 
+    /** Состояние по сетевому ID (`Block.BLOCK_STATE_REGISTRY`). */
+    static BlockData fromId(int id) {
+        net.minecraft.world.level.block.state.BlockState state =
+                net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY.byId(id);
+        if (state == null) {
+            state = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        }
+        return fromState(state);
+    }
+
+    /** Сетевой ID состояния для `BlockDisplay`. */
+    static int stateId(BlockData data) {
+        if (data == null) {
+            return net.minecraft.world.level.block.Block.getId(
+                    net.minecraft.world.level.block.Blocks.AIR.defaultBlockState());
+        }
+        Object impl = Stub.impl(data);
+        if (impl instanceof BlockDataImpl block) {
+            return net.minecraft.world.level.block.Block.getId(block.getState());
+        }
+        throw new IllegalArgumentException("chunkwake: foreign BlockData " + data);
+    }
+
     public net.minecraft.world.level.block.state.BlockState getState() {
         if (state != null) {
             return state;
