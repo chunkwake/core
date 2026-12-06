@@ -98,6 +98,7 @@ impl PlayPlan {
                     "minecraft:item" => self.summon_item([x, y, z]),
                     "minecraft:falling_block" => self.summon_falling_block([x, y, z]),
                     "minecraft:lightning_bolt" => Some(self.summon_lightning([x, y, z])),
+                    "minecraft:end_crystal" => self.summon_end_crystal([x, y, z]),
                     "minecraft:tnt" => self.summon_tnt([x, y, z], crate::tnt::FUSE),
                     "minecraft:experience_orb" => self.summon_orb([x, y, z], 1),
                     "minecraft:area_effect_cloud" => self.summon_cloud([x, y, z], None),
@@ -461,6 +462,20 @@ impl PlayPlan {
                 });
             }
         }
+        {
+            let mobs = self.sim().mobs.lock().unwrap();
+            for (&id, entry) in mobs.iter() {
+                if entry.mob.species == crate::mobs::Species::EndCrystal {
+                    out.push(PluginEntity {
+                        id,
+                        kind: "minecraft:end_crystal".into(),
+                        pos: entry.mob.pos,
+                        yaw: 0.0,
+                        pitch: 0.0,
+                    });
+                }
+            }
+        }
         out
     }
 
@@ -660,6 +675,17 @@ impl PlayPlan {
                 id,
                 kind: "minecraft:lightning_bolt".into(),
                 pos,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+        }
+        if let Some(entry) = self.sim().mobs.lock().unwrap().get(&id)
+            && entry.mob.species == crate::mobs::Species::EndCrystal
+        {
+            return Some(PluginEntity {
+                id,
+                kind: "minecraft:end_crystal".into(),
+                pos: entry.mob.pos,
                 yaw: 0.0,
                 pitch: 0.0,
             });

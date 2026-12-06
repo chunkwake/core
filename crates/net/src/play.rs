@@ -5147,6 +5147,29 @@ impl PlayPlan {
     ///
     /// Возвращает прежнее состояние каждой позиции (`None` — вне мира или
     /// чанка нет).
+    pub(super) fn summon_end_crystal(&self, pos: [f64; 3]) -> Option<i32> {
+        let at = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        if self.active_dim() == Dimension::End {
+            return self.spawn_end_crystal(at);
+        }
+        self.spawn_mob_with(
+            crate::mobs::Species::EndCrystal,
+            [pos[0], pos[1], pos[2]],
+            0.0,
+            false,
+            Some("COMMAND"),
+            |m| {
+                m.no_gravity = true;
+                m.no_ai = true;
+                m.persistent = true;
+            },
+        )
+    }
+
     /// `EndCrystalItem.useOn`: кристалл на обсидиан/бедрок в Крае; когда
     /// вокруг центра стоят четыре кристалла, начинается возрождение дракона.
     fn spawn_end_crystal(&self, pos: [i32; 3]) -> Option<i32> {

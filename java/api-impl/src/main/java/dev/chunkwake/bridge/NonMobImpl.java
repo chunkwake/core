@@ -34,6 +34,7 @@ final class NonMobImpl {
         EntityType.ARMOR_STAND,
         EntityType.ITEM,
         EntityType.FALLING_BLOCK,
+        EntityType.END_CRYSTAL,
         EntityType.LIGHTNING_BOLT,
         EntityType.TRIDENT,
         EntityType.TNT,
