@@ -241,6 +241,80 @@ fn dynamic_flat_generator(
     })
 }
 
+/// `DEBUG_ALL_BLOCK_STATES`: барьерный пол на y=60 и все состояния блоков
+/// сеткой через один блок на y=70 (`DebugLevelSource`).
+#[allow(clippy::too_many_arguments)]
+fn dynamic_debug_generator(
+    all_states: &std::sync::Arc<Vec<u32>>,
+    states: &HashMap<String, u32>,
+    biome_ids: &HashMap<String, u32>,
+    fallback_biome: u32,
+    block_bits: u32,
+    biome_bits: u32,
+    seed: i64,
+    min_y: i32,
+    height: i32,
+    sky: bool,
+) -> Result<chunkwake_net::play::DynamicGen, String> {
+    let barrier = states
+        .get("minecraft:barrier")
+        .copied()
+        .ok_or("DEBUG_ALL_BLOCK_STATES: нет minecraft:barrier")?;
+    let biome = biome_ids
+        .get("minecraft:plains")
+        .copied()
+        .unwrap_or(fallback_biome);
+    let all_states = all_states.clone();
+    let count = all_states.len();
+    let grid_width = (count as f64).sqrt().ceil() as i32;
+    let grid_height = (count as f64 / grid_width.max(1) as f64).ceil() as i32;
+    let sections = (height.div_euclid(16)).max(1) as usize;
+    let terrain: chunkwake_net::play::TerrainFn = std::sync::Arc::new(move |cx, cz| {
+        let barrier_y = 60 - min_y;
+        let block_y = 70 - min_y;
+        if barrier_y < 0 || block_y < 0 || barrier_y >= height || block_y >= height {
+            return None;
+        }
+        let mut column = ChunkColumn::flat(&[], sections, biome, block_bits, biome_bits, sky);
+        for lz in 0..16 {
+            for lx in 0..16 {
+                column.set_block(lx, barrier_y as usize, lz, barrier);
+            }
+        }
+        for lz in 0..16 {
+            let z = cz * 16 + lz as i32;
+            if z <= 0 || z % 2 == 0 {
+                continue;
+            }
+            for lx in 0..16 {
+                let x = cx * 16 + lx as i32;
+                if x <= 0 || x % 2 == 0 {
+                    continue;
+                }
+                let gx = x / 2;
+                let gz = z / 2;
+                if gx > grid_width || gz > grid_height {
+                    continue;
+                }
+                let index = (gx * grid_width + gz).unsigned_abs() as usize;
+                if let Some(&state) = all_states.get(index) {
+                    column.set_block(lx, block_y as usize, lz, state);
+                }
+            }
+        }
+        Some(column)
+    });
+    Ok(chunkwake_net::play::DynamicGen {
+        seed,
+        terrain: Some(terrain),
+        trim_idle: None,
+        locate_biome: None,
+        locate_structure: None,
+        structures_at: None,
+        structures_full_at: None,
+    })
+}
+
 /// Фабрика генераторов динамических миров (`WorldCreator`): окружение, тип,
 /// `generatorSettings` и свой сид. Строится лениво — предвыделенные слоты не
 /// держат копии генераторов до создания мира.
@@ -263,6 +337,11 @@ fn dynamic_world_factory(
     // Имена → состояния по умолчанию: `Blocks` целиком не нужен, а `Arc`
     // позволяет фабрике жить в `PlayPlan` без заимствований.
     let states = std::sync::Arc::new(blocks.defaults());
+    let all_states = std::sync::Arc::new(
+        (0..blocks.state_count() as u32)
+            .filter(|id| blocks.state(*id).is_some())
+            .collect::<Vec<u32>>(),
+    );
     let biome_ids = std::sync::Arc::new(biome_ids.clone());
     let block_bits = bits_for(blocks.state_count());
     let biome_bits = bits_for(biome_ids.len());
@@ -280,6 +359,23 @@ fn dynamic_world_factory(
             Some(base) => (base.height, base.sky),
             None => (height, sky),
         };
+        if spec.world_type == DynamicWorldType::DebugAllBlockStates {
+            if spec.environment != DynamicEnvironment::Normal {
+                return Err("DEBUG_ALL_BLOCK_STATES: только обычное окружение".into());
+            }
+            return dynamic_debug_generator(
+                &all_states,
+                &states,
+                &biome_ids,
+                fallback_biome,
+                block_bits,
+                biome_bits,
+                spec.seed,
+                min_y,
+                height,
+                sky,
+            );
+        }
         let flat_like = spec.world_type == DynamicWorldType::Flat
             || spec.generator_settings.as_deref().is_some_and(|settings| {
                 settings.trim_start().starts_with('{') && settings.contains("\"layers\"")
@@ -2559,6 +2655,21 @@ mod tests {
             column.block(0, 3, 0),
             blocks.default_state("minecraft:stone").unwrap() as u32
         );
+
+        // DEBUG_ALL_BLOCK_STATES: барьерный пол и сетка состояний.
+        let debug = factory(&chunkwake_net::play::DynamicSpec {
+            seed: 1,
+            world_type: chunkwake_net::play::DynamicWorldType::DebugAllBlockStates,
+            ..chunkwake_net::play::DynamicSpec::default()
+        })
+        .expect("debug-генератор");
+        let column = debug.terrain.expect("debug terrain")(0, 0).expect("чанк");
+        assert_eq!(
+            column.block(0, (60 - (-64)) as usize, 0),
+            blocks.default_state("minecraft:barrier").unwrap() as u32
+        );
+        let air = blocks.default_state("minecraft:air").unwrap() as u32;
+        assert_ne!(column.block(1, (70 - (-64)) as usize, 3), air);
 
         // `environment(NETHER)`: свой генератор и блок измерения.
         let nether = factory(&chunkwake_net::play::DynamicSpec {
