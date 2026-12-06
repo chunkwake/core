@@ -201,7 +201,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
     @Override public int getMaxStackSize() { return Registries.maxStack(type); }
     @Override public boolean isEmpty() { return type == Material.AIR || amount <= 0; }
     @Override public boolean hasItemMeta() { return !isEmpty() && !data.isEmpty(); }
-    @Override public ItemMeta getItemMeta() { return isEmpty() ? null : new MetaImpl(data.copy(), type).api; }
+    @Override public ItemMeta getItemMeta() { return isEmpty() ? null : MetaImpl.create(data.copy(), type).api; }
     @Override public short getDurability() { return (short) data.damage; }
     @Override public void setDurability(short d) { data.damage = Math.max(0, d); }
 
@@ -372,6 +372,11 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
         Integer potionColor;
         /** attribute_modifiers: модификаторы атрибутов предмета. */
         final List<AttrData> attributeModifiers = new ArrayList<>();
+        /** trim: материал и узор брони. */
+        String trimMaterial;
+        String trimPattern;
+        /** dyed_color: цвет кожи/брони. */
+        Integer dyedColor;
 
         record AttrData(String attribute, String id, double amount,
                 String operation, String slot) {
@@ -413,7 +418,8 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                     && instrument == null && customModelData == null && !unbreakable
                     && bannerPatterns.isEmpty() && mapId == null
                     && potionEffects.isEmpty() && potionColor == null
-                    && attributeModifiers.isEmpty();
+                    && attributeModifiers.isEmpty()
+                    && trimMaterial == null && trimPattern == null && dyedColor == null;
         }
 
         Data copy() {
@@ -434,6 +440,9 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             d.potionEffects.addAll(potionEffects);
             d.potionColor = potionColor;
             d.attributeModifiers.addAll(attributeModifiers);
+            d.trimMaterial = trimMaterial;
+            d.trimPattern = trimPattern;
+            d.dyedColor = dyedColor;
             d.fireworkFlight = fireworkFlight;
             d.fireworkShots.addAll(fireworkShots);
             d.instrument = instrument;
@@ -530,6 +539,12 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             if (j.has("custom_model_data")) d.customModelData = j.get("custom_model_data").getAsInt();
             if (j.has("unbreakable")) d.unbreakable = j.get("unbreakable").getAsBoolean();
             if (j.has("map_id")) d.mapId = j.get("map_id").getAsInt();
+            if (j.has("trim")) {
+                JsonObject trim = j.getAsJsonObject("trim");
+                if (trim.has("material")) d.trimMaterial = trim.get("material").getAsString();
+                if (trim.has("pattern")) d.trimPattern = trim.get("pattern").getAsString();
+            }
+            if (j.has("dyed_color")) d.dyedColor = j.get("dyed_color").getAsInt();
             if (j.has("banner_patterns")) {
                 for (JsonElement layer : j.getAsJsonArray("banner_patterns")) {
                     JsonObject o = layer.getAsJsonObject();
@@ -618,6 +633,13 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             if (customModelData != null) j.addProperty("custom_model_data", customModelData);
             if (unbreakable) j.addProperty("unbreakable", true);
             if (mapId != null) j.addProperty("map_id", mapId);
+            if (trimMaterial != null && trimPattern != null) {
+                JsonObject trim = new JsonObject();
+                trim.addProperty("material", trimMaterial);
+                trim.addProperty("pattern", trimPattern);
+                j.add("trim", trim);
+            }
+            if (dyedColor != null) j.addProperty("dyed_color", dyedColor);
             if (!bannerPatterns.isEmpty()) {
                 JsonArray layers = new JsonArray();
                 for (org.bukkit.block.banner.Pattern pattern : bannerPatterns) {
@@ -668,6 +690,9 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                     && d.potionEffects.equals(potionEffects)
                     && Objects.equals(d.potionColor, potionColor)
                     && d.attributeModifiers.equals(attributeModifiers)
+                    && Objects.equals(d.trimMaterial, trimMaterial)
+                    && Objects.equals(d.trimPattern, trimPattern)
+                    && Objects.equals(d.dyedColor, dyedColor)
                     && Objects.equals(d.fireworkFlight, fireworkFlight)
                     && d.fireworkShots.equals(fireworkShots)
                     && Objects.equals(d.instrument, instrument)
@@ -683,6 +708,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             return Objects.hash(damage, enchants, name, lore, raw, stored, book, itemName,
                     itemModel, tooltipStyle, hideTooltip, glintOverride, potion,
                     potionEffects, potionColor, attributeModifiers,
+                    trimMaterial, trimPattern, dyedColor,
                     fireworkFlight, fireworkShots, instrument, customModelData, unbreakable,
                     bannerPatterns, mapId, PdcImpl.Nbt.encode(customOut()));
         }
@@ -762,7 +788,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
         return CUSTOM_MODEL_DATA;
     }
 
-    static final class MetaImpl {
+    static class MetaImpl {
         final ItemMeta api;
         final Data data;
         /** Тип стопки: у книг мета ещё и {@link org.bukkit.inventory.meta.BookMeta}, как CraftMetaBook. */
@@ -782,9 +808,42 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                     ? null : floats.get(0).intValue();
         }
 
+        static MetaImpl create(Data data, Material type) {
+            if (isLeatherArmor(type)) {
+                return new LeatherArmorMetaImpl(data, type);
+            }
+            if (isArmor(type)) {
+                return new ArmorMetaImpl(data, type);
+            }
+            return new MetaImpl(data, type);
+        }
+
+        private static boolean isArmor(Material type) {
+            if (type == Material.TURTLE_HELMET || type == Material.WOLF_ARMOR) {
+                return true;
+            }
+            String name = type == null ? "" : type.name();
+            return name.endsWith("_HELMET") || name.endsWith("_CHESTPLATE")
+                    || name.endsWith("_LEGGINGS") || name.endsWith("_BOOTS");
+        }
+
+        private static boolean isLeatherArmor(Material type) {
+            return isArmor(type) && type.name().startsWith("LEATHER_");
+        }
+
         MetaImpl(Data data, Material type) {
+            this(data, type, false);
+        }
+
+        MetaImpl(Data data, Material type, boolean direct) {
             this.data = data;
             this.type = type;
+            if (direct) {
+                // Конкретный класс (например, ArmorMetaImpl) сам реализует
+                // интерфейсы; Proxy здесь не нужен и только мешал бы clone().
+                this.api = (ItemMeta) this;
+                return;
+            }
             // SkullMeta нужен EconomyShopGUI, но его clone() возвращает
             // SkullMeta, а Damageable.clone() — Damageable, поэтому один
             // Proxy с обоими интерфейсами невозможен: выбираем по типу.
@@ -895,10 +954,8 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
         public boolean hasEnchant(Enchantment e) { return data.enchants.containsKey(e); }
         public int getEnchantLevel(Enchantment e) { return data.enchants.getOrDefault(e, 0); }
         public Map<Enchantment, Integer> getEnchants() { return Map.copyOf(data.enchants); }
-        public boolean removeEnchantments() {
-            boolean had = !data.enchants.isEmpty();
+        public void removeEnchantments() {
             data.enchants.clear();
-            return had;
         }
         public boolean removeEnchant(Enchantment e) { return data.enchants.remove(e) != null; }
         public boolean hasConflictingEnchant(Enchantment e) {
@@ -1459,7 +1516,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
             return created;
         }
 
-        public ItemMeta clone() { return new MetaImpl(data.copy(), type).api; }
+        public ItemMeta clone() { return MetaImpl.create(data.copy(), type).api; }
 
         // BookMeta / WritableBookMeta: страницы с 1, как у CraftMetaBook(Signed).
         private boolean written() {
@@ -1563,7 +1620,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
 
         /** {@code Book}-методы Adventure меняют копию, как CraftMetaBook. */
         public org.bukkit.inventory.meta.BookMeta pages(List<Component> pages) {
-            MetaImpl m = new MetaImpl(data.copy(), type);
+            MetaImpl m = MetaImpl.create(data.copy(), type);
             m.book().pages.clear();
             m.addPages(pages.toArray(Component[]::new));
             return (org.bukkit.inventory.meta.BookMeta) m.api;
@@ -1582,7 +1639,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
         public Component title() { return hasTitle() ? fromLegacy(getTitle()) : null; }
 
         public org.bukkit.inventory.meta.BookMeta title(Component title) {
-            MetaImpl m = new MetaImpl(data.copy(), type);
+            MetaImpl m = MetaImpl.create(data.copy(), type);
             m.setTitle(title == null ? null : legacy(title));
             return (org.bukkit.inventory.meta.BookMeta) m.api;
         }
@@ -1597,7 +1654,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
         public Component author() { return hasAuthor() ? fromLegacy(getAuthor()) : null; }
 
         public org.bukkit.inventory.meta.BookMeta author(Component author) {
-            MetaImpl m = new MetaImpl(data.copy(), type);
+            MetaImpl m = MetaImpl.create(data.copy(), type);
             m.setAuthor(author == null ? null : legacy(author));
             return (org.bukkit.inventory.meta.BookMeta) m.api;
         }

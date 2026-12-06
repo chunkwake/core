@@ -8,7 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ArmorMeta;
+import org.bukkit.inventory.meta.Damageable;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.meta.LeatherArmorMeta;
 import org.bukkit.inventory.meta.MapMeta;
 import org.bukkit.inventory.meta.components.CustomModelDataComponent;
 import org.junit.jupiter.api.Test;
@@ -142,6 +145,33 @@ class LegacyItemMetaTest {
         assertEquals(1, back.attributeModifiers.size());
         assertEquals("minecraft:test_bonus", back.attributeModifiers.get(0).id());
         assertEquals(2.5, back.attributeModifiers.get(0).amount());
+    }
+
+    @Test
+    void armorMetaCarriesTrimAndDamageInterfaces() {
+        ItemMeta chest = new StackImpl(Material.DIAMOND_CHESTPLATE, 1).getItemMeta();
+        assertTrue(chest instanceof ArmorMeta, String.valueOf(chest));
+        assertTrue(chest instanceof Damageable, String.valueOf(chest));
+        ItemMeta leather = new StackImpl(Material.LEATHER_CHESTPLATE, 1).getItemMeta();
+        assertTrue(leather instanceof LeatherArmorMeta, String.valueOf(leather));
+        assertTrue(leather instanceof ArmorMeta, String.valueOf(leather));
+        assertTrue(leather instanceof Damageable, String.valueOf(leather));
+    }
+
+    @Test
+    void trimAndDyedColorRoundTripInMetaData() {
+        StackImpl.Data data = StackImpl.Data.parse(
+                "{\"trim\":{\"material\":\"minecraft:gold\",\"pattern\":\"minecraft:sentry\"},"
+                + "\"dyed_color\":16711680}");
+        String json = data.json();
+        assertTrue(json.contains("\"material\":\"minecraft:gold\""), json);
+        assertTrue(json.contains("\"pattern\":\"minecraft:sentry\""), json);
+        assertTrue(json.contains("\"dyed_color\":16711680"), json);
+        StackImpl.Data back = StackImpl.Data.parse(json);
+        assertEquals(data, back);
+        assertEquals("minecraft:gold", back.trimMaterial);
+        assertEquals("minecraft:sentry", back.trimPattern);
+        assertEquals(Integer.valueOf(0xFF0000), back.dyedColor);
     }
 
     @Test
