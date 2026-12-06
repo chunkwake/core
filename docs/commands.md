@@ -116,10 +116,9 @@
 [`commands_parity.rs`](../crates/net/tests/commands_parity.rs) сверяет дерево с
 ванильным 26.3 и падает, если список ниже разойдётся с кодом.
 
-`advancement`, `compute`, `datapack`,
-`fetchprofile`, `function`, `jfr`,
-`recipe`,
-`schedule`, `test`.
+`compute`, `datapack`,
+`fetchprofile`, `jfr`,
+`test`.
 
 Часть из них требует подсистем, которых ещё нет: scoreboard в тике, загрузчик
 датапаков, генератор структур, рецепты для игрока.

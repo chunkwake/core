@@ -247,6 +247,13 @@ struct Ids {
 /// `World.save()` / `/save-all flush`: блокирующий сейв, который ставит сервер.
 pub type SaveHook = dyn Fn(&PlayPlan) -> Result<usize, String> + Send + Sync;
 
+/// `/schedule function`: имя, тик срабатывания и источник выполнения.
+pub(crate) struct ScheduledFunction {
+    pub at: i64,
+    pub name: String,
+    pub source: commands::dispatch::Source,
+}
+
 pub struct PlayPlan {
     ids: Ids,
     /// id пакета play/clientbound -> имя из packets.json (для ProtocolLib).
@@ -396,6 +403,8 @@ pub struct PlayPlan {
     day_time: AtomicI64,
     /// Сколько серверных тиков прошло с запуска (`/time query gametime`).
     game_time: AtomicI64,
+    /// Отложенные `/schedule function`.
+    scheduled_functions: Mutex<Vec<ScheduledFunction>>,
     /// Замеры тика: окна TPS/MSPT, перцентили и управление `/tick`.
     pub(crate) ticks: Mutex<chunkwake_metrics::TickStats>,
     /// Переменные сервера: геймрулы, погода, белый список, баны.
@@ -4384,6 +4393,7 @@ impl PlayPlan {
             simulated: Mutex::new(Arc::new(FastSet::default())),
             day_time: AtomicI64::new(0),
             game_time: AtomicI64::new(0),
+            scheduled_functions: Mutex::new(Vec::new()),
             ticks: Mutex::new(chunkwake_metrics::TickStats::new()),
             vars: crate::play::commands::state::ServerVars::ephemeral(),
             weather_levels: Mutex::new((0.0, 0.0)),
@@ -16459,6 +16469,7 @@ impl PlayPlan {
         self.tick_dragons();
         self.tick_shriekers();
         self.tick_bosses();
+        self.tick_scheduled_functions();
         self.tick_vibrations();
         self.tick_random_blocks();
         self.tick_precipitation();
