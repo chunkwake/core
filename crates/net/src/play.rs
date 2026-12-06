@@ -11894,7 +11894,7 @@ impl PlayPlan {
         Some(id)
     }
 
-    fn launch(&self, entity_type: i32, mut arrow: crate::arrows::Arrow) {
+    fn launch(&self, entity_type: i32, mut arrow: crate::arrows::Arrow) -> i32 {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let pos = arrow.pos;
         arrow.has_been_shot = true;
@@ -11906,6 +11906,36 @@ impl PlayPlan {
             let range = self.tracking_range(entity_type);
             self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
         }
+        id
+    }
+
+    /// `World.spawnEntity` для бросаемых снарядов: сущность появляется на
+    /// месте с нулевой скоростью, как `Projectile` без броска.
+    pub(super) fn summon_thrown(
+        &self,
+        pos: [f64; 3],
+        kind: crate::arrows::ThrownKind,
+        extra: u32,
+    ) -> Option<i32> {
+        use crate::arrows::ThrownKind;
+        let ty = match kind {
+            ThrownKind::Snowball => self.survival.snowball_entity_type,
+            ThrownKind::Egg => self.survival.egg_entity_type,
+            ThrownKind::Pearl => self.survival.pearl_entity_type,
+            ThrownKind::Potion => self.survival.potion_entity_type,
+            ThrownKind::Lingering => self.survival.lingering_entity_type,
+            ThrownKind::Experience => *self
+                .survival
+                .entity_types
+                .get("minecraft:experience_bottle")?,
+            _ => return None,
+        };
+        let mut shot = crate::arrows::Arrow::flight(pos, [0.0; 3], true);
+        shot.thrown_kind = Some(kind);
+        if matches!(kind, ThrownKind::Potion | ThrownKind::Lingering) {
+            shot.potion_extra = extra;
+        }
+        Some(self.launch(ty, shot))
     }
 
     fn collect_fires(&self, (cx, cz): (i32, i32), column: &ChunkColumn) -> Vec<[i32; 3]> {

@@ -25,6 +25,12 @@ final class NonMobImpl {
     private static final EntityType[] DIRECT = {
         EntityType.ARROW,
         EntityType.SPECTRAL_ARROW,
+        EntityType.SNOWBALL,
+        EntityType.EGG,
+        EntityType.ENDER_PEARL,
+        EntityType.SPLASH_POTION,
+        EntityType.LINGERING_POTION,
+        EntityType.EXPERIENCE_BOTTLE,
         EntityType.TRIDENT,
         EntityType.TNT,
         EntityType.EXPERIENCE_ORB,

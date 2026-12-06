@@ -74,6 +74,24 @@ impl PlayPlan {
                         self.summon_arrow_kind([x, y, z], [0.0; 3], "minecraft:tipped_arrow")
                     }
                     "minecraft:trident" => self.summon_trident([x, y, z], None),
+                    "minecraft:snowball" => {
+                        self.summon_thrown([x, y, z], crate::arrows::ThrownKind::Snowball, 0)
+                    }
+                    "minecraft:egg" => {
+                        self.summon_thrown([x, y, z], crate::arrows::ThrownKind::Egg, 0)
+                    }
+                    "minecraft:ender_pearl" => {
+                        self.summon_thrown([x, y, z], crate::arrows::ThrownKind::Pearl, 0)
+                    }
+                    "minecraft:splash_potion" => {
+                        self.summon_thrown([x, y, z], crate::arrows::ThrownKind::Potion, 0)
+                    }
+                    "minecraft:lingering_potion" => {
+                        self.summon_thrown([x, y, z], crate::arrows::ThrownKind::Lingering, 0)
+                    }
+                    "minecraft:experience_bottle" => {
+                        self.summon_thrown([x, y, z], crate::arrows::ThrownKind::Experience, 0)
+                    }
                     "minecraft:tnt" => self.summon_tnt([x, y, z], crate::tnt::FUSE),
                     "minecraft:experience_orb" => self.summon_orb([x, y, z], 1),
                     "minecraft:area_effect_cloud" => self.summon_cloud([x, y, z], None),

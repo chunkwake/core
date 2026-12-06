@@ -34,6 +34,12 @@ final class NonMobTest {
     void supportsEntitiesWithASummonHelper() {
         assertEquals("minecraft:arrow", NonMobImpl.kind(EntityType.ARROW));
         assertEquals("minecraft:spectral_arrow", NonMobImpl.kind(EntityType.SPECTRAL_ARROW));
+        assertEquals("minecraft:snowball", NonMobImpl.kind(EntityType.SNOWBALL));
+        assertEquals("minecraft:egg", NonMobImpl.kind(EntityType.EGG));
+        assertEquals("minecraft:ender_pearl", NonMobImpl.kind(EntityType.ENDER_PEARL));
+        assertEquals("minecraft:splash_potion", NonMobImpl.kind(EntityType.SPLASH_POTION));
+        assertEquals("minecraft:lingering_potion", NonMobImpl.kind(EntityType.LINGERING_POTION));
+        assertEquals("minecraft:experience_bottle", NonMobImpl.kind(EntityType.EXPERIENCE_BOTTLE));
         assertEquals("minecraft:trident", NonMobImpl.kind(EntityType.TRIDENT));
         assertEquals("minecraft:tnt", NonMobImpl.kind(EntityType.TNT));
         assertEquals("minecraft:experience_orb", NonMobImpl.kind(EntityType.EXPERIENCE_ORB));
@@ -79,7 +85,6 @@ final class NonMobTest {
                 EntityType.ITEM,
                 EntityType.FALLING_BLOCK,
                 EntityType.LIGHTNING_BOLT,
-                EntityType.SNOWBALL,
                 EntityType.COMMAND_BLOCK_MINECART,
                 EntityType.SPAWNER_MINECART,
                 EntityType.VILLAGER,
