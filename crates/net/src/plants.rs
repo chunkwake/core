@@ -31,6 +31,7 @@ pub fn random_tick_candidate(name: &str) -> bool {
                 | "minecraft:farmland"
                 | "minecraft:grass_block"
                 | "minecraft:mycelium"
+                | "minecraft:vine"
                 | "minecraft:snow"
                 | "minecraft:ice"
                 | "minecraft:open_eyeblossom"
@@ -106,6 +107,7 @@ mod tests {
             Some(("minecraft:cave_vines_plant", -1))
         );
         assert!(climbing_tip("minecraft:vine").is_none());
+        assert!(random_tick_candidate("minecraft:vine"));
         assert!(random_tick_candidate("minecraft:cave_vines_plant"));
         assert!(random_tick_candidate("minecraft:bamboo_sapling"));
         assert!(random_tick_candidate("minecraft:brown_mushroom"));

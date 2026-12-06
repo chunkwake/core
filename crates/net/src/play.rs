@@ -13592,6 +13592,10 @@ impl PlayPlan {
             self.tick_mushroom(pos, state);
             return;
         }
+        if name == "minecraft:vine" {
+            self.tick_vine(pos, state);
+            return;
+        }
         let Some(max_age) = crate::plants::age_limit(name) else {
             return;
         };
@@ -13690,6 +13694,235 @@ impl PlayPlan {
             && let Some(next) = pl.with_prop(state, "age", &(age + 1).to_string())
         {
             self.set_block(pos, next);
+        }
+    }
+
+    /// Имя свойства грани `VineBlock` (0 — низ, у лианы такой грани нет).
+    fn vine_face(dir: usize) -> &'static str {
+        match dir {
+            1 => "up",
+            2 => "north",
+            3 => "south",
+            4 => "west",
+            _ => "east",
+        }
+    }
+
+    /// `Direction.getClockWise` для горизонтальных граней.
+    fn vine_clockwise(dir: usize) -> usize {
+        match dir {
+            2 => 5,
+            5 => 3,
+            3 => 4,
+            _ => 2,
+        }
+    }
+
+    fn vine_counter_clockwise(dir: usize) -> usize {
+        match dir {
+            2 => 4,
+            4 => 3,
+            3 => 5,
+            _ => 2,
+        }
+    }
+
+    fn vine_is_air(&self, pos: [i32; 3]) -> bool {
+        self.block(pos)
+            .is_some_and(|s| self.state_name(s).ends_with(":air"))
+    }
+
+    /// `VineBlock.isAcceptableNeighbour`: сосед держит грань `dir`.
+    fn vine_acceptable(&self, pos: [i32; 3], dir: usize) -> bool {
+        self.block(crate::redstone::step(pos, dir))
+            .is_some_and(|s| self.survival.placement.sturdy(s, dir ^ 1))
+    }
+
+    /// `VineBlock.canSupportAtFace`: грань `dir` из клетки `pos`.
+    fn vine_supports(&self, pos: [i32; 3], dir: usize) -> bool {
+        if dir == 0 {
+            return false;
+        }
+        if self.vine_acceptable(pos, dir) {
+            return true;
+        }
+        if dir >= 2 {
+            let above = [pos[0], pos[1] + 1, pos[2]];
+            if let Some(state) = self.block(above)
+                && self.state_name(state) == "minecraft:vine"
+                && self.survival.placement.prop(state, Self::vine_face(dir)) == Some("true")
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn vine_has_horizontal(&self, state: u32) -> bool {
+        [2, 3, 4, 5]
+            .iter()
+            .any(|dir| self.survival.placement.prop(state, Self::vine_face(*dir)) == Some("true"))
+    }
+
+    /// `VineBlock.canSpread`: в кубе 9×3×9 не больше четырёх лиан.
+    fn vine_can_spread(&self, pos: [i32; 3]) -> bool {
+        let mut count = 0;
+        for dx in -4..=4 {
+            for dy in -1..=1 {
+                for dz in -4..=4 {
+                    if self
+                        .block([pos[0] + dx, pos[1] + dy, pos[2] + dz])
+                        .is_some_and(|s| self.state_name(s) == "minecraft:vine")
+                    {
+                        count += 1;
+                        if count > 4 {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn vine_base(&self, fallback: u32) -> u32 {
+        self.survival
+            .block_defaults
+            .get("minecraft:vine")
+            .copied()
+            .unwrap_or(fallback)
+    }
+
+    fn vine_with_face(&self, state: u32, dir: usize, value: &str) -> Option<u32> {
+        self.survival
+            .placement
+            .with_prop(state, Self::vine_face(dir), value)
+    }
+
+    /// `VineBlock.copyRandomFaces`: случайные горизонтальные грани снизу.
+    fn vine_copy_random_faces(&self, from: u32, mut to: u32) -> u32 {
+        for dir in [2, 3, 4, 5] {
+            if rand::random::<bool>()
+                && self.survival.placement.prop(from, Self::vine_face(dir)) == Some("true")
+                && let Some(next) = self.vine_with_face(to, dir, "true")
+            {
+                to = next;
+            }
+        }
+        to
+    }
+
+    /// `VineBlock.randomTick`: рост вверх, в стороны и вниз.
+    fn tick_vine(&self, pos: [i32; 3], state: u32) {
+        let pl = &self.survival.placement;
+        if !self.vars.flag("spread_vines") || !rand::random::<u8>().is_multiple_of(4) {
+            return;
+        }
+        let dir = (rand::random::<u8>() % 6) as usize;
+        let above = [pos[0], pos[1] + 1, pos[2]];
+        if (2..=5).contains(&dir) && pl.prop(state, Self::vine_face(dir)) != Some("true") {
+            if !self.vine_can_spread(pos) {
+                return;
+            }
+            let spread = crate::redstone::step(pos, dir);
+            if self.vine_is_air(spread) {
+                let cw = Self::vine_clockwise(dir);
+                let ccw = Self::vine_counter_clockwise(dir);
+                let has_cw = pl.prop(state, Self::vine_face(cw)) == Some("true");
+                let has_ccw = pl.prop(state, Self::vine_face(ccw)) == Some("true");
+                let cw_pos = crate::redstone::step(spread, cw);
+                let ccw_pos = crate::redstone::step(spread, ccw);
+                let base = self.vine_base(state);
+                if has_cw && self.vine_acceptable(cw_pos, cw) {
+                    if let Some(next) = self.vine_with_face(base, cw, "true") {
+                        self.set_block(spread, next);
+                    }
+                    return;
+                }
+                if has_ccw && self.vine_acceptable(ccw_pos, ccw) {
+                    if let Some(next) = self.vine_with_face(base, ccw, "true") {
+                        self.set_block(spread, next);
+                    }
+                    return;
+                }
+                let opposite = dir ^ 1;
+                if has_cw
+                    && self.vine_is_air(cw_pos)
+                    && self.vine_acceptable(crate::redstone::step(pos, cw), opposite)
+                {
+                    if let Some(next) = self.vine_with_face(base, opposite, "true") {
+                        self.set_block(cw_pos, next);
+                    }
+                    return;
+                }
+                if has_ccw
+                    && self.vine_is_air(ccw_pos)
+                    && self.vine_acceptable(crate::redstone::step(pos, ccw), opposite)
+                {
+                    if let Some(next) = self.vine_with_face(base, opposite, "true") {
+                        self.set_block(ccw_pos, next);
+                    }
+                    return;
+                }
+                if rand::random::<f32>() < 0.05
+                    && self.vine_acceptable([spread[0], spread[1] + 1, spread[2]], 1)
+                    && let Some(next) = self.vine_with_face(base, 1, "true")
+                {
+                    self.set_block([spread[0], spread[1] + 1, spread[2]], next);
+                }
+                return;
+            }
+            if self.vine_acceptable(spread, dir)
+                && let Some(next) = self.vine_with_face(state, dir, "true")
+            {
+                self.set_block(pos, next);
+            }
+            return;
+        }
+        let max_y = self.min_y() + self.template().height() as i32;
+        if dir == 1 && pos[1] < max_y {
+            if self.vine_supports(pos, 1) {
+                if let Some(next) = self.vine_with_face(state, 1, "true") {
+                    self.set_block(pos, next);
+                }
+                return;
+            }
+            if self.vine_is_air(above) {
+                if !self.vine_can_spread(pos) {
+                    return;
+                }
+                let mut next = state;
+                for face in [2, 3, 4, 5] {
+                    if !rand::random::<bool>()
+                        && !self.vine_acceptable(crate::redstone::step(above, face), face)
+                        && let Some(cleared) = self.vine_with_face(next, face, "false")
+                    {
+                        next = cleared;
+                    }
+                }
+                if self.vine_has_horizontal(next) {
+                    self.set_block(above, next);
+                }
+                return;
+            }
+        }
+        if pos[1] > self.min_y() {
+            let below = [pos[0], pos[1] - 1, pos[2]];
+            let Some(below_state) = self.block(below) else {
+                return;
+            };
+            let below_name = self.state_name(below_state);
+            if below_name.ends_with(":air") || below_name == "minecraft:vine" {
+                let candidate = if below_name.ends_with(":air") {
+                    self.vine_base(state)
+                } else {
+                    below_state
+                };
+                let next = self.vine_copy_random_faces(state, candidate);
+                if candidate != next && self.vine_has_horizontal(next) {
+                    self.set_block(below, next);
+                }
+            }
         }
     }
 
