@@ -49,6 +49,10 @@ final class NonMobTest {
         assertEquals("minecraft:glow_item_frame", NonMobImpl.kind(EntityType.GLOW_ITEM_FRAME));
         assertEquals("minecraft:painting", NonMobImpl.kind(EntityType.PAINTING));
         assertEquals("minecraft:villager", NonMobImpl.kind(EntityType.VILLAGER));
+        assertEquals("minecraft:item_display", NonMobImpl.kind(EntityType.ITEM_DISPLAY));
+        assertEquals("minecraft:block_display", NonMobImpl.kind(EntityType.BLOCK_DISPLAY));
+        assertEquals("minecraft:text_display", NonMobImpl.kind(EntityType.TEXT_DISPLAY));
+        assertEquals("minecraft:interaction", NonMobImpl.kind(EntityType.INTERACTION));
         assertEquals("minecraft:trident", NonMobImpl.kind(EntityType.TRIDENT));
         assertEquals("minecraft:tnt", NonMobImpl.kind(EntityType.TNT));
         assertEquals("minecraft:experience_orb", NonMobImpl.kind(EntityType.EXPERIENCE_ORB));
@@ -86,13 +90,9 @@ final class NonMobTest {
     }
 
     @Test
-    void keepsUnsupportedNonMobEntitiesUnsupported() {
-        for (EntityType type : List.of(
-                EntityType.INTERACTION,
-                EntityType.ITEM_DISPLAY)) {
-            assertFalse(NonMobImpl.supported(type), type.name());
-            assertNull(NonMobImpl.kind(type), type.name());
-        }
+    void keepsPlayerOutOfNonMobApi() {
+        assertFalse(NonMobImpl.supported(EntityType.PLAYER));
+        assertNull(NonMobImpl.kind(EntityType.PLAYER));
         assertEquals(EntityType.ARMOR_STAND, NonMobImpl.type(ArmorStand.class));
     }
 

@@ -39,6 +39,7 @@ impl PlayPlan {
         self.track_paintings(&mut out);
         self.track_armor_stands(&mut out);
         self.track_falling(&mut out);
+        self.track_displays(&mut out);
         self.track_arrows(&mut out);
         self.track_tnt(&mut out);
         self.track_eyes(&mut out);
@@ -145,6 +146,7 @@ impl PlayPlan {
             .or_else(|| self.painting_spawn(id))
             .or_else(|| self.armor_stand_spawn(id))
             .or_else(|| self.falling_spawn(id))
+            .or_else(|| self.display_spawn(id))
             .or_else(|| self.arrow_spawn(id))
             .or_else(|| self.tnt_spawn(id))
             .or_else(|| self.eye_spawn(id))

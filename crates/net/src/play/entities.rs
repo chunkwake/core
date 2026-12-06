@@ -103,6 +103,18 @@ impl PlayPlan {
                     "minecraft:glow_item_frame" => self.summon_item_frame([x, y, z], true),
                     "minecraft:painting" => self.summon_painting([x, y, z]),
                     "minecraft:villager" => self.summon_villager([x, y, z], None),
+                    "minecraft:item_display" => {
+                        self.summon_display("minecraft:item_display", [x, y, z], _yaw as f32)
+                    }
+                    "minecraft:block_display" => {
+                        self.summon_display("minecraft:block_display", [x, y, z], _yaw as f32)
+                    }
+                    "minecraft:text_display" => {
+                        self.summon_display("minecraft:text_display", [x, y, z], _yaw as f32)
+                    }
+                    "minecraft:interaction" => {
+                        self.summon_display("minecraft:interaction", [x, y, z], _yaw as f32)
+                    }
                     "minecraft:tnt" => self.summon_tnt([x, y, z], crate::tnt::FUSE),
                     "minecraft:experience_orb" => self.summon_orb([x, y, z], 1),
                     "minecraft:area_effect_cloud" => self.summon_cloud([x, y, z], None),
@@ -510,6 +522,15 @@ impl PlayPlan {
                 });
             }
         }
+        for (id, kind, pos, yaw, pitch) in self.plugin_displays() {
+            out.push(PluginEntity {
+                id,
+                kind: kind.to_owned(),
+                pos,
+                yaw,
+                pitch,
+            });
+        }
         out
     }
 
@@ -749,6 +770,15 @@ impl PlayPlan {
                 pos: villager.pos,
                 yaw: villager.yaw,
                 pitch: 0.0,
+            });
+        }
+        if let Some((kind, pos, yaw, pitch)) = self.plugin_display(id) {
+            return Some(PluginEntity {
+                id,
+                kind: kind.to_owned(),
+                pos,
+                yaw,
+                pitch,
             });
         }
         None
