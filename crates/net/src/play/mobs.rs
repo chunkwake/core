@@ -4961,6 +4961,37 @@ impl PlayPlan {
         }
     }
 
+    /// `DATA_EFFECT_PARTICLES`/`DATA_EFFECT_AMBIENCE_ID` после правки эффектов.
+    pub(super) fn refresh_mob_effects(&self, id: i32) {
+        let effects = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get(&id) else {
+                return;
+            };
+            e.mob.effects.clone()
+        };
+        let (colors, ambient) = self.effect_particles(&effects);
+        if let Some(&particle) = self
+            .particle_types
+            .lock()
+            .unwrap()
+            .get("minecraft:entity_effect")
+        {
+            self.hub.send_about(
+                id,
+                play::entity_meta(
+                    self.ids.set_entity_data,
+                    id,
+                    &[
+                        (10, play::Meta::Particles { particle, colors }),
+                        (11, play::Meta::Bool(ambient)),
+                    ],
+                ),
+            );
+        }
+        self.refresh_mob(id);
+    }
+
     /// `FireworkRocketEntity.dealExplosionDamage` по мобу: урон `fireworks`,
     /// анимация, метаданные и звук.
     pub(super) fn firework_hurt_mob(
@@ -6340,6 +6371,124 @@ impl PlayPlan {
                 let mobs = self.sim().mobs.lock().unwrap();
                 mobs.get(&id)
                     .map_or_else(String::new, |e| u8::from(e.mob.sitting).to_string())
+            }
+            Some("effects") => {
+                let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
+                    return String::new();
+                };
+                let mobs = self.sim().mobs.lock().unwrap();
+                let Some(e) = mobs.get(&id) else {
+                    return String::new();
+                };
+                e.mob
+                    .effects
+                    .iter()
+                    .filter_map(|fx| {
+                        let name = self.effect_name(fx.id)?;
+                        Some(format!(
+                            "{name} {} {} {} {} {}",
+                            fx.amplifier,
+                            fx.duration,
+                            u8::from(fx.ambient),
+                            u8::from(fx.particles),
+                            u8::from(fx.show_icon)
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            Some("haseffect") => {
+                let (Some(id), Some(name)) = (
+                    f.get(1).and_then(|v| v.parse::<i32>().ok()),
+                    f.get(2).copied(),
+                ) else {
+                    return "0".into();
+                };
+                let Some(&effect) = self.survival.effects.get(name) else {
+                    return "0".into();
+                };
+                let mobs = self.sim().mobs.lock().unwrap();
+                mobs.get(&id).map_or_else(
+                    || "0".into(),
+                    |e| u8::from(e.mob.has_effect(effect)).to_string(),
+                )
+            }
+            Some("addeffect") => {
+                let (Some(id), Some(name)) = (
+                    f.get(1).and_then(|v| v.parse::<i32>().ok()),
+                    f.get(2).copied(),
+                ) else {
+                    return "0".into();
+                };
+                let Some(&effect) = self.survival.effects.get(name) else {
+                    return "0".into();
+                };
+                let amplifier = f.get(3).and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+                let duration = f.get(4).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                if duration == 0 {
+                    return "0".into();
+                }
+                let flag = |i: usize| f.get(i).copied() != Some("0");
+                let effect = crate::survival::Effect {
+                    id: effect,
+                    amplifier,
+                    duration,
+                    ambient: flag(5),
+                    particles: flag(6),
+                    show_icon: flag(7),
+                    age: 0,
+                };
+                {
+                    let mut mobs = self.sim().mobs.lock().unwrap();
+                    let Some(e) = mobs.get_mut(&id) else {
+                        return "0".into();
+                    };
+                    e.mob.add_effect(effect);
+                }
+                self.refresh_mob_effects(id);
+                "1".into()
+            }
+            Some("removeeffect") => {
+                let (Some(id), Some(name)) = (
+                    f.get(1).and_then(|v| v.parse::<i32>().ok()),
+                    f.get(2).copied(),
+                ) else {
+                    return "0".into();
+                };
+                let Some(&effect) = self.survival.effects.get(name) else {
+                    return "0".into();
+                };
+                let removed = {
+                    let mut mobs = self.sim().mobs.lock().unwrap();
+                    let Some(e) = mobs.get_mut(&id) else {
+                        return "0".into();
+                    };
+                    let before = e.mob.effects.len();
+                    e.mob.effects.retain(|fx| fx.id != effect);
+                    e.mob.effects.len() != before
+                };
+                if removed {
+                    self.refresh_mob_effects(id);
+                }
+                u8::from(removed).to_string()
+            }
+            Some("cleareffects") => {
+                let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
+                    return "0".into();
+                };
+                let cleared = {
+                    let mut mobs = self.sim().mobs.lock().unwrap();
+                    let Some(e) = mobs.get_mut(&id) else {
+                        return "0".into();
+                    };
+                    let had = !e.mob.effects.is_empty();
+                    e.mob.effects.clear();
+                    had
+                };
+                if cleared {
+                    self.refresh_mob_effects(id);
+                }
+                u8::from(cleared).to_string()
             }
             Some("equip") => {
                 let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {

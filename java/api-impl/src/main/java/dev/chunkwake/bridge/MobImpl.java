@@ -529,6 +529,96 @@ final class MobImpl {
 
     public void setItemInHandDropChance(float chance) { setItemInMainHandDropChance(chance); }
 
+    private List<org.bukkit.potion.PotionEffect> potionEffects() {
+        String reply = world.request("mob " + id + " effects").trim();
+        List<org.bukkit.potion.PotionEffect> out = new ArrayList<>();
+        if (reply.isEmpty()) {
+            return out;
+        }
+        for (String line : reply.split("\n")) {
+            String[] f = line.trim().split(" ");
+            if (f.length < 6) {
+                continue;
+            }
+            org.bukkit.NamespacedKey key = org.bukkit.NamespacedKey.fromString(f[0]);
+            org.bukkit.potion.PotionEffectType type =
+                    key == null ? null : org.bukkit.potion.PotionEffectType.getByKey(key);
+            if (type == null) {
+                continue;
+            }
+            try {
+                out.add(new org.bukkit.potion.PotionEffect(type, Integer.parseInt(f[2]),
+                        Integer.parseInt(f[1]), !"0".equals(f[3]), !"0".equals(f[4]),
+                        !"0".equals(f[5])));
+            } catch (NumberFormatException ignored) {
+                // битая строка Rust не должна ронять вызов плагина
+            }
+        }
+        return out;
+    }
+
+    private static String effectSpec(org.bukkit.potion.PotionEffect effect) {
+        return effect.getType().getKey() + " " + effect.getAmplifier() + " "
+                + effect.getDuration() + " " + (effect.isAmbient() ? "1" : "0") + " "
+                + (effect.hasParticles() ? "1" : "0") + " "
+                + (effect.hasIcon() ? "1" : "0");
+    }
+
+    public boolean addPotionEffect(org.bukkit.potion.PotionEffect effect) {
+        if (effect == null) {
+            throw new IllegalArgumentException("PotionEffect cannot be null");
+        }
+        return "1".equals(world.request(
+                "mob " + id + " addeffect " + effectSpec(effect)).trim());
+    }
+
+    public boolean addPotionEffects(
+            java.util.Collection<org.bukkit.potion.PotionEffect> effects) {
+        boolean changed = false;
+        for (org.bukkit.potion.PotionEffect effect : effects) {
+            if (!addPotionEffect(effect)) {
+                return false;
+            }
+            changed = true;
+        }
+        return changed;
+    }
+
+    public boolean hasPotionEffect(org.bukkit.potion.PotionEffectType type) {
+        if (type == null) {
+            return false;
+        }
+        return "1".equals(world.request(
+                "mob " + id + " haseffect " + type.getKey()).trim());
+    }
+
+    public org.bukkit.potion.PotionEffect getPotionEffect(
+            org.bukkit.potion.PotionEffectType type) {
+        if (type == null) {
+            return null;
+        }
+        for (org.bukkit.potion.PotionEffect effect : potionEffects()) {
+            if (effect.getType().equals(type)) {
+                return effect;
+            }
+        }
+        return null;
+    }
+
+    public void removePotionEffect(org.bukkit.potion.PotionEffectType type) {
+        if (type != null) {
+            world.request("mob " + id + " removeeffect " + type.getKey());
+        }
+    }
+
+    public java.util.Collection<org.bukkit.potion.PotionEffect> getActivePotionEffects() {
+        return potionEffects();
+    }
+
+    public boolean clearActivePotionEffects() {
+        return "1".equals(world.request("mob " + id + " cleareffects").trim());
+    }
+
     public void damage(double amount) { set("damage " + amount); }
     public void damage(double amount, Entity source) { damage(amount); }
     public boolean isDead() {
