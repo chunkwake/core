@@ -870,7 +870,7 @@ impl PlayPlan {
 
     /// `Minecart.interact`: без шифта и в пустую — сесть.
     pub(super) fn mount_minecart(&self, uuid: Uuid, entity_id: i32, cart: i32) -> bool {
-        let cart_uuid = {
+        let (cart_uuid, pos) = {
             let mut carts = self.sim().minecarts.lock().unwrap();
             let Some(e) = carts.get_mut(&cart) else {
                 return false;
@@ -880,10 +880,11 @@ impl PlayPlan {
             }
             e.rider = Some((uuid, entity_id));
             e.input = 0;
-            e.uuid
+            (e.uuid, e.cart.pos)
         };
         self.link_rider(uuid, cart_uuid);
         self.send_passengers(cart, &[entity_id]);
+        self.emit_vibration(pos, "minecraft:entity_mount");
         true
     }
 
@@ -914,6 +915,7 @@ impl PlayPlan {
         };
         self.unlink_rider(uuid);
         self.send_passengers(id, &[]);
+        self.emit_vibration(cart.pos, "minecraft:entity_dismount");
         Some(self.minecart_dismount(&cart))
     }
 

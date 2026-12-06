@@ -7694,6 +7694,10 @@ impl PlayPlan {
 
     /// Телепорт игрока (`Player.teleport`).
     fn teleport_player(&self, uuid: Uuid, pos: [f64; 3], yaw: f32, pitch: f32) -> bool {
+        if let Some((from, _, _)) = self.player_at(uuid) {
+            self.emit_vibration(from, "minecraft:teleport");
+        }
+        self.emit_vibration(pos, "minecraft:teleport");
         self.push_control(uuid, Control::Teleport(pos, yaw, pitch))
     }
 
@@ -10993,6 +10997,10 @@ impl PlayPlan {
                         if let Some((feet, yaw, pitch, _)) =
                             self.teleport_event(uuid, "ENDER_PEARL", (feet, yaw, pitch, dim))
                         {
+                            if let Some((from, _, _)) = self.player_at(uuid) {
+                                self.emit_vibration(from, "minecraft:teleport");
+                            }
+                            self.emit_vibration(feet, "minecraft:teleport");
                             self.push_control(uuid, Control::Teleport(feet, yaw, pitch));
                             self.push_control(uuid, Control::Hurt(5.0, Cause::Fall, None, 0.0, 0));
                         }
@@ -16643,6 +16651,12 @@ impl PlayPlan {
         if self.swing_use(entity_id, uuid, held, &state.vitals, swing) {
             state.vitals.reset_attack();
         }
+        if let Some((feet, _, _)) = self.player_at(uuid) {
+            self.emit_vibration(feet, "minecraft:item_interact_finish");
+            if held.is_some_and(|s| self.item_name(s.item).ends_with("goat_horn")) {
+                self.emit_vibration(feet, "minecraft:instrument_play");
+            }
+        }
     }
 
     async fn session(
@@ -17580,6 +17594,9 @@ impl PlayPlan {
                             self.send_health(conn, &state.vitals).await?;
                             conn.send(&chunkwake_protocol::inventory::entity_event(ids.entity_event, me.entity_id, chunkwake_protocol::inventory::ENTITY_EVENT_USE_ITEM_COMPLETE)).await?;
                             self.player_sound(uuid, "minecraft:entity.player.burp", 0.5, crate::sounds::pitch_09());
+                            if let Some((feet, _, _)) = self.player_at(uuid) {
+                                self.emit_vibration(feet, "minecraft:eat");
+                            }
                             if let Some(name) = eaten {
                                 self.advancement_trigger(uuid, "minecraft:consume_item", Some(&name));
                             }
@@ -17912,7 +17929,16 @@ impl PlayPlan {
                         {
                             self.emit_vibration(feet, "minecraft:hit_ground");
                         }
+                        if in_water
+                            && landing.is_some_and(|fall| fall > 0.0)
+                            && let Some(feet) = feet
+                        {
+                            self.emit_vibration(feet, "minecraft:splash");
+                        }
                         if in_water {
+                            if let Some(feet) = feet {
+                                self.emit_vibration(feet, "minecraft:swim");
+                            }
                             state.vitals.clear_fall();
                         }
                         if survival && let (Some(fall), Some(feet)) = (landing, m.pos)
@@ -19553,6 +19579,11 @@ impl PlayPlan {
                                 gliding = !flying
                                     && self.wearing_elytra(&state.inv)
                                     && !state.vitals.dead;
+                                if gliding
+                                    && let Some((feet, _, _)) = self.player_at(uuid)
+                                {
+                                    self.emit_vibration(feet, "minecraft:elytra_glide");
+                                }
                                 self.mark_gliding(uuid, gliding);
                                 self.send_pose(
                                     conn,
@@ -22960,6 +22991,26 @@ impl PlayPlan {
                 inv.slots[9..45].copy_from_slice(&view[n..n + 36]);
             }
             None => inv.slots.copy_from_slice(&view),
+        }
+        if kind == Kind::Player
+            && let Some((feet, _, _)) = self.player_at(me)
+        {
+            let armor = [5, 6, 7, 8, 45];
+            let same =
+                |a: &Slot, b: &Slot| a.map(|s| (s.item, s.extra)) == b.map(|s| (s.item, s.extra));
+            let equipped = armor
+                .iter()
+                .any(|&i| inv_before[i].is_none() && inv.slots[i].is_some());
+            let unequipped = armor
+                .iter()
+                .any(|&i| inv_before[i].is_some() && inv.slots[i].is_none());
+            let swapped = armor.iter().any(|&i| !same(&inv_before[i], &inv.slots[i]));
+            if equipped || swapped && !unequipped {
+                self.emit_vibration(feet, "minecraft:equip");
+            }
+            if unequipped {
+                self.emit_vibration(feet, "minecraft:unequip");
+            }
         }
         for s in leftovers {
             thrown.extend(inv.add_stack(s, self.max_stack(s.item)));
@@ -28765,7 +28816,25 @@ impl PlayPlan {
     /// Возвращает позицию стержня, если разряд принят. Это и есть точка
     /// входа для молнии: её вызывает тик грозы и команды/плагины.
     pub fn lightning_strike(&self, pos: [i32; 3]) -> Option<[i32; 3]> {
-        let rod = self.nearest_lightning_rod(pos)?;
+        let Some(rod) = self.nearest_lightning_rod(pos) else {
+            self.emit_vibration(
+                [
+                    pos[0] as f64 + 0.5,
+                    pos[1] as f64 + 0.5,
+                    pos[2] as f64 + 0.5,
+                ],
+                "minecraft:lightning_strike",
+            );
+            return None;
+        };
+        self.emit_vibration(
+            [
+                rod[0] as f64 + 0.5,
+                rod[1] as f64 + 0.5,
+                rod[2] as f64 + 0.5,
+            ],
+            "minecraft:lightning_strike",
+        );
         self.lightning_rod_strike(rod);
         Some(rod)
     }
@@ -30420,6 +30489,9 @@ impl PlayPlan {
         let Some(stack) = state.inv.slots[slot] else {
             return Ok(());
         };
+        if let Some((feet, _, _)) = self.player_at(me.entry.uuid) {
+            self.emit_vibration(feet, "minecraft:drink");
+        }
         let raw = chunkwake_protocol::components::get(stack.extra).raw.clone();
         let contents = raw
             .as_deref()

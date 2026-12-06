@@ -522,7 +522,7 @@ impl PlayPlan {
 
     /// `AbstractBoat.interact` → `startRiding`: есть место и игрок ещё не сидит.
     pub(super) fn mount_boat(&self, uuid: Uuid, entity_id: i32, boat: i32) -> bool {
-        let (riders, boat_uuid) = {
+        let (riders, boat_uuid, pos) = {
             let mut boats = self.sim().boats.lock().unwrap();
             let Some(b) = boats.get_mut(&boat) else {
                 return false;
@@ -531,10 +531,15 @@ impl PlayPlan {
                 return false;
             }
             b.riders.push((uuid, entity_id));
-            (b.riders.iter().map(|r| r.1).collect::<Vec<_>>(), b.uuid)
+            (
+                b.riders.iter().map(|r| r.1).collect::<Vec<_>>(),
+                b.uuid,
+                b.pos,
+            )
         };
         self.link_rider(uuid, boat_uuid);
         self.send_passengers(boat, &riders);
+        self.emit_vibration(pos, "minecraft:entity_mount");
         true
     }
 
@@ -554,6 +559,7 @@ impl PlayPlan {
         };
         self.unlink_rider(uuid);
         self.send_passengers(boat, &riders);
+        self.emit_vibration(pos, "minecraft:entity_dismount");
         Some(self.dismount_spot(pos, yaw))
     }
 

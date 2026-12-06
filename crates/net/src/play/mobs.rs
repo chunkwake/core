@@ -713,6 +713,9 @@ impl PlayPlan {
         if !self.sim().mobs.lock().unwrap().contains_key(&id) {
             return None;
         }
+        if matches!(reason, Some("COMMAND" | "SPAWNER")) {
+            self.emit_vibration(pos, "minecraft:entity_place");
+        }
         // Три пакета спавна — одной рассылкой: одно сжатие и одно
         // пробуждение получателей вместо трёх.
         self.hub.spawn_tracked(tracked, packets);
@@ -1078,6 +1081,12 @@ impl PlayPlan {
                                 info: Some(&info),
                                 min_y,
                             };
+                            if matches!(species, Species::Bat | Species::Parrot | Species::Bee)
+                                && !e.mob.on_ground
+                                && e.mob.ticks.is_multiple_of(10)
+                            {
+                                vibrations.push((e.mob.pos, "minecraft:flap"));
+                            }
                             let sight = |a: [f64; 3], b: [f64; 3]| self.clear_line(w, a, b);
                             let jump_boost = jump_boost_id.and_then(|id| {
                                 e.mob
@@ -4465,6 +4474,16 @@ impl PlayPlan {
         {
             return None;
         }
+        if let Some(pos) = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&target)
+            .map(|e| e.mob.pos)
+        {
+            self.emit_vibration(pos, "minecraft:entity_interact");
+        }
         if inv.slots[slot].is_none() {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let m = &mut mobs.get_mut(&target)?.mob;
@@ -5309,6 +5328,9 @@ impl PlayPlan {
                     };
                     let pitch = mb::cube::sound_pitch(jump, size, r);
                     self.play_sound(None, &name, crate::sounds::HOSTILE, pos, volume, pitch);
+                    if !jump {
+                        self.emit_vibration(pos, "minecraft:bounce");
+                    }
                 }
                 Out::Shoot { target, power } => self.mob_shoot(id, Uuid::from_u128(target), power),
                 Out::BlazeFireball { target } => {
@@ -5421,6 +5443,14 @@ impl PlayPlan {
                         id,
                         play::swing_animation(self.ids.swing_animation, id, 0, 1, 6),
                     );
+                    self.emit_vibration(
+                        [
+                            pos[0] as f64 + 0.5,
+                            pos[1] as f64 + 0.5,
+                            pos[2] as f64 + 0.5,
+                        ],
+                        "minecraft:entity_action",
+                    );
                 }
                 // `Level.destroyBlockProgress`: сетка ломания у зрителей.
                 Out::DoorBreakProgress { pos, progress } => {
@@ -5434,7 +5464,17 @@ impl PlayPlan {
                         ),
                     );
                 }
-                Out::DoorBroken(pos) => self.break_mob_door(pos),
+                Out::DoorBroken(pos) => {
+                    self.emit_vibration(
+                        [
+                            pos[0] as f64 + 0.5,
+                            pos[1] as f64 + 0.5,
+                            pos[2] as f64 + 0.5,
+                        ],
+                        "minecraft:entity_action",
+                    );
+                    self.break_mob_door(pos);
+                }
                 // `HurtByTargetGoal.alertOthers`: свои того же вида рядом без цели.
                 Out::Alert(attacker) => {
                     let mut mobs = self.sim().mobs.lock().unwrap();
