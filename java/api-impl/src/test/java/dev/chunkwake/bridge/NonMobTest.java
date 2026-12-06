@@ -40,6 +40,7 @@ final class NonMobTest {
         assertEquals("minecraft:splash_potion", NonMobImpl.kind(EntityType.SPLASH_POTION));
         assertEquals("minecraft:lingering_potion", NonMobImpl.kind(EntityType.LINGERING_POTION));
         assertEquals("minecraft:experience_bottle", NonMobImpl.kind(EntityType.EXPERIENCE_BOTTLE));
+        assertEquals("minecraft:armor_stand", NonMobImpl.kind(EntityType.ARMOR_STAND));
         assertEquals("minecraft:trident", NonMobImpl.kind(EntityType.TRIDENT));
         assertEquals("minecraft:tnt", NonMobImpl.kind(EntityType.TNT));
         assertEquals("minecraft:experience_orb", NonMobImpl.kind(EntityType.EXPERIENCE_ORB));
@@ -77,7 +78,6 @@ final class NonMobTest {
     @Test
     void keepsUnsupportedNonMobEntitiesUnsupported() {
         for (EntityType type : List.of(
-                EntityType.ARMOR_STAND,
                 EntityType.ITEM_FRAME,
                 EntityType.GLOW_ITEM_FRAME,
                 EntityType.PAINTING,
@@ -93,7 +93,7 @@ final class NonMobTest {
             assertFalse(NonMobImpl.supported(type), type.name());
             assertNull(NonMobImpl.kind(type), type.name());
         }
-        assertNull(NonMobImpl.type(ArmorStand.class));
+        assertEquals(EntityType.ARMOR_STAND, NonMobImpl.type(ArmorStand.class));
     }
 
     @Test

@@ -92,6 +92,9 @@ impl PlayPlan {
                     "minecraft:experience_bottle" => {
                         self.summon_thrown([x, y, z], crate::arrows::ThrownKind::Experience, 0)
                     }
+                    "minecraft:armor_stand" => {
+                        Some(self.summon_armor_stand([x, y, z], _yaw as f32))
+                    }
                     "minecraft:tnt" => self.summon_tnt([x, y, z], crate::tnt::FUSE),
                     "minecraft:experience_orb" => self.summon_orb([x, y, z], 1),
                     "minecraft:area_effect_cloud" => self.summon_cloud([x, y, z], None),
@@ -419,6 +422,18 @@ impl PlayPlan {
                 });
             }
         }
+        {
+            let stands = self.sim().armor_stands.lock().unwrap();
+            for (&id, st) in stands.iter() {
+                out.push(PluginEntity {
+                    id,
+                    kind: "minecraft:armor_stand".into(),
+                    pos: st.pos,
+                    yaw: st.yaw,
+                    pitch: 0.0,
+                });
+            }
+        }
         out
     }
 
@@ -586,6 +601,15 @@ impl PlayPlan {
                 pos: eye.pos,
                 yaw,
                 pitch,
+            });
+        }
+        if let Some(st) = self.sim().armor_stands.lock().unwrap().get(&id) {
+            return Some(PluginEntity {
+                id,
+                kind: "minecraft:armor_stand".into(),
+                pos: st.pos,
+                yaw: st.yaw,
+                pitch: 0.0,
             });
         }
         None

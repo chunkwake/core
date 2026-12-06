@@ -293,6 +293,13 @@ impl PlayPlan {
         id
     }
 
+    /// `World.spawnEntity(ARMOR_STAND)`: голая стойка без предмета в руках.
+    pub(super) fn summon_armor_stand(&self, pos: [f64; 3], yaw: f32) -> i32 {
+        let mut st = ArmorStand::new(Uuid::from_u128(rand::random()), pos, yaw);
+        st.last_hit = self.game_time.load(Ordering::Relaxed) - 1000;
+        self.add_armor_stand(st)
+    }
+
     pub(super) fn track_armor_stands(&self, out: &mut Vec<Tracked>) {
         for (&id, st) in self.sim().armor_stands.lock().unwrap().iter() {
             out.push(self.armor_stand_tracked(id, st));
