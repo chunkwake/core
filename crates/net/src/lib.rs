@@ -119,6 +119,8 @@ pub enum NetError {
     Io(std::io::Error),
     Protocol(ProtocolError),
     Timeout,
+    /// ViaVersion закрыл сессию со своей причиной (кик в play).
+    Via(String),
 }
 
 impl From<std::io::Error> for NetError {
@@ -773,13 +775,9 @@ impl Connection {
                 translate::Dir::Clientbound => self.codec.encode(&p, &mut self.out),
             }
         }
-        // Причину отключения переводчик положил в буфер: её допишет `Drop`.
-        result.map_err(|reason| {
-            NetError::Io(std::io::Error::new(
-                std::io::ErrorKind::ConnectionAborted,
-                reason,
-            ))
-        })
+        // Причину отключения переводчик положил в буфер: её нужно отправить
+        // клиенту пакетом disconnect, а не просто оборвать сокет.
+        result.map_err(NetError::Via)
     }
 
     /// Кадры, закодированные для всех (сжатые общим порогом), — по одному

@@ -17226,7 +17226,20 @@ impl PlayPlan {
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 },
                 packet = conn.read_packet(), if !control_first => {
-                    let packet = packet?;
+                    let packet = match packet {
+                        Ok(packet) => packet,
+                        Err(NetError::Via(reason)) => {
+                            // Via-кик должен дойти до клиента пакетом play
+                            // disconnect, а не просто закрытием сокета.
+                            let json = serde_json::json!({"text": reason}).to_string();
+                            let _ = conn
+                                .send(&text::disconnect_json(ids.disconnect, &json))
+                                .await;
+                            let _ = conn.flush().await;
+                            return Err(NetError::Via(reason));
+                        }
+                        Err(error) => return Err(error),
+                    };
                     self.count_bytes_in(packet.len() as u64);
                     let mut r = Reader::new(&packet);
                     let id = r.var_int()?;

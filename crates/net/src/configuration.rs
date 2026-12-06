@@ -159,7 +159,17 @@ impl ConfigurationPlan {
         let mut client = cfg::ClientInfo::DEFAULT;
         let mut channels = Vec::new();
         loop {
-            let packet = conn.read_packet().await?;
+            let packet = match conn.read_packet().await {
+                Ok(packet) => packet,
+                Err(NetError::Via(reason)) => {
+                    let _ = conn
+                        .send(&cfg::disconnect(self.ids.disconnect, &reason))
+                        .await;
+                    let _ = conn.flush().await;
+                    return Err(NetError::Via(reason));
+                }
+                Err(error) => return Err(error),
+            };
             let mut r = Reader::new(&packet);
             let id = r.var_int()?;
             if id == self.ids.sb_select_known_packs && !synced {
