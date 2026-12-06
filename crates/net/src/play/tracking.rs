@@ -38,6 +38,7 @@ impl PlayPlan {
         self.track_item_frames(&mut out);
         self.track_paintings(&mut out);
         self.track_armor_stands(&mut out);
+        self.track_falling(&mut out);
         self.track_arrows(&mut out);
         self.track_tnt(&mut out);
         self.track_eyes(&mut out);
@@ -75,6 +76,28 @@ impl PlayPlan {
                 .map(|(&id, t)| Tracked {
                     id,
                     pos: t.pos,
+                    range,
+                }),
+        );
+    }
+
+    fn track_falling(&self, out: &mut Vec<Tracked>) {
+        let range = self.tracking_range(
+            self.survival
+                .entity_types
+                .get("minecraft:falling_block")
+                .copied()
+                .unwrap_or_default(),
+        );
+        out.extend(
+            self.sim()
+                .falling_blocks
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(&id, fb)| Tracked {
+                    id,
+                    pos: fb.pos,
                     range,
                 }),
         );
@@ -121,6 +144,7 @@ impl PlayPlan {
             .or_else(|| self.item_frame_spawn(id))
             .or_else(|| self.painting_spawn(id))
             .or_else(|| self.armor_stand_spawn(id))
+            .or_else(|| self.falling_spawn(id))
             .or_else(|| self.arrow_spawn(id))
             .or_else(|| self.tnt_spawn(id))
             .or_else(|| self.eye_spawn(id))

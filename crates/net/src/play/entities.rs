@@ -96,6 +96,7 @@ impl PlayPlan {
                         Some(self.summon_armor_stand([x, y, z], _yaw as f32))
                     }
                     "minecraft:item" => self.summon_item([x, y, z]),
+                    "minecraft:falling_block" => self.summon_falling_block([x, y, z]),
                     "minecraft:tnt" => self.summon_tnt([x, y, z], crate::tnt::FUSE),
                     "minecraft:experience_orb" => self.summon_orb([x, y, z], 1),
                     "minecraft:area_effect_cloud" => self.summon_cloud([x, y, z], None),
@@ -435,6 +436,18 @@ impl PlayPlan {
                 });
             }
         }
+        {
+            let blocks = self.sim().falling_blocks.lock().unwrap();
+            for (&id, fb) in blocks.iter() {
+                out.push(PluginEntity {
+                    id,
+                    kind: "minecraft:falling_block".into(),
+                    pos: fb.pos,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                });
+            }
+        }
         out
     }
 
@@ -610,6 +623,15 @@ impl PlayPlan {
                 kind: "minecraft:armor_stand".into(),
                 pos: st.pos,
                 yaw: st.yaw,
+                pitch: 0.0,
+            });
+        }
+        if let Some(fb) = self.sim().falling_blocks.lock().unwrap().get(&id) {
+            return Some(PluginEntity {
+                id,
+                kind: "minecraft:falling_block".into(),
+                pos: fb.pos,
+                yaw: 0.0,
                 pitch: 0.0,
             });
         }

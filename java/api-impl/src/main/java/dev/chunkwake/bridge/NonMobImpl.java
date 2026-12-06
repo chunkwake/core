@@ -33,6 +33,7 @@ final class NonMobImpl {
         EntityType.EXPERIENCE_BOTTLE,
         EntityType.ARMOR_STAND,
         EntityType.ITEM,
+        EntityType.FALLING_BLOCK,
         EntityType.TRIDENT,
         EntityType.TNT,
         EntityType.EXPERIENCE_ORB,

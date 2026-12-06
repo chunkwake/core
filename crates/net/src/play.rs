@@ -2596,6 +2596,8 @@ pub(crate) struct DimSim {
     paintings: Mutex<FastMap<i32, paintings::Painting>>,
     /// Стойки для брони (`ArmorStand`).
     armor_stands: Mutex<FastMap<i32, armor_stands::ArmorStand>>,
+    /// Падающие блоки (`FallingBlockEntity`).
+    falling_blocks: Mutex<FastMap<i32, falling::FallingBlock>>,
     /// Маяки (`BeaconBlockEntity`).
     beacons: Mutex<FastMap<[i32; 3], beacons::Beacon>>,
     /// Маяки в загруженных чанках, ещё не разобранные тиком.
@@ -3518,6 +3520,7 @@ mod conduits;
 mod crafter;
 mod dragon;
 mod entities;
+mod falling;
 mod fishing;
 mod game_events;
 mod item_frames;
@@ -15808,6 +15811,7 @@ impl PlayPlan {
         lap(PH_ARROWS, watch);
         self.tick_area_clouds();
         self.tick_tnt();
+        self.tick_falling_blocks();
         self.tick_lightning();
         self.tick_mobs();
         self.tick_minecarts();
@@ -15908,6 +15912,7 @@ impl DimSim {
             || !self.mobs.lock().unwrap().is_empty()
             || !self.minecarts.lock().unwrap().is_empty()
             || !self.mobs_loaded.lock().unwrap().is_empty()
+            || !self.falling_blocks.lock().unwrap().is_empty()
             || !self.dropped.lock().unwrap().is_empty()
             || !self.arrows.lock().unwrap().is_empty()
             || !self.clouds.lock().unwrap().is_empty()
