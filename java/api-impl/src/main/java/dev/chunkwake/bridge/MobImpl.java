@@ -446,6 +446,11 @@ final class MobImpl {
                 org.bukkit.inventory.EntityEquipment.class, this);
     }
 
+    public com.destroystokyo.paper.entity.Pathfinder getPathfinder() {
+        return (com.destroystokyo.paper.entity.Pathfinder) Stub.of(
+                com.destroystokyo.paper.entity.Pathfinder.class, new PathfinderDelegate(this));
+    }
+
     public ItemStack getItem(org.bukkit.inventory.EquipmentSlot slot) {
         String name = gearSlot(slot);
         return name == null ? null : gear(name);
@@ -769,5 +774,180 @@ final class MobImpl {
             }
             default -> "";
         };
+    }
+
+    /** `Mob.getPathfinder()`: `Pathfinder` поверх `mob path…` запросов. */
+    private static final class PathfinderDelegate
+            implements com.destroystokyo.paper.entity.Pathfinder {
+        private final MobImpl mob;
+
+        PathfinderDelegate(MobImpl mob) {
+            this.mob = mob;
+        }
+
+        private String request(String line) {
+            return mob.world.request(line).trim();
+        }
+
+        @Override
+        public org.bukkit.entity.Mob getEntity() {
+            return (org.bukkit.entity.Mob) mob.api;
+        }
+
+        @Override
+        public void stopPathfinding() {
+            request("mob stoppath " + mob.id);
+        }
+
+        @Override
+        public boolean hasPath() {
+            return !request("mob path " + mob.id).isEmpty();
+        }
+
+        @Override
+        public com.destroystokyo.paper.entity.Pathfinder.PathResult getCurrentPath() {
+            return parse(request("mob path " + mob.id));
+        }
+
+        @Override
+        public com.destroystokyo.paper.entity.Pathfinder.PathResult findPath(
+                org.bukkit.Location location, int reach) {
+            if (location == null) {
+                throw new IllegalArgumentException("Location can not be null");
+            }
+            if (reach < 0) {
+                throw new IllegalArgumentException("Reach range can not be negative");
+            }
+            return parse(request("mob pathfind " + mob.id + " " + location.getX() + " "
+                    + location.getY() + " " + location.getZ() + " " + reach));
+        }
+
+        @Override
+        public com.destroystokyo.paper.entity.Pathfinder.PathResult findPath(
+                org.bukkit.entity.Entity entity, int reach) {
+            if (entity == null) {
+                throw new IllegalArgumentException("Target can not be null");
+            }
+            return findPath(entity.getLocation(), reach);
+        }
+
+        @Override
+        public boolean moveTo(com.destroystokyo.paper.entity.Pathfinder.PathResult result,
+                double speed) {
+            if (result == null) {
+                throw new IllegalArgumentException("PathResult can not be null");
+            }
+            if (!(result instanceof PathResultImpl path)) {
+                throw new IllegalArgumentException("chunkwake: foreign PathResult " + result);
+            }
+            StringBuilder line = new StringBuilder("mob movepath ").append(mob.id)
+                    .append(' ').append(path.next).append(' ')
+                    .append(path.canReach ? '1' : '0').append(' ').append(speed);
+            for (org.bukkit.Location point : path.points) {
+                line.append(' ').append(point.getBlockX()).append(' ')
+                        .append(point.getBlockY()).append(' ')
+                        .append(point.getBlockZ());
+            }
+            return "1".equals(request(line.toString()));
+        }
+
+        private boolean flag(int index) {
+            String[] f = request("mob pathflags " + mob.id).split(" ");
+            try {
+                return f.length > index && Integer.parseInt(f[index]) != 0;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+
+        private void setFlag(String name, boolean value) {
+            request("mob setpathflag " + mob.id + " " + name + " " + (value ? "1" : "0"));
+        }
+
+        @Override
+        public boolean canOpenDoors() { return flag(0); }
+
+        @Override
+        public void setCanOpenDoors(boolean value) { setFlag("open", value); }
+
+        @Override
+        public boolean canPassDoors() { return flag(1); }
+
+        @Override
+        public void setCanPassDoors(boolean value) { setFlag("pass", value); }
+
+        @Override
+        public boolean canFloat() { return flag(2); }
+
+        @Override
+        public void setCanFloat(boolean value) { setFlag("float", value); }
+
+        private com.destroystokyo.paper.entity.Pathfinder.PathResult parse(String reply) {
+            if (reply.isEmpty()) {
+                return null;
+            }
+            String[] lines = reply.split("\n");
+            String[] head = lines[0].trim().split(" ");
+            if (head.length < 3) {
+                return null;
+            }
+            try {
+                int next = Integer.parseInt(head[0]);
+                boolean canReach = !"0".equals(head[1]);
+                int count = Integer.parseInt(head[2]);
+                List<org.bukkit.Location> points = new ArrayList<>();
+                for (int i = 1; i < lines.length && points.size() < count; i++) {
+                    String[] p = lines[i].trim().split(" ");
+                    if (p.length < 3) {
+                        continue;
+                    }
+                    points.add(new org.bukkit.Location(mob.getWorld(),
+                            Integer.parseInt(p[0]), Integer.parseInt(p[1]),
+                            Integer.parseInt(p[2])));
+                }
+                return new PathResultImpl(points, next, canReach);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+    }
+
+    /** Снимок пути, который можно передать обратно в `moveTo`. */
+    private static final class PathResultImpl
+            implements com.destroystokyo.paper.entity.Pathfinder.PathResult {
+        private final List<org.bukkit.Location> points;
+        private final int next;
+        private final boolean canReach;
+
+        PathResultImpl(List<org.bukkit.Location> points, int next, boolean canReach) {
+            this.points = points;
+            this.next = next;
+            this.canReach = canReach;
+        }
+
+        @Override
+        public List<org.bukkit.Location> getPoints() {
+            return new ArrayList<>(points);
+        }
+
+        @Override
+        public int getNextPointIndex() {
+            return next;
+        }
+
+        @Override
+        public org.bukkit.Location getNextPoint() {
+            return next >= 0 && next < points.size() ? points.get(next) : null;
+        }
+
+        @Override
+        public org.bukkit.Location getFinalPoint() {
+            return points.isEmpty() ? null : points.get(points.size() - 1);
+        }
+
+        @Override
+        public boolean canReachFinalPoint() {
+            return canReach;
+        }
     }
 }

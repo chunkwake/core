@@ -1181,6 +1181,20 @@ impl Species {
         self.info().follow_range
     }
 
+    /// `FloatGoal` ставит `PathNavigation.setCanFloat(true)`; его нет у
+    /// зомби, скелета, летучей мыши и фантома.
+    pub fn can_float(self) -> bool {
+        !matches!(
+            self,
+            Species::Zombie
+                | Species::ZombieVillager
+                | Species::Skeleton
+                | Species::Bat
+                | Species::Phantom
+                | Species::Bee
+        )
+    }
+
     pub fn burns_in_sun(self) -> bool {
         self.info().burns_in_sun
     }
@@ -2361,17 +2375,7 @@ pub fn walker(m: &Mob, w: &World, difficulty: u8, in_water: bool) -> path::Walke
         step: m.species.info().step_height as f32,
         max_fall: path::max_fall_distance(m.target.is_some(), m.health, m.max_health(), difficulty),
         speed: m.move_speed as f32,
-        // `FloatGoal` ставит `setCanFloat(true)`: его нет у зомби, скелета,
-        // летучей мыши и фантома.
-        can_float: !matches!(
-            m.species,
-            Species::Zombie
-                | Species::ZombieVillager
-                | Species::Skeleton
-                | Species::Bat
-                | Species::Phantom
-                | Species::Bee
-        ),
+        can_float: m.species.can_float(),
         can_open_doors: m.can_break_doors,
         can_pass_doors: true,
         can_walk_over_fences: false,

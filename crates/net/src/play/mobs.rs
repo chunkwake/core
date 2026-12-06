@@ -18,6 +18,20 @@ fn zombie_villager_conversion_time(roll: i32) -> i32 {
     3600 + roll.rem_euclid(2401)
 }
 
+/// `PathResult`: `next reached count`, затем узлы `x y z` по строке.
+fn mob_path_reply(path: &crate::mobs::path::Path) -> String {
+    let mut out = format!(
+        "{} {} {}\n",
+        path.next,
+        u8::from(path.reached),
+        path.nodes.len()
+    );
+    for (node, _) in &path.nodes {
+        out.push_str(&format!("{} {} {}\n", node[0], node[1], node[2]));
+    }
+    out
+}
+
 /// Обход быстрого пути эффектов: `CHUNKWAKE_NO_FX_FASTPATH=1` — A/B.
 ///
 /// Спрашивается один раз: условие стоит в теле цикла по мобам, а `env::var`
@@ -6204,6 +6218,60 @@ impl PlayPlan {
         ) as f32
     }
 
+    /// Путь для `Pathfinder` API: тот же A*, что у ИИ, но без целей.
+    fn mob_plugin_path(
+        &self,
+        id: i32,
+        target: [i32; 3],
+        reach: i32,
+    ) -> Option<crate::mobs::path::Path> {
+        let (mob, difficulty) = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let e = mobs.get(&id)?;
+            (e.mob.clone(), self.difficulty().id())
+        };
+        if !mob.alive() {
+            return None;
+        }
+        self.with_world(|w| {
+            let shape = |c: [i32; 3]| self.shape_at(w.block(c), c);
+            let water = |c: [i32; 3]| self.water_at(w.block(c));
+            let cell = |c: [i32; 3]| self.cell_at(w.block(c), c);
+            let world = mb::World {
+                shape: &shape,
+                water: &water,
+                cell: Some(&cell),
+                info: None,
+                min_y: self.min_y(),
+            };
+            let feet = [
+                mob.pos[0].floor() as i32,
+                mob.pos[1].floor() as i32,
+                mob.pos[2].floor() as i32,
+            ];
+            let mut walk = mb::walker(&mob, &world, difficulty, water(feet));
+            if let Some(v) = mob.nav.can_open_doors {
+                walk.can_open_doors = v;
+            }
+            if let Some(v) = mob.nav.can_pass_doors {
+                walk.can_pass_doors = v;
+            }
+            if let Some(v) = mob.nav.can_float {
+                walk.can_float = v;
+            }
+            mb::path::find_path(
+                &world,
+                &walk,
+                &[target],
+                16.0,
+                reach.max(0),
+                256,
+                1.0,
+                mob.nav.kind,
+            )
+        })
+    }
+
     pub(super) fn mob_request(&self, line: &str) -> String {
         let f: Vec<&str> = line.split(' ').collect();
         let num = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
@@ -6489,6 +6557,127 @@ impl PlayPlan {
                     self.refresh_mob_effects(id);
                 }
                 u8::from(cleared).to_string()
+            }
+            Some("pathfind") => {
+                let (Some(id), Some(x), Some(y), Some(z)) = (
+                    f.get(1).and_then(|v| v.parse::<i32>().ok()),
+                    num(2),
+                    num(3),
+                    num(4),
+                ) else {
+                    return String::new();
+                };
+                let reach = f.get(5).and_then(|v| v.parse::<i32>().ok()).unwrap_or(1);
+                let target = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
+                self.mob_plugin_path(id, target, reach)
+                    .map_or_else(String::new, |p| mob_path_reply(&p))
+            }
+            Some("path") => {
+                let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
+                    return String::new();
+                };
+                let mobs = self.sim().mobs.lock().unwrap();
+                let Some(e) = mobs.get(&id) else {
+                    return String::new();
+                };
+                match &e.mob.nav.path {
+                    Some(p) if !p.is_done() => mob_path_reply(p),
+                    _ => String::new(),
+                }
+            }
+            Some("stoppath") => {
+                let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
+                    return "0".into();
+                };
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                let Some(e) = mobs.get_mut(&id) else {
+                    return "0".into();
+                };
+                e.mob.nav.stop();
+                e.mob.nav.target = None;
+                "1".into()
+            }
+            Some("pathflags") => {
+                let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
+                    return String::new();
+                };
+                let mobs = self.sim().mobs.lock().unwrap();
+                let Some(e) = mobs.get(&id) else {
+                    return String::new();
+                };
+                let open = e.mob.nav.can_open_doors.unwrap_or(e.mob.can_break_doors);
+                let pass = e.mob.nav.can_pass_doors.unwrap_or(true);
+                let float = e
+                    .mob
+                    .nav
+                    .can_float
+                    .unwrap_or_else(|| e.mob.species.can_float());
+                format!("{} {} {}", u8::from(open), u8::from(pass), u8::from(float))
+            }
+            Some("setpathflag") => {
+                let (Some(id), Some(name), Some(on)) = (
+                    f.get(1).and_then(|v| v.parse::<i32>().ok()),
+                    f.get(2).copied(),
+                    f.get(3).copied(),
+                ) else {
+                    return "0".into();
+                };
+                let on = on != "0";
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                let Some(e) = mobs.get_mut(&id) else {
+                    return "0".into();
+                };
+                match name {
+                    "open" => e.mob.nav.can_open_doors = Some(on),
+                    "pass" => e.mob.nav.can_pass_doors = Some(on),
+                    "float" => e.mob.nav.can_float = Some(on),
+                    _ => return "0".into(),
+                }
+                "1".into()
+            }
+            Some("movepath") => {
+                let (Some(id), Some(next), Some(reached), Some(speed)) = (
+                    f.get(1).and_then(|v| v.parse::<i32>().ok()),
+                    f.get(2).and_then(|v| v.parse::<usize>().ok()),
+                    f.get(3).and_then(|v| v.parse::<u8>().ok()),
+                    f.get(4).and_then(|v| v.parse::<f64>().ok()),
+                ) else {
+                    return "0".into();
+                };
+                let nums: Vec<i32> = f
+                    .get(5..)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|v| v.parse().ok())
+                    .collect();
+                if nums.is_empty() || !nums.len().is_multiple_of(3) {
+                    return "0".into();
+                }
+                let nodes: Vec<([i32; 3], crate::mobs::path::PathType)> = nums
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|c| ([c[0], c[1], c[2]], crate::mobs::path::PathType::Walkable))
+                    .collect();
+                let Some(target) = nodes.last().map(|(p, _)| *p) else {
+                    return "0".into();
+                };
+                let path = crate::mobs::path::Path {
+                    nodes,
+                    next,
+                    target,
+                    reached: reached != 0,
+                    dist_to_target: 0.0,
+                };
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                let Some(e) = mobs.get_mut(&id) else {
+                    return "0".into();
+                };
+                e.mob.nav.path = Some(path);
+                e.mob.nav.target = Some(target);
+                e.mob.nav.speed = speed;
+                e.mob.nav.to_position = None;
+                "1".into()
             }
             Some("equip") => {
                 let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
@@ -7665,6 +7854,21 @@ mod tests {
         assert_eq!(statue_facing(180.0), "north");
         assert_eq!(statue_facing(-90.0), "east");
         assert_eq!(statue_facing(359.0), "south");
+    }
+
+    #[test]
+    fn path_reply_lists_next_reach_and_nodes() {
+        let path = crate::mobs::path::Path {
+            nodes: vec![
+                ([1, 64, 2], crate::mobs::path::PathType::Walkable),
+                ([1, 65, 2], crate::mobs::path::PathType::Walkable),
+            ],
+            next: 1,
+            target: [1, 65, 2],
+            reached: true,
+            dist_to_target: 0.0,
+        };
+        assert_eq!(mob_path_reply(&path), "1 1 2\n1 64 2\n1 65 2\n");
     }
 
     #[test]

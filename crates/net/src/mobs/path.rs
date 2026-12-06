@@ -1725,6 +1725,10 @@ pub struct Navigation {
     /// `GroundPathNavigation`, `WaterBoundPathNavigation` и т.д.
     pub kind: NavKind,
     pub to_position: Option<[i32; 3]>,
+    /// `Pathfinder` API: переопределения флагов `NodeEvaluator`.
+    pub can_open_doors: Option<bool>,
+    pub can_pass_doors: Option<bool>,
+    pub can_float: Option<bool>,
 }
 
 /// Множитель узлов поиска (`maxVisitedNodesMultiplier`).
