@@ -97,6 +97,8 @@ struct MobMeta {
     blaze_charged: bool,
     /// `Guardian.DATA_ID_ATTACK_TARGET` (индекс 17).
     guardian_target: i32,
+    /// `TamableAnimal.DATA_FLAGS_ID`: 1 — сидит, 4 — приручён.
+    tame_flags: u8,
 }
 
 impl Default for MobMeta {
@@ -118,6 +120,7 @@ impl Default for MobMeta {
             donkey_chested: false,
             blaze_charged: false,
             guardian_target: 0,
+            tame_flags: 0,
         }
     }
 }
@@ -140,6 +143,7 @@ impl MobMeta {
             donkey_chested: m.chested,
             blaze_charged: m.blaze_charged,
             guardian_target: m.guardian_target_id,
+            tame_flags: u8::from(m.sitting) | (u8::from(m.tamed) << 2),
         }
     }
 
@@ -213,6 +217,12 @@ impl MobMeta {
             // `AbstractChestedHorse.DATA_ID_CHEST`: 19 после флагов лошади (18).
             Species::Donkey if old.is_none_or(|m| m.donkey_chested != self.donkey_chested) => {
                 out.push((19, Meta::Bool(self.donkey_chested)));
+            }
+            // `TamableAnimal.DATA_FLAGS_ID`: 18, бит 1 — сидит, бит 4 — приручён.
+            Species::Wolf | Species::Cat | Species::Parrot
+                if old.is_none_or(|m| m.tame_flags != self.tame_flags) =>
+            {
+                out.push((18, Meta::Byte(self.tame_flags)));
             }
             _ => {}
         }
@@ -4418,6 +4428,23 @@ pub(super) enum MobUse {
 impl PlayPlan {
     /// Правый клик по мобу (`Mob.interact` → `Animal.mobInteract`): еда, ножницы, ведро.
     /// Возвращает слоты, которые надо переслать; `None` — клик ни на что не повлиял.
+    /// `Cat.isFood`: тег `minecraft:cat_food` (сырая/готовая рыба).
+    fn cat_food(&self, name: &str) -> bool {
+        self.survival
+            .item_tags
+            .get("minecraft:cat_food")
+            .is_some_and(|tag| tag.contains(name))
+            || matches!(name, "minecraft:cod" | "minecraft:salmon")
+    }
+
+    /// `ItemTags.CAT_COLLAR_DYES`: краситель ошейника кошки.
+    fn cat_collar_dye(&self, name: &str) -> bool {
+        self.survival
+            .item_tags
+            .get("minecraft:cat_collar_dyes")
+            .is_some_and(|tag| tag.contains(name))
+    }
+
     pub(super) async fn interact_mob(
         &self,
         uuid: Uuid,
@@ -4446,15 +4473,18 @@ impl PlayPlan {
             if m.alive() && m.species == Species::Donkey && m.tamed && !m.is_baby() && sneaking {
                 return Some(MobUse::Mount);
             }
-            // `Wolf.mobInteract`: пустая рука у владельца переключает «сидеть».
+            // `Wolf`/`Cat`/`Parrot.mobInteract`: пустая рука у владельца
+            // переключает «сидеть».
             if !m.alive()
-                || m.species != Species::Wolf
+                || !matches!(m.species, Species::Wolf | Species::Cat | Species::Parrot)
                 || !m.tamed
                 || m.owner != Some(uuid.as_u128())
             {
                 return None;
             }
             m.sitting = !m.sitting;
+            drop(mobs);
+            self.refresh_mob_meta(target);
             return Some(MobUse::Slots(Vec::new()));
         }
         let stack = inv.slots[slot]?;
@@ -4476,7 +4506,9 @@ impl PlayPlan {
             Name([f64; 3]),
             Ignite([f64; 3], bool),
             Admire([f64; 3]),
-            Tame(bool),
+            Tame(bool, Species),
+            Sit,
+            FeedCat([f64; 3]),
             FishBucket(&'static str),
             EquipBody,
             RepairBody([f64; 3]),
@@ -4595,7 +4627,39 @@ impl PlayPlan {
                     m.owner = Some(uuid.as_u128());
                     m.sitting = true;
                 }
-                Act::Tame(tamed)
+                Act::Tame(tamed, Species::Wolf)
+            } else if m.species == Species::Cat && !m.is_baby() && self.cat_food(&name) {
+                // `Cat.mobInteract`: приручение `#minecraft:cat_food` с шансом
+                // 1/3; владелец лечит кошку или переключает «сидеть».
+                if m.tamed {
+                    if m.owner != Some(uuid.as_u128()) {
+                        return None;
+                    }
+                    if m.health < m.max_health() {
+                        m.health = (m.health + 1.0).min(m.max_health());
+                        Act::FeedCat(m.pos)
+                    } else {
+                        m.sitting = !m.sitting;
+                        Act::Sit
+                    }
+                } else {
+                    let tamed = rand::random::<u32>().is_multiple_of(3);
+                    if tamed {
+                        m.tamed = true;
+                        m.owner = Some(uuid.as_u128());
+                        m.sitting = true;
+                    }
+                    Act::Tame(tamed, Species::Cat)
+                }
+            } else if m.species == Species::Cat
+                && m.tamed
+                && m.owner == Some(uuid.as_u128())
+                && !self.cat_collar_dye(&name)
+            {
+                // `Cat.mobInteract`: любой другой предмет у владельца
+                // (кроме красителя ошейника) переключает посадку.
+                m.sitting = !m.sitting;
+                Act::Sit
             } else if m.species == Species::CopperGolem
                 && name == "minecraft:honeycomb"
                 && m.next_weather_age != -2
@@ -4810,7 +4874,7 @@ impl PlayPlan {
                 );
                 self.refresh_mob(target);
             }
-            Act::Tame(tamed) => {
+            Act::Tame(tamed, species) => {
                 if !creative {
                     inv.consume_at(slot);
                 }
@@ -4822,12 +4886,30 @@ impl PlayPlan {
                 if tamed {
                     self.advancement_tame_animal(
                         uuid,
-                        Species::Wolf.name(),
+                        species.name(),
                         false,
                         &inv.slots,
                         inv.selected,
                     );
                 }
+                self.refresh_mob_meta(target);
+            }
+            Act::Sit => {
+                self.refresh_mob_meta(target);
+            }
+            Act::FeedCat(pos) => {
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                self.play_sound(
+                    None,
+                    "minecraft:entity.cat.eat",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                self.refresh_mob_meta(target);
             }
             Act::Admire(pos) => {
                 if !creative {
@@ -4973,6 +5055,22 @@ impl PlayPlan {
         if let Some(d) = data.and_then(|p| p.into_iter().nth(2)) {
             self.hub.send_about(id, d);
         }
+    }
+
+    /// Синхронизируемые поля вида (`MobMeta`) после приручения/посадки.
+    pub(super) fn refresh_mob_meta(&self, id: i32) {
+        let fields = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.get(&id)
+                .map(|e| MobMeta::of(&e.mob).fields(e.mob.species, None))
+        };
+        if let Some(fields) = fields
+            && !fields.is_empty()
+        {
+            self.hub
+                .send_about(id, play::entity_meta(self.ids.set_entity_data, id, &fields));
+        }
+        self.refresh_mob(id);
     }
 
     /// `DATA_EFFECT_PARTICLES`/`DATA_EFFECT_AMBIENCE_ID` после правки эффектов.
