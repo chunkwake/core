@@ -13064,6 +13064,13 @@ impl PlayPlan {
                     name == "minecraft:lava"
                         || copper
                         || crate::plants::random_tick_candidate(name)
+                        || (name == "minecraft:chorus_flower"
+                            && self
+                                .survival
+                                .placement
+                                .prop(state, "age")
+                                .and_then(|age| age.parse::<u8>().ok())
+                                .is_none_or(|age| age < 5))
                         || name == "minecraft:budding_amethyst"
                         // `RedStoneOreBlock.isRandomlyTicking`: только горящая.
                         || (minerals::is_redstone_ore(name)
@@ -13596,6 +13603,10 @@ impl PlayPlan {
             self.tick_vine(pos, state);
             return;
         }
+        if name == "minecraft:chorus_flower" {
+            self.tick_chorus_flower(pos, state);
+            return;
+        }
         let Some(max_age) = crate::plants::age_limit(name) else {
             return;
         };
@@ -13923,6 +13934,180 @@ impl PlayPlan {
                     self.set_block(below, next);
                 }
             }
+        }
+    }
+
+    /// `BlockTags.supports_chorus_flower`/`supports_chorus_plant`.
+    fn chorus_support(&self, name: &str, tag: &str) -> bool {
+        self.survival
+            .block_tags
+            .get(tag)
+            .is_some_and(|blocks| blocks.contains(name))
+            || name == "minecraft:end_stone"
+    }
+
+    fn chorus_is_air(&self, pos: [i32; 3]) -> bool {
+        self.block(pos)
+            .is_some_and(|state| self.state_name(state).ends_with(":air"))
+    }
+
+    /// `ChorusFlowerBlock.allNeighborsEmpty`.
+    fn chorus_all_neighbors_empty(&self, pos: [i32; 3], except: Option<usize>) -> bool {
+        [2, 3, 4, 5]
+            .iter()
+            .all(|dir| Some(*dir) == except || self.chorus_is_air(crate::redstone::step(pos, *dir)))
+    }
+
+    /// `ChorusPlantBlock.getStateWithConnections`.
+    fn chorus_plant_state(&self, pos: [i32; 3]) -> u32 {
+        let Some(&base) = self.survival.block_defaults.get("minecraft:chorus_plant") else {
+            return AIR;
+        };
+        let pl = &self.survival.placement;
+        let mut out = base;
+        let neighbor = |dir: usize| {
+            self.block(crate::redstone::step(pos, dir))
+                .map(|state| self.state_name(state))
+                .unwrap_or("")
+        };
+        let connects =
+            |name: &str| name == "minecraft:chorus_plant" || name == "minecraft:chorus_flower";
+        let below = neighbor(0);
+        if (connects(below) || self.chorus_support(below, "minecraft:supports_chorus_plant"))
+            && let Some(next) = pl.with_prop(out, "down", "true")
+        {
+            out = next;
+        }
+        for (dir, prop) in [
+            (1, "up"),
+            (2, "north"),
+            (3, "south"),
+            (4, "west"),
+            (5, "east"),
+        ] {
+            if connects(neighbor(dir))
+                && let Some(next) = pl.with_prop(out, prop, "true")
+            {
+                out = next;
+            }
+        }
+        out
+    }
+
+    /// `ChorusFlowerBlock.placeGrownFlower`: цветок возраста `age` + событие 1033.
+    fn chorus_place_grown(&self, pos: [i32; 3], age: u8) {
+        let Some(&base) = self.survival.block_defaults.get("minecraft:chorus_flower") else {
+            return;
+        };
+        let Some(state) = self
+            .survival
+            .placement
+            .with_prop(base, "age", &age.to_string())
+        else {
+            return;
+        };
+        self.set_block(pos, state);
+        self.hub.send(
+            None,
+            play::level_event(self.ids.level_event, 1033, pos, 0, false),
+        );
+    }
+
+    /// `ChorusFlowerBlock.placeDeadFlower`: возраст 5 + событие 1034.
+    fn chorus_place_dead(&self, pos: [i32; 3]) {
+        let Some(&base) = self.survival.block_defaults.get("minecraft:chorus_flower") else {
+            return;
+        };
+        let Some(state) = self.survival.placement.with_prop(base, "age", "5") else {
+            return;
+        };
+        self.set_block(pos, state);
+        self.hub.send(
+            None,
+            play::level_event(self.ids.level_event, 1034, pos, 0, false),
+        );
+    }
+
+    /// `ChorusFlowerBlock.randomTick`: рост столба и ветвей в Краю.
+    fn tick_chorus_flower(&self, pos: [i32; 3], state: u32) {
+        let pl = &self.survival.placement;
+        let above = [pos[0], pos[1] + 1, pos[2]];
+        let max_y = self.min_y() + self.template().height() as i32;
+        if !self.chorus_is_air(above) || above[1] > max_y {
+            return;
+        }
+        let age = pl
+            .prop(state, "age")
+            .and_then(|age| age.parse::<u8>().ok())
+            .unwrap_or(0);
+        if age >= 5 {
+            return;
+        }
+        let mut can_survive = false;
+        let mut has_support_below = false;
+        let below_name = self
+            .block([pos[0], pos[1] - 1, pos[2]])
+            .map(|state| self.state_name(state))
+            .unwrap_or("");
+        if self.chorus_support(below_name, "minecraft:supports_chorus_flower") {
+            can_survive = true;
+        } else if below_name == "minecraft:chorus_plant" {
+            let mut height = 1;
+            for _ in 0..4 {
+                let name = self
+                    .block([pos[0], pos[1] - height - 1, pos[2]])
+                    .map(|state| self.state_name(state))
+                    .unwrap_or("");
+                if name == "minecraft:chorus_plant" {
+                    height += 1;
+                } else if self.chorus_support(name, "minecraft:supports_chorus_flower") {
+                    has_support_below = true;
+                    break;
+                } else {
+                    break;
+                }
+            }
+            if height >= 2 {
+                let limit = if has_support_below { 5 } else { 4 };
+                if height <= (rand::random::<u32>() % limit) as i32 {
+                    can_survive = true;
+                }
+            }
+        } else if below_name.ends_with(":air") {
+            can_survive = true;
+        }
+        if can_survive
+            && self.chorus_all_neighbors_empty(above, None)
+            && self.chorus_is_air([pos[0], pos[1] + 2, pos[2]])
+        {
+            self.set_block(pos, self.chorus_plant_state(pos));
+            self.chorus_place_grown(above, age);
+            return;
+        }
+        if age < 4 {
+            let mut count = rand::random::<u32>() % 4;
+            if has_support_below {
+                count += 1;
+            }
+            let mut branches = 0;
+            for _ in 0..count {
+                let dir = [2, 3, 4, 5][rand::random::<u8>() as usize % 4];
+                let target = crate::redstone::step(pos, dir);
+                if self.chorus_is_air(target)
+                    && self.chorus_is_air([target[0], target[1] - 1, target[2]])
+                    && self.chorus_all_neighbors_empty(target, Some(dir ^ 1))
+                {
+                    self.chorus_place_grown(target, age + 1);
+                    branches += 1;
+                }
+            }
+            if branches > 0 {
+                self.set_block(pos, self.chorus_plant_state(pos));
+            } else {
+                self.chorus_place_dead(pos);
+            }
+        } else {
+            self.chorus_place_dead(pos);
         }
     }
 
