@@ -39,6 +39,7 @@ final class NonMobImpl {
         EntityType.ITEM_FRAME,
         EntityType.GLOW_ITEM_FRAME,
         EntityType.PAINTING,
+        EntityType.VILLAGER,
         EntityType.TRIDENT,
         EntityType.TNT,
         EntityType.EXPERIENCE_ORB,

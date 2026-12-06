@@ -102,6 +102,7 @@ impl PlayPlan {
                     "minecraft:item_frame" => self.summon_item_frame([x, y, z], false),
                     "minecraft:glow_item_frame" => self.summon_item_frame([x, y, z], true),
                     "minecraft:painting" => self.summon_painting([x, y, z]),
+                    "minecraft:villager" => self.summon_villager([x, y, z], None),
                     "minecraft:tnt" => self.summon_tnt([x, y, z], crate::tnt::FUSE),
                     "minecraft:experience_orb" => self.summon_orb([x, y, z], 1),
                     "minecraft:area_effect_cloud" => self.summon_cloud([x, y, z], None),
@@ -497,6 +498,18 @@ impl PlayPlan {
                 pitch: 0.0,
             });
         }
+        {
+            let villagers = self.sim().villagers.lock().unwrap();
+            for (&id, villager) in villagers.iter() {
+                out.push(PluginEntity {
+                    id,
+                    kind: "minecraft:villager".into(),
+                    pos: villager.pos,
+                    yaw: villager.yaw,
+                    pitch: 0.0,
+                });
+            }
+        }
         out
     }
 
@@ -726,6 +739,15 @@ impl PlayPlan {
                 kind: "minecraft:painting".into(),
                 pos,
                 yaw: 0.0,
+                pitch: 0.0,
+            });
+        }
+        if let Some(villager) = self.sim().villagers.lock().unwrap().get(&id) {
+            return Some(PluginEntity {
+                id,
+                kind: "minecraft:villager".into(),
+                pos: villager.pos,
+                yaw: villager.yaw,
                 pitch: 0.0,
             });
         }

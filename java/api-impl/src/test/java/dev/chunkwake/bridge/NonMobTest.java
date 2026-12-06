@@ -48,6 +48,7 @@ final class NonMobTest {
         assertEquals("minecraft:item_frame", NonMobImpl.kind(EntityType.ITEM_FRAME));
         assertEquals("minecraft:glow_item_frame", NonMobImpl.kind(EntityType.GLOW_ITEM_FRAME));
         assertEquals("minecraft:painting", NonMobImpl.kind(EntityType.PAINTING));
+        assertEquals("minecraft:villager", NonMobImpl.kind(EntityType.VILLAGER));
         assertEquals("minecraft:trident", NonMobImpl.kind(EntityType.TRIDENT));
         assertEquals("minecraft:tnt", NonMobImpl.kind(EntityType.TNT));
         assertEquals("minecraft:experience_orb", NonMobImpl.kind(EntityType.EXPERIENCE_ORB));
@@ -87,7 +88,6 @@ final class NonMobTest {
     @Test
     void keepsUnsupportedNonMobEntitiesUnsupported() {
         for (EntityType type : List.of(
-                EntityType.VILLAGER,
                 EntityType.INTERACTION,
                 EntityType.ITEM_DISPLAY)) {
             assertFalse(NonMobImpl.supported(type), type.name());
