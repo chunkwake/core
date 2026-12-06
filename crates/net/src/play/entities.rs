@@ -97,6 +97,7 @@ impl PlayPlan {
                     }
                     "minecraft:item" => self.summon_item([x, y, z]),
                     "minecraft:falling_block" => self.summon_falling_block([x, y, z]),
+                    "minecraft:lightning_bolt" => Some(self.summon_lightning([x, y, z])),
                     "minecraft:tnt" => self.summon_tnt([x, y, z], crate::tnt::FUSE),
                     "minecraft:experience_orb" => self.summon_orb([x, y, z], 1),
                     "minecraft:area_effect_cloud" => self.summon_cloud([x, y, z], None),
@@ -448,6 +449,18 @@ impl PlayPlan {
                 });
             }
         }
+        {
+            let flashes = self.sim().lightning.lock().unwrap();
+            for &(id, _, pos) in flashes.iter() {
+                out.push(PluginEntity {
+                    id,
+                    kind: "minecraft:lightning_bolt".into(),
+                    pos,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                });
+            }
+        }
         out
     }
 
@@ -631,6 +644,22 @@ impl PlayPlan {
                 id,
                 kind: "minecraft:falling_block".into(),
                 pos: fb.pos,
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+        }
+        if let Some(&(_, _, pos)) = self
+            .sim()
+            .lightning
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(flash, _, _)| *flash == id)
+        {
+            return Some(PluginEntity {
+                id,
+                kind: "minecraft:lightning_bolt".into(),
+                pos,
                 yaw: 0.0,
                 pitch: 0.0,
             });

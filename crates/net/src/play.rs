@@ -13420,6 +13420,20 @@ impl PlayPlan {
     }
 
     pub(crate) fn thunder_strike(&self, at: [i32; 3]) -> [i32; 3] {
+        self.strike_lightning_bolt(at).1
+    }
+
+    /// `World.spawnEntity(LIGHTNING_BOLT)`: только вспышка/удар в точке.
+    pub(super) fn summon_lightning(&self, pos: [f64; 3]) -> i32 {
+        self.strike_lightning_bolt([
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ])
+        .0
+    }
+
+    fn strike_lightning_bolt(&self, at: [i32; 3]) -> (i32, [i32; 3]) {
         let target = self.lightning_strike(at).unwrap_or(at);
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let pos = [
@@ -13476,7 +13490,7 @@ impl PlayPlan {
         if target == at {
             self.ignite_at(at, 0);
         }
-        target
+        (id, target)
     }
 
     fn tick_lightning(&self) {

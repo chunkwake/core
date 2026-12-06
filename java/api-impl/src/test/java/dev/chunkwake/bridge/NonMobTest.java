@@ -43,6 +43,7 @@ final class NonMobTest {
         assertEquals("minecraft:armor_stand", NonMobImpl.kind(EntityType.ARMOR_STAND));
         assertEquals("minecraft:item", NonMobImpl.kind(EntityType.ITEM));
         assertEquals("minecraft:falling_block", NonMobImpl.kind(EntityType.FALLING_BLOCK));
+        assertEquals("minecraft:lightning_bolt", NonMobImpl.kind(EntityType.LIGHTNING_BOLT));
         assertEquals("minecraft:trident", NonMobImpl.kind(EntityType.TRIDENT));
         assertEquals("minecraft:tnt", NonMobImpl.kind(EntityType.TNT));
         assertEquals("minecraft:experience_orb", NonMobImpl.kind(EntityType.EXPERIENCE_ORB));
@@ -84,7 +85,6 @@ final class NonMobTest {
                 EntityType.GLOW_ITEM_FRAME,
                 EntityType.PAINTING,
                 EntityType.END_CRYSTAL,
-                EntityType.LIGHTNING_BOLT,
                 EntityType.COMMAND_BLOCK_MINECART,
                 EntityType.SPAWNER_MINECART,
                 EntityType.VILLAGER,

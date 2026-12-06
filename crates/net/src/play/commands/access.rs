@@ -1043,9 +1043,16 @@ impl PlayPlan {
                 self.release_poi(poi);
             }
         }
+        let lightning = {
+            let mut flashes = self.sim().lightning.lock().unwrap();
+            let before = flashes.len();
+            flashes.retain(|(id, _, _)| *id != entity_id);
+            before != flashes.len()
+        };
         let removed = mob.is_some()
             | boat.is_some()
             | villager.is_some()
+            | lightning
             | self
                 .sim()
                 .dropped
