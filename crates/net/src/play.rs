@@ -13615,6 +13615,14 @@ impl PlayPlan {
             self.tick_chorus_flower(pos, state);
             return;
         }
+        if name == "minecraft:pointed_dripstone" {
+            self.tick_pointed_dripstone(pos, state);
+            return;
+        }
+        if matches!(name, "minecraft:crimson_nylium" | "minecraft:warped_nylium") {
+            self.tick_nylium(pos);
+            return;
+        }
         let Some(max_age) = crate::plants::age_limit(name) else {
             return;
         };
@@ -14116,6 +14124,150 @@ impl PlayPlan {
             }
         } else {
             self.chorus_place_dead(pos);
+        }
+    }
+
+    fn dripstone_state(&self, direction: &str, thickness: &str, waterlogged: bool) -> Option<u32> {
+        let mut state = *self
+            .survival
+            .block_defaults
+            .get("minecraft:pointed_dripstone")?;
+        let pl = &self.survival.placement;
+        state = pl.with_prop(state, "tip_direction", direction)?;
+        state = pl.with_prop(state, "thickness", thickness)?;
+        if waterlogged {
+            state = pl.with_prop(state, "waterlogged", "true")?;
+        } else {
+            state = pl.with_prop(state, "waterlogged", "false").unwrap_or(state);
+        }
+        Some(state)
+    }
+
+    fn dripstone_tip(&self, start: [i32; 3], direction: usize, max: i32) -> Option<[i32; 3]> {
+        let pl = &self.survival.placement;
+        let want = if direction == 1 { "up" } else { "down" };
+        let mut pos = start;
+        for _ in 0..max {
+            let state = self.block(pos)?;
+            if self.state_name(state) != "minecraft:pointed_dripstone" {
+                return None;
+            }
+            if pl.prop(state, "thickness") == Some("tip") {
+                return Some(pos);
+            }
+            if pl.prop(state, "tip_direction") != Some(want) {
+                return None;
+            }
+            pos = crate::redstone::step(pos, direction);
+        }
+        None
+    }
+
+    fn dripstone_free_hanging(&self, pos: [i32; 3]) -> bool {
+        let Some(state) = self.block(pos) else {
+            return false;
+        };
+        let pl = &self.survival.placement;
+        self.state_name(state) == "minecraft:pointed_dripstone"
+            && pl.prop(state, "tip_direction") == Some("down")
+            && pl.prop(state, "thickness") == Some("tip")
+            && pl.prop(state, "waterlogged") != Some("true")
+    }
+
+    fn dripstone_can_grow(&self, tip: [i32; 3], direction: usize) -> bool {
+        let next = crate::redstone::step(tip, direction);
+        self.block(next).is_some_and(|state| {
+            let name = self.state_name(state);
+            name.ends_with(":air") || name == "minecraft:water"
+        })
+    }
+
+    fn grow_dripstone(&self, tip: [i32; 3], direction: usize) {
+        let next = crate::redstone::step(tip, direction);
+        let water = self
+            .block(next)
+            .is_some_and(|state| self.state_name(state) == "minecraft:water");
+        let Some(created) =
+            self.dripstone_state(if direction == 1 { "up" } else { "down" }, "tip", water)
+        else {
+            return;
+        };
+        if let Some(old) = self.block(tip)
+            && let Some(frustum) = self
+                .survival
+                .placement
+                .with_prop(old, "thickness", "frustum")
+        {
+            self.set_block(tip, frustum);
+        }
+        self.set_block(next, created);
+    }
+
+    fn try_grow_stalagmite(&self, pos: [i32; 3]) {
+        let pl = &self.survival.placement;
+        let mut at = [pos[0], pos[1] - 1, pos[2]];
+        for _ in 0..10 {
+            let Some(state) = self.block(at) else {
+                return;
+            };
+            let name = self.state_name(state);
+            if name == "minecraft:water" {
+                return;
+            }
+            if name.ends_with(":air") {
+                if let Some(below) = self.block([at[0], at[1] - 1, at[2]])
+                    && !self.state_name(below).ends_with(":air")
+                    && self.state_name(below) != "minecraft:water"
+                    && pl.sturdy(below, 1)
+                    && let Some(created) = self.dripstone_state("up", "tip", false)
+                {
+                    self.set_block(at, created);
+                    return;
+                }
+            } else if name == "minecraft:pointed_dripstone"
+                && pl.prop(state, "tip_direction") == Some("up")
+                && pl.prop(state, "thickness") == Some("tip")
+                && self.dripstone_can_grow(at, 1)
+            {
+                self.grow_dripstone(at, 1);
+                return;
+            }
+            at = [at[0], at[1] - 1, at[2]];
+        }
+    }
+
+    /// `SpeleothemBlock.randomTick` + `PointedDripstoneBlock.randomTick`.
+    fn tick_pointed_dripstone(&self, pos: [i32; 3], state: u32) {
+        if rand::random::<f32>() >= 0.011_377_778 {
+            return;
+        }
+        let pl = &self.survival.placement;
+        if pl.prop(state, "tip_direction") != Some("down") {
+            return;
+        }
+        let above = self.block([pos[0], pos[1] + 1, pos[2]]);
+        if above.is_none_or(|s| self.state_name(s) != "minecraft:dripstone_block") {
+            return;
+        }
+        if let Some(tip) = self.dripstone_tip(pos, 0, 7)
+            && self.dripstone_free_hanging(tip)
+            && self.dripstone_can_grow(tip, 0)
+        {
+            self.grow_dripstone(tip, 0);
+            return;
+        }
+        self.try_grow_stalagmite(pos);
+    }
+
+    /// `NyliumBlock.randomTick`: если верх полностью перекрывает свет — в
+    /// нетерак.
+    fn tick_nylium(&self, pos: [i32; 3]) {
+        let above = self.block([pos[0], pos[1] + 1, pos[2]]);
+        if above.is_some_and(|state| {
+            !self.state_name(state).ends_with(":air") && self.survival.placement.sturdy(state, 0)
+        }) && let Some(&netherrack) = self.survival.block_defaults.get("minecraft:netherrack")
+        {
+            self.set_block(pos, netherrack);
         }
     }
 
