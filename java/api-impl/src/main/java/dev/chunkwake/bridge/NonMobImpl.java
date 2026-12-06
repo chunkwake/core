@@ -32,6 +32,7 @@ final class NonMobImpl {
         EntityType.LINGERING_POTION,
         EntityType.EXPERIENCE_BOTTLE,
         EntityType.ARMOR_STAND,
+        EntityType.ITEM,
         EntityType.TRIDENT,
         EntityType.TNT,
         EntityType.EXPERIENCE_ORB,

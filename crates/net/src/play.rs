@@ -9638,7 +9638,7 @@ impl PlayPlan {
 
     /// Бросает предмет: клиентам — спавн со скоростью, дальше физику ведёт
     /// `tick_items`.
-    fn drop_item(&self, from: [f64; 3], vel: [f64; 3], stack: Stack, delay: Duration) {
+    fn drop_item(&self, from: [f64; 3], vel: [f64; 3], stack: Stack, delay: Duration) -> i32 {
         let entity_id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let item = Dropped::new(from, vel, stack, delay);
         self.index_drop(entity_id, from);
@@ -9670,6 +9670,19 @@ impl PlayPlan {
                 ),
             ],
         );
+        entity_id
+    }
+
+    /// `CraftEntityTypes`: `World.spawnEntity(ITEM)` создаёт камень с задержкой
+    /// подбора, как ванильный `ItemEntity`.
+    pub(super) fn summon_item(&self, pos: [f64; 3]) -> Option<i32> {
+        let item = self.item_id("minecraft:stone")?;
+        Some(self.drop_item(
+            pos,
+            [0.0; 3],
+            Stack::new(item, 1),
+            crate::items::BLOCK_DELAY,
+        ))
     }
 
     /// `ExperienceOrb.award`: сферы на `amount` очков в точке `pos`.

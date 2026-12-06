@@ -95,6 +95,7 @@ impl PlayPlan {
                     "minecraft:armor_stand" => {
                         Some(self.summon_armor_stand([x, y, z], _yaw as f32))
                     }
+                    "minecraft:item" => self.summon_item([x, y, z]),
                     "minecraft:tnt" => self.summon_tnt([x, y, z], crate::tnt::FUSE),
                     "minecraft:experience_orb" => self.summon_orb([x, y, z], 1),
                     "minecraft:area_effect_cloud" => self.summon_cloud([x, y, z], None),
