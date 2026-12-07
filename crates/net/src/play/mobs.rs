@@ -1447,7 +1447,11 @@ impl PlayPlan {
                                 },
                                 // Уже отфильтрованные по виду: строки предметов не сравниваются.
                                 tempters: &food_by_species[species as usize][..],
-                                kin: if monster { &[] } else { &kin[..] },
+                                kin: if monster && species != Species::Hoglin {
+                                    &[]
+                                } else {
+                                    &kin[..]
+                                },
                                 sight: &sight,
                                 difficulty,
                                 entity_id: id,
@@ -1455,6 +1459,9 @@ impl PlayPlan {
                                 mob_griefing,
                                 jump_boost,
                             };
+                            if species == Species::Hoglin && e.mob.tick_count.is_multiple_of(10) {
+                                e.mob.flee_from = self.nearest_hoglin_repellent(w, e.mob.pos);
+                            }
                             let was_grounded = e.mob.on_ground;
                             let old_pos = e.mob.pos;
                             let old_y = e.mob.pos[1];
@@ -2391,6 +2398,43 @@ impl PlayPlan {
         for (id, m) in cured {
             self.finish_zombie_villager_conversion(id, &m);
         }
+    }
+
+    /// Ближайший блок `#minecraft:hoglin_repellents` в кубе ±8/±3.
+    fn nearest_hoglin_repellent(&self, w: &WorldView<'_>, pos: [f64; 3]) -> Option<[f64; 3]> {
+        let tag = self
+            .survival
+            .block_tags
+            .get("minecraft:hoglin_repellents")?;
+        let base = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        let mut best: Option<([f64; 3], f64)> = None;
+        for dx in -8..=8 {
+            for dy in -3..=3 {
+                for dz in -8..=8 {
+                    let p = [base[0] + dx, base[1] + dy, base[2] + dz];
+                    let Some(state) = w.block(p) else {
+                        continue;
+                    };
+                    if !tag.contains(self.state_name(state)) {
+                        continue;
+                    }
+                    let at = [
+                        f64::from(p[0]) + 0.5,
+                        f64::from(p[1]) + 0.5,
+                        f64::from(p[2]) + 0.5,
+                    ];
+                    let d = mb::dist2(at, pos);
+                    if best.is_none_or(|(_, bd)| d < bd) {
+                        best = Some((at, d));
+                    }
+                }
+            }
+        }
+        best.map(|(at, _)| at)
     }
 
     /// `Hoglin.aiStep` → `finishConversion`: 300 секунд вне Ада превращают

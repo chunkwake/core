@@ -1428,7 +1428,8 @@ impl Species {
 
     /// Животное: растёт, любит, плодится (`Animal`). Детёныш зомби не растёт.
     pub fn is_animal(self) -> bool {
-        !self.is_monster()
+        // `Hoglin` — `Animal` с категорией `MONSTER`: растёт, любит и плодится.
+        !self.is_monster() || self == Species::Hoglin
     }
 
     /// `EntityTypeTags.UNDEAD`: лечение вредит, урон лечит.
@@ -1452,6 +1453,7 @@ impl Species {
                 | Species::Pufferfish
                 | Species::Axolotl
                 | Species::Bee
+                | Species::Hoglin
         )
     }
 
@@ -1548,6 +1550,7 @@ impl Species {
         match self {
             Species::Cow | Species::Sheep => item == "wheat",
             Species::Pig => matches!(item, "carrot" | "potato" | "beetroot"),
+            Species::Hoglin => item == "crimson_fungus",
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -1780,6 +1783,8 @@ pub struct Mob {
     pub husk_conversion_time: i32,
     /// `Creaking`: на моба смотрит игрок — замер и неуязвимость.
     pub creaking_observed: bool,
+    /// `Hoglin`: ближайший блок `#minecraft:hoglin_repellents`.
+    pub flee_from: Option<[f64; 3]>,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -1943,6 +1948,7 @@ impl Mob {
             husk_water_time: 0,
             husk_conversion_time: 0,
             creaking_observed: false,
+            flee_from: None,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -3488,6 +3494,21 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     }
     m.goals = goals;
     m.targets = targets;
+    // `Hoglin`: бежит от блоков `#minecraft:hoglin_repellents`.
+    if m.species == Species::Hoglin
+        && let Some(p) = m.flee_from
+    {
+        let dx = m.pos[0] - p[0];
+        let dz = m.pos[2] - p[2];
+        m.yaw = (path::atan2(dz, dx) * 57.295_776) as f32 - 90.0;
+        m.head_yaw = m.yaw;
+        m.zza = 1.0;
+        m.xxa = 0.0;
+        m.nav.stop();
+        m.move_ctl.op = path::MoveOp::Wait;
+        goals::look_tick(m);
+        return;
+    }
     // `Creaking.checkCanMove`: под взглядом игрока замирает и неуязвим.
     if m.species == Species::Creaking && m.creaking_observed {
         m.vel = [0.0; 3];
@@ -6011,6 +6032,11 @@ mod tests {
         assert!(!Species::Hoglin.info().fire_immune);
         assert!(Species::Breeze.safe_fall() > 100.0);
         assert_eq!(Species::Creaking.info().step_height, 1.0625);
+        // `Hoglin`: животное с категорией MONSTER, ест багровый гриб.
+        assert!(Species::Hoglin.is_animal());
+        assert!(Species::Hoglin.is_ageable());
+        assert!(Species::Hoglin.is_food("minecraft:crimson_fungus"));
+        assert!(!Species::Hoglin.is_food("minecraft:warped_fungus"));
     }
 
     /// `Silverfish.hurtServer`: удар запускает поиск заражённых блоков.

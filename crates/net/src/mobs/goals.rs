@@ -1615,7 +1615,23 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (1, Goal::Float),
+                    (
+                        2,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
                     (3, Goal::Melee(Box::new(attack))),
+                    (
+                        4,
+                        Goal::FollowParent {
+                            speed: 1.1,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
                     stroll_at(5, 1.0),
                     look(6, 8.0),
                     around(6),
