@@ -24509,6 +24509,35 @@ impl PlayPlan {
                 d.pos[2].floor() as i32,
             ]
         }));
+        // Отбор кандидатов — под одним замком мира: раньше каждая клетка под
+        // каждым мобом читалась двумя-тремя `block()` со своим замком, а
+        // сортировались все клетки, хотя нить или сенсор есть в единицах.
+        // Кандидаты обрабатываются в том же порядке (сортировка, dedup), и
+        // блок перед действием перечитывается, как раньше. Пустая клетка
+        // (`None`: столбец снят на пролив света) остаётся кандидатом —
+        // ниже `block()` дождётся его, как и до правки.
+        let rare_ready = chunkwake_world::rare_flags_ready();
+        let mut spots: Vec<[i32; 3]> = self.with_world(|w| {
+            spots
+                .into_iter()
+                .filter(|&p| {
+                    w.block(p).is_none_or(|s| {
+                        if rare_ready {
+                            chunkwake_world::has_rare(
+                                s,
+                                chunkwake_world::rare::TRIPWIRE
+                                    | chunkwake_world::rare::SCULK_SENSOR,
+                            )
+                        } else {
+                            crate::redstone::is_sculk_sensor(self.state_name(s))
+                        }
+                    })
+                })
+                .collect()
+        });
+        if spots.is_empty() {
+            return;
+        }
         spots.sort();
         spots.dedup();
         for p in spots {
@@ -24601,7 +24630,23 @@ impl PlayPlan {
         // «это плита ли», а имя — это поиск в таблице и срез строки.
         use chunkwake_world::extra as xf;
         let mut on: FastMap<[i32; 3], usize> = FastMap::default();
-        for f in feet {
+        // Все клетки под ногами — под одним замком мира, а не `block()` со
+        // своим замком на каждого моба. Пустая клетка (столбец снят на пролив
+        // света) перечитывается после через `block()`, который его дождётся.
+        let mut unsure: Vec<[i32; 3]> = Vec::new();
+        self.with_world(|w| {
+            for f in feet {
+                match w.block(f) {
+                    Some(s) => {
+                        if chunkwake_world::has_extra(s, xf::PLATE) {
+                            *on.entry(f).or_default() += 1;
+                        }
+                    }
+                    None => unsure.push(f),
+                }
+            }
+        });
+        for f in unsure {
             if self
                 .block(f)
                 .is_some_and(|s| chunkwake_world::has_extra(s, xf::PLATE))

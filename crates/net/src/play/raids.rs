@@ -611,6 +611,12 @@ impl PlayPlan {
             }
 
             // 2) Прогресс волн и босс-бар.
+            // Рейдов нет — снимок мобов не нужен: раньше он строился каждый
+            // тик по всем мобам (SipHash на каждого), а читается только в
+            // цикле рейдов ниже.
+            if self.raids.lock().unwrap().is_empty() {
+                return;
+            }
             let (alive, raider_health): (HashSet<u128>, HashMap<u128, f32>) = {
                 let mobs = self.sim().mobs.lock().unwrap();
                 let mut alive = HashSet::new();

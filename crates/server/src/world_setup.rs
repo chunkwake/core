@@ -2110,6 +2110,9 @@ fn rare_flags(states: &[Option<(String, chunkwake_data::world::Properties)>]) ->
             if path == "tripwire_hook" {
                 bits |= rf::TRIPWIRE_HOOK;
             }
+            if path == "sculk_sensor" || path == "calibrated_sculk_sensor" {
+                bits |= rf::SCULK_SENSOR;
+            }
             bits
         })
         .collect()

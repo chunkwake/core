@@ -969,18 +969,54 @@ impl PlayPlan {
         };
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
-            // Животные до тика: пары (`BreedGoal`) и родители (`FollowParentGoal`).
-            let kin: Vec<mb::goals::Kin> = mobs
-                .iter()
-                .filter(|(_, e)| e.mob.species.is_animal() && e.mob.alive())
-                .map(|(&id, e)| e.mob.kin(id))
-                .collect();
+            // Снимки до тика — одним проходом по мобам. Раньше их было девять,
+            // по проходу на снимок, и на 10 тыс. мобов каждый проход по
+            // большим `MobEntry` стоил промахов кэша больше, чем сам снимок.
+            // Порядок внутри каждого списка — порядок обхода карты, как был.
+            // Списки для зоглина, грубого пиглина и аксолотля нужны только
+            // этим видам: строятся, только если такой моб есть.
+            //
+            // Животные: пары (`BreedGoal`) и родители (`FollowParentGoal`).
+            let mut kin: Vec<mb::goals::Kin> = Vec::new();
+            let mut any_vehicle = false;
+            // `EvokerSummonSpellGoal`: vexes в 16 блоках.
+            let mut vex_positions: Vec<[f64; 3]> = Vec::new();
+            // `OfferFlowerGoal`: кандидаты `#candidate_for_iron_golem_gift`.
+            let mut copper_golems: Vec<(u128, [f64; 3], bool)> = Vec::new();
+            // `DragonHoldingPatternPhase.findNewTarget`: шанс посадки и атаки
+            // зависит от числа живых кристаллов Края.
+            let mut alive_crystals = 0i32;
+            let (mut has_dragon, mut has_axolotl, mut has_zoglin, mut has_brute) =
+                (false, false, false, false);
+            for (&id, e) in mobs.iter() {
+                any_vehicle |= e.vehicle.is_some();
+                let species = e.mob.species;
+                match species {
+                    Species::EnderDragon => has_dragon = true,
+                    Species::Axolotl => has_axolotl = true,
+                    Species::Zoglin => has_zoglin = true,
+                    Species::PiglinBrute => has_brute = true,
+                    _ => {}
+                }
+                if !e.mob.alive() {
+                    continue;
+                }
+                if species.is_animal() {
+                    kin.push(e.mob.kin(id));
+                }
+                match species {
+                    Species::Vex => vex_positions.push(e.mob.pos),
+                    Species::CopperGolem => copper_golems.push((e.mob.uuid, e.mob.pos, true)),
+                    Species::EndCrystal => alive_crystals += 1,
+                    _ => {}
+                }
+            }
             // `EatBlockGoal.IS_EDIBLE` (`#edible_for_sheep`), вода и среда — таблицей.
             let cells = self.mob_cells();
             // Транспорт для наездников (`Ravager` + разбойник).
             // Карта строится, только если кто-то едет: обычно не едет никто.
             let vehicle_pos: FastMap<i32, ([f64; 3], f32, f64)> =
-                if mobs.values().any(|e| e.vehicle.is_some()) {
+                if any_vehicle {
                     let mut map: FastMap<_, _> = mobs
                         .iter()
                         .map(|(&id, e)| (id, (e.mob.pos, e.mob.yaw, e.mob.size().1)))
@@ -990,73 +1026,57 @@ impl PlayPlan {
                 } else {
                     FastMap::default()
                 };
-            // `EvokerSummonSpellGoal`: vexes в 16 блоках.
-            let vex_positions: Vec<[f64; 3]> = mobs
-                .values()
-                .filter(|e| e.mob.species == Species::Vex && e.mob.alive())
-                .map(|e| e.mob.pos)
-                .collect();
-            // `OfferFlowerGoal`: кандидаты `#candidate_for_iron_golem_gift`.
             let gift_candidates: Vec<(u128, [f64; 3], bool)> = {
                 let mut list: Vec<(u128, [f64; 3], bool)> = villager_points
                     .iter()
                     .map(|&(uuid, pos)| (uuid, pos, false))
                     .collect();
-                list.extend(
-                    mobs.values()
-                        .filter(|e| e.mob.species == Species::CopperGolem && e.mob.alive())
-                        .map(|e| (e.mob.uuid, e.mob.pos, true)),
-                );
+                list.extend(copper_golems);
                 list
             };
-            // `DragonHoldingPatternPhase.findNewTarget`: шанс посадки и атаки
-            // зависит от числа живых кристаллов Края.
-            let alive_crystals = mobs
-                .values()
-                .filter(|e| e.mob.species == Species::EndCrystal && e.mob.alive())
-                .count() as i32;
-            // `#minecraft:axolotl_hunt_targets`: кого ищет аксолотль.
-            let hunt: Vec<mb::Prey> = mobs
-                .values()
-                .filter(|e| e.mob.alive() && mb::axolotl_hunt_target(e.mob.species))
-                .map(|e| mb::Prey {
-                    uuid: e.mob.uuid,
-                    pos: e.mob.pos,
-                    swimming: true,
-                })
-                .collect();
-            // `Zoglin` атакует почти всех живых, `PiglinBrute` — игроков и
-            // големов. Игроки уже в `prey`, добавлены до захвата `mobs`.
-            let mut zoglin_prey = prey.clone();
-            for e in mobs.values() {
-                if e.mob.alive() && mb::zoglin_target(e.mob.species) {
-                    zoglin_prey.push(mb::Prey {
+            // Живые цели вида `wanted` — для списков добычи ниже.
+            let targets = |wanted: fn(Species) -> bool, swimming: bool| -> Vec<mb::Prey> {
+                mobs.values()
+                    .filter(|e| e.mob.alive() && wanted(e.mob.species))
+                    .map(|e| mb::Prey {
                         uuid: e.mob.uuid,
                         pos: e.mob.pos,
-                        swimming: false,
-                    });
-                }
-            }
-            for &(uuid, pos) in &villager_points {
-                zoglin_prey.push(mb::Prey {
+                        swimming,
+                    })
+                    .collect()
+            };
+            // `#minecraft:axolotl_hunt_targets`: кого ищет аксолотль.
+            let hunt: Vec<mb::Prey> = if has_axolotl {
+                targets(mb::axolotl_hunt_target, true)
+            } else {
+                Vec::new()
+            };
+            // `Zoglin` атакует почти всех живых, `PiglinBrute` — игроков и
+            // големов. Игроки уже в `prey`, добавлены до захвата `mobs`.
+            let zoglin_prey: Vec<mb::Prey> = if has_zoglin {
+                let mut list = prey.clone();
+                list.extend(targets(mb::zoglin_target, false));
+                list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
                     uuid,
                     pos,
                     swimming: false,
-                });
-            }
-            let mut brute_prey = prey.clone();
-            for e in mobs.values() {
-                if e.mob.alive() && mb::piglin_brute_target(e.mob.species) {
-                    brute_prey.push(mb::Prey {
-                        uuid: e.mob.uuid,
-                        pos: e.mob.pos,
-                        swimming: false,
-                    });
-                }
-            }
-            for e in mobs.values_mut() {
-                if e.mob.species == Species::EnderDragon {
-                    e.mob.dragon_crystals = alive_crystals;
+                }));
+                list
+            } else {
+                Vec::new()
+            };
+            let brute_prey: Vec<mb::Prey> = if has_brute {
+                let mut list = prey.clone();
+                list.extend(targets(mb::piglin_brute_target, false));
+                list
+            } else {
+                Vec::new()
+            };
+            if has_dragon {
+                for e in mobs.values_mut() {
+                    if e.mob.species == Species::EnderDragon {
+                        e.mob.dragon_crystals = alive_crystals;
+                    }
                 }
             }
             // Один замок мира на всю фазу: коробки коллизий читаются тысячами раз.

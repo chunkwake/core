@@ -515,25 +515,10 @@ impl PlayPlan {
             simulated.is_empty()
                 || simulated.contains(&((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4))
         };
-        // Держатели-сущности: игроки, мобы, лодки.
-        let mut holders: FastMap<Uuid, ([f64; 3], f64)> = self
-            .hub
-            .players
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|p| p.dimension == self.active_dim())
-            .map(|p| (p.entry.uuid, (crate::leash::center(p.pos, 1.8), 0.6)))
-            .collect();
         let mut leases: Vec<(i32, bool, Leash)> = Vec::new();
         {
             let mobs = self.sim().mobs.lock().unwrap();
             for (&id, e) in mobs.iter() {
-                let (w, h) = e.mob.size();
-                holders.insert(
-                    Uuid::from_u128(e.mob.uuid),
-                    (crate::leash::center(e.mob.pos, h), w),
-                );
                 if let Some(l) = e.mob.leash {
                     leases.push((id, true, l));
                 }
@@ -542,13 +527,40 @@ impl PlayPlan {
         {
             let boats = self.sim().boats.lock().unwrap();
             for (&id, b) in boats.iter() {
+                if let Some(l) = b.leash {
+                    leases.push((id, false, l));
+                }
+            }
+        }
+        // Держатели-сущности: игроки, мобы, лодки. Нужны только привязям к
+        // сущности; раньше словарь всех мобов строился каждый тик, даже когда
+        // на поводке не было никого. Порядок вставки тот же: игроки, мобы, лодки.
+        let mut holders: FastMap<Uuid, ([f64; 3], f64)> = FastMap::default();
+        if leases
+            .iter()
+            .any(|(_, _, l)| matches!(l.holder, LeashHolder::Entity(_)))
+        {
+            holders.extend(
+                self.hub
+                    .players
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .filter(|p| p.dimension == self.active_dim())
+                    .map(|p| (p.entry.uuid, (crate::leash::center(p.pos, 1.8), 0.6))),
+            );
+            for e in self.sim().mobs.lock().unwrap().values() {
+                let (w, h) = e.mob.size();
+                holders.insert(
+                    Uuid::from_u128(e.mob.uuid),
+                    (crate::leash::center(e.mob.pos, h), w),
+                );
+            }
+            for b in self.sim().boats.lock().unwrap().values() {
                 holders.insert(
                     b.uuid,
                     (crate::leash::center(b.pos, boats::HEIGHT), boats::WIDTH),
                 );
-                if let Some(l) = b.leash {
-                    leases.push((id, false, l));
-                }
             }
         }
         // Недостающие узлы создаём заранее и запоминаем блоки.

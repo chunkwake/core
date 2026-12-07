@@ -819,6 +819,15 @@ pub mod rare {
     pub const TRIPWIRE: u8 = 1 << 0;
     /// Крюк растяжки (`minecraft:tripwire_hook`).
     pub const TRIPWIRE_HOOK: u8 = 1 << 1;
+    /// Сенсор скалка, обычный или калиброванный: `stepOn` в тике проверяется
+    /// под каждой сущностью, и сравнение имени там было заметно.
+    pub const SCULK_SENSOR: u8 = 1 << 2;
+}
+
+/// Таблица [`rare`] заполнена (сервер собран через `world_setup`). Без неё
+/// вызывающий обязан проверять по имени.
+pub fn rare_flags_ready() -> bool {
+    RARE_FLAGS.get().is_some()
 }
 
 static RARE_FLAGS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();

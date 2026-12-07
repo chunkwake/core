@@ -218,6 +218,11 @@ impl PlayPlan {
     }
 
     fn tick_wither_skulls(&self) {
+        // Черепов нет — нечего двигать: снимки игроков и всех мобов ниже
+        // нужны только им, а строились каждый тик.
+        if self.sim().wither_skulls.lock().unwrap().is_empty() {
+            return;
+        }
         let dim = self.active_dim();
         let players: Vec<(Uuid, [f64; 3])> = self
             .live
