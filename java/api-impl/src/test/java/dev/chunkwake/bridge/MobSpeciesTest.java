@@ -29,6 +29,12 @@ final class MobSpeciesTest {
         assertEquals("enderman", MobImpl.species(EntityType.ENDERMAN));
         assertEquals("ghast", MobImpl.species(EntityType.GHAST));
         assertEquals("shulker", MobImpl.species(EntityType.SHULKER));
+        assertEquals("husk", MobImpl.species(EntityType.HUSK));
+        assertEquals("stray", MobImpl.species(EntityType.STRAY));
+        assertEquals("cave_spider", MobImpl.species(EntityType.CAVE_SPIDER));
+        assertEquals("silverfish", MobImpl.species(EntityType.SILVERFISH));
+        assertEquals("endermite", MobImpl.species(EntityType.ENDERMITE));
+        assertEquals("elder_guardian", MobImpl.species(EntityType.ELDER_GUARDIAN));
         assertEquals("wolf", MobImpl.species(Wolf.class));
     }
 

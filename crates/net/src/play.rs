@@ -10629,6 +10629,8 @@ impl PlayPlan {
         // Рамки, с которых сняли предмет (`ItemFrame.hurtServer`).
         let mut frame_hits: Vec<i32> = Vec::new();
         let mut hurt = Vec::new();
+        // `tipped_arrow` моба: эффект после прошедшего урона.
+        let mut arrow_effects: Vec<(Uuid, (i32, i32))> = Vec::new();
         let mut hurt_mobs = Vec::new();
         // Вернувшиеся трезубцы: позиция для клиента и предмет для дропа.
         let mut trident_syncs: Vec<(i32, [f64; 3], [f64; 3])> = Vec::new();
@@ -10853,6 +10855,9 @@ impl PlayPlan {
                                     gone.push(id);
                                 } else {
                                     hurt.push((alive_ids[k], d, punch, vel, a.owner, a.pos));
+                                    if let Some(effect) = a.arrow_effect {
+                                        arrow_effects.push((alive_ids[k].0, effect));
+                                    }
                                     if a.stopped {
                                         gone.push(id);
                                     }
@@ -11163,6 +11168,16 @@ impl PlayPlan {
                     );
                 }
             }
+        }
+        for (uuid, (effect, duration)) in arrow_effects {
+            let _ = self.push_control(
+                uuid,
+                Control::Effect {
+                    effect: survival::Effect::plain(effect, 0, duration),
+                    force: false,
+                    command: false,
+                },
+            );
         }
         if !hurt_mobs.is_empty() {
             // Достижения и добивание стрелы применяем после того, как

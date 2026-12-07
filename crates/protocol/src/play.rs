@@ -79,6 +79,8 @@ pub mod game_event {
     pub const CHANGE_GAME_MODE: u8 = 3;
     /// `WIN_GAME`: 0 — сразу респаун, 1 — титры.
     pub const WIN_GAME: u8 = 4;
+    /// `GUARDIAN_ELDER_EFFECT`: вспышка проклятия древнего стража.
+    pub const GUARDIAN_ELDER_EFFECT: u8 = 10;
     pub const LEVEL_CHUNKS_LOAD_START: u8 = 13;
 }
 

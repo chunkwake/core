@@ -909,6 +909,8 @@ impl PlayPlan {
         let mut gone = Vec::new();
         let mut statues = Vec::new();
         let mut sounds = Vec::new();
+        // `ElderGuardian.customServerAiStep`: кому наложить усталость.
+        let mut elder_curses: Vec<Uuid> = Vec::new();
         // `Warden.applyDarknessAround`: кому наложить тьму в этот тик.
         let mut darkness: Vec<Uuid> = Vec::new();
         // `SonicBoom.tick`: (цель, грудь стража, глаза цели, направление).
@@ -1024,6 +1026,7 @@ impl PlayPlan {
                         let mut statues = Vec::new();
                         let mut sounds = Vec::new();
                         let mut darkness = Vec::new();
+                        let mut elder_curses = Vec::new();
                         let mut booms = Vec::new();
                         let mut vex_summons = Vec::new();
                         let mut trampling = Vec::new();
@@ -1264,6 +1267,19 @@ impl PlayPlan {
                                 e.mob.health = (e.mob.health - 1.0).max(0.0);
                                 if e.mob.health <= 0.0 {
                                     e.mob.death_time = 1;
+                                }
+                            }
+                            // `ElderGuardian.customServerAiStep`: раз в 1200
+                            // тиков игроки в 50 блоках получают усталость III.
+                            if species == Species::ElderGuardian
+                                && e.mob.alive()
+                                && (i64::from(e.mob.tick_count) + i64::from(id)).rem_euclid(1200)
+                                    == 0
+                            {
+                                for p in &watchers {
+                                    if mb::dist2(p.pos, e.mob.pos) <= 2500.0 {
+                                        elder_curses.push(Uuid::from_u128(p.uuid));
+                                    }
                                 }
                             }
                             if species == Species::Enderman
@@ -1917,6 +1933,7 @@ impl PlayPlan {
                             vibrations,
                             gift_poppies,
                             enderman_blocks,
+                            elder_curses,
                         )
                     })
                 };
@@ -1952,6 +1969,7 @@ impl PlayPlan {
                     vibrations.extend(part.12);
                     gift_poppies.extend(part.13);
                     enderman_blocks.extend(part.14);
+                    elder_curses.extend(part.15);
                 }
             });
         }
@@ -1994,6 +2012,33 @@ impl PlayPlan {
         }
         for (name, pos, vol, baby, source) in sounds {
             self.play_sound(None, &name, source, pos, vol, mob_pitch(baby));
+        }
+        // `ElderGuardian`: усталость III на 5 минут и вспышка у клиента.
+        if !elder_curses.is_empty()
+            && let Some(effect) = self
+                .survival
+                .effects
+                .get("minecraft:mining_fatigue")
+                .copied()
+        {
+            for uuid in elder_curses {
+                let _ = self.push_control(
+                    uuid,
+                    Control::Effect {
+                        effect: crate::survival::Effect::plain(effect, 2, 6000),
+                        force: false,
+                        command: false,
+                    },
+                );
+                self.send_to(
+                    uuid,
+                    play::game_event(
+                        self.ids.game_event,
+                        play::game_event::GUARDIAN_ELDER_EFFECT,
+                        1.0,
+                    ),
+                );
+            }
         }
         // `MobEffectUtil.addEffectToPlayersAround`: только выжившие и без
         // достаточно долгой тьмы (эффект короче 200 тиков — обновляем).
@@ -6106,6 +6151,9 @@ pub(super) fn mob_to_nbt(
             c.insert("Peek".into(), Tag::Byte(m.shulker_peek as i8));
             c.insert("Color".into(), Tag::Byte(m.shulker_color as i8));
         }
+        Species::Endermite => {
+            c.insert("Lifetime".into(), Tag::Int(m.endermite_life));
+        }
         _ => {}
     }
     if !m.effects.is_empty() {
@@ -6185,6 +6233,9 @@ pub(super) fn mob_from_nbt(
         m.shulker_attach = byte("AttachFace").unwrap_or(0).clamp(0, 5) as u8;
         m.shulker_peek = byte("Peek").unwrap_or(0).clamp(0, 100) as u8;
         m.shulker_color = byte("Color").unwrap_or(16) as u8;
+    }
+    if species == Species::Endermite {
+        m.endermite_life = int("Lifetime").unwrap_or(0).max(0);
     }
     if let Some(t) = int("EggLayTime") {
         m.egg_time = t;
@@ -7426,13 +7477,13 @@ impl PlayPlan {
     /// роста цели с поправкой на дальность, сила 1.6, разброс `14 − 4 × сложность`,
     /// урон `2 × сила лука + triangle(0.11 × сложность, 0.57425)`.
     fn mob_shoot(&self, id: i32, target: Uuid, power: f32) {
-        let Some(eye) = self
+        let Some((eye, species)) = self
             .sim()
             .mobs
             .lock()
             .unwrap()
             .get(&id)
-            .map(|e| e.mob.eye())
+            .map(|e| (e.mob.eye(), e.mob.species))
         else {
             return;
         };
@@ -7454,12 +7505,23 @@ impl PlayPlan {
         let triangle = f64::from(difficulty) * 0.11
             + 0.57425 * (rand::random::<f64>() - rand::random::<f64>());
         arrow.base_damage = f64::from(power) * 2.0 + triangle;
+        // `Stray.getArrow`: замедление на 30 секунд и вид `tipped_arrow`.
+        if species == Species::Stray {
+            if let Some(effect) = self.survival.effects.get("minecraft:slowness").copied() {
+                arrow.arrow_effect = Some((effect, 600));
+            }
+            arrow.entity = Some("minecraft:tipped_arrow");
+        }
         // `Pickup.DISALLOWED`: стрелу моба не подобрать.
         arrow.creative_only = true;
         self.launch(self.survival.arrow_entity_type, arrow);
         self.play_sound(
             None,
-            "minecraft:entity.skeleton.shoot",
+            if species == Species::Stray {
+                "minecraft:entity.stray.shoot"
+            } else {
+                "minecraft:entity.skeleton.shoot"
+            },
             crate::sounds::HOSTILE,
             from,
             1.0,
@@ -7636,18 +7698,38 @@ impl PlayPlan {
 
     /// `GuardianAttackGoal`: 1 урон (3 на сложной) после 80 тиков луча.
     fn mob_guardian_beam(&self, id: i32, target: Uuid) {
-        let from = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
-        let Some(from) = from else {
+        let Some((from, elder)) = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|e| (e.mob.pos, e.mob.species == Species::ElderGuardian))
+        else {
             return;
         };
-        let damage = if self.difficulty().id() == 3 {
+        // `GuardianAttackGoal`: 1, на сложной 3; древний страж добавляет 2.
+        let mut damage = if self.difficulty().id() == 3 {
             3.0
         } else {
             1.0
         };
+        if elder {
+            damage += 2.0;
+        }
         let _ = self.push_control(
             target,
-            Control::Hurt(damage, Cause::Mob("minecraft:guardian"), Some(from), 0.0, 0),
+            Control::Hurt(
+                damage,
+                Cause::Mob(if elder {
+                    "minecraft:elder_guardian"
+                } else {
+                    "minecraft:guardian"
+                }),
+                Some(from),
+                0.0,
+                0,
+            ),
         );
     }
 
@@ -7674,6 +7756,7 @@ impl PlayPlan {
         if species == Species::Creeper {
             return;
         }
+        let difficulty = self.difficulty().id();
         let mut damage = survival::mob_damage_for(self.difficulty(), attack);
         // `isInvulnerableTo` раньше счёта неуязвимости: незагрузившегося
         // клиента удар не задевает и `lastHurt` не меняет.
@@ -7729,6 +7812,39 @@ impl PlayPlan {
                     command: false,
                 },
             );
+        }
+        // `Husk.doHurtTarget`: голод на 140 тиков.
+        if species == Species::Husk
+            && let Some(id) = self.survival.effects.get("minecraft:hunger").copied()
+        {
+            let _ = self.push_control(
+                target,
+                Control::Effect {
+                    effect: crate::survival::Effect::plain(id, 0, 140),
+                    force: false,
+                    command: false,
+                },
+            );
+        }
+        // `CaveSpider.doHurtTarget`: яд 7 с на обычной, 15 с на сложной.
+        if species == Species::CaveSpider {
+            let duration = match difficulty {
+                2 => 140,
+                3 => 300,
+                _ => 0,
+            };
+            if duration > 0
+                && let Some(id) = self.survival.effects.get("minecraft:poison").copied()
+            {
+                let _ = self.push_control(
+                    target,
+                    Control::Effect {
+                        effect: crate::survival::Effect::plain(id, 0, duration),
+                        force: false,
+                        command: false,
+                    },
+                );
+            }
         }
         // `MagmaCube.doHurtTarget`: поджигает цель на 5 секунд.
         if species == Species::MagmaCube {

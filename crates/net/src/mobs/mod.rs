@@ -319,6 +319,12 @@ pub enum Species {
     Enderman,
     Ghast,
     Shulker,
+    Husk,
+    Stray,
+    CaveSpider,
+    Silverfish,
+    Endermite,
+    ElderGuardian,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -391,7 +397,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 48] = [
+const BUILTIN: [SpeciesInfo; 54] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1061,6 +1067,93 @@ const BUILTIN: [SpeciesInfo; 48] = [
             "minecraft:entities/shulker",
         )
     },
+    // `Husk`: зомби без солнечного ожога, удар накладывает голод.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.6, 1.95),
+        eye_height: 1.74,
+        speed: 0.23,
+        follow_range: 35.0,
+        attack_damage: 3.0,
+        armor: 2.0,
+        ..base(
+            "minecraft:husk",
+            "minecraft:entity.husk",
+            "minecraft:entities/husk",
+        )
+    },
+    // `Stray`: скелет, стреляющий стрелами замедления.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.6, 1.99),
+        eye_height: 1.74,
+        attack_damage: 2.0,
+        burns_in_sun: true,
+        ..base(
+            "minecraft:stray",
+            "minecraft:entity.stray",
+            "minecraft:entities/stray",
+        )
+    },
+    // `CaveSpider`: ядовитый паук, лазает по стенам.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.7, 0.5),
+        eye_height: 0.45,
+        max_health: 12.0,
+        speed: 0.3,
+        attack_damage: 2.0,
+        ..base(
+            "minecraft:cave_spider",
+            "minecraft:entity.spider",
+            "minecraft:entities/cave_spider",
+        )
+    },
+    // `Silverfish`: маленький монстр, будит сородичей в заражённых блоках.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.4, 0.3),
+        eye_height: 0.13,
+        max_health: 8.0,
+        speed: 0.25,
+        follow_range: 16.0,
+        attack_damage: 1.0,
+        ..base(
+            "minecraft:silverfish",
+            "minecraft:entity.silverfish",
+            "minecraft:entities/silverfish",
+        )
+    },
+    // `Endermite`: 8 HP, живёт 2400 тиков и исчезает.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.4, 0.3),
+        eye_height: 0.13,
+        max_health: 8.0,
+        speed: 0.25,
+        follow_range: 16.0,
+        attack_damage: 2.0,
+        ..base(
+            "minecraft:endermite",
+            "minecraft:entity.endermite",
+            "minecraft:entities/endermite",
+        )
+    },
+    // `ElderGuardian`: 80 HP, луч 60 тиков и проклятие усталости.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (1.9975, 1.9975),
+        eye_height: 0.99875,
+        max_health: 80.0,
+        speed: 0.3,
+        follow_range: 16.0,
+        attack_damage: 8.0,
+        ..base(
+            "minecraft:elder_guardian",
+            "minecraft:entity.elder_guardian",
+            "minecraft:entities/elder_guardian",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1100,7 +1193,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 48] = [
+    pub const ALL: [Species; 54] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1149,6 +1242,12 @@ impl Species {
         Species::Enderman,
         Species::Ghast,
         Species::Shulker,
+        Species::Husk,
+        Species::Stray,
+        Species::CaveSpider,
+        Species::Silverfish,
+        Species::Endermite,
+        Species::ElderGuardian,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1257,6 +1356,9 @@ impl Species {
     /// у монстров 5 (`Monster.xpReward`), у детёныша зомби ×2.5
     /// (`Zombie.getBaseExperienceReward`).
     pub fn xp(self, baby: bool, r: f64) -> i32 {
+        if self == Species::ElderGuardian {
+            return 10;
+        }
         if !self.is_monster() {
             1 + (r * 3.0).floor().min(2.0) as i32
         } else if baby {
@@ -1525,6 +1627,8 @@ pub struct Mob {
     pub shulker_peek_time: i32,
     /// `Shulker.teleportSomewhere` отложен до тика с миром.
     pub shulker_teleport: bool,
+    /// `Endermite.life`: тики жизни (2400 — исчезнуть).
+    pub endermite_life: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -1681,6 +1785,7 @@ impl Mob {
             shulker_attack_time: 0,
             shulker_peek_time: 0,
             shulker_teleport: false,
+            endermite_life: 0,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -2423,13 +2528,14 @@ fn navigation_for(species: Species) -> Navigation {
         | Species::Squid
         | Species::TropicalFish
         | Species::Pufferfish
-        | Species::Guardian => Navigation::water(false),
+        | Species::Guardian
+        | Species::ElderGuardian => Navigation::water(false),
         Species::Dolphin => Navigation::water(true),
         Species::Bat | Species::Phantom | Species::Ghast => Navigation::flying(),
         Species::Bee => Navigation::flying(),
         Species::Drowned => Navigation::amphibious(),
         Species::Axolotl => Navigation::amphibious(),
-        _ => Navigation::new(species == Species::Spider),
+        _ => Navigation::new(matches!(species, Species::Spider | Species::CaveSpider)),
     }
 }
 
@@ -2447,6 +2553,7 @@ pub fn walker(m: &Mob, w: &World, difficulty: u8, in_water: bool) -> path::Walke
             | Species::TropicalFish
             | Species::Pufferfish
             | Species::Guardian
+            | Species::ElderGuardian
     );
     path::Walker {
         pos: m.pos,
@@ -2848,7 +2955,13 @@ fn guardian_attack_tick(m: &mut Mob, seen: bool, d2: f64, target: u128) -> (bool
     if start {
         m.guardian_beam = true;
     }
-    let hit = m.guardian_attack_time >= 80;
+    // `ElderGuardian.getAttackDuration` — 60, у стража 80.
+    let duration = if m.species == Species::ElderGuardian {
+        60
+    } else {
+        80
+    };
+    let hit = m.guardian_attack_time >= duration;
     if hit {
         m.guardian_beam = false;
         m.guardian_attack_time = -10;
@@ -3221,7 +3334,7 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     if m.species == Species::Blaze {
         blaze_ai_step(m, s);
     }
-    if m.species == Species::Guardian {
+    if matches!(m.species, Species::Guardian | Species::ElderGuardian) {
         guardian_ai_step(m, s);
     }
     if m.species == Species::Shulker {
@@ -3339,6 +3452,15 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         return true;
     }
     m.tick_count = m.tick_count.wrapping_add(1);
+    // `Endermite.aiStep`: `Lifetime` растёт, на 2400 моб исчезает.
+    if m.species == Species::Endermite {
+        if !m.persistent {
+            m.endermite_life = m.endermite_life.saturating_add(1);
+        }
+        if m.endermite_life >= 2400 {
+            m.discard = true;
+        }
+    }
     m.invulnerable = m.invulnerable.saturating_sub(1);
     m.strike = None;
     m.touch_strikes.clear();
@@ -3405,7 +3527,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     m.horizontal_collision = blocked;
     m.jump = false;
     // `Spider.tick`: лезет, пока упёрся.
-    if m.species == Species::Spider {
+    if matches!(m.species, Species::Spider | Species::CaveSpider) {
         m.climbing = blocked;
     }
     if m.species.is_cube() {
@@ -5665,6 +5787,24 @@ mod tests {
         assert!(m.no_gravity);
         assert!(m.species.info().fire_immune);
         assert_eq!(m.shulker_color, 16);
+    }
+
+    /// Размеры, здоровье и солнечный ожог новых враждебных видов.
+    #[test]
+    fn new_hostile_variants_match_vanilla() {
+        for (species, size, health, burns) in [
+            (Species::Husk, (0.6, 1.95), 20.0, false),
+            (Species::Stray, (0.6, 1.99), 20.0, true),
+            (Species::CaveSpider, (0.7, 0.5), 12.0, false),
+            (Species::Silverfish, (0.4, 0.3), 8.0, false),
+            (Species::Endermite, (0.4, 0.3), 8.0, false),
+            (Species::ElderGuardian, (1.9975, 1.9975), 80.0, false),
+        ] {
+            assert_eq!(species.size(), size, "{species:?}");
+            assert_eq!(species.max_health(), health, "{species:?}");
+            assert_eq!(species.burns_in_sun(), burns, "{species:?}");
+        }
+        assert_eq!(Species::ElderGuardian.xp(false, 0.0), 10);
     }
 
     #[test]

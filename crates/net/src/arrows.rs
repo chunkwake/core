@@ -114,6 +114,8 @@ pub struct Arrow {
     pub has_been_shot: bool,
     /// `ShulkerBullet.finalTarget`: игрок, за которым снаряд летит.
     pub homing: Option<uuid::Uuid>,
+    /// `tipped_arrow` моба: эффект при попадании `(id, тики)`.
+    pub arrow_effect: Option<(i32, i32)>,
 }
 
 impl Arrow {
@@ -187,6 +189,7 @@ impl Arrow {
             entity: None,
             pickup_item: None,
             homing: None,
+            arrow_effect: None,
             owner_block: None,
             has_been_shot: false,
         }

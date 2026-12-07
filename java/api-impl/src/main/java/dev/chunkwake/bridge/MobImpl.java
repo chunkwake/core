@@ -96,6 +96,12 @@ final class MobImpl {
         "enderman",
         "ghast",
         "shulker",
+        "husk",
+        "stray",
+        "cave_spider",
+        "silverfish",
+        "endermite",
+        "elder_guardian",
     };
 
     /** Вид для {@link EntityType}; {@code null} — такого моба сервер не умеет. */

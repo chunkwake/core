@@ -1635,7 +1635,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
-        Species::Zombie | Species::ZombieVillager | Species::Drowned => {
+        Species::Zombie | Species::ZombieVillager | Species::Drowned | Species::Husk => {
             let float = if species == Species::Drowned {
                 vec![(0, Goal::Float)]
             } else {
@@ -1673,7 +1673,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         }
         // `AvoidEntityGoal` от волков (3) пропущен; лук в руке всегда, так что
         // вместо ближнего боя — `RangedBowAttackGoal`.
-        Species::Skeleton => {
+        Species::Skeleton | Species::Stray => {
             return (
                 Selector::new(vec![
                     (2, Goal::RestrictSun),
@@ -1693,7 +1693,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             );
         }
         // `AvoidEntityGoal` от броненосцев (2) пропущен.
-        Species::Spider => {
+        Species::Spider | Species::CaveSpider => {
             let mut attack = Melee::new(1.0, false);
             attack.follow = true;
             attack.spider = true;
@@ -1859,7 +1859,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         }
         // Летучая мышь и пчела: движение отдельной строкой.
         // `Guardian`: `RandomSwimGoal` и преследование цели; луча пока нет.
-        Species::Guardian => {
+        Species::Guardian | Species::ElderGuardian => {
             return (
                 Selector::new(vec![
                     (
@@ -1876,6 +1876,20 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     around(7),
                 ]),
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
+        // `Silverfish`/`Endermite`: ближний бой и обычная прогулка; пробуждение
+        // сородичей из заражённых блоков пока не реализовано.
+        Species::Silverfish | Species::Endermite => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
+                    stroll_at(4, 1.0),
+                    look(6, 8.0),
+                    around(6),
+                ]),
+                Selector::new(vec![hurt_by(1, false), nearest(2, false)]),
             );
         }
         Species::Bat | Species::Bee => {
