@@ -331,6 +331,8 @@ pub enum Species {
     Bogged,
     Breeze,
     Creaking,
+    Giant,
+    ZombieHorse,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -403,7 +405,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 60] = [
+const BUILTIN: [SpeciesInfo; 62] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1253,6 +1255,37 @@ const BUILTIN: [SpeciesInfo; 60] = [
             "minecraft:entities/creaking",
         )
     },
+    // `Giant`: 100 HP, 3.6×12, без целей и ИИ — только стоит и получает урон.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (3.6, 12.0),
+        eye_height: 10.44,
+        max_health: 100.0,
+        speed: 0.5,
+        follow_range: 16.0,
+        attack_damage: 50.0,
+        ambient: false,
+        ..base(
+            "minecraft:giant",
+            "minecraft:entity.zombie",
+            "minecraft:entities/giant",
+        )
+    },
+    // `ZombieHorse`: 25 HP, 1.396×1.6, мирная лошадь-зомби.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (1.396_484_4, 1.6),
+        eye_height: 1.52,
+        max_health: 25.0,
+        speed: 0.175,
+        follow_range: 16.0,
+        panic_speed: 1.2,
+        ..base(
+            "minecraft:zombie_horse",
+            "minecraft:entity.zombie_horse",
+            "minecraft:entities/zombie_horse",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1292,7 +1325,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 60] = [
+    pub const ALL: [Species; 62] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1353,6 +1386,8 @@ impl Species {
         Species::Bogged,
         Species::Breeze,
         Species::Creaking,
+        Species::Giant,
+        Species::ZombieHorse,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -5964,6 +5999,8 @@ mod tests {
             (Species::Bogged, (0.6, 1.99), 16.0, true),
             (Species::Breeze, (0.6, 1.77), 30.0, false),
             (Species::Creaking, (0.9, 2.7), 1.0, false),
+            (Species::Giant, (3.6, 12.0), 100.0, false),
+            (Species::ZombieHorse, (1.396_484_4, 1.6), 25.0, false),
         ] {
             assert_eq!(species.size(), size, "{species:?}");
             assert_eq!(species.max_health(), health, "{species:?}");

@@ -1673,6 +1673,20 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
+        // `Giant` не имеет целей ИИ — только стоит.
+        Species::Giant => return (Selector::default(), Selector::default()),
+        // `ZombieHorse`: мирная лошадь без наездника.
+        Species::ZombieHorse => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    stroll_at(4, 1.0),
+                    look(6, 8.0),
+                    around(6),
+                ]),
+                Selector::default(),
+            );
+        }
         // `Ghast`: полёт и большие огненные шары; движение — `FlyingMoveControl`.
         Species::Ghast => {
             return (
