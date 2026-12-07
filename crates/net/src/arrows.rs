@@ -44,6 +44,8 @@ pub enum ThrownKind {
     Experience,
     /// `SmallFireball` из раздатчика (огненный заряд): ускоряется вперёд.
     SmallFireball,
+    /// `LargeFireball` гаста: ускоряется и взрывается.
+    LargeFireball,
     /// `WindCharge`: без гравитации и трения, взрыв-порыв при попадании.
     WindCharge,
 }
@@ -134,6 +136,7 @@ impl Arrow {
             Some(ThrownKind::Lingering) => "minecraft:lingering_potion",
             Some(ThrownKind::Experience) => "minecraft:experience_bottle",
             Some(ThrownKind::SmallFireball) => "minecraft:small_fireball",
+            Some(ThrownKind::LargeFireball) => "minecraft:fireball",
             Some(ThrownKind::WindCharge) => "minecraft:wind_charge",
             None => "minecraft:arrow",
         }
@@ -486,7 +489,10 @@ pub fn step_frames(
         return hits;
     }
     let liquid = water(a.pos.map(|c| c.floor() as i32));
-    if a.thrown_kind == Some(ThrownKind::SmallFireball) {
+    if matches!(
+        a.thrown_kind,
+        Some(ThrownKind::SmallFireball | ThrownKind::LargeFireball)
+    ) {
         // `AbstractHurtingProjectile.applyInertia`: разгон к текущему
         // направлению (0.1) и трение 0.95 (в воде 0.8).
         let l = len(a.vel).max(1e-9);
@@ -864,6 +870,25 @@ mod tests {
         assert_eq!(a.vel[1], 0.0);
         assert_eq!(a.pos[1], 64.0);
         assert!(a.pos[0] > 0.0);
+    }
+
+    #[test]
+    fn large_fireball_accelerates_without_gravity() {
+        let mut a = fireball(ThrownKind::LargeFireball);
+        assert_eq!(a.entity_name(), "minecraft:fireball");
+        let hits = step(
+            &mut a,
+            &[],
+            &[],
+            |_, _| true,
+            |_| false,
+            |_| false,
+            |_, to| to,
+        );
+        assert!(hits.is_empty());
+        assert!((a.vel[0] - 1.045).abs() < 1e-6, "{:?}", a.vel);
+        assert_eq!(a.vel[1], 0.0);
+        assert_eq!(a.pos[1], 64.0);
     }
 
     #[test]

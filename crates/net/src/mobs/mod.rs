@@ -317,6 +317,7 @@ pub enum Species {
     Guardian,
     ZombifiedPiglin,
     Enderman,
+    Ghast,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -389,7 +390,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 46] = [
+const BUILTIN: [SpeciesInfo; 47] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1030,6 +1031,21 @@ const BUILTIN: [SpeciesInfo; 46] = [
             "minecraft:entities/enderman",
         )
     },
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (4.0, 4.0),
+        eye_height: 2.5,
+        max_health: 10.0,
+        speed: 0.2,
+        follow_range: 100.0,
+        fire_immune: true,
+        volume: 5.0,
+        ..base(
+            "minecraft:ghast",
+            "minecraft:entity.ghast",
+            "minecraft:entities/ghast",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1069,7 +1085,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 46] = [
+    pub const ALL: [Species; 47] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1116,6 +1132,7 @@ impl Species {
         Species::Guardian,
         Species::ZombifiedPiglin,
         Species::Enderman,
+        Species::Ghast,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1475,6 +1492,11 @@ pub struct Mob {
     pub enderman_teleport: bool,
     /// `Enderman.DATA_CARRY_STATE`: ID состояния несомого блока.
     pub carried_block: Option<i32>,
+    /// `Ghast.GhastShootFireballGoal.chargeTime`: −40 после выстрела,
+    /// 0..20 — заряд.
+    pub ghast_charge: i32,
+    /// `Ghast.DATA_IS_CHARGING`: `chargeTime > 10`.
+    pub ghast_charging: bool,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -1610,7 +1632,8 @@ impl Mob {
             horizontal_collision: false,
             tamed: false,
             owner: None,
-            no_gravity: false,
+            // `Ghast` — `FlyingMob`: висит в воздухе и не падает.
+            no_gravity: species == Species::Ghast,
             weather_state: WeatherState::Unaffected,
             next_weather_age: -1,
             ticks: 0,
@@ -1622,6 +1645,8 @@ impl Mob {
             blaze_charged: false,
             enderman_teleport: false,
             carried_block: None,
+            ghast_charge: 0,
+            ghast_charging: false,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -2366,7 +2391,7 @@ fn navigation_for(species: Species) -> Navigation {
         | Species::Pufferfish
         | Species::Guardian => Navigation::water(false),
         Species::Dolphin => Navigation::water(true),
-        Species::Bat | Species::Phantom => Navigation::flying(),
+        Species::Bat | Species::Phantom | Species::Ghast => Navigation::flying(),
         Species::Bee => Navigation::flying(),
         Species::Drowned => Navigation::amphibious(),
         Species::Axolotl => Navigation::amphibious(),
@@ -3069,6 +3094,33 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     if m.species == Species::EnderDragon {
         dragon_ai_step(m, s);
         return;
+    }
+    // `Ghast.GhastShootFireballGoal`: заряд растёт, пока цель ближе 64
+    // блоков и видна; на 10 — звук, на 20 — шар и `chargeTime = -40`.
+    if m.species == Species::Ghast {
+        let target = m
+            .target
+            .and_then(|t| s.prey.iter().find(|p| p.uuid == t))
+            .copied();
+        let visible = target.is_some_and(|p| {
+            dist2(p.pos, m.pos) < 64.0 * 64.0
+                && (s.sight)([m.pos[0], m.pos[1] + m.size().1 * 0.5, m.pos[2]], p.eye())
+        });
+        if visible {
+            m.ghast_charge += 1;
+            if m.ghast_charge == 10 {
+                m.out.push(goals::Out::GhastWarn);
+            }
+            if m.ghast_charge == 20 {
+                if let Some(p) = target {
+                    m.out.push(goals::Out::GhastFireball { target: p.uuid });
+                }
+                m.ghast_charge = -40;
+            }
+        } else if m.ghast_charge > 0 {
+            m.ghast_charge -= 1;
+        }
+        m.ghast_charging = m.ghast_charge > 10;
     }
     let mut goals = std::mem::take(&mut m.goals);
     let mut targets = std::mem::take(&mut m.targets);
@@ -5490,6 +5542,19 @@ mod tests {
         assert!(!blaze_attack_tick(&mut m, false, far));
         m.blaze_time = 1;
         assert!(!blaze_attack_tick(&mut m, true, 2.0));
+    }
+
+    /// `Ghast`: 4×4, 10 HP, без гравитации, дальность цели 100.
+    #[test]
+    fn ghast_is_a_flying_nether_monster() {
+        let m = Mob::new(Species::Ghast, [0.5, 64.0, 0.5], 1);
+        assert_eq!(m.size(), (4.0, 4.0));
+        assert_eq!(m.max_health(), 10.0);
+        assert_eq!(m.species.eye_height(), 2.5);
+        assert_eq!(m.species.category(), Category::Monster);
+        assert_eq!(m.species.follow_range(), 100.0);
+        assert!(m.no_gravity);
+        assert!(m.species.info().fire_immune);
     }
 
     #[test]

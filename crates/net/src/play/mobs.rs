@@ -101,6 +101,8 @@ struct MobMeta {
     tame_flags: u8,
     /// `Enderman.DATA_CARRY_STATE`.
     carried_block: Option<i32>,
+    /// `Ghast.DATA_IS_CHARGING`.
+    ghast_charging: bool,
 }
 
 impl Default for MobMeta {
@@ -124,6 +126,7 @@ impl Default for MobMeta {
             guardian_target: 0,
             tame_flags: 0,
             carried_block: None,
+            ghast_charging: false,
         }
     }
 }
@@ -148,6 +151,7 @@ impl MobMeta {
             guardian_target: m.guardian_target_id,
             tame_flags: u8::from(m.sitting) | (u8::from(m.tamed) << 2),
             carried_block: m.carried_block,
+            ghast_charging: m.ghast_charging,
         }
     }
 
@@ -231,6 +235,10 @@ impl MobMeta {
             // `Enderman.DATA_CARRY_STATE`: 16 после полей `Mob`.
             Species::Enderman if old.is_none_or(|m| m.carried_block != self.carried_block) => {
                 out.push((16, Meta::OptBlockState(self.carried_block)));
+            }
+            // `Ghast.DATA_IS_CHARGING`: 16 после полей `Mob`.
+            Species::Ghast if old.is_none_or(|m| m.ghast_charging != self.ghast_charging) => {
+                out.push((16, Meta::Bool(self.ghast_charging)));
             }
             _ => {}
         }
@@ -5478,6 +5486,23 @@ impl PlayPlan {
                 Out::BlazeFireball { target } => {
                     self.mob_blaze_fireball(id, Uuid::from_u128(target))
                 }
+                Out::GhastWarn => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        let at = [
+                            pos[0].floor() as i32,
+                            pos[1].floor() as i32,
+                            pos[2].floor() as i32,
+                        ];
+                        self.hub.send(
+                            None,
+                            play::level_event(self.ids.level_event, 1015, at, 0, false),
+                        );
+                    }
+                }
+                Out::GhastFireball { target } => {
+                    self.mob_ghast_fireball(id, Uuid::from_u128(target))
+                }
                 Out::GuardianTarget { target } => {
                     self.mob_guardian_target(id, target.map(Uuid::from_u128))
                 }
@@ -7388,6 +7413,53 @@ impl PlayPlan {
         self.hub.send(
             None,
             play::level_event(self.ids.level_event, 1018, at, 0, false),
+        );
+    }
+
+    /// `Ghast.GhastShootFireballGoal`: большой огненный шар из точки
+    /// `ghast + view · 4` по направлению к середине цели, событие `1016`.
+    fn mob_ghast_fireball(&self, id: i32, target: Uuid) {
+        let Some((yaw, pitch, uuid, pos, height)) =
+            self.sim().mobs.lock().unwrap().get(&id).map(|e| {
+                let m = &e.mob;
+                (m.yaw, m.pitch, m.uuid, m.pos, m.size().1)
+            })
+        else {
+            return;
+        };
+        let Some(feet) = self.hub.players.lock().unwrap().get(&target).map(|p| p.pos) else {
+            return;
+        };
+        let view = crate::arrows::aim(f64::from(yaw), f64::from(pitch), 0.0);
+        let from = [
+            pos[0] + view[0] * 4.0,
+            pos[1] + height * 0.5 + 0.5,
+            pos[2] + view[2] * 4.0,
+        ];
+        let dx = feet[0] - from[0];
+        let dy = feet[1] + mb::PLAYER_SIZE.1 / 2.0 - from[1];
+        let dz = feet[2] - from[2];
+        let len = (dx * dx + dy * dy + dz * dz).max(1e-9).sqrt();
+        let vel = [dx / len * 0.1, dy / len * 0.1, dz / len * 0.1];
+        let mut arrow = crate::arrows::Arrow::flight(from, vel, false);
+        arrow.thrown_kind = Some(crate::arrows::ThrownKind::LargeFireball);
+        arrow.owner = Some(Uuid::from_u128(uuid));
+        arrow.creative_only = true;
+        let ty = self
+            .survival
+            .entity_types
+            .get("minecraft:fireball")
+            .copied()
+            .unwrap_or(self.survival.arrow_entity_type);
+        self.launch(ty, arrow);
+        let at = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        self.hub.send(
+            None,
+            play::level_event(self.ids.level_event, 1016, at, 0, false),
         );
     }
 

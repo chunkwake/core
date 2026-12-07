@@ -94,6 +94,7 @@ final class MobImpl {
         "guardian",
         "zombified_piglin",
         "enderman",
+        "ghast",
     };
 
     /** Вид для {@link EntityType}; {@code null} — такого моба сервер не умеет. */

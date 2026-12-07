@@ -54,6 +54,10 @@ pub enum Out {
     Shoot { target: u128, power: f32 },
     /// `BlazeAttackGoal`: малый огненный шар в цель.
     BlazeFireball { target: u128 },
+    /// `Ghast.GhastShootFireballGoal`: звук `entity.ghast.warn` (1015).
+    GhastWarn,
+    /// `Ghast.GhastShootFireballGoal`: большой огненный шар в цель.
+    GhastFireball { target: u128 },
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.
@@ -1591,6 +1595,18 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     .collect(),
                 ),
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
+        // `Ghast`: полёт и большие огненные шары; движение — `FlyingMoveControl`.
+        Species::Ghast => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    stroll_at(4, 1.0),
+                    look(5, 8.0),
+                    around(6),
+                ]),
+                Selector::new(vec![nearest(1, false)]),
             );
         }
         // `Warden`: обычный ближний бой; звуки/тьма пока без отдельной логики.

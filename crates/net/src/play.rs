@@ -10795,7 +10795,9 @@ impl PlayPlan {
                                 if matches!(
                                     a.thrown_kind,
                                     Some(
-                                        ar::ThrownKind::SmallFireball | ar::ThrownKind::WindCharge
+                                        ar::ThrownKind::SmallFireball
+                                            | ar::ThrownKind::LargeFireball
+                                            | ar::ThrownKind::WindCharge
                                     )
                                 ) {
                                     let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
@@ -10821,6 +10823,7 @@ impl PlayPlan {
                                         a.thrown_kind,
                                         Some(
                                             ar::ThrownKind::SmallFireball
+                                                | ar::ThrownKind::LargeFireball
                                                 | ar::ThrownKind::WindCharge
                                         )
                                     ) {
@@ -10859,6 +10862,7 @@ impl PlayPlan {
                                         a.thrown_kind,
                                         Some(
                                             ar::ThrownKind::SmallFireball
+                                                | ar::ThrownKind::LargeFireball
                                                 | ar::ThrownKind::WindCharge
                                         )
                                     ) {
@@ -11040,7 +11044,9 @@ impl PlayPlan {
                     );
                 }
                 // Разобраны отдельно: урон/поджог/порыв, а не «снаряд разбился».
-                ar::ThrownKind::SmallFireball | ar::ThrownKind::WindCharge => {}
+                ar::ThrownKind::SmallFireball
+                | ar::ThrownKind::LargeFireball
+                | ar::ThrownKind::WindCharge => {}
             }
         }
         for (kind, pos, owner) in special_blocks {
@@ -11049,6 +11055,7 @@ impl PlayPlan {
                     // `SmallFireball.onHitBlock`: огонь в соседней пустой клетке.
                     self.ignite_at(pos.map(|c| c.floor() as i32), 0);
                 }
+                ar::ThrownKind::LargeFireball => self.explode_fireball(pos),
                 ar::ThrownKind::WindCharge => self.wind_burst(pos, owner),
                 _ => {}
             }
@@ -15001,6 +15008,48 @@ impl PlayPlan {
             .find(|p| p.entry.uuid.as_u128() == target)
             .map(|p| p.entry.uuid);
         match kind {
+            K::LargeFireball => {
+                // `LargeFireball.onHit`: 6 урона и 5 с огня цели, затем
+                // взрыв мощностью 1 (`ExplosionInteraction.MOB`, с огнём).
+                if let Some(uuid) = player {
+                    self.push_control(uuid, Control::Hurt(6.0, Cause::Fireball, Some(pos), 0.0, 0));
+                    self.push_control(uuid, Control::Ignite(100));
+                } else {
+                    let mut animation = None;
+                    {
+                        let mut mobs = self.sim().mobs.lock().unwrap();
+                        if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == target) {
+                            let uuid = e.mob.uuid;
+                            if crate::mobs::hurt(
+                                &mut e.mob,
+                                6.0,
+                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128())),
+                                0.0,
+                            )
+                            .is_some()
+                            {
+                                e.environment.burning = e.environment.burning.max(100);
+                                animation = Some(uuid);
+                            }
+                        }
+                    }
+                    if let Some(uuid) = animation {
+                        let id = self
+                            .sim()
+                            .mobs
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|(_, e)| e.mob.uuid == uuid)
+                            .map(|(&id, _)| id);
+                        if let Some(id) = id {
+                            self.hub
+                                .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                        }
+                    }
+                }
+                self.explode_fireball(pos);
+            }
             K::SmallFireball => {
                 if let Some(uuid) = player {
                     self.push_control(uuid, Control::Hurt(5.0, Cause::Fireball, Some(pos), 0.0, 0));
@@ -15300,6 +15349,23 @@ impl PlayPlan {
             false,
             None,
             Some(species),
+            true,
+            None,
+            None,
+            None,
+        );
+    }
+
+    /// `LargeFireball`: взрыв мощностью 1 с огнём; блоки — только при
+    /// `mob_griefing` (`ExplosionInteraction.MOB`).
+    pub(super) fn explode_fireball(&self, center: [f64; 3]) {
+        self.explode_full(
+            center,
+            1.0,
+            false,
+            true,
+            None,
+            Some("minecraft:fireball"),
             true,
             None,
             None,
