@@ -1087,6 +1087,42 @@ impl PlayPlan {
                             {
                                 vibrations.push((e.mob.pos, "minecraft:flap"));
                             }
+                            if e.mob.enderman_teleport {
+                                e.mob.enderman_teleport = false;
+                                let mut spot = None;
+                                for _ in 0..16 {
+                                    let x = e.mob.pos[0]
+                                        + (rand::random::<f64>() - rand::random::<f64>()) * 32.0;
+                                    let y = e.mob.pos[1]
+                                        + (rand::random::<f64>() - rand::random::<f64>()) * 8.0;
+                                    let z = e.mob.pos[2]
+                                        + (rand::random::<f64>() - rand::random::<f64>()) * 32.0;
+                                    let p = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
+                                    let air = |q: [i32; 3]| {
+                                        w.block(q)
+                                            .is_some_and(|s| self.state_name(s).ends_with(":air"))
+                                    };
+                                    let floor = [p[0], p[1] - 1, p[2]];
+                                    if air(p)
+                                        && air([p[0], p[1] + 1, p[2]])
+                                        && air([p[0], p[1] + 2, p[2]])
+                                        && w.block(floor)
+                                            .is_some_and(|s| self.survival.placement.sturdy(s, 1))
+                                    {
+                                        spot = Some([
+                                            f64::from(p[0]) + 0.5,
+                                            f64::from(p[1]),
+                                            f64::from(p[2]) + 0.5,
+                                        ]);
+                                        break;
+                                    }
+                                }
+                                if let Some(pos) = spot {
+                                    e.mob.pos = pos;
+                                    e.mob.vel = [0.0; 3];
+                                    e.mob.on_ground = true;
+                                }
+                            }
                             let sight = |a: [f64; 3], b: [f64; 3]| self.clear_line(w, a, b);
                             let jump_boost = jump_boost_id.and_then(|id| {
                                 e.mob

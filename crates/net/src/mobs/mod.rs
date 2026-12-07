@@ -316,6 +316,7 @@ pub enum Species {
     MagmaCube,
     Guardian,
     ZombifiedPiglin,
+    Enderman,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -388,7 +389,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 45] = [
+const BUILTIN: [SpeciesInfo; 46] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1014,6 +1015,21 @@ const BUILTIN: [SpeciesInfo; 45] = [
             "minecraft:entities/zombified_piglin",
         )
     },
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.6, 2.9),
+        eye_height: 2.55,
+        max_health: 40.0,
+        speed: 0.3,
+        follow_range: 64.0,
+        attack_damage: 7.0,
+        step_height: 1.0,
+        ..base(
+            "minecraft:enderman",
+            "minecraft:entity.enderman",
+            "minecraft:entities/enderman",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1053,7 +1069,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 45] = [
+    pub const ALL: [Species; 46] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1099,6 +1115,7 @@ impl Species {
         Species::MagmaCube,
         Species::Guardian,
         Species::ZombifiedPiglin,
+        Species::Enderman,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1454,6 +1471,8 @@ pub struct Mob {
     pub blaze_time: i32,
     pub blaze_last_seen: i32,
     pub blaze_charged: bool,
+    /// `Enderman`: после урона нужно телепортироваться.
+    pub enderman_teleport: bool,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -1599,6 +1618,7 @@ impl Mob {
             blaze_time: 0,
             blaze_last_seen: 0,
             blaze_charged: false,
+            enderman_teleport: false,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -3392,6 +3412,9 @@ pub fn hurt(m: &mut Mob, amount: f32, src: Source, knockback_power: f64) -> Opti
     };
     m.last_damage = amount;
     m.health = (m.health - dealt).max(0.0);
+    if m.species == Species::Enderman && dealt > 0.0 {
+        m.enderman_teleport = true;
+    }
     m.no_action = 0;
     m.last_damage_source = Some((m.tick_count, src.from.is_some()));
     if let Some(a) = src.attacker {

@@ -1750,6 +1750,19 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true)]),
             );
         }
+        // `Enderman`: нейтрален, пока его не ударят; отдельной цели по
+        // взгляду пока нет.
+        Species::Enderman => {
+            return (
+                Selector::new(vec![
+                    (3, Goal::Melee(Box::new(Melee::new(1.0, true)))),
+                    stroll_at(5, 1.0),
+                    look(6, 8.0),
+                    around(6),
+                ]),
+                Selector::new(vec![hurt_by(1, true)]),
+            );
+        }
         // Аксолотль: вода/суша (`AmphibiousPathNavigation`), охота на
         // `#minecraft:axolotl_hunt_targets` (`MeleeAttack(20)`, урон 2) и
         // случайное плавание.

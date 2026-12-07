@@ -93,6 +93,7 @@ final class MobImpl {
         "magma_cube",
         "guardian",
         "zombified_piglin",
+        "enderman",
     };
 
     /** Вид для {@link EntityType}; {@code null} — такого моба сервер не умеет. */

@@ -26,6 +26,7 @@ final class MobSpeciesTest {
         assertEquals("tropical_fish", MobImpl.species(EntityType.TROPICAL_FISH));
         assertEquals("pufferfish", MobImpl.species(EntityType.PUFFERFISH));
         assertEquals("axolotl", MobImpl.species(EntityType.AXOLOTL));
+        assertEquals("enderman", MobImpl.species(EntityType.ENDERMAN));
         assertEquals("wolf", MobImpl.species(Wolf.class));
     }
 
