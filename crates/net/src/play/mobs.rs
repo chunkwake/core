@@ -2304,6 +2304,7 @@ impl PlayPlan {
             }
         }
         self.tick_zombie_villager_cures();
+        self.tick_hoglin_zombification();
         self.tick_witch_heals();
     }
 
@@ -2336,6 +2337,44 @@ impl PlayPlan {
         }
         for (id, m) in cured {
             self.finish_zombie_villager_conversion(id, &m);
+        }
+    }
+
+    /// `Hoglin.aiStep` → `finishConversion`: 300 секунд вне Ада превращают
+    /// хоглина в зоглина.
+    fn tick_hoglin_zombification(&self) {
+        let nether = self.active_dim().environment() == DynamicEnvironment::Nether;
+        let mut converted = Vec::new();
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            for (&id, e) in mobs.iter_mut() {
+                if e.mob.species != Species::Hoglin || !e.mob.alive() {
+                    continue;
+                }
+                if nether {
+                    e.mob.hoglin_overworld_time = 0;
+                    continue;
+                }
+                e.mob.hoglin_overworld_time = e.mob.hoglin_overworld_time.saturating_add(1);
+                if e.mob.hoglin_overworld_time >= 6000 {
+                    converted.push((id, e.mob.pos, e.mob.yaw));
+                }
+            }
+            for (id, _, _) in &converted {
+                mobs.remove(id);
+            }
+        }
+        for (id, pos, yaw) in converted {
+            self.hub.remove_tracked(&[id]);
+            self.spawn_mob(Species::Zoglin, pos, yaw, false, Some("CONVERSION"));
+            self.play_sound(
+                None,
+                "minecraft:entity.hoglin.converted_to_zombified",
+                crate::sounds::HOSTILE,
+                pos,
+                1.0,
+                1.0,
+            );
         }
     }
 
@@ -6154,6 +6193,9 @@ pub(super) fn mob_to_nbt(
         Species::Endermite => {
             c.insert("Lifetime".into(), Tag::Int(m.endermite_life));
         }
+        Species::Hoglin => {
+            c.insert("TimeInOverworld".into(), Tag::Int(m.hoglin_overworld_time));
+        }
         _ => {}
     }
     if !m.effects.is_empty() {
@@ -6236,6 +6278,9 @@ pub(super) fn mob_from_nbt(
     }
     if species == Species::Endermite {
         m.endermite_life = int("Lifetime").unwrap_or(0).max(0);
+    }
+    if species == Species::Hoglin {
+        m.hoglin_overworld_time = int("TimeInOverworld").unwrap_or(0).max(0);
     }
     if let Some(t) = int("EggLayTime") {
         m.egg_time = t;
@@ -7505,10 +7550,15 @@ impl PlayPlan {
         let triangle = f64::from(difficulty) * 0.11
             + 0.57425 * (rand::random::<f64>() - rand::random::<f64>());
         arrow.base_damage = f64::from(power) * 2.0 + triangle;
-        // `Stray.getArrow`: замедление на 30 секунд и вид `tipped_arrow`.
-        if species == Species::Stray {
-            if let Some(effect) = self.survival.effects.get("minecraft:slowness").copied() {
-                arrow.arrow_effect = Some((effect, 600));
+        // `Stray.getArrow`/`Bogged.getArrow`: замедление 30 с или яд 5 с.
+        let tipped = match species {
+            Species::Stray => Some(("minecraft:slowness", 600)),
+            Species::Bogged => Some(("minecraft:poison", 100)),
+            _ => None,
+        };
+        if let Some((name, duration)) = tipped {
+            if let Some(effect) = self.survival.effects.get(name).copied() {
+                arrow.arrow_effect = Some((effect, duration));
             }
             arrow.entity = Some("minecraft:tipped_arrow");
         }
@@ -7517,10 +7567,10 @@ impl PlayPlan {
         self.launch(self.survival.arrow_entity_type, arrow);
         self.play_sound(
             None,
-            if species == Species::Stray {
-                "minecraft:entity.stray.shoot"
-            } else {
-                "minecraft:entity.skeleton.shoot"
+            match species {
+                Species::Stray => "minecraft:entity.stray.shoot",
+                Species::Bogged => "minecraft:entity.bogged.shoot",
+                _ => "minecraft:entity.skeleton.shoot",
             },
             crate::sounds::HOSTILE,
             from,

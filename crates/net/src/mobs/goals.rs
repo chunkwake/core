@@ -1606,6 +1606,36 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
+        // `Hoglin`: ближний бой; в Верхнем мире превращается в зоглина.
+        Species::Hoglin => {
+            let mut attack = Melee::new(1.0, true);
+            attack.follow = true;
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    (3, Goal::Melee(Box::new(attack))),
+                    stroll_at(5, 1.0),
+                    look(6, 8.0),
+                    around(6),
+                ]),
+                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
+        // `Zoglin`/`PiglinBrute`: ближний бой с игроком.
+        Species::Zoglin | Species::PiglinBrute => {
+            let mut attack = Melee::new(1.0, true);
+            attack.follow = true;
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    (3, Goal::Melee(Box::new(attack))),
+                    stroll_at(5, 1.0),
+                    look(6, 8.0),
+                    around(6),
+                ]),
+                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
         // `Ghast`: полёт и большие огненные шары; движение — `FlyingMoveControl`.
         Species::Ghast => {
             return (
@@ -1673,7 +1703,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         }
         // `AvoidEntityGoal` от волков (3) пропущен; лук в руке всегда, так что
         // вместо ближнего боя — `RangedBowAttackGoal`.
-        Species::Skeleton | Species::Stray => {
+        Species::Skeleton | Species::Stray | Species::Bogged => {
             return (
                 Selector::new(vec![
                     (2, Goal::RestrictSun),

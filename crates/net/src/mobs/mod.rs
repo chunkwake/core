@@ -325,6 +325,10 @@ pub enum Species {
     Silverfish,
     Endermite,
     ElderGuardian,
+    Hoglin,
+    Zoglin,
+    PiglinBrute,
+    Bogged,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -397,7 +401,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 54] = [
+const BUILTIN: [SpeciesInfo; 58] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1154,6 +1158,67 @@ const BUILTIN: [SpeciesInfo; 54] = [
             "minecraft:entities/elder_guardian",
         )
     },
+    // `Hoglin`: 40 HP, атакует игроков; в Верхнем мире через 5 минут
+    // превращается в зоглина.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (1.3964844, 1.4),
+        eye_height: 1.19,
+        max_health: 40.0,
+        speed: 0.3,
+        follow_range: 16.0,
+        attack_damage: 6.0,
+        ..base(
+            "minecraft:hoglin",
+            "minecraft:entity.hoglin",
+            "minecraft:entities/hoglin",
+        )
+    },
+    // `Zoglin`: 40 HP, огнеупорный, атакует игроков.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (1.3964844, 1.4),
+        eye_height: 1.19,
+        max_health: 40.0,
+        speed: 0.3,
+        follow_range: 16.0,
+        attack_damage: 6.0,
+        fire_immune: true,
+        ..base(
+            "minecraft:zoglin",
+            "minecraft:entity.zoglin",
+            "minecraft:entities/zoglin",
+        )
+    },
+    // `PiglinBrute`: 50 HP, 0.35, урон 7, дальность 12.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.6, 1.95),
+        eye_height: 1.79,
+        max_health: 50.0,
+        speed: 0.35,
+        follow_range: 12.0,
+        attack_damage: 7.0,
+        ..base(
+            "minecraft:piglin_brute",
+            "minecraft:entity.piglin_brute",
+            "minecraft:entities/piglin_brute",
+        )
+    },
+    // `Bogged`: 16 HP, скелет с отравленными стрелами.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.6, 1.99),
+        eye_height: 1.74,
+        max_health: 16.0,
+        attack_damage: 2.0,
+        burns_in_sun: true,
+        ..base(
+            "minecraft:bogged",
+            "minecraft:entity.bogged",
+            "minecraft:entities/bogged",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1193,7 +1258,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 54] = [
+    pub const ALL: [Species; 58] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1248,6 +1313,10 @@ impl Species {
         Species::Silverfish,
         Species::Endermite,
         Species::ElderGuardian,
+        Species::Hoglin,
+        Species::Zoglin,
+        Species::PiglinBrute,
+        Species::Bogged,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1629,6 +1698,8 @@ pub struct Mob {
     pub shulker_teleport: bool,
     /// `Endermite.life`: тики жизни (2400 — исчезнуть).
     pub endermite_life: i32,
+    /// `Hoglin.timeInOverworld`: тики вне Ада до превращения в зоглина.
+    pub hoglin_overworld_time: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -1786,6 +1857,7 @@ impl Mob {
             shulker_peek_time: 0,
             shulker_teleport: false,
             endermite_life: 0,
+            hoglin_overworld_time: 0,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -5799,12 +5871,18 @@ mod tests {
             (Species::Silverfish, (0.4, 0.3), 8.0, false),
             (Species::Endermite, (0.4, 0.3), 8.0, false),
             (Species::ElderGuardian, (1.9975, 1.9975), 80.0, false),
+            (Species::Hoglin, (1.3964844, 1.4), 40.0, false),
+            (Species::Zoglin, (1.3964844, 1.4), 40.0, false),
+            (Species::PiglinBrute, (0.6, 1.95), 50.0, false),
+            (Species::Bogged, (0.6, 1.99), 16.0, true),
         ] {
             assert_eq!(species.size(), size, "{species:?}");
             assert_eq!(species.max_health(), health, "{species:?}");
             assert_eq!(species.burns_in_sun(), burns, "{species:?}");
         }
         assert_eq!(Species::ElderGuardian.xp(false, 0.0), 10);
+        assert!(Species::Zoglin.info().fire_immune);
+        assert!(!Species::Hoglin.info().fire_immune);
     }
 
     #[test]

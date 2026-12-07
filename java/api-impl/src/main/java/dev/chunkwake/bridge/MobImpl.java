@@ -102,6 +102,10 @@ final class MobImpl {
         "silverfish",
         "endermite",
         "elder_guardian",
+        "hoglin",
+        "zoglin",
+        "piglin_brute",
+        "bogged",
     };
 
     /** Вид для {@link EntityType}; {@code null} — такого моба сервер не умеет. */
