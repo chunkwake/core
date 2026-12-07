@@ -114,6 +114,12 @@ pub struct Arrow {
     pub has_been_shot: bool,
     /// `ShulkerBullet.finalTarget`: игрок, за которым снаряд летит.
     pub homing: Option<uuid::Uuid>,
+    /// `ShulkerBullet.targetDeltaX/Y/Z`.
+    pub target_delta: [f64; 3],
+    /// `ShulkerBullet.flightSteps`.
+    pub flight_steps: i32,
+    /// Ось текущего движения `ShulkerBullet` (0 X, 1 Y, 2 Z).
+    pub move_axis: u8,
     /// `tipped_arrow` моба: эффект при попадании `(id, тики)`.
     pub arrow_effect: Option<(i32, i32)>,
 }
@@ -189,6 +195,9 @@ impl Arrow {
             entity: None,
             pickup_item: None,
             homing: None,
+            target_delta: [0.0; 3],
+            flight_steps: 0,
+            move_axis: 1,
             arrow_effect: None,
             owner_block: None,
             has_been_shot: false,
@@ -297,6 +306,81 @@ fn remember(a: &mut Arrow, id: uuid::Uuid) {
     }
 }
 
+/// `ShulkerBullet.selectNextMoveDirection`: направление по осям, отличным
+/// от текущей, к блоку цели; пустая клетка проверяется через `solid`.
+fn shulker_select(a: &mut Arrow, target: [f64; 3], solid: &impl Fn([i32; 3]) -> bool) {
+    let bp = a.pos.map(|c| c.floor() as i32);
+    let tb = target.map(|c| c.floor() as i32);
+    let mut candidates: Vec<[i8; 3]> = Vec::new();
+    for axis in 0..3 {
+        if axis == a.move_axis as usize {
+            continue;
+        }
+        let step = if tb[axis] > bp[axis] {
+            1
+        } else if tb[axis] < bp[axis] {
+            -1
+        } else {
+            continue;
+        };
+        let mut d = [0i8; 3];
+        d[axis] = step;
+        let p = [
+            bp[0] + i32::from(d[0]),
+            bp[1] + i32::from(d[1]),
+            bp[2] + i32::from(d[2]),
+        ];
+        if !solid(p) {
+            candidates.push(d);
+        }
+    }
+    let dirs: [[i8; 3]; 6] = [
+        [0, 1, 0],
+        [0, -1, 0],
+        [0, 0, 1],
+        [0, 0, -1],
+        [1, 0, 0],
+        [-1, 0, 0],
+    ];
+    let dir = if candidates.is_empty() {
+        let mut chosen = dirs[(rand::random::<u32>() % 6) as usize];
+        for _ in 0..5 {
+            let p = [
+                bp[0] + i32::from(chosen[0]),
+                bp[1] + i32::from(chosen[1]),
+                bp[2] + i32::from(chosen[2]),
+            ];
+            if !solid(p) {
+                break;
+            }
+            chosen = dirs[(rand::random::<u32>() % 6) as usize];
+        }
+        chosen
+    } else {
+        candidates[(rand::random::<u32>() as usize) % candidates.len()]
+    };
+    a.move_axis = if dir[0] != 0 {
+        0
+    } else if dir[1] != 0 {
+        1
+    } else {
+        2
+    };
+    let next = [
+        a.pos[0] + f64::from(dir[0]),
+        a.pos[1] + f64::from(dir[1]),
+        a.pos[2] + f64::from(dir[2]),
+    ];
+    let d = [next[0] - a.pos[0], next[1] - a.pos[1], next[2] - a.pos[2]];
+    let l = len(d);
+    a.target_delta = if l > 1e-9 {
+        [d[0] / l * 0.15, d[1] / l * 0.15, d[2] / l * 0.15]
+    } else {
+        [0.0; 3]
+    };
+    a.flight_steps = 10 + (rand::random::<i32>().rem_euclid(5)) * 10;
+}
+
 /// Тик летящей стрелы: путь пробегается мелкими шагами — первый твёрдый блок
 /// или игрок останавливают её. `solid` — есть ли коллизия у клетки, `water` — в воде ли.
 /// `border` ограничивает подшаг лучом границы мира. Стрелок пропускается,
@@ -349,8 +433,8 @@ pub fn step_frames(
             Vec::new()
         };
     }
-    // `ShulkerBullet.tick`: скорость подтягивается к цели на 0.2 за тик,
-    // снаряд не имеет гравитации и проходит сквозь блоки (`noPhysics`).
+    // `ShulkerBullet.tick`: `targetDelta *= 1.025`, скорость тянется к нему
+    // на 0.2; раз в 10–50 тиков направление выбирается заново.
     let mut guided = false;
     if a.thrown_kind == Some(ThrownKind::ShulkerBullet)
         && let Some(target) = a.homing
@@ -358,16 +442,22 @@ pub fn step_frames(
     {
         guided = true;
         let goal = [feet[0], feet[1] + 0.9, feet[2]];
-        let d = [goal[0] - a.pos[0], goal[1] - a.pos[1], goal[2] - a.pos[2]];
-        let l = len(d);
-        if l > 1e-6 {
-            let want = [d[0] / l * 0.2, d[1] / l * 0.2, d[2] / l * 0.2];
-            a.vel = [
-                a.vel[0] + (want[0] - a.vel[0]) * 0.2,
-                a.vel[1] + (want[1] - a.vel[1]) * 0.2,
-                a.vel[2] + (want[2] - a.vel[2]) * 0.2,
-            ];
+        if a.flight_steps > 0 {
+            a.flight_steps -= 1;
+            if a.flight_steps == 0 {
+                shulker_select(a, goal, &solid);
+            }
         }
+        a.target_delta = [
+            (a.target_delta[0] * 1.025).clamp(-1.0, 1.0),
+            (a.target_delta[1] * 1.025).clamp(-1.0, 1.0),
+            (a.target_delta[2] * 1.025).clamp(-1.0, 1.0),
+        ];
+        a.vel = [
+            a.vel[0] + (a.target_delta[0] - a.vel[0]) * 0.2,
+            a.vel[1] + (a.target_delta[1] - a.vel[1]) * 0.2,
+            a.vel[2] + (a.target_delta[2] - a.vel[2]) * 0.2,
+        ];
     }
     let speed = len(a.vel);
     let n = (speed / 0.1).ceil().max(1.0) as usize;
@@ -930,6 +1020,8 @@ mod tests {
         let mut a = Arrow::flight([0.0, 64.0, 0.0], [0.0; 3], true);
         a.thrown_kind = Some(ThrownKind::ShulkerBullet);
         a.homing = Some(target);
+        a.target_delta = [0.15, 0.0, 0.0];
+        a.flight_steps = 10;
         let hits = step(
             &mut a,
             &[(target, [10.0, 63.1, 0.0])],
@@ -943,6 +1035,18 @@ mod tests {
         assert!(a.vel[0] > 0.0, "{:?}", a.vel);
         assert_eq!(a.vel[1], 0.0);
         assert!(a.pos[0] > 0.0);
+    }
+
+    #[test]
+    fn shulker_select_aims_perpendicular_to_attach_axis() {
+        let mut a = Arrow::flight([0.5, 64.5, 0.5], [0.0; 3], true);
+        a.thrown_kind = Some(ThrownKind::ShulkerBullet);
+        a.move_axis = 1;
+        shulker_select(&mut a, [10.5, 64.5, 0.5], &|_| false);
+        assert!(a.target_delta[0] > 0.0, "{:?}", a.target_delta);
+        assert_eq!(a.target_delta[1], 0.0);
+        assert!((10..=50).contains(&a.flight_steps));
+        assert_eq!(a.move_axis, 0);
     }
 
     #[test]

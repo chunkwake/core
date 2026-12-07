@@ -7970,19 +7970,34 @@ impl PlayPlan {
 
     /// `Shulker.ShulkerAttackGoal`: снаряд из центра рамки, звук выстрела.
     fn mob_shulker_bullet(&self, id: i32, target: Uuid) {
-        let Some((from, uuid, pos)) = self.sim().mobs.lock().unwrap().get(&id).map(|e| {
+        let Some((from, uuid, pos, attach)) = self.sim().mobs.lock().unwrap().get(&id).map(|e| {
             let m = &e.mob;
             (
                 [m.pos[0], m.pos[1] + m.size().1 / 2.0, m.pos[2]],
                 m.uuid,
                 m.pos,
+                m.shulker_attach,
             )
         }) else {
             return;
         };
+        let Some(feet) = self.hub.players.lock().unwrap().get(&target).map(|p| p.pos) else {
+            return;
+        };
+        let goal = [feet[0], feet[1] + mb::PLAYER_SIZE.1 / 2.0, feet[2]];
         let mut arrow = crate::arrows::Arrow::flight(from, [0.0; 3], true);
         arrow.thrown_kind = Some(crate::arrows::ThrownKind::ShulkerBullet);
         arrow.homing = Some(target);
+        // `selectNextMoveDirection`: ось крепления шалкера задаёт первую ось.
+        arrow.move_axis = match attach {
+            0 | 1 => 1,
+            2 | 3 => 2,
+            _ => 0,
+        };
+        let d = [goal[0] - from[0], goal[1] - from[1], goal[2] - from[2]];
+        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).max(1e-9).sqrt();
+        arrow.target_delta = [d[0] / l * 0.15, d[1] / l * 0.15, d[2] / l * 0.15];
+        arrow.flight_steps = 10 + rand::random::<i32>().rem_euclid(5) * 10;
         // Снаряд рождается в рамке шалкера: владельца не задевает.
         arrow.left_owner = false;
         arrow.owner = Some(Uuid::from_u128(uuid));

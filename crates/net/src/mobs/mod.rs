@@ -1762,6 +1762,8 @@ pub struct Mob {
     pub shulker_attach: u8,
     /// `Shulker.DATA_PEEK_ID`: 0..100, клиент плавно открывает крышку.
     pub shulker_peek: u8,
+    /// `Shulker.currentPeekAmount`: сглаженное значение 0..1 для рамки.
+    pub shulker_peek_amount: f32,
     /// `Shulker.DATA_COLOR_ID`: 0..15 или 16 (без цвета).
     pub shulker_color: u8,
     /// `ShulkerShootBulletGoal`: оставшиеся тики до залпа.
@@ -1937,6 +1939,7 @@ impl Mob {
             ghast_charging: false,
             shulker_attach: 0,
             shulker_peek: 0,
+            shulker_peek_amount: 0.0,
             shulker_color: 16,
             shulker_attack_time: 0,
             shulker_peek_time: 0,
@@ -2102,6 +2105,10 @@ impl Mob {
         }
         if self.is_baby() {
             (w * 0.5, h * 0.5)
+        } else if self.species == Species::Shulker && self.shulker_attach == 0 {
+            // `Shulker.getDefaultDimensions`: у крепления DOWN рамка растёт
+            // вверх на `1 + currentPeekAmount`.
+            (w, h * (1.0 + f64::from(self.shulker_peek_amount)))
         } else {
             (w, h)
         }
@@ -3662,6 +3669,15 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         m.silverfish_wake -= 1;
         if m.silverfish_wake == 0 {
             m.silverfish_wake_ready = true;
+        }
+    }
+    // `Shulker.updatePeekAmount`: 0.05 за тик к raw/100.
+    if m.species == Species::Shulker {
+        let target = f32::from(m.shulker_peek) * 0.01;
+        if m.shulker_peek_amount < target {
+            m.shulker_peek_amount = (m.shulker_peek_amount + 0.05).min(target);
+        } else if m.shulker_peek_amount > target {
+            m.shulker_peek_amount = (m.shulker_peek_amount - 0.05).max(target);
         }
     }
     m.invulnerable = m.invulnerable.saturating_sub(1);
@@ -6002,6 +6018,17 @@ mod tests {
         assert!(m.no_gravity);
         assert!(m.species.info().fire_immune);
         assert_eq!(m.shulker_color, 16);
+    }
+
+    /// `Shulker.getDefaultDimensions`: при DOWN крышка растит рамку.
+    #[test]
+    fn shulker_peek_grows_bounding_box() {
+        let mut m = Mob::new(Species::Shulker, [0.5, 64.0, 0.5], 1);
+        assert_eq!(m.size().1, 1.0);
+        m.shulker_peek_amount = 1.0;
+        assert_eq!(m.size().1, 2.0);
+        m.shulker_attach = 1;
+        assert_eq!(m.size().1, 1.0);
     }
 
     /// Размеры, здоровье и солнечный ожог новых враждебных видов.
