@@ -3626,6 +3626,17 @@ pub fn accepts_donkey_chest(m: &Mob) -> bool {
 }
 
 /// Цели охоты аксолотля (`#minecraft:axolotl_hunt_targets`).
+pub fn zoglin_target(species: Species) -> bool {
+    !matches!(species, Species::Zoglin | Species::Creeper)
+}
+
+pub fn piglin_brute_target(species: Species) -> bool {
+    matches!(
+        species,
+        Species::IronGolem | Species::SnowGolem | Species::CopperGolem | Species::WitherSkeleton
+    )
+}
+
 pub fn axolotl_hunt_target(species: Species) -> bool {
     matches!(
         species,
@@ -6070,6 +6081,18 @@ mod tests {
         assert!(Species::Hoglin.is_ageable());
         assert!(Species::Hoglin.is_food("minecraft:crimson_fungus"));
         assert!(!Species::Hoglin.is_food("minecraft:warped_fungus"));
+    }
+
+    #[test]
+    fn zoglin_and_brute_targets_match_vanilla() {
+        assert!(zoglin_target(Species::Cow));
+        assert!(zoglin_target(Species::IronGolem));
+        assert!(!zoglin_target(Species::Zoglin));
+        assert!(!zoglin_target(Species::Creeper));
+        assert!(piglin_brute_target(Species::IronGolem));
+        assert!(piglin_brute_target(Species::WitherSkeleton));
+        assert!(!piglin_brute_target(Species::Cow));
+        assert!(!piglin_brute_target(Species::Zoglin));
     }
 
     /// `Silverfish.hurtServer`: удар запускает поиск заражённых блоков.

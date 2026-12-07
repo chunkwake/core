@@ -1025,6 +1025,35 @@ impl PlayPlan {
                     swimming: true,
                 })
                 .collect();
+            // `Zoglin` атакует почти всех живых, `PiglinBrute` — игроков и
+            // големов. Игроки уже в `prey`, добавлены до захвата `mobs`.
+            let mut zoglin_prey = prey.clone();
+            for e in mobs.values() {
+                if e.mob.alive() && mb::zoglin_target(e.mob.species) {
+                    zoglin_prey.push(mb::Prey {
+                        uuid: e.mob.uuid,
+                        pos: e.mob.pos,
+                        swimming: false,
+                    });
+                }
+            }
+            for &(uuid, pos) in &villager_points {
+                zoglin_prey.push(mb::Prey {
+                    uuid,
+                    pos,
+                    swimming: false,
+                });
+            }
+            let mut brute_prey = prey.clone();
+            for e in mobs.values() {
+                if e.mob.alive() && mb::piglin_brute_target(e.mob.species) {
+                    brute_prey.push(mb::Prey {
+                        uuid: e.mob.uuid,
+                        pos: e.mob.pos,
+                        swimming: false,
+                    });
+                }
+            }
             for e in mobs.values_mut() {
                 if e.mob.species == Species::EnderDragon {
                     e.mob.dragon_crystals = alive_crystals;
@@ -1440,6 +1469,10 @@ impl PlayPlan {
                                 rand: &mut rand,
                                 prey: if species == Species::Axolotl {
                                     &hunt[..]
+                                } else if species == Species::Zoglin {
+                                    &zoglin_prey[..]
+                                } else if species == Species::PiglinBrute {
+                                    &brute_prey[..]
                                 } else if monster {
                                     &prey[..]
                                 } else {
@@ -1921,6 +1954,7 @@ impl PlayPlan {
                             if let Some(target) = e.mob.strike.take() {
                                 strikes.push((
                                     species,
+                                    e.mob.uuid,
                                     Uuid::from_u128(target),
                                     e.mob.pos,
                                     e.mob.attack_damage(),
@@ -1931,6 +1965,7 @@ impl PlayPlan {
                             for target in std::mem::take(&mut e.mob.touch_strikes) {
                                 strikes.push((
                                     species,
+                                    e.mob.uuid,
                                     Uuid::from_u128(target),
                                     e.mob.pos,
                                     e.mob.attack_damage(),
@@ -2277,8 +2312,8 @@ impl PlayPlan {
             drop(causes);
             self.hub.remove_tracked(&despawned);
         }
-        for (species, target, from, damage) in strikes {
-            self.mob_strike(species, target, from, damage);
+        for (species, attacker, target, from, damage) in strikes {
+            self.mob_strike(species, Uuid::from_u128(attacker), target, from, damage);
         }
         if !blasts.is_empty() {
             let ids: Vec<i32> = blasts.iter().map(|b| b.0).collect();
@@ -6073,7 +6108,7 @@ impl PlayPlan {
                     let target = Uuid::from_u128(target);
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos {
-                        self.mob_strike(Species::Pufferfish, target, pos, damage);
+                        self.mob_strike(Species::Pufferfish, Uuid::nil(), target, pos, damage);
                         if let Some(&effect) = self.survival.effects.get("minecraft:poison") {
                             self.push_control(
                                 target,
@@ -8241,16 +8276,21 @@ impl PlayPlan {
         }
     }
 
-    fn mob_strike(&self, species: Species, target: Uuid, from: [f64; 3], attack: f32) {
+    fn mob_strike(
+        &self,
+        species: Species,
+        attacker: Uuid,
+        target: Uuid,
+        from: [f64; 3],
+        attack: f32,
+    ) {
         // `Creeper.doHurtTarget`: удар засчитан, урона нет — он взрывается.
         if species == Species::Creeper {
             return;
         }
         let difficulty = self.difficulty().id();
         let mut damage = survival::mob_damage_for(self.difficulty(), attack);
-        // `isInvulnerableTo` раньше счёта неуязвимости: незагрузившегося
-        // клиента удар не задевает и `lastHurt` не меняет.
-        if damage <= 0.0 || !self.client_loaded(target) {
+        if damage <= 0.0 {
             return;
         }
         // `LivingEntity.hurtServer`: 10 тиков после удара (`invulnerableTime`
@@ -8282,8 +8322,56 @@ impl PlayPlan {
                 .map(|p| (p.entity_id, p.pos, p.on_ground))
         };
         let Some((entity, pos, on_ground)) = player else {
+            // Не игрок: моб или житель. Урон и анимация — как у обычного удара.
+            let mob_hit = {
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                let mut found = None;
+                for (&id, e) in mobs.iter_mut() {
+                    if e.mob.uuid == target.as_u128() && e.mob.alive() {
+                        if let Some(dead) = crate::mobs::hurt(
+                            &mut e.mob,
+                            damage,
+                            crate::mobs::Source::at(from, Some(attacker.as_u128())),
+                            0.4,
+                        ) {
+                            found = Some((id, e.mob.pos, dead));
+                        }
+                        break;
+                    }
+                }
+                found
+            };
+            if let Some((id, pos, dead)) = mob_hit {
+                self.hub
+                    .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                self.emit_vibration(
+                    pos,
+                    if dead {
+                        "minecraft:entity_die"
+                    } else {
+                        "minecraft:entity_damage"
+                    },
+                );
+                return;
+            }
+            let villager = self
+                .sim()
+                .villagers
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(_, v)| v.uuid == target && v.health > 0.0)
+                .map(|(&id, _)| id);
+            if let Some(id) = villager {
+                self.hurt_villager_by_mob(id, damage, attacker, species, from);
+            }
             return;
         };
+        // `isInvulnerableTo` раньше счёта неуязвимости: незагрузившегося
+        // клиента удар не задевает и `lastHurt` не меняет.
+        if !self.client_loaded(target) {
+            return;
+        }
         if !self.push_control(
             target,
             Control::Hurt(damage, Cause::Mob(species.name()), Some(from), 0.0, 0),
