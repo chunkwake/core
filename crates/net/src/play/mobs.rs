@@ -99,6 +99,8 @@ struct MobMeta {
     guardian_target: i32,
     /// `TamableAnimal.DATA_FLAGS_ID`: 1 — сидит, 4 — приручён.
     tame_flags: u8,
+    /// `Enderman.DATA_CARRY_STATE`.
+    carried_block: Option<i32>,
 }
 
 impl Default for MobMeta {
@@ -121,6 +123,7 @@ impl Default for MobMeta {
             blaze_charged: false,
             guardian_target: 0,
             tame_flags: 0,
+            carried_block: None,
         }
     }
 }
@@ -144,6 +147,7 @@ impl MobMeta {
             blaze_charged: m.blaze_charged,
             guardian_target: m.guardian_target_id,
             tame_flags: u8::from(m.sitting) | (u8::from(m.tamed) << 2),
+            carried_block: m.carried_block,
         }
     }
 
@@ -223,6 +227,10 @@ impl MobMeta {
                 if old.is_none_or(|m| m.tame_flags != self.tame_flags) =>
             {
                 out.push((18, Meta::Byte(self.tame_flags)));
+            }
+            // `Enderman.DATA_CARRY_STATE`: 16 после полей `Mob`.
+            Species::Enderman if old.is_none_or(|m| m.carried_block != self.carried_block) => {
+                out.push((16, Meta::OptBlockState(self.carried_block)));
             }
             _ => {}
         }
@@ -882,6 +890,7 @@ impl PlayPlan {
         let mut vibrations = Vec::new();
         // `OfferFlowerGoal.stop`: кому вручить цветок (UUID, item).
         let mut gift_poppies: Vec<(u128, i32)> = Vec::new();
+        let mut enderman_blocks: Vec<([i32; 3], u32)> = Vec::new();
         let now = self.game_time.load(Ordering::Relaxed);
         let border = self.border_at(now);
         // Снимок жителей берём до `sim.mobs`: канонический порядок —
@@ -990,6 +999,7 @@ impl PlayPlan {
                         let mut trampling = Vec::new();
                         let mut vibrations = Vec::new();
                         let mut gift_poppies = Vec::new();
+                        let mut enderman_blocks = Vec::new();
                         let mut rng = rand::thread_rng();
                         let mut rand = || rand::Rng::r#gen::<f64>(&mut rng);
                         for (id, e) in chunk.iter_mut() {
@@ -1159,6 +1169,59 @@ impl PlayPlan {
                                 e.mob.health = (e.mob.health - 1.0).max(0.0);
                                 if e.mob.health <= 0.0 {
                                     e.mob.death_time = 1;
+                                }
+                            }
+                            if species == Species::Enderman
+                                && e.mob.alive()
+                                && e.mob.ticks.is_multiple_of(20)
+                            {
+                                let holdable =
+                                    self.survival.block_tags.get("minecraft:enderman_holdable");
+                                let air = |p: [i32; 3]| {
+                                    w.block(p)
+                                        .is_some_and(|s| self.state_name(s).ends_with(":air"))
+                                };
+                                if let Some(state) = e.mob.carried_block {
+                                    if rand::random::<f32>() < 0.15 {
+                                        let p = [
+                                            e.mob.pos[0].floor() as i32
+                                                + rand::random::<i32>().rem_euclid(3)
+                                                - 1,
+                                            e.mob.pos[1].floor() as i32
+                                                + rand::random::<i32>().rem_euclid(2),
+                                            e.mob.pos[2].floor() as i32
+                                                + rand::random::<i32>().rem_euclid(3)
+                                                - 1,
+                                        ];
+                                        let floor = [p[0], p[1] - 1, p[2]];
+                                        if air(p)
+                                            && w.block(floor).is_some_and(|s| {
+                                                self.survival.placement.sturdy(s, 1)
+                                            })
+                                        {
+                                            e.mob.carried_block = None;
+                                            enderman_blocks.push((p, state as u32));
+                                        }
+                                    }
+                                } else {
+                                    let p = [
+                                        e.mob.pos[0].floor() as i32
+                                            + rand::random::<i32>().rem_euclid(3)
+                                            - 1,
+                                        e.mob.pos[1].floor() as i32
+                                            + rand::random::<i32>().rem_euclid(2),
+                                        e.mob.pos[2].floor() as i32
+                                            + rand::random::<i32>().rem_euclid(3)
+                                            - 1,
+                                    ];
+                                    if let Some(state) = w.block(p)
+                                        && holdable
+                                            .is_some_and(|tag| tag.contains(self.state_name(state)))
+                                        && air([p[0], p[1] + 1, p[2]])
+                                    {
+                                        e.mob.carried_block = Some(state as i32);
+                                        enderman_blocks.push((p, AIR));
+                                    }
                                 }
                             }
                             let sight = |a: [f64; 3], b: [f64; 3]| self.clear_line(w, a, b);
@@ -1758,6 +1821,7 @@ impl PlayPlan {
                             trampling,
                             vibrations,
                             gift_poppies,
+                            enderman_blocks,
                         )
                     })
                 };
@@ -1792,8 +1856,12 @@ impl PlayPlan {
                     trampling.extend(part.11);
                     vibrations.extend(part.12);
                     gift_poppies.extend(part.13);
+                    enderman_blocks.extend(part.14);
                 }
             });
+        }
+        for (pos, state) in enderman_blocks {
+            self.set_block(pos, state);
         }
         // `OfferFlowerGoal.stop`: цветок в antenna-слот медного голема.
         if !gift_poppies.is_empty() {

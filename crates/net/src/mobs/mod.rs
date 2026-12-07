@@ -1473,6 +1473,8 @@ pub struct Mob {
     pub blaze_charged: bool,
     /// `Enderman`: после урона нужно телепортироваться.
     pub enderman_teleport: bool,
+    /// `Enderman.DATA_CARRY_STATE`: ID состояния несомого блока.
+    pub carried_block: Option<i32>,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -1619,6 +1621,7 @@ impl Mob {
             blaze_last_seen: 0,
             blaze_charged: false,
             enderman_teleport: false,
+            carried_block: None,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
