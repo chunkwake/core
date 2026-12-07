@@ -1459,6 +1459,57 @@ impl PlayPlan {
                                 mob_griefing,
                                 jump_boost,
                             };
+                            if species == Species::Creaking {
+                                if e.mob.creaking_home.is_none()
+                                    && e.mob.tick_count.is_multiple_of(20)
+                                {
+                                    e.mob.creaking_home = self.nearest_creaking_heart(w, e.mob.pos);
+                                }
+                                if let Some(home) = e.mob.creaking_home {
+                                    let state = w.block(home);
+                                    let heart = state.is_some_and(|s| {
+                                        self.state_name(s) == "minecraft:creaking_heart"
+                                    });
+                                    if !heart {
+                                        if e.mob.creaking_tearing == 0 {
+                                            e.mob.creaking_tearing = 100;
+                                            sounds.push((
+                                                "minecraft:entity.creaking.death".to_owned(),
+                                                e.mob.pos,
+                                                1.0,
+                                                false,
+                                                crate::sounds::HOSTILE,
+                                            ));
+                                        }
+                                    } else if let Some(state) = state {
+                                        let desired =
+                                            if e.mob.creaking_tearing > 0 || !e.mob.alive() {
+                                                "uprooted"
+                                            } else {
+                                                "active"
+                                            };
+                                        if self
+                                            .survival
+                                            .placement
+                                            .prop(state, "creaking_heart_state")
+                                            != Some(desired)
+                                            && let Some(next) = self.survival.placement.with_prop(
+                                                state,
+                                                "creaking_heart_state",
+                                                desired,
+                                            )
+                                        {
+                                            enderman_blocks.push((home, next));
+                                        }
+                                    }
+                                }
+                                if e.mob.creaking_tearing > 0 {
+                                    e.mob.creaking_tearing -= 1;
+                                    if e.mob.creaking_tearing == 0 {
+                                        e.mob.discard = true;
+                                    }
+                                }
+                            }
                             if species == Species::Hoglin && e.mob.tick_count.is_multiple_of(10) {
                                 e.mob.flee_from = self.nearest_hoglin_repellent(w, e.mob.pos);
                             }
@@ -2435,6 +2486,39 @@ impl PlayPlan {
             }
         }
         best.map(|(at, _)| at)
+    }
+
+    /// Ближайший блок `minecraft:creaking_heart` в кубе ±8.
+    fn nearest_creaking_heart(&self, w: &WorldView<'_>, pos: [f64; 3]) -> Option<[i32; 3]> {
+        let base = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        let mut best: Option<([i32; 3], f64)> = None;
+        for dx in -8..=8 {
+            for dy in -8..=8 {
+                for dz in -8..=8 {
+                    let p = [base[0] + dx, base[1] + dy, base[2] + dz];
+                    let Some(state) = w.block(p) else {
+                        continue;
+                    };
+                    if self.state_name(state) != "minecraft:creaking_heart" {
+                        continue;
+                    }
+                    let at = [
+                        f64::from(p[0]) + 0.5,
+                        f64::from(p[1]) + 0.5,
+                        f64::from(p[2]) + 0.5,
+                    ];
+                    let d = mb::dist2(at, pos);
+                    if best.is_none_or(|(_, bd)| d < bd) {
+                        best = Some((p, d));
+                    }
+                }
+            }
+        }
+        best.map(|(p, _)| p)
     }
 
     /// `Hoglin.aiStep` → `finishConversion`: 300 секунд вне Ада превращают
@@ -6484,6 +6568,11 @@ pub(super) fn mob_to_nbt(
         Species::Bogged => {
             c.insert("sheared".into(), Tag::Byte(i8::from(m.sheared)));
         }
+        Species::Creaking => {
+            if let Some(home) = m.creaking_home {
+                c.insert("home_pos".into(), Tag::IntArray(home.to_vec()));
+            }
+        }
         _ => {}
     }
     if !m.effects.is_empty() {
@@ -6569,6 +6658,12 @@ pub(super) fn mob_from_nbt(
     }
     if species == Species::Hoglin {
         m.hoglin_overworld_time = int("TimeInOverworld").unwrap_or(0).max(0);
+    }
+    if species == Species::Creaking
+        && let Some(Tag::IntArray(a)) = c.get("home_pos")
+        && a.len() == 3
+    {
+        m.creaking_home = Some([a[0], a[1], a[2]]);
     }
     if species == Species::Husk {
         m.husk_water_time = int("InWaterTime").unwrap_or(0).max(0);

@@ -1787,6 +1787,10 @@ pub struct Mob {
     pub creaking_observed: bool,
     /// `Hoglin`: ближайший блок `#minecraft:hoglin_repellents`.
     pub flee_from: Option<[f64; 3]>,
+    /// `Creaking`: блок `creaking_heart`, к которому привязан крикун.
+    pub creaking_home: Option<[i32; 3]>,
+    /// `Creaking`: тики «разрушения» после поломки сердца (100 → исчез).
+    pub creaking_tearing: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -1952,6 +1956,8 @@ impl Mob {
             husk_conversion_time: 0,
             creaking_observed: false,
             flee_from: None,
+            creaking_home: None,
+            creaking_tearing: 0,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -3517,7 +3523,7 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         return;
     }
     // `Creaking.checkCanMove`: под взглядом игрока замирает и неуязвим.
-    if m.species == Species::Creaking && m.creaking_observed {
+    if m.species == Species::Creaking && (m.creaking_observed || m.creaking_tearing > 0) {
         m.vel = [0.0; 3];
         m.zza = 0.0;
         m.xxa = 0.0;
