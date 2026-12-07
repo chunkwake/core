@@ -7,7 +7,7 @@ use crate::mobs::{self as mb, Mob, Species};
 /// Группа спавна: вид, вес, минимум и максимум.
 type SpawnEntry = (Option<Species>, u32, u32, u32);
 /// Игрок для тика мобов: ноги, имена предметов в руках (основная и вторая), UUID.
-type Hands<'a> = ([f64; 3], [Option<&'a str>; 2], u128, bool);
+type Hands<'a> = ([f64; 3], [Option<&'a str>; 2], u128, bool, f32, f32);
 
 /// Предел детей одного деления. Плагин через `SlimeSplitEvent` не должен
 /// заставлять сервер крутить цикл на произвольное число сущностей.
@@ -813,7 +813,14 @@ impl PlayPlan {
                             l.slots[survival::OFFHAND].map(|s| self.item_name(s.item)),
                         ]
                     });
-                    (p.pos, held, p.entry.uuid.as_u128(), swimming)
+                    (
+                        p.pos,
+                        held,
+                        p.entry.uuid.as_u128(),
+                        swimming,
+                        p.yaw,
+                        p.pitch,
+                    )
                 })
                 .collect()
         };
@@ -821,7 +828,7 @@ impl PlayPlan {
         let mut food_by_species: Vec<Vec<[f64; 3]>> = vec![Vec::new(); mb::Species::ALL.len()];
         {
             let mut seen = [false; mb::Species::ALL.len()];
-            for (pos, held, _, _) in &hands {
+            for (pos, held, ..) in &hands {
                 for species in mb::Species::ALL {
                     let slot = species as usize;
                     if !seen[slot] && held.iter().flatten().any(|n| species.is_food(n)) {
@@ -840,6 +847,8 @@ impl PlayPlan {
                 swimming: h.3,
             })
             .collect();
+        let lookers: Vec<(u128, [f64; 3], f32, f32)> =
+            hands.iter().map(|h| (h.2, h.0, h.4, h.5)).collect();
         let peaceful = self.difficulty() == Difficulty::Peaceful;
         let difficulty = self.difficulty().id();
         let mob_griefing = self.vars.flag("mob_griefing");
@@ -1121,6 +1130,35 @@ impl PlayPlan {
                                     e.mob.pos = pos;
                                     e.mob.vel = [0.0; 3];
                                     e.mob.on_ground = true;
+                                }
+                            }
+                            if species == Species::Enderman
+                                && e.mob.alive()
+                                && e.mob.target.is_none()
+                            {
+                                let eye = [e.mob.pos[0], e.mob.pos[1] + 2.55, e.mob.pos[2]];
+                                for &(uuid, feet, yaw, pitch) in &lookers {
+                                    let from = [feet[0], feet[1] + mb::PLAYER_EYE, feet[2]];
+                                    let to = [eye[0] - from[0], eye[1] - from[1], eye[2] - from[2]];
+                                    let distance =
+                                        (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+                                    if distance < 1e-6 || distance > 16.0 {
+                                        continue;
+                                    }
+                                    let look =
+                                        crate::arrows::aim(f64::from(yaw), f64::from(pitch), 0.0);
+                                    let dot = (look[0] * to[0] + look[1] * to[1] + look[2] * to[2])
+                                        / distance;
+                                    if dot > 1.0 - 0.025 / distance {
+                                        e.mob.target = Some(uuid);
+                                        break;
+                                    }
+                                }
+                            }
+                            if species == Species::Enderman && e.mob.in_water && e.mob.alive() {
+                                e.mob.health = (e.mob.health - 1.0).max(0.0);
+                                if e.mob.health <= 0.0 {
+                                    e.mob.death_time = 1;
                                 }
                             }
                             let sight = |a: [f64; 3], b: [f64; 3]| self.clear_line(w, a, b);
