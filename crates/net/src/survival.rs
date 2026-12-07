@@ -926,6 +926,8 @@ pub struct Vitals {
     pub exhaustion: f32,
     /// Счётчик тиков регенерации или голодания.
     food_timer: u32,
+    /// `Entity.tickCount` игрока: такты мирной регенерации.
+    tick_count: u32,
     pub dead: bool,
     pub effects: Vec<Effect>,
     /// `Player.attackStrengthTicker`: тики с последнего удара или взмаха.
@@ -957,6 +959,7 @@ impl Default for Vitals {
             sprinting: false,
             exhaustion: 0.0,
             food_timer: 0,
+            tick_count: 0,
             dead: false,
             effects: Vec::new(),
             attack_ticker: 0,
@@ -1166,10 +1169,31 @@ impl Vitals {
         self.effects.iter().find(|e| e.id == id)
     }
 
-    pub fn tick(&mut self, difficulty: Difficulty) -> FoodTick {
+    /// `ServerPlayer.tickRegeneration` и `FoodData.tick` за один тик игрока.
+    /// `natural_regen` — правило `natural_health_regeneration`.
+    pub fn tick(&mut self, difficulty: Difficulty, natural_regen: bool) -> FoodTick {
         let mut out = FoodTick::default();
         if self.dead {
             return out;
+        }
+        self.tick_count = self.tick_count.wrapping_add(1);
+        // Мирная: раз в 20 тиков +1 здоровья и +1 насыщения (до 20), раз в
+        // 10 тиков +1 еды.
+        if difficulty == Difficulty::Peaceful && natural_regen {
+            if self.tick_count.is_multiple_of(20) {
+                if self.health < MAX_HEALTH {
+                    self.heal(1.0);
+                    out.changed = true;
+                }
+                if self.saturation < 20.0 {
+                    self.saturation += 1.0;
+                    out.changed = true;
+                }
+            }
+            if self.tick_count.is_multiple_of(10) && self.food < MAX_FOOD {
+                self.food += 1;
+                out.changed = true;
+            }
         }
         if self.exhaustion > EXHAUSTION_STEP {
             self.exhaustion -= EXHAUSTION_STEP;
@@ -1182,7 +1206,7 @@ impl Vitals {
             }
         }
         let hurt = self.health < MAX_HEALTH;
-        if hurt && self.saturation > 0.0 && self.food >= MAX_FOOD {
+        if natural_regen && hurt && self.saturation > 0.0 && self.food >= MAX_FOOD {
             // Быстрая регенерация при полной еде: раз в 10 тиков, за счёт насыщения.
             self.food_timer += 1;
             if self.food_timer >= 10 {
@@ -1192,7 +1216,7 @@ impl Vitals {
                 self.food_timer = 0;
                 out.changed = true;
             }
-        } else if hurt && self.food >= 18 {
+        } else if natural_regen && hurt && self.food >= 18 {
             self.food_timer += 1;
             if self.food_timer >= 80 {
                 self.heal(1.0);
@@ -1778,13 +1802,13 @@ mod tests {
         // 100 м спринта = 10 истощения: 2 единицы насыщения.
         for x in 1..=100 {
             v.on_move(Some([x as f64, 0.0, 0.0]), true, true, false);
-            v.tick(Difficulty::Normal);
+            v.tick(Difficulty::Normal, true);
         }
         assert_eq!(v.saturation, START_SATURATION - 2.0);
         assert_eq!(v.food, MAX_FOOD);
         v.saturation = 0.0;
         v.exhaust(4.5);
-        assert!(v.tick(Difficulty::Normal).changed);
+        assert!(v.tick(Difficulty::Normal, true).changed);
         assert_eq!(v.food, MAX_FOOD - 1);
     }
 
@@ -1796,7 +1820,9 @@ mod tests {
             saturation: 0.0,
             ..Default::default()
         };
-        let healed = (0..80).filter(|_| v.tick(Difficulty::Easy).changed).count();
+        let healed = (0..80)
+            .filter(|_| v.tick(Difficulty::Easy, true).changed)
+            .count();
         assert_eq!(healed, 1);
         assert_eq!(v.health, 11.0);
     }
@@ -1810,12 +1836,41 @@ mod tests {
                 saturation: 0.0,
                 ..Default::default()
             };
-            (0..80).filter_map(|_| v.tick(difficulty).starve).count()
+            (0..80)
+                .filter_map(|_| v.tick(difficulty, true).starve)
+                .count()
         };
         assert_eq!(starve(Difficulty::Easy, 10.0), 0);
         assert_eq!(starve(Difficulty::Easy, 11.0), 1);
         assert_eq!(starve(Difficulty::Normal, 1.0), 0);
         assert_eq!(starve(Difficulty::Hard, 1.0), 1);
+    }
+
+    #[test]
+    fn peaceful_regeneration_and_gamerule() {
+        // `ServerPlayer.tickRegeneration`: +1 здоровья раз в 20 тиков, +1 еды раз в 10.
+        let mut v = Vitals {
+            health: 10.0,
+            food: 10,
+            saturation: 0.0,
+            ..Default::default()
+        };
+        for _ in 0..20 {
+            v.tick(Difficulty::Peaceful, true);
+        }
+        assert_eq!(v.health, 11.0);
+        assert_eq!(v.food, 12);
+        assert_eq!(v.saturation, 1.0);
+        // Правило выключено: ни мирной, ни сытой регенерации.
+        let mut off = Vitals {
+            health: 10.0,
+            ..Default::default()
+        };
+        for _ in 0..200 {
+            off.tick(Difficulty::Peaceful, false);
+            off.tick(Difficulty::Normal, false);
+        }
+        assert_eq!(off.health, 10.0);
     }
 
     #[test]

@@ -2094,7 +2094,10 @@ impl PlayPlan {
                 }
             }
         }
-        let mut origins = HashSet::new();
+        // Соседи всех сменившихся клеток без повторов. Раньше — `HashSet` на
+        // SipHash: на `/fill` в 16 тыс. блоков это 115 тыс. вставок и четверть
+        // всей команды, а порядок обхода был случайным от запуска к запуску.
+        let mut origins: Vec<[i32; 3]> = Vec::new();
         let mut changed = 0;
         for (&(position, target), old) in list.iter().zip(self.set_blocks(&list)) {
             if old.is_some_and(|old| old != target) {
@@ -2102,8 +2105,9 @@ impl PlayPlan {
                 origins.extend(crate::redstone::around(position));
             }
         }
+        dedup_positions(&mut origins);
         if !origins.is_empty() {
-            self.redstone_update(&origins.into_iter().collect::<Vec<_>>());
+            self.redstone_update(&origins);
         }
         changed
     }
@@ -2203,16 +2207,17 @@ impl PlayPlan {
             }
         }
         let mut changed = 0i64;
-        let mut origins = HashSet::new();
+        let mut origins: Vec<[i32; 3]> = Vec::new();
         for (_, at, state, be) in &samples {
             if self.set_block(*at, *state).is_some_and(|old| old != *state) {
                 changed += 1;
-                origins.insert(*at);
+                origins.push(*at);
             }
             self.set_block_entity(*at, be.clone());
         }
+        dedup_positions(&mut origins);
         if !strict && !origins.is_empty() {
-            self.redstone_update(&origins.into_iter().collect::<Vec<_>>());
+            self.redstone_update(&origins);
         }
         if changed == 0 {
             Err(CloneError::Failed)
@@ -3229,5 +3234,70 @@ mod tests {
         // Неизвестный тег не совпадает ни с чем.
         let missing = BlockFilter::new("#nope", &tags);
         assert!(!missing.matches("minecraft:stone"));
+    }
+}
+
+/// Позиции без повторов в порядке (x, z, y). Сортируются упакованные в `u64`
+/// ключи: сравнение массивов `[i32; 3]` занимало 40 % `/fill` на 16 тыс. блоков.
+/// Координаты за пределами упаковки (x, z вне ±2²⁵, y вне −2048..2047) —
+/// обычная сортировка массивов.
+fn dedup_positions(list: &mut Vec<[i32; 3]>) {
+    const XZ: i64 = 1 << 25;
+    let fits = |&[x, y, z]: &[i32; 3]| {
+        (-XZ..XZ).contains(&i64::from(x))
+            && (-XZ..XZ).contains(&i64::from(z))
+            && (-2048..2048).contains(&y)
+    };
+    if !list.iter().all(fits) {
+        list.sort_unstable();
+        list.dedup();
+        return;
+    }
+    let mut keys: Vec<u64> = list
+        .iter()
+        .map(|&[x, y, z]| {
+            (((i64::from(x) + XZ) as u64) << 38)
+                | (((i64::from(z) + XZ) as u64) << 12)
+                | (y + 2048) as u64
+        })
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    list.clear();
+    list.extend(keys.into_iter().map(|k| {
+        [
+            ((k >> 38) as i64 - XZ) as i32,
+            (k & 0xFFF) as i32 - 2048,
+            (((k >> 12) & ((1 << 26) - 1)) as i64 - XZ) as i32,
+        ]
+    }));
+}
+
+#[cfg(test)]
+mod dedup_tests {
+    use super::dedup_positions;
+
+    #[test]
+    fn dedup_positions_roundtrips_and_sorts() {
+        let mut list = vec![
+            [5, -64, 3],
+            [-29_999_984, 2047, 29_999_984],
+            [5, -64, 3],
+            [-1, 0, -1],
+            [5, -63, 3],
+        ];
+        dedup_positions(&mut list);
+        assert_eq!(
+            list,
+            vec![
+                [-29_999_984, 2047, 29_999_984],
+                [-1, 0, -1],
+                [5, -64, 3],
+                [5, -63, 3],
+            ]
+        );
+        let mut far = vec![[1 << 26, 0, 0], [0, 0, 0], [1 << 26, 0, 0]];
+        dedup_positions(&mut far);
+        assert_eq!(far, vec![[0, 0, 0], [1 << 26, 0, 0]]);
     }
 }

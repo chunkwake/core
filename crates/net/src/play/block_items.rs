@@ -662,7 +662,7 @@ impl PlayPlan {
 /// `MobBucketItem`: имя моба, звук пустого ведра (`playEmptySound`) и
 /// ставит ли ведро воду (`BucketItem.emptyContents`). У серного куба
 /// содержимое `Fluids.EMPTY`, поэтому вода не ставится.
-fn mob_bucket(item: &str) -> Option<(&'static str, &'static str, bool)> {
+pub(super) fn mob_bucket(item: &str) -> Option<(&'static str, &'static str, bool)> {
     Some(match item {
         "minecraft:cod_bucket" => ("minecraft:cod", "minecraft:item.bucket.empty_fish", true),
         "minecraft:salmon_bucket" => ("minecraft:salmon", "minecraft:item.bucket.empty_fish", true),

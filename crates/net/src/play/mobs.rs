@@ -13,6 +13,34 @@ type Hands<'a> = ([f64; 3], [Option<&'a str>; 2], u128, bool, f32, f32);
 /// заставлять сервер крутить цикл на произвольное число сущностей.
 const MAX_SLIME_SPLIT: i32 = 128;
 
+/// `ConversionType.convertCommon` (`SINGLE`): что новый моб берёт у старого —
+/// имя, `persistenceRequired`, `NoAI`, `NoGravity`, скорость и эффекты.
+fn copy_conversion(old: &Mob, m: &mut Mob) {
+    m.custom_name.clone_from(&old.custom_name);
+    m.persistent = old.persistent;
+    m.no_ai = old.no_ai;
+    m.no_gravity = old.no_gravity;
+    m.vel = old.vel;
+    m.effects.clone_from(&old.effects);
+}
+
+/// `Bucketable`: ведро моба (`getBucketItemStack`) и звук поимки
+/// (`getPickupSound`). Головастик и серный куб в сервере ещё не заведены.
+fn bucket_of(species: Species) -> Option<(&'static str, &'static str)> {
+    const FISH: &str = "minecraft:item.bucket.fill_fish";
+    Some(match species {
+        Species::Cod => ("minecraft:cod_bucket", FISH),
+        Species::Salmon => ("minecraft:salmon_bucket", FISH),
+        Species::Pufferfish => ("minecraft:pufferfish_bucket", FISH),
+        Species::TropicalFish => ("minecraft:tropical_fish_bucket", FISH),
+        Species::Axolotl => (
+            "minecraft:axolotl_bucket",
+            "minecraft:item.bucket.fill_axolotl",
+        ),
+        _ => return None,
+    })
+}
+
 /// `ZombieVillager.startConverting`: 3600 + nextInt(2401) тиков.
 fn zombie_villager_conversion_time(roll: i32) -> i32 {
     3600 + roll.rem_euclid(2401)
@@ -747,9 +775,12 @@ impl PlayPlan {
         if finalize && reason != Some("CONVERSION") {
             self.populate_equipment(&mut m);
         }
-        // Исчезать вдали от игроков могут только природные: с яйца, из команды
-        // и от плагина моб остаётся (`setPersistenceRequired`).
-        m.persistent = !matches!(reason, Some("NATURAL" | "CHUNK_GEN"));
+        // `persistenceRequired` в ванили ставит не причина спавна, а отдельные
+        // места: ведро (`Bucketable`), испытательный спавнер, конструкторы
+        // древнего стража и медного голема, бирка, подбор предмета. Моб с яйца,
+        // из `/summon`, спавнера и плагина вдали исчезает и идёт в лимит мобов.
+        m.persistent = matches!(reason, Some("BUCKET" | "TRIAL_SPAWNER"))
+            || matches!(species, Species::ElderGuardian | Species::CopperGolem);
         setup(&mut m);
         let packets = self.mob_packets(id, &m);
         let tracked = self.mob_tracked(id, &m);
@@ -912,6 +943,14 @@ impl PlayPlan {
         let lookers: Vec<(u128, [f64; 3], f32, f32)> =
             hands.iter().map(|h| (h.2, h.0, h.4, h.5)).collect();
         let peaceful = self.difficulty() == Difficulty::Peaceful;
+        // `Raider.getCurrentRaid`: разбойники идущих рейдов не исчезают.
+        let raiders: FastSet<u128> = self
+            .raids
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|r| r.raiders.iter().copied())
+            .collect();
         let difficulty = self.difficulty().id();
         let mob_griefing = self.vars.flag("mob_griefing");
         // Правила и ID эффектов не меняются за тик: каждый `vars.flag` — замок
@@ -1015,17 +1054,16 @@ impl PlayPlan {
             let cells = self.mob_cells();
             // Транспорт для наездников (`Ravager` + разбойник).
             // Карта строится, только если кто-то едет: обычно не едет никто.
-            let vehicle_pos: FastMap<i32, ([f64; 3], f32, f64)> =
-                if any_vehicle {
-                    let mut map: FastMap<_, _> = mobs
-                        .iter()
-                        .map(|(&id, e)| (id, (e.mob.pos, e.mob.yaw, e.mob.size().1)))
-                        .collect();
-                    map.extend(cart_vehicles);
-                    map
-                } else {
-                    FastMap::default()
-                };
+            let vehicle_pos: FastMap<i32, ([f64; 3], f32, f64)> = if any_vehicle {
+                let mut map: FastMap<_, _> = mobs
+                    .iter()
+                    .map(|(&id, e)| (id, (e.mob.pos, e.mob.yaw, e.mob.size().1)))
+                    .collect();
+                map.extend(cart_vehicles);
+                map
+            } else {
+                FastMap::default()
+            };
             let gift_candidates: Vec<(u128, [f64; 3], bool)> = {
                 let mut list: Vec<(u128, [f64; 3], bool)> = villager_points
                     .iter()
@@ -1769,9 +1807,13 @@ impl PlayPlan {
                                 e.mob.pos,
                                 width,
                                 height,
-                                height * 0.85,
+                                // `Entity.updateFluidOnEyes`: `getEyeY() - 0.11111111F`.
+                                e.mob.eye_height() - f64::from(0.111_111_11_f32),
                                 |p| self.environment_kind(w.block(p)),
                             );
+                            // Беда для `ConversionTracker`: глаза в воде, рыхлый снег.
+                            e.mob.eye_in_water = view.submerged;
+                            e.mob.in_powder_snow = view.powder_snow;
                             if !view.water
                                 && !view.lava
                                 && landed_fall.is_some_and(|fall| fall > 0.0)
@@ -2022,8 +2064,12 @@ impl PlayPlan {
                                 .iter()
                                 .map(|p| mb::dist2(p.pos, e.mob.pos))
                                 .min_by(f64::total_cmp);
+                            let ctx = mb::DespawnCtx {
+                                passenger: e.vehicle.is_some(),
+                                in_raid: raiders.contains(&e.mob.uuid),
+                            };
                             if e.mob.alive()
-                                && mb::check_despawn(&mut e.mob, nearest, peaceful, rand())
+                                && mb::check_despawn(&mut e.mob, ctx, nearest, peaceful, rand())
                             {
                                 despawned.push(id);
                                 continue;
@@ -2576,85 +2622,150 @@ impl PlayPlan {
         best.map(|(p, _)| p)
     }
 
-    /// `Hoglin.aiStep` → `finishConversion`: 300 секунд вне Ада превращают
-    /// хоглина в зоглина.
+    /// `Hoglin`/`AbstractPiglin.customServerAiStep` → `finishConversion`: вне
+    /// `piglin_safe` измерения `timeInOverworld` растёт каждый тик, и на 301-м
+    /// хоглин становится зоглином, пиглин и грубый пиглин — зомбифицированным
+    /// пиглином. Невосприимчивые (`IsImmuneToZombification`) и без ИИ не
+    /// превращаются, счётчик у них обнуляется.
     fn tick_hoglin_zombification(&self) {
         let nether = self.active_dim().environment() == DynamicEnvironment::Nether;
         let mut converted = Vec::new();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             for (&id, e) in mobs.iter_mut() {
-                if e.mob.species != Species::Hoglin || !e.mob.alive() {
+                let (target, sound) = match e.mob.species {
+                    Species::Hoglin => (
+                        Species::Zoglin,
+                        "minecraft:entity.hoglin.converted_to_zombified",
+                    ),
+                    Species::Piglin => (
+                        Species::ZombifiedPiglin,
+                        "minecraft:entity.piglin.converted_to_zombified",
+                    ),
+                    Species::PiglinBrute => (
+                        Species::ZombifiedPiglin,
+                        "minecraft:entity.piglin_brute.converted_to_zombified",
+                    ),
+                    _ => continue,
+                };
+                if !e.mob.alive() {
                     continue;
                 }
-                if nether {
+                if nether || e.mob.immune_to_zombification || e.mob.no_ai {
                     e.mob.hoglin_overworld_time = 0;
                     continue;
                 }
                 e.mob.hoglin_overworld_time = e.mob.hoglin_overworld_time.saturating_add(1);
-                if e.mob.hoglin_overworld_time >= 6000 {
-                    converted.push((id, e.mob.pos, e.mob.yaw));
+                if e.mob.hoglin_overworld_time > 300 {
+                    converted.push((id, target, sound));
                 }
             }
-            for (id, _, _) in &converted {
-                mobs.remove(id);
-            }
         }
-        for (id, pos, yaw) in converted {
+        let nausea = self.survival.effects.get("minecraft:nausea").copied();
+        for (id, target, sound) in converted {
+            let Some(old) = self.sim().mobs.lock().unwrap().remove(&id) else {
+                continue;
+            };
+            let old = old.mob;
             self.hub.remove_tracked(&[id]);
-            self.spawn_mob(Species::Zoglin, pos, yaw, false, Some("CONVERSION"));
-            self.play_sound(
-                None,
-                "minecraft:entity.hoglin.converted_to_zombified",
-                crate::sounds::HOSTILE,
-                pos,
-                1.0,
-                1.0,
+            self.play_sound(None, sound, crate::sounds::HOSTILE, old.pos, 1.0, 1.0);
+            // `ConversionType.SINGLE`: имя, постоянство, `NoAI`, детёныш,
+            // снаряжение с шансами выпадения; `addEffect(NAUSEA, 200)`.
+            self.spawn_mob_final(
+                target,
+                old.pos,
+                old.yaw,
+                old.age < 0,
+                Some("CONVERSION"),
+                false,
+                |m| {
+                    copy_conversion(&old, m);
+                    if target == Species::ZombifiedPiglin {
+                        m.equipment = old.equipment;
+                        m.drop_chances = old.drop_chances;
+                    }
+                    if let Some(nausea) = nausea {
+                        m.add_effect(crate::survival::Effect::plain(nausea, 0, 200));
+                    }
+                },
             );
         }
     }
 
-    /// `Husk` → `Zombie`: 600 тиков в воде, затем 300 тиков превращения.
+    /// `ConversionTracker.tick` (26.x): зомби и кадавр превращаются, держа
+    /// глаза в воде (`InWaterTime` 600 тиков, затем `DrownedConversionTime`
+    /// 300), скелет — стоя в рыхлом снегу (`FreezingTime` 140, затем
+    /// `StrayConversionTime` 300). Вне беды счётчик беды −1 и превращение
+    /// снимается; во время превращения таймер убывает и на −1 (301-й тик) моб
+    /// сменяется (`convertTo` с `ConversionParams.single(this, true, true)`).
     fn tick_husk_conversion(&self) {
         let mut converts = Vec::new();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             for (&id, e) in mobs.iter_mut() {
-                if e.mob.species != Species::Husk || !e.mob.alive() || e.mob.no_ai {
+                let m = &mut e.mob;
+                let (afflicted, total, target, sound) = match m.species {
+                    Species::Zombie => (
+                        m.eye_in_water,
+                        600,
+                        Species::Drowned,
+                        "minecraft:entity.zombie.converted_to_drowned",
+                    ),
+                    Species::Husk => (
+                        m.eye_in_water,
+                        600,
+                        Species::Zombie,
+                        "minecraft:entity.husk.converted_to_zombie",
+                    ),
+                    Species::Skeleton => (
+                        m.in_powder_snow,
+                        140,
+                        Species::Stray,
+                        "minecraft:entity.skeleton.converted_to_stray",
+                    ),
+                    _ => continue,
+                };
+                if !m.alive() || m.no_ai {
                     continue;
                 }
-                if e.mob.in_water {
-                    if e.mob.husk_conversion_time > 0 {
-                        e.mob.husk_conversion_time -= 1;
-                        if e.mob.husk_conversion_time <= 0 {
-                            converts.push((id, e.mob.pos, e.mob.yaw));
-                        }
-                    } else {
-                        e.mob.husk_water_time = e.mob.husk_water_time.saturating_add(1);
-                        if e.mob.husk_water_time >= 600 {
-                            e.mob.husk_conversion_time = 300;
-                        }
+                if !afflicted {
+                    m.husk_water_time = -1;
+                    m.husk_conversion_time = -1;
+                } else if m.husk_conversion_time >= 0 {
+                    m.husk_conversion_time -= 1;
+                    if m.husk_conversion_time < 0 {
+                        converts.push((id, target, sound));
                     }
                 } else {
-                    e.mob.husk_water_time = 0;
-                    e.mob.husk_conversion_time = 0;
+                    m.husk_water_time = m.husk_water_time.saturating_add(1);
+                    if m.husk_water_time >= total {
+                        m.husk_conversion_time = 300;
+                    }
                 }
             }
-            for (id, _, _) in &converts {
-                mobs.remove(id);
-            }
         }
-        for (id, pos, yaw) in converts {
+        for (id, target, sound) in converts {
+            let Some(old) = self.sim().mobs.lock().unwrap().remove(&id) else {
+                continue;
+            };
+            let old = old.mob;
             self.hub.remove_tracked(&[id]);
-            self.spawn_mob(Species::Zombie, pos, yaw, false, Some("CONVERSION"));
-            self.play_sound(
-                None,
-                "minecraft:entity.husk.converted_to_zombie",
-                crate::sounds::HOSTILE,
-                pos,
-                1.0,
-                1.0,
+            self.spawn_mob_final(
+                target,
+                old.pos,
+                old.yaw,
+                old.age < 0,
+                Some("CONVERSION"),
+                false,
+                |m| {
+                    copy_conversion(&old, m);
+                    m.equipment = old.equipment;
+                    m.drop_chances = old.drop_chances;
+                },
             );
+            // `levelEvent` 1040/1041/1048: громкость 2, высота 1 ± 0.2.
+            let pitch = 1.0 + (rand::random::<f32>() - rand::random::<f32>()) * 0.2;
+            self.play_sound(None, sound, crate::sounds::HOSTILE, old.pos, 2.0, pitch);
         }
     }
 
@@ -5219,7 +5330,7 @@ impl PlayPlan {
             Tame(bool, Species),
             Sit,
             FeedCat([f64; 3]),
-            FishBucket(&'static str),
+            FishBucket(&'static str, &'static str, [f64; 3]),
             EquipBody,
             RepairBody([f64; 3]),
             Wax([f64; 3]),
@@ -5306,10 +5417,12 @@ impl PlayPlan {
                 // `Creeper.mobInteract`: `#creeper_igniters` поджигают.
                 m.ignited = true;
                 Act::Ignite(m.pos, name == "minecraft:fire_charge")
-            } else if m.species == Species::Cod && name == "minecraft:water_bucket" {
-                // `AbstractFish.mobInteract`: ведро воды превращается в ведро
-                // с рыбой, сама рыба исчезает.
-                Act::FishBucket("minecraft:cod_bucket")
+            } else if name == "minecraft:water_bucket"
+                && let Some((bucket, sound)) = bucket_of(m.species)
+            {
+                // `Bucketable.bucketMobPickup`: ведро воды превращается в ведро
+                // с мобом, сам моб исчезает.
+                Act::FishBucket(bucket, sound, m.pos)
             } else if m.species == Species::Wolf
                 && m.tamed
                 && m.owner == Some(uuid.as_u128())
@@ -5472,14 +5585,15 @@ impl PlayPlan {
                     };
                 }
             }
-            Act::FishBucket(bucket) => {
+            Act::FishBucket(bucket, sound, pos) => {
                 let fish = self.item_id(bucket)?;
-                if creative {
-                    if let Some((feet, yaw, pitch)) = self.player_at(uuid) {
-                        self.throw(uuid, feet, yaw, pitch, Stack::new(fish, 1));
+                self.play_sound(None, sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
+                // `ItemUtils.createFilledResult(.., false)`: в креативе ведро
+                // воды не тратится, а ведро с мобом всё равно кладётся.
+                if creative || stack.count > 1 {
+                    if !creative {
+                        inv.consume_at(slot);
                     }
-                } else if stack.count > 1 {
-                    inv.consume_at(slot);
                     let (mut changed, left) = inv.add(fish, 1, 1);
                     changed.push(slot);
                     slots = changed;
@@ -6514,11 +6628,25 @@ pub(super) fn mob_to_nbt(
                 );
             }
         }
-        Species::Zombie => {
+        // `Zombie.addAdditionalSaveData` у всех подклассов зомби, кроме
+        // зомби-жителя (у него своя ветка выше).
+        Species::Zombie | Species::Husk | Species::Drowned | Species::ZombifiedPiglin => {
             c.insert("IsBaby".into(), Tag::Byte(i8::from(m.is_baby())));
             c.insert(
                 "CanBreakDoors".into(),
                 Tag::Byte(i8::from(m.can_break_doors)),
+            );
+            c.insert("InWaterTime".into(), Tag::Int(m.husk_water_time));
+            c.insert(
+                "DrownedConversionTime".into(),
+                Tag::Int(m.husk_conversion_time),
+            );
+        }
+        Species::Skeleton => {
+            c.insert("FreezingTime".into(), Tag::Int(m.husk_water_time));
+            c.insert(
+                "StrayConversionTime".into(),
+                Tag::Int(m.husk_conversion_time),
             );
         }
         Species::Sheep => {
@@ -6610,15 +6738,11 @@ pub(super) fn mob_to_nbt(
         Species::Endermite => {
             c.insert("Lifetime".into(), Tag::Int(m.endermite_life));
         }
-        Species::Hoglin => {
+        Species::Hoglin | Species::Piglin | Species::PiglinBrute => {
             c.insert("TimeInOverworld".into(), Tag::Int(m.hoglin_overworld_time));
-        }
-        Species::Husk => {
-            c.insert("InWaterTime".into(), Tag::Int(m.husk_water_time));
-            c.insert(
-                "DrownedConversionTime".into(),
-                Tag::Int(m.husk_conversion_time),
-            );
+            if m.immune_to_zombification {
+                c.insert("IsImmuneToZombification".into(), Tag::Byte(1));
+            }
         }
         Species::Bogged => {
             c.insert("sheared".into(), Tag::Byte(i8::from(m.sheared)));
@@ -6711,8 +6835,12 @@ pub(super) fn mob_from_nbt(
     if species == Species::Endermite {
         m.endermite_life = int("Lifetime").unwrap_or(0).max(0);
     }
-    if species == Species::Hoglin {
+    if matches!(
+        species,
+        Species::Hoglin | Species::Piglin | Species::PiglinBrute
+    ) {
         m.hoglin_overworld_time = int("TimeInOverworld").unwrap_or(0).max(0);
+        m.immune_to_zombification = byte("IsImmuneToZombification").is_some_and(|b| b != 0);
     }
     if species == Species::Creaking
         && let Some(Tag::IntArray(a)) = c.get("home_pos")
@@ -6720,9 +6848,18 @@ pub(super) fn mob_from_nbt(
     {
         m.creaking_home = Some([a[0], a[1], a[2]]);
     }
-    if species == Species::Husk {
-        m.husk_water_time = int("InWaterTime").unwrap_or(0).max(0);
-        m.husk_conversion_time = int("DrownedConversionTime").unwrap_or(0).max(0);
+    // `ConversionTracker.readAdditionalSaveData`: беда по умолчанию 0,
+    // превращение — −1 (не идёт).
+    let tracker = match species {
+        Species::Zombie | Species::Husk | Species::Drowned | Species::ZombifiedPiglin => {
+            Some(("InWaterTime", "DrownedConversionTime"))
+        }
+        Species::Skeleton => Some(("FreezingTime", "StrayConversionTime")),
+        _ => None,
+    };
+    if let Some((affliction, conversion)) = tracker {
+        m.husk_water_time = int(affliction).unwrap_or(0);
+        m.husk_conversion_time = int(conversion).unwrap_or(-1).max(-1);
     }
     if let Some(t) = int("EggLayTime") {
         m.egg_time = t;
@@ -6732,7 +6869,11 @@ pub(super) fn mob_from_nbt(
     // Зомби: детёныш навсегда (`IsBaby`), возраста у него нет.
     if matches!(
         species,
-        Species::Zombie | Species::ZombieVillager | Species::Drowned
+        Species::Zombie
+            | Species::ZombieVillager
+            | Species::Drowned
+            | Species::Husk
+            | Species::ZombifiedPiglin
     ) {
         m.age = if byte("IsBaby").is_some_and(|b| b != 0) {
             mb::BABY_AGE
@@ -7910,7 +8051,17 @@ impl PlayPlan {
     /// `Entity.thunderHit` для мобов: 5 урона, огонь на 8 секунд,
     /// крипер заряжается. Область — `AABB(pos).inflate(3)` вверх до `y + 9`.
     pub(super) fn lightning_mobs(&self, at: [f64; 3]) {
+        // `LightningBolt`: AABB x±3, y−3…+6, z±3.
+        let lo = [at[0] - 3.0, at[1] - 3.0, at[2] - 3.0];
+        let hi = [at[0] + 3.0, at[1] + 6.0, at[2] + 3.0];
+        let touches = |pos: [f64; 3], (w, h): (f64, f64)| {
+            let mlo = [pos[0] - w / 2.0, pos[1], pos[2] - w / 2.0];
+            let mhi = [pos[0] + w / 2.0, pos[1] + h, pos[2] + w / 2.0];
+            !(0..3).any(|k| mlo[k] >= hi[k] || mhi[k] <= lo[k])
+        };
+        let peaceful = self.difficulty().id() == 0;
         let mut hits = Vec::new();
+        let mut pigs = Vec::new();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             for (&id, e) in mobs.iter_mut() {
@@ -7918,13 +8069,13 @@ impl PlayPlan {
                     continue;
                 }
                 let mpos = e.mob.pos;
-                let (w, h) = e.mob.size();
-                let mlo = [mpos[0] - w / 2.0, mpos[1], mpos[2] - w / 2.0];
-                let mhi = [mpos[0] + w / 2.0, mpos[1] + h, mpos[2] + w / 2.0];
-                // `LightningBolt`: AABB x±3, y−3…+6, z±3.
-                let lo = [at[0] - 3.0, at[1] - 3.0, at[2] - 3.0];
-                let hi = [at[0] + 3.0, at[1] + 6.0, at[2] + 3.0];
-                if (0..3).any(|k| mlo[k] >= hi[k] || mhi[k] <= lo[k]) {
+                if !touches(mpos, e.mob.size()) {
+                    continue;
+                }
+                // `Pig.thunderHit`: вне мирной сложности — зомби-пиглин
+                // вместо урона.
+                if e.mob.species == Species::Pig && !peaceful {
+                    pigs.push(id);
                     continue;
                 }
                 let died = mb::hurt(&mut e.mob, 5.0, mb::Source::default(), 0.0) == Some(true);
@@ -7955,6 +8106,93 @@ impl PlayPlan {
                 self.emit_vibration(pos, "minecraft:entity_die");
             }
         }
+        for id in pigs {
+            self.lightning_pig(id);
+        }
+        // `Villager.thunderHit`: вне мирной — ведьма; в мирной и у
+        // странствующего торговца — обычный `Entity.thunderHit` (5 урона).
+        let struck: Vec<(i32, bool)> = self
+            .sim()
+            .villagers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, v)| touches(v.pos, (0.6, 1.95)))
+            .map(|(&id, v)| {
+                (
+                    id,
+                    !peaceful && v.trader == super::villagers::TraderKind::Villager,
+                )
+            })
+            .collect();
+        for (id, convert) in struck {
+            if convert {
+                self.lightning_villager(id);
+            } else {
+                self.hurt_villager(id, 5.0, None);
+            }
+        }
+    }
+
+    /// `Pig.thunderHit` → `convertTo(ZOMBIFIED_PIGLIN, single(this, false,
+    /// true))`: без снаряжения свиньи, своё оружие
+    /// (`populateDefaultEquipmentSlots`) и `setPersistenceRequired`.
+    fn lightning_pig(&self, id: i32) {
+        let Some(old) = self.sim().mobs.lock().unwrap().remove(&id) else {
+            return;
+        };
+        let old = old.mob;
+        self.hub.remove_tracked(&[id]);
+        let mut rng = || rand::random::<f32>();
+        let weapon = mb::random_equipment(Species::ZombifiedPiglin, 0, 0.0, &mut rng)
+            .into_iter()
+            .find_map(|(slot, name)| Some((slot, self.item_id(name)?)));
+        self.spawn_mob_final(
+            Species::ZombifiedPiglin,
+            old.pos,
+            old.yaw,
+            old.age < 0,
+            Some("LIGHTNING"),
+            false,
+            |m| {
+                copy_conversion(&old, m);
+                if let Some((slot, item)) = weapon {
+                    m.set_item(slot, Some(Stack::new(item, 1)));
+                }
+                m.persistent = true;
+            },
+        );
+    }
+
+    /// `Villager.thunderHit` → ведьма (`single(this, false, false)`),
+    /// `finalizeSpawn(CONVERSION)`, `setPersistenceRequired`,
+    /// `releaseAllPois` (его делает [`Self::remove_entity`]).
+    fn lightning_villager(&self, id: i32) {
+        let Some((pos, yaw, name)) = self
+            .sim()
+            .villagers
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|v| (v.pos, v.yaw, v.custom_name.clone()))
+        else {
+            return;
+        };
+        if !self.remove_entity(id) {
+            return;
+        }
+        self.spawn_mob_final(
+            Species::Witch,
+            pos,
+            yaw,
+            false,
+            Some("LIGHTNING"),
+            false,
+            |m| {
+                m.custom_name = name;
+                m.persistent = true;
+            },
+        );
     }
 
     /// Удар моба по игроку (`Mob.doHurtTarget`): атрибут `attack_damage` со
@@ -8517,13 +8755,31 @@ impl PlayPlan {
         }
         let slot = |c: mb::Category| c as usize;
         let mut counts = [0usize; mb::Category::ALL.len()];
+        // `NaturalSpawner.createState`: не считаются `isPersistenceRequired`
+        // и `requiresCustomPersistence` (наездник, поводок, рейд, эндермен с блоком).
+        let raiders: FastSet<u128> = self
+            .raids
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|r| r.raiders.iter().copied())
+            .collect();
         for e in self.sim().mobs.lock().unwrap().values() {
             let m = &e.mob;
             let chunk = (
                 (m.pos[0].floor() as i32) >> 4,
                 (m.pos[2].floor() as i32) >> 4,
             );
-            if m.alive() && !m.persistent && simulated.contains(&chunk) {
+            let ctx = mb::DespawnCtx {
+                passenger: e.vehicle.is_some(),
+                in_raid: raiders.contains(&m.uuid),
+            };
+            if m.alive()
+                && !m.persistent
+                && !m.species.is_misc()
+                && !mb::requires_custom_persistence(m, ctx)
+                && simulated.contains(&chunk)
+            {
                 counts[slot(m.species.category())] += 1;
             }
         }

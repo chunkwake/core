@@ -11,5 +11,10 @@ serde_json = "1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tokio = { version = "1", features = ["net", "io-util", "rt", "time", "sync"] }
 
+# Свой процесс на Windows читается напрямую: `sysinfo` ради одного PID делает
+# снимок всех процессов системы (`CreateToolhelp32Snapshot`) раз в секунду.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_SystemInformation"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }

@@ -1090,53 +1090,104 @@ struct WorldLight<'a> {
     last: Option<(i32, i32)>,
     /// Платформа void: столбец, если чанк не равен плоскому шаблону.
     special: Option<&'a dyn Fn(i32, i32) -> Option<ChunkColumn>>,
+    /// Последний найденный в `world` столбец. BFS света почти всё время
+    /// ходит внутри одного чанка, а каждый сосед — это два-три поиска в
+    /// карте: на запись блока они были заметной долей всего пересчёта.
+    ///
+    /// Указатель взят из `get_mut` и живёт, пока карта не меняет состав:
+    /// любая вставка в `world` идёт через [`Self::insert`], которая его
+    /// сбрасывает. Удалений здесь нет.
+    cached: Option<((i32, i32), std::ptr::NonNull<ChunkColumn>)>,
 }
 
-impl WorldLight<'_> {
+impl<'a> WorldLight<'a> {
+    fn new(
+        world: &'a mut Columns,
+        fallback: Option<&'a ChunkColumn>,
+        special: Option<&'a dyn Fn(i32, i32) -> Option<ChunkColumn>>,
+    ) -> Self {
+        Self {
+            world,
+            fallback,
+            touched: FastSet::default(),
+            last: None,
+            special,
+            cached: None,
+        }
+    }
+
+    /// Вставка в `world`: карта может переложить столбцы, кэш сбрасывается.
+    fn insert(&mut self, key: (i32, i32), column: ChunkColumn) {
+        self.cached = None;
+        self.world.insert(key, (column, 0));
+    }
+
+    /// Столбец из `world` через кэш; `None` — в карте его нет.
+    fn lookup(&mut self, key: (i32, i32)) -> Option<std::ptr::NonNull<ChunkColumn>> {
+        if let Some((k, ptr)) = self.cached
+            && k == key
+        {
+            return Some(ptr);
+        }
+        let ptr = std::ptr::NonNull::from(&mut self.world.get_mut(&key)?.0);
+        self.cached = Some((key, ptr));
+        Some(ptr)
+    }
+
     /// Платформа void, если её ещё нет в мире: свет должен видеть камень, не воздух.
     fn ensure_special(&mut self, cx: i32, cz: i32) {
-        if self.world.contains_key(&(cx, cz)) {
-            return;
-        }
         let Some(make) = self.special else {
             return;
         };
+        if self.world.contains_key(&(cx, cz)) {
+            return;
+        }
         let Some(column) = make(cx, cz) else {
             return;
         };
         self.touched.insert((cx, cz));
         self.last = Some((cx, cz));
-        self.world.insert((cx, cz), (column, 0));
+        self.insert((cx, cz), column);
     }
 }
 
 impl LightAccess for WorldLight<'_> {
     fn column(&mut self, cx: i32, cz: i32) -> Option<&ChunkColumn> {
+        if let Some(ptr) = self.lookup((cx, cz)) {
+            // SAFETY: см. `cached` — указатель из `get_mut` этой же карты,
+            // вставок после него не было; ссылка живёт не дольше `&mut self`.
+            return Some(unsafe { ptr.as_ref() });
+        }
         self.ensure_special(cx, cz);
-        if let Some(e) = self.world.get(&(cx, cz)) {
-            return Some(&e.0);
+        if let Some(ptr) = self.lookup((cx, cz)) {
+            // SAFETY: как выше.
+            return Some(unsafe { ptr.as_ref() });
         }
         self.fallback
     }
     fn column_mut(&mut self, cx: i32, cz: i32) -> Option<&mut ChunkColumn> {
-        self.ensure_special(cx, cz);
-        if !self.world.contains_key(&(cx, cz)) {
-            let template = self.fallback?;
-            self.touched.insert((cx, cz));
-            self.last = Some((cx, cz));
-            return Some(
-                &mut self
-                    .world
-                    .entry((cx, cz))
-                    .or_insert_with(|| (template.clone(), 0))
-                    .0,
-            );
-        }
+        let ptr = match self.lookup((cx, cz)) {
+            Some(ptr) => ptr,
+            None => {
+                self.ensure_special(cx, cz);
+                match self.lookup((cx, cz)) {
+                    Some(ptr) => ptr,
+                    None => {
+                        let template = self.fallback?;
+                        self.touched.insert((cx, cz));
+                        self.last = Some((cx, cz));
+                        self.insert((cx, cz), template.clone());
+                        self.lookup((cx, cz))?
+                    }
+                }
+            }
+        };
         if self.last != Some((cx, cz)) {
             self.touched.insert((cx, cz));
             self.last = Some((cx, cz));
         }
-        Some(&mut self.world.get_mut(&(cx, cz)).unwrap().0)
+        // SAFETY: как в `column`; `&mut self` исключает другие ссылки на столбец.
+        Some(unsafe { &mut *ptr.as_ptr() })
     }
 }
 
@@ -5044,13 +5095,11 @@ impl PlayPlan {
             let engine_height = world
                 .get(&key)
                 .map_or_else(|| self.template().height(), |c| c.0.height());
-            let mut access = WorldLight {
-                world: &mut world,
-                fallback: (!self.has_terrain()).then_some(template),
-                touched: FastSet::default(),
-                last: None,
-                special: platform.is_some().then_some(&make as _),
-            };
+            let mut access = WorldLight::new(
+                &mut world,
+                (!self.has_terrain()).then_some(template),
+                platform.is_some().then_some(&make as _),
+            );
             Engine::new(&mut access, &self.light, engine_height).block_changed([x, ry, z]);
             let touched = std::mem::take(&mut access.touched);
             drop(access);
@@ -5872,13 +5921,11 @@ impl PlayPlan {
                 frames.remove(key);
             }
             if !lit.is_empty() {
-                let mut access = WorldLight {
-                    world: &mut world,
-                    fallback: (!self.has_terrain()).then_some(template),
-                    touched: FastSet::default(),
-                    last: None,
-                    special: platform.is_some().then_some(&make as _),
-                };
+                let mut access = WorldLight::new(
+                    &mut world,
+                    (!self.has_terrain()).then_some(template),
+                    platform.is_some().then_some(&make as _),
+                );
                 Engine::new(&mut access, &self.light, height).blocks_changed(&lit);
                 let touched = std::mem::take(&mut access.touched);
                 drop(access);
@@ -10202,11 +10249,10 @@ impl PlayPlan {
 
     /// Предметы, которые этот игрок может подобрать: в радиусе и не на паузе.
     fn pickup_candidates(&self, feet: [f64; 3]) -> Vec<(i32, Stack)> {
-        let now = Instant::now();
         // Радиус подбора — 1 блок, то есть не больше двух чанков по стороне.
         self.drops_near(feet, 1)
             .into_iter()
-            .filter(|(_, d)| now >= d.pickup_at && items::in_reach(feet, d.pos))
+            .filter(|(_, d)| d.pickup_delay == 0 && items::in_reach(feet, d.pos))
             .map(|(id, d)| (id, d.stack))
             .collect()
     }
@@ -10293,14 +10339,13 @@ impl PlayPlan {
         vetoed: &HashSet<i32>,
     ) -> Vec<usize> {
         let mut changed = self.pickup_arrows(collector, feet, inv, vetoed);
-        let now = Instant::now();
         let mut taken = Vec::new();
         // Только предметы рядом: подбор идёт в радиусе блока.
         let near: Vec<i32> = self
             .drops_near(feet, 1)
             .into_iter()
             .filter(|(_, d)| {
-                now >= d.pickup_at && items::in_reach(feet, d.pos) && !vetoed.contains(&0)
+                d.pickup_delay == 0 && items::in_reach(feet, d.pos) && !vetoed.contains(&0)
             })
             .map(|(id, _)| id)
             .collect();
@@ -10312,7 +10357,7 @@ impl PlayPlan {
             let Some(d) = dropped.get_mut(&id) else {
                 continue;
             };
-            if now < d.pickup_at || !items::in_reach(feet, d.pos) || vetoed.contains(&id) {
+            if d.pickup_delay > 0 || !items::in_reach(feet, d.pos) || vetoed.contains(&id) {
                 continue;
             }
             let max = self
@@ -10376,7 +10421,6 @@ impl PlayPlan {
         if dropped.is_empty() {
             return;
         }
-        let now = Instant::now();
         let game_time = self.game_time.load(Ordering::Relaxed);
         let border = self.border_at(game_time);
         let min_y = self.min_y();
@@ -10405,6 +10449,8 @@ impl PlayPlan {
                 if asleep(d) {
                     continue;
                 }
+                // `ItemEntity.tick`: задержка подбора убывает каждый тик.
+                d.pickup_delay = d.pickup_delay.saturating_sub(1);
                 if d.resting() {
                     d.age += 1;
                     if d.age.is_multiple_of(40) {
@@ -10413,7 +10459,7 @@ impl PlayPlan {
                     // Раз в 4 тика: не убрали ли опору.
                     let below = [d.pos[0], d.pos[1] - 0.01, d.pos[2]].map(|c| c.floor() as i32);
                     if !d.age.is_multiple_of(4) || solid(w, below) {
-                        if now >= d.despawn_at {
+                        if d.expired() {
                             gone.push(id);
                         }
                         continue;
@@ -10436,7 +10482,7 @@ impl PlayPlan {
                 if hit || d.age.is_multiple_of(items::SYNC_TICKS) {
                     syncs.push((id, d.pos, d.vel, d.on_ground));
                 }
-                if d.pos[1] < min_y as f64 - items::VOID_DEPTH || now >= d.despawn_at {
+                if d.pos[1] < min_y as f64 - items::VOID_DEPTH || d.expired() {
                     gone.push(id);
                 } else if d.age.is_multiple_of(2) {
                     merging.push(id);
@@ -10485,8 +10531,9 @@ impl PlayPlan {
             let add = dropped[&absorbed];
             let d = dropped.get_mut(&keep).unwrap();
             d.stack.count += add.stack.count;
-            d.pickup_at = d.pickup_at.max(add.pickup_at);
-            d.despawn_at = d.despawn_at.max(add.despawn_at);
+            // `ItemEntity.merge`: задержка — большая, возраст — меньший.
+            d.pickup_delay = d.pickup_delay.max(add.pickup_delay);
+            d.age = d.age.min(add.age);
             updated.push((keep, d.stack));
             dropped.remove(&absorbed);
             gone.push(absorbed);
@@ -13269,7 +13316,10 @@ impl PlayPlan {
                     else {
                         continue;
                     };
-                    let below_water = self.state_name(below_state) == "minecraft:water";
+                    // `shouldFreeze`: `getFluidState == Fluids.WATER` (источник,
+                    // не текущая) в `LiquidBlock` — водонаполненные не мёрзнут.
+                    let below_water = self.state_name(below_state) == "minecraft:water"
+                        && self.survival.placement.prop(below_state, "level") == Some("0");
                     let Some(column) = w
                         .columns
                         .get(&(x >> 4, z >> 4))
@@ -18021,9 +18071,10 @@ impl PlayPlan {
                     if !survival {
                         continue;
                     }
-                    let t = state.vitals.tick(Difficulty::from_id(
-                        self.survival.difficulty.load(Ordering::Relaxed),
-                    ));
+                    let t = state.vitals.tick(
+                        Difficulty::from_id(self.survival.difficulty.load(Ordering::Relaxed)),
+                        self.vars.flag("natural_health_regeneration"),
+                    );
                     if let Some(d) = t.starve {
                         self.hurt(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d, Cause::Starve).await?;
                     } else if t.changed {
@@ -25394,14 +25445,14 @@ impl PlayPlan {
         let pl = &self.survival.placement;
         let mut pending: Vec<[i32; 3]> = origins.to_vec();
         // Блоки волны: один лок мира на позицию, а не на каждый запрос сигнала.
-        let cache: std::cell::RefCell<HashMap<[i32; 3], Option<u32>>> = Default::default();
+        let cache: std::cell::RefCell<FastMap<[i32; 3], Option<u32>>> = Default::default();
         let get = |p: [i32; 3]| *cache.borrow_mut().entry(p).or_insert_with(|| self.block(p));
         let put = |p: [i32; 3], n: u32| {
             self.set_block(p, n);
             cache.borrow_mut().insert(p, Some(n));
         };
         // Провода, чья сеть уже решена в этом вызове: повторный `solve` дал бы то же.
-        let mut solved: HashSet<[i32; 3]> = HashSet::new();
+        let mut solved: FastSet<[i32; 3]> = FastSet::default();
         for _ in 0..64 {
             if pending.is_empty() {
                 break;
@@ -27123,10 +27174,16 @@ impl PlayPlan {
             return Ok(false);
         };
         let bucket = self.item_name(held.item).to_owned();
+        // `MobBucketItem`: вода плюс моб внутри (`checkExtraContent`) и свой
+        // звук опустошения. Ведро серного куба воду не ставит — не здесь.
+        let mob = block_items::mob_bucket(&bucket)
+            .filter(|&(_, _, water)| water)
+            .and_then(|(name, sound, _)| Some((crate::mobs::Species::from_name(name)?, sound)));
         let pour = match bucket.as_str() {
             "minecraft:bucket" => None,
             "minecraft:water_bucket" => Some(fl::Kind::Water),
             "minecraft:lava_bucket" => Some(fl::Kind::Lava),
+            _ if mob.is_some() => Some(fl::Kind::Water),
             _ => return Ok(false),
         };
         let Some((feet, yaw, pitch)) = self.player_at(uuid) else {
@@ -27209,6 +27266,24 @@ impl PlayPlan {
             None => self.drain(target),
             Some(kind) => self.pour(target, kind),
         }
+        let sound = match mob {
+            Some((species, empty)) => {
+                self.spawn_mob(
+                    species,
+                    [
+                        target[0] as f64 + 0.5,
+                        target[1] as f64,
+                        target[2] as f64 + 0.5,
+                    ],
+                    0.0,
+                    false,
+                    Some("BUCKET"),
+                );
+                self.emit_vibration(target.map(|v| v as f64 + 0.5), "minecraft:entity_place");
+                empty
+            }
+            None => sound,
+        };
         self.block_sound(None, sound, target, 1.0, 1.0);
         if survival {
             let Some(item) = self.item_id(result) else {

@@ -2,7 +2,7 @@
 //! дальность подбора. Состояние мира и рассылка — в `play`.
 
 use chunkwake_protocol::inventory::Stack;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Предмет-сущность. Физику ведёт сервер каждый тик (как ванила), клиенту
 /// шлёт скорость и позицию при толчках и раз в секунду в полёте.
@@ -12,24 +12,28 @@ pub struct Dropped {
     pub vel: [f64; 3],
     pub on_ground: bool,
     pub stack: Stack,
-    pub pickup_at: Instant,
-    pub despawn_at: Instant,
-    /// Тиков с появления: от него — период синхронизации и слияния.
+    /// `ItemEntity.pickupDelay`: тиков до подбора, убывает каждый тик.
+    pub pickup_delay: u32,
+    /// `ItemEntity.age`: тиков с появления; на 6000 предмет исчезает. Стоит
+    /// вместе с чанком вне симуляции, как у ванили.
     pub age: u32,
 }
 
 impl Dropped {
     pub fn new(pos: [f64; 3], vel: [f64; 3], stack: Stack, delay: Duration) -> Self {
-        let now = Instant::now();
         Self {
             pos,
             vel,
             on_ground: false,
             stack,
-            pickup_at: now + delay,
-            despawn_at: now + LIFETIME,
+            pickup_delay: delay.as_millis().div_ceil(50).min(u128::from(u32::MAX)) as u32,
             age: 0,
         }
+    }
+
+    /// `age >= 6000`: пора исчезнуть.
+    pub fn expired(&self) -> bool {
+        self.age >= LIFETIME_TICKS
     }
 
     /// Лежит неподвижно: тикать не нужно, пока под ним есть блок.
@@ -41,8 +45,8 @@ impl Dropped {
 /// Задержка подбора: выброшенный игроком (40 тиков) и выпавший из блока (10).
 pub const THROW_DELAY: Duration = Duration::from_millis(2000);
 pub const BLOCK_DELAY: Duration = Duration::from_millis(500);
-/// Предмет исчезает через 5 минут (6000 тиков).
-pub const LIFETIME: Duration = Duration::from_secs(300);
+/// Предмет исчезает через 6000 тиков своего возраста (5 минут при 20 TPS).
+pub const LIFETIME_TICKS: u32 = 6000;
 /// Глаза игрока над ногами и высота выброса под ними.
 pub const EYE_HEIGHT: f64 = 1.62;
 const THROW_BELOW_EYES: f64 = 0.3;
@@ -136,7 +140,10 @@ pub fn settle(
 /// тот же предмет, влезает в одну стопку, хитбоксы 0.25 касаются с запасом
 /// 0.5 по горизонтали.
 pub fn can_merge(a: &Dropped, b: &Dropped, max_stack: i32) -> bool {
-    a.stack.same_kind(&b.stack)
+    // `ItemEntity.isMergable`: `age < 6000`.
+    !a.expired()
+        && !b.expired()
+        && a.stack.same_kind(&b.stack)
         && a.stack.count + b.stack.count <= max_stack
         && (a.pos[0] - b.pos[0]).abs() < 0.75
         && (a.pos[2] - b.pos[2]).abs() < 0.75
@@ -237,9 +244,25 @@ mod tests {
     }
 
     #[test]
+    fn delays_are_ticks() {
+        let stack = Stack {
+            item: 1,
+            count: 1,
+            damage: 0,
+            extra: 0,
+        };
+        let thrown = Dropped::new([0.0; 3], [0.0; 3], stack, THROW_DELAY);
+        let mined = Dropped::new([0.0; 3], [0.0; 3], stack, BLOCK_DELAY);
+        assert_eq!((thrown.pickup_delay, mined.pickup_delay), (40, 10));
+        let mut old = thrown;
+        old.age = LIFETIME_TICKS - 1;
+        assert!(!old.expired());
+        old.age += 1;
+        assert!(old.expired());
+    }
+
+    #[test]
     fn merging() {
-        let now = Instant::now();
-        let _ = now;
         let at = |x: f64, item, count| {
             Dropped::new(
                 [x, 64.0, 0.0],

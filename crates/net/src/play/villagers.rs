@@ -5651,13 +5651,12 @@ impl PlayPlan {
     /// `GoToWantedItem`: идёт к ближайшему нужному предмету в 4 блоках и
     /// подбирает его в инвентарь жителя.
     fn pickup_step(&self, v: &mut Villager) -> Option<([f64; 3], f32)> {
-        let now = std::time::Instant::now();
         let mut found = None;
         {
             let mut dropped = self.sim().dropped.lock().unwrap();
             if let Some(id) = v.pickup_target {
                 if let Some(d) = dropped.get(&id) {
-                    if now >= d.pickup_at
+                    if d.pickup_delay == 0
                         && villager_wants_item(self.item_name(d.stack.item), &v.profession)
                     {
                         found = Some((id, d.pos, d.stack));
@@ -5675,7 +5674,7 @@ impl PlayPlan {
                 let nearest = dropped
                     .iter()
                     .filter(|(_, d)| {
-                        now >= d.pickup_at
+                        d.pickup_delay == 0
                             && villager_wants_item(self.item_name(d.stack.item), &v.profession)
                             && villager_sees_item(v.pos, d.pos)
                             && self.has_line_of_sight(v.pos, d.pos)
@@ -5719,11 +5718,10 @@ impl PlayPlan {
     /// `Mob.aiStep`: каждый тик подбирает предметы, чьи AABB пересекаются с
     /// хитбоксом жителя + `ITEM_PICKUP_REACH` (`mobGriefing` и `wantsToPickUp`).
     fn auto_pickup(&self, v: &mut Villager) {
-        let now = std::time::Instant::now();
         let mut dropped = self.sim().dropped.lock().unwrap();
         let mut taken = Vec::new();
         for (&id, d) in dropped.iter_mut() {
-            if now < d.pickup_at
+            if d.pickup_delay > 0
                 || !villager_wants_item(self.item_name(d.stack.item), &v.profession)
                 || !villager_in_reach(v.pos, d.pos)
             {

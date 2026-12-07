@@ -75,7 +75,19 @@ pub fn random_equipment(
     rng: &mut dyn FnMut() -> f32,
 ) -> Vec<(usize, &'static str)> {
     let mut out = Vec::new();
-    if rng() < 0.15 * special {
+    // Броню катают только `Zombie` (с кадавром и зомби-жителем) и
+    // `AbstractSkeleton` через `super.populateDefaultEquipmentSlots`;
+    // утопленник, зомби-пиглин и визер-скелет её переопределяют.
+    let armored = matches!(
+        species,
+        Species::Zombie
+            | Species::ZombieVillager
+            | Species::Husk
+            | Species::Skeleton
+            | Species::Stray
+            | Species::Bogged
+    );
+    if armored && rng() < 0.15 * special {
         let mut armor_type = (rng() * 3.0) as usize % 3;
         for _ in 0..3 {
             if rng() < 0.1087 {
@@ -96,7 +108,7 @@ pub fn random_equipment(
         }
     }
     match species {
-        Species::Zombie | Species::ZombieVillager | Species::Drowned => {
+        Species::Zombie | Species::ZombieVillager | Species::Husk => {
             let chance = if difficulty == 3 { 0.05 } else { 0.01 };
             if rng() < chance {
                 let name = match (rng() * 6.0) as u32 % 6 {
@@ -107,7 +119,28 @@ pub fn random_equipment(
                 out.push((0, name));
             }
         }
-        Species::Skeleton => out.push((0, "minecraft:bow")),
+        Species::Skeleton | Species::Stray | Species::Bogged => out.push((0, "minecraft:bow")),
+        // `Drowned.populateDefaultEquipmentSlots`: `nextFloat() > 0.9`, затем
+        // `nextInt(16) < 10` — трезубец, иначе удочка.
+        Species::Drowned => {
+            if rng() > 0.9 {
+                let name = if ((rng() * 16.0) as u32) < 10 {
+                    "minecraft:trident"
+                } else {
+                    "minecraft:fishing_rod"
+                };
+                out.push((0, name));
+            }
+        }
+        // `ZombifiedPiglin`: `nextInt(20) == 0` — золотое копьё, иначе меч.
+        Species::ZombifiedPiglin => {
+            let name = if ((rng() * 20.0) as u32) == 0 {
+                "minecraft:golden_spear"
+            } else {
+                "minecraft:golden_sword"
+            };
+            out.push((0, name));
+        }
         Species::WitherSkeleton => out.push((0, "minecraft:stone_sword")),
         _ => {}
     }
@@ -1421,6 +1454,16 @@ impl Species {
         self.category() == Category::Monster
     }
 
+    /// `MobCategory.MISC`: големы и кристалл Края. Такой категории нет среди
+    /// спавнящихся (`Category` берёт `Creature` по умолчанию), поэтому в
+    /// лимит мобов (`NaturalSpawner.createState`) они не идут.
+    pub fn is_misc(self) -> bool {
+        matches!(
+            self,
+            Species::IronGolem | Species::SnowGolem | Species::CopperGolem | Species::EndCrystal
+        )
+    }
+
     /// `AbstractCubeMob`: слизь и магмовый куб.
     pub fn is_cube(self) -> bool {
         matches!(self, Species::Slime | Species::MagmaCube)
@@ -1774,15 +1817,22 @@ pub struct Mob {
     pub shulker_teleport: bool,
     /// `Endermite.life`: тики жизни (2400 — исчезнуть).
     pub endermite_life: i32,
-    /// `Hoglin.timeInOverworld`: тики вне Ада до превращения в зоглина.
+    /// `Hoglin`/`AbstractPiglin.timeInOverworld`: тики вне Ада до превращения.
     pub hoglin_overworld_time: i32,
+    /// `IsImmuneToZombification`: хоглин или пиглин не превращается вне Ада.
+    pub immune_to_zombification: bool,
     /// `SilverfishWakeUpFriendsGoal`: задержка перед поиском заражённых блоков.
     pub silverfish_wake: i32,
     /// Пора разбудить сородичей (обрабатывает слой мира).
     pub silverfish_wake_ready: bool,
-    /// `Zombie` `InWaterTime`/`DrownedConversionTime` для хаска.
+    /// `ConversionTracker` зомби и кадавра: `InWaterTime` (−1 — не в воде) и
+    /// `DrownedConversionTime` (−1 — не превращается); у скелета — те же
+    /// счётчики под именами `FreezingTime`/`StrayConversionTime`.
     pub husk_water_time: i32,
     pub husk_conversion_time: i32,
+    /// `isEyeInFluid(WATER)` и `isInPowderSnow` этого тика (беда для трекера).
+    pub eye_in_water: bool,
+    pub in_powder_snow: bool,
     /// `Creaking`: на моба смотрит игрок — замер и неуязвимость.
     pub creaking_observed: bool,
     /// `Hoglin`: ближайший блок `#minecraft:hoglin_repellents`.
@@ -1950,10 +2000,13 @@ impl Mob {
             shulker_teleport: false,
             endermite_life: 0,
             hoglin_overworld_time: 0,
+            immune_to_zombification: false,
             silverfish_wake: 0,
             silverfish_wake_ready: false,
             husk_water_time: 0,
-            husk_conversion_time: 0,
+            husk_conversion_time: -1,
+            eye_in_water: false,
+            in_powder_snow: false,
             creaking_observed: false,
             flee_from: None,
             creaking_home: None,
@@ -4073,13 +4126,103 @@ pub fn bright_enough(sky: u8, block: u8) -> bool {
     raw_brightness(sky, block, 0) > 8
 }
 
+/// Что `Mob.checkDespawn` знает о мобе снаружи его полей.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DespawnCtx {
+    /// `Entity.isPassenger`: едет на ком-то или в чём-то.
+    pub passenger: bool,
+    /// `Raider.getCurrentRaid() != null`: числится в идущем рейде.
+    pub in_raid: bool,
+}
+
+/// `Mob.requiresCustomPersistence` с переопределениями видов: наездник,
+/// моб на поводке, разбойник рейда, эндермен с блоком. Ведро
+/// (`Bucketable.fromBucket`) ставит `persistenceRequired`, поэтому
+/// отдельной проверки ему не нужно.
+pub fn requires_custom_persistence(m: &Mob, ctx: DespawnCtx) -> bool {
+    ctx.passenger
+        || m.leash.is_some()
+        || (ctx.in_raid && m.species.is_raider())
+        || (m.species == Species::Enderman && m.carried_block.is_some())
+}
+
+/// `Mob.removeWhenFarAway(d2)` с переопределениями видов.
+pub fn remove_when_far_away(m: &Mob, ctx: DespawnCtx) -> bool {
+    match m.species {
+        // `AbstractFish`/`Axolotl`: `!fromBucket() && !hasCustomName()`.
+        Species::Cod
+        | Species::Salmon
+        | Species::TropicalFish
+        | Species::Pufferfish
+        | Species::Axolotl => m.custom_name.is_none(),
+        // `Cat`: бродячая кошка уходит, проживши 2400 тиков.
+        Species::Cat => !m.tamed && m.tick_count > 2400,
+        // `ZombieVillager`: не во время лечения и не торговавший.
+        Species::ZombieVillager => m.conversion_time <= 0 && m.villager_xp == 0,
+        // Переопределяют `true` поверх `Animal`.
+        Species::ZombieHorse | Species::Hoglin => true,
+        // `Animal`, `AbstractGolem`, `Villager`, `Warden`: никогда.
+        // `Chicken`: только курица-жокей, а жокеев сервер не ставит.
+        Species::Cow
+        | Species::Pig
+        | Species::Sheep
+        | Species::Chicken
+        | Species::Wolf
+        | Species::Parrot
+        | Species::Bee
+        | Species::Donkey
+        | Species::IronGolem
+        | Species::SnowGolem
+        | Species::CopperGolem
+        | Species::Warden => false,
+        // `Raider`: в рейде держится; патрулей сервер не ведёт
+        // (`PatrollingMonster.isPatrolling` = false).
+        s if s.is_raider() => !ctx.in_raid,
+        _ => true,
+    }
+}
+
+/// `EntityType.isAllowedInPeaceful`: `notInPeaceful` стоит у всех монстров,
+/// кроме зомби-лошади, шалкера, пиглина, дракона и пары новых видов.
+pub fn allowed_in_peaceful(species: Species) -> bool {
+    !species.is_monster()
+        || matches!(
+            species,
+            Species::ZombieHorse | Species::Shulker | Species::Piglin | Species::EnderDragon
+        )
+}
+
 /// `Mob.checkDespawn`. `nearest` — квадрат расстояния до ближайшего игрока
-/// (`None` — игроков нет, тогда ничего не делаем). `true` — убрать моба.
-pub fn check_despawn(m: &mut Mob, nearest: Option<f64>, peaceful: bool, r: f64) -> bool {
-    if peaceful && m.species.is_monster() {
+/// (`None` — игроков нет, тогда ничего не делаем), `r` — `nextInt(800)`
+/// как доля [0, 1). `true` — убрать моба.
+///
+/// Как в ванили, имя само по себе моба не держит: держит
+/// `persistenceRequired`, который ставит бирка (`NameTagItem`), а у рыб и
+/// аксолотлей — `removeWhenFarAway`.
+pub fn check_despawn(
+    m: &mut Mob,
+    ctx: DespawnCtx,
+    nearest: Option<f64>,
+    peaceful: bool,
+    r: f64,
+) -> bool {
+    match m.species {
+        // `EnderDragon.checkDespawn` пуст; кристалл Края — не `Mob`.
+        Species::EnderDragon | Species::EndCrystal => return false,
+        // `WitherBoss.checkDespawn`: только мирная сложность.
+        Species::Wither => {
+            if peaceful {
+                return true;
+            }
+            m.no_action = 0;
+            return false;
+        }
+        _ => {}
+    }
+    if peaceful && !allowed_in_peaceful(m.species) {
         return true;
     }
-    if m.persistent || m.custom_name.is_some() || !m.species.category().despawns() {
+    if m.persistent || requires_custom_persistence(m, ctx) {
         m.no_action = 0;
         return false;
     }
@@ -4087,14 +4230,18 @@ pub fn check_despawn(m: &mut Mob, nearest: Option<f64>, peaceful: bool, r: f64) 
         return false;
     };
     let despawn = m.species.category().despawn_distance();
-    if d2 > despawn * despawn {
+    if d2 > despawn * despawn && remove_when_far_away(m, ctx) {
         return true;
     }
-    let far = d2 > NO_DESPAWN_DISTANCE * NO_DESPAWN_DISTANCE;
-    if m.no_action > IDLE_DESPAWN_TICKS && far && r < 1.0 / 800.0 {
+    let keep = NO_DESPAWN_DISTANCE * NO_DESPAWN_DISTANCE;
+    if m.no_action > IDLE_DESPAWN_TICKS
+        && r < 1.0 / 800.0
+        && d2 > keep
+        && remove_when_far_away(m, ctx)
+    {
         return true;
     }
-    if !far {
+    if d2 < keep {
         m.no_action = 0;
     }
     false
@@ -4799,6 +4946,33 @@ mod tests {
             assert!(gear.contains(&(slot, ARMOR_NAMES[piece][1])));
         }
         assert!(!gear.iter().any(|(slot, _)| *slot == 0));
+
+        // Броню катают только зомби и скелеты: корова, утопленник, визер-скелет
+        // и зомби-пиглин её не получают даже при rng = 0.
+        let mut zero = || 0.0f32;
+        assert!(random_equipment(Species::Cow, 3, 1.0, &mut zero).is_empty());
+        assert_eq!(
+            random_equipment(Species::WitherSkeleton, 3, 1.0, &mut zero),
+            vec![(0, "minecraft:stone_sword")]
+        );
+        assert_eq!(
+            random_equipment(Species::ZombifiedPiglin, 3, 1.0, &mut zero),
+            vec![(0, "minecraft:golden_spear")]
+        );
+        assert_eq!(
+            random_equipment(Species::ZombifiedPiglin, 3, 1.0, &mut high),
+            vec![(0, "minecraft:golden_sword")]
+        );
+        // Утопленник: > 0.9 — оружие, 0.99 × 16 = 15 ≥ 10 — удочка.
+        assert!(random_equipment(Species::Drowned, 3, 1.0, &mut zero).is_empty());
+        assert_eq!(
+            random_equipment(Species::Drowned, 3, 1.0, &mut high),
+            vec![(0, "minecraft:fishing_rod")]
+        );
+        assert!(
+            random_equipment(Species::Stray, 3, 1.0, &mut zero)
+                .contains(&(5, "minecraft:chainmail_helmet"))
+        );
     }
 
     /// Форма блока для тестового мира.
@@ -5865,20 +6039,63 @@ mod tests {
 
     #[test]
     fn despawn_rules() {
+        let none = DespawnCtx::default();
         let mut z = Mob::new(Species::Zombie, [0.0; 3], 1);
-        assert!(check_despawn(&mut z, Some(129.0 * 129.0), false, 0.5));
-        assert!(!check_despawn(&mut z, None, false, 0.0));
+        assert!(check_despawn(&mut z, none, Some(129.0 * 129.0), false, 0.5));
+        assert!(!check_despawn(&mut z, none, None, false, 0.0));
         z.no_action = 700;
-        assert!(check_despawn(&mut z, Some(40.0 * 40.0), false, 0.0));
-        assert!(!check_despawn(&mut z, Some(40.0 * 40.0), false, 0.5));
-        assert!(!check_despawn(&mut z, Some(10.0 * 10.0), false, 0.0));
+        assert!(check_despawn(&mut z, none, Some(40.0 * 40.0), false, 0.0));
+        assert!(!check_despawn(&mut z, none, Some(40.0 * 40.0), false, 0.5));
+        assert_eq!(z.no_action, 700, "дальше 32 блоков счётчик не сбрасывается");
+        assert!(!check_despawn(&mut z, none, Some(10.0 * 10.0), false, 0.0));
         assert_eq!(z.no_action, 0);
-        assert!(check_despawn(&mut z, Some(1.0), true, 0.5));
+        assert!(check_despawn(&mut z, none, Some(1.0), true, 0.5));
+        // Имя без бирки моба не держит (`/summon` с `CustomName`), бирка — да.
         let mut named = Mob::new(Species::Zombie, [0.0; 3], 1);
         named.custom_name = Some("Боб".into());
-        assert!(!check_despawn(&mut named, Some(1e9), false, 0.0));
+        assert!(check_despawn(&mut named, none, Some(1e9), false, 0.0));
+        named.persistent = true;
+        assert!(!check_despawn(&mut named, none, Some(1e9), false, 0.0));
+        // Рыбу с именем держит `AbstractFish.removeWhenFarAway`.
+        let mut fish = Mob::new(Species::Cod, [0.0; 3], 1);
+        assert!(check_despawn(&mut fish, none, Some(1e9), false, 0.0));
+        fish.custom_name = Some("Немо".into());
+        assert!(!check_despawn(&mut fish, none, Some(1e9), false, 0.0));
+        // Наездник и разбойник рейда держатся.
+        let rider = DespawnCtx {
+            passenger: true,
+            ..none
+        };
+        assert!(!check_despawn(&mut z, rider, Some(1e9), false, 0.0));
+        let mut pillager = Mob::new(Species::Pillager, [0.0; 3], 1);
+        let raid = DespawnCtx {
+            in_raid: true,
+            ..none
+        };
+        assert!(!check_despawn(&mut pillager, raid, Some(1e9), false, 0.0));
+        assert!(check_despawn(&mut pillager, none, Some(1e9), false, 0.0));
+        // Животные, големы и хранитель вдали не исчезают.
         let mut cow = Mob::new(Species::Cow, [0.0; 3], 1);
-        assert!(!check_despawn(&mut cow, Some(1e9), true, 0.0));
+        assert!(!check_despawn(&mut cow, none, Some(1e9), true, 0.0));
+        let mut warden = Mob::new(Species::Warden, [0.0; 3], 1);
+        assert!(!check_despawn(&mut warden, none, Some(1e9), false, 0.0));
+        // Мирная: шалкер, пиглин и дракон остаются, иссушитель — нет.
+        for kept in [Species::Shulker, Species::Piglin, Species::EnderDragon] {
+            let mut m = Mob::new(kept, [0.0; 3], 1);
+            m.persistent = true;
+            assert!(
+                !check_despawn(&mut m, none, Some(1.0), true, 0.0),
+                "{kept:?}"
+            );
+        }
+        let mut wither = Mob::new(Species::Wither, [0.0; 3], 1);
+        assert!(!check_despawn(&mut wither, none, Some(1e9), false, 0.0));
+        assert!(check_despawn(&mut wither, none, Some(1.0), true, 0.5));
+        // Бродячая кошка уходит только прожив 2400 тиков.
+        let mut cat = Mob::new(Species::Cat, [0.0; 3], 1);
+        assert!(!check_despawn(&mut cat, none, Some(1e9), false, 0.0));
+        cat.tick_count = 2401;
+        assert!(check_despawn(&mut cat, none, Some(1e9), false, 0.0));
     }
 
     #[test]
