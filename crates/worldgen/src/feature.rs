@@ -3804,5 +3804,37 @@ mod tests {
                 .values()
                 .any(|&s| trees.features.palette.block_name(s) == Some("minecraft:oak_leaves"))
         );
+        // Все саженцы 26.3 растут своим configured tree feature.
+        for (name, wood) in [
+            ("oak", "oak"),
+            ("fancy_oak", "oak"),
+            ("spruce", "spruce"),
+            ("pine", "spruce"),
+            ("mega_spruce", "spruce"),
+            ("mega_pine", "spruce"),
+            ("birch", "birch"),
+            ("jungle_tree", "jungle"),
+            ("mega_jungle_tree", "jungle"),
+            ("acacia", "acacia"),
+            ("dark_oak", "dark_oak"),
+            ("cherry", "cherry"),
+            ("pale_oak_bonemeal", "pale_oak"),
+            ("mangrove", "mangrove"),
+            ("tall_mangrove", "mangrove"),
+            ("red_poplar", "poplar"),
+            ("orange_poplar", "poplar"),
+            ("yellow_poplar", "poplar"),
+        ] {
+            level.placed.clear();
+            assert!(trees.place(name, &mut level, [0, 64, 0], 12345), "{name}");
+            let log = format!("minecraft:{wood}_log");
+            assert!(
+                level
+                    .placed
+                    .values()
+                    .any(|&s| trees.features.palette.block_name(s) == Some(log.as_str())),
+                "{name}: нет {log}"
+            );
+        }
     }
 }

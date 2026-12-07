@@ -891,6 +891,32 @@ fn compare_blocks(
                     mine.insert([*x, *y, *z], (id.as_str(), table, seed));
                 }
                 for (pos, be) in &want.block_entities {
+                    // Пчелиное гнездо: тот же блок и то же число жильцов.
+                    if be.id == "minecraft:bee_nest" {
+                        be_seen += 1;
+                        let ours_be = ours.block_entities.iter().find(|(p, _, _)| p == pos);
+                        let want_bees = be
+                            .nbt
+                            .get("bees")
+                            .and_then(|tag| tag.as_list())
+                            .map(|list| list.len());
+                        let our_bees = ours_be
+                            .and_then(|(_, _, nbt)| nbt.get("bees"))
+                            .and_then(|tag| tag.as_list())
+                            .map(|list| list.len());
+                        let same = ours_be.is_some_and(|(_, id, _)| id == "minecraft:bee_nest")
+                            && our_bees == want_bees;
+                        if !same {
+                            if be_report < 64 {
+                                println!(
+                                    "    be {pos:?} ваниль bee_nest {want_bees:?} / наше {our_bees:?}"
+                                );
+                            }
+                            be_report += 1;
+                            be_bad += 1;
+                        }
+                        continue;
+                    }
                     // Сверяем только то, что пишет наш конвейер: контейнеры
                     // структур (`RandomizableContainer`) — по таблице и семени.
                     let container = be.nbt.contains_key("LootTable")
