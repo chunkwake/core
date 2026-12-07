@@ -2073,6 +2073,8 @@ pub enum Meta {
     OptBlockPos(Option<[i32; 3]>),
     /// `EntityDataSerializers.OPTIONAL_BLOCK_STATE` (id 15): флаг + ID состояния.
     OptBlockState(Option<i32>),
+    /// `EntityDataSerializers.DIRECTION` (id 12): 3D data value как VarInt.
+    Direction(u8),
     /// `EntityDataSerializers.POSE` (id 20): `Pose` как VarInt.
     Pose(u8),
     /// `EntityDataSerializers.VECTOR3` (id 39): три `FLOAT`.
@@ -2173,6 +2175,9 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                         w.bool(false);
                     }
                 }
+            }
+            Meta::Direction(dir) => {
+                w.u8(*i).var_int(12).var_int(i32::from(*dir));
             }
             Meta::Vector3(v) => {
                 w.u8(*i).var_int(39);

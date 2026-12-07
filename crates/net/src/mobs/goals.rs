@@ -58,6 +58,8 @@ pub enum Out {
     GhastWarn,
     /// `Ghast.GhastShootFireballGoal`: большой огненный шар в цель.
     GhastFireball { target: u128 },
+    /// `Shulker.ShulkerAttackGoal`: снаряд с левитацией в цель.
+    ShulkerBullet { target: u128 },
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.
@@ -1594,6 +1596,13 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     .into_iter()
                     .collect(),
                 ),
+                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
+        // `Shulker`: не ходит; смотрит на игрока, атака — в `shulker_ai_step`.
+        Species::Shulker => {
+            return (
+                Selector::new(vec![look(1, 8.0), around(8)]),
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }

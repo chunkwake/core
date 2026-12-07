@@ -46,6 +46,8 @@ pub enum ThrownKind {
     SmallFireball,
     /// `LargeFireball` гаста: ускоряется и взрывается.
     LargeFireball,
+    /// `ShulkerBullet`: самонаводится на цель и накладывает левитацию.
+    ShulkerBullet,
     /// `WindCharge`: без гравитации и трения, взрыв-порыв при попадании.
     WindCharge,
 }
@@ -110,6 +112,8 @@ pub struct Arrow {
     pub owner_block: Option<[i32; 3]>,
     /// `AbstractArrow.hasBeenShot`: `/summon` даёт `false`, выстрел — `true`.
     pub has_been_shot: bool,
+    /// `ShulkerBullet.finalTarget`: игрок, за которым снаряд летит.
+    pub homing: Option<uuid::Uuid>,
 }
 
 impl Arrow {
@@ -137,6 +141,7 @@ impl Arrow {
             Some(ThrownKind::Experience) => "minecraft:experience_bottle",
             Some(ThrownKind::SmallFireball) => "minecraft:small_fireball",
             Some(ThrownKind::LargeFireball) => "minecraft:fireball",
+            Some(ThrownKind::ShulkerBullet) => "minecraft:shulker_bullet",
             Some(ThrownKind::WindCharge) => "minecraft:wind_charge",
             None => "minecraft:arrow",
         }
@@ -181,6 +186,7 @@ impl Arrow {
             firework_item: None,
             entity: None,
             pickup_item: None,
+            homing: None,
             owner_block: None,
             has_been_shot: false,
         }
@@ -340,6 +346,26 @@ pub fn step_frames(
             Vec::new()
         };
     }
+    // `ShulkerBullet.tick`: скорость подтягивается к цели на 0.2 за тик,
+    // снаряд не имеет гравитации и проходит сквозь блоки (`noPhysics`).
+    let mut guided = false;
+    if a.thrown_kind == Some(ThrownKind::ShulkerBullet)
+        && let Some(target) = a.homing
+        && let Some((_, feet)) = players.iter().find(|(id, _)| *id == target)
+    {
+        guided = true;
+        let goal = [feet[0], feet[1] + 0.9, feet[2]];
+        let d = [goal[0] - a.pos[0], goal[1] - a.pos[1], goal[2] - a.pos[2]];
+        let l = len(d);
+        if l > 1e-6 {
+            let want = [d[0] / l * 0.2, d[1] / l * 0.2, d[2] / l * 0.2];
+            a.vel = [
+                a.vel[0] + (want[0] - a.vel[0]) * 0.2,
+                a.vel[1] + (want[1] - a.vel[1]) * 0.2,
+                a.vel[2] + (want[2] - a.vel[2]) * 0.2,
+            ];
+        }
+    }
     let speed = len(a.vel);
     let n = (speed / 0.1).ceil().max(1.0) as usize;
     let mut prev = a.pos;
@@ -448,7 +474,7 @@ pub fn step_frames(
             hits.push(Hit::Frame(k));
             return hits;
         }
-        if solid(p.map(|c| c.floor() as i32)) {
+        if a.thrown_kind != Some(ThrownKind::ShulkerBullet) && solid(p.map(|c| c.floor() as i32)) {
             a.pos = prev;
             if a.firework {
                 hits.push(Hit::Pop);
@@ -502,6 +528,10 @@ pub fn step_frames(
     }
     if a.thrown_kind == Some(ThrownKind::WindCharge) {
         // `AbstractWindCharge`: `accelerationPower = 0`, инерция 1.0.
+        return hits;
+    }
+    if a.thrown_kind == Some(ThrownKind::ShulkerBullet) && guided {
+        // Наведение и отсутствие гравитации посчитаны выше.
         return hits;
     }
     let drag = if liquid {
@@ -889,6 +919,27 @@ mod tests {
         assert!((a.vel[0] - 1.045).abs() < 1e-6, "{:?}", a.vel);
         assert_eq!(a.vel[1], 0.0);
         assert_eq!(a.pos[1], 64.0);
+    }
+
+    #[test]
+    fn shulker_bullet_homes_without_gravity() {
+        let target = uuid::Uuid::from_u128(7);
+        let mut a = Arrow::flight([0.0, 64.0, 0.0], [0.0; 3], true);
+        a.thrown_kind = Some(ThrownKind::ShulkerBullet);
+        a.homing = Some(target);
+        let hits = step(
+            &mut a,
+            &[(target, [10.0, 63.1, 0.0])],
+            &[],
+            |_, _| true,
+            |_| false,
+            |_| false,
+            |_, to| to,
+        );
+        assert!(hits.is_empty());
+        assert!(a.vel[0] > 0.0, "{:?}", a.vel);
+        assert_eq!(a.vel[1], 0.0);
+        assert!(a.pos[0] > 0.0);
     }
 
     #[test]

@@ -103,6 +103,10 @@ struct MobMeta {
     carried_block: Option<i32>,
     /// `Ghast.DATA_IS_CHARGING`.
     ghast_charging: bool,
+    /// `Shulker.DATA_ATTACH_FACE_ID`/`DATA_PEEK_ID`/`DATA_COLOR_ID`.
+    shulker_attach: u8,
+    shulker_peek: u8,
+    shulker_color: u8,
 }
 
 impl Default for MobMeta {
@@ -127,6 +131,9 @@ impl Default for MobMeta {
             tame_flags: 0,
             carried_block: None,
             ghast_charging: false,
+            shulker_attach: 0,
+            shulker_peek: 0,
+            shulker_color: 16,
         }
     }
 }
@@ -152,6 +159,9 @@ impl MobMeta {
             tame_flags: u8::from(m.sitting) | (u8::from(m.tamed) << 2),
             carried_block: m.carried_block,
             ghast_charging: m.ghast_charging,
+            shulker_attach: m.shulker_attach,
+            shulker_peek: m.shulker_peek,
+            shulker_color: m.shulker_color,
         }
     }
 
@@ -239,6 +249,18 @@ impl MobMeta {
             // `Ghast.DATA_IS_CHARGING`: 16 после полей `Mob`.
             Species::Ghast if old.is_none_or(|m| m.ghast_charging != self.ghast_charging) => {
                 out.push((16, Meta::Bool(self.ghast_charging)));
+            }
+            // `Shulker`: сторона крепления (16), крышка (17), цвет (18).
+            Species::Shulker => {
+                if old.is_none_or(|m| m.shulker_attach != self.shulker_attach) {
+                    out.push((16, Meta::Direction(self.shulker_attach)));
+                }
+                if old.is_none_or(|m| m.shulker_peek != self.shulker_peek) {
+                    out.push((17, Meta::Byte(self.shulker_peek)));
+                }
+                if old.is_none_or(|m| m.shulker_color != self.shulker_color) {
+                    out.push((18, Meta::Byte(self.shulker_color)));
+                }
             }
             _ => {}
         }
@@ -1148,6 +1170,71 @@ impl PlayPlan {
                                     e.mob.pos = pos;
                                     e.mob.vel = [0.0; 3];
                                     e.mob.on_ground = true;
+                                }
+                            }
+                            // `Shulker.teleportSomewhere`: 5 попыток в кубе
+                            // ±8, пустая клетка и твёрдая опора с любой стороны.
+                            if e.mob.shulker_teleport {
+                                e.mob.shulker_teleport = false;
+                                let base = [
+                                    e.mob.pos[0].floor() as i32,
+                                    e.mob.pos[1].floor() as i32,
+                                    e.mob.pos[2].floor() as i32,
+                                ];
+                                let off = || (rand::random::<u32>() % 17) as i32 - 8;
+                                let dirs: [(u8, [i32; 3]); 6] = [
+                                    (0, [0, -1, 0]),
+                                    (1, [0, 1, 0]),
+                                    (2, [0, 0, -1]),
+                                    (3, [0, 0, 1]),
+                                    (4, [-1, 0, 0]),
+                                    (5, [1, 0, 0]),
+                                ];
+                                let old = e.mob.pos;
+                                'find: for _ in 0..5 {
+                                    let p = [base[0] + off(), base[1] + off(), base[2] + off()];
+                                    if p[1] <= min_y {
+                                        continue;
+                                    }
+                                    if !w
+                                        .block(p)
+                                        .is_some_and(|s| self.state_name(s).ends_with(":air"))
+                                    {
+                                        continue;
+                                    }
+                                    for &(face, d) in &dirs {
+                                        let support = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
+                                        if w.block(support).is_some_and(|s| {
+                                            self.survival.placement.sturdy(s, 1)
+                                                && self
+                                                    .survival
+                                                    .block_tags
+                                                    .get("minecraft:shulker_does_not_teleport_to")
+                                                    .is_none_or(|tag| {
+                                                        !tag.contains(self.state_name(s))
+                                                    })
+                                        }) {
+                                            e.mob.pos = [
+                                                f64::from(p[0]) + 0.5,
+                                                f64::from(p[1]),
+                                                f64::from(p[2]) + 0.5,
+                                            ];
+                                            e.mob.vel = [0.0; 3];
+                                            e.mob.on_ground = true;
+                                            e.mob.shulker_attach = face;
+                                            e.mob.shulker_peek = 0;
+                                            e.mob.target = None;
+                                            sounds.push((
+                                                "minecraft:entity.shulker.teleport".to_owned(),
+                                                old,
+                                                1.0,
+                                                false,
+                                                crate::sounds::HOSTILE,
+                                            ));
+                                            vibrations.push((old, "minecraft:teleport"));
+                                            break 'find;
+                                        }
+                                    }
                                 }
                             }
                             if species == Species::Enderman
@@ -5503,6 +5590,9 @@ impl PlayPlan {
                 Out::GhastFireball { target } => {
                     self.mob_ghast_fireball(id, Uuid::from_u128(target))
                 }
+                Out::ShulkerBullet { target } => {
+                    self.mob_shulker_bullet(id, Uuid::from_u128(target))
+                }
                 Out::GuardianTarget { target } => {
                     self.mob_guardian_target(id, target.map(Uuid::from_u128))
                 }
@@ -6010,6 +6100,12 @@ pub(super) fn mob_to_nbt(
             );
             c.insert("ignited".into(), Tag::Byte(i8::from(m.ignited)));
         }
+        // `Shulker.addAdditionalSaveData`: `AttachFace`, `Peek`, `Color`.
+        Species::Shulker => {
+            c.insert("AttachFace".into(), Tag::Byte(m.shulker_attach as i8));
+            c.insert("Peek".into(), Tag::Byte(m.shulker_peek as i8));
+            c.insert("Color".into(), Tag::Byte(m.shulker_color as i8));
+        }
         _ => {}
     }
     if !m.effects.is_empty() {
@@ -6085,6 +6181,11 @@ pub(super) fn mob_from_nbt(
     m.love = int("InLove").unwrap_or(0);
     m.sheared = byte("Sheared").is_some_and(|b| b != 0);
     m.color = byte("Color").unwrap_or(0) as u8 & 15;
+    if species == Species::Shulker {
+        m.shulker_attach = byte("AttachFace").unwrap_or(0).clamp(0, 5) as u8;
+        m.shulker_peek = byte("Peek").unwrap_or(0).clamp(0, 100) as u8;
+        m.shulker_color = byte("Color").unwrap_or(16) as u8;
+    }
     if let Some(t) = int("EggLayTime") {
         m.egg_time = t;
     }
@@ -7460,6 +7561,42 @@ impl PlayPlan {
         self.hub.send(
             None,
             play::level_event(self.ids.level_event, 1016, at, 0, false),
+        );
+    }
+
+    /// `Shulker.ShulkerAttackGoal`: снаряд из центра рамки, звук выстрела.
+    fn mob_shulker_bullet(&self, id: i32, target: Uuid) {
+        let Some((from, uuid, pos)) = self.sim().mobs.lock().unwrap().get(&id).map(|e| {
+            let m = &e.mob;
+            (
+                [m.pos[0], m.pos[1] + m.size().1 / 2.0, m.pos[2]],
+                m.uuid,
+                m.pos,
+            )
+        }) else {
+            return;
+        };
+        let mut arrow = crate::arrows::Arrow::flight(from, [0.0; 3], true);
+        arrow.thrown_kind = Some(crate::arrows::ThrownKind::ShulkerBullet);
+        arrow.homing = Some(target);
+        // Снаряд рождается в рамке шалкера: владельца не задевает.
+        arrow.left_owner = false;
+        arrow.owner = Some(Uuid::from_u128(uuid));
+        arrow.creative_only = true;
+        let ty = self
+            .survival
+            .entity_types
+            .get("minecraft:shulker_bullet")
+            .copied()
+            .unwrap_or(self.survival.arrow_entity_type);
+        self.launch(ty, arrow);
+        self.play_sound(
+            None,
+            "minecraft:entity.shulker.shoot",
+            crate::sounds::HOSTILE,
+            pos,
+            1.0,
+            1.0,
         );
     }
 

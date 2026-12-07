@@ -10798,6 +10798,7 @@ impl PlayPlan {
                                         ar::ThrownKind::SmallFireball
                                             | ar::ThrownKind::LargeFireball
                                             | ar::ThrownKind::WindCharge
+                                            | ar::ThrownKind::ShulkerBullet
                                     )
                                 ) {
                                     let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
@@ -10825,6 +10826,7 @@ impl PlayPlan {
                                             ar::ThrownKind::SmallFireball
                                                 | ar::ThrownKind::LargeFireball
                                                 | ar::ThrownKind::WindCharge
+                                                | ar::ThrownKind::ShulkerBullet
                                         )
                                     ) {
                                         let kind =
@@ -10864,6 +10866,7 @@ impl PlayPlan {
                                             ar::ThrownKind::SmallFireball
                                                 | ar::ThrownKind::LargeFireball
                                                 | ar::ThrownKind::WindCharge
+                                                | ar::ThrownKind::ShulkerBullet
                                         )
                                     ) {
                                         let kind =
@@ -11046,7 +11049,8 @@ impl PlayPlan {
                 // Разобраны отдельно: урон/поджог/порыв, а не «снаряд разбился».
                 ar::ThrownKind::SmallFireball
                 | ar::ThrownKind::LargeFireball
-                | ar::ThrownKind::WindCharge => {}
+                | ar::ThrownKind::WindCharge
+                | ar::ThrownKind::ShulkerBullet => {}
             }
         }
         for (kind, pos, owner) in special_blocks {
@@ -15008,6 +15012,61 @@ impl PlayPlan {
             .find(|p| p.entry.uuid.as_u128() == target)
             .map(|p| p.entry.uuid);
         match kind {
+            K::ShulkerBullet => {
+                // `ShulkerBullet.onHitEntity`: 4 урона и левитация на 200 тиков.
+                let levitation = self.survival.effects.get("minecraft:levitation").copied();
+                if let Some(uuid) = player {
+                    self.push_control(
+                        uuid,
+                        Control::Hurt(4.0, Cause::MobArrow("minecraft:shulker"), Some(pos), 0.0, 0),
+                    );
+                    if let Some(id) = levitation {
+                        self.push_control(
+                            uuid,
+                            Control::Effect {
+                                effect: crate::survival::Effect::plain(id, 0, 200),
+                                force: false,
+                                command: false,
+                            },
+                        );
+                    }
+                } else {
+                    let mut animation = None;
+                    {
+                        let mut mobs = self.sim().mobs.lock().unwrap();
+                        if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == target) {
+                            let uuid = e.mob.uuid;
+                            if crate::mobs::hurt(
+                                &mut e.mob,
+                                4.0,
+                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128())),
+                                0.0,
+                            )
+                            .is_some()
+                            {
+                                if let Some(id) = levitation {
+                                    e.mob.add_effect(crate::survival::Effect::plain(id, 0, 200));
+                                }
+                                animation = Some(uuid);
+                            }
+                        }
+                    }
+                    if let Some(uuid) = animation {
+                        let id = self
+                            .sim()
+                            .mobs
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|(_, e)| e.mob.uuid == uuid)
+                            .map(|(&id, _)| id);
+                        if let Some(id) = id {
+                            self.hub
+                                .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                        }
+                    }
+                }
+            }
             K::LargeFireball => {
                 // `LargeFireball.onHit`: 6 урона и 5 с огня цели, затем
                 // взрыв мощностью 1 (`ExplosionInteraction.MOB`, с огнём).

@@ -318,6 +318,7 @@ pub enum Species {
     ZombifiedPiglin,
     Enderman,
     Ghast,
+    Shulker,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -390,7 +391,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 47] = [
+const BUILTIN: [SpeciesInfo; 48] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1046,6 +1047,20 @@ const BUILTIN: [SpeciesInfo; 47] = [
             "minecraft:entities/ghast",
         )
     },
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (1.0, 1.0),
+        eye_height: 0.5,
+        max_health: 30.0,
+        speed: 0.0,
+        follow_range: 16.0,
+        fire_immune: true,
+        ..base(
+            "minecraft:shulker",
+            "minecraft:entity.shulker",
+            "minecraft:entities/shulker",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1085,7 +1100,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 47] = [
+    pub const ALL: [Species; 48] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1133,6 +1148,7 @@ impl Species {
         Species::ZombifiedPiglin,
         Species::Enderman,
         Species::Ghast,
+        Species::Shulker,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1497,6 +1513,18 @@ pub struct Mob {
     pub ghast_charge: i32,
     /// `Ghast.DATA_IS_CHARGING`: `chargeTime > 10`.
     pub ghast_charging: bool,
+    /// `Shulker.DATA_ATTACH_FACE_ID`: 3D data value стороны крепления.
+    pub shulker_attach: u8,
+    /// `Shulker.DATA_PEEK_ID`: 0..100, клиент плавно открывает крышку.
+    pub shulker_peek: u8,
+    /// `Shulker.DATA_COLOR_ID`: 0..15 или 16 (без цвета).
+    pub shulker_color: u8,
+    /// `ShulkerShootBulletGoal`: оставшиеся тики до залпа.
+    pub shulker_attack_time: i32,
+    /// `ShulkerPeekGoal.peekTime`: сколько ещё держать крышку.
+    pub shulker_peek_time: i32,
+    /// `Shulker.teleportSomewhere` отложен до тика с миром.
+    pub shulker_teleport: bool,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -1632,8 +1660,8 @@ impl Mob {
             horizontal_collision: false,
             tamed: false,
             owner: None,
-            // `Ghast` — `FlyingMob`: висит в воздухе и не падает.
-            no_gravity: species == Species::Ghast,
+            // `Ghast` — `FlyingMob`, `Shulker` висит на блоке: не падают.
+            no_gravity: matches!(species, Species::Ghast | Species::Shulker),
             weather_state: WeatherState::Unaffected,
             next_weather_age: -1,
             ticks: 0,
@@ -1647,6 +1675,12 @@ impl Mob {
             carried_block: None,
             ghast_charge: 0,
             ghast_charging: false,
+            shulker_attach: 0,
+            shulker_peek: 0,
+            shulker_color: 16,
+            shulker_attack_time: 0,
+            shulker_peek_time: 0,
+            shulker_teleport: false,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -2859,6 +2893,51 @@ fn guardian_ai_step(m: &mut Mob, s: &Senses) {
     }
 }
 
+/// `Shulker`: стоит на месте, открывает крышку и стреляет снарядами.
+/// `ShulkerAttackGoal` — залп при цели ближе 20 блоков, `ShulkerPeekGoal` —
+/// случайный подъём крышки без цели.
+fn shulker_ai_step(m: &mut Mob, s: &mut Senses) {
+    m.vel = [0.0; 3];
+    m.zza = 0.0;
+    m.xxa = 0.0;
+    let target = m
+        .target
+        .and_then(|t| s.prey.iter().find(|p| p.uuid == t))
+        .copied();
+    let Some(p) = target else {
+        if m.shulker_peek == 100 {
+            m.shulker_peek = 0;
+        }
+        if m.shulker_peek_time > 0 {
+            m.shulker_peek_time -= 1;
+            if m.shulker_peek_time == 0 {
+                m.shulker_peek = 0;
+            }
+        } else if (s.rand)() < 1.0 / 40.0 {
+            m.shulker_peek = 30;
+            m.shulker_peek_time = 20 * (1 + ((s.rand)() * 3.0) as i32);
+        }
+        m.shulker_attack_time = 0;
+        return;
+    };
+    m.shulker_peek = 100;
+    m.shulker_peek_time = 0;
+    let dx = p.pos[0] - m.pos[0];
+    let dz = p.pos[2] - m.pos[2];
+    let dy = p.pos[1] + 0.9 - (m.pos[1] + 0.5);
+    let horizontal = (dx * dx + dz * dz).sqrt();
+    m.yaw = (path::atan2(dz, dx) * 57.295_776) as f32 - 90.0;
+    m.head_yaw = m.yaw;
+    m.pitch = -(path::atan2(dy, horizontal.max(1e-4)) * 57.295_776) as f32;
+    if m.shulker_attack_time > 0 {
+        m.shulker_attack_time -= 1;
+    }
+    if dist2(p.pos, m.pos) < 400.0 && m.shulker_attack_time <= 0 && (s.sight)(m.eye(), p.eye()) {
+        m.shulker_attack_time = 20 + ((s.rand)() * 10.0) as i32 * 10;
+        m.out.push(goals::Out::ShulkerBullet { target: p.uuid });
+    }
+}
+
 fn dolphin_ai_step(m: &mut Mob) {
     m.no_gravity = true;
     let Some(p) = m.item_target else {
@@ -3144,6 +3223,11 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     }
     if m.species == Species::Guardian {
         guardian_ai_step(m, s);
+    }
+    if m.species == Species::Shulker {
+        shulker_ai_step(m, s);
+        goals::look_tick(m);
+        return;
     }
     let water = in_water(m, w);
     let walk = walker(m, w, s.difficulty, water);
@@ -3456,6 +3540,10 @@ pub fn hurt(m: &mut Mob, amount: f32, src: Source, knockback_power: f64) -> Opti
     if src.projectile && m.species == Species::Wither && m.health <= m.max_health() / 2.0 {
         return None;
     }
+    // `Shulker.hurtServer`: закрытая крышка (`isClosed`) не пропускает стрелы.
+    if src.projectile && m.species == Species::Shulker && m.shulker_peek == 0 {
+        return None;
+    }
     let dealt = if m.invulnerable > INVULNERABLE / 2 {
         if amount <= m.last_damage {
             return None;
@@ -3469,6 +3557,14 @@ pub fn hurt(m: &mut Mob, amount: f32, src: Source, knockback_power: f64) -> Opti
     m.health = (m.health - dealt).max(0.0);
     if m.species == Species::Enderman && dealt > 0.0 {
         m.enderman_teleport = true;
+    }
+    // `Shulker.hurtServer`: ниже половины здоровья 1/4 ударов переносит моба.
+    if m.species == Species::Shulker
+        && dealt > 0.0
+        && m.health < m.max_health() / 2.0
+        && rand::random::<u32>().is_multiple_of(4)
+    {
+        m.shulker_teleport = true;
     }
     m.no_action = 0;
     m.last_damage_source = Some((m.tick_count, src.from.is_some()));
@@ -5555,6 +5651,20 @@ mod tests {
         assert_eq!(m.species.follow_range(), 100.0);
         assert!(m.no_gravity);
         assert!(m.species.info().fire_immune);
+    }
+
+    /// `Shulker`: 30 HP, 1×1, без гравитации, цель в 16 блоках.
+    #[test]
+    fn shulker_is_a_fire_immune_turret() {
+        let m = Mob::new(Species::Shulker, [0.5, 64.0, 0.5], 1);
+        assert_eq!(m.size(), (1.0, 1.0));
+        assert_eq!(m.max_health(), 30.0);
+        assert_eq!(m.species.eye_height(), 0.5);
+        assert_eq!(m.species.category(), Category::Monster);
+        assert_eq!(m.species.follow_range(), 16.0);
+        assert!(m.no_gravity);
+        assert!(m.species.info().fire_immune);
+        assert_eq!(m.shulker_color, 16);
     }
 
     #[test]
