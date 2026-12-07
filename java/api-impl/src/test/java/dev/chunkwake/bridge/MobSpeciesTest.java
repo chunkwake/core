@@ -39,6 +39,8 @@ final class MobSpeciesTest {
         assertEquals("zoglin", MobImpl.species(EntityType.ZOGLIN));
         assertEquals("piglin_brute", MobImpl.species(EntityType.PIGLIN_BRUTE));
         assertEquals("bogged", MobImpl.species(EntityType.BOGGED));
+        assertEquals("breeze", MobImpl.species(EntityType.BREEZE));
+        assertEquals("creaking", MobImpl.species(EntityType.CREAKING));
         assertEquals("wolf", MobImpl.species(Wolf.class));
     }
 

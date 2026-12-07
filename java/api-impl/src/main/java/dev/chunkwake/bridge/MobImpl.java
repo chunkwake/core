@@ -106,6 +106,8 @@ final class MobImpl {
         "zoglin",
         "piglin_brute",
         "bogged",
+        "breeze",
+        "creaking",
     };
 
     /** Вид для {@link EntityType}; {@code null} — такого моба сервер не умеет. */

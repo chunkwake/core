@@ -329,6 +329,8 @@ pub enum Species {
     Zoglin,
     PiglinBrute,
     Bogged,
+    Breeze,
+    Creaking,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -401,7 +403,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 58] = [
+const BUILTIN: [SpeciesInfo; 60] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1219,6 +1221,38 @@ const BUILTIN: [SpeciesInfo; 58] = [
             "minecraft:entities/bogged",
         )
     },
+    // `Breeze`: 30 HP, 0.63, ветряные заряды, не получает урон от падения.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.6, 1.77),
+        eye_height: 1.3452,
+        max_health: 30.0,
+        speed: 0.63,
+        follow_range: 24.0,
+        attack_damage: 3.0,
+        safe_fall: 1024.0,
+        ..base(
+            "minecraft:breeze",
+            "minecraft:entity.breeze",
+            "minecraft:entities/breeze",
+        )
+    },
+    // `Creaking`: 1 HP, 0.4, замирает и неуязвим, пока на него смотрят.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.9, 2.7),
+        eye_height: 2.3,
+        max_health: 1.0,
+        speed: 0.4,
+        follow_range: 32.0,
+        attack_damage: 3.0,
+        step_height: 1.0625,
+        ..base(
+            "minecraft:creaking",
+            "minecraft:entity.creaking",
+            "minecraft:entities/creaking",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1258,7 +1292,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 58] = [
+    pub const ALL: [Species; 60] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1317,6 +1351,8 @@ impl Species {
         Species::Zoglin,
         Species::PiglinBrute,
         Species::Bogged,
+        Species::Breeze,
+        Species::Creaking,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1707,6 +1743,8 @@ pub struct Mob {
     /// `Zombie` `InWaterTime`/`DrownedConversionTime` для хаска.
     pub husk_water_time: i32,
     pub husk_conversion_time: i32,
+    /// `Creaking`: на моба смотрит игрок — замер и неуязвимость.
+    pub creaking_observed: bool,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -1869,6 +1907,7 @@ impl Mob {
             silverfish_wake_ready: false,
             husk_water_time: 0,
             husk_conversion_time: 0,
+            creaking_observed: false,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -3414,6 +3453,25 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     }
     m.goals = goals;
     m.targets = targets;
+    // `Creaking.checkCanMove`: под взглядом игрока замирает и неуязвим.
+    if m.species == Species::Creaking && m.creaking_observed {
+        m.vel = [0.0; 3];
+        m.zza = 0.0;
+        m.xxa = 0.0;
+        m.nav.stop();
+        m.move_ctl.op = path::MoveOp::Wait;
+        goals::look_tick(m);
+        return;
+    }
+    // `Breeze.Shoot`: ветряной заряд раз в 20 тиков по цели в 24 блоках.
+    if m.species == Species::Breeze
+        && let Some(target) = m.target
+        && m.tick_count.rem_euclid(20) == 0
+        && let Some(p) = s.prey.iter().find(|p| p.uuid == target)
+        && dist2(p.pos, m.pos) <= 24.0 * 24.0
+    {
+        m.out.push(goals::Out::BreezeWindCharge { target });
+    }
     if m.species == Species::Blaze {
         blaze_ai_step(m, s);
     }
@@ -3753,6 +3811,14 @@ pub fn hurt(m: &mut Mob, amount: f32, src: Source, knockback_power: f64) -> Opti
     }
     // `Shulker.hurtServer`: закрытая крышка (`isClosed`) не пропускает стрелы.
     if src.projectile && m.species == Species::Shulker && m.shulker_peek == 0 {
+        return None;
+    }
+    // `Breeze.deflection`: снаряды отражаются, урона нет.
+    if src.projectile && m.species == Species::Breeze {
+        return None;
+    }
+    // `Creaking`: пока на него смотрят, урон не проходит.
+    if m.species == Species::Creaking && m.creaking_observed {
         return None;
     }
     let dealt = if m.invulnerable > INVULNERABLE / 2 {
@@ -5896,6 +5962,8 @@ mod tests {
             (Species::Zoglin, (1.3964844, 1.4), 40.0, false),
             (Species::PiglinBrute, (0.6, 1.95), 50.0, false),
             (Species::Bogged, (0.6, 1.99), 16.0, true),
+            (Species::Breeze, (0.6, 1.77), 30.0, false),
+            (Species::Creaking, (0.9, 2.7), 1.0, false),
         ] {
             assert_eq!(species.size(), size, "{species:?}");
             assert_eq!(species.max_health(), health, "{species:?}");
@@ -5904,6 +5972,8 @@ mod tests {
         assert_eq!(Species::ElderGuardian.xp(false, 0.0), 10);
         assert!(Species::Zoglin.info().fire_immune);
         assert!(!Species::Hoglin.info().fire_immune);
+        assert!(Species::Breeze.safe_fall() > 100.0);
+        assert_eq!(Species::Creaking.info().step_height, 1.0625);
     }
 
     /// `Silverfish.hurtServer`: удар запускает поиск заражённых блоков.

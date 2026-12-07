@@ -60,6 +60,8 @@ pub enum Out {
     GhastFireball { target: u128 },
     /// `Shulker.ShulkerAttackGoal`: снаряд с левитацией в цель.
     ShulkerBullet { target: u128 },
+    /// `Breeze.Shoot`: ветряной заряд в цель.
+    BreezeWindCharge { target: u128 },
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.
@@ -1623,6 +1625,41 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         }
         // `Zoglin`/`PiglinBrute`: ближний бой с игроком.
         Species::Zoglin | Species::PiglinBrute => {
+            let mut attack = Melee::new(1.0, true);
+            attack.follow = true;
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    (3, Goal::Melee(Box::new(attack))),
+                    stroll_at(5, 1.0),
+                    look(6, 8.0),
+                    around(6),
+                ]),
+                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
+        // `Breeze`: прыжки, скольжение и ветряные заряды.
+        Species::Breeze => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    (
+                        3,
+                        Goal::Leap {
+                            y: 0.6,
+                            target: None,
+                        },
+                    ),
+                    (4, Goal::Melee(Box::new(Melee::new(1.0, false)))),
+                    stroll_at(5, 1.0),
+                    look(6, 8.0),
+                    around(6),
+                ]),
+                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
+        // `Creaking`: атакует, когда на него не смотрят.
+        Species::Creaking => {
             let mut attack = Melee::new(1.0, true);
             attack.follow = true;
             return (

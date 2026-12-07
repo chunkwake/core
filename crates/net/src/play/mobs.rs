@@ -107,6 +107,9 @@ struct MobMeta {
     shulker_attach: u8,
     shulker_peek: u8,
     shulker_color: u8,
+    /// `Creaking.CAN_MOVE`/`IS_ACTIVE`.
+    creaking_can_move: bool,
+    creaking_active: bool,
 }
 
 impl Default for MobMeta {
@@ -134,6 +137,8 @@ impl Default for MobMeta {
             shulker_attach: 0,
             shulker_peek: 0,
             shulker_color: 16,
+            creaking_can_move: true,
+            creaking_active: false,
         }
     }
 }
@@ -162,6 +167,8 @@ impl MobMeta {
             shulker_attach: m.shulker_attach,
             shulker_peek: m.shulker_peek,
             shulker_color: m.shulker_color,
+            creaking_can_move: !m.creaking_observed,
+            creaking_active: m.target.is_some(),
         }
     }
 
@@ -249,6 +256,15 @@ impl MobMeta {
             // `Ghast.DATA_IS_CHARGING`: 16 после полей `Mob`.
             Species::Ghast if old.is_none_or(|m| m.ghast_charging != self.ghast_charging) => {
                 out.push((16, Meta::Bool(self.ghast_charging)));
+            }
+            // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
+            Species::Creaking => {
+                if old.is_none_or(|m| m.creaking_can_move != self.creaking_can_move) {
+                    out.push((16, Meta::Bool(self.creaking_can_move)));
+                }
+                if old.is_none_or(|m| m.creaking_active != self.creaking_active) {
+                    out.push((17, Meta::Bool(self.creaking_active)));
+                }
             }
             // `Shulker`: сторона крепления (16), крышка (17), цвет (18).
             Species::Shulker => {
@@ -1262,6 +1278,33 @@ impl PlayPlan {
                                         break;
                                     }
                                 }
+                            }
+                            if species == Species::Creaking {
+                                let eye = [
+                                    e.mob.pos[0],
+                                    e.mob.pos[1] + e.mob.size().1 * 0.5,
+                                    e.mob.pos[2],
+                                ];
+                                e.mob.creaking_observed =
+                                    lookers.iter().any(|&(_, feet, yaw, pitch)| {
+                                        let from = [feet[0], feet[1] + mb::PLAYER_EYE, feet[2]];
+                                        let to =
+                                            [eye[0] - from[0], eye[1] - from[1], eye[2] - from[2]];
+                                        let distance =
+                                            (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+                                        if distance < 1e-6 || distance > 32.0 {
+                                            return false;
+                                        }
+                                        let look = crate::arrows::aim(
+                                            f64::from(yaw),
+                                            f64::from(pitch),
+                                            0.0,
+                                        );
+                                        let dot =
+                                            (look[0] * to[0] + look[1] * to[1] + look[2] * to[2])
+                                                / distance;
+                                        dot > 1.0 - 0.1 / distance
+                                    });
                             }
                             if species == Species::Enderman && e.mob.in_water && e.mob.alive() {
                                 e.mob.health = (e.mob.health - 1.0).max(0.0);
@@ -5812,6 +5855,9 @@ impl PlayPlan {
                 Out::ShulkerBullet { target } => {
                     self.mob_shulker_bullet(id, Uuid::from_u128(target))
                 }
+                Out::BreezeWindCharge { target } => {
+                    self.mob_breeze_wind_charge(id, Uuid::from_u128(target))
+                }
                 Out::GuardianTarget { target } => {
                     self.mob_guardian_target(id, target.map(Uuid::from_u128))
                 }
@@ -7851,6 +7897,44 @@ impl PlayPlan {
         self.play_sound(
             None,
             "minecraft:entity.shulker.shoot",
+            crate::sounds::HOSTILE,
+            pos,
+            1.0,
+            1.0,
+        );
+    }
+
+    /// `Breeze.Shoot`: ветряной заряд из глаз в цель.
+    fn mob_breeze_wind_charge(&self, id: i32, target: Uuid) {
+        let Some((from, uuid, pos)) = self.sim().mobs.lock().unwrap().get(&id).map(|e| {
+            let m = &e.mob;
+            (m.eye(), m.uuid, m.pos)
+        }) else {
+            return;
+        };
+        let Some(feet) = self.hub.players.lock().unwrap().get(&target).map(|p| p.pos) else {
+            return;
+        };
+        let dx = feet[0] - from[0];
+        let dy = feet[1] + mb::PLAYER_SIZE.1 / 2.0 - from[1];
+        let dz = feet[2] - from[2];
+        let len = (dx * dx + dy * dy + dz * dz).max(1e-9).sqrt();
+        let vel = [dx / len, dy / len, dz / len];
+        let mut arrow = crate::arrows::Arrow::flight(from, vel, true);
+        arrow.thrown_kind = Some(crate::arrows::ThrownKind::WindCharge);
+        arrow.owner = Some(Uuid::from_u128(uuid));
+        arrow.creative_only = true;
+        arrow.entity = Some("minecraft:breeze_wind_charge");
+        let ty = self
+            .survival
+            .entity_types
+            .get("minecraft:breeze_wind_charge")
+            .copied()
+            .unwrap_or(self.survival.arrow_entity_type);
+        self.launch(ty, arrow);
+        self.play_sound(
+            None,
+            "minecraft:entity.breeze.shoot",
             crate::sounds::HOSTILE,
             pos,
             1.0,
