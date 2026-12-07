@@ -1700,6 +1700,13 @@ pub struct Mob {
     pub endermite_life: i32,
     /// `Hoglin.timeInOverworld`: тики вне Ада до превращения в зоглина.
     pub hoglin_overworld_time: i32,
+    /// `SilverfishWakeUpFriendsGoal`: задержка перед поиском заражённых блоков.
+    pub silverfish_wake: i32,
+    /// Пора разбудить сородичей (обрабатывает слой мира).
+    pub silverfish_wake_ready: bool,
+    /// `Zombie` `InWaterTime`/`DrownedConversionTime` для хаска.
+    pub husk_water_time: i32,
+    pub husk_conversion_time: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -1858,6 +1865,10 @@ impl Mob {
             shulker_teleport: false,
             endermite_life: 0,
             hoglin_overworld_time: 0,
+            silverfish_wake: 0,
+            silverfish_wake_ready: false,
+            husk_water_time: 0,
+            husk_conversion_time: 0,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -3533,6 +3544,12 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             m.discard = true;
         }
     }
+    if m.species == Species::Silverfish && m.silverfish_wake > 0 {
+        m.silverfish_wake -= 1;
+        if m.silverfish_wake == 0 {
+            m.silverfish_wake_ready = true;
+        }
+    }
     m.invulnerable = m.invulnerable.saturating_sub(1);
     m.strike = None;
     m.touch_strikes.clear();
@@ -3759,6 +3776,10 @@ pub fn hurt(m: &mut Mob, amount: f32, src: Source, knockback_power: f64) -> Opti
         && rand::random::<u32>().is_multiple_of(4)
     {
         m.shulker_teleport = true;
+    }
+    // `Silverfish.hurtServer` → `SilverfishWakeUpFriendsGoal.notifyHurt`.
+    if m.species == Species::Silverfish && dealt > 0.0 {
+        m.silverfish_wake = 20;
     }
     m.no_action = 0;
     m.last_damage_source = Some((m.tick_count, src.from.is_some()));
@@ -5883,6 +5904,15 @@ mod tests {
         assert_eq!(Species::ElderGuardian.xp(false, 0.0), 10);
         assert!(Species::Zoglin.info().fire_immune);
         assert!(!Species::Hoglin.info().fire_immune);
+    }
+
+    /// `Silverfish.hurtServer`: удар запускает поиск заражённых блоков.
+    #[test]
+    fn silverfish_hurt_schedules_wake_up() {
+        let mut m = Mob::new(Species::Silverfish, [0.5, 64.0, 0.5], 1);
+        let _ = hurt(&mut m, 1.0, Source::at([0.0, 64.0, 0.0], None), 0.0);
+        assert_eq!(m.silverfish_wake, 20);
+        assert!(!m.silverfish_wake_ready);
     }
 
     #[test]

@@ -2305,6 +2305,8 @@ impl PlayPlan {
         }
         self.tick_zombie_villager_cures();
         self.tick_hoglin_zombification();
+        self.tick_husk_conversion();
+        self.tick_silverfish_wake();
         self.tick_witch_heals();
     }
 
@@ -2374,6 +2376,139 @@ impl PlayPlan {
                 pos,
                 1.0,
                 1.0,
+            );
+        }
+    }
+
+    /// `Husk` → `Zombie`: 600 тиков в воде, затем 300 тиков превращения.
+    fn tick_husk_conversion(&self) {
+        let mut converts = Vec::new();
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            for (&id, e) in mobs.iter_mut() {
+                if e.mob.species != Species::Husk || !e.mob.alive() || e.mob.no_ai {
+                    continue;
+                }
+                if e.mob.in_water {
+                    if e.mob.husk_conversion_time > 0 {
+                        e.mob.husk_conversion_time -= 1;
+                        if e.mob.husk_conversion_time <= 0 {
+                            converts.push((id, e.mob.pos, e.mob.yaw));
+                        }
+                    } else {
+                        e.mob.husk_water_time = e.mob.husk_water_time.saturating_add(1);
+                        if e.mob.husk_water_time >= 600 {
+                            e.mob.husk_conversion_time = 300;
+                        }
+                    }
+                } else {
+                    e.mob.husk_water_time = 0;
+                    e.mob.husk_conversion_time = 0;
+                }
+            }
+            for (id, _, _) in &converts {
+                mobs.remove(id);
+            }
+        }
+        for (id, pos, yaw) in converts {
+            self.hub.remove_tracked(&[id]);
+            self.spawn_mob(Species::Zombie, pos, yaw, false, Some("CONVERSION"));
+            self.play_sound(
+                None,
+                "minecraft:entity.husk.converted_to_zombie",
+                crate::sounds::HOSTILE,
+                pos,
+                1.0,
+                1.0,
+            );
+        }
+    }
+
+    /// `SilverfishWakeUpFriendsGoal`: через 20 тиков после удара чешуйница
+    /// ломает заражённые блоки вокруг (до 10), выпуская сородичей; без
+    /// `mob_griefing` блоки просто теряют заражение.
+    fn tick_silverfish_wake(&self) {
+        let mut wakes = Vec::new();
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            for e in mobs.values_mut() {
+                if e.mob.species == Species::Silverfish && e.mob.silverfish_wake_ready {
+                    e.mob.silverfish_wake_ready = false;
+                    wakes.push(e.mob.pos);
+                }
+            }
+        }
+        if wakes.is_empty() {
+            return;
+        }
+        let griefing = self.vars.flag("mob_griefing");
+        let mut edits = Vec::new();
+        let mut spawns = Vec::new();
+        self.with_world(|w| {
+            for pos in wakes {
+                let base = [
+                    pos[0].floor() as i32,
+                    pos[1].floor() as i32,
+                    pos[2].floor() as i32,
+                ];
+                let mut broken = 0;
+                'scan: for dy in -5..=5 {
+                    for dx in -10..=10 {
+                        for dz in -10..=10 {
+                            if broken >= 10 {
+                                break 'scan;
+                            }
+                            let p = [base[0] + dx, base[1] + dy, base[2] + dz];
+                            let Some(state) = w.block(p) else {
+                                continue;
+                            };
+                            let host = match self.state_name(state) {
+                                "minecraft:infested_stone" => "minecraft:stone",
+                                "minecraft:infested_cobblestone" => "minecraft:cobblestone",
+                                "minecraft:infested_stone_bricks" => "minecraft:stone_bricks",
+                                "minecraft:infested_mossy_stone_bricks" => {
+                                    "minecraft:mossy_stone_bricks"
+                                }
+                                "minecraft:infested_cracked_stone_bricks" => {
+                                    "minecraft:cracked_stone_bricks"
+                                }
+                                "minecraft:infested_chiseled_stone_bricks" => {
+                                    "minecraft:chiseled_stone_bricks"
+                                }
+                                "minecraft:infested_deepslate" => "minecraft:deepslate",
+                                _ => continue,
+                            };
+                            if griefing {
+                                edits.push((p, AIR));
+                                spawns.push([
+                                    f64::from(p[0]) + 0.5,
+                                    f64::from(p[1]),
+                                    f64::from(p[2]) + 0.5,
+                                ]);
+                            } else if let Some(&host) = self.survival.block_defaults.get(host) {
+                                edits.push((p, host));
+                            } else {
+                                continue;
+                            }
+                            broken += 1;
+                            if rand::random::<bool>() {
+                                break 'scan;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        for (p, state) in edits {
+            self.set_block(p, state);
+        }
+        for pos in spawns {
+            self.spawn_mob(
+                Species::Silverfish,
+                pos,
+                0.0,
+                false,
+                Some("SILVERFISH_WAKE"),
             );
         }
     }
@@ -6196,6 +6331,13 @@ pub(super) fn mob_to_nbt(
         Species::Hoglin => {
             c.insert("TimeInOverworld".into(), Tag::Int(m.hoglin_overworld_time));
         }
+        Species::Husk => {
+            c.insert("InWaterTime".into(), Tag::Int(m.husk_water_time));
+            c.insert(
+                "DrownedConversionTime".into(),
+                Tag::Int(m.husk_conversion_time),
+            );
+        }
         _ => {}
     }
     if !m.effects.is_empty() {
@@ -6281,6 +6423,10 @@ pub(super) fn mob_from_nbt(
     }
     if species == Species::Hoglin {
         m.hoglin_overworld_time = int("TimeInOverworld").unwrap_or(0).max(0);
+    }
+    if species == Species::Husk {
+        m.husk_water_time = int("InWaterTime").unwrap_or(0).max(0);
+        m.husk_conversion_time = int("DrownedConversionTime").unwrap_or(0).max(0);
     }
     if let Some(t) = int("EggLayTime") {
         m.egg_time = t;
