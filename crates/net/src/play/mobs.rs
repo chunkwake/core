@@ -110,6 +110,8 @@ struct MobMeta {
     /// `Creaking.CAN_MOVE`/`IS_ACTIVE`.
     creaking_can_move: bool,
     creaking_active: bool,
+    /// `Bogged.DATA_SHEARED`.
+    sheared: bool,
 }
 
 impl Default for MobMeta {
@@ -139,6 +141,7 @@ impl Default for MobMeta {
             shulker_color: 16,
             creaking_can_move: true,
             creaking_active: false,
+            sheared: false,
         }
     }
 }
@@ -169,6 +172,7 @@ impl MobMeta {
             shulker_color: m.shulker_color,
             creaking_can_move: !m.creaking_observed,
             creaking_active: m.target.is_some(),
+            sheared: m.sheared,
         }
     }
 
@@ -256,6 +260,10 @@ impl MobMeta {
             // `Ghast.DATA_IS_CHARGING`: 16 после полей `Mob`.
             Species::Ghast if old.is_none_or(|m| m.ghast_charging != self.ghast_charging) => {
                 out.push((16, Meta::Bool(self.ghast_charging)));
+            }
+            // `Bogged.DATA_SHEARED`: 16 после полей `AbstractSkeleton`.
+            Species::Bogged if old.is_none_or(|m| m.sheared != self.sheared) => {
+                out.push((16, Meta::Bool(self.sheared)));
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
             Species::Creaking => {
@@ -5008,7 +5016,7 @@ impl PlayPlan {
         let stack = inv.slots[slot]?;
         let name = self.item_name(stack.item).to_owned();
         if name == "minecraft:shears"
-            && species == Species::Sheep
+            && matches!(species, Species::Sheep | Species::Bogged)
             && self
                 .cancelled(Event::Shear, uuid, || format!("{target} {hand_name}"))
                 .await
@@ -5019,6 +5027,7 @@ impl PlayPlan {
             Love,
             Grow,
             Shear([f64; 3], u8),
+            ShearBogged([f64; 3]),
             Milk([f64; 3]),
             Dye([f64; 3]),
             Name([f64; 3]),
@@ -5072,6 +5081,13 @@ impl PlayPlan {
             {
                 m.sheared = true;
                 Act::Shear(m.pos, m.color)
+            } else if name == "minecraft:shears"
+                && m.species == Species::Bogged
+                && !m.sheared
+                && !m.is_baby()
+            {
+                m.sheared = true;
+                Act::ShearBogged(m.pos)
             } else if name == "minecraft:bucket" && m.species == Species::Cow && !m.is_baby() {
                 Act::Milk(m.pos)
             } else if m.species == Species::Sheep
@@ -5241,6 +5257,13 @@ impl PlayPlan {
             }
             Act::Shear(pos, color) => {
                 self.shear_drops(target, pos, color, crate::sounds::PLAYERS);
+                if !creative {
+                    let mut s = stack;
+                    inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
+                }
+            }
+            Act::ShearBogged(pos) => {
+                self.shear_bogged(target, pos, crate::sounds::PLAYERS);
                 if !creative {
                     let mut s = stack;
                     inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
@@ -5517,8 +5540,30 @@ impl PlayPlan {
         self.refresh_mob(id);
     }
 
+    /// `Bogged.shear`: два гриба (бурый или красный каждый), звук стрижки.
+    fn shear_bogged(&self, id: i32, pos: [f64; 3], source: i32) {
+        self.play_sound(None, "minecraft:entity.bogged.shear", source, pos, 1.0, 1.0);
+        for _ in 0..2 {
+            let name = if rand::random::<bool>() {
+                "minecraft:brown_mushroom"
+            } else {
+                "minecraft:red_mushroom"
+            };
+            if let Some(item) = self.item_id(name) {
+                let vel = [
+                    (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                    rand::random::<f64>() * 0.05,
+                    (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                ];
+                let at = [pos[0], pos[1] + 1.0, pos[2]];
+                self.drop_item(at, vel, Stack::new(item, 1), items::BLOCK_DELAY);
+            }
+        }
+        self.refresh_mob(id);
+    }
+
     /// Раздатчик с ножницами (`ShearsDispenseItemBehavior`): первая взрослая
-    /// нестриженая овца в блоке `front`. `true` — постриг.
+    /// нестриженая овца или боггед в блоке `front`. `true` — постриг.
     pub(super) fn dispense_shear(&self, front: [i32; 3]) -> bool {
         let lo = front.map(f64::from);
         let hit = {
@@ -5532,17 +5577,25 @@ impl PlayPlan {
                     && m.pos[2] - w / 2.0 < lo[2] + 1.0
                     && m.pos[1] + h > lo[1]
                     && m.pos[1] < lo[1] + 1.0;
-                (inside && m.alive() && m.species == Species::Sheep && !m.sheared && !m.is_baby())
-                    .then(|| {
-                        m.sheared = true;
-                        (id, m.pos, m.color)
-                    })
+                (inside
+                    && m.alive()
+                    && matches!(m.species, Species::Sheep | Species::Bogged)
+                    && !m.sheared
+                    && !m.is_baby())
+                .then(|| {
+                    m.sheared = true;
+                    (id, m.pos, m.color, m.species)
+                })
             })
         };
-        let Some((id, pos, color)) = hit else {
+        let Some((id, pos, color, species)) = hit else {
             return false;
         };
-        self.shear_drops(id, pos, color, crate::sounds::BLOCKS);
+        if species == Species::Bogged {
+            self.shear_bogged(id, pos, crate::sounds::BLOCKS);
+        } else {
+            self.shear_drops(id, pos, color, crate::sounds::BLOCKS);
+        }
         true
     }
 
@@ -6383,6 +6436,9 @@ pub(super) fn mob_to_nbt(
                 "DrownedConversionTime".into(),
                 Tag::Int(m.husk_conversion_time),
             );
+        }
+        Species::Bogged => {
+            c.insert("sheared".into(), Tag::Byte(i8::from(m.sheared)));
         }
         _ => {}
     }
