@@ -142,6 +142,8 @@ struct MobMeta {
     sheared: bool,
     /// `Entity.DATA_POSE` (Breeze).
     pose: u8,
+    /// `PolarBear.DATA_STANDING_ID`: встаёт на задние лапы с целью.
+    polar_bear_standing: bool,
 }
 
 impl Default for MobMeta {
@@ -173,6 +175,7 @@ impl Default for MobMeta {
             creaking_active: false,
             sheared: false,
             pose: 0,
+            polar_bear_standing: false,
         }
     }
 }
@@ -205,6 +208,7 @@ impl MobMeta {
             creaking_active: m.target.is_some(),
             sheared: m.sheared,
             pose: m.pose,
+            polar_bear_standing: m.target.is_some(),
         }
     }
 
@@ -300,6 +304,12 @@ impl MobMeta {
             // `Bogged.DATA_SHEARED`: 16 после полей `AbstractSkeleton`.
             Species::Bogged if old.is_none_or(|m| m.sheared != self.sheared) => {
                 out.push((16, Meta::Bool(self.sheared)));
+            }
+            // `PolarBear.DATA_STANDING_ID`: 18 после полей `AgeableMob` (16–17).
+            Species::PolarBear
+                if old.is_none_or(|m| m.polar_bear_standing != self.polar_bear_standing) =>
+            {
+                out.push((18, Meta::Bool(self.polar_bear_standing)));
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
             Species::Creaking => {
@@ -1677,7 +1687,7 @@ impl PlayPlan {
                                     &zoglin_prey[..]
                                 } else if species == Species::PiglinBrute {
                                     &brute_prey[..]
-                                } else if monster {
+                                } else if monster || species == Species::PolarBear {
                                     &prey[..]
                                 } else {
                                     &[]
@@ -5751,6 +5761,10 @@ impl PlayPlan {
             Scrape([f64; 3]),
             Chest([f64; 3]),
             Cure([f64; 3]),
+            /// `MushroomCow`: миска супа (корова остаётся).
+            MooshroomStew([f64; 3]),
+            /// `MushroomCow.shear`: снять грибы и превратить в корову.
+            MooshroomShear([f64; 3]),
         }
         let act = {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -5782,6 +5796,13 @@ impl PlayPlan {
                 } else {
                     return None;
                 }
+            } else if m.species == Species::Mooshroom && !m.is_baby() && name == "minecraft:bowl" {
+                // `MushroomCow.mobInteract`: миска → тушёные грибы, грибная
+                // корова остаётся; звук `mooshroom.milk`.
+                Act::MooshroomStew(m.pos)
+            } else if m.species == Species::Mooshroom && !m.is_baby() && name == "minecraft:shears"
+            {
+                Act::MooshroomShear(m.pos)
             } else if name == "minecraft:shears"
                 && m.species == Species::Sheep
                 && !m.sheared
@@ -6176,6 +6197,71 @@ impl PlayPlan {
                     1.0,
                 );
             }
+            Act::MooshroomStew(pos) => {
+                self.play_sound(
+                    None,
+                    "minecraft:entity.mooshroom.milk",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                let stew = Stack::new(self.item_id("minecraft:mushroom_stew")?, 1);
+                // `ItemUtils.createFilledResult`: миска заменяется супом, в
+                // креативе остаётся в руке.
+                if creative || stack.count > 1 {
+                    if !creative {
+                        inv.consume_at(slot);
+                    }
+                    if !(creative && inv.slots.iter().flatten().any(|s| s.item == stew.item))
+                        && let Some(left) = inv.add_stack(stew, 1)
+                        && let Some((feet, yaw, pitch)) = self.player_at(uuid)
+                    {
+                        self.throw(uuid, feet, yaw, pitch, left);
+                    }
+                    slots = (0..inv.slots.len()).collect();
+                } else {
+                    inv.slots[slot] = Some(stew);
+                }
+            }
+            Act::MooshroomShear(pos) => {
+                self.play_sound(
+                    None,
+                    "minecraft:entity.mooshroom.shear",
+                    crate::sounds::PLAYERS,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                if let Some(mushroom) = self.item_id("minecraft:red_mushroom") {
+                    for _ in 0..5 {
+                        let vel = [
+                            (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                            rand::random::<f64>() * 0.05,
+                            (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                        ];
+                        self.drop_item(
+                            [pos[0], pos[1] + 1.0, pos[2]],
+                            vel,
+                            Stack::new(mushroom, 1),
+                            items::BLOCK_DELAY,
+                        );
+                    }
+                }
+                self.play_sound(
+                    None,
+                    "minecraft:entity.mooshroom.convert",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                self.mooshroom_to_cow(target);
+                if !creative {
+                    let mut s = stack;
+                    inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
+                }
+            }
             Act::Milk(pos) => {
                 self.play_sound(
                     None,
@@ -6249,6 +6335,25 @@ impl PlayPlan {
             }
         }
         self.refresh_mob(id);
+    }
+
+    /// `MushroomCow.shear` → `convertTo(COW)`: имя, постоянство, `NoAI`,
+    /// возраст и эффекты переходят, старый лут не выпадает.
+    fn mooshroom_to_cow(&self, id: i32) {
+        let Some(old) = self.sim().mobs.lock().unwrap().remove(&id) else {
+            return;
+        };
+        let old = old.mob;
+        self.hub.remove_tracked(&[id]);
+        self.spawn_mob_final(
+            Species::Cow,
+            old.pos,
+            old.yaw,
+            old.age < 0,
+            Some("CONVERSION"),
+            false,
+            |m| copy_conversion(&old, m),
+        );
     }
 
     /// `Bogged.shear`: два гриба (бурый или красный каждый), звук стрижки.
@@ -9974,6 +10079,21 @@ mod tests {
         assert_eq!(
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(6, play::Meta::Pose(crate::mobs::POSE_SLIDING))]
+        );
+    }
+
+    #[test]
+    fn polar_bear_standing_is_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::PolarBear, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.target = Some(7);
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(18, play::Meta::Bool(true))]
         );
     }
 

@@ -2330,6 +2330,20 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `PolarBear`: нейтрален; чужая цель — только обидчик (за детёныша
+        // берётся в `server_ai_step`), бьёт `MeleeAttackGoal`.
+        Species::PolarBear => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (2, Goal::Melee(Box::new(Melee::new(1.0, false)))),
+                    stroll_at(6, 0.7),
+                    look(7, 6.0),
+                    around(8),
+                ]),
+                Selector::new(vec![hurt_by(1, true)]),
+            );
+        }
         _ => {}
     }
     // Животные: `Cow`, `Pig`, `Sheep`, `Chicken`. У овцы своя нумерация:

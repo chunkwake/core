@@ -373,6 +373,9 @@ pub enum Species {
     Giant,
     ZombieHorse,
     Parched,
+    Mooshroom,
+    Rabbit,
+    PolarBear,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -445,7 +448,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 63] = [
+const BUILTIN: [SpeciesInfo; 66] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1339,6 +1342,53 @@ const BUILTIN: [SpeciesInfo; 63] = [
             "minecraft:entities/parched",
         )
     },
+    // `MushroomCow`: звуки и размеры наследует от коровы.
+    SpeciesInfo {
+        size: (0.9, 1.4),
+        eye_height: 1.3,
+        max_health: 10.0,
+        speed: 0.2,
+        panic_speed: 2.0,
+        tempt_speed: 1.25,
+        follow_parent_speed: 1.25,
+        volume: 0.4,
+        ..base(
+            "minecraft:mooshroom",
+            "minecraft:entity.cow",
+            "minecraft:entities/mooshroom",
+        )
+    },
+    // `Rabbit`: 3 HP, 0.49×0.6, прыжки и паника.
+    SpeciesInfo {
+        size: (0.49, 0.6),
+        eye_height: 0.59,
+        max_health: 3.0,
+        speed: 0.3,
+        attack_damage: 3.0,
+        panic_speed: 2.2,
+        tempt_speed: 1.0,
+        volume: 0.4,
+        ..base(
+            "minecraft:rabbit",
+            "minecraft:entity.rabbit",
+            "minecraft:entities/rabbit",
+        )
+    },
+    // `PolarBear`: 30 HP, 1.4×1.4, спокойный, пока не тронут или рядом детёныш.
+    SpeciesInfo {
+        size: (1.4, 1.4),
+        eye_height: 1.19,
+        max_health: 30.0,
+        speed: 0.25,
+        follow_range: 20.0,
+        attack_damage: 6.0,
+        panic_speed: 1.25,
+        ..base(
+            "minecraft:polar_bear",
+            "minecraft:entity.polar_bear",
+            "minecraft:entities/polar_bear",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1378,7 +1428,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 63] = [
+    pub const ALL: [Species; 66] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1442,6 +1492,9 @@ impl Species {
         Species::Giant,
         Species::ZombieHorse,
         Species::Parched,
+        Species::Mooshroom,
+        Species::Rabbit,
+        Species::PolarBear,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1518,6 +1571,9 @@ impl Species {
                 | Species::Axolotl
                 | Species::Bee
                 | Species::Hoglin
+                | Species::Mooshroom
+                | Species::Rabbit
+                | Species::PolarBear
         )
     }
 
@@ -1612,9 +1668,11 @@ impl Species {
     pub fn is_food(self, item: &str) -> bool {
         let item = item.strip_prefix("minecraft:").unwrap_or(item);
         match self {
-            Species::Cow | Species::Sheep => item == "wheat",
+            Species::Cow | Species::Sheep | Species::Mooshroom => item == "wheat",
             Species::Pig => matches!(item, "carrot" | "potato" | "beetroot"),
             Species::Hoglin => item == "crimson_fungus",
+            Species::Rabbit => matches!(item, "carrot" | "golden_carrot" | "dandelion"),
+            Species::PolarBear => matches!(item, "cod" | "salmon"),
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -1872,6 +1930,10 @@ pub struct Mob {
     pub breeze_jump_trail: i32,
     /// `Breeze.soundTick`: тики до следующего `entity.breeze.whirl`.
     pub breeze_sound_tick: i32,
+    /// `Rabbit.jumpDelayTicks`: пауза между прыжками кролика.
+    pub rabbit_jump_delay: i32,
+    /// `PolarBear`: цель взята защитой детёныша, а не за обиду.
+    pub polar_bear_guard: bool,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2054,6 +2116,8 @@ impl Mob {
             breeze_pose_time: 0,
             breeze_jump_trail: 0,
             breeze_sound_tick: 0,
+            rabbit_jump_delay: 0,
+            polar_bear_guard: false,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -3635,6 +3699,30 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     }
     m.goals = goals;
     m.targets = targets;
+    // `PolarBear`: игрок в 16 блоках становится целью, пока рядом детёныш;
+    // без детёныша защитная цель снимается (обидчик остаётся через `HurtBy`).
+    if m.species == Species::PolarBear {
+        let cub = s.kin.iter().any(|k| {
+            k.species == Species::PolarBear && k.age < 0 && dist2(k.pos, m.pos) <= 16.0 * 16.0
+        });
+        if cub {
+            if m.target.is_none() {
+                m.target = s
+                    .prey
+                    .iter()
+                    .filter(|p| dist2(p.pos, m.pos) <= 16.0 * 16.0)
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+                    .map(|p| p.uuid);
+                m.polar_bear_guard = m.target.is_some();
+            }
+        } else if m.polar_bear_guard
+            && m.last_hurt_by
+                .is_none_or(|(_, t)| m.tick_count.wrapping_sub(t) > 100)
+        {
+            m.target = None;
+            m.polar_bear_guard = false;
+        }
+    }
     // `Hoglin`: бежит от блоков `#minecraft:hoglin_repellents`.
     if m.species == Species::Hoglin
         && let Some(p) = m.flee_from
@@ -3929,6 +4017,14 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         m.vel = [0.0; 3];
     } else {
         server_ai_step(m, w, s);
+    }
+    // `Rabbit.aiStep`: прыжки во время движения, в панике чаще.
+    if m.species == Species::Rabbit && m.alive() && m.on_ground {
+        m.rabbit_jump_delay = m.rabbit_jump_delay.saturating_sub(1);
+        if m.rabbit_jump_delay == 0 && (m.zza.abs() > 0.01 || m.xxa.abs() > 0.01) {
+            m.jump = true;
+            m.rabbit_jump_delay = if m.panicking() { 2 } else { 10 };
+        }
     }
     if m.species == Species::Pufferfish {
         pufferfish_tick(m, s);
@@ -4722,6 +4818,18 @@ mod tests {
         assert_eq!(creaking_heart_state(false, true, false), "dormant");
         assert_eq!(creaking_heart_state(true, false, true), "awake");
         assert_eq!(creaking_heart_state(true, false, false), "dormant");
+    }
+
+    #[test]
+    fn new_passive_species_food_matches_vanilla() {
+        assert!(Species::Mooshroom.is_food("minecraft:wheat"));
+        assert!(Species::Rabbit.is_food("minecraft:carrot"));
+        assert!(Species::Rabbit.is_food("minecraft:golden_carrot"));
+        assert!(Species::Rabbit.is_food("minecraft:dandelion"));
+        assert!(!Species::Rabbit.is_food("minecraft:wheat"));
+        assert!(Species::PolarBear.is_food("minecraft:cod"));
+        assert!(Species::PolarBear.is_food("minecraft:salmon"));
+        assert!(!Species::PolarBear.is_food("minecraft:beef"));
     }
 
     #[test]
