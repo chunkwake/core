@@ -43,10 +43,10 @@ fn meta(body: &[u8]) -> Option<(i32, Vec<Field>)> {
     let id = r.var_int().ok()?;
     let mut out = Vec::new();
     loop {
-        if r.remaining().is_empty() {
+        let index = r.u8().ok()?;
+        if index == 0xff {
             break;
         }
-        let index = r.u8().ok()?;
         let ty = r.var_int().ok()?;
         let v = match ty {
             0 => i64::from(r.u8().ok()?),

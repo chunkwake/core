@@ -140,6 +140,8 @@ struct MobMeta {
     creaking_active: bool,
     /// `Bogged.DATA_SHEARED`.
     sheared: bool,
+    /// `Entity.DATA_POSE` (Breeze).
+    pose: u8,
 }
 
 impl Default for MobMeta {
@@ -170,6 +172,7 @@ impl Default for MobMeta {
             creaking_can_move: true,
             creaking_active: false,
             sheared: false,
+            pose: 0,
         }
     }
 }
@@ -201,6 +204,7 @@ impl MobMeta {
             creaking_can_move: !m.creaking_observed,
             creaking_active: m.target.is_some(),
             sheared: m.sheared,
+            pose: m.pose,
         }
     }
 
@@ -288,6 +292,10 @@ impl MobMeta {
             // `Ghast.DATA_IS_CHARGING`: 16 после полей `Mob`.
             Species::Ghast if old.is_none_or(|m| m.ghast_charging != self.ghast_charging) => {
                 out.push((16, Meta::Bool(self.ghast_charging)));
+            }
+            // `Entity.DATA_POSE` (6) — позы Breeze.
+            Species::Breeze if old.is_none_or(|m| m.pose != self.pose) => {
+                out.push((6, Meta::Pose(self.pose)));
             }
             // `Bogged.DATA_SHEARED`: 16 после полей `AbstractSkeleton`.
             Species::Bogged if old.is_none_or(|m| m.sheared != self.sheared) => {
@@ -9567,6 +9575,21 @@ mod tests {
         assert_eq!(
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(16, play::Meta::Byte(1))]
+        );
+    }
+
+    #[test]
+    fn breeze_pose_is_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Breeze, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.pose = crate::mobs::POSE_INHALING;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(6, play::Meta::Pose(crate::mobs::POSE_INHALING))]
         );
     }
 

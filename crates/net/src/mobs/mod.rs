@@ -189,6 +189,11 @@ pub const ATTACK_REACH: f64 = 0.828_285_686_438_656_6;
 /// Рост и ширина игрока и высота его глаз (`EntityType.PLAYER`).
 pub const PLAYER_SIZE: (f64, f64) = (0.6, 1.8);
 pub const PLAYER_EYE: f64 = 1.62;
+/// `Pose` ids (26.3): стоя, длинный прыжок, выстрел, вдох.
+pub const POSE_STANDING: u8 = 0;
+pub const POSE_LONG_JUMPING: u8 = 6;
+pub const POSE_SHOOTING: u8 = 16;
+pub const POSE_INHALING: u8 = 17;
 /// `MobCategory.despawnDistance` и `noDespawnDistance`.
 pub const DESPAWN_DISTANCE: f64 = 128.0;
 pub const NO_DESPAWN_DISTANCE: f64 = 32.0;
@@ -1856,6 +1861,12 @@ pub struct Mob {
     pub creaking_home: Option<[i32; 3]>,
     /// `Creaking`: тики «разрушения» после поломки сердца (100 → исчез).
     pub creaking_tearing: i32,
+    /// `Entity.Pose` для метаданных (Breeze: INHALING/LONG_JUMPING/SHOOTING).
+    pub pose: u8,
+    /// `Breeze.Shoot`: тики вдоха, перезарядка и длительность позы выстрела.
+    pub breeze_charge: i32,
+    pub breeze_cooldown: i32,
+    pub breeze_pose_time: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2032,6 +2043,10 @@ impl Mob {
             flee_from: None,
             creaking_home: None,
             creaking_tearing: 0,
+            pose: 0,
+            breeze_charge: 0,
+            breeze_cooldown: 0,
+            breeze_pose_time: 0,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -3625,14 +3640,52 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         goals::look_tick(m);
         return;
     }
-    // `Breeze.Shoot`: ветряной заряд раз в 20 тиков по цели в 24 блоках.
-    if m.species == Species::Breeze
-        && let Some(target) = m.target
-        && m.tick_count.rem_euclid(20) == 0
-        && let Some(p) = s.prey.iter().find(|p| p.uuid == target)
-        && dist2(p.pos, m.pos) <= 24.0 * 24.0
-    {
-        m.out.push(goals::Out::BreezeWindCharge { target });
+    // `Breeze.Shoot`: 10 тиков вдоха (`INHALING`), выстрел (`SHOOTING`),
+    // затем перезарядка 20 тиков. Пока заряжается — стоит на месте.
+    if m.species == Species::Breeze {
+        if m.breeze_pose_time > 0 {
+            m.breeze_pose_time -= 1;
+            if m.breeze_pose_time == 0 && m.pose == POSE_SHOOTING {
+                m.pose = POSE_STANDING;
+            }
+        }
+        if m.breeze_cooldown > 0 {
+            m.breeze_cooldown -= 1;
+        }
+        if m.breeze_charge > 0 {
+            m.breeze_charge -= 1;
+            m.pose = POSE_INHALING;
+            m.vel = [0.0; 3];
+            m.zza = 0.0;
+            m.xxa = 0.0;
+            m.nav.stop();
+            m.move_ctl.op = path::MoveOp::Wait;
+            if m.breeze_charge == 0
+                && let Some(target) = m.target
+            {
+                m.out.push(goals::Out::BreezeWindCharge { target });
+                m.pose = POSE_SHOOTING;
+                m.breeze_pose_time = 10;
+                m.breeze_cooldown = 20;
+            }
+            goals::look_tick(m);
+            return;
+        }
+        if m.breeze_cooldown == 0
+            && let Some(target) = m.target
+            && let Some(p) = s.prey.iter().find(|p| p.uuid == target)
+            && dist2(p.pos, m.pos) <= 24.0 * 24.0
+            && (s.sight)(m.eye(), p.eye())
+        {
+            m.breeze_charge = 10;
+            m.pose = POSE_INHALING;
+        } else if m.breeze_pose_time == 0 {
+            m.pose = if m.on_ground {
+                POSE_STANDING
+            } else {
+                POSE_LONG_JUMPING
+            };
+        }
     }
     if m.species == Species::Blaze {
         blaze_ai_step(m, s);

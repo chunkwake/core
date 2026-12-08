@@ -66,10 +66,10 @@ fn parse_effect_meta(body: &[u8]) -> Option<(i32, Vec<i32>, bool)> {
     let mut colors = None;
     let mut ambient = false;
     loop {
-        if r.remaining().is_empty() {
+        let index = r.u8().ok()?;
+        if index == 0xff {
             break;
         }
-        let index = r.u8().ok()?;
         let kind = r.var_int().ok()?;
         match kind {
             17 => {

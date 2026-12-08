@@ -282,6 +282,9 @@ impl Probe {
                 let mut r = Reader::new(&body);
                 let Ok(entity) = r.var_int() else { continue };
                 while let Ok(index) = r.u8() {
+                    if index == 0xff {
+                        break;
+                    }
                     if index == 6 {
                         let (Ok(kind), Ok(pose)) = (r.var_int(), r.var_int()) else {
                             break;

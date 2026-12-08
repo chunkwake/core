@@ -2026,6 +2026,7 @@ pub fn mob_data(
         crate::text::write_component(&mut w, name);
         w.u8(3).var_int(8).bool(true);
     }
+    w.u8(0xff);
     w.buf
 }
 
@@ -2035,6 +2036,7 @@ pub fn mob_flags(id: i32, entity_id: i32, flags: u8) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id).var_int(entity_id);
     w.u8(15).var_int(0).u8(flags);
+    w.u8(0xff);
     w.buf
 }
 
@@ -2193,6 +2195,7 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
             }
         };
     }
+    w.u8(0xff);
     w.buf
 }
 
