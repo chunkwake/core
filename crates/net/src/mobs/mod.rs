@@ -192,6 +192,7 @@ pub const PLAYER_EYE: f64 = 1.62;
 /// `Pose` ids (26.3): стоя, длинный прыжок, выстрел, вдох.
 pub const POSE_STANDING: u8 = 0;
 pub const POSE_LONG_JUMPING: u8 = 6;
+pub const POSE_SLIDING: u8 = 15;
 pub const POSE_SHOOTING: u8 = 16;
 pub const POSE_INHALING: u8 = 17;
 /// `MobCategory.despawnDistance` и `noDespawnDistance`.
@@ -2672,6 +2673,19 @@ fn friction_speed(speed: f64, friction: f64) -> f64 {
     }
 }
 
+/// Поза бриза вне стрельбы: `BreezeAi.SlideToTargetSink` скользит, пока у
+/// навигации есть путь (`Slide.checkExtraStartConditions`: на земле и не в
+/// воде), в воздухе — `LONG_JUMPING`, иначе `STANDING`.
+pub fn breeze_pose(on_ground: bool, in_water: bool, path_done: bool) -> u8 {
+    if !on_ground {
+        POSE_LONG_JUMPING
+    } else if !in_water && !path_done {
+        POSE_SLIDING
+    } else {
+        POSE_STANDING
+    }
+}
+
 fn in_water(m: &Mob, w: &World) -> bool {
     (w.water)([
         m.pos[0].floor() as i32,
@@ -3680,11 +3694,16 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
             m.breeze_charge = 10;
             m.pose = POSE_INHALING;
         } else if m.breeze_pose_time == 0 {
-            m.pose = if m.on_ground {
-                POSE_STANDING
-            } else {
-                POSE_LONG_JUMPING
-            };
+            let next = breeze_pose(m.on_ground, in_water(m, w), m.nav.is_done());
+            if next == POSE_SLIDING {
+                if m.pose != POSE_SLIDING {
+                    // `SlideToTargetSink.start`: звук и старт анимации.
+                    m.out.push(goals::Out::BreezeSlide);
+                }
+                // `Breeze.tick`: 20 частиц блока под ногами каждый тик.
+                m.out.push(goals::Out::BreezeGroundParticles);
+            }
+            m.pose = next;
         }
     }
     if m.species == Species::Blaze {
@@ -4674,6 +4693,15 @@ mod tests {
         assert_eq!(creaking_heart_state(false, true, false), "dormant");
         assert_eq!(creaking_heart_state(true, false, true), "awake");
         assert_eq!(creaking_heart_state(true, false, false), "dormant");
+    }
+
+    #[test]
+    fn breeze_pose_matches_vanilla_slide_conditions() {
+        // `Slide.checkExtraStartConditions`: на земле и не в воде.
+        assert_eq!(breeze_pose(false, false, false), POSE_LONG_JUMPING);
+        assert_eq!(breeze_pose(true, false, false), POSE_SLIDING);
+        assert_eq!(breeze_pose(true, true, false), POSE_STANDING);
+        assert_eq!(breeze_pose(true, false, true), POSE_STANDING);
     }
 
     #[test]

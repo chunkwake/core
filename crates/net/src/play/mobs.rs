@@ -6630,6 +6630,69 @@ impl PlayPlan {
                 Out::BreezeWindCharge { target } => {
                     self.mob_breeze_wind_charge(id, Uuid::from_u128(target))
                 }
+                // `BreezeAi.SlideToTargetSink.start`: звук скольжения.
+                Out::BreezeSlide => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        self.play_sound(
+                            None,
+                            "minecraft:entity.breeze.slide",
+                            crate::sounds::HOSTILE,
+                            pos,
+                            1.0,
+                            1.0,
+                        );
+                    }
+                }
+                // `Breeze.tick` в `SLIDING`: 20 частиц блока под ногами.
+                Out::BreezeGroundParticles => {
+                    let info = self
+                        .sim()
+                        .mobs
+                        .lock()
+                        .unwrap()
+                        .get(&id)
+                        .map(|e| (e.mob.pos, e.vehicle.is_none()));
+                    let Some((pos, free)) = info else { continue };
+                    if !free {
+                        continue;
+                    }
+                    let at = [
+                        pos[0].floor() as i32,
+                        (pos[1] - 0.1).floor() as i32,
+                        pos[2].floor() as i32,
+                    ];
+                    let Some(state) = self.block_state_at(at) else {
+                        continue;
+                    };
+                    let name = self.state_name(state);
+                    if name.ends_with(":air")
+                        || matches!(
+                            name,
+                            "minecraft:barrier" | "minecraft:light" | "minecraft:structure_void"
+                        )
+                    {
+                        continue;
+                    }
+                    let Some(particle) = self.particle_id("minecraft:block") else {
+                        continue;
+                    };
+                    let mut body = chunkwake_protocol::Writer::new();
+                    body.var_int(state as i32);
+                    self.hub.send(
+                        None,
+                        play::level_particles_with(
+                            self.ids.level_particles,
+                            particle,
+                            Some(&body.buf),
+                            false,
+                            pos,
+                            [0.0; 3],
+                            0.0,
+                            20,
+                        ),
+                    );
+                }
                 Out::GuardianTarget { target } => {
                     self.mob_guardian_target(id, target.map(Uuid::from_u128))
                 }
@@ -9848,6 +9911,11 @@ mod tests {
         assert_eq!(
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(6, play::Meta::Pose(crate::mobs::POSE_INHALING))]
+        );
+        m.pose = crate::mobs::POSE_SLIDING;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(6, play::Meta::Pose(crate::mobs::POSE_SLIDING))]
         );
     }
 

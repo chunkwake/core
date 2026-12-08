@@ -66,6 +66,10 @@ pub enum Out {
     ShulkerBullet { target: u128 },
     /// `Breeze.Shoot`: ветряной заряд в цель.
     BreezeWindCharge { target: u128 },
+    /// `BreezeAi.SlideToTargetSink.start`: звук `entity.breeze.slide`.
+    BreezeSlide,
+    /// `Breeze.tick` в позе `SLIDING`: 20 частиц блока под ногами.
+    BreezeGroundParticles,
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.
