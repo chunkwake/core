@@ -3350,6 +3350,8 @@ fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
 /// сторона попадания в мишень.
 /// Попадание снаряда в мишень, отложенное до выхода из `with_world`.
 struct TargetHit {
+    /// Снаряд (для отмены `ProjectileHitEvent`).
+    arrow: i32,
     pos: [f64; 3],
     vel: [f64; 3],
     owner: Option<Uuid>,
@@ -10863,8 +10865,8 @@ impl PlayPlan {
     }
 
     /// `ProjectileHitEvent`: `тип x y z` и цель строкой ниже — `B x y z`,
-    /// `P uuid`, `M id вид` или `-`. Попадание стрелы или трезубца в
-    /// сущность и брошенного предмета куда угодно можно отменить (`Some((id, стрела до шага))`): ответ ждём,
+    /// `P uuid`, `M id вид` или `-`. Попадание снаряда игрока в блок
+    /// или сущность можно отменить (`Some((id, стрела до шага))`): ответ ждём,
     /// и отменённые возвращаются вызывающему — стрела летит дальше, как у
     /// Paper. Остальные — уведомление без ожидания.
     fn projectile_hit_events(&self, hits: Vec<ProjectileHit>) -> Vec<(i32, crate::arrows::Arrow)> {
@@ -10982,14 +10984,14 @@ impl PlayPlan {
         let mut blasts: Vec<(BlastTarget, f32, [f64; 3], Option<Uuid>)> = Vec::new();
         let mut impacts = Vec::new();
         // Огненный/ветряной заряд: прямое попадание и удар о блок.
-        type SpecialHit = (ar::ThrownKind, Option<Uuid>, [f64; 3], Option<u128>);
+        type SpecialHit = (ar::ThrownKind, Option<Uuid>, [f64; 3], Option<u128>, i32);
         let mut special_hits: Vec<SpecialHit> = Vec::new();
         // `ProjectileHitEvent` снарядов игроков: собираем под замком, шлём после.
         let hit_events = self
             .hooks()
             .is_some_and(|h| h.listens(Event::ProjectileHit));
         let mut projectile_hits: Vec<ProjectileHit> = Vec::new();
-        let mut special_blocks: Vec<(ar::ThrownKind, [f64; 3], Option<Uuid>)> = Vec::new();
+        let mut special_blocks: Vec<(ar::ThrownKind, [f64; 3], Option<Uuid>, i32)> = Vec::new();
         let mut landed = Vec::new();
         // Попадания в мишень: `set_block` нельзя звать под `with_world`
         // (там уже держится чтение `edited`, а запись ждёт его же).
@@ -11099,24 +11101,11 @@ impl PlayPlan {
                             if let Some(target) = target {
                                 let entity_hit =
                                     matches!(hit, ar::Hit::Player(..) | ar::Hit::Mob(..));
-                                // Брошенное (снежок, яйцо, жемчуг, зелья, пузырёк
-                                // опыта) — и о блок, и о сущность; стрела — о сущность.
-                                let thrown_hit = a.thrown
-                                    && matches!(
-                                        a.thrown_kind,
-                                        Some(
-                                            ar::ThrownKind::Snowball
-                                                | ar::ThrownKind::Egg
-                                                | ar::ThrownKind::Pearl
-                                                | ar::ThrownKind::Potion
-                                                | ar::ThrownKind::Lingering
-                                                | ar::ThrownKind::Experience
-                                        )
-                                    )
-                                    && (entity_hit || matches!(hit, ar::Hit::Block));
-                                let undo = (((entity_hit && !a.thrown) || thrown_hit)
-                                    && !undo_taken)
-                                    .then_some((id, before));
+                                // Отменить можно попадание в блок или сущность
+                                // (не хлопок ракеты): первое за шаг откатывает весь шаг.
+                                let undo = (entity_hit || matches!(hit, ar::Hit::Block))
+                                    .then_some((id, before))
+                                    .filter(|_| !undo_taken);
                                 undo_taken |= undo.is_some();
                                 projectile_hits.push((owner, a.entity_name(), a.pos, target, undo));
                             }
@@ -11214,12 +11203,13 @@ impl PlayPlan {
                                     )
                                 ) {
                                     let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
-                                    special_blocks.push((kind, a.pos, a.owner));
+                                    special_blocks.push((kind, a.pos, a.owner, id));
                                     gone.push(id);
                                     continue;
                                 }
                                 landed.push(a.pos);
                                 target_hits.push(TargetHit {
+                                    arrow: id,
                                     pos: a.pos,
                                     vel: vel_before,
                                     owner: a.owner,
@@ -11248,6 +11238,7 @@ impl PlayPlan {
                                             a.owner,
                                             a.pos,
                                             Some(alive_ids[k].0.as_u128()),
+                                            id,
                                         ));
                                         gone.push(id);
                                         continue;
@@ -11292,6 +11283,7 @@ impl PlayPlan {
                                             a.owner,
                                             a.pos,
                                             Some(mob_targets[k].0),
+                                            id,
                                         ));
                                         gone.push(id);
                                         continue;
@@ -11363,6 +11355,9 @@ impl PlayPlan {
                 arrow_effects.retain(|e| !ids.contains(&e.2));
                 broken.retain(|b| !ids.contains(&b.0));
                 impacts.retain(|i| !ids.contains(&i.5));
+                special_hits.retain(|s| !ids.contains(&s.4));
+                special_blocks.retain(|s| !ids.contains(&s.3));
+                target_hits.retain(|t| !ids.contains(&t.arrow));
                 let mut arrows = self.sim().arrows.lock().unwrap();
                 for (id, mut a) in vetoed {
                     a.pos = [
@@ -11501,7 +11496,7 @@ impl PlayPlan {
                 | ar::ThrownKind::ShulkerBullet => {}
             }
         }
-        for (kind, pos, owner) in special_blocks {
+        for (kind, pos, owner, _) in special_blocks {
             match kind {
                 ar::ThrownKind::SmallFireball => {
                     // `SmallFireball.onHitBlock`: огонь в соседней пустой клетке.
@@ -11515,7 +11510,7 @@ impl PlayPlan {
                 _ => {}
             }
         }
-        for (kind, owner, pos, direct) in special_hits {
+        for (kind, owner, pos, direct, _) in special_hits {
             self.special_projectile_hit(kind, owner, pos, direct);
         }
         for hit in target_hits {
