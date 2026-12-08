@@ -752,6 +752,15 @@ fn bed_in_range(feet: [f64; 3], half: [i32; 3]) -> bool {
         && (feet[2] - (f64::from(half[2]) + 0.5)).abs() <= 3.0
 }
 
+/// Во что попал снаряд (для `ProjectileHitEvent`).
+#[derive(Clone, Copy, Debug)]
+enum ProjectileTarget {
+    Block([i32; 3]),
+    Player(Uuid),
+    Mob(i32),
+    Nothing,
+}
+
 fn bed_pair_at(
     pos: [i32; 3],
     block: impl Fn([i32; 3]) -> Option<u32>,
@@ -10744,6 +10753,39 @@ impl PlayPlan {
     }
 
     /// Тик стрел: полёт, втыкание, попадание в игроков, подбор воткнутых, исчезновение.
+    /// `ProjectileHitEvent` (только уведомление: отменить попадание нельзя,
+    /// оно уже посчитано в шаге полёта): `тип x y z` и цель строкой ниже —
+    /// `B x y z`, `P uuid`, `M id вид` или `-`.
+    fn projectile_hit_events(&self, hits: Vec<(Uuid, &'static str, [f64; 3], ProjectileTarget)>) {
+        let Some(h) = self.hooks() else { return };
+        for (owner, name, pos, target) in hits {
+            let target = match target {
+                ProjectileTarget::Block(b) => format!("B {} {} {}", b[0], b[1], b[2]),
+                ProjectileTarget::Player(u) => format!("P {u}"),
+                ProjectileTarget::Mob(id) => {
+                    let species = self
+                        .sim()
+                        .mobs
+                        .lock()
+                        .unwrap()
+                        .get(&id)
+                        .map(|e| e.mob.species.name());
+                    match species {
+                        Some(s) => format!("M {id} {s}"),
+                        None => "-".to_owned(),
+                    }
+                }
+                ProjectileTarget::Nothing => "-".to_owned(),
+            };
+            let ty = name.trim_start_matches("minecraft:").to_ascii_uppercase();
+            let _ = h.event(
+                Event::ProjectileHit,
+                owner,
+                format!("{ty} {} {} {}\n{target}", pos[0], pos[1], pos[2]),
+            );
+        }
+    }
+
     fn tick_arrows(&self) {
         use crate::arrows as ar;
         if self.sim().arrows.lock().unwrap().is_empty() {
@@ -10820,6 +10862,11 @@ impl PlayPlan {
         // Огненный/ветряной заряд: прямое попадание и удар о блок.
         type SpecialHit = (ar::ThrownKind, Option<Uuid>, [f64; 3], Option<u128>);
         let mut special_hits: Vec<SpecialHit> = Vec::new();
+        // `ProjectileHitEvent` снарядов игроков: собираем под замком, шлём после.
+        let hit_events = self
+            .hooks()
+            .is_some_and(|h| h.listens(Event::ProjectileHit));
+        let mut projectile_hits: Vec<(Uuid, &'static str, [f64; 3], ProjectileTarget)> = Vec::new();
         let mut special_blocks: Vec<(ar::ThrownKind, [f64; 3], Option<Uuid>)> = Vec::new();
         let mut landed = Vec::new();
         // Попадания в мишень: `set_block` нельзя звать под `with_world`
@@ -10910,6 +10957,24 @@ impl PlayPlan {
                         |c| water(w, c),
                         |from, to| border.clip_projectile(now, from, to),
                     ) {
+                        if hit_events && let Some(owner) = a.owner {
+                            let target = match hit {
+                                ar::Hit::Block => {
+                                    Some(ProjectileTarget::Block(a.pos.map(|v| v.floor() as i32)))
+                                }
+                                ar::Hit::Player(k, ..) => {
+                                    Some(ProjectileTarget::Player(alive_ids[k].0))
+                                }
+                                ar::Hit::Mob(k, ..) => {
+                                    Some(ProjectileTarget::Mob(mob_targets[k].3))
+                                }
+                                ar::Hit::Pop if a.thrown => Some(ProjectileTarget::Nothing),
+                                _ => None,
+                            };
+                            if let Some(target) = target {
+                                projectile_hits.push((owner, a.entity_name(), a.pos, target));
+                            }
+                        }
                         match hit {
                             ar::Hit::Pop => {
                                 broken.push((id, true, a.pos));
@@ -11256,6 +11321,9 @@ impl PlayPlan {
                 | ar::ThrownKind::WindCharge
                 | ar::ThrownKind::ShulkerBullet => {}
             }
+        }
+        if !projectile_hits.is_empty() {
+            self.projectile_hit_events(projectile_hits);
         }
         for (kind, pos, owner) in special_blocks {
             match kind {
@@ -16374,6 +16442,60 @@ impl PlayPlan {
         }
     }
 
+    /// `HangingPlaceEvent` (`ТИП x y z ГРАНЬ`, координаты новой сущности) или
+    /// `HangingBreakByEntityEvent` (`ТИП id x y z`) → `c` отменяет.
+    pub(super) fn hanging_cancelled(
+        &self,
+        kind: Event,
+        uuid: Uuid,
+        entity: &str,
+        id: i32,
+        pos: [i32; 3],
+        face: i32,
+    ) -> bool {
+        self.sync_player_event(kind, uuid, || {
+            let ty = entity.trim_start_matches("minecraft:").to_ascii_uppercase();
+            if kind == Event::HangingPlace {
+                let face =
+                    ["DOWN", "UP", "NORTH", "SOUTH", "WEST", "EAST"][face.clamp(0, 5) as usize];
+                format!("{ty} {} {} {} {face}", pos[0], pos[1], pos[2])
+            } else {
+                format!("{ty} {id} {} {} {}", pos[0], pos[1], pos[2])
+            }
+        })
+        .is_some_and(|r| r.trim() == "c")
+    }
+
+    /// `VehicleEnterEvent`/`VehicleExitEvent`: `ТИП id x y z` → `c` отменяет.
+    pub(super) fn vehicle_cancelled(
+        &self,
+        kind: Event,
+        uuid: Uuid,
+        entity: &str,
+        id: i32,
+        pos: [f64; 3],
+    ) -> bool {
+        self.sync_player_event(kind, uuid, || {
+            let ty = entity.trim_start_matches("minecraft:").to_ascii_uppercase();
+            format!("{ty} {id} {} {} {}", pos[0], pos[1], pos[2])
+        })
+        .is_some_and(|r| r.trim() == "c")
+    }
+
+    /// Шифт на транспорте: `VehicleExitEvent` (отмена — игрок остаётся).
+    fn exit_cancelled(&self, uuid: Uuid) -> bool {
+        if !self.hooks().is_some_and(|h| h.listens(Event::VehicleExit)) {
+            return false;
+        }
+        let found = self.boat_of_rider(uuid).or_else(|| {
+            self.cart_of_rider(uuid)
+                .map(|(id, pos)| ("minecraft:minecart".to_owned(), id, pos))
+        });
+        found.is_some_and(|(kind, id, pos)| {
+            self.vehicle_cancelled(Event::VehicleExit, uuid, &kind, id, pos)
+        })
+    }
+
     /// `ProjectileLaunchEvent` из синхронного кода (стрела, трезубец).
     fn launch_cancelled_sync(
         &self,
@@ -19759,7 +19881,7 @@ impl PlayPlan {
                         if in_cart {
                             self.minecart_input(uuid, input);
                         }
-                        if shift && in_cart {
+                        if shift && in_cart && !self.exit_cancelled(uuid) {
                             in_cart = false;
                             let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
                             if let Some(spot) = self.leave_minecart(uuid) {
@@ -19771,7 +19893,7 @@ impl PlayPlan {
                         // Плагины видят присед сразу, без ожидания тика.
                         self.set_sneaking(uuid, sneaking);
                         // `Player.rideTick`: шифт снимает с транспорта (`wantsToStopRiding`).
-                        if shift && in_boat {
+                        if shift && in_boat && !self.exit_cancelled(uuid) {
                             in_boat = false;
                             let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
                             if let Some(spot) = self.leave_boat(uuid, yaw) {

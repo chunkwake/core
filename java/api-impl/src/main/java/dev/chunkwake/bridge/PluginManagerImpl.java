@@ -309,6 +309,22 @@ final class PluginManagerImpl {
         if (has(org.bukkit.event.player.PlayerBedEnterEvent.getHandlerList())) {
             mask2 |= Bridge.listenBit2(Bridge.EVENT_BED_ENTER);
         }
+        if (has(org.bukkit.event.hanging.HangingPlaceEvent.getHandlerList())) {
+            mask2 |= Bridge.listenBit2(Bridge.EVENT_HANGING_PLACE);
+        }
+        if (has(org.bukkit.event.hanging.HangingBreakEvent.getHandlerList())
+                || has(org.bukkit.event.hanging.HangingBreakByEntityEvent.getHandlerList())) {
+            mask2 |= Bridge.listenBit2(Bridge.EVENT_HANGING_BREAK);
+        }
+        if (has(org.bukkit.event.vehicle.VehicleEnterEvent.getHandlerList())) {
+            mask2 |= Bridge.listenBit2(Bridge.EVENT_VEHICLE_ENTER);
+        }
+        if (has(org.bukkit.event.vehicle.VehicleExitEvent.getHandlerList())) {
+            mask2 |= Bridge.listenBit2(Bridge.EVENT_VEHICLE_EXIT);
+        }
+        if (has(org.bukkit.event.entity.ProjectileHitEvent.getHandlerList())) {
+            mask2 |= Bridge.listenBit2(Bridge.EVENT_PROJECTILE_HIT);
+        }
         if (has(org.bukkit.event.entity.ProjectileLaunchEvent.getHandlerList())) {
             mask2 |= Bridge.listenBit2(Bridge.EVENT_PROJECTILE_LAUNCH);
         }

@@ -428,6 +428,16 @@ impl PlayPlan {
         }
         let variant = best[rand::random::<usize>() % best.len()].clone();
         let p = Painting::new(Uuid::from_u128(rand::random()), pos, facing, variant);
+        if self.hanging_cancelled(
+            Event::HangingPlace,
+            uuid,
+            "minecraft:painting",
+            0,
+            pos,
+            face,
+        ) {
+            return false;
+        }
         self.play_sound(
             None,
             "minecraft:entity.painting.place",
@@ -451,6 +461,16 @@ impl PlayPlan {
         };
         let d: f64 = (0..3).map(|i| (center[i] - feet[i]).powi(2)).sum();
         if d > reach2 || self.spawn_blocked(uuid, pos) {
+            return Some(());
+        }
+        if self.hanging_cancelled(
+            Event::HangingBreak,
+            uuid,
+            "minecraft:painting",
+            target,
+            pos,
+            0,
+        ) {
             return Some(());
         }
         self.break_painting(target, creative);

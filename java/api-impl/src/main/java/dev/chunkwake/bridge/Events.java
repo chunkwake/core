@@ -169,6 +169,11 @@ final class Events {
             }
             case Bridge.EVENT_TELEPORT -> teleport(plugins, p, arg);
             case Bridge.EVENT_PROJECTILE_LAUNCH -> projectileLaunch(plugins, p, arg);
+            case Bridge.EVENT_PROJECTILE_HIT -> projectileHit(plugins, p, arg);
+            case Bridge.EVENT_VEHICLE_ENTER -> vehicle(plugins, p, arg, true);
+            case Bridge.EVENT_VEHICLE_EXIT -> vehicle(plugins, p, arg, false);
+            case Bridge.EVENT_HANGING_PLACE -> hanging(plugins, p, arg, true);
+            case Bridge.EVENT_HANGING_BREAK -> hanging(plugins, p, arg, false);
             case Bridge.EVENT_BED_ENTER -> {
                 // x y z РЕЗУЛЬТАТ
                 String[] f = arg.trim().split(" ");
@@ -982,6 +987,124 @@ final class Events {
                     : canSleep.success() ? null
                     : net.kyori.adventure.text.Component.translatable("block.minecraft.bed.no_sleep");
         }
+    }
+
+    /** {@code ProjectileHitEvent}: `ТИП x y z\nцель` (`B x y z`, `P uuid`, `M id вид`, `-`). */
+    private static String projectileHit(PluginManager plugins, PlayerImpl p, String arg) {
+        String[] lines = arg.split("\n", 2);
+        String[] f = lines[0].trim().split(" ");
+        org.bukkit.entity.EntityType type;
+        try {
+            type = org.bukkit.entity.EntityType.valueOf(f[0]);
+        } catch (IllegalArgumentException unknown) {
+            return "";
+        }
+        Location at = new Location(p.api.getWorld(), Double.parseDouble(f[1]), Double.parseDouble(f[2]),
+                Double.parseDouble(f[3]));
+        Class<? extends org.bukkit.entity.Projectile> iface = switch (type) {
+            case SNOWBALL -> org.bukkit.entity.Snowball.class;
+            case EGG -> org.bukkit.entity.Egg.class;
+            case ENDER_PEARL -> org.bukkit.entity.EnderPearl.class;
+            case EXPERIENCE_BOTTLE -> org.bukkit.entity.ThrownExpBottle.class;
+            case SPLASH_POTION, LINGERING_POTION -> org.bukkit.entity.ThrownPotion.class;
+            case TRIDENT -> org.bukkit.entity.Trident.class;
+            case FIREWORK_ROCKET -> org.bukkit.entity.Firework.class;
+            case SPECTRAL_ARROW -> org.bukkit.entity.SpectralArrow.class;
+            default -> org.bukkit.entity.Arrow.class;
+        };
+        var shot = Stub.of(iface, new ThrownImpl(at, new org.bukkit.util.Vector(), type, p.api, null));
+        String[] t = lines.length > 1 ? lines[1].trim().split(" ") : new String[] {"-"};
+        org.bukkit.entity.Entity entity = null;
+        org.bukkit.block.Block block = null;
+        switch (t[0]) {
+            case "B" -> block = p.api.getWorld().getBlockAt(Integer.parseInt(t[1]), Integer.parseInt(t[2]),
+                    Integer.parseInt(t[3]));
+            case "P" -> entity = org.bukkit.Bukkit.getPlayer(UUID.fromString(t[1]));
+            case "M" -> entity = MobImpl.of(Integer.parseInt(t[1]), t[2]);
+            default -> { }
+        }
+        plugins.callEvent(new org.bukkit.event.entity.ProjectileHitEvent(shot, entity, block, null));
+        return "";
+    }
+
+    /** {@code VehicleEnterEvent}/{@code VehicleExitEvent}: `ТИП id x y z`. */
+    private static String vehicle(PluginManager plugins, PlayerImpl p, String arg, boolean enter) {
+        String[] f = arg.trim().split(" ");
+        org.bukkit.entity.EntityType type;
+        try {
+            type = org.bukkit.entity.EntityType.valueOf(f[0]);
+        } catch (IllegalArgumentException unknown) {
+            return "";
+        }
+        Location at = new Location(p.api.getWorld(), Double.parseDouble(f[2]), Double.parseDouble(f[3]),
+                Double.parseDouble(f[4]));
+        Class<? extends org.bukkit.entity.Vehicle> iface = type == org.bukkit.entity.EntityType.MINECART
+                ? org.bukkit.entity.minecart.RideableMinecart.class
+                : type.name().contains("CHEST") ? org.bukkit.entity.ChestBoat.class : org.bukkit.entity.Boat.class;
+        var v = Stub.of(iface, new VehicleImpl(Integer.parseInt(f[1]), type, at, p.api));
+        org.bukkit.event.Cancellable e = enter
+                ? new org.bukkit.event.vehicle.VehicleEnterEvent(v, p.api)
+                : new org.bukkit.event.vehicle.VehicleExitEvent(v, p.api);
+        plugins.callEvent((org.bukkit.event.Event) e);
+        return e.isCancelled() ? "c" : "";
+    }
+
+    /** {@code HangingPlaceEvent} (`ТИП x y z ГРАНЬ`) и {@code HangingBreakByEntityEvent} (`ТИП id x y z`). */
+    private static String hanging(PluginManager plugins, PlayerImpl p, String arg, boolean place) {
+        String[] f = arg.trim().split(" ");
+        org.bukkit.entity.EntityType type;
+        try {
+            type = org.bukkit.entity.EntityType.valueOf(f[0]);
+        } catch (IllegalArgumentException unknown) {
+            return "";
+        }
+        Class<? extends org.bukkit.entity.Hanging> iface = switch (type) {
+            case PAINTING -> org.bukkit.entity.Painting.class;
+            case GLOW_ITEM_FRAME -> org.bukkit.entity.GlowItemFrame.class;
+            default -> org.bukkit.entity.ItemFrame.class;
+        };
+        int base = place ? 1 : 2;
+        int x = Integer.parseInt(f[base]), y = Integer.parseInt(f[base + 1]), z = Integer.parseInt(f[base + 2]);
+        Location at = new Location(p.api.getWorld(), x + 0.5, y + 0.5, z + 0.5);
+        int id = place ? -1 : Integer.parseInt(f[1]);
+        var h = Stub.of(iface, new VehicleImpl(id, type, at, p.api));
+        org.bukkit.event.Cancellable e;
+        if (place) {
+            var face = org.bukkit.block.BlockFace.valueOf(f[4]);
+            var clicked = p.api.getWorld().getBlockAt(x, y, z).getRelative(face.getOppositeFace());
+            var item = new ItemStack(type == org.bukkit.entity.EntityType.PAINTING ? org.bukkit.Material.PAINTING
+                    : type == org.bukkit.entity.EntityType.GLOW_ITEM_FRAME ? org.bukkit.Material.GLOW_ITEM_FRAME
+                    : org.bukkit.Material.ITEM_FRAME);
+            e = new org.bukkit.event.hanging.HangingPlaceEvent(h, p.api, clicked, face,
+                    org.bukkit.inventory.EquipmentSlot.HAND, item);
+        } else {
+            var source = Stub.of(org.bukkit.damage.DamageSource.class, new PlayerDamage(p.api));
+            e = new org.bukkit.event.hanging.HangingBreakByEntityEvent(h, p.api, source,
+                    org.bukkit.event.hanging.HangingBreakEvent.RemoveCause.ENTITY);
+        }
+        plugins.callEvent((org.bukkit.event.Event) e);
+        return e.isCancelled() ? "c" : "";
+    }
+
+    /** Удар игрока как {@code DamageSource} (@code player_attack). */
+    record PlayerDamage(org.bukkit.entity.Player player) {
+        public org.bukkit.entity.Entity getCausingEntity() { return player; }
+        public org.bukkit.entity.Entity getDirectEntity() { return player; }
+        public boolean isIndirect() { return false; }
+        public Location getDamageLocation() { return player.getLocation(); }
+        public Location getSourceLocation() { return player.getLocation(); }
+        public float getFoodExhaustion() { return 0.1f; }
+        public boolean scalesWithDifficulty() { return false; }
+    }
+
+    /** Транспорт для событий: только то, что известно в момент посадки. */
+    record VehicleImpl(int id, org.bukkit.entity.EntityType type, Location location, org.bukkit.entity.Player rider) {
+        public int getEntityId() { return id; }
+        public org.bukkit.entity.EntityType getType() { return type; }
+        public Location getLocation() { return location.clone(); }
+        public World getWorld() { return location.getWorld(); }
+        public boolean isValid() { return true; }
+        public java.util.List<org.bukkit.entity.Entity> getPassengers() { return java.util.List.of(rider); }
     }
 
     /** Снаряд в момент броска. */

@@ -613,6 +613,17 @@ pub enum Event {
     BedEnter = 63,
     /// `LeavesDecayEvent`: `x y z` → `c` или пусто.
     LeavesDecay = 64,
+    /// `ProjectileHitEvent` снаряда игрока (уведомление, ответ не ждём):
+    /// `ТИП x y z`, строкой ниже цель `B x y z`, `P uuid`, `M id вид` или `-`.
+    ProjectileHit = 65,
+    /// `VehicleEnterEvent` (лодка, вагонетка): `ТИП id x y z` → `c` или пусто.
+    VehicleEnter = 66,
+    /// `VehicleExitEvent` по шифту: `ТИП id x y z` → `c` или пусто.
+    VehicleExit = 67,
+    /// `HangingPlaceEvent` (рамка, картина): `ТИП x y z ГРАНЬ` → `c` или пусто.
+    HangingPlace = 68,
+    /// `HangingBreakByEntityEvent` от игрока: `ТИП id x y z` → `c` или пусто.
+    HangingBreak = 69,
 }
 
 impl Event {

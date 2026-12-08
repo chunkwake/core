@@ -393,6 +393,9 @@ impl PlayPlan {
         {
             f.apply_entity_data(&nbt, &|name| self.item_id(name));
         }
+        if self.hanging_cancelled(Event::HangingPlace, uuid, f.kind(), 0, pos, face) {
+            return false;
+        }
         self.play_sound(
             None,
             &f.sound("place"),
@@ -525,6 +528,18 @@ impl PlayPlan {
             self.play_sound(None, &sound, crate::sounds::NEUTRAL, center, 1.0, 1.0);
             self.hub.send_about(target, packet);
             self.redstone_update(&crate::redstone::around(pos));
+            return Some(());
+        }
+        let kind = self
+            .sim()
+            .item_frames
+            .lock()
+            .unwrap()
+            .get(&target)
+            .map(|f| f.kind());
+        if let Some(kind) = kind
+            && self.hanging_cancelled(Event::HangingBreak, uuid, kind, target, pos, 0)
+        {
             return Some(());
         }
         self.break_item_frame(target, creative);

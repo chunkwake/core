@@ -869,7 +869,30 @@ impl PlayPlan {
     }
 
     /// `Minecart.interact`: без шифта и в пустую — сесть.
+    /// Вагонетка, где сидит игрок: id и позиция.
+    pub(super) fn cart_of_rider(&self, uuid: Uuid) -> Option<(i32, [f64; 3])> {
+        self.sim()
+            .minecarts
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))
+            .map(|(&id, e)| (id, e.cart.pos))
+    }
+
     pub(super) fn mount_minecart(&self, uuid: Uuid, entity_id: i32, cart: i32) -> bool {
+        let pos = self
+            .sim()
+            .minecarts
+            .lock()
+            .unwrap()
+            .get(&cart)
+            .map(|e| e.cart.pos);
+        if let Some(pos) = pos
+            && self.vehicle_cancelled(Event::VehicleEnter, uuid, "minecraft:minecart", cart, pos)
+        {
+            return false;
+        }
         let (cart_uuid, pos) = {
             let mut carts = self.sim().minecarts.lock().unwrap();
             let Some(e) = carts.get_mut(&cart) else {

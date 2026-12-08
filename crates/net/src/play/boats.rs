@@ -521,7 +521,30 @@ impl PlayPlan {
     }
 
     /// `AbstractBoat.interact` → `startRiding`: есть место и игрок ещё не сидит.
+    /// Лодка, где сидит игрок: вид, id, позиция.
+    pub(super) fn boat_of_rider(&self, uuid: Uuid) -> Option<(String, i32, [f64; 3])> {
+        self.sim()
+            .boats
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, b)| b.riders.iter().any(|r| r.0 == uuid))
+            .map(|(&id, b)| (b.kind.clone(), id, b.pos))
+    }
+
     pub(super) fn mount_boat(&self, uuid: Uuid, entity_id: i32, boat: i32) -> bool {
+        let desc = self
+            .sim()
+            .boats
+            .lock()
+            .unwrap()
+            .get(&boat)
+            .map(|b| (b.kind.clone(), b.pos));
+        if let Some((kind, pos)) = desc
+            && self.vehicle_cancelled(Event::VehicleEnter, uuid, &kind, boat, pos)
+        {
+            return false;
+        }
         let (riders, boat_uuid, pos) = {
             let mut boats = self.sim().boats.lock().unwrap();
             let Some(b) = boats.get_mut(&boat) else {
