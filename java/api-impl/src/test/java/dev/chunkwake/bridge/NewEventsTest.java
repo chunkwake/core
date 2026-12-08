@@ -138,10 +138,11 @@ class NewEventsTest {
                         hits[0]++;
                     } else {
                         hits[1]++;
+                        e.setCancelled(true);
                     }
                 });
-        fire(Bridge.EVENT_PROJECTILE_HIT, "ARROW 3.5 64.2 1.5\nB 3 64 1");
-        fire(Bridge.EVENT_PROJECTILE_HIT, "ARROW 3.5 64.2 1.5\n-");
+        assertEquals("", fire(Bridge.EVENT_PROJECTILE_HIT, "ARROW 3.5 64.2 1.5\nB 3 64 1"));
+        assertEquals("c", fire(Bridge.EVENT_PROJECTILE_HIT, "ARROW 3.5 64.2 1.5\n-"));
         assertEquals(1, hits[0]);
         assertEquals(1, hits[1]);
     }

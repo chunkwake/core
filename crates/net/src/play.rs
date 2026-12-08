@@ -754,6 +754,16 @@ fn bed_in_range(feet: [f64; 3], half: [i32; 3]) -> bool {
         && (feet[2] - (f64::from(half[2]) + 0.5)).abs() <= 3.0
 }
 
+/// Попадание для `ProjectileHitEvent`: стрелок, тип, место, цель и, если
+/// его можно отменить, стрела до шага.
+type ProjectileHit = (
+    Uuid,
+    &'static str,
+    [f64; 3],
+    ProjectileTarget,
+    Option<(i32, crate::arrows::Arrow)>,
+);
+
 /// Во что попал снаряд (для `ProjectileHitEvent`).
 #[derive(Clone, Copy, Debug)]
 enum ProjectileTarget {
@@ -10852,13 +10862,17 @@ impl PlayPlan {
         return_tick_buffer(&self.sim().items_merging, &mut merging);
     }
 
-    /// Тик стрел: полёт, втыкание, попадание в игроков, подбор воткнутых, исчезновение.
-    /// `ProjectileHitEvent` (только уведомление: отменить попадание нельзя,
-    /// оно уже посчитано в шаге полёта): `тип x y z` и цель строкой ниже —
-    /// `B x y z`, `P uuid`, `M id вид` или `-`.
-    fn projectile_hit_events(&self, hits: Vec<(Uuid, &'static str, [f64; 3], ProjectileTarget)>) {
-        let Some(h) = self.hooks() else { return };
-        for (owner, name, pos, target) in hits {
+    /// `ProjectileHitEvent`: `тип x y z` и цель строкой ниже — `B x y z`,
+    /// `P uuid`, `M id вид` или `-`. Попадание стрелы или трезубца в
+    /// сущность можно отменить (`Some((id, стрела до шага))`): ответ ждём,
+    /// и отменённые возвращаются вызывающему — стрела летит дальше, как у
+    /// Paper. Остальные — уведомление без ожидания.
+    fn projectile_hit_events(&self, hits: Vec<ProjectileHit>) -> Vec<(i32, crate::arrows::Arrow)> {
+        let mut vetoed = Vec::new();
+        let Some(h) = self.hooks() else {
+            return vetoed;
+        };
+        for (owner, name, pos, target, undo) in hits {
             let target = match target {
                 ProjectileTarget::Block(b) => format!("B {} {} {}", b[0], b[1], b[2]),
                 ProjectileTarget::Player(u) => format!("P {u}"),
@@ -10878,12 +10892,20 @@ impl PlayPlan {
                 ProjectileTarget::Nothing => "-".to_owned(),
             };
             let ty = name.trim_start_matches("minecraft:").to_ascii_uppercase();
-            let _ = h.event(
-                Event::ProjectileHit,
-                owner,
-                format!("{ty} {} {} {}\n{target}", pos[0], pos[1], pos[2]),
-            );
+            let arg = format!("{ty} {} {} {}\n{target}", pos[0], pos[1], pos[2]);
+            match undo {
+                Some(undo) => {
+                    let reply = self.sync_player_event(Event::ProjectileHit, owner, || arg);
+                    if reply.as_deref().map(str::trim) == Some("c") {
+                        vetoed.push(undo);
+                    }
+                }
+                None => {
+                    let _ = h.event(Event::ProjectileHit, owner, arg);
+                }
+            }
         }
+        vetoed
     }
 
     fn tick_arrows(&self) {
@@ -10966,7 +10988,7 @@ impl PlayPlan {
         let hit_events = self
             .hooks()
             .is_some_and(|h| h.listens(Event::ProjectileHit));
-        let mut projectile_hits: Vec<(Uuid, &'static str, [f64; 3], ProjectileTarget)> = Vec::new();
+        let mut projectile_hits: Vec<ProjectileHit> = Vec::new();
         let mut special_blocks: Vec<(ar::ThrownKind, [f64; 3], Option<Uuid>)> = Vec::new();
         let mut landed = Vec::new();
         // Попадания в мишень: `set_block` нельзя звать под `with_world`
@@ -10976,7 +10998,7 @@ impl PlayPlan {
         let mut frame_hits: Vec<i32> = Vec::new();
         let mut hurt = Vec::new();
         // `tipped_arrow` моба: эффект после прошедшего урона.
-        let mut arrow_effects: Vec<(Uuid, (i32, i32))> = Vec::new();
+        let mut arrow_effects: Vec<(Uuid, (i32, i32), i32)> = Vec::new();
         let mut hurt_mobs = Vec::new();
         // Вернувшиеся трезубцы: позиция для клиента и предмет для дропа.
         let mut trident_syncs: Vec<(i32, [f64; 3], [f64; 3])> = Vec::new();
@@ -11033,6 +11055,9 @@ impl PlayPlan {
                     // Для мишени нужна скорость до шага (направление грани и
                     // ось расчёта сигнала).
                     let vel_before = a.vel;
+                    // Стрела до шага: отменённое попадание вернёт её в полёт.
+                    let before = *a;
+                    let mut undo_taken = false;
                     for hit in ar::step_frames(
                         a,
                         &alive,
@@ -11072,7 +11097,12 @@ impl PlayPlan {
                                 _ => None,
                             };
                             if let Some(target) = target {
-                                projectile_hits.push((owner, a.entity_name(), a.pos, target));
+                                let entity_hit =
+                                    matches!(hit, ar::Hit::Player(..) | ar::Hit::Mob(..));
+                                let undo = (entity_hit && !a.thrown && !undo_taken)
+                                    .then_some((id, before));
+                                undo_taken |= undo.is_some();
+                                projectile_hits.push((owner, a.entity_name(), a.pos, target, undo));
                             }
                         }
                         match hit {
@@ -11218,9 +11248,9 @@ impl PlayPlan {
                                     }
                                     gone.push(id);
                                 } else {
-                                    hurt.push((alive_ids[k], d, punch, vel, a.owner, a.pos));
+                                    hurt.push((alive_ids[k], d, punch, vel, a.owner, a.pos, id));
                                     if let Some(effect) = a.arrow_effect {
-                                        arrow_effects.push((alive_ids[k].0, effect));
+                                        arrow_effects.push((alive_ids[k].0, effect, id));
                                     }
                                     if a.stopped {
                                         gone.push(id);
@@ -11301,6 +11331,31 @@ impl PlayPlan {
                     arrows.remove(id);
                 }
             });
+        }
+        // Плагин отменил попадание: ни урона, ни эффектов, стрела летит
+        // дальше сквозь цель (шаг без столкновения, `0.99` и гравитация).
+        if !projectile_hits.is_empty() {
+            let vetoed = self.projectile_hit_events(std::mem::take(&mut projectile_hits));
+            if !vetoed.is_empty() {
+                let ids: Vec<i32> = vetoed.iter().map(|v| v.0).collect();
+                gone.retain(|g| !ids.contains(g));
+                stuck.retain(|s| !ids.contains(&s.0));
+                bounced.retain(|b| !ids.contains(&b.0));
+                hurt.retain(|h| !ids.contains(&h.6));
+                hurt_mobs.retain(|h| !ids.contains(&h.7));
+                arrow_effects.retain(|e| !ids.contains(&e.2));
+                let mut arrows = self.sim().arrows.lock().unwrap();
+                for (id, mut a) in vetoed {
+                    a.pos = [
+                        a.pos[0] + a.vel[0],
+                        a.pos[1] + a.vel[1],
+                        a.pos[2] + a.vel[2],
+                    ];
+                    a.vel = [a.vel[0] * 0.99, a.vel[1] * 0.99 - 0.05, a.vel[2] * 0.99];
+                    a.age += 1;
+                    arrows.insert(id, a);
+                }
+            }
         }
         for pos in landed {
             self.emit_vibration(pos, "minecraft:projectile_land");
@@ -11422,9 +11477,6 @@ impl PlayPlan {
                 | ar::ThrownKind::ShulkerBullet => {}
             }
         }
-        if !projectile_hits.is_empty() {
-            self.projectile_hit_events(projectile_hits);
-        }
         for (kind, pos, owner) in special_blocks {
             match kind {
                 ar::ThrownKind::SmallFireball => {
@@ -11505,7 +11557,7 @@ impl PlayPlan {
                     ),
                 ]
             }));
-        for ((uuid, entity), d, punch, vel, owner, pos) in hurt {
+        for ((uuid, entity), d, punch, vel, owner, pos, _) in hurt {
             // Стрела моба: урон `arrow` со стрелком-не-игроком растёт со сложностью.
             let shooter = owner.and_then(|o| {
                 let mobs = self.sim().mobs.lock().unwrap();
@@ -11539,7 +11591,7 @@ impl PlayPlan {
                 }
             }
         }
-        for (uuid, (effect, duration)) in arrow_effects {
+        for (uuid, (effect, duration), _) in arrow_effects {
             let _ = self.push_control(
                 uuid,
                 Control::Effect {

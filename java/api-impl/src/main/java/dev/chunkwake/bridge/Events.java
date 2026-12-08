@@ -1047,8 +1047,9 @@ final class Events {
             case "M" -> entity = MobImpl.of(Integer.parseInt(t[1]), t[2]);
             default -> { }
         }
-        plugins.callEvent(new org.bukkit.event.entity.ProjectileHitEvent(shot, entity, block, null));
-        return "";
+        var e = new org.bukkit.event.entity.ProjectileHitEvent(shot, entity, block, null);
+        plugins.callEvent(e);
+        return e.isCancelled() ? "c" : "";
     }
 
     /** {@code VehicleEnterEvent}/{@code VehicleExitEvent}: `ТИП id x y z`. */
