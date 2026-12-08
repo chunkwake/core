@@ -9816,7 +9816,7 @@ impl PlayPlan {
         // Срок кулдауна портала без игрока никого не ограничивает (в ванили
         // `portalCooldown` живёт в сущности игрока и не сохраняется).
         self.portal_cooldown.lock().unwrap().remove(&uuid);
-        // `PlayerList.remove`: лодка, где игрок единственный пассажир, уходит
+        // `PlayerList.remove`: лодка или вагонетка, где игрок единственный пассажир, уходит
         // с ним в `RootVehicle` и вернётся при входе.
         let quit_dim = self
             .hub
@@ -9827,7 +9827,10 @@ impl PlayPlan {
             .map(|p| p.dimension);
         if let Some(dim) = quit_dim
             && !state.vitals.dead
-            && let Some(root) = with_dim(dim, || self.stash_root_boat(uuid))
+            && let Some(root) = with_dim(dim, || {
+                self.stash_root_boat(uuid)
+                    .or_else(|| self.stash_root_cart(uuid))
+            })
         {
             self.root_vehicles.lock().unwrap().insert(uuid, root);
         }
@@ -17837,9 +17840,12 @@ impl PlayPlan {
         let root = self.root_vehicles.lock().unwrap().remove(&uuid);
         if let Some(root) = root
             && !state.vitals.dead
-            && self.restore_root_boat(uuid, me.entity_id, &root)
         {
-            in_boat = true;
+            if self.restore_root_boat(uuid, me.entity_id, &root) {
+                in_boat = true;
+            } else if self.restore_root_cart(uuid, me.entity_id, &root) {
+                in_cart = true;
+            }
         }
         // `fallFlyTicks`: тики текущего полёта на элитрах.
         let mut fall_fly_ticks: u32 = 0;

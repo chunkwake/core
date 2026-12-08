@@ -1946,64 +1946,9 @@ impl PlayPlan {
             .values()
             .map(|e| {
                 let c0 = &e.cart;
-                let mut c = Compound::new();
-                c.insert("id".into(), Tag::String(e.variant.name().into()));
-                c.insert(
-                    "Pos".into(),
-                    Tag::List(c0.pos.iter().map(|v| Tag::Double(*v)).collect()),
-                );
-                c.insert(
-                    "Motion".into(),
-                    Tag::List(c0.vel.iter().map(|v| Tag::Double(*v)).collect()),
-                );
-                c.insert(
-                    "Rotation".into(),
-                    Tag::List(vec![Tag::Float(c0.yaw), Tag::Float(0.0)]),
-                );
-                let u = e.uuid.as_u128();
-                c.insert(
-                    "UUID".into(),
-                    Tag::IntArray(
-                        (0..4)
-                            .rev()
-                            .map(|i| (u >> (32 * i)) as u32 as i32)
-                            .collect(),
-                    ),
-                );
-                // `Passengers` хранится UUID-ом: моб/игрок может загрузиться
-                // позже самой вагонетки.
-                if let Some(passenger) = e.rider.map(|(u, _)| u).or(e.mob_rider_uuid) {
-                    c.insert("Passengers".into(), passengers_tag(passenger));
-                }
-                if let Some(n) = &e.custom_name {
-                    c.insert("CustomName".into(), Tag::String(n.clone()));
-                }
-                match e.variant {
-                    Variant::Hopper => {
-                        c.insert("Enabled".into(), Tag::Byte(i8::from(e.enabled)));
-                    }
-                    Variant::Furnace => {
-                        c.insert("PushX".into(), Tag::Double(c0.push[0]));
-                        c.insert("PushZ".into(), Tag::Double(c0.push[1]));
-                        c.insert("Fuel".into(), Tag::Short(e.fuel as i16));
-                    }
-                    Variant::Tnt => {
-                        c.insert("fuse".into(), Tag::Int(e.fuse));
-                    }
-                    Variant::Spawner => e.spawner.save(&mut c),
-                    Variant::CommandBlock => {
-                        c.insert("Command".into(), Tag::String(e.command.clone()));
-                        c.insert("TrackOutput".into(), Tag::Byte(i8::from(e.track_output)));
-                        c.insert("SuccessCount".into(), Tag::Int(e.success_count));
-                        if let Some(out) = &e.last_output {
-                            c.insert("LastOutput".into(), Tag::String(out.clone()));
-                        }
-                    }
-                    _ => {}
-                }
                 (
                     (c0.pos[0].floor() as i32 >> 4, c0.pos[2].floor() as i32 >> 4),
-                    c,
+                    Self::cart_nbt(e),
                     e.slots.clone(),
                 )
             })
@@ -2018,6 +1963,139 @@ impl PlayPlan {
                 (chunk, c)
             })
             .collect()
+    }
+
+    /// `PlayerList.remove`: игрок — единственный пассажир вагонетки, и она
+    /// уходит с ним в `RootVehicle` (как лодка в `stash_root_boat`).
+    pub(super) fn stash_root_cart(&self, uuid: Uuid) -> Option<Compound> {
+        let (id, e) = {
+            let mut carts = self.sim().minecarts.lock().unwrap();
+            let id = carts
+                .iter()
+                .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid) && e.mob_rider.is_none())
+                .map(|(&id, _)| id)?;
+            (id, carts.remove(&id)?)
+        };
+        self.unlink_rider(uuid);
+        self.hub.remove_tracked(&[id]);
+        self.mark_entity_changed(e.cart.pos);
+        let mut c = Self::cart_nbt(&e);
+        // Игрок едет в `RootVehicle`, а не ждёт загрузки по UUID.
+        c.remove("Passengers");
+        if !e.slots.is_empty() {
+            c.insert("Items".into(), Tag::List(self.items_nbt(&e.slots)));
+        }
+        let u = e.uuid.as_u128();
+        let mut root = Compound::new();
+        root.insert(
+            "Attach".into(),
+            Tag::IntArray(
+                (0..4)
+                    .rev()
+                    .map(|i| (u >> (32 * i)) as u32 as i32)
+                    .collect(),
+            ),
+        );
+        root.insert("Entity".into(), Tag::Compound(c));
+        Some(root)
+    }
+
+    /// Вагонетка из `RootVehicle` при входе; игрок снова в ней.
+    pub(super) fn restore_root_cart(&self, uuid: Uuid, entity_id: i32, root: &Compound) -> bool {
+        let Some(c) = root.get("Entity").and_then(Tag::as_compound) else {
+            return false;
+        };
+        let Some(variant) = (match c.get("id") {
+            Some(Tag::String(id)) => Variant::of(id),
+            _ => None,
+        }) else {
+            return false;
+        };
+        if variant != Variant::Plain {
+            return false;
+        }
+        let pos: Vec<f64> = match c.get("Pos").and_then(Tag::as_list) {
+            Some(list) => list
+                .iter()
+                .filter_map(|t| match t {
+                    Tag::Double(v) => Some(*v),
+                    _ => None,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        if pos.len() != 3 || !pos.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let mut e = self.minecart_from_nbt(variant, [pos[0], pos[1], pos[2]], c);
+        e.pending_riders.clear();
+        e.rider = Some((uuid, entity_id));
+        let cart_uuid = e.uuid;
+        let id = self.add_minecart(e);
+        self.link_rider(uuid, cart_uuid);
+        self.send_passengers(id, &[entity_id]);
+        true
+    }
+
+    /// Поля вагонетки без `Items` (их имена — из реестра, вне замка).
+    fn cart_nbt(e: &MinecartEntry) -> Compound {
+        let c0 = &e.cart;
+        let mut c = Compound::new();
+        c.insert("id".into(), Tag::String(e.variant.name().into()));
+        c.insert(
+            "Pos".into(),
+            Tag::List(c0.pos.iter().map(|v| Tag::Double(*v)).collect()),
+        );
+        c.insert(
+            "Motion".into(),
+            Tag::List(c0.vel.iter().map(|v| Tag::Double(*v)).collect()),
+        );
+        c.insert(
+            "Rotation".into(),
+            Tag::List(vec![Tag::Float(c0.yaw), Tag::Float(0.0)]),
+        );
+        let u = e.uuid.as_u128();
+        c.insert(
+            "UUID".into(),
+            Tag::IntArray(
+                (0..4)
+                    .rev()
+                    .map(|i| (u >> (32 * i)) as u32 as i32)
+                    .collect(),
+            ),
+        );
+        // `Passengers` хранится UUID-ом: моб/игрок может загрузиться
+        // позже самой вагонетки.
+        if let Some(passenger) = e.rider.map(|(u, _)| u).or(e.mob_rider_uuid) {
+            c.insert("Passengers".into(), passengers_tag(passenger));
+        }
+        if let Some(n) = &e.custom_name {
+            c.insert("CustomName".into(), Tag::String(n.clone()));
+        }
+        match e.variant {
+            Variant::Hopper => {
+                c.insert("Enabled".into(), Tag::Byte(i8::from(e.enabled)));
+            }
+            Variant::Furnace => {
+                c.insert("PushX".into(), Tag::Double(c0.push[0]));
+                c.insert("PushZ".into(), Tag::Double(c0.push[1]));
+                c.insert("Fuel".into(), Tag::Short(e.fuel as i16));
+            }
+            Variant::Tnt => {
+                c.insert("fuse".into(), Tag::Int(e.fuse));
+            }
+            Variant::Spawner => e.spawner.save(&mut c),
+            Variant::CommandBlock => {
+                c.insert("Command".into(), Tag::String(e.command.clone()));
+                c.insert("TrackOutput".into(), Tag::Byte(i8::from(e.track_output)));
+                c.insert("SuccessCount".into(), Tag::Int(e.success_count));
+                if let Some(out) = &e.last_output {
+                    c.insert("LastOutput".into(), Tag::String(out.clone()));
+                }
+            }
+            _ => {}
+        }
+        c
     }
 }
 
