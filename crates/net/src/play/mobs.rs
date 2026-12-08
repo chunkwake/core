@@ -966,6 +966,7 @@ impl PlayPlan {
             ])
             .is_some_and(|s| self.water_at(Some(s)))
         };
+        mb::set_crossbow_item(self.item_id("minecraft:crossbow"));
         // Кого монстры могут атаковать: игроки этого мира не в творческом.
         let mut prey: Vec<mb::Prey> = Vec::new();
         let hands: Vec<Hands> = {
@@ -978,10 +979,25 @@ impl PlayPlan {
                     let l = live.get(&p.entry.uuid);
                     let swimming = in_water(p.pos) && l.is_some_and(|l| l.sprinting);
                     if l.is_none_or(|l| l.game_mode != 1) {
+                        // `#piglin_safe_armor`: любая золотая часть брони (5–8).
+                        let gold = l.is_some_and(|l| {
+                            (5..=8).any(|i| {
+                                l.slots[i].is_some_and(|s| {
+                                    matches!(
+                                        self.item_name(s.item),
+                                        "minecraft:golden_helmet"
+                                            | "minecraft:golden_chestplate"
+                                            | "minecraft:golden_leggings"
+                                            | "minecraft:golden_boots"
+                                    )
+                                })
+                            })
+                        });
                         prey.push(mb::Prey {
                             uuid: p.entry.uuid.as_u128(),
                             pos: p.pos,
                             swimming,
+                            gold,
                         });
                     }
                     let held = l.map_or([None, None], |l| {
@@ -1022,6 +1038,7 @@ impl PlayPlan {
                 uuid: h.2,
                 pos: h.0,
                 swimming: h.3,
+                gold: false,
             })
             .collect();
         let lookers: Vec<(u128, [f64; 3], f32, f32)> =
@@ -1166,6 +1183,7 @@ impl PlayPlan {
                         uuid: e.mob.uuid,
                         pos: e.mob.pos,
                         swimming,
+                        gold: false,
                     })
                     .collect()
             };
@@ -1184,6 +1202,7 @@ impl PlayPlan {
                     uuid,
                     pos,
                     swimming: false,
+                    gold: false,
                 }));
                 list
             } else {

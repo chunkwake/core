@@ -2394,6 +2394,22 @@ pub struct Prey {
     pub pos: [f64; 3],
     /// `Player.isSwimming`: плывёт (для Dolphin's Grace).
     pub swimming: bool,
+    /// `PiglinAi.isWearingSafeArmor`: на игроке есть золотая броня.
+    pub gold: bool,
+}
+
+/// Номер предмета `minecraft:crossbow` в реестре сервера (`-1` — неизвестен):
+/// целям нужно отличать арбалет в руке от другого оружия.
+static CROSSBOW_ITEM: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+pub fn set_crossbow_item(id: Option<i32>) {
+    CROSSBOW_ITEM.store(id.unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `Mob.isHolding(Items.CROSSBOW)` (главная рука).
+pub fn holds_crossbow(m: &Mob) -> bool {
+    let id = CROSSBOW_ITEM.load(std::sync::atomic::Ordering::Relaxed);
+    id >= 0 && m.equipment[0].is_some_and(|s| s.item == id)
 }
 
 impl Prey {
@@ -4756,6 +4772,7 @@ mod tests {
             uuid: 7,
             pos: [0.5, 70.0, 5.5],
             swimming: false,
+            gold: false,
         }];
         // Детерминированный `RandomSource` (LCG), чтобы расписание фаз
         // охватило и посадку, и атаку.
@@ -5043,11 +5060,13 @@ mod tests {
                 uuid: 7,
                 pos: [8.5, 64.0, 8.5],
                 swimming: false,
+                gold: false,
             },
             Prey {
                 uuid: 8,
                 pos: [9.5, 64.0, 8.5],
                 swimming: false,
+                gold: false,
             },
         ];
         let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -5540,6 +5559,7 @@ mod tests {
             uuid: 7,
             pos: at,
             swimming: false,
+            gold: false,
         }];
         let players = prey;
         // 0.05: выбор цели (< 0.1) проходит, прогулка (< 1/120) — нет.
@@ -5606,6 +5626,7 @@ mod tests {
             uuid: 7,
             pos: at,
             swimming: false,
+            gold: false,
         }];
         let players = prey;
         let mut rnd = || 0.05;
@@ -5707,6 +5728,7 @@ mod tests {
             uuid: 7,
             pos: at,
             swimming: false,
+            gold: false,
         }];
         let players = prey;
         let mut rnd = || 0.05;
@@ -5836,6 +5858,7 @@ mod tests {
             uuid: 7,
             pos: [20.5, 64.0, 0.5],
             swimming: false,
+            gold: false,
         }];
         let visible = std::cell::Cell::new(true);
         let sight = |_: [f64; 3], _: [f64; 3]| visible.get();
@@ -5884,6 +5907,7 @@ mod tests {
             uuid: 7,
             pos: [10.5, 64.0, 0.5],
             swimming: false,
+            gold: false,
         };
         for (prey, want) in [(vec![player], Some(7)), (vec![], None)] {
             let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
@@ -6663,6 +6687,7 @@ mod tests {
             uuid: 7,
             pos: [0.5, 64.5, 0.5],
             swimming: false,
+            gold: false,
         }];
         let mut rnd = || 0.5;
         let mut s = Senses {
@@ -6849,11 +6874,13 @@ mod tests {
             uuid: 7,
             pos: [2.5, 64.0, 0.5],
             swimming: true,
+            gold: false,
         }];
         let walker = [Prey {
             uuid: 8,
             pos: [2.5, 64.0, 0.5],
             swimming: false,
+            gold: false,
         }];
         let mut rnd = || 0.5;
         let mut s = Senses {
@@ -7054,7 +7081,7 @@ mod tests {
         ticks: usize,
     ) -> (Mob, Vec<(usize, Out)>) {
         monster_run_armed(
-            species, from, at, solid, brightness, difficulty, rnd, ticks, None,
+            species, from, at, solid, brightness, difficulty, rnd, ticks, None, false,
         )
     }
 
@@ -7070,6 +7097,7 @@ mod tests {
         rnd: &mut dyn FnMut() -> f64,
         ticks: usize,
         hand: Option<Stack>,
+        gold: bool,
     ) -> (Mob, Vec<(usize, Out)>) {
         let (shape, water) = flat_world(solid);
         let info = move |_: [i32; 3]| CellInfo {
@@ -7090,6 +7118,7 @@ mod tests {
             uuid: 7,
             pos: at,
             swimming: false,
+            gold,
         }];
         let mut s = Senses {
             players: &prey,
@@ -7227,6 +7256,7 @@ mod tests {
     /// заряжает 25 тиков, ждёт 20–39 и стреляет; без арбалета не стреляет.
     #[test]
     fn pillager_charges_and_fires_crossbow() {
+        set_crossbow_item(Some(1));
         let mut rnd = lcg(3);
         let (m, outs) = monster_run_armed(
             Species::Pillager,
@@ -7238,6 +7268,7 @@ mod tests {
             &mut rnd,
             300,
             Some(Stack::new(1, 1)),
+            false,
         );
         let shots: Vec<usize> = outs
             .iter()
@@ -7265,6 +7296,33 @@ mod tests {
                 .iter()
                 .any(|(_, o)| matches!(o, Out::ShootCrossbow { .. }))
         );
+    }
+
+    /// Пиглин с арбалетом стреляет в игрока без золота и не трогает игрока
+    /// в золотой броне.
+    #[test]
+    fn piglin_spares_gold_wearers() {
+        set_crossbow_item(Some(1));
+        for (gold, shoots) in [(false, true), (true, false)] {
+            let mut rnd = lcg(4);
+            let (m, outs) = monster_run_armed(
+                Species::Piglin,
+                [0.5, 64.0, 0.5],
+                [6.5, 64.0, 0.5],
+                &floor,
+                0.0,
+                2,
+                &mut rnd,
+                200,
+                Some(Stack::new(1, 1)),
+                gold,
+            );
+            let fired = outs
+                .iter()
+                .any(|(_, o)| matches!(o, Out::ShootCrossbow { target: 7 }));
+            assert_eq!(fired, shoots, "gold {gold}");
+            assert_eq!(m.target.is_some(), shoots, "gold {gold}");
+        }
     }
 
     /// Видя цель 20 тиков в 15 блоках, скелет встаёт и кружит боком.
@@ -7343,6 +7401,7 @@ mod tests {
             uuid: 7,
             pos: [3.5, 64.0, 0.5],
             swimming: false,
+            gold: false,
         }];
         let mut rnd = || 0.0;
         let mut s = Senses {
@@ -7491,6 +7550,7 @@ mod tests {
             uuid: 7,
             pos: [3.5, 66.0, 0.5],
             swimming: false,
+            gold: false,
         }];
         let mut rnd = || 0.5;
         let mut s = Senses {

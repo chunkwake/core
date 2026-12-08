@@ -998,6 +998,10 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             c.info(p).short_grass || c.info([p[0], p[1] - 1, p[2]]).grass_block
         }
         Goal::Melee(g) => {
+            // `MeleeAttack` пиглина: не с арбалетом в руке и не детёнышем.
+            if m.species == Species::Piglin && (super::holds_crossbow(m) || m.is_baby()) {
+                return false;
+            }
             if i64::from(m.tick_count) - g.last_can_use < 20 {
                 return false;
             }
@@ -1031,6 +1035,9 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .iter()
                     // `Slime`: цель не дальше 4 блоков по высоте.
                     .filter(|p| m.species != Species::Slime || (p.pos[1] - m.pos[1]).abs() <= 4.0)
+                    // `NEAREST_TARGETABLE_PLAYER_NOT_WEARING_GOLD`: пиглин не
+                    // трогает игрока в золотой броне, детёныш — никого.
+                    .filter(|p| m.species != Species::Piglin || (!p.gold && !m.is_baby()))
                     .filter(|p| combat_ok(m, c, p, range, true))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
@@ -1051,7 +1058,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         Goal::RangedBow(_) => m.target.is_some(),
         // `isValidTarget && isHoldingCrossbow`: оружие в главной руке.
-        Goal::RangedCrossbow(_) => m.target.is_some() && m.equipment[0].is_some(),
+        Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
         // Голова пуста: шлемов у мобов пока нет.
         Goal::RestrictSun => c.s.bright_outside,
         Goal::FleeSun { to, .. } => {
@@ -1132,7 +1139,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::RangedBow(_) => m.target.is_some() || !m.nav.is_done(),
-        Goal::RangedCrossbow(_) => m.target.is_some() && m.equipment[0].is_some(),
+        Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
         Goal::FleeSun { .. } => !m.nav.is_done(),
         Goal::Leap { .. } => !m.on_ground,
         Goal::CubeAttack { tired } => {
@@ -1696,7 +1703,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(
                     vec![
                         (1, Goal::Float),
-                        (3, Goal::Melee(Box::new(Melee::new(1.0, true)))),
+                        (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                         stroll_at(7, 0.5),
                         look(8, 8.0),
                         around(8),
@@ -1827,7 +1834,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(
                     vec![
                         (1, Goal::Float),
-                        (3, Goal::Melee(Box::new(Melee::new(1.0, true)))),
+                        (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                         stroll_at(7, 0.5),
                         look(8, 8.0),
                         around(8),
@@ -1850,7 +1857,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         .into_iter()
                         .chain([
                             (1, Goal::BreakDoor(BreakDoor::new())),
-                            (3, Goal::Melee(Box::new(Melee::new(1.0, true)))),
+                            (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                             stroll_at(7, 1.0),
                             look(8, 8.0),
                             around(8),
@@ -1969,7 +1976,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (1, Goal::Float),
-                    (3, Goal::Melee(Box::new(Melee::new(1.0, true)))),
+                    (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                     stroll_at(5, 1.0),
                     look(6, 8.0),
                     around(6),
@@ -1983,7 +1990,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (1, Goal::Float),
-                    (3, Goal::Melee(Box::new(Melee::new(1.0, true)))),
+                    (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                     stroll_at(5, 1.0),
                     look(6, 8.0),
                     around(6),
@@ -1996,7 +2003,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         Species::Enderman => {
             return (
                 Selector::new(vec![
-                    (3, Goal::Melee(Box::new(Melee::new(1.0, true)))),
+                    (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                     stroll_at(5, 1.0),
                     look(6, 8.0),
                     around(6),
@@ -2112,8 +2119,22 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             return (Selector::default(), Selector::default());
         }
         // `Piglin`/`Wolf`: для проб и взаимодействия достаточно прогулки.
-        Species::Piglin
-        | Species::Wolf
+        // `PiglinAi` (упрощённо): нападает на игроков без золота — арбалетом
+        // (`CrossbowAttack`) или вблизи (`MeleeAttack`, 20 тиков), за обиду —
+        // всей группой. Бартер, восхищение золотом и охота на хоглинов — нет.
+        Species::Piglin => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (2, Goal::RangedCrossbow(Box::new(RangedCrossbow::new(1.0)))),
+                    (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
+                    stroll_at(8, 0.6),
+                    look(9, 8.0),
+                ]),
+                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
+        Species::Wolf
         | Species::IronGolem
         | Species::Phantom
         | Species::Witch
