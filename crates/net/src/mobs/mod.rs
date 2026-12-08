@@ -7053,6 +7053,24 @@ mod tests {
         rnd: &mut dyn FnMut() -> f64,
         ticks: usize,
     ) -> (Mob, Vec<(usize, Out)>) {
+        monster_run_armed(
+            species, from, at, solid, brightness, difficulty, rnd, ticks, None,
+        )
+    }
+
+    /// `monster_run` с предметом в главной руке.
+    #[allow(clippy::too_many_arguments)]
+    fn monster_run_armed(
+        species: Species,
+        from: [f64; 3],
+        at: [f64; 3],
+        solid: &dyn Fn([i32; 3]) -> bool,
+        brightness: f32,
+        difficulty: u8,
+        rnd: &mut dyn FnMut() -> f64,
+        ticks: usize,
+        hand: Option<Stack>,
+    ) -> (Mob, Vec<(usize, Out)>) {
         let (shape, water) = flat_world(solid);
         let info = move |_: [i32; 3]| CellInfo {
             brightness,
@@ -7067,6 +7085,7 @@ mod tests {
         };
         let mut m = Mob::new(species, from, 1);
         m.on_ground = true;
+        m.equipment[0] = hand;
         let prey = [Prey {
             uuid: 7,
             pos: at,
@@ -7202,6 +7221,50 @@ mod tests {
         }
         assert_eq!(goals::bow_power(20), 1.0);
         assert!((goals::bow_power(10) - 0.41666666).abs() < 1e-6);
+    }
+
+    /// `RangedCrossbowAttackGoal`: разбойник с арбалетом в 6 блоках стоит,
+    /// заряжает 25 тиков, ждёт 20–39 и стреляет; без арбалета не стреляет.
+    #[test]
+    fn pillager_charges_and_fires_crossbow() {
+        let mut rnd = lcg(3);
+        let (m, outs) = monster_run_armed(
+            Species::Pillager,
+            [0.5, 64.0, 0.5],
+            [6.5, 64.0, 0.5],
+            &floor,
+            0.0,
+            2,
+            &mut rnd,
+            300,
+            Some(Stack::new(1, 1)),
+        );
+        let shots: Vec<usize> = outs
+            .iter()
+            .filter_map(|(t, o)| matches!(o, Out::ShootCrossbow { target: 7 }).then_some(*t))
+            .collect();
+        assert!(shots.len() >= 3, "{shots:?}");
+        for pair in shots.windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!((45..=70).contains(&gap), "{shots:?}");
+        }
+        assert!(m.aggressive);
+        let mut rnd = lcg(3);
+        let (_, outs) = monster_run(
+            Species::Pillager,
+            [0.5, 64.0, 0.5],
+            [6.5, 64.0, 0.5],
+            &floor,
+            0.0,
+            2,
+            &mut rnd,
+            300,
+        );
+        assert!(
+            !outs
+                .iter()
+                .any(|(_, o)| matches!(o, Out::ShootCrossbow { .. }))
+        );
     }
 
     /// Видя цель 20 тиков в 15 блоках, скелет встаёт и кружит боком.

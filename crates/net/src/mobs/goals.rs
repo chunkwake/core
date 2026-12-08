@@ -52,6 +52,8 @@ pub enum Out {
     Explode(f32),
     /// `AbstractSkeleton.performRangedAttack`: стрела в игрока с силой лука.
     Shoot { target: u128, power: f32 },
+    /// `CrossbowAttackMob.performCrossbowAttack`: болт из арбалета в цель.
+    ShootCrossbow { target: u128 },
     /// `BlazeAttackGoal`: малый огненный шар в цель.
     BlazeFireball { target: u128 },
     /// `Ghast.GhastShootFireballGoal`: звук `entity.ghast.warn` (1015).
@@ -258,6 +260,8 @@ pub enum Goal {
     Swell { target: Option<u128> },
     /// `RangedBowAttackGoal`.
     RangedBow(Box<RangedBow>),
+    /// `RangedCrossbowAttackGoal`.
+    RangedCrossbow(Box<RangedCrossbow>),
     /// `RestrictSunGoal`: путь обрезается у неба.
     RestrictSun,
     /// `FleeSunGoal`.
@@ -358,6 +362,34 @@ impl RangedBow {
     }
 }
 
+/// Состояние `RangedCrossbowAttackGoal` (`CrossbowState`: 0 не заряжен,
+/// 1 заряжается, 2 заряжен, 3 готов стрелять).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RangedCrossbow {
+    pub speed: f64,
+    pub state: u8,
+    pub see_time: i32,
+    pub attack_delay: i32,
+    pub update_path_delay: i32,
+}
+
+impl RangedCrossbow {
+    pub fn new(speed: f64) -> Self {
+        Self {
+            speed,
+            state: 0,
+            see_time: 0,
+            attack_delay: 0,
+            update_path_delay: 0,
+        }
+    }
+}
+
+/// `attackRadius` 8 у разбойника, в квадрате.
+const CROSSBOW_RADIUS_SQR: f64 = 8.0 * 8.0;
+/// `CrossbowItem.getChargeDuration` без «быстрой перезарядки».
+const CROSSBOW_CHARGE: i32 = 25;
+
 /// `attackRadius` 15 у скелета, в квадрате.
 const BOW_RADIUS_SQR: f32 = 15.0 * 15.0;
 
@@ -427,7 +459,7 @@ impl Goal {
             Goal::BreakDoor(_) => 0,
             Goal::NearestPlayer { .. } | Goal::HurtBy { .. } => TARGET,
             Goal::Swell { .. } | Goal::FleeSun { .. } => MOVE,
-            Goal::RangedBow(_) => MOVE | LOOK,
+            Goal::RangedBow(_) | Goal::RangedCrossbow(_) => MOVE | LOOK,
             Goal::RestrictSun => 0,
             Goal::Leap { .. } => JUMP | MOVE,
             Goal::CubeFloat | Goal::CubeKeepJumping => JUMP | MOVE,
@@ -443,6 +475,7 @@ impl Goal {
                 | Goal::Melee(_)
                 | Goal::Swell { .. }
                 | Goal::RangedBow(_)
+                | Goal::RangedCrossbow(_)
                 | Goal::CubeFloat
                 | Goal::CubeAttack { .. }
                 | Goal::BreakDoor(_)
@@ -1017,6 +1050,8 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .is_some_and(|p| dist2(m.pos, p.pos) < 9.0)
         }
         Goal::RangedBow(_) => m.target.is_some(),
+        // `isValidTarget && isHoldingCrossbow`: оружие в главной руке.
+        Goal::RangedCrossbow(_) => m.target.is_some() && m.equipment[0].is_some(),
         // Голова пуста: шлемов у мобов пока нет.
         Goal::RestrictSun => c.s.bright_outside,
         Goal::FleeSun { to, .. } => {
@@ -1097,6 +1132,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::RangedBow(_) => m.target.is_some() || !m.nav.is_done(),
+        Goal::RangedCrossbow(_) => m.target.is_some() && m.equipment[0].is_some(),
         Goal::FleeSun { .. } => !m.nav.is_done(),
         Goal::Leap { .. } => !m.on_ground,
         Goal::CubeAttack { tired } => {
@@ -1182,7 +1218,7 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.nav.stop();
             *target = m.target;
         }
-        Goal::RangedBow(_) => m.aggressive = true,
+        Goal::RangedBow(_) | Goal::RangedCrossbow(_) => m.aggressive = true,
         Goal::RestrictSun => m.nav.avoid_sun = true,
         Goal::FleeSun { speed, to } => {
             let (speed, to) = (*speed, *to);
@@ -1255,6 +1291,13 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.aggressive = false;
             g.see_time = 0;
             g.attack_time = -1;
+            m.using_item = None;
+        }
+        // `RangedCrossbowAttackGoal.stop`: цель сбрасывается, заряд — нет.
+        Goal::RangedCrossbow(g) => {
+            m.aggressive = false;
+            m.target = None;
+            g.see_time = 0;
             m.using_item = None;
         }
         Goal::RestrictSun => m.nav.avoid_sun = false,
@@ -1384,6 +1427,7 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             };
         }
         Goal::RangedBow(g) => bow_tick(g, m, c),
+        Goal::RangedCrossbow(g) => crossbow_tick(g, m, c),
         Goal::CubeFloat => {
             if c.next_float() < 0.8 {
                 m.jump = true;
@@ -1476,6 +1520,68 @@ fn bow_tick(g: &mut RangedBow, m: &mut Mob, c: &mut Ctx) {
         g.attack_time -= 1;
         if g.attack_time <= 0 && g.see_time >= -60 {
             m.using_item = Some(0);
+        }
+    }
+}
+
+/// `RangedCrossbowAttackGoal.tick`: подойти, зарядить 25 тиков, выждать
+/// `20 + nextInt(20)` и выстрелить, если цель видна.
+fn crossbow_tick(g: &mut RangedCrossbow, m: &mut Mob, c: &mut Ctx) {
+    let Some(p) = m.target.and_then(|t| c.player(t)) else {
+        return;
+    };
+    let see = c.sees(m, &p);
+    if see != (g.see_time > 0) {
+        g.see_time = 0;
+    }
+    if see {
+        g.see_time += 1;
+    } else {
+        g.see_time -= 1;
+    }
+    let d2 = dist2(m.pos, p.pos);
+    let approach = (d2 > CROSSBOW_RADIUS_SQR || g.see_time < 5) && g.attack_delay == 0;
+    if approach {
+        g.update_path_delay -= 1;
+        if g.update_path_delay <= 0 {
+            // `canRun`: бегом, только пока арбалет не заряжается.
+            let speed = if g.state == 0 { g.speed } else { g.speed * 0.5 };
+            move_to(m, c, p.pos, 0, speed);
+            // `PATHFINDING_DELAY_RANGE`: 1–2 секунды.
+            g.update_path_delay = 20 + c.next_int(21);
+        }
+    } else {
+        g.update_path_delay = 0;
+        m.nav.stop();
+    }
+    m.look_ctl.set(p.eye(), 30.0, 30.0);
+    match g.state {
+        0 => {
+            if !approach {
+                m.using_item = Some(0);
+                g.state = 1;
+            }
+        }
+        1 => match m.using_item {
+            None => g.state = 0,
+            Some(t) if t >= CROSSBOW_CHARGE => {
+                m.using_item = None;
+                g.state = 2;
+                g.attack_delay = 20 + c.next_int(20);
+            }
+            Some(_) => {}
+        },
+        2 => {
+            g.attack_delay -= 1;
+            if g.attack_delay == 0 {
+                g.state = 3;
+            }
+        }
+        _ => {
+            if see {
+                m.out.push(Out::ShootCrossbow { target: p.uuid });
+                g.state = 0;
+            }
         }
     }
 }
@@ -1770,6 +1876,19 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         }
         // `AvoidEntityGoal` от волков (3) пропущен; лук в руке всегда, так что
         // вместо ближнего боя — `RangedBowAttackGoal`.
+        // `Pillager.registerGoals` без рейдовых целей (`HoldGroundAttackGoal`)
+        // и без охоты на жителей и големов.
+        Species::Pillager => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (3, Goal::RangedCrossbow(Box::new(RangedCrossbow::new(1.0)))),
+                    stroll_at(8, 0.6),
+                    look(9, 15.0),
+                ]),
+                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
         Species::Skeleton | Species::Stray | Species::Bogged => {
             return (
                 Selector::new(vec![
@@ -1997,7 +2116,6 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         | Species::Wolf
         | Species::IronGolem
         | Species::Phantom
-        | Species::Pillager
         | Species::Witch
         | Species::Wither
         | Species::SnowGolem
@@ -2096,6 +2214,7 @@ mod tests {
                             Goal::Melee(_) => "melee",
                             Goal::Swell { .. } => "swell",
                             Goal::RangedBow(_) => "bow",
+                            Goal::RangedCrossbow(_) => "crossbow",
                             Goal::RestrictSun => "restrict_sun",
                             Goal::FleeSun { .. } => "flee_sun",
                             Goal::Leap { .. } => "leap",

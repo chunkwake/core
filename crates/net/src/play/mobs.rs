@@ -621,7 +621,36 @@ impl PlayPlan {
         let special =
             mb::cube::special_multiplier(difficulty, self.day_time.load(Ordering::Relaxed));
         let mut rng = || rand::random::<f32>();
-        for (slot, name) in mb::random_equipment(m.species, difficulty, special, &mut rng) {
+        let mut gear = mb::random_equipment(m.species, difficulty, special, &mut rng);
+        match m.species {
+            // `Pillager.populateDefaultEquipmentSlots`: арбалет.
+            Species::Pillager => gear.push((0, "minecraft:crossbow")),
+            // `Piglin.finalizeSpawn`/`populateDefaultEquipmentSlots`: взрослому
+            // арбалет (½) или золотое копьё (1/10 остального) / меч, и каждая
+            // золотая броня с шансом 0.1.
+            Species::Piglin if !m.is_baby() => {
+                let weapon = if rng() < 0.5 {
+                    "minecraft:crossbow"
+                } else if (rng() * 10.0) as u32 == 0 {
+                    "minecraft:golden_spear"
+                } else {
+                    "minecraft:golden_sword"
+                };
+                gear.push((0, weapon));
+                for (slot, name) in [
+                    (5, "minecraft:golden_helmet"),
+                    (4, "minecraft:golden_chestplate"),
+                    (3, "minecraft:golden_leggings"),
+                    (2, "minecraft:golden_boots"),
+                ] {
+                    if rng() < 0.1 {
+                        gear.push((slot, name));
+                    }
+                }
+            }
+            _ => {}
+        }
+        for (slot, name) in gear {
             if slot >= 2 && m.item(slot).is_some() {
                 continue;
             }
@@ -6255,7 +6284,12 @@ impl PlayPlan {
                         self.emit_vibration(pos, "minecraft:bounce");
                     }
                 }
-                Out::Shoot { target, power } => self.mob_shoot(id, Uuid::from_u128(target), power),
+                Out::Shoot { target, power } => {
+                    self.mob_shoot(id, Uuid::from_u128(target), power, false)
+                }
+                Out::ShootCrossbow { target } => {
+                    self.mob_shoot(id, Uuid::from_u128(target), 1.0, true)
+                }
                 Out::BlazeFireball { target } => {
                     self.mob_blaze_fireball(id, Uuid::from_u128(target))
                 }
@@ -8275,7 +8309,10 @@ impl PlayPlan {
     /// `AbstractSkeleton.performRangedAttack`: стрела от глаз (−0.1) в треть
     /// роста цели с поправкой на дальность, сила 1.6, разброс `14 − 4 × сложность`,
     /// урон `2 × сила лука + triangle(0.11 × сложность, 0.57425)`.
-    fn mob_shoot(&self, id: i32, target: Uuid, power: f32) {
+    ///
+    /// `crossbow` — `CrossbowAttackMob.shootCrossbowProjectile`: тот же прицел
+    /// и разброс, но урон стрелы обычный (2) и звук `item.crossbow.shoot`.
+    fn mob_shoot(&self, id: i32, target: Uuid, power: f32, crossbow: bool) {
         let Some((eye, species)) = self
             .sim()
             .mobs
@@ -8303,7 +8340,11 @@ impl PlayPlan {
         arrow.left_owner = false;
         let triangle = f64::from(difficulty) * 0.11
             + 0.57425 * (rand::random::<f64>() - rand::random::<f64>());
-        arrow.base_damage = f64::from(power) * 2.0 + triangle;
+        arrow.base_damage = if crossbow {
+            2.0
+        } else {
+            f64::from(power) * 2.0 + triangle
+        };
         // `Stray.getArrow`/`Bogged.getArrow`: замедление 30 с или яд 5 с.
         let tipped = match species {
             Species::Stray => Some(("minecraft:slowness", 600)),
@@ -8322,6 +8363,7 @@ impl PlayPlan {
         self.play_sound(
             None,
             match species {
+                _ if crossbow => "minecraft:item.crossbow.shoot",
                 Species::Stray => "minecraft:entity.stray.shoot",
                 Species::Bogged => "minecraft:entity.bogged.shoot",
                 _ => "minecraft:entity.skeleton.shoot",
