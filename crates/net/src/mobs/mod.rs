@@ -366,6 +366,7 @@ pub enum Species {
     Creaking,
     Giant,
     ZombieHorse,
+    Parched,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -438,7 +439,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 62] = [
+const BUILTIN: [SpeciesInfo; 63] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1319,6 +1320,19 @@ const BUILTIN: [SpeciesInfo; 62] = [
             "minecraft:entities/zombie_horse",
         )
     },
+    // `Parched`: 16 HP, скелет со стрелами слабости, не горит на солнце.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.6, 1.99),
+        eye_height: 1.74,
+        max_health: 16.0,
+        attack_damage: 2.0,
+        ..base(
+            "minecraft:parched",
+            "minecraft:entity.parched",
+            "minecraft:entities/parched",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1358,7 +1372,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 62] = [
+    pub const ALL: [Species; 63] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1421,6 +1435,7 @@ impl Species {
         Species::Creaking,
         Species::Giant,
         Species::ZombieHorse,
+        Species::Parched,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1911,6 +1926,12 @@ pub struct Mob {
     pub dragon_crystals: i32,
     /// `Raider.isCaptain`: лидер волны со знаменем.
     pub raid_leader: bool,
+    /// `PatrollingMonster.patrolling`: идёт в патруле (спавн `PATROL`).
+    pub patrolling: bool,
+    /// `PatrollingMonster.patrolLeader`: ведёт патруль.
+    pub patrol_leader: bool,
+    /// `PatrollingMonster.patrolTarget`.
+    pub patrol_target: Option<[i32; 3]>,
     /// `Witch`: кулдаун лечения союзников (`RangedAttackGoal`, 60 тиков).
     pub witch_heal_cooldown: u32,
     /// `DropChances` по тем же слотам; > 1 — предмет сохраняется всегда.
@@ -2053,6 +2074,9 @@ impl Mob {
             dragon_clockwise: true,
             dragon_crystals: 0,
             raid_leader: false,
+            patrolling: false,
+            patrol_leader: false,
+            patrol_target: None,
             witch_heal_cooldown: 0,
             nav: navigation_for(species),
             move_ctl: MoveControl::default(),
@@ -4142,6 +4166,11 @@ pub fn bright_enough(sky: u8, block: u8) -> bool {
     raw_brightness(sky, block, 0) > 8
 }
 
+/// `PatrollingMonster.canBeLeader`: ведьма и разоритель капитанами не бывают.
+pub fn can_be_patrol_leader(s: Species) -> bool {
+    s.is_raider() && !matches!(s, Species::Witch | Species::Ravager)
+}
+
 /// Что `Mob.checkDespawn` знает о мобе снаружи его полей.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DespawnCtx {
@@ -4191,9 +4220,10 @@ pub fn remove_when_far_away(m: &Mob, ctx: DespawnCtx) -> bool {
         | Species::SnowGolem
         | Species::CopperGolem
         | Species::Warden => false,
-        // `Raider`: в рейде держится; патрулей сервер не ведёт
-        // (`PatrollingMonster.isPatrolling` = false).
-        s if s.is_raider() => !ctx.in_raid,
+        // `Raider`: в рейде держится; `PatrollingMonster`: патрульный
+        // уходит только дальше 128 блоков (`!patrolling || d2 > 16384`,
+        // дальняя проверка идёт отдельно в `check_despawn`).
+        s if s.is_raider() => !ctx.in_raid && !m.patrolling,
         _ => true,
     }
 }
@@ -4246,7 +4276,8 @@ pub fn check_despawn(
         return false;
     };
     let despawn = m.species.category().despawn_distance();
-    if d2 > despawn * despawn && remove_when_far_away(m, ctx) {
+    let far_patrol = m.patrolling && m.species.is_raider() && !ctx.in_raid && d2 > 16384.0;
+    if d2 > despawn * despawn && (far_patrol || remove_when_far_away(m, ctx)) {
         return true;
     }
     let keep = NO_DESPAWN_DISTANCE * NO_DESPAWN_DISTANCE;

@@ -54,6 +54,8 @@ pub enum Out {
     Shoot { target: u128, power: f32 },
     /// `CrossbowAttackMob.performCrossbowAttack`: болт из арбалета в цель.
     ShootCrossbow { target: u128 },
+    /// `LongDistancePatrolGoal.tick`: лидер передал спутникам точку пути.
+    PatrolTarget([i32; 3]),
     /// `BlazeAttackGoal`: малый огненный шар в цель.
     BlazeFireball { target: u128 },
     /// `Ghast.GhastShootFireballGoal`: звук `entity.ghast.warn` (1015).
@@ -262,6 +264,13 @@ pub enum Goal {
     RangedBow(Box<RangedBow>),
     /// `RangedCrossbowAttackGoal`.
     RangedCrossbow(Box<RangedCrossbow>),
+    /// `PatrollingMonster.LongDistancePatrolGoal`: скорость спутника,
+    /// скорость лидера и `cooldownUntil` (по `tick_count` моба).
+    Patrol {
+        speed: f64,
+        leader_speed: f64,
+        cooldown_until: u32,
+    },
     /// `RestrictSunGoal`: путь обрезается у неба.
     RestrictSun,
     /// `FleeSunGoal`.
@@ -460,6 +469,7 @@ impl Goal {
             Goal::NearestPlayer { .. } | Goal::HurtBy { .. } => TARGET,
             Goal::Swell { .. } | Goal::FleeSun { .. } => MOVE,
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) => MOVE | LOOK,
+            Goal::Patrol { .. } => MOVE,
             Goal::RestrictSun => 0,
             Goal::Leap { .. } => JUMP | MOVE,
             Goal::CubeFloat | Goal::CubeKeepJumping => JUMP | MOVE,
@@ -1059,6 +1069,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::RangedBow(_) => m.target.is_some(),
         // `isValidTarget && isHoldingCrossbow`: оружие в главной руке.
         Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
+        Goal::Patrol { cooldown_until, .. } => patrol_can_use(m, *cooldown_until),
         // Голова пуста: шлемов у мобов пока нет.
         Goal::RestrictSun => c.s.bright_outside,
         Goal::FleeSun { to, .. } => {
@@ -1140,6 +1151,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::RangedBow(_) => m.target.is_some() || !m.nav.is_done(),
         Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
+        Goal::Patrol { cooldown_until, .. } => patrol_can_use(m, *cooldown_until),
         Goal::FleeSun { .. } => !m.nav.is_done(),
         Goal::Leap { .. } => !m.on_ground,
         Goal::CubeAttack { tired } => {
@@ -1258,7 +1270,8 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::Tempt { .. }
         | Goal::CubeFloat
         | Goal::CubeRandomDir { .. }
-        | Goal::CubeKeepJumping => {}
+        | Goal::CubeKeepJumping
+        | Goal::Patrol { .. } => {}
     }
 }
 
@@ -1326,7 +1339,8 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::CubeFloat
         | Goal::CubeAttack { .. }
         | Goal::CubeRandomDir { .. }
-        | Goal::CubeKeepJumping => {}
+        | Goal::CubeKeepJumping
+        | Goal::Patrol { .. } => {}
     }
 }
 
@@ -1435,6 +1449,11 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::RangedBow(g) => bow_tick(g, m, c),
         Goal::RangedCrossbow(g) => crossbow_tick(g, m, c),
+        Goal::Patrol {
+            speed,
+            leader_speed,
+            cooldown_until,
+        } => patrol_tick(*speed, *leader_speed, cooldown_until, m, c),
         Goal::CubeFloat => {
             if c.next_float() < 0.8 {
                 m.jump = true;
@@ -1528,6 +1547,158 @@ fn bow_tick(g: &mut RangedBow, m: &mut Mob, c: &mut Ctx) {
         if g.attack_time <= 0 && g.see_time >= -60 {
             m.using_item = Some(0);
         }
+    }
+}
+
+/// `PatrollingMonster.registerGoals`: `LongDistancePatrolGoal(0.7, 0.595)`.
+fn patrol() -> Goal {
+    Goal::Patrol {
+        speed: 0.7,
+        leader_speed: 0.595,
+        cooldown_until: 0,
+    }
+}
+
+/// `LongDistancePatrolGoal.canUse` (`canContinueToUse` тот же): патрульный
+/// без цели, с точкой пути и вне перерыва после неудачного пути.
+fn patrol_can_use(m: &Mob, cooldown_until: u32) -> bool {
+    m.patrolling
+        && m.target.is_none()
+        && m.patrol_target.is_some()
+        && m.tick_count >= cooldown_until
+}
+
+/// `PatrollingMonster.findPatrolTarget`: точка в ±500 блоках по X и Z.
+pub fn find_patrol_target(m: &mut Mob, c: &mut Ctx) {
+    let b = block_of(m.pos);
+    let dx = -500 + c.next_int(1000);
+    let dz = -500 + c.next_int(1000);
+    m.patrol_target = Some([b[0] + dx, b[1], b[2] + dz]);
+}
+
+fn block_of(p: [f64; 3]) -> [i32; 3] {
+    [
+        p[0].floor() as i32,
+        p[1].floor() as i32,
+        p[2].floor() as i32,
+    ]
+}
+
+/// `Heightmap.Types.MOTION_BLOCKING_NO_LEAVES` у столбца рядом с `near`:
+/// первый воздух над твёрдым блоком или жидкостью, листва не в счёт.
+/// ИИ видит только клетки, поэтому столбец ищется в ±64 блоках от моба.
+fn column_top(c: &Ctx, x: i32, z: i32, near: i32) -> i32 {
+    let blocks = |y: i32| {
+        let cell = path::cell(c.w, [x, y, z]);
+        cell.kind != path::PathType::Leaves
+            && (cell.has(path::Cell::SOLID)
+                || matches!(cell.kind, path::PathType::Water | path::PathType::Lava))
+    };
+    let mut y = near;
+    if blocks(y) {
+        while y < near + 64 && blocks(y) {
+            y += 1;
+        }
+        return y;
+    }
+    while y > c.w.min_y && y > near - 64 {
+        if blocks(y - 1) {
+            return y;
+        }
+        y -= 1;
+    }
+    near
+}
+
+/// `LongDistancePatrolGoal.tick`: когда путь кончился — лидер у цели берёт
+/// новую, иначе шаг на 10 блоков к цели с уводом вбок (`yRot(90) × 0.4`);
+/// лидер раздаёт точку спутникам в 16 блоках. Без спутников патруль
+/// распадается. Неудачный путь — случайный шаг и перерыв 200 тиков.
+fn patrol_tick(speed: f64, leader_speed: f64, cooldown_until: &mut u32, m: &mut Mob, c: &mut Ctx) {
+    if !m.nav.is_done() {
+        return;
+    }
+    let leader = m.patrol_leader;
+    let reach = m.size().0 / 2.0 + 16.0;
+    let (_, h) = m.size();
+    let me = c.s.entity_id;
+    let companions =
+        c.s.kin
+            .iter()
+            .filter(|k| {
+                k.id != me
+                    && (k.pos[0] - m.pos[0]).abs() <= reach
+                    && (k.pos[2] - m.pos[2]).abs() <= reach
+                    && k.pos[1] <= m.pos[1] + h + 16.0
+                    && k.pos[1] >= m.pos[1] - 16.0 - k.species.size().1
+            })
+            .count();
+    if m.patrolling && companions == 0 {
+        m.patrolling = false;
+        return;
+    }
+    let Some(t) = m.patrol_target else {
+        return;
+    };
+    let center = [
+        f64::from(t[0]) + 0.5,
+        f64::from(t[1]) + 0.5,
+        f64::from(t[2]) + 0.5,
+    ];
+    if leader && dist2(center, m.pos) < 100.0 {
+        find_patrol_target(m, c);
+        return;
+    }
+    let target = [
+        f64::from(t[0]) + 0.5,
+        f64::from(t[1]),
+        f64::from(t[2]) + 0.5,
+    ];
+    let dir = [
+        m.pos[0] - target[0],
+        m.pos[1] - target[1],
+        m.pos[2] - target[2],
+    ];
+    // `Vec3.yRot(90°)`: x' = x·cos + z·sin, z' = z·cos − x·sin (в float).
+    let (cos, sin) = (
+        f64::from(std::f32::consts::FRAC_PI_2.cos()),
+        f64::from(std::f32::consts::FRAC_PI_2.sin()),
+    );
+    let rot = [
+        dir[0] * cos + dir[2] * sin,
+        dir[1],
+        dir[2] * cos - dir[0] * sin,
+    ];
+    let aim = [
+        rot[0] * 0.4 + target[0],
+        rot[1] * 0.4 + target[1],
+        rot[2] * 0.4 + target[2],
+    ];
+    let v = [aim[0] - m.pos[0], aim[1] - m.pos[1], aim[2] - m.pos[2]];
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let n = if len < 1.0e-5 {
+        [0.0; 3]
+    } else {
+        [v[0] / len, v[1] / len, v[2] / len]
+    };
+    let dest = block_of([
+        n[0] * 10.0 + m.pos[0],
+        n[1] * 10.0 + m.pos[1],
+        n[2] * 10.0 + m.pos[2],
+    ]);
+    let near = block_of(m.pos)[1];
+    let bp = [dest[0], column_top(c, dest[0], dest[2], near), dest[2]];
+    let to = [f64::from(bp[0]), f64::from(bp[1]), f64::from(bp[2])];
+    if !move_to(m, c, to, 1, if leader { leader_speed } else { speed }) {
+        // `moveRandomly`: точка в ±8 блоках на высоте столбца.
+        let b = block_of(m.pos);
+        let x = b[0] - 8 + c.next_int(16);
+        let z = b[2] - 8 + c.next_int(16);
+        let y = column_top(c, x, z, b[1]);
+        move_to(m, c, [f64::from(x), f64::from(y), f64::from(z)], 1, speed);
+        *cooldown_until = m.tick_count + 200;
+    } else if leader {
+        m.out.push(Out::PatrolTarget(bp));
     }
 }
 
@@ -1690,7 +1861,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         Species::Evoker => {
             return (
                 Selector::new(
-                    vec![stroll_at(7, 0.5), look(8, 8.0), around(8)]
+                    vec![(4, patrol()), stroll_at(7, 0.5), look(8, 8.0), around(8)]
                         .into_iter()
                         .collect(),
                 ),
@@ -1704,6 +1875,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     vec![
                         (1, Goal::Float),
                         (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
+                        (4, patrol()),
                         stroll_at(7, 0.5),
                         look(8, 8.0),
                         around(8),
@@ -1890,13 +2062,14 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![
                     (0, Goal::Float),
                     (3, Goal::RangedCrossbow(Box::new(RangedCrossbow::new(1.0)))),
+                    (4, patrol()),
                     stroll_at(8, 0.6),
                     look(9, 15.0),
                 ]),
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
-        Species::Skeleton | Species::Stray | Species::Bogged => {
+        Species::Skeleton | Species::Stray | Species::Bogged | Species::Parched => {
             return (
                 Selector::new(vec![
                     (2, Goal::RestrictSun),
@@ -2236,6 +2409,7 @@ mod tests {
                             Goal::Swell { .. } => "swell",
                             Goal::RangedBow(_) => "bow",
                             Goal::RangedCrossbow(_) => "crossbow",
+                            Goal::Patrol { .. } => "patrol",
                             Goal::RestrictSun => "restrict_sun",
                             Goal::FleeSun { .. } => "flee_sun",
                             Goal::Leap { .. } => "leap",

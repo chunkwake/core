@@ -810,7 +810,26 @@ impl PlayPlan {
         // из `/summon`, спавнера и плагина вдали исчезает и идёт в лимит мобов.
         m.persistent = matches!(reason, Some("BUCKET" | "TRIAL_SPAWNER"))
             || matches!(species, Species::ElderGuardian | Species::CopperGolem);
+        // `PatrollingMonster.finalizeSpawn`: вне патруля, рейда и структуры
+        // разбойник с шансом 6% становится капитаном; спавн `PATROL` ставит
+        // `patrolling`. Капитан носит зловещее знамя (шанс дропа 2.0).
+        if finalize && species.is_raider() {
+            if !matches!(reason, Some("PATROL" | "RAID" | "STRUCTURE"))
+                && mb::can_be_patrol_leader(species)
+                && rand::random::<f32>() < 0.06
+            {
+                m.patrol_leader = true;
+            }
+            if reason == Some("PATROL") {
+                m.patrolling = true;
+            }
+        }
         setup(&mut m);
+        if finalize && m.patrol_leader && species.is_raider() && m.equipment[5].is_none() {
+            m.raid_leader = true;
+            m.equipment[5] = self.ominous_banner();
+            m.drop_chances[5] = 2.0;
+        }
         let packets = self.mob_packets(id, &m);
         let tracked = self.mob_tracked(id, &m);
         self.sim().mobs.lock().unwrap().insert(id, MobEntry::new(m));
@@ -1120,6 +1139,9 @@ impl PlayPlan {
             //
             // Животные: пары (`BreedGoal`) и родители (`FollowParentGoal`).
             let mut kin: Vec<mb::goals::Kin> = Vec::new();
+            // `LongDistancePatrolGoal.findPatrolCompanions`: разбойники вне
+            // рейда (`Raider.canJoinPatrol`).
+            let mut patrollers: Vec<mb::goals::Kin> = Vec::new();
             let mut any_vehicle = false;
             // `EvokerSummonSpellGoal`: vexes в 16 блоках.
             let mut vex_positions: Vec<[f64; 3]> = Vec::new();
@@ -1145,6 +1167,8 @@ impl PlayPlan {
                 }
                 if species.is_animal() {
                     kin.push(e.mob.kin(id));
+                } else if species.is_raider() && !raiders.contains(&e.mob.uuid) {
+                    patrollers.push(e.mob.kin(id));
                 }
                 match species {
                     Species::Vex => vex_positions.push(e.mob.pos),
@@ -1649,7 +1673,9 @@ impl PlayPlan {
                                 },
                                 // Уже отфильтрованные по виду: строки предметов не сравниваются.
                                 tempters: &food_by_species[species as usize][..],
-                                kin: if monster && species != Species::Hoglin {
+                                kin: if species.is_raider() {
+                                    &patrollers[..]
+                                } else if monster && species != Species::Hoglin {
                                     &[]
                                 } else {
                                     &kin[..]
@@ -6309,6 +6335,9 @@ impl PlayPlan {
                 Out::ShootCrossbow { target } => {
                     self.mob_shoot(id, Uuid::from_u128(target), 1.0, true)
                 }
+                // `LongDistancePatrolGoal.tick`: спутники лидера в 16 блоках
+                // (`getBoundingBox().inflate(16)`) получают его точку пути.
+                Out::PatrolTarget(to) => self.share_patrol_target(id, to),
                 Out::BlazeFireball { target } => {
                     self.mob_blaze_fireball(id, Uuid::from_u128(target))
                 }
@@ -6717,6 +6746,14 @@ pub(super) fn mob_to_nbt(
     if let Some(leash) = &m.leash {
         c.insert("leash".into(), crate::leash::to_nbt(leash));
     }
+    // `PatrollingMonster.addAdditionalSaveData`.
+    if m.species.is_raider() {
+        if let Some(t) = m.patrol_target {
+            c.insert("patrol_target".into(), Tag::IntArray(t.to_vec()));
+        }
+        c.insert("PatrolLeader".into(), Tag::Byte(i8::from(m.patrol_leader)));
+        c.insert("Patrolling".into(), Tag::Byte(i8::from(m.patrolling)));
+    }
     match m.species {
         Species::ZombieVillager => {
             c.insert("IsBaby".into(), Tag::Byte(i8::from(m.is_baby())));
@@ -6993,6 +7030,15 @@ pub(super) fn mob_from_nbt(
     }
     m.persistent = byte("PersistenceRequired").is_some_and(|b| b != 0);
     m.no_ai = byte("NoAI").is_some_and(|b| b != 0);
+    if species.is_raider() {
+        if let Some(Tag::IntArray(t)) = c.get("patrol_target")
+            && let [x, y, z] = t[..]
+        {
+            m.patrol_target = Some([x, y, z]);
+        }
+        m.patrol_leader = byte("PatrolLeader").is_some_and(|b| b != 0);
+        m.patrolling = byte("Patrolling").is_some_and(|b| b != 0);
+    }
     // Зомби: детёныш навсегда (`IsBaby`), возраста у него нет.
     if matches!(
         species,
@@ -8368,6 +8414,7 @@ impl PlayPlan {
         let tipped = match species {
             Species::Stray => Some(("minecraft:slowness", 600)),
             Species::Bogged => Some(("minecraft:poison", 100)),
+            Species::Parched => Some(("minecraft:weakness", 600)),
             _ => None,
         };
         if let Some((name, duration)) = tipped {
@@ -8385,6 +8432,7 @@ impl PlayPlan {
                 _ if crossbow => "minecraft:item.crossbow.shoot",
                 Species::Stray => "minecraft:entity.stray.shoot",
                 Species::Bogged => "minecraft:entity.bogged.shoot",
+                Species::Parched => "minecraft:entity.parched.shoot",
                 _ => "minecraft:entity.skeleton.shoot",
             },
             crate::sounds::HOSTILE,
@@ -8666,6 +8714,33 @@ impl PlayPlan {
                 c.custom_name = name;
                 c.persistent = persistent;
             });
+        }
+    }
+
+    /// `LongDistancePatrolGoal.tick`: лидер передаёт точку спутникам в 16
+    /// блоках (`getBoundingBox().inflate(16)`).
+    fn share_patrol_target(&self, id: i32, to: [i32; 3]) {
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        let Some((pos, species, leader)) = mobs
+            .get(&id)
+            .map(|e| (e.mob.pos, e.mob.species, e.mob.patrol_leader))
+        else {
+            return;
+        };
+        if !leader {
+            return;
+        }
+        for e in mobs.values_mut() {
+            if e.mob.species == species
+                && e.mob.alive()
+                && e.mob.patrolling
+                && !e.mob.patrol_leader
+                && (e.mob.pos[0] - pos[0]).abs() <= 16.0
+                && (e.mob.pos[1] - pos[1]).abs() <= 16.0 + e.mob.size().1
+                && (e.mob.pos[2] - pos[2]).abs() <= 16.0
+            {
+                e.mob.patrol_target = Some(to);
+            }
         }
     }
 

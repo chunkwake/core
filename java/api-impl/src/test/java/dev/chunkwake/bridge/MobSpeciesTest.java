@@ -43,6 +43,7 @@ final class MobSpeciesTest {
         assertEquals("creaking", MobImpl.species(EntityType.CREAKING));
         assertEquals("giant", MobImpl.species(EntityType.GIANT));
         assertEquals("zombie_horse", MobImpl.species(EntityType.ZOMBIE_HORSE));
+        assertEquals("parched", MobImpl.species(EntityType.PARCHED));
         assertEquals("wolf", MobImpl.species(Wolf.class));
     }
 

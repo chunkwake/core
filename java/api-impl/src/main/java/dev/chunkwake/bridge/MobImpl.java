@@ -110,6 +110,7 @@ final class MobImpl {
         "creaking",
         "giant",
         "zombie_horse",
+        "parched",
     };
 
     /** Вид для {@link EntityType}; {@code null} — такого моба сервер не умеет. */

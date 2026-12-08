@@ -395,7 +395,7 @@ impl PlayPlan {
     }
 
     /// `Raid.getOminousBannerInstance`: белое знамя с восемью узорами.
-    fn ominous_banner(&self) -> Option<Stack> {
+    pub(super) fn ominous_banner(&self) -> Option<Stack> {
         let item = self.item_id("minecraft:white_banner")?;
         let extra = chunkwake_protocol::components::Extra {
             custom_name: Some(r#"{"translate":"block.minecraft.ominous_banner"}"#.to_owned()),
