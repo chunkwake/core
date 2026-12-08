@@ -300,7 +300,8 @@ final class PluginManagerImpl {
         if (has(org.bukkit.event.player.PlayerRespawnEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_RESPAWN);
         }
-        if (has(org.bukkit.event.player.PlayerTeleportEvent.getHandlerList())) {
+        if (has(org.bukkit.event.player.PlayerTeleportEvent.getHandlerList())
+                || has(org.bukkit.event.player.PlayerPortalEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_TELEPORT);
         }
         if (has(org.bukkit.event.block.LeavesDecayEvent.getHandlerList())) {

@@ -276,6 +276,27 @@ final class Events {
         return coords(l) + (w != null ? " " + w.dim : "");
     }
 
+    /**
+     * {@code PlayerPortalEvent} (своя очередь обработчиков, как у Paper): до поиска портала
+     * с примерной точкой выхода → {@code c}, пусто или
+     * {@code p x y z yaw pitch мир поиск 1|0} (радиус поиска, можно ли строить портал).
+     */
+    private static String portal(PluginManager plugins, PlayerImpl p, String[] f, Location from, Location to) {
+        int search = f.length > 13 ? Integer.parseInt(f[13]) : 128;
+        var e = new org.bukkit.event.player.PlayerPortalEvent(p.api, from, to.clone(),
+                org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.valueOf(f[0]), search, true, 16);
+        plugins.callEvent(e);
+        if (e.isCancelled()) {
+            return "c";
+        }
+        if (e.getTo().equals(to) && e.getSearchRadius() == search && e.getCanCreatePortal()) {
+            return "";
+        }
+        WorldImpl w = WorldImpl.of(e.getTo().getWorld() != null ? e.getTo().getWorld() : to.getWorld());
+        return "p " + coords(e.getTo()) + " " + (w != null ? w.dim : f[12]) + " " + e.getSearchRadius()
+                + " " + (e.getCanCreatePortal() ? 1 : 0);
+    }
+
     private static World world(String key) {
         return Bridge.server.world(key).api;
     }
@@ -304,6 +325,9 @@ final class Events {
         String[] f = arg.trim().split(" ");
         Location from = location(f.length > 11 ? world(f[11]) : p.api.getWorld(), f, 1);
         Location to = location(f.length > 12 ? world(f[12]) : p.api.getWorld(), f, 6);
+        if (f[0].equals("NETHER_PORTAL") || f[0].equals("END_PORTAL") || f[0].equals("END_GATEWAY")) {
+            return portal(plugins, p, f, from, to);
+        }
         var e = new org.bukkit.event.player.PlayerTeleportEvent(p.api, from, to.clone(),
                 org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.valueOf(f[0]));
         plugins.callEvent(e);

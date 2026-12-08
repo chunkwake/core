@@ -158,6 +158,22 @@ class NewEventsTest {
     }
 
     @Test
+    void portalEventChangesSearchAndCreation() {
+        String arg = "NETHER_PORTAL 8 64 8 0 0 1 64 1 0 0 minecraft:overworld minecraft:overworld 16";
+        on(org.bukkit.event.player.PlayerTeleportEvent.class,
+                org.bukkit.event.player.PlayerTeleportEvent.getHandlerList(),
+                e -> errors.add(new AssertionError("teleport listener saw a portal event")));
+        on(org.bukkit.event.player.PlayerPortalEvent.class,
+                org.bukkit.event.player.PlayerPortalEvent.getHandlerList(), e -> {
+                    assertEquals(org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.NETHER_PORTAL, e.getCause());
+                    assertEquals(16, e.getSearchRadius());
+                    e.setSearchRadius(32);
+                    e.setCanCreatePortal(false);
+                });
+        assertEquals("p 1.0 64.0 1.0 0.0 0.0 minecraft:overworld 32 0", fire(Bridge.EVENT_TELEPORT, arg));
+    }
+
+    @Test
     void vehicleEnterAndExit() {
         on(org.bukkit.event.vehicle.VehicleEnterEvent.class,
                 org.bukkit.event.vehicle.VehicleEnterEvent.getHandlerList(), e -> {

@@ -2078,6 +2078,15 @@ fn collect_json_ids(
 /// Сколько тиков после перехода портал молчит: `Player.getDimensionChangingDelay`.
 pub const PORTAL_COOLDOWN: u64 = 10;
 
+/// Итог `PlayerPortalEvent`: куда и как искать выход.
+struct PortalExit {
+    pos: [f64; 3],
+    look: (f32, f32),
+    dim: Dimension,
+    search: i32,
+    create: bool,
+}
+
 thread_local! {
     /// Измерение, в котором идёт синхронная работа этого потока: запись в
     /// чужое измерение, задание генерации, пачка света.
@@ -7819,6 +7828,70 @@ impl PlayPlan {
         }
     }
 
+    /// `PlayerPortalEvent` (Paper `Entity.callPortalEvent`): шлётся до поиска
+    /// портала с примерной точкой выхода. `None` — отменено; иначе цель
+    /// (плагин мог её сменить), радиус поиска и можно ли строить портал.
+    /// Ответ Java: пусто, `c` или `p x y z yaw pitch мир поиск 1|0`.
+    fn portal_event(
+        &self,
+        uuid: Uuid,
+        cause: &str,
+        to: ([f64; 3], f32, f32, Dimension),
+        search: i32,
+    ) -> Option<PortalExit> {
+        let mut exit = PortalExit {
+            pos: to.0,
+            look: (to.1, to.2),
+            dim: to.3,
+            search,
+            create: true,
+        };
+        let Some(from) = self.player_at(uuid) else {
+            return Some(exit);
+        };
+        let from_dim = self.player_dim(uuid);
+        let reply = self.sync_player_event(Event::Teleport, uuid, || {
+            let [fx, fy, fz] = from.0;
+            let [tx, ty, tz] = to.0;
+            format!(
+                "{cause} {fx} {fy} {fz} {} {} {tx} {ty} {tz} {} {} {} {} {search}",
+                from.1,
+                from.2,
+                to.1,
+                to.2,
+                from_dim.key(),
+                to.3.key()
+            )
+        });
+        match reply.as_deref().map(str::trim) {
+            Some("c") => return None,
+            Some(r) if r.starts_with("p ") => {
+                let f: Vec<&str> = r[2..].split(' ').collect();
+                let num = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
+                if let (Some(x), Some(y), Some(z), Some(yaw), Some(pitch)) =
+                    (num(0), num(1), num(2), num(3), num(4))
+                    && [x, y, z].iter().all(|v| v.is_finite())
+                {
+                    exit.pos = [x, y, z];
+                    exit.look = (yaw as f32, pitch as f32);
+                }
+                if let Some(d) = f
+                    .get(5)
+                    .and_then(|k| Dimension::from_key(k))
+                    .filter(|d| self.dims.contains_key(d))
+                {
+                    exit.dim = d;
+                }
+                if let Some(r) = f.get(6).and_then(|v| v.parse::<i32>().ok()) {
+                    exit.search = r.clamp(0, 1024);
+                }
+                exit.create = f.get(7) != Some(&"0");
+            }
+            _ => {}
+        }
+        Some(exit)
+    }
+
     /// `PlayerChangedWorldEvent`, если мир сменился; ответа не ждём.
     fn changed_world(&self, uuid: Uuid, from: Dimension, to: Dimension) {
         if from != to {
@@ -12500,18 +12573,29 @@ impl PlayPlan {
             .unwrap()
             .insert(uuid, now + PORTAL_COOLDOWN);
         let from = self.active_dim();
+        let look = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
         match name {
             "minecraft:end_gateway" => {
                 let exit = self.gateway_exit(at);
-                self.switch_player_dimension(uuid, from, exit);
+                let Some(e) =
+                    self.portal_event(uuid, "END_GATEWAY", (exit, look.0, look.1, from), 0)
+                else {
+                    return;
+                };
+                self.switch_player_dimension_look(uuid, e.dim, e.pos, e.look);
             }
             "minecraft:end_portal" => {
                 if let Some((exit, to)) = self.end_travel(uuid, from) {
-                    self.switch_player_dimension(uuid, to, exit);
+                    let Some(e) =
+                        self.portal_event(uuid, "END_PORTAL", (exit, look.0, look.1, to), 0)
+                    else {
+                        return;
+                    };
+                    self.switch_player_dimension_look(uuid, e.dim, e.pos, e.look);
                 }
             }
             _ => {
-                let Some((exit, to, turn)) = self.nether_travel(feet, from, at) else {
+                let Some((exit, to, turn)) = self.nether_travel(uuid, feet, from, at) else {
                     return;
                 };
                 self.switch_player_dimension_turned(uuid, to, exit, turn);
@@ -12687,6 +12771,7 @@ impl PlayPlan {
     /// добавку к повороту.
     fn nether_travel(
         &self,
+        uuid: Uuid,
         feet: [f64; 3],
         from: Dimension,
         entry: [i32; 3],
@@ -12705,9 +12790,22 @@ impl PlayPlan {
             .vars
             .border_at(to, now)
             .clamp_to_bounds(now, [feet[0] * scale, feet[1], feet[2] * scale]);
-        let exit = match self.closest_portal(to, approx, to == Dimension::Nether) {
+        // Paper: событие до поиска, с примерной точкой; плагин может
+        // отменить переход, сменить цель, радиус поиска и запретить постройку.
+        let look = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
+        let rough = [approx[0] as f64, approx[1] as f64, approx[2] as f64];
+        let search = if to == Dimension::Nether { 16 } else { 128 };
+        let e = self.portal_event(uuid, "NETHER_PORTAL", (rough, look.0, look.1, to), search)?;
+        let (to, approx) = if e.pos != rough || e.dim != to {
+            let p = e.pos.map(|v| v.floor() as i32);
+            (e.dim, p)
+        } else {
+            (to, approx)
+        };
+        let exit = match self.closest_portal(to, approx, e.search) {
             Some(pos) => self.portal_rect_around(to, pos)?,
-            None => self.create_portal(to, approx, entry_axis_x)?,
+            None if e.create => self.create_portal(to, approx, entry_axis_x)?,
+            None => return None,
         };
         // `getDimensionTransitionFromExit` + `createDimensionTransition`.
         let (right, up, forward) = match self.portal_rect_around(from, entry) {
@@ -12743,13 +12841,7 @@ impl PlayPlan {
     /// `PortalForcer.findClosestPortalPosition`: блок портала из точек
     /// интереса в квадрате 16 (в Ад) или 128 (в оверворлд) по x/z на любой
     /// высоте; ближайший, при равенстве — ниже.
-    fn closest_portal(
-        &self,
-        dim: Dimension,
-        around: [i32; 3],
-        to_nether: bool,
-    ) -> Option<[i32; 3]> {
-        let radius = if to_nether { 16 } else { 128 };
+    fn closest_portal(&self, dim: Dimension, around: [i32; 3], radius: i32) -> Option<[i32; 3]> {
         let now = self.game_time.load(Ordering::Relaxed);
         let border = self.vars.border_at(dim, now);
         // `ensureLoadedAndValid`: регионы квадрата читаются с диска.
@@ -13091,11 +13183,7 @@ impl PlayPlan {
         self.teleport_player(uuid, pos, yaw, pitch)
     }
 
-    fn switch_player_dimension(&self, uuid: Uuid, to: Dimension, pos: [f64; 3]) {
-        self.switch_player_dimension_turned(uuid, to, pos, 0.0);
-    }
-
-    /// То же с поворотом: взгляд сохраняется и доворачивается на `turn`
+    /// Переход с поворотом: взгляд сохраняется и доворачивается на `turn`
     /// (`Relative.ROTATION` у портала Ада).
     fn switch_player_dimension_turned(&self, uuid: Uuid, to: Dimension, pos: [f64; 3], turn: f32) {
         let look = self
