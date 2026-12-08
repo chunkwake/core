@@ -169,6 +169,35 @@ final class Events {
             }
             case Bridge.EVENT_TELEPORT -> teleport(plugins, p, arg);
             case Bridge.EVENT_PROJECTILE_LAUNCH -> projectileLaunch(plugins, p, arg);
+            case Bridge.EVENT_BED_ENTER -> {
+                // x y z РЕЗУЛЬТАТ
+                String[] f = arg.trim().split(" ");
+                var bed = p.api.getWorld().getBlockAt(Integer.parseInt(f[0]), Integer.parseInt(f[1]),
+                        Integer.parseInt(f[2]));
+                var result = org.bukkit.event.player.PlayerBedEnterEvent.BedEnterResult.valueOf(f[3]);
+                var action = new BedAction(
+                        result == org.bukkit.event.player.PlayerBedEnterEvent.BedEnterResult.NOT_POSSIBLE_NOW
+                                ? io.papermc.paper.block.bed.BedRuleResult.TOO_MUCH_LIGHT
+                                : io.papermc.paper.block.bed.BedRuleResult.ALLOWED,
+                        io.papermc.paper.block.bed.BedRuleResult.ALLOWED,
+                        switch (result) {
+                            case TOO_FAR_AWAY -> io.papermc.paper.block.bed.BedEnterProblem.TOO_FAR_AWAY;
+                            case OBSTRUCTED -> io.papermc.paper.block.bed.BedEnterProblem.OBSTRUCTED;
+                            case NOT_SAFE -> io.papermc.paper.block.bed.BedEnterProblem.NOT_SAFE;
+                            case OTHER_PROBLEM -> io.papermc.paper.block.bed.BedEnterProblem.OTHER;
+                            default -> null;
+                        });
+                var e = new org.bukkit.event.player.PlayerBedEnterEvent(p.api, bed, result, action);
+                plugins.callEvent(e);
+                if (e.isCancelled()) {
+                    yield "c";
+                }
+                yield switch (e.useBed()) {
+                    case ALLOW -> "a";
+                    case DENY -> "d";
+                    default -> "";
+                };
+            }
             case Bridge.EVENT_FOOD_LEVEL -> {
                 // уровень [предмет]
                 String[] f = arg.trim().split(" ", 2);
@@ -865,9 +894,21 @@ final class Events {
             }
         }
         var slotType = view.getSlotType(raw);
-        var e = key >= 0
-                ? new org.bukkit.event.inventory.InventoryClickEvent(view.api, slotType, raw, click, action, key)
-                : new org.bukkit.event.inventory.InventoryClickEvent(view.api, slotType, raw, click, action);
+        org.bukkit.event.inventory.InventoryClickEvent e;
+        if (raw == 0 && cur != null && slotType == org.bukkit.event.inventory.InventoryType.SlotType.RESULT
+                && (type == org.bukkit.event.inventory.InventoryType.CRAFTING
+                        || type == org.bukkit.event.inventory.InventoryType.WORKBENCH)) {
+            // CraftBukkit: клик по результату верстака — `CraftItemEvent` (подкласс клика).
+            var recipe = new org.bukkit.inventory.ShapelessRecipe(
+                    new org.bukkit.NamespacedKey("chunkwake", "crafted"), cur.clone());
+            e = key >= 0
+                    ? new org.bukkit.event.inventory.CraftItemEvent(recipe, view.api, slotType, raw, click, action, key)
+                    : new org.bukkit.event.inventory.CraftItemEvent(recipe, view.api, slotType, raw, click, action);
+        } else {
+            e = key >= 0
+                    ? new org.bukkit.event.inventory.InventoryClickEvent(view.api, slotType, raw, click, action, key)
+                    : new org.bukkit.event.inventory.InventoryClickEvent(view.api, slotType, raw, click, action);
+        }
         plugins.callEvent(e);
         StringBuilder out = new StringBuilder(e.isCancelled() ? "c" : "k");
         if (top != null && top.size() == size) {
@@ -920,12 +961,27 @@ final class Events {
             case EGG -> org.bukkit.entity.Egg.class;
             case ENDER_PEARL -> org.bukkit.entity.EnderPearl.class;
             case EXPERIENCE_BOTTLE -> org.bukkit.entity.ThrownExpBottle.class;
+            case ARROW -> org.bukkit.entity.Arrow.class;
+            case TRIDENT -> org.bukkit.entity.Trident.class;
+            case FIREWORK_ROCKET -> org.bukkit.entity.Firework.class;
             default -> org.bukkit.entity.ThrownPotion.class;
         };
         var shot = Stub.of(iface, new ThrownImpl(at, vel, type, p.api, item));
         var e = new org.bukkit.event.entity.ProjectileLaunchEvent(shot);
         plugins.callEvent(e);
         return e.isCancelled() ? "c" : "";
+    }
+
+    /** {@code BedEnterAction} Paper: правила кровати и проблема ванили. */
+    record BedAction(io.papermc.paper.block.bed.BedRuleResult canSleep,
+            io.papermc.paper.block.bed.BedRuleResult canSetSpawn,
+            io.papermc.paper.block.bed.BedEnterProblem problem) implements io.papermc.paper.block.bed.BedEnterAction {
+        @Override
+        public net.kyori.adventure.text.Component errorMessage() {
+            return problem != null ? problem.errorMessage()
+                    : canSleep.success() ? null
+                    : net.kyori.adventure.text.Component.translatable("block.minecraft.bed.no_sleep");
+        }
     }
 
     /** Снаряд в момент броска. */

@@ -852,6 +852,13 @@ final class ChunkwakeServer {
             api.getPluginManager().callEvent(e);
             return e.isCancelled() ? "c" : "";
         }
+        if (kind == Bridge.EVENT_LEAVES_DECAY) {
+            String[] f = arg.trim().split(" ");
+            var e = new org.bukkit.event.block.LeavesDecayEvent(
+                    world.getBlockAt(Integer.parseInt(f[0]), Integer.parseInt(f[1]), Integer.parseInt(f[2])));
+            api.getPluginManager().callEvent(e);
+            return e.isCancelled() ? "c" : "";
+        }
         if (kind == Bridge.EVENT_BURN) {
             String[] f = arg.trim().split(" ");
             var block = world.getBlockAt(Integer.parseInt(f[0]), Integer.parseInt(f[1]), Integer.parseInt(f[2]));

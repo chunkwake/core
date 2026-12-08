@@ -7,6 +7,7 @@
 //! только у распадающейся (`distance` 7 без `persistent`).
 
 use super::PlayPlan;
+use crate::live::Event;
 
 /// Огонь и огонь душ.
 pub(super) const FIRE: u16 = 1;
@@ -157,6 +158,15 @@ impl PlayPlan {
     /// `LeavesBlock.randomTick`: распадающаяся листва роняет добычу и
     /// исчезает (`removeBlock` — без частиц разрушения).
     pub(super) fn leaves_decay(&self, pos: [i32; 3], state: u32) {
+        // `LeavesDecayEvent` (CraftBukkit в `LeavesBlock.randomTick`).
+        if self
+            .sync_event(Event::LeavesDecay, || {
+                format!("{} {} {}", pos[0], pos[1], pos[2])
+            })
+            .is_some_and(|r| r.trim() == "c")
+        {
+            return;
+        }
         let at = [
             pos[0] as f64 + 0.5,
             pos[1] as f64 + 0.25,

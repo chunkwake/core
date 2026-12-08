@@ -744,6 +744,14 @@ fn sleep_voters(game_modes: impl IntoIterator<Item = i32>) -> usize {
     game_modes.into_iter().filter(|&mode| mode != 3).count()
 }
 
+/// `Player.isReachableBedBlock`: до низа-центра половины кровати не дальше
+/// 3 по горизонтали и 2 по вертикали.
+fn bed_in_range(feet: [f64; 3], half: [i32; 3]) -> bool {
+    (feet[0] - (f64::from(half[0]) + 0.5)).abs() <= 3.0
+        && (feet[1] - f64::from(half[1])).abs() <= 2.0
+        && (feet[2] - (f64::from(half[2]) + 0.5)).abs() <= 3.0
+}
+
 fn bed_pair_at(
     pos: [i32; 3],
     block: impl Fn([i32; 3]) -> Option<u32>,
@@ -8975,6 +8983,43 @@ impl PlayPlan {
         }
     }
 
+    /// `Monster.isPreventingPlayerRest` в коробке 8×5×8 от низа-центра кровати;
+    /// зомби-пиглин мешает, только если зол на этого игрока.
+    fn monster_prevents_rest(&self, uuid: Uuid, head: [i32; 3]) -> bool {
+        use crate::mobs::Species as S;
+        let c = [
+            f64::from(head[0]) + 0.5,
+            f64::from(head[1]),
+            f64::from(head[2]) + 0.5,
+        ];
+        let me = uuid.as_u128();
+        self.sim().mobs.lock().unwrap().values().any(|e| {
+            let m = &e.mob;
+            if !m.alive() || !m.species.is_monster() {
+                return false;
+            }
+            // Категория MONSTER, но не класс `Monster`.
+            if matches!(
+                m.species,
+                S::Hoglin
+                    | S::Slime
+                    | S::MagmaCube
+                    | S::Ghast
+                    | S::Phantom
+                    | S::Shulker
+                    | S::EnderDragon
+            ) {
+                return false;
+            }
+            if m.species == S::ZombifiedPiglin && m.target != Some(me) {
+                return false;
+            }
+            (m.pos[0] - c[0]).abs() <= 8.0
+                && (m.pos[1] - c[1]).abs() <= 5.0
+                && (m.pos[2] - c[2]).abs() <= 8.0
+        })
+    }
+
     fn sleep_player(&self, uuid: Uuid, head: [i32; 3]) -> bool {
         self.wake_player(uuid);
         if self.bed_pair(head).is_none() {
@@ -12064,6 +12109,11 @@ impl PlayPlan {
                 .clamp(0, 127) as u8;
         arrow.trident_item = Some(pickup);
         arrow.creative_only = creative;
+        // `TridentItem.releaseUsing`: отменённый `ProjectileLaunchEvent` —
+        // трезубец остаётся в руке.
+        if self.launch_cancelled_sync(uuid, "TRIDENT", arrow.pos, vel, Some(stack)) {
+            return None;
+        }
         self.launch(self.trident_type()?, arrow);
         self.play_sound(
             None,
@@ -15978,6 +16028,15 @@ impl PlayPlan {
         } else {
             self.survival.arrow_entity_type
         };
+        // `ProjectileLaunchEvent` при `addFreshEntity`: отмена — снаряда нет.
+        let name = if shot.rocket {
+            "FIREWORK_ROCKET"
+        } else {
+            "ARROW"
+        };
+        if self.launch_cancelled_sync(shot.uuid, name, shot.eye, vel, shot.weapon) {
+            return;
+        }
         self.launch(ty, arrow);
     }
 
@@ -16313,6 +16372,30 @@ impl PlayPlan {
             Some(r) => Some(r.parse().unwrap_or(level)),
             None => Some(level),
         }
+    }
+
+    /// `ProjectileLaunchEvent` из синхронного кода (стрела, трезубец).
+    fn launch_cancelled_sync(
+        &self,
+        uuid: Uuid,
+        ty: &str,
+        at: [f64; 3],
+        vel: [f64; 3],
+        stack: Option<Stack>,
+    ) -> bool {
+        self.sync_player_event(Event::ProjectileLaunch, uuid, || {
+            format!(
+                "{ty} {} {} {} {} {} {}\n{}",
+                at[0],
+                at[1],
+                at[2],
+                vel[0],
+                vel[1],
+                vel[2],
+                self.slot_line(stack)
+            )
+        })
+        .is_some_and(|r| r.trim() == "c")
     }
 
     /// `ProjectileLaunchEvent` брошенного предмета:
@@ -20686,25 +20769,67 @@ impl PlayPlan {
                                 conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence)).await?;
                                 continue;
                             }
-                            let (_, look_yaw, look_pitch) = self.player_at(uuid).unwrap_or((me.pos, me.yaw, me.pitch));
-                            self.spawn_points.lock().unwrap().insert(
-                                uuid,
-                                Some(SpawnPoint {
-                                    dim: self.active_dim(),
-                                    pos: head,
-                                    angle: [look_yaw, look_pitch],
-                                    forced: false,
-                                }),
-                            );
+                            let (feet, look_yaw, look_pitch) = self.player_at(uuid).unwrap_or((me.pos, me.yaw, me.pitch));
                             let occupied = self.sleepers.lock().unwrap().values().any(|&bed| bed == head);
                             if !occupied {
                                 self.set_bed_occupied(head, false);
                             }
+                            // `BedBlock.useWithoutItem` → `ServerPlayer.startSleepInBed`:
+                            // занятость, дальность (3/2/3 до любой половины), препятствие
+                            // над кроватью, точка возрождения, ночь или гроза, монстры
+                            // 8×5×8 (не в творческом). Причина отказа — в строке действий.
+                            let problem = if occupied {
+                                Some(("OTHER_PROBLEM", "block.minecraft.bed.occupied"))
+                            } else if !bed_in_range(feet, head) && !bed_in_range(feet, foot) {
+                                Some(("TOO_FAR_AWAY", "block.minecraft.bed.too_far_away"))
+                            } else if [head, foot].iter().any(|p| {
+                                self.block([p[0], p[1] + 1, p[2]])
+                                    .is_some_and(|s| chunkwake_world::has_flag(s, chunkwake_world::flags::SOLID))
+                            }) {
+                                Some(("OBSTRUCTED", "block.minecraft.bed.obstructed"))
+                            } else {
+                                None
+                            };
+                            if problem.is_none() {
+                                let point = SpawnPoint {
+                                    dim: self.active_dim(),
+                                    pos: head,
+                                    angle: [look_yaw, look_pitch],
+                                    forced: false,
+                                };
+                                let old = self.spawn_points.lock().unwrap().insert(uuid, Some(point));
+                                // `setRespawnPosition(.., true)`: сообщение только о новой точке.
+                                if !old.flatten().is_some_and(|o| o.dim == point.dim && o.pos == point.pos) {
+                                    let msg = serde_json::json!({"translate": "block.minecraft.set_spawn"});
+                                    conn.send(&text::system_chat_json(ids.system_chat, &msg.to_string(), false)).await?;
+                                }
+                            }
                             let day = self.day_time.load(Ordering::Relaxed);
-                            if (12_541..23_458).contains(&day)
-                                && !occupied
-                                && self.sleep_player(uuid, head)
-                            {
+                            let weather = self.vars.weather();
+                            let problem = problem.or_else(|| {
+                                (!(12_541..23_458).contains(&day) && !(weather.rain && weather.thunder))
+                                    .then_some(("NOT_POSSIBLE_NOW", "block.minecraft.bed.no_sleep"))
+                            }).or_else(|| {
+                                (login.spawn.game_mode != 1 && self.monster_prevents_rest(uuid, head))
+                                    .then_some(("NOT_SAFE", "block.minecraft.bed.not_safe"))
+                            });
+                            // `PlayerBedEnterEvent`: отмена, или `ALLOW` — спать вопреки ванили.
+                            let reply = self
+                                .plugin_event(Event::BedEnter, uuid, || {
+                                    format!("{} {} {} {}", head[0], head[1], head[2], problem.map_or("OK", |p| p.0))
+                                })
+                                .await;
+                            let (allowed, problem) = match reply.as_deref().map(str::trim) {
+                                Some("c") => (false, None),
+                                Some("a") if !occupied => (true, None),
+                                Some("d") => (false, problem.or(Some(("OTHER_PROBLEM", "")))),
+                                _ => (problem.is_none(), problem),
+                            };
+                            if let Some((_, msg)) = problem.filter(|p| !p.1.is_empty()) {
+                                let msg = serde_json::json!({"translate": msg});
+                                conn.send(&text::system_chat_json(ids.system_chat, &msg.to_string(), true)).await?;
+                            }
+                            if allowed && self.sleep_player(uuid, head) {
                                 let (_, yaw, pitch) = self.player_at(uuid).unwrap_or((me.pos, me.yaw, me.pitch));
                                 let bed_pos = [head[0] as f64 + 0.5, head[1] as f64 + 0.5625, head[2] as f64 + 0.5];
                                 teleport_id += 1;
@@ -33992,6 +34117,15 @@ mod tests {
         }
         assert!(rate.allow(t0 + std::time::Duration::from_secs(8)));
         assert_eq!(rate.buckets.iter().sum::<u32>(), 1);
+    }
+
+    #[test]
+    fn bed_reach_matches_vanilla_box() {
+        // `isReachableBedBlock`: 3 по горизонтали и 2 по вертикали от низа-центра.
+        assert!(super::bed_in_range([3.5, 64.0, 0.5], [0, 64, 0]));
+        assert!(!super::bed_in_range([3.6, 64.0, 0.5], [0, 64, 0]));
+        assert!(super::bed_in_range([0.5, 66.0, 0.5], [0, 64, 0]));
+        assert!(!super::bed_in_range([0.5, 66.1, 0.5], [0, 64, 0]));
     }
 
     #[test]

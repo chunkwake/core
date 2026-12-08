@@ -240,7 +240,8 @@ final class PluginManagerImpl {
             mask |= Bridge.listenBit(Bridge.EVENT_PICKUP_ARROW);
         }
         if (has(org.bukkit.event.inventory.InventoryClickEvent.getHandlerList())
-                || has(org.bukkit.event.inventory.InventoryDragEvent.getHandlerList())) {
+                || has(org.bukkit.event.inventory.InventoryDragEvent.getHandlerList())
+                || has(org.bukkit.event.inventory.CraftItemEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_INVENTORY_CLICK);
         }
         if (has(org.bukkit.event.inventory.InventoryOpenEvent.getHandlerList())) {
@@ -301,6 +302,12 @@ final class PluginManagerImpl {
         }
         if (has(org.bukkit.event.player.PlayerTeleportEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_TELEPORT);
+        }
+        if (has(org.bukkit.event.block.LeavesDecayEvent.getHandlerList())) {
+            mask2 |= Bridge.listenBit2(Bridge.EVENT_LEAVES_DECAY);
+        }
+        if (has(org.bukkit.event.player.PlayerBedEnterEvent.getHandlerList())) {
+            mask2 |= Bridge.listenBit2(Bridge.EVENT_BED_ENTER);
         }
         if (has(org.bukkit.event.entity.ProjectileLaunchEvent.getHandlerList())) {
             mask2 |= Bridge.listenBit2(Bridge.EVENT_PROJECTILE_LAUNCH);

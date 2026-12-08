@@ -608,6 +608,11 @@ pub enum Event {
     /// `ProjectileLaunchEvent` брошенного игроком предмета (второе слово маски):
     /// `ТИП x y z vx vy vz`, строкой ниже стопка → `c` или пусто.
     ProjectileLaunch = 62,
+    /// `PlayerBedEnterEvent`: `x y z РЕЗУЛЬТАТ` (`OK`, `TOO_FAR_AWAY`, `NOT_SAFE`…) →
+    /// `c` (отмена), `a` (`ALLOW`: спать вопреки ванили), `d` (`DENY`) или пусто.
+    BedEnter = 63,
+    /// `LeavesDecayEvent`: `x y z` → `c` или пусто.
+    LeavesDecay = 64,
 }
 
 impl Event {
