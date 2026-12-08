@@ -1449,6 +1449,8 @@ pub struct PlayerSave {
     pub dimension: Option<String>,
     /// `BukkitValues`: PDC плагинов, как у CraftBukkit.
     pub bukkit_values: Option<chunkwake_world::nbt::Compound>,
+    /// `RootVehicle`: транспорт, ушедший с игроком при выходе (`Attach`, `Entity`).
+    pub root_vehicle: Option<chunkwake_world::nbt::Compound>,
     pub stats: Vec<((String, String), i32)>,
     /// Достижения: id → (критерий → время получения).
     pub advancements: Vec<(String, Vec<(String, i64)>)>,
@@ -1522,6 +1524,7 @@ impl PlayerState {
             spawn_angle: [0.0; 2],
             seen_credits: false,
             bukkit_values: None,
+            root_vehicle: None,
             stats: Vec::new(),
             advancements: Vec::new(),
             recipes: Vec::new(),

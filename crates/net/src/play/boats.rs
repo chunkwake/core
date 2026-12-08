@@ -875,39 +875,7 @@ impl PlayPlan {
             .unwrap()
             .values()
             .map(|b| {
-                let mut c = Compound::new();
-                c.insert("id".into(), Tag::String(b.kind.clone()));
-                c.insert(
-                    "Pos".into(),
-                    Tag::List(b.pos.iter().map(|v| Tag::Double(*v)).collect()),
-                );
-                c.insert(
-                    "Motion".into(),
-                    Tag::List(b.vel.iter().map(|v| Tag::Double(*v)).collect()),
-                );
-                c.insert(
-                    "Rotation".into(),
-                    Tag::List(vec![Tag::Float(b.yaw), Tag::Float(0.0)]),
-                );
-                let u = b.uuid.as_u128();
-                c.insert(
-                    "UUID".into(),
-                    Tag::IntArray(
-                        (0..4)
-                            .rev()
-                            .map(|i| (u >> (32 * i)) as u32 as i32)
-                            .collect(),
-                    ),
-                );
-                if let Some(n) = &b.custom_name {
-                    c.insert("CustomName".into(), Tag::String(n.clone()));
-                }
-                if let Some(leash) = &b.leash {
-                    c.insert("leash".into(), crate::leash::to_nbt(leash));
-                }
-                if !b.slots.is_empty() {
-                    c.insert("Items".into(), Tag::List(self.items_nbt(&b.slots)));
-                }
+                let c = self.boat_nbt(b);
                 let chunk = (
                     (b.pos[0].floor() as i32) >> 4,
                     (b.pos[2].floor() as i32) >> 4,
@@ -915,6 +883,89 @@ impl PlayPlan {
                 (chunk, c)
             })
             .collect()
+    }
+
+    /// `PlayerList.remove`: игрок — единственный пассажир лодки, и она уходит
+    /// вместе с ним (`RootVehicle` в его данных, `UNLOADED_WITH_PLAYER`).
+    pub(super) fn stash_root_boat(&self, uuid: Uuid) -> Option<Compound> {
+        let (id, b) = {
+            let mut boats = self.sim().boats.lock().unwrap();
+            let id = boats
+                .iter()
+                .find(|(_, b)| b.riders.len() == 1 && b.riders[0].0 == uuid)
+                .map(|(&id, _)| id)?;
+            (id, boats.remove(&id)?)
+        };
+        self.unlink_rider(uuid);
+        self.hub.remove_tracked(&[id]);
+        self.mark_entity_changed(b.pos);
+        let mut root = Compound::new();
+        root.insert("Attach".into(), uuid_tag(b.uuid));
+        root.insert("Entity".into(), Tag::Compound(self.boat_nbt(&b)));
+        Some(root)
+    }
+
+    /// `PlayerList.placeNewPlayer`: лодка из `RootVehicle` снова в мире, игрок
+    /// в ней (`startRiding(.., force)`, без `VehicleEnterEvent`).
+    pub(super) fn restore_root_boat(&self, uuid: Uuid, entity_id: i32, root: &Compound) -> bool {
+        let Some(c) = root.get("Entity").and_then(Tag::as_compound) else {
+            return false;
+        };
+        let Some(Tag::String(kind)) = c.get("id") else {
+            return false;
+        };
+        if !self.survival.entity_types.contains_key(kind) || !is_boat_item(kind) {
+            return false;
+        }
+        let pos: Vec<f64> = match c.get("Pos").and_then(Tag::as_list) {
+            Some(list) => list
+                .iter()
+                .filter_map(|t| match t {
+                    Tag::Double(v) => Some(*v),
+                    _ => None,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        if pos.len() != 3 || !pos.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let mut b = self.boat_from_nbt(kind, [pos[0], pos[1], pos[2]], c);
+        b.riders.push((uuid, entity_id));
+        let boat_uuid = b.uuid;
+        let id = self.add_boat(b);
+        self.link_rider(uuid, boat_uuid);
+        self.send_passengers(id, &[entity_id]);
+        true
+    }
+
+    /// Поля лодки для `entities/*.mca` и `RootVehicle`.
+    fn boat_nbt(&self, b: &Boat) -> Compound {
+        let mut c = Compound::new();
+        c.insert("id".into(), Tag::String(b.kind.clone()));
+        c.insert(
+            "Pos".into(),
+            Tag::List(b.pos.iter().map(|v| Tag::Double(*v)).collect()),
+        );
+        c.insert(
+            "Motion".into(),
+            Tag::List(b.vel.iter().map(|v| Tag::Double(*v)).collect()),
+        );
+        c.insert(
+            "Rotation".into(),
+            Tag::List(vec![Tag::Float(b.yaw), Tag::Float(0.0)]),
+        );
+        c.insert("UUID".into(), uuid_tag(b.uuid));
+        if let Some(n) = &b.custom_name {
+            c.insert("CustomName".into(), Tag::String(n.clone()));
+        }
+        if let Some(leash) = &b.leash {
+            c.insert("leash".into(), crate::leash::to_nbt(leash));
+        }
+        if !b.slots.is_empty() {
+            c.insert("Items".into(), Tag::List(self.items_nbt(&b.slots)));
+        }
+        c
     }
 
     /// Тик лодок в симулируемых чанках (`AbstractBoat.tick`): статус воды,
@@ -1836,6 +1887,17 @@ fn collide_all(lo: [f64; 3], hi: [f64; 3], mv: [f64; 3], boxes: &[[f64; 6]]) -> 
         done[axis] = collide(l, h, axis, mv[axis], boxes);
     }
     done
+}
+
+/// UUID как `int[4]` (`UUIDUtil.uuidToIntArray`).
+fn uuid_tag(u: Uuid) -> Tag {
+    let u = u.as_u128();
+    Tag::IntArray(
+        (0..4)
+            .rev()
+            .map(|i| (u >> (32 * i)) as u32 as i32)
+            .collect(),
+    )
 }
 
 #[cfg(test)]

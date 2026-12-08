@@ -360,6 +360,9 @@ pub fn to_nbt(s: &PlayerSave, data_version: i32, names: &[String]) -> Compound {
     if let Some(values) = s.bukkit_values.as_ref().filter(|c| !c.is_empty()) {
         root.insert("BukkitValues".into(), Tag::Compound(values.clone()));
     }
+    if let Some(v) = &s.root_vehicle {
+        root.insert("RootVehicle".into(), Tag::Compound(v.clone()));
+    }
     root.insert("recipeBook".into(), recipe_book_nbt(s));
     root
 }
@@ -556,6 +559,7 @@ pub fn from_nbt(root: &Compound, ids: &HashMap<String, i32>) -> Option<PlayerSav
             .and_then(Tag::as_i64)
             .is_some_and(|v| v != 0),
         bukkit_values: root.get("BukkitValues").and_then(Tag::as_compound).cloned(),
+        root_vehicle: root.get("RootVehicle").and_then(Tag::as_compound).cloned(),
         stats: Vec::new(),
         advancements: Vec::new(),
         recipes,
@@ -621,6 +625,10 @@ mod tests {
             spawn_angle: [90.0, 0.0],
             seen_credits: true,
             bukkit_values: Some(Compound::from([("myplugin:coins".into(), Tag::Int(42))])),
+            root_vehicle: Some(Compound::from([(
+                "Attach".into(),
+                Tag::IntArray(vec![1, 2, 3, 4]),
+            )])),
             stats: Vec::new(),
             advancements: Vec::new(),
             recipes: Vec::new(),

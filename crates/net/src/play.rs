@@ -348,6 +348,8 @@ pub struct PlayPlan {
     selected_tab: Mutex<FastMap<Uuid, String>>,
     /// `BukkitValues` игроков: PDC плагинов (`Player.getPersistentDataContainer`).
     bukkit_values: Mutex<FastMap<Uuid, chunkwake_world::nbt::Compound>>,
+    /// `RootVehicle` между выходом и записью / между чтением и входом.
+    root_vehicles: Mutex<FastMap<Uuid, chunkwake_world::nbt::Compound>>,
     /// Статистика по игрокам: (тип, значение) → счётчик.
     stats: Mutex<FastMap<Uuid, PlayerStats>>,
     /// Прогресс достижений по игрокам.
@@ -4513,6 +4515,7 @@ impl PlayPlan {
             seen_credits: Mutex::new(HashSet::new()),
             selected_tab: Mutex::new(FastMap::default()),
             bukkit_values: Mutex::new(FastMap::default()),
+            root_vehicles: Mutex::new(FastMap::default()),
             stats: Mutex::new(FastMap::default()),
             advancement_progress: Mutex::new(FastMap::default()),
             recipe_books: Mutex::new(FastMap::default()),
@@ -8764,6 +8767,7 @@ impl PlayPlan {
             .get(&uuid)
             .map_or(Dimension::Overworld, |p| p.dimension);
         save.dimension = (dim != Dimension::Overworld).then(|| dim.key().to_owned());
+        save.root_vehicle = self.root_vehicles.lock().unwrap().get(&uuid).cloned();
         save.stats = self.collect_stats(uuid);
         save.advancements = self.collect_advancement_progress(uuid);
         let (recipes, highlight, settings) = self.collect_recipe_book(uuid);
@@ -9634,6 +9638,10 @@ impl PlayPlan {
         if let Some(c) = loaded.as_ref().and_then(|s| s.bukkit_values.clone()) {
             self.bukkit_values.lock().unwrap().insert(player.uuid, c);
         }
+        match loaded.as_ref().and_then(|s| s.root_vehicle.clone()) {
+            Some(c) => self.root_vehicles.lock().unwrap().insert(player.uuid, c),
+            None => self.root_vehicles.lock().unwrap().remove(&player.uuid),
+        };
         self.load_stats(
             player.uuid,
             loaded.as_ref().map(|s| s.stats.clone()).unwrap_or_default(),
@@ -9808,8 +9816,24 @@ impl PlayPlan {
         // Срок кулдауна портала без игрока никого не ограничивает (в ванили
         // `portalCooldown` живёт в сущности игрока и не сохраняется).
         self.portal_cooldown.lock().unwrap().remove(&uuid);
+        // `PlayerList.remove`: лодка, где игрок единственный пассажир, уходит
+        // с ним в `RootVehicle` и вернётся при входе.
+        let quit_dim = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .map(|p| p.dimension);
+        if let Some(dim) = quit_dim
+            && !state.vitals.dead
+            && let Some(root) = with_dim(dim, || self.stash_root_boat(uuid))
+        {
+            self.root_vehicles.lock().unwrap().insert(uuid, root);
+        }
         // Немедленно запрашиваем автосохранение, оставляя снимок до подтверждения записи.
         self.snapshot(uuid, &state);
+        self.root_vehicles.lock().unwrap().remove(&uuid);
         if let Some(source) = self.players_source.get() {
             source.schedule_save();
         }
@@ -17810,6 +17834,13 @@ impl PlayPlan {
         let mut in_boat = false;
         // Сидит в вагонетке: её везёт сервер, клиент шлёт только поворот и клавиши.
         let mut in_cart = false;
+        let root = self.root_vehicles.lock().unwrap().remove(&uuid);
+        if let Some(root) = root
+            && !state.vitals.dead
+            && self.restore_root_boat(uuid, me.entity_id, &root)
+        {
+            in_boat = true;
+        }
         // `fallFlyTicks`: тики текущего полёта на элитрах.
         let mut fall_fly_ticks: u32 = 0;
         // Креатив/наблюдатель: клиент шлёт `player_abilities`, пока бит включён элитры нельзя.
@@ -32843,6 +32874,12 @@ impl PlayPlan {
             _ => {}
         }
         self.set_client_loading(me.entry.uuid, Some(i64::MAX));
+        // Paper `removeVehicle` при смерти: `VehicleExitEvent` без отмены.
+        if let Some((kind, id, pos)) = self.boat_of_rider(me.entry.uuid) {
+            self.exit_notice(me.entry.uuid, &kind, id, pos);
+        } else if let Some((id, pos)) = self.cart_of_rider(me.entry.uuid) {
+            self.exit_notice(me.entry.uuid, "minecraft:minecart", id, pos);
+        }
         self.leave_boat(me.entry.uuid, 0.0);
         self.leave_minecart(me.entry.uuid);
         if let Some((pos, _, _)) = self.player_at(me.entry.uuid) {
