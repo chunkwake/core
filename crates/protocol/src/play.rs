@@ -2026,7 +2026,6 @@ pub fn mob_data(
         crate::text::write_component(&mut w, name);
         w.u8(3).var_int(8).bool(true);
     }
-    w.u8(0xff);
     w.buf
 }
 
@@ -2036,7 +2035,6 @@ pub fn mob_flags(id: i32, entity_id: i32, flags: u8) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id).var_int(entity_id);
     w.u8(15).var_int(0).u8(flags);
-    w.u8(0xff);
     w.buf
 }
 
@@ -2195,7 +2193,6 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
             }
         };
     }
-    w.u8(0xff);
     w.buf
 }
 
@@ -2268,7 +2265,7 @@ mod lp_tests {
             i32::from_be_bytes(r.bytes(4).unwrap().try_into().unwrap()),
             0x26FF_0000u32 as i32
         );
-        assert_eq!(r.u8().unwrap(), 0xff);
+        assert!(r.remaining().is_empty());
     }
 
     #[test]
@@ -2282,7 +2279,7 @@ mod lp_tests {
         assert_eq!(r.f32().unwrap(), 1.5);
         assert_eq!(r.f32().unwrap(), -2.0);
         assert_eq!(r.f32().unwrap(), 3.0);
-        assert_eq!(r.u8().unwrap(), 0xff);
+        assert!(r.remaining().is_empty());
     }
 
     #[test]
@@ -2294,7 +2291,7 @@ mod lp_tests {
         assert_eq!(r.u8().unwrap(), 8);
         assert_eq!(r.var_int().unwrap(), 3);
         assert_eq!(r.f32().unwrap(), 2.5);
-        assert_eq!(r.u8().unwrap(), 0xff);
+        assert!(r.remaining().is_empty());
     }
 
     #[test]
@@ -2328,7 +2325,7 @@ mod lp_tests {
             crate::text::read_component(&mut r).unwrap(),
             serde_json::json!({"text": "ok"})
         );
-        assert_eq!(r.u8().unwrap(), 0xff);
+        assert!(r.remaining().is_empty());
     }
 }
 
@@ -2347,7 +2344,7 @@ mod copper_golem_meta_tests {
         assert_eq!(r.var_int().unwrap(), 11);
         assert!(r.bool().unwrap());
         assert_eq!(r.i64().unwrap(), pack_block_pos([1, 2, 3]));
-        assert_eq!(r.u8().unwrap(), 0xff);
+        assert!(r.remaining().is_empty());
     }
 
     /// `CopperGolem`: индекс 16 — `WEATHERING_COPPER_STATE` (38),
@@ -2368,7 +2365,7 @@ mod copper_golem_meta_tests {
         assert_eq!(r.u8().unwrap(), 17);
         assert_eq!(r.var_int().unwrap(), 37);
         assert_eq!(r.var_int().unwrap(), 1);
-        assert_eq!(r.u8().unwrap(), 0xff);
+        assert!(r.remaining().is_empty());
     }
 
     #[test]

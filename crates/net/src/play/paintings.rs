@@ -246,8 +246,7 @@ impl PlayPlan {
             .var_int(p.variant.height)
             .string(&p.variant.asset)
             .bool(false)
-            .bool(false)
-            .u8(0xff);
+            .bool(false);
         out.push(w.buf);
         out
     }
