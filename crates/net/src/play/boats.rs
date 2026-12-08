@@ -782,6 +782,7 @@ impl PlayPlan {
                     );
                 }
                 self.unlink_rider(r.0);
+                self.exit_notice(r.0, &b.kind, id, b.pos);
             }
         }
         for pos in spots {
@@ -1006,6 +1007,7 @@ impl PlayPlan {
                             ));
                         }
                         self.unlink_rider(uuid);
+                        self.exit_notice(uuid, &b.kind, id, b.pos);
                     }
                     packets.push((id, play::set_passengers(self.ids.set_passengers, id, &[])));
                 }
@@ -1101,6 +1103,7 @@ impl PlayPlan {
                             ));
                         }
                         self.unlink_rider(r.0);
+                        self.exit_notice(r.0, &b.kind, id, b.pos);
                     }
                 }
             }

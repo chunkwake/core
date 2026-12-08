@@ -1079,6 +1079,7 @@ impl PlayPlan {
     fn remove_minecart(&self, id: i32, e: MinecartEntry, drops: bool) {
         if let Some((rider, _)) = e.rider {
             self.unlink_rider(rider);
+            self.exit_notice(rider, "minecraft:minecart", id, e.cart.pos);
         }
         if let Some(mob) = e.mob_rider {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -1435,7 +1436,7 @@ impl PlayPlan {
                             // `Minecart`: включённый высаживает.
                             Variant::Plain if on => {
                                 if let Some((rider, _)) = e.rider.take() {
-                                    ejected.push((id, rider));
+                                    ejected.push((id, rider, e.cart.pos));
                                 }
                                 if let Some(mob) = e.mob_rider.take() {
                                     e.mob_rider_uuid = None;
@@ -1562,7 +1563,7 @@ impl PlayPlan {
                 }
                 // Под мир — исчезнуть (`checkBelowWorld`).
                 if e.cart.pos[1] < self.min_y() as f64 - 64.0 {
-                    ejected.push((id, Uuid::nil()));
+                    ejected.push((id, Uuid::nil(), e.cart.pos));
                     continue;
                 }
                 // `ServerEntity.sendChanges`: сдвиг шлётся от квадрата длины
@@ -1588,7 +1589,7 @@ impl PlayPlan {
                     }
                 }
             }
-            for &(id, rider) in &ejected {
+            for &(id, rider, _) in &ejected {
                 if rider.is_nil() {
                     carts.remove(&id);
                 }
@@ -1660,11 +1661,12 @@ impl PlayPlan {
             self.announce_prime(id, pos);
         }
         let mut gone = Vec::new();
-        for (id, rider) in ejected {
+        for (id, rider, pos) in ejected {
             if rider.is_nil() {
                 gone.push(id);
             } else {
                 self.unlink_rider(rider);
+                self.exit_notice(rider, "minecraft:minecart", id, pos);
                 packets.push((id, play::set_passengers(self.ids.set_passengers, id, &[])));
             }
         }

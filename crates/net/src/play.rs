@@ -16570,6 +16570,22 @@ impl PlayPlan {
         .is_some_and(|r| r.trim() == "c")
     }
 
+    /// `VehicleExitEvent` без права отмены, как Paper `removePassenger` с
+    /// `suppressCancellation` и выход из уничтоженного транспорта: лодка
+    /// разбита или утонула, вагонетку сломали или высадил активатор, клиент
+    /// уже сошёл сам. Ответ не ждём (вызывается и под блокировками тика);
+    /// в Java событие уходит, только если `uuid` — игрок в сети.
+    pub(super) fn exit_notice(&self, uuid: Uuid, entity: &str, id: i32, pos: [f64; 3]) {
+        if let Some(h) = self.hooks().filter(|h| h.listens(Event::VehicleExit)) {
+            let ty = entity.trim_start_matches("minecraft:").to_ascii_uppercase();
+            let _ = h.event(
+                Event::VehicleExit,
+                uuid,
+                format!("{ty} {id} {} {} {}", pos[0], pos[1], pos[2]),
+            );
+        }
+    }
+
     /// Шифт на транспорте: `VehicleExitEvent` (отмена — игрок остаётся).
     fn exit_cancelled(&self, uuid: Uuid) -> bool {
         if !self.hooks().is_some_and(|h| h.listens(Event::VehicleExit)) {
@@ -18864,10 +18880,16 @@ impl PlayPlan {
                         // Свою позицию клиент шлёт только пешком: лодки под игроком уже нет.
                         if in_boat && m.pos.is_some() {
                             in_boat = false;
+                            if let Some((kind, id, pos)) = self.boat_of_rider(uuid) {
+                                self.exit_notice(uuid, &kind, id, pos);
+                            }
                             self.leave_boat(uuid, 0.0);
                         }
                         if in_cart && m.pos.is_some() {
                             in_cart = false;
+                            if let Some((id, pos)) = self.cart_of_rider(uuid) {
+                                self.exit_notice(uuid, "minecraft:minecart", id, pos);
+                            }
                             self.leave_minecart(uuid);
                         }
                         // В вагонетке позицию ведёт тик: чанки догоняют её здесь.
