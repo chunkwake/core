@@ -971,6 +971,9 @@ impl PlayPlan {
             }
             self.mark_work();
         }
+        // Сердца крикинга тикают и без живых мобов: именно они поднимают
+        // защитника, когда рядом появляется игрок.
+        self.tick_creaking_hearts();
         if self.sim().mobs.lock().unwrap().is_empty() {
             return;
         }
@@ -1718,12 +1721,16 @@ impl PlayPlan {
                                             ));
                                         }
                                     } else if let Some(state) = state {
-                                        let desired =
-                                            if e.mob.creaking_tearing > 0 || !e.mob.alive() {
-                                                "uprooted"
-                                            } else {
-                                                "active"
-                                            };
+                                        // `updateCreakingState`: с защитником сердце
+                                        // не бывает `uprooted` — только `active`
+                                        // ночью и `dormant` днём.
+                                        let desired = if crate::plants::eyeblossom_open_at(
+                                            self.day_time.load(Ordering::Relaxed),
+                                        ) {
+                                            "awake"
+                                        } else {
+                                            "dormant"
+                                        };
                                         if self
                                             .survival
                                             .placement
@@ -2743,6 +2750,257 @@ impl PlayPlan {
             }
         }
         best.map(|(at, _)| at)
+    }
+
+    /// `CreakingHeartBlockEntity.serverTick`: сердце держит состояние
+    /// `dormant`/`active`/`uprooted` (время суток и брёвна по оси) и в
+    /// `active` поднимает защитника, если игрок в 32 блоках.
+    ///
+    /// В ванили у каждого сердца свой `ticker` (`20 + nextInt(5)`); здесь
+    /// попытки идут общим шагом 20 тиков, а поиск сердец в 32 блоках вокруг
+    /// игроков — раз в 200 тиков (плюс мгновенно по `/setblock`, плагину или
+    /// изменению блока).
+    fn tick_creaking_hearts(&self) {
+        if self.active_dim() != crate::play::Dimension::Overworld {
+            return;
+        }
+        let now = self.game_time.load(Ordering::Relaxed);
+        let dim = self.active_dim();
+        let players: Vec<[f64; 3]> = {
+            let players = self.hub.players.lock().unwrap();
+            players
+                .values()
+                .filter(|p| p.collects && p.dimension == dim)
+                .map(|p| p.pos)
+                .collect()
+        };
+        if players.is_empty() {
+            return;
+        }
+        let scan = {
+            let last = self.sim().creaking_scan.lock().unwrap();
+            *last == 0 || now - *last >= 200
+        };
+        if scan {
+            *self.sim().creaking_scan.lock().unwrap() = now;
+            let mut found = Vec::new();
+            self.with_world(|w| {
+                let mut seen = std::collections::HashSet::new();
+                for player in &players {
+                    let base = [
+                        player[0].floor() as i32,
+                        player[1].floor() as i32,
+                        player[2].floor() as i32,
+                    ];
+                    // Радиус 32: сердце поднимает защитника, пока игрок в
+                    // 32 блоках, а вокруг него ещё есть место для спавна.
+                    for dx in -32..=32 {
+                        for dy in -32..=32 {
+                            for dz in -32..=32 {
+                                let p = [base[0] + dx, base[1] + dy, base[2] + dz];
+                                if !seen.insert(p) {
+                                    continue;
+                                }
+                                if w.block(p).is_some_and(|s| {
+                                    self.state_name(s) == "minecraft:creaking_heart"
+                                }) {
+                                    found.push(p);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            let mut hearts = self.sim().creaking_hearts.lock().unwrap();
+            hearts.retain(|h| {
+                let hp = [
+                    f64::from(h[0]) + 0.5,
+                    f64::from(h[1]) + 0.5,
+                    f64::from(h[2]) + 0.5,
+                ];
+                players.iter().any(|p| mb::dist2(hp, *p) <= 64.0 * 64.0)
+            });
+            hearts.extend(found);
+        }
+        if now.rem_euclid(20) != 0 {
+            return;
+        }
+        let hearts: Vec<[i32; 3]> = {
+            let hearts = self.sim().creaking_hearts.lock().unwrap();
+            hearts
+                .iter()
+                .copied()
+                .filter(|h| {
+                    let hp = [
+                        f64::from(h[0]) + 0.5,
+                        f64::from(h[1]) + 0.5,
+                        f64::from(h[2]) + 0.5,
+                    ];
+                    players.iter().any(|p| mb::dist2(hp, *p) <= 32.0 * 32.0)
+                })
+                .collect()
+        };
+        if hearts.is_empty() {
+            return;
+        }
+        // `gameplay/creaking_active` таймлайна `day`: 12600..23401 — ночь.
+        let awake = crate::plants::eyeblossom_open_at(self.day_time.load(Ordering::Relaxed));
+        let spawning =
+            self.difficulty() != Difficulty::Peaceful && self.vars.flag("spawn_monsters");
+        // Защитник: `(id, дом, позиция, persistenceRequired)`. Днём или
+        // дальше 34 блоков от сердца `removeProtector(null)` рассыпает его.
+        let protectors: Vec<(i32, [i32; 3], [f64; 3], bool)> = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.iter()
+                .filter(|(_, e)| e.mob.species == Species::Creaking && e.mob.alive())
+                .filter_map(|(&id, e)| {
+                    e.mob
+                        .creaking_home
+                        .map(|home| (id, home, e.mob.pos, e.mob.persistent))
+                })
+                .collect()
+        };
+        let protector_homes: std::collections::HashSet<[i32; 3]> =
+            protectors.iter().map(|p| p.1).collect();
+        let mut updates = Vec::new();
+        let mut spawns = Vec::new();
+        let mut gone = Vec::new();
+        self.with_world(|w| {
+            let logs_tag = self.survival.block_tags.get("minecraft:pale_oak_logs");
+            let air = |q: [i32; 3]| {
+                w.block(q)
+                    .is_some_and(|s| self.state_name(s).ends_with(":air"))
+            };
+            let solid = |q: [i32; 3]| {
+                w.block(q).is_some_and(|s| {
+                    self.survival.placement.sturdy(s, 1) && !self.state_name(s).ends_with("_leaves")
+                })
+            };
+            for heart in hearts {
+                let Some(state) = w.block(heart) else {
+                    continue;
+                };
+                if self.state_name(state) != "minecraft:creaking_heart" {
+                    gone.push(heart);
+                    continue;
+                }
+                // `CreakingHeartBlock.hasRequiredLogs`: соседи по оси — брёвна
+                // из `#minecraft:pale_oak_logs` с той же осью.
+                let logs = match self.survival.placement.prop(state, "axis") {
+                    Some(axis) => {
+                        let dirs: [[i32; 3]; 2] = match axis {
+                            "x" => [[-1, 0, 0], [1, 0, 0]],
+                            "y" => [[0, -1, 0], [0, 1, 0]],
+                            _ => [[0, 0, -1], [0, 0, 1]],
+                        };
+                        dirs.iter().all(|o| {
+                            let q = [heart[0] + o[0], heart[1] + o[1], heart[2] + o[2]];
+                            w.block(q).is_some_and(|s| {
+                                logs_tag.is_some_and(|t| t.contains(self.state_name(s)))
+                                    && self.survival.placement.prop(s, "axis") == Some(axis)
+                            })
+                        })
+                    }
+                    None => false,
+                };
+                let protected = protector_homes.contains(&heart);
+                let desired = mb::creaking_heart_state(logs, protected, awake);
+                if self.survival.placement.prop(state, "creaking_heart_state") != Some(desired)
+                    && let Some(next) =
+                        self.survival
+                            .placement
+                            .with_prop(state, "creaking_heart_state", desired)
+                {
+                    updates.push((heart, next));
+                }
+                if !awake || !spawning || protected || !logs {
+                    continue;
+                }
+                // `SpawnUtil.trySpawnMob`: 5 попыток, ±16 XZ, ±8 Y,
+                // `ON_TOP_OF_COLLIDER_NO_LEAVES`.
+                'spot: for _ in 0..5 {
+                    let dx = rand::random::<i32>().rem_euclid(33) - 16;
+                    let dy = rand::random::<i32>().rem_euclid(17) - 8;
+                    let dz = rand::random::<i32>().rem_euclid(33) - 16;
+                    let x = heart[0] + dx;
+                    let y = heart[1] + dy;
+                    let z = heart[2] + dz;
+                    if air([x, y, z]) && air([x, y + 1, z]) && solid([x, y - 1, z]) {
+                        spawns.push((
+                            [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5],
+                            heart,
+                        ));
+                        break 'spot;
+                    }
+                }
+            }
+        });
+        if !gone.is_empty() {
+            let mut hearts = self.sim().creaking_hearts.lock().unwrap();
+            for heart in gone {
+                hearts.remove(&heart);
+            }
+        }
+        for (pos, state) in updates {
+            self.set_block(pos, state);
+        }
+        let mut tears = Vec::new();
+        for &(id, home, pos, persistent) in &protectors {
+            let at = [
+                f64::from(home[0]) + 0.5,
+                f64::from(home[1]) + 0.5,
+                f64::from(home[2]) + 0.5,
+            ];
+            if (!awake && !persistent) || mb::dist2(pos, at) > 34.0 * 34.0 {
+                tears.push(id);
+            }
+        }
+        let mut tear_sounds = Vec::new();
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            for id in tears {
+                if let Some(e) = mobs.get_mut(&id)
+                    && e.mob.creaking_tearing == 0
+                {
+                    e.mob.creaking_tearing = 100;
+                    tear_sounds.push(e.mob.pos);
+                }
+            }
+        }
+        for pos in tear_sounds {
+            self.play_sound(
+                None,
+                "minecraft:entity.creaking.death",
+                crate::sounds::HOSTILE,
+                pos,
+                1.0,
+                1.0,
+            );
+        }
+        for (pos, heart) in spawns {
+            if self
+                .spawn_mob_with(Species::Creaking, pos, 0.0, false, Some("SPAWNER"), |m| {
+                    m.creaking_home = Some(heart)
+                })
+                .is_some()
+            {
+                self.play_sound(
+                    None,
+                    "minecraft:entity.creaking.spawn",
+                    crate::sounds::HOSTILE,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                self.block_sound(
+                    None,
+                    "minecraft:block.creaking_heart.spawn",
+                    heart,
+                    1.0,
+                    1.0,
+                );
+            }
+        }
     }
 
     /// Ближайший блок `minecraft:creaking_heart` в кубе ±8.

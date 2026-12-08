@@ -4224,6 +4224,19 @@ pub fn can_be_patrol_leader(s: Species) -> bool {
     s.is_raider() && !matches!(s, Species::Witch | Species::Ravager)
 }
 
+/// `CreakingHeartBlockEntity.updateCreakingState`: без брёвен и без защитника
+/// сердце `uprooted`; иначе по времени суток `awake`/`dormant`
+/// (`CreakingHeartState.AWAKE` в `blocks.json` — именно `awake`).
+pub fn creaking_heart_state(logs: bool, protected: bool, awake: bool) -> &'static str {
+    if !logs && !protected {
+        "uprooted"
+    } else if awake {
+        "awake"
+    } else {
+        "dormant"
+    }
+}
+
 /// Что `Mob.checkDespawn` знает о мобе снаружи его полей.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DespawnCtx {
@@ -4651,6 +4664,16 @@ mod tests {
         vex_ai_step(&mut m, &mut s);
         assert!(m.discard);
         assert!(m.no_gravity);
+    }
+
+    #[test]
+    fn creaking_heart_state_matches_vanilla() {
+        assert_eq!(creaking_heart_state(false, false, true), "uprooted");
+        assert_eq!(creaking_heart_state(false, false, false), "uprooted");
+        assert_eq!(creaking_heart_state(false, true, true), "awake");
+        assert_eq!(creaking_heart_state(false, true, false), "dormant");
+        assert_eq!(creaking_heart_state(true, false, true), "awake");
+        assert_eq!(creaking_heart_state(true, false, false), "dormant");
     }
 
     #[test]

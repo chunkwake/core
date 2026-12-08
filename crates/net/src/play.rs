@@ -2718,6 +2718,11 @@ pub(crate) struct DimSim {
     campfires: Mutex<FastMap<[i32; 3], crate::campfire::Campfire>>,
     /// Костры из загруженных чанков — подхватит тик.
     pending_campfires: Mutex<Vec<[i32; 3]>>,
+    /// Сердца крикинга у игроков (`CreakingHeartBlockEntity`): позиции,
+    /// найденные при последнем сканировании вокруг игроков.
+    creaking_hearts: Mutex<FastSet<[i32; 3]>>,
+    /// Тик последнего поиска сердец крикинга вокруг игроков.
+    creaking_scan: Mutex<i64>,
     /// Живые мобы по ID сущности.
     mobs: Mutex<FastMap<i32, mobs::MobEntry>>,
     /// Лодки и плоты по ID сущности.
@@ -5146,6 +5151,18 @@ impl PlayPlan {
             self.dim_state().dirty.lock().unwrap().insert(key);
             (old, inserted)
         };
+        // Индекс сердец крикинга: `/setblock` и плагины подхватываются сразу,
+        // не дожидаясь периодического поиска вокруг игроков.
+        let old_heart = self.state_name(old) == "minecraft:creaking_heart";
+        let new_heart = self.state_name(state) == "minecraft:creaking_heart";
+        if old_heart || new_heart {
+            let mut hearts = self.sim().creaking_hearts.lock().unwrap();
+            if new_heart {
+                hearts.insert([x, y, z]);
+            } else {
+                hearts.remove(&[x, y, z]);
+            }
+        }
         // `ServerLevel.sendBlockUpdated`: изменилась форма коллизии — мобы с
         // путём рядом с блоком пересчитают его на ближайшем тике.
         if self.shape_at(Some(old), [x, y, z]) != self.shape_at(Some(state), [x, y, z]) {
@@ -34118,11 +34135,11 @@ mod tests {
         assert_eq!(shelf_analog_signal(&[book, book, book]), 7);
         // `CreakingHeartBlockEntity`: 0 без крикуна/uprooted, иначе по расстоянию.
         assert_eq!(creaking_heart_signal("uprooted", Some(0.0)), 0);
-        assert_eq!(creaking_heart_signal("active", None), 0);
-        assert_eq!(creaking_heart_signal("active", Some(0.0)), 15);
-        assert_eq!(creaking_heart_signal("active", Some(16.0)), 8);
-        assert_eq!(creaking_heart_signal("active", Some(32.0)), 0);
-        assert_eq!(creaking_heart_signal("active", Some(64.0)), 0);
+        assert_eq!(creaking_heart_signal("awake", None), 0);
+        assert_eq!(creaking_heart_signal("awake", Some(0.0)), 15);
+        assert_eq!(creaking_heart_signal("awake", Some(16.0)), 8);
+        assert_eq!(creaking_heart_signal("awake", Some(32.0)), 0);
+        assert_eq!(creaking_heart_signal("awake", Some(64.0)), 0);
     }
 
     /// `TypedEntityData` отделяет тип от данных (`stripId`).
