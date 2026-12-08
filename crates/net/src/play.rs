@@ -10864,7 +10864,7 @@ impl PlayPlan {
 
     /// `ProjectileHitEvent`: `тип x y z` и цель строкой ниже — `B x y z`,
     /// `P uuid`, `M id вид` или `-`. Попадание стрелы или трезубца в
-    /// сущность можно отменить (`Some((id, стрела до шага))`): ответ ждём,
+    /// сущность и брошенного предмета куда угодно можно отменить (`Some((id, стрела до шага))`): ответ ждём,
     /// и отменённые возвращаются вызывающему — стрела летит дальше, как у
     /// Paper. Остальные — уведомление без ожидания.
     fn projectile_hit_events(&self, hits: Vec<ProjectileHit>) -> Vec<(i32, crate::arrows::Arrow)> {
@@ -11099,7 +11099,23 @@ impl PlayPlan {
                             if let Some(target) = target {
                                 let entity_hit =
                                     matches!(hit, ar::Hit::Player(..) | ar::Hit::Mob(..));
-                                let undo = (entity_hit && !a.thrown && !undo_taken)
+                                // Брошенное (снежок, яйцо, жемчуг, зелья, пузырёк
+                                // опыта) — и о блок, и о сущность; стрела — о сущность.
+                                let thrown_hit = a.thrown
+                                    && matches!(
+                                        a.thrown_kind,
+                                        Some(
+                                            ar::ThrownKind::Snowball
+                                                | ar::ThrownKind::Egg
+                                                | ar::ThrownKind::Pearl
+                                                | ar::ThrownKind::Potion
+                                                | ar::ThrownKind::Lingering
+                                                | ar::ThrownKind::Experience
+                                        )
+                                    )
+                                    && (entity_hit || matches!(hit, ar::Hit::Block));
+                                let undo = (((entity_hit && !a.thrown) || thrown_hit)
+                                    && !undo_taken)
                                     .then_some((id, before));
                                 undo_taken |= undo.is_some();
                                 projectile_hits.push((owner, a.entity_name(), a.pos, target, undo));
@@ -11183,7 +11199,7 @@ impl PlayPlan {
                                 landed.push(a.pos);
                                 broken.push((id, false, a.pos));
                                 if let Some(kind) = a.thrown_kind {
-                                    impacts.push((kind, a.owner, a.pos, a.potion_extra, None));
+                                    impacts.push((kind, a.owner, a.pos, a.potion_extra, None, id));
                                 }
                                 gone.push(id);
                             }
@@ -11244,6 +11260,7 @@ impl PlayPlan {
                                             a.pos,
                                             a.potion_extra,
                                             Some(alive_ids[k].0),
+                                            id,
                                         ));
                                     }
                                     gone.push(id);
@@ -11344,6 +11361,8 @@ impl PlayPlan {
                 hurt.retain(|h| !ids.contains(&h.6));
                 hurt_mobs.retain(|h| !ids.contains(&h.7));
                 arrow_effects.retain(|e| !ids.contains(&e.2));
+                broken.retain(|b| !ids.contains(&b.0));
+                impacts.retain(|i| !ids.contains(&i.5));
                 let mut arrows = self.sim().arrows.lock().unwrap();
                 for (id, mut a) in vetoed {
                     a.pos = [
@@ -11351,7 +11370,12 @@ impl PlayPlan {
                         a.pos[1] + a.vel[1],
                         a.pos[2] + a.vel[2],
                     ];
-                    a.vel = [a.vel[0] * 0.99, a.vel[1] * 0.99 - 0.05, a.vel[2] * 0.99];
+                    a.vel = a.vel.map(|v| v * ar::DRAG);
+                    a.vel[1] -= if a.thrown {
+                        ar::THROWN_GRAVITY
+                    } else {
+                        ar::GRAVITY
+                    };
                     a.age += 1;
                     arrows.insert(id, a);
                 }
@@ -11408,7 +11432,7 @@ impl PlayPlan {
                 chunkwake_protocol::inventory::entity_event(self.ids.entity_event, id, event),
             );
         }
-        for (kind, owner, pos, extra, direct_hit) in impacts {
+        for (kind, owner, pos, extra, direct_hit, _) in impacts {
             match kind {
                 ar::ThrownKind::Snowball => {}
                 ar::ThrownKind::Egg => {
