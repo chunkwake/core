@@ -16219,6 +16219,63 @@ impl PlayPlan {
         }
     }
 
+    /// `FoodLevelChangeEvent`: `уровень [предмет]` → `None` при отмене, иначе
+    /// уровень (плагин мог сменить).
+    async fn food_event(&self, uuid: Uuid, level: i32, item: Option<&str>) -> Option<i32> {
+        let reply = self
+            .plugin_event(Event::FoodLevel, uuid, || match item {
+                Some(item) => format!("{level} {item}"),
+                None => level.to_string(),
+            })
+            .await;
+        match reply.as_deref().map(str::trim) {
+            Some("c") => None,
+            Some(r) => Some(r.parse().unwrap_or(level)),
+            None => Some(level),
+        }
+    }
+
+    /// `PlayerItemConsumeEvent` перед тем, как еда или зелье подействуют:
+    /// `стопка HAND|OFF_HAND` → `c` отменяет.
+    async fn consume_cancelled(&self, uuid: Uuid, stack: Slot, slot: usize) -> bool {
+        let hand = if slot == survival::OFFHAND {
+            "OFF_HAND"
+        } else {
+            "HAND"
+        };
+        self.plugin_event(Event::Consume, uuid, || {
+            format!("{hand}\n{}", self.slot_line(stack))
+        })
+        .await
+        .is_some_and(|r| r.trim() == "c")
+    }
+
+    /// `PlayerSwapHandItemsEvent`: `main` пойдёт в основную руку, `off` — во
+    /// вторую. `None` — отмена; иначе итоговые стопки (плагин мог их сменить).
+    async fn swap_hands_event(&self, uuid: Uuid, main: Slot, off: Slot) -> Option<(Slot, Slot)> {
+        let reply = self
+            .plugin_event(Event::SwapHands, uuid, || {
+                format!("{}\n{}", self.slot_line(main), self.slot_line(off))
+            })
+            .await;
+        let Some(reply) = reply else {
+            return Some((main, off));
+        };
+        let mut lines = reply.lines();
+        match lines.next().map(str::trim) {
+            Some("c") => None,
+            Some("i") => {
+                let mut parse = || match lines.next().map(str::trim) {
+                    None | Some("-") => None,
+                    Some(l) => crate::stack_nbt::from_line(l, |n| self.item_id(n)),
+                };
+                let m = parse();
+                Some((m, parse()))
+            }
+            _ => Some((main, off)),
+        }
+    }
+
     /// Инвентари плагинов: `new <размер> chest|hopper|dispenser` → номер,
     /// `get <id>` → строки слотов (`-` — пусто), `set <id> <слот> <стопка|->`.
     fn plugin_inv_request(&self, line: &str) -> String {
@@ -18098,11 +18155,18 @@ impl PlayPlan {
                         let same = state.inv.slots[slot].and_then(|s| self.survival.items.get(s.item as usize))
                             .and_then(|i| i.food) == Some(food);
                         let eaten = state.inv.slots[slot].map(|s| self.item_name(s.item).to_owned());
-                        if same
-                            && (slot == state.inv.held_slot() || slot == survival::OFFHAND)
-                            && state.inv.consume_at(slot)
-                        {
-                            state.vitals.eat(food.nutrition, food.saturation);
+                        let in_hand = slot == state.inv.held_slot() || slot == survival::OFFHAND;
+                        if same && in_hand && self.consume_cancelled(uuid, state.inv.slots[slot], slot).await {
+                            // Paper: отмена — `stopUsingItem` и пересылка предмета и сытости.
+                            self.send_slots(conn, &mut state.inv, &[slot]).await?;
+                            self.send_health(conn, &state.vitals).await?;
+                        } else if same && in_hand && state.inv.consume_at(slot) {
+                            // `FoodData.eat` в Paper: `FoodLevelChangeEvent` с едой; отмена —
+                            // ни еды, ни насыщения, иначе прибавка до выбранного уровня.
+                            let old = state.vitals.food;
+                            if let Some(level) = self.food_event(uuid, old + food.nutrition, eaten.as_deref()).await {
+                                state.vitals.eat(level - old, food.saturation);
+                            }
                             self.send_slots(conn, &mut state.inv, &[slot]).await?;
                             self.send_health(conn, &state.vitals).await?;
                             conn.send(&chunkwake_protocol::inventory::entity_event(ids.entity_event, me.entity_id, chunkwake_protocol::inventory::ENTITY_EVENT_USE_ITEM_COMPLETE)).await?;
@@ -18231,10 +18295,20 @@ impl PlayPlan {
                     if !survival {
                         continue;
                     }
-                    let t = state.vitals.tick(
+                    let food_before = state.vitals.food;
+                    let mut t = state.vitals.tick(
                         Difficulty::from_id(self.survival.difficulty.load(Ordering::Relaxed)),
                         self.vars.flag("natural_health_regeneration"),
                     );
+                    // `FoodData.tick` в Paper: голод от истощения — `FoodLevelChangeEvent`.
+                    if state.vitals.food < food_before {
+                        let level = self.food_event(uuid, state.vitals.food, None).await;
+                        let level = level.unwrap_or(food_before).clamp(0, survival::MAX_FOOD);
+                        if level != state.vitals.food {
+                            state.vitals.food = level;
+                            t.changed = true;
+                        }
+                    }
                     if let Some(d) = t.starve {
                         self.hurt(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d, Cause::Starve).await?;
                     } else if t.changed {
@@ -20369,9 +20443,30 @@ impl PlayPlan {
                                 eating = None;
                                 drinking = None;
                             }
-                            play::SWAP_ITEM_WITH_OFFHAND => {
+                            // `handlePlayerAction`: не у наблюдателя; `PlayerSwapHandItemsEvent`
+                            // (плагин меняет обе руки или отменяет), затем `stopUsingItem` —
+                            // иначе можно было доесть/дострелять уже другим предметом.
+                            play::SWAP_ITEM_WITH_OFFHAND if login.spawn.game_mode != 3 => {
                                 let held = state.inv.held_slot();
-                                state.inv.slots.swap(held, survival::OFFHAND);
+                                let (main, off) = (state.inv.slots[survival::OFFHAND], state.inv.slots[held]);
+                                if let Some((main, off)) = self.swap_hands_event(uuid, main, off).await {
+                                    state.inv.slots[held] = main;
+                                    state.inv.slots[survival::OFFHAND] = off;
+                                    let using = eating.take().is_some()
+                                        | drinking.take().is_some()
+                                        | drawing.take().is_some()
+                                        | trident_use.take().is_some()
+                                        | spear_use.take().is_some()
+                                        | state.vitals.stop_blocking();
+                                    spyglass = None;
+                                    brush_use = None;
+                                    if using {
+                                        self.hub.send(
+                                            None,
+                                            play::entity_meta(ids.set_entity_data, me.entity_id, &[(8, play::Meta::Byte(0))]),
+                                        );
+                                    }
+                                }
                                 self.send_slots(conn, &mut state.inv, &[held, survival::OFFHAND]).await?;
                             }
                             _ => {}
@@ -31187,6 +31282,13 @@ impl PlayPlan {
         let Some(stack) = state.inv.slots[slot] else {
             return Ok(());
         };
+        if self
+            .consume_cancelled(me.entry.uuid, Some(stack), slot)
+            .await
+        {
+            self.send_slots(conn, &mut state.inv, &[slot]).await?;
+            return Ok(());
+        }
         if let Some((feet, _, _)) = self.player_at(me.entry.uuid) {
             self.emit_vibration(feet, "minecraft:drink");
         }
@@ -31384,8 +31486,13 @@ impl PlayPlan {
             survival::Instant::Harm(n) if takes_damage && !v.dead => {
                 self.hurt(conn, me, v, inv, xp, n, Cause::Magic).await?;
             }
+            // `SaturationMobEffect` в Paper: тоже `FoodLevelChangeEvent`.
             survival::Instant::Eat(food, sat) if !v.dead => {
-                v.eat(food, sat);
+                let old = v.food;
+                let Some(level) = self.food_event(me.entry.uuid, old + food, None).await else {
+                    return Ok(());
+                };
+                v.eat(level - old, sat);
                 self.send_health(conn, v).await?;
             }
             _ => {}

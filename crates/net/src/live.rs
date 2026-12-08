@@ -590,6 +590,13 @@ pub enum Event {
     /// `PlayerResourcePackStatusEvent`: `<uuid> <action>`; `action` — ordinal
     /// `ServerboundResourcePackPacket.Action` (0..7), ответ не нужен.
     ResourcePack = 54,
+    /// `PlayerSwapHandItemsEvent`: строки стопок для основной и второй руки
+    /// (`-` — пусто) → `c`, пусто или `i` и две новые строки.
+    SwapHands = 55,
+    /// `PlayerItemConsumeEvent`: `HAND|OFF_HAND` и строка стопки → `c` или пусто.
+    Consume = 56,
+    /// `FoodLevelChangeEvent`: `уровень [предмет]` → `c`, пусто или новый уровень.
+    FoodLevel = 57,
 }
 
 impl Event {

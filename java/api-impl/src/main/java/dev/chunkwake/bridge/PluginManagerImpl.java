@@ -301,6 +301,15 @@ final class PluginManagerImpl {
         if (has(org.bukkit.event.player.PlayerTeleportEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_TELEPORT);
         }
+        if (has(org.bukkit.event.entity.FoodLevelChangeEvent.getHandlerList())) {
+            mask |= Bridge.listenBit(Bridge.EVENT_FOOD_LEVEL);
+        }
+        if (has(org.bukkit.event.player.PlayerItemConsumeEvent.getHandlerList())) {
+            mask |= Bridge.listenBit(Bridge.EVENT_CONSUME);
+        }
+        if (has(org.bukkit.event.player.PlayerSwapHandItemsEvent.getHandlerList())) {
+            mask |= Bridge.listenBit(Bridge.EVENT_SWAP_HANDS);
+        }
         if (has(org.bukkit.event.player.PlayerItemHeldEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_ITEM_HELD);
         }

@@ -168,6 +168,42 @@ final class Events {
                 yield "";
             }
             case Bridge.EVENT_TELEPORT -> teleport(plugins, p, arg);
+            case Bridge.EVENT_FOOD_LEVEL -> {
+                // уровень [предмет]
+                String[] f = arg.trim().split(" ", 2);
+                int level = Integer.parseInt(f[0]);
+                org.bukkit.Material type = f.length > 1 ? org.bukkit.Material.matchMaterial(f[1]) : null;
+                var e = new org.bukkit.event.entity.FoodLevelChangeEvent(p.api, level,
+                        type == null ? null : new ItemStack(type));
+                plugins.callEvent(e);
+                yield e.isCancelled() ? "c" : e.getFoodLevel() != level ? Integer.toString(e.getFoodLevel()) : "";
+            }
+            case Bridge.EVENT_CONSUME -> {
+                // рука, строка стопки
+                String[] f = arg.split("\n", 2);
+                if (f.length < 2 || f[1].equals("-")) {
+                    yield "";
+                }
+                var e = new org.bukkit.event.player.PlayerItemConsumeEvent(p.api, StackImpl.parse(f[1]),
+                        org.bukkit.inventory.EquipmentSlot.valueOf(f[0].trim()));
+                plugins.callEvent(e);
+                yield e.isCancelled() ? "c" : "";
+            }
+            case Bridge.EVENT_SWAP_HANDS -> {
+                // строка основной руки, строка второй (`-` — пусто)
+                String[] f = arg.split("\n", -1);
+                ItemStack main = f.length > 0 && !f[0].equals("-") ? StackImpl.parse(f[0]) : new ItemStack(org.bukkit.Material.AIR);
+                ItemStack off = f.length > 1 && !f[1].equals("-") ? StackImpl.parse(f[1]) : new ItemStack(org.bukkit.Material.AIR);
+                String before = StackImpl.line(main) + "\n" + StackImpl.line(off);
+                var e = new org.bukkit.event.player.PlayerSwapHandItemsEvent(p.api, main, off);
+                plugins.callEvent(e);
+                if (e.isCancelled()) {
+                    yield "c";
+                }
+                String a = StackImpl.line(e.getMainHandItem()), b = StackImpl.line(e.getOffHandItem());
+                String now = a + "\n" + b;
+                yield now.equals(before) ? "" : "i\n" + (a == null ? "-" : a) + "\n" + (b == null ? "-" : b);
+            }
             case Bridge.EVENT_ITEM_HELD -> {
                 String[] f = arg.trim().split(" ");
                 var e = new org.bukkit.event.player.PlayerItemHeldEvent(p.api,
