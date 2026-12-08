@@ -10864,7 +10864,7 @@ impl PlayPlan {
         return_tick_buffer(&self.sim().items_merging, &mut merging);
     }
 
-    /// `ProjectileHitEvent`: `тип x y z` и цель строкой ниже — `B x y z`,
+    /// `ProjectileHitEvent` снаряда игрока или моба: `тип x y z` и цель строкой ниже — `B x y z`,
     /// `P uuid`, `M id вид` или `-`. Попадание снаряда игрока в блок
     /// или сущность можно отменить (`Some((id, стрела до шага))`): ответ ждём,
     /// и отменённые возвращаются вызывающему — стрела летит дальше, как у
@@ -10895,15 +10895,38 @@ impl PlayPlan {
             };
             let ty = name.trim_start_matches("minecraft:").to_ascii_uppercase();
             let arg = format!("{ty} {} {} {}\n{target}", pos[0], pos[1], pos[2]);
+            // Стрелок-моб (скелет, ифрит): мировое событие с `мир id вид` в
+            // первой строке — Java ищет игрока только по UUID.
+            let (who, arg) = if self.player_at(owner).is_some() {
+                (owner, arg)
+            } else {
+                let shooter = self
+                    .sim()
+                    .mobs
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(_, e)| e.mob.uuid == owner.as_u128())
+                    .map(|(&id, e)| (id, e.mob.species.short()));
+                let Some((id, species)) = shooter else {
+                    continue;
+                };
+                let dim = self.active_dim().key();
+                (Uuid::nil(), format!("{dim} {id} {species}\n{arg}"))
+            };
             match undo {
                 Some(undo) => {
-                    let reply = self.sync_player_event(Event::ProjectileHit, owner, || arg);
+                    let reply = if who.is_nil() {
+                        self.sync_event(Event::ProjectileHit, || arg)
+                    } else {
+                        self.sync_player_event(Event::ProjectileHit, who, || arg)
+                    };
                     if reply.as_deref().map(str::trim) == Some("c") {
                         vetoed.push(undo);
                     }
                 }
                 None => {
-                    let _ = h.event(Event::ProjectileHit, owner, arg);
+                    let _ = h.event(Event::ProjectileHit, who, arg);
                 }
             }
         }

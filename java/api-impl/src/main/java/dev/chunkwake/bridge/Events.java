@@ -1015,6 +1015,15 @@ final class Events {
 
     /** {@code ProjectileHitEvent}: `ТИП x y z\nцель` (`B x y z`, `P uuid`, `M id вид`, `-`). */
     private static String projectileHit(PluginManager plugins, PlayerImpl p, String arg) {
+        return projectileHit(plugins, p.api.getWorld(), p.api, arg);
+    }
+
+    /**
+     * {@code ProjectileHitEvent} со стрелком-игроком или мобом (мировое событие
+     * {@link ChunkwakeServer#event}): {@code c} — отменено.
+     */
+    static String projectileHit(PluginManager plugins, World world,
+            org.bukkit.projectiles.ProjectileSource shooter, String arg) {
         String[] lines = arg.split("\n", 2);
         String[] f = lines[0].trim().split(" ");
         org.bukkit.entity.EntityType type;
@@ -1023,7 +1032,7 @@ final class Events {
         } catch (IllegalArgumentException unknown) {
             return "";
         }
-        Location at = new Location(p.api.getWorld(), Double.parseDouble(f[1]), Double.parseDouble(f[2]),
+        Location at = new Location(world, Double.parseDouble(f[1]), Double.parseDouble(f[2]),
                 Double.parseDouble(f[3]));
         Class<? extends org.bukkit.entity.Projectile> iface = switch (type) {
             case SNOWBALL -> org.bukkit.entity.Snowball.class;
@@ -1036,12 +1045,12 @@ final class Events {
             case SPECTRAL_ARROW -> org.bukkit.entity.SpectralArrow.class;
             default -> org.bukkit.entity.Arrow.class;
         };
-        var shot = Stub.of(iface, new ThrownImpl(at, new org.bukkit.util.Vector(), type, p.api, null));
+        var shot = Stub.of(iface, new ThrownImpl(at, new org.bukkit.util.Vector(), type, shooter, null));
         String[] t = lines.length > 1 ? lines[1].trim().split(" ") : new String[] {"-"};
         org.bukkit.entity.Entity entity = null;
         org.bukkit.block.Block block = null;
         switch (t[0]) {
-            case "B" -> block = p.api.getWorld().getBlockAt(Integer.parseInt(t[1]), Integer.parseInt(t[2]),
+            case "B" -> block = world.getBlockAt(Integer.parseInt(t[1]), Integer.parseInt(t[2]),
                     Integer.parseInt(t[3]));
             case "P" -> entity = org.bukkit.Bukkit.getPlayer(UUID.fromString(t[1]));
             case "M" -> entity = MobImpl.of(Integer.parseInt(t[1]), t[2]);
@@ -1134,7 +1143,7 @@ final class Events {
 
     /** Снаряд в момент броска. */
     record ThrownImpl(Location location, org.bukkit.util.Vector velocity, org.bukkit.entity.EntityType type,
-            org.bukkit.entity.Player shooter, ItemStack item) {
+            org.bukkit.projectiles.ProjectileSource shooter, ItemStack item) {
         public Location getLocation() { return location.clone(); }
         public World getWorld() { return location.getWorld(); }
         public org.bukkit.util.Vector getVelocity() { return velocity.clone(); }

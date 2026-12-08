@@ -852,6 +852,19 @@ final class ChunkwakeServer {
             api.getPluginManager().callEvent(e);
             return e.isCancelled() ? "c" : "";
         }
+        if (kind == Bridge.EVENT_PROJECTILE_HIT && id.getMostSignificantBits() == 0
+                && id.getLeastSignificantBits() == 0) {
+            // Снаряд моба: первая строка `мир id вид` стрелка, дальше — как у игрока.
+            String[] parts = arg.split("\n", 2);
+            String[] s = parts[0].trim().split(" ");
+            if (s.length < 3 || parts.length < 2) {
+                return "";
+            }
+            WorldImpl w = world(s[0]);
+            var shooter = MobImpl.of(Integer.parseInt(s[1]), s[2]);
+            return Events.projectileHit(api.getPluginManager(), (w != null ? w : overworld).api,
+                    shooter instanceof org.bukkit.projectiles.ProjectileSource src ? src : null, parts[1]);
+        }
         if (kind == Bridge.EVENT_ENTITY_TARGET) {
             // Строка на смену цели: `id вид ЦЕЛЬ` (`P uuid`, `M id вид`, `-`).
             String[] lines = arg.split("\n", -1);

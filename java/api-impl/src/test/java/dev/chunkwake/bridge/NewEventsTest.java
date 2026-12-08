@@ -159,6 +159,18 @@ class NewEventsTest {
     }
 
     @Test
+    void mobProjectileHitHasMobShooter() {
+        Bridge.server = server;
+        on(org.bukkit.event.entity.ProjectileHitEvent.class,
+                org.bukkit.event.entity.ProjectileHitEvent.getHandlerList(), e -> {
+                    assertInstanceOf(org.bukkit.entity.Skeleton.class, e.getEntity().getShooter());
+                    e.setCancelled(true);
+                });
+        assertEquals("c", server.event(Bridge.EVENT_PROJECTILE_HIT, new UUID(0, 0),
+                "minecraft:overworld 9 skeleton\nARROW 1.5 64.5 1.5\n-"));
+    }
+
+    @Test
     void portalEventChangesSearchAndCreation() {
         String arg = "NETHER_PORTAL 8 64 8 0 0 1 64 1 0 0 minecraft:overworld minecraft:overworld 16";
         on(org.bukkit.event.player.PlayerTeleportEvent.class,
