@@ -195,6 +195,30 @@ pub const POSE_LONG_JUMPING: u8 = 6;
 pub const POSE_SLIDING: u8 = 15;
 pub const POSE_SHOOTING: u8 = 16;
 pub const POSE_INHALING: u8 = 17;
+
+/// `Armadillo.ArmadilloState`: `idle`, `rolling`, `scared`, `unrolling`.
+pub const ARMADILLO_IDLE: u8 = 0;
+pub const ARMADILLO_ROLLING: u8 = 1;
+pub const ARMADILLO_SCARED: u8 = 2;
+pub const ARMADILLO_UNROLLING: u8 = 3;
+
+pub fn armadillo_state_name(state: u8) -> &'static str {
+    match state {
+        ARMADILLO_ROLLING => "rolling",
+        ARMADILLO_SCARED => "scared",
+        ARMADILLO_UNROLLING => "unrolling",
+        _ => "idle",
+    }
+}
+
+pub fn armadillo_state_from_name(name: &str) -> u8 {
+    match name {
+        "rolling" => ARMADILLO_ROLLING,
+        "scared" => ARMADILLO_SCARED,
+        "unrolling" => ARMADILLO_UNROLLING,
+        _ => ARMADILLO_IDLE,
+    }
+}
 /// `MobCategory.despawnDistance` и `noDespawnDistance`.
 pub const DESPAWN_DISTANCE: f64 = 128.0;
 pub const NO_DESPAWN_DISTANCE: f64 = 32.0;
@@ -376,6 +400,7 @@ pub enum Species {
     Mooshroom,
     Rabbit,
     PolarBear,
+    Armadillo,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -448,7 +473,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 66] = [
+const BUILTIN: [SpeciesInfo; 67] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1389,6 +1414,21 @@ const BUILTIN: [SpeciesInfo; 66] = [
             "minecraft:entities/polar_bear",
         )
     },
+    // `Armadillo`: 12 HP, 0.7×0.65, сворачивается в шар; scute сбрасывается
+    // раз в 5–10 минут, детёныш — 0.6 масштаба.
+    SpeciesInfo {
+        size: (0.7, 0.65),
+        eye_height: 0.26,
+        max_health: 12.0,
+        speed: 0.14,
+        panic_speed: 1.25,
+        tempt_speed: 1.0,
+        ..base(
+            "minecraft:armadillo",
+            "minecraft:entity.armadillo",
+            "minecraft:entities/armadillo",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1428,7 +1468,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 66] = [
+    pub const ALL: [Species; 67] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1495,6 +1535,7 @@ impl Species {
         Species::Mooshroom,
         Species::Rabbit,
         Species::PolarBear,
+        Species::Armadillo,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1574,6 +1615,7 @@ impl Species {
                 | Species::Mooshroom
                 | Species::Rabbit
                 | Species::PolarBear
+                | Species::Armadillo
         )
     }
 
@@ -1673,6 +1715,7 @@ impl Species {
             Species::Hoglin => item == "crimson_fungus",
             Species::Rabbit => matches!(item, "carrot" | "golden_carrot" | "dandelion"),
             Species::PolarBear => matches!(item, "cod" | "salmon"),
+            Species::Armadillo => item == "spider_eye",
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -1934,6 +1977,10 @@ pub struct Mob {
     pub rabbit_jump_delay: i32,
     /// `PolarBear`: цель взята защитой детёныша, а не за обиду.
     pub polar_bear_guard: bool,
+    /// `Armadillo`: состояние шара, тики в нём и таймер сброса scute.
+    pub armadillo_state: u8,
+    pub armadillo_state_time: i32,
+    pub armadillo_scute_time: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2118,6 +2165,9 @@ impl Mob {
             breeze_sound_tick: 0,
             rabbit_jump_delay: 0,
             polar_bear_guard: false,
+            armadillo_state: ARMADILLO_IDLE,
+            armadillo_state_time: 0,
+            armadillo_scute_time: 6000 + (rand::random::<u32>() % 6000) as i32,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -2273,7 +2323,13 @@ impl Mob {
             return (w * k, h * k);
         }
         if self.is_baby() {
-            (w * 0.5, h * 0.5)
+            // `Armadillo.BABY_SCALE` — 0.6, у остальных `AgeableMob` — 0.5.
+            let k = if self.species == Species::Armadillo {
+                0.6
+            } else {
+                0.5
+            };
+            (w * k, h * k)
         } else if self.species == Species::Shulker && self.shulker_attach == 0 {
             // `Shulker.getDefaultDimensions`: у крепления DOWN рамка растёт
             // вверх на `1 + currentPeekAmount`.
@@ -2506,6 +2562,8 @@ pub struct Prey {
     pub swimming: bool,
     /// `PiglinAi.isWearingSafeArmor`: на игроке есть золотая броня.
     pub gold: bool,
+    /// `Player.isSprinting`: спринт (броненосец пугается).
+    pub sprinting: bool,
 }
 
 /// Номер предмета `minecraft:crossbow` в реестре сервера (`-1` — неизвестен):
@@ -3614,9 +3672,98 @@ fn wither_ai_step(m: &mut Mob, s: &mut Senses) {
     }
 }
 
+/// `Armadillo`: сброс scute по таймеру и состояния
+/// `IDLE`/`ROLLING`/`SCARED`/`UNROLLING`. Возвращает `true`, когда движение
+/// и обычные цели в этот тик запрещены.
+fn armadillo_ai_step(m: &mut Mob, s: &Senses) -> bool {
+    if m.armadillo_scute_time > 0 {
+        m.armadillo_scute_time -= 1;
+    }
+    if m.armadillo_scute_time == 0 {
+        m.armadillo_scute_time = 6000 + (rand::random::<u32>() % 6000) as i32;
+        if !m.no_ai {
+            m.out.push(goals::Out::ArmadilloScute);
+        }
+    }
+    if m.armadillo_state != ARMADILLO_IDLE {
+        m.armadillo_state_time = m.armadillo_state_time.saturating_add(1);
+    }
+    // `Armadillo.isScaredBy`: игрок в рамке +7/±2, спринт или недавний
+    // обидчик; бегущий игрок пугает и без урона.
+    let hurt_recent = m
+        .last_hurt_by
+        .is_some_and(|(_, t)| m.tick_count.wrapping_sub(t) <= 80);
+    let threat = hurt_recent
+        || s.prey.iter().any(|p| {
+            let dx = (p.pos[0] - m.pos[0]).abs();
+            let dy = (p.pos[1] - m.pos[1]).abs();
+            let dz = (p.pos[2] - m.pos[2]).abs();
+            dx <= 7.7
+                && dy <= 2.7
+                && dz <= 7.7
+                && (p.sprinting
+                    || m.last_hurt_by
+                        .is_some_and(|(attacker, _)| attacker == p.uuid))
+        });
+    let can_stay = !m.panicking() && !m.in_water && !m.no_ai;
+    match m.armadillo_state {
+        ARMADILLO_IDLE if threat && can_stay => {
+            // `rollUp`: остановиться, сбросить любовь, звук и ROLLING.
+            m.love = 0;
+            m.armadillo_state = ARMADILLO_ROLLING;
+            m.armadillo_state_time = 0;
+            m.out.push(goals::Out::ArmadilloSound(
+                "minecraft:entity.armadillo.roll",
+            ));
+        }
+        ARMADILLO_ROLLING if m.armadillo_state_time > 10 => {
+            m.armadillo_state = ARMADILLO_SCARED;
+            m.armadillo_state_time = 0;
+            if m.on_ground {
+                m.out.push(goals::Out::ArmadilloSound(
+                    "minecraft:entity.armadillo.land",
+                ));
+            }
+        }
+        ARMADILLO_SCARED if !threat => {
+            m.armadillo_state = ARMADILLO_UNROLLING;
+            m.armadillo_state_time = 0;
+            m.out.push(goals::Out::ArmadilloSound(
+                "minecraft:entity.armadillo.unroll_start",
+            ));
+        }
+        ARMADILLO_UNROLLING if threat => {
+            m.armadillo_state = ARMADILLO_SCARED;
+            m.armadillo_state_time = 0;
+        }
+        ARMADILLO_UNROLLING if m.armadillo_state_time > 30 => {
+            m.armadillo_state = ARMADILLO_IDLE;
+            m.armadillo_state_time = 0;
+            m.out.push(goals::Out::ArmadilloSound(
+                "minecraft:entity.armadillo.unroll_finish",
+            ));
+        }
+        _ => {}
+    }
+    if m.armadillo_state != ARMADILLO_IDLE {
+        // `stopInPlace`: пока свёрнут, не идёт и не прыгает.
+        m.nav.stop();
+        m.move_ctl.op = path::MoveOp::Wait;
+        m.zza = 0.0;
+        m.xxa = 0.0;
+        m.jump = false;
+        true
+    } else {
+        false
+    }
+}
+
 fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     // `Mob.isEffectiveAi`: без целей, навигации и LookControl.
     if m.no_ai {
+        return;
+    }
+    if m.species == Species::Armadillo && armadillo_ai_step(m, s) {
         return;
     }
     // `Wolf` в позе сидения (`isOrderedToSit`): цели и навигация стоят.
@@ -4164,9 +4311,13 @@ pub fn axolotl_plays_dead(first: u8, second: u8, amount: f32, health: f32) -> bo
     first.is_multiple_of(3) && f32::from(second % 3) < amount && amount < health
 }
 
-pub fn hurt(m: &mut Mob, amount: f32, src: Source, knockback_power: f64) -> Option<bool> {
+pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> Option<bool> {
     if !m.alive() {
         return None;
+    }
+    // `Armadillo.hurtServer`: в шаре урон `(amount − 1) / 2`.
+    if m.species == Species::Armadillo && m.armadillo_state != ARMADILLO_IDLE {
+        amount = ((amount - 1.0) / 2.0).max(0.0);
     }
     // `EnderDragon.hurt`: в фазе `DYING` урон не проходит.
     if m.species == Species::EnderDragon && m.dragon_phase == DRAGON_DYING {
@@ -4833,6 +4984,18 @@ mod tests {
     }
 
     #[test]
+    fn armadillo_state_reduces_damage_and_eats_spider_eye() {
+        assert!(Species::Armadillo.is_food("minecraft:spider_eye"));
+        assert!(!Species::Armadillo.is_food("minecraft:wheat"));
+        let mut m = Mob::new(Species::Armadillo, [0.5, 64.0, 0.5], 1);
+        m.health = 12.0;
+        m.armadillo_state = ARMADILLO_SCARED;
+        hurt(&mut m, 10.0, Source::default(), 0.0);
+        // `(10 − 1) / 2 = 4.5`.
+        assert!((m.health - 7.5).abs() < 1e-6, "{}", m.health);
+    }
+
+    #[test]
     fn breeze_pose_matches_vanilla_slide_conditions() {
         // `Slide.checkExtraStartConditions`: на земле и не в воде.
         assert_eq!(breeze_pose(false, false, false), POSE_LONG_JUMPING);
@@ -5045,6 +5208,7 @@ mod tests {
             pos: [0.5, 70.0, 5.5],
             swimming: false,
             gold: false,
+            sprinting: false,
         }];
         // Детерминированный `RandomSource` (LCG), чтобы расписание фаз
         // охватило и посадку, и атаку.
@@ -5333,12 +5497,14 @@ mod tests {
                 pos: [8.5, 64.0, 8.5],
                 swimming: false,
                 gold: false,
+                sprinting: false,
             },
             Prey {
                 uuid: 8,
                 pos: [9.5, 64.0, 8.5],
                 swimming: false,
                 gold: false,
+                sprinting: false,
             },
         ];
         let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -5832,6 +5998,7 @@ mod tests {
             pos: at,
             swimming: false,
             gold: false,
+            sprinting: false,
         }];
         let players = prey;
         // 0.05: выбор цели (< 0.1) проходит, прогулка (< 1/120) — нет.
@@ -5899,6 +6066,7 @@ mod tests {
             pos: at,
             swimming: false,
             gold: false,
+            sprinting: false,
         }];
         let players = prey;
         let mut rnd = || 0.05;
@@ -6001,6 +6169,7 @@ mod tests {
             pos: at,
             swimming: false,
             gold: false,
+            sprinting: false,
         }];
         let players = prey;
         let mut rnd = || 0.05;
@@ -6131,6 +6300,7 @@ mod tests {
             pos: [20.5, 64.0, 0.5],
             swimming: false,
             gold: false,
+            sprinting: false,
         }];
         let visible = std::cell::Cell::new(true);
         let sight = |_: [f64; 3], _: [f64; 3]| visible.get();
@@ -6180,6 +6350,7 @@ mod tests {
             pos: [10.5, 64.0, 0.5],
             swimming: false,
             gold: false,
+            sprinting: false,
         };
         for (prey, want) in [(vec![player], Some(7)), (vec![], None)] {
             let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
@@ -6960,6 +7131,7 @@ mod tests {
             pos: [0.5, 64.5, 0.5],
             swimming: false,
             gold: false,
+            sprinting: false,
         }];
         let mut rnd = || 0.5;
         let mut s = Senses {
@@ -7147,12 +7319,14 @@ mod tests {
             pos: [2.5, 64.0, 0.5],
             swimming: true,
             gold: false,
+            sprinting: false,
         }];
         let walker = [Prey {
             uuid: 8,
             pos: [2.5, 64.0, 0.5],
             swimming: false,
             gold: false,
+            sprinting: false,
         }];
         let mut rnd = || 0.5;
         let mut s = Senses {
@@ -7391,6 +7565,7 @@ mod tests {
             pos: at,
             swimming: false,
             gold,
+            sprinting: false,
         }];
         let mut s = Senses {
             players: &prey,
@@ -7674,6 +7849,7 @@ mod tests {
             pos: [3.5, 64.0, 0.5],
             swimming: false,
             gold: false,
+            sprinting: false,
         }];
         let mut rnd = || 0.0;
         let mut s = Senses {
@@ -7823,6 +7999,7 @@ mod tests {
             pos: [3.5, 66.0, 0.5],
             swimming: false,
             gold: false,
+            sprinting: false,
         }];
         let mut rnd = || 0.5;
         let mut s = Senses {

@@ -74,6 +74,10 @@ pub enum Out {
     BreezeJumpTrail,
     /// `Breeze.playWhirlSound`: `entity.breeze.whirl` раз в 1..=80 тиков.
     BreezeWhirl,
+    /// `Armadillo`: звук (`roll`, `land`, `unroll_start`, `unroll_finish`).
+    ArmadilloSound(&'static str),
+    /// `Armadillo.customServerAiStep`: сброс `armadillo_scute`.
+    ArmadilloScute,
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.

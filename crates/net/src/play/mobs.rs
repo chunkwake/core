@@ -144,6 +144,8 @@ struct MobMeta {
     pose: u8,
     /// `PolarBear.DATA_STANDING_ID`: встаёт на задние лапы с целью.
     polar_bear_standing: bool,
+    /// `Armadillo.ARMADILLO_STATE`.
+    armadillo_state: u8,
 }
 
 impl Default for MobMeta {
@@ -176,6 +178,7 @@ impl Default for MobMeta {
             sheared: false,
             pose: 0,
             polar_bear_standing: false,
+            armadillo_state: crate::mobs::ARMADILLO_IDLE,
         }
     }
 }
@@ -209,6 +212,7 @@ impl MobMeta {
             sheared: m.sheared,
             pose: m.pose,
             polar_bear_standing: m.target.is_some(),
+            armadillo_state: m.armadillo_state,
         }
     }
 
@@ -310,6 +314,11 @@ impl MobMeta {
                 if old.is_none_or(|m| m.polar_bear_standing != self.polar_bear_standing) =>
             {
                 out.push((18, Meta::Bool(self.polar_bear_standing)));
+            }
+            // `Armadillo.ARMADILLO_STATE`: 18 после полей `AgeableMob` (16–17),
+            // сериализатор 36 (`EntityDataSerializers.ARMADILLO_STATE`).
+            Species::Armadillo if old.is_none_or(|m| m.armadillo_state != self.armadillo_state) => {
+                out.push((18, Meta::ArmadilloState(self.armadillo_state)));
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
             Species::Creaking => {
@@ -1038,6 +1047,7 @@ impl PlayPlan {
                             pos: p.pos,
                             swimming,
                             gold,
+                            sprinting: l.is_some_and(|l| l.sprinting),
                         });
                     }
                     let held = l.map_or([None, None], |l| {
@@ -1079,6 +1089,7 @@ impl PlayPlan {
                 pos: h.0,
                 swimming: h.3,
                 gold: false,
+                sprinting: false,
             })
             .collect();
         let lookers: Vec<(u128, [f64; 3], f32, f32)> =
@@ -1229,6 +1240,7 @@ impl PlayPlan {
                         pos: e.mob.pos,
                         swimming,
                         gold: false,
+                        sprinting: false,
                     })
                     .collect()
             };
@@ -1248,6 +1260,7 @@ impl PlayPlan {
                     pos,
                     swimming: false,
                     gold: false,
+                    sprinting: false,
                 }));
                 list
             } else {
@@ -1687,7 +1700,9 @@ impl PlayPlan {
                                     &zoglin_prey[..]
                                 } else if species == Species::PiglinBrute {
                                     &brute_prey[..]
-                                } else if monster || species == Species::PolarBear {
+                                } else if monster
+                                    || matches!(species, Species::PolarBear | Species::Armadillo)
+                                {
                                     &prey[..]
                                 } else {
                                     &[]
@@ -3946,6 +3961,17 @@ impl PlayPlan {
         if let Some(Tag::Byte(no_gravity)) = nbt.get("NoGravity") {
             m.no_gravity = *no_gravity != 0;
         }
+        if m.species == Species::Armadillo {
+            if let Some(Tag::String(state)) = nbt.get("state") {
+                m.armadillo_state = crate::mobs::armadillo_state_from_name(state);
+            }
+            if let Some(time) = nbt
+                .get("scute_time")
+                .and_then(crate::play::commands::snbt::number)
+            {
+                m.armadillo_scute_time = time as i32;
+            }
+        }
         if m.species == Species::Bee
             && let Some(anger) = nbt
                 .get("AngerTime")
@@ -5765,6 +5791,8 @@ impl PlayPlan {
             MooshroomStew([f64; 3]),
             /// `MushroomCow.shear`: снять грибы и превратить в корову.
             MooshroomShear([f64; 3]),
+            /// `Armadillo.brushOffScute`: щётка снимает scute.
+            Brush([f64; 3]),
         }
         let act = {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -5803,6 +5831,8 @@ impl PlayPlan {
             } else if m.species == Species::Mooshroom && !m.is_baby() && name == "minecraft:shears"
             {
                 Act::MooshroomShear(m.pos)
+            } else if m.species == Species::Armadillo && !m.is_baby() && name == "minecraft:brush" {
+                Act::Brush(m.pos)
             } else if name == "minecraft:shears"
                 && m.species == Species::Sheep
                 && !m.sheared
@@ -6260,6 +6290,43 @@ impl PlayPlan {
                 if !creative {
                     let mut s = stack;
                     inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
+                }
+            }
+            Act::Brush(pos) => {
+                self.play_sound(
+                    None,
+                    "minecraft:entity.armadillo.brush",
+                    crate::sounds::PLAYERS,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                if let Some(scute) = self.item_id("minecraft:armadillo_scute") {
+                    let vel = [
+                        (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                        rand::random::<f64>() * 0.05,
+                        (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                    ];
+                    self.drop_item(
+                        [pos[0], pos[1] + 0.5, pos[2]],
+                        vel,
+                        Stack::new(scute, 1),
+                        items::BLOCK_DELAY,
+                    );
+                }
+                if !creative {
+                    let max = self.item_max_damage(stack.item);
+                    let unbreaking = chunkwake_protocol::components::stack_level(
+                        stack.extra,
+                        "minecraft:unbreaking",
+                    );
+                    let mut s = stack;
+                    if unbreaking == 0
+                        || rand::random::<u32>().is_multiple_of(unbreaking as u32 + 1)
+                    {
+                        s.damage += 16;
+                    }
+                    inv.slots[slot] = (max > 0 && s.damage < max).then_some(s);
                 }
             }
             Act::Milk(pos) => {
@@ -6757,6 +6824,41 @@ impl PlayPlan {
                 Out::BreezeJumpTrail => self.breeze_jump_trail(id),
                 // `Breeze.playWhirlSound`: звук вихря раз в 1..=80 тиков.
                 Out::BreezeWhirl => self.breeze_whirl(id),
+                // `Armadillo`: звуки roll/land/unroll_*.
+                Out::ArmadilloSound(name) => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        self.play_sound(None, name, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
+                    }
+                }
+                // `Armadillo.customServerAiStep`: подарок из `armadillo_shed`.
+                Out::ArmadilloScute => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos
+                        && let Some(scute) = self.item_id("minecraft:armadillo_scute")
+                    {
+                        let vel = [
+                            (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                            rand::random::<f64>() * 0.05,
+                            (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                        ];
+                        self.drop_item(
+                            [pos[0], pos[1] + 0.5, pos[2]],
+                            vel,
+                            Stack::new(scute, 1),
+                            items::BLOCK_DELAY,
+                        );
+                        let pitch = 1.0 + (rand::random::<f32>() - rand::random::<f32>()) * 0.2;
+                        self.play_sound(
+                            None,
+                            "minecraft:entity.armadillo.scute_drop",
+                            crate::sounds::NEUTRAL,
+                            pos,
+                            1.0,
+                            pitch,
+                        );
+                    }
+                }
                 Out::GuardianTarget { target } => {
                     self.mob_guardian_target(id, target.map(Uuid::from_u128))
                 }
@@ -7309,6 +7411,13 @@ pub(super) fn mob_to_nbt(
                 c.insert("home_pos".into(), Tag::IntArray(home.to_vec()));
             }
         }
+        Species::Armadillo => {
+            c.insert(
+                "state".into(),
+                Tag::String(crate::mobs::armadillo_state_name(m.armadillo_state).into()),
+            );
+            c.insert("scute_time".into(), Tag::Int(m.armadillo_scute_time));
+        }
         _ => {}
     }
     if !m.effects.is_empty() {
@@ -7404,6 +7513,14 @@ pub(super) fn mob_from_nbt(
         && a.len() == 3
     {
         m.creaking_home = Some([a[0], a[1], a[2]]);
+    }
+    if species == Species::Armadillo {
+        if let Some(Tag::String(state)) = c.get("state") {
+            m.armadillo_state = crate::mobs::armadillo_state_from_name(state);
+        }
+        if let Some(time) = int("scute_time") {
+            m.armadillo_scute_time = time;
+        }
     }
     // `ConversionTracker.readAdditionalSaveData`: беда по умолчанию 0,
     // превращение — −1 (не идёт).
@@ -10094,6 +10211,24 @@ mod tests {
         assert_eq!(
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(18, play::Meta::Bool(true))]
+        );
+    }
+
+    #[test]
+    fn armadillo_state_is_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Armadillo, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.armadillo_state = crate::mobs::ARMADILLO_SCARED;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(
+                18,
+                play::Meta::ArmadilloState(crate::mobs::ARMADILLO_SCARED)
+            )]
         );
     }
 

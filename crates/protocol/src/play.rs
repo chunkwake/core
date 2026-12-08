@@ -2071,6 +2071,8 @@ pub enum Meta {
     GolemState(i32),
     /// `EntityDataSerializers.WEATHERING_COPPER_STATE` (id 38): VarInt.
     WeatheringState(i32),
+    /// `EntityDataSerializers.ARMADILLO_STATE` (id 36): VarInt.
+    ArmadilloState(u8),
     /// `EntityDataSerializers.OPTIONAL_BLOCK_POS` (id 11): флаг + позиция.
     OptBlockPos(Option<[i32; 3]>),
     /// `EntityDataSerializers.OPTIONAL_BLOCK_STATE` (id 15): флаг + ID состояния.
@@ -2152,6 +2154,9 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
             }
             Meta::WeatheringState(v) => {
                 w.u8(*i).var_int(38).var_int(*v);
+            }
+            Meta::ArmadilloState(v) => {
+                w.u8(*i).var_int(36).var_int(i32::from(*v));
             }
             Meta::OptBlockPos(pos) => {
                 w.u8(*i).var_int(11);
