@@ -238,7 +238,8 @@ final class PluginManagerImpl {
         if (has(org.bukkit.event.player.PlayerPickupArrowEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_PICKUP_ARROW);
         }
-        if (has(org.bukkit.event.inventory.InventoryClickEvent.getHandlerList())) {
+        if (has(org.bukkit.event.inventory.InventoryClickEvent.getHandlerList())
+                || has(org.bukkit.event.inventory.InventoryDragEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_INVENTORY_CLICK);
         }
         if (has(org.bukkit.event.inventory.InventoryOpenEvent.getHandlerList())) {

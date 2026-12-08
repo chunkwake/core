@@ -386,13 +386,7 @@ impl PlayPlan {
 
     /// `isWithinBlockInteractionRange(pos, 4.0)`: дальность руки + 4.
     fn sign_in_range(&self, uuid: Uuid, pos: [i32; 3], extra: f64) -> bool {
-        let creative = self
-            .live
-            .lock()
-            .unwrap()
-            .get(&uuid)
-            .is_some_and(|l| l.game_mode == 1);
-        let reach = if creative { 5.0 } else { 4.5 };
+        let reach = self.block_interaction_range(uuid);
         self.player_at(uuid)
             .is_some_and(|(p, _, _)| block_reach(eye_of(p), pos, reach + extra))
     }

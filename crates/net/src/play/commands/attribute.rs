@@ -41,10 +41,30 @@ struct Bounds {
 impl PlayPlan {
     /// Дальность взаимодействия с сущностью для `isWithinEntityInteractionRange`.
     pub(crate) fn entity_interaction_range(&self, uuid: Uuid) -> f64 {
-        let name = "minecraft:entity_interaction_range";
-        let bounds = registry_bounds(name).expect("vanilla entity interaction range");
+        self.interaction_range(uuid, "minecraft:entity_interaction_range", 2.0)
+    }
+
+    /// `Player.blockInteractionRange`: атрибут с модификатором творческого
+    /// режима `creative_mode_block_range` (+0.5).
+    pub(crate) fn block_interaction_range(&self, uuid: Uuid) -> f64 {
+        self.interaction_range(uuid, "minecraft:block_interaction_range", 0.5)
+    }
+
+    /// `ServerPlayer.updateCreativeModeAttributes`: в творческом к дальности
+    /// добавляется временный `ADD_VALUE` (+0.5 к блокам, +2 к сущностям).
+    fn interaction_range(&self, uuid: Uuid, name: &str, creative_bonus: f64) -> f64 {
+        let bounds = registry_bounds(name).expect("vanilla interaction range");
         let base = self.attribute_base(uuid, name, bounds.base);
-        let mods = self.enchant_attribute_modifiers(uuid, name);
+        let mut mods = self.enchant_attribute_modifiers(uuid, name);
+        let creative = self
+            .live
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .is_some_and(|p| p.game_mode == 1);
+        if creative {
+            mods.push((String::new(), creative_bonus, 0));
+        }
         let mods = self.merge_attribute_modifiers(uuid, name, &mods);
         combine(base, &mods, &bounds)
     }

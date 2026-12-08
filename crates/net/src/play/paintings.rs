@@ -443,13 +443,14 @@ impl PlayPlan {
     /// Удар по картине: проверить игрока и снять.
     pub(super) fn attack_painting(&self, uuid: Uuid, target: i32, creative: bool) -> Option<()> {
         let feet = self.player_at(uuid)?.0;
+        let reach2 = (self.entity_interaction_range(uuid) + 3.0).powi(2);
         let (pos, center) = {
             let paintings = self.sim().paintings.lock().unwrap();
             let p = paintings.get(&target)?;
             (p.pos, p.center())
         };
         let d: f64 = (0..3).map(|i| (center[i] - feet[i]).powi(2)).sum();
-        if d > 36.0 || self.spawn_blocked(uuid, pos) {
+        if d > reach2 || self.spawn_blocked(uuid, pos) {
             return Some(());
         }
         self.break_painting(target, creative);

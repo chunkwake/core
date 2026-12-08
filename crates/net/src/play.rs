@@ -1560,6 +1560,52 @@ fn in_spawn(spawn: [f64; 3], radius: i32, pos: [i32; 3]) -> bool {
     dx.max(dz) < radius
 }
 
+/// Paper `packet-limiter.all-packets`: средняя частота входящих пакетов за 7 с
+/// не выше 500 в секунду, иначе кик `disconnect.exceeded_packet_rate`.
+/// Считается по секундным корзинам: дёшево и без очереди меток времени.
+#[derive(Default)]
+struct PacketRate {
+    buckets: [u32; PACKET_RATE_WINDOW],
+    /// Секунда (от `start`) последней записи.
+    second: u64,
+    start: Option<Instant>,
+}
+
+const PACKET_RATE_WINDOW: usize = 7;
+const PACKET_RATE_MAX: u32 = 500;
+
+impl PacketRate {
+    fn allow(&mut self, now: Instant) -> bool {
+        let start = *self.start.get_or_insert(now);
+        let second = now.duration_since(start).as_secs();
+        // Прошедшие секунды обнуляют свои корзины (не больше окна).
+        let gap = second
+            .saturating_sub(self.second)
+            .min(PACKET_RATE_WINDOW as u64);
+        for s in 1..=gap {
+            self.buckets[((self.second + s) % PACKET_RATE_WINDOW as u64) as usize] = 0;
+        }
+        self.second = second;
+        self.buckets[(second % PACKET_RATE_WINDOW as u64) as usize] += 1;
+        let total: u32 = self.buckets.iter().sum();
+        total <= PACKET_RATE_MAX * PACKET_RATE_WINDOW as u32
+    }
+}
+
+/// `tryHandleChat` + `detectRateSpam`: недопустимый символ
+/// (`StringUtil.isAllowedChatCharacter`: не `§`, не управляющий, не DEL) или
+/// превышение `chatSpamThrottler` — причина кика (JSON), иначе `None`.
+fn chat_violation(line: &str, spam: &mut i32, op: bool) -> Option<&'static str> {
+    if line
+        .chars()
+        .any(|c| c == '\u{a7}' || c < ' ' || c == '\u{7f}')
+    {
+        return Some(r#"{"translate":"multiplayer.disconnect.illegal_characters"}"#);
+    }
+    *spam += 20;
+    (*spam >= 200 && !op).then_some(r#"{"translate":"disconnect.spam"}"#)
+}
+
 /// Квадрат расстояния от глаз до ближайшей точки блока не больше `reach`².
 fn block_reach(eye: [f64; 3], block: [i32; 3], reach: f64) -> bool {
     let mut d2 = 0.0;
@@ -3622,6 +3668,25 @@ pub use unload::UnloadWrite;
 #[cfg(feature = "bench")]
 pub mod bench {
     use super::*;
+
+    /// Живые мобы и предметы в мире: бенч проверяет, что мерит не пустоту.
+    pub fn counts(plan: &PlayPlan) -> (usize, usize) {
+        (
+            plan.sim().mobs.lock().unwrap().len(),
+            plan.sim().dropped.lock().unwrap().len(),
+        )
+    }
+
+    /// Держит предметы живыми в долгом бенче: ванильный срок — 6000 тиков,
+    /// а criterion гоняет миллионы. Возраст за 5000 отматывается на 4800 —
+    /// кратно всем периодам тика предмета (2, 4, 20, 40), фазы не сбиваются.
+    pub fn keep_items(plan: &PlayPlan) {
+        for d in plan.sim().dropped.lock().unwrap().values_mut() {
+            if d.age > 5000 {
+                d.age -= 4800;
+            }
+        }
+    }
 
     /// Ставит `count` коров вокруг точки `center` и добавляет `items` предметов.
     /// Возвращает число действительно созданных мобов.
@@ -16325,7 +16390,19 @@ impl PlayPlan {
         window: &mut Option<Window>,
         c: &chunkwake_protocol::inventory::ContainerClick,
     ) -> (bool, bool) {
-        if c.mode == 5
+        // Перетаскивание: `InventoryDragEvent` при отпускании (фаза 2), как
+        // в Paper — только если затронуто больше одного слота (один слот
+        // ваниль превращает в обычный клик без события).
+        let drag_end = c.mode == 5 && (c.button & 3) == 2;
+        let drag = if drag_end {
+            inv.drag
+                .pending()
+                .filter(|(_, s)| s.len() > 1)
+                .map(|(k, s)| (k, s.to_vec()))
+        } else {
+            None
+        };
+        if (c.mode == 5 && drag.is_none())
             || !self
                 .hooks()
                 .is_some_and(|h| h.listens(Event::InventoryClick))
@@ -16384,9 +16461,66 @@ impl PlayPlan {
         arg.push_str(&cur);
         arg.push('\n');
         arg.push_str(&cursor);
+        if let (Some((kind, slots)), Some(carried)) = (drag.as_ref(), inv.carried) {
+            let n = top_slots.len();
+            let player = c.window == chunkwake_protocol::inventory::PLAYER_WINDOW;
+            let at = |i: usize| -> Option<Slot> {
+                if player || i < n {
+                    if player {
+                        inv.slots.get(i).copied()
+                    } else {
+                        top_slots.get(i).copied()
+                    }
+                } else {
+                    inv.slots.get(9 + i - n).copied()
+                }
+            };
+            let max = self.max_stack(carried.item);
+            let per = match kind {
+                0 => carried.count / slots.len() as i32,
+                1 => 1,
+                _ => max,
+            };
+            let mut left = carried.count;
+            let mut lines = String::new();
+            for &i in slots {
+                let Some(slot) = at(i) else { continue };
+                if slot.is_some_and(|s| !s.same_kind(&carried)) {
+                    continue;
+                }
+                let have = slot.map_or(0, |s| s.count);
+                if have >= max {
+                    continue;
+                }
+                let put = per.min(max - have);
+                if *kind != 2 {
+                    if left <= 0 {
+                        break;
+                    }
+                    left -= put.min(left);
+                }
+                let mut s = carried;
+                s.count = have + put;
+                lines.push('\n');
+                lines.push_str(&format!("{i} {}", self.slot_line(Some(s))));
+            }
+            let mut rest = carried;
+            rest.count = left;
+            arg.push('\n');
+            arg.push_str(&self.slot_line((left > 0).then_some(rest)));
+            arg.push_str(&lines);
+        }
         let Some(reply) = self.plugin_event(Event::InventoryClick, uuid, || arg).await else {
             return (false, false);
         };
+        if drag.is_some() {
+            let cancelled = reply.lines().next().unwrap_or("").trim() == "c";
+            if cancelled {
+                // Отмена: сбросить перетаскивание, вызывающий пересылает окно.
+                inv.drag = Default::default();
+            }
+            return (cancelled, false);
+        }
         let cancelled = reply.lines().next().unwrap_or("").trim() == "c";
         let mut changed = false;
         if c.window == chunkwake_protocol::inventory::PLAYER_WINDOW {
@@ -17156,6 +17290,14 @@ impl PlayPlan {
         // он не догнал `teleport_id`, движения клиента — из старой точки
         // (а после портала — из старого мира) и отбрасываются, как у ванили.
         let mut acked_teleport = 0;
+        // `player.getDeltaMovement().lengthSqr()` для проверки «moved too
+        // quickly»: квадрат скорости, которую задал сервер (взрыв, заряд
+        // ветра), с затуханием по тикам. Своё движение клиента сюда не входит.
+        let mut impulse2: f64 = 0.0;
+        // `chatSpamThrottler` (`TickThrottler(20, 200)`): +20 за сообщение или
+        // команду, −1 за тик; на 200 не-оператора выкидывает `disconnect.spam`.
+        let mut chat_spam: i32 = 0;
+        let mut packet_rate = PacketRate::default();
         // Измерение, в котором клиент сейчас (последний `respawn`).
         let mut client_dim =
             Dimension::from_key(&login.spawn.dimension).unwrap_or(Dimension::Overworld);
@@ -17423,6 +17565,8 @@ impl PlayPlan {
                             }
                         }
                         Control::Velocity(v) => {
+                            let speed = impulse2.sqrt() + (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                            impulse2 = speed * speed;
                             conn.send(&play::set_entity_motion(ids.set_entity_motion, me.entity_id, v)).await?;
                         }
                         Control::AllowFlight(v) => {
@@ -17606,6 +17750,22 @@ impl PlayPlan {
                 }
                 _ = food_ticker.tick() => {
                     game_ticks += 1;
+                    chat_spam = (chat_spam - 1).max(0);
+                    // Затухание `deltaMovement` (трение воздуха 0.91 по горизонтали).
+                    impulse2 *= 0.91 * 0.91;
+                    // `ServerPlayer.tick`: `containerMenu.stillValid(player)` каждый
+                    // тик — сломанный или оставшийся далеко контейнер закрывается,
+                    // иначе сундук можно было бы листать после жемчуга или телепорта.
+                    if window
+                        .as_ref()
+                        .is_some_and(|w| !self.window_valid(w) || !self.window_in_reach(w, uuid))
+                    {
+                        if let Some(w) = window.as_ref() {
+                            conn.send(&chunkwake_protocol::inventory::container_close(ids.container_close, w.id)).await?;
+                        }
+                        self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
+                        self.send_inventory(conn, &mut state.inv).await?;
+                    }
                     // Плагин мог изменить block entity через `Container.getInventory()`:
                     // открытое окно догоняет ревизию, не дожидаясь клика.
                     if let Some(w) = window.as_mut() {
@@ -17655,7 +17815,7 @@ impl PlayPlan {
                     }
                     if let Some(mut b) = brush_use.take() {
                         b.ticks += 1;
-                        let reach = if login.spawn.game_mode == 1 { 5.0 } else { 4.5 };
+                        let reach = self.block_interaction_range(uuid);
                         let held = state.inv.slots.get(b.slot).copied().flatten();
                         let still = !state.vitals.dead
                             && held.is_some_and(|s| self.item_name(s.item) == "minecraft:brush")
@@ -18119,6 +18279,17 @@ impl PlayPlan {
                         Err(error) => return Err(error),
                     };
                     self.count_bytes_in(packet.len() as u64);
+                    if !packet_rate.allow(Instant::now()) {
+                        tracing::warn!("{} was kicked due to packet spam", me.entry.name);
+                        let _ = conn
+                            .send(&text::disconnect_json(
+                                ids.disconnect,
+                                r#"{"translate":"disconnect.exceeded_packet_rate","color":"red"}"#,
+                            ))
+                            .await;
+                        let _ = conn.flush().await;
+                        return Ok(());
+                    }
                     let mut r = Reader::new(&packet);
                     let id = r.var_int()?;
                     // `ServerGamePacketListenerImpl.hasClientLoaded`: пока клиент
@@ -18158,7 +18329,7 @@ impl PlayPlan {
                         continue;
                     }
                     if moved {
-                        let m = play::read_move(&mut r, has_pos, has_rot)?;
+                        let mut m = play::read_move(&mut r, has_pos, has_rot)?;
                         // `ServerGamePacketListenerImpl.containsInvalidValues`: NaN и
                         // бесконечность в позиции или повороте — кик. Иначе NaN попадал
                         // в позицию игрока, рассылался остальным и сохранялся на диск.
@@ -18175,6 +18346,37 @@ impl PlayPlan {
                         }
                         if state.vitals.dead {
                             continue;
+                        }
+                        // `clampHorizontal`/`clampVertical`: ±3·10⁷ по X/Z, ±2·10⁷ по Y.
+                        if let Some(p) = m.pos.as_mut() {
+                            p[0] = p[0].clamp(-3.0e7, 3.0e7);
+                            p[1] = p[1].clamp(-2.0e7, 2.0e7);
+                            p[2] = p[2].clamp(-3.0e7, 3.0e7);
+                        }
+                        // `handleMovePlayer`: `moved − expected > 100` (300 в полёте на
+                        // элитрах) — «moved too quickly», игрок возвращается на место.
+                        // Правила `player_movement_check` и `elytra_movement_check`.
+                        if let Some(to) = m.pos
+                            && !in_boat
+                            && !in_cart
+                            && self.vars.flag("player_movement_check")
+                            && (!gliding || self.vars.flag("elytra_movement_check"))
+                            && let Some((from, fyaw, fpitch)) = self.player_at(uuid)
+                        {
+                            let moved: f64 = (0..3).map(|i| (to[i] - from[i]).powi(2)).sum();
+                            let limit = if gliding { 300.0 } else { 100.0 };
+                            if moved - impulse2 > limit {
+                                tracing::warn!(
+                                    "{} moved too quickly! {},{},{}",
+                                    me.entry.name,
+                                    to[0] - from[0],
+                                    to[1] - from[1],
+                                    to[2] - from[2]
+                                );
+                                teleport_id += 1;
+                                center = self.teleport(conn, uuid, from, fyaw, fpitch, teleport_id, &mut stream).await?;
+                                continue;
+                            }
                         }
                         // Свою позицию клиент шлёт только пешком: лодки под игроком уже нет.
                         if in_boat && m.pos.is_some() {
@@ -19717,7 +19919,7 @@ impl PlayPlan {
                             && let Some(slot) = Self::hand_index(&state.inv, hand)
                             && let Some(held) = state.inv.slots[slot]
                             && self.item_name(held.item) == "minecraft:glass_bottle"
-                            && self.bottle_from_water(uuid, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 })
+                            && self.bottle_from_water(uuid, self.block_interaction_range(uuid) + 1.0)
                             && let Some(water) = self.water_bottle()
                         {
                             // Бутылка воды не складывается: в свободный слот, иначе наземь.
@@ -20002,7 +20204,8 @@ impl PlayPlan {
                                 // клиент дёргал колокол и события с другого
                                 // конца загруженного мира.
                                 let mode = login.spawn.game_mode;
-                                let reach = if mode == 1 { 5.0 } else { 4.5 };
+                                // `isWithinBlockInteractionRange(pos, 1.0)`.
+                                let reach = self.block_interaction_range(uuid) + 1.0;
                                 let in_reach = self.player_at(uuid).is_some_and(|(p, _, _)| {
                                     block_reach(eye_of(p), a.pos, reach)
                                 });
@@ -20192,7 +20395,7 @@ impl PlayPlan {
                         }
                         // Как `isWithinBlockInteractionRange(pos, 1.0)`: запас
                         // на лаг клиента, но не на блок с другого конца мира.
-                        let reach = (if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }) + 1.0;
+                        let reach = self.block_interaction_range(uuid) + 1.0;
                         if !self
                             .player_at(uuid)
                             .is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, reach))
@@ -20256,7 +20459,7 @@ impl PlayPlan {
                         // Еда на костёр — до обхода окна: присед с едой тоже кладёт её.
                         if !state.vitals.dead && login.spawn.game_mode != 3
                             && self.player_at(uuid).is_some_and(|(p, _, _)| {
-                                block_reach(eye_of(p), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 })
+                                block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0)
                             })
                             && let Some((head, foot)) = self.bed_pair(u.pos)
                         {
@@ -20557,7 +20760,7 @@ impl PlayPlan {
                                 block_reach(
                                     eye_of(p),
                                     u.pos,
-                                    if login.spawn.game_mode == 1 { 5.0 } else { 4.5 },
+                                    self.block_interaction_range(uuid) + 1.0,
                                 )
                             })
                             && self.block([u.pos[0], u.pos[1] + 1, u.pos[2]]) == Some(AIR)
@@ -20592,7 +20795,7 @@ impl PlayPlan {
                                 block_reach(
                                     eye_of(p),
                                     u.pos,
-                                    if login.spawn.game_mode == 1 { 5.0 } else { 4.5 },
+                                    self.block_interaction_range(uuid) + 1.0,
                                 )
                             })
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
@@ -20606,7 +20809,7 @@ impl PlayPlan {
                             continue;
                         }
                         if clicked == "minecraft:end_portal_frame" && !state.vitals.dead && login.spawn.game_mode != 3
-                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(held) = state.inv.slots[slot]
                             && self.item_name(held.item) == "minecraft:ender_eye"
@@ -20622,7 +20825,7 @@ impl PlayPlan {
                         }
                         // `MinecartItem.useOn`: вагонетка на рельс.
                         if clicked.ends_with("rail") && !state.vitals.dead && login.spawn.game_mode != 3
-                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(held) = state.inv.slots[slot]
                             && self.place_minecart(self.item_name(held.item), u.pos)
@@ -20637,7 +20840,7 @@ impl PlayPlan {
                         }
                         if clicked == "minecraft:tnt" && !state.vitals.dead && login.spawn.game_mode != 3
                             && !self.spawn_blocked(uuid, u.pos)
-                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(mut held) = state.inv.slots[slot]
                         {
@@ -20660,7 +20863,7 @@ impl PlayPlan {
                                 }
                         }
                         if !state.vitals.dead && login.spawn.game_mode != 3
-                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(mut held) = state.inv.slots[slot]
                             && matches!(self.item_name(held.item), "minecraft:flint_and_steel" | "minecraft:fire_charge")
@@ -20691,7 +20894,7 @@ impl PlayPlan {
                             && !state.vitals.dead
                             && login.spawn.game_mode != 3
                             && !(sneaking && (state.inv.held().is_some() || state.inv.slots[survival::OFFHAND].is_some()))
-                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                         {
                             self.touch_redstone_ore(u.pos);
                             let slot = if u.hand == 0 { state.inv.held_slot() } else { survival::OFFHAND };
@@ -20747,7 +20950,7 @@ impl PlayPlan {
                             && !state.vitals.dead
                             && login.spawn.game_mode != 3
                             && !(sneaking && (state.inv.held().is_some() || state.inv.slots[survival::OFFHAND].is_some()))
-                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(mut held) = state.inv.slots[slot]
                         {
@@ -20816,7 +21019,7 @@ impl PlayPlan {
                             && !(sneaking && (state.inv.held().is_some() || state.inv.slots[survival::OFFHAND].is_some()))
                             && !(state.inv.slots[survival::OFFHAND].is_some_and(|s| self.item_name(s.item) == "minecraft:glowstone")
                                 && self.anchor_charge(u.pos).is_some_and(|(_, c)| c < 4))
-                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                         {
                             let used = self.use_anchor(uuid, u.pos);
                             if !matches!(used, respawn::AnchorUse::Pass) {
@@ -20840,7 +21043,7 @@ impl PlayPlan {
                             && matches!(login.spawn.game_mode, 0 | 1)
                             && u.face != 0
                             && !self.spawn_blocked(uuid, u.pos)
-                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(held) = state.inv.slots[slot]
                             && self.is_water_bottle(held)
@@ -21198,7 +21401,7 @@ impl PlayPlan {
                             && let Some(stack) = state.inv.slots[i]
                             && self.item_name(stack.item) == "minecraft:bone_meal"
                             && !self.spawn_blocked(uuid, u.pos)
-                            && self.player_at(uuid).is_some_and(|(feet, _, _)| block_reach(eye_of(feet), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(feet, _, _)| block_reach(eye_of(feet), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && self.bonemeal_at(u.pos)
                         {
                             if login.spawn.game_mode != 1 {
@@ -21217,7 +21420,7 @@ impl PlayPlan {
                         if let Some(i) = hand_slot.filter(|_| !state.vitals.dead && matches!(login.spawn.game_mode, 0 | 1))
                             && let Some(mut held) = state.inv.slots[i]
                             && !self.spawn_blocked(uuid, u.pos)
-                            && self.player_at(uuid).is_some_and(|(feet, _, _)| block_reach(eye_of(feet), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(feet, _, _)| block_reach(eye_of(feet), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some((consume, damage)) = {
                                 let blocking = u.hand == 0
                                     && !sneaking
@@ -21256,7 +21459,7 @@ impl PlayPlan {
                         if let Some(i) = hand_slot.filter(|_| !state.vitals.dead && login.spawn.game_mode != 3)
                             && let Some(s) = state.inv.slots[i]
                             && self.item_name(s.item) == "minecraft:armor_stand"
-                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && self.place_armor_stand(uuid, u.pos, u.face, login.spawn.game_mode == 2)
                         {
                             if login.spawn.game_mode != 1 {
@@ -21271,7 +21474,7 @@ impl PlayPlan {
                         if let Some(i) = hand_slot.filter(|_| !state.vitals.dead && login.spawn.game_mode != 3)
                             && let Some(s) = state.inv.slots[i]
                             && self.item_name(s.item) == "minecraft:painting"
-                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && self.place_painting(uuid, u.pos, u.face, login.spawn.game_mode == 2)
                         {
                             if login.spawn.game_mode != 1 {
@@ -21285,7 +21488,7 @@ impl PlayPlan {
                         // `ItemFrameItem.useOn`: рамка на грань блока.
                         if let Some(i) = hand_slot.filter(|_| !state.vitals.dead && login.spawn.game_mode != 3)
                             && let Some(s) = state.inv.slots[i]
-                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, if login.spawn.game_mode == 1 { 5.0 } else { 4.5 }))
+                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && self.place_item_frame(uuid, self.item_name(s.item), s.extra, u.pos, u.face, login.spawn.game_mode == 2)
                         {
                             if login.spawn.game_mode != 1 {
@@ -21357,7 +21560,7 @@ impl PlayPlan {
                                 place = w;
                             }
                             let free = merged.is_some() || here == AIR || liquid;
-                            let reach = if login.spawn.game_mode == 1 { 5.0 } else { 4.5 };
+                            let reach = self.block_interaction_range(uuid) + 1.0;
                             let feet = self.player_at(uuid).map(|p| p.0);
                             let in_reach = feet.is_some_and(|p| block_reach(eye_of(p), target, reach));
                             let full = (0..6).all(|f| pl.sturdy(place, f));
@@ -21639,6 +21842,11 @@ impl PlayPlan {
                     }
                     if id == ids.sb_chat_command || id == ids.sb_chat_command_signed {
                         let mut line = r.string(32767)?.to_owned();
+                        if let Some(reason) = chat_violation(&line, &mut chat_spam, self.op_level(uuid) > 0) {
+                            conn.send(&text::disconnect_json(ids.disconnect, reason)).await?;
+                            conn.flush().await?;
+                            return Ok(());
+                        }
                         tracing::info!("{} issued server command: /{}", me.entry.name, log_line(&line));
                         // `PlayerCommandPreprocessEvent`: отмена или подмена строки.
                         if let Some(reply) = self.plugin_event(Event::CommandPreprocess, uuid, || line.clone()).await {
@@ -21745,6 +21953,11 @@ impl PlayPlan {
                     }
                     if id == ids.sb_chat {
                         let text = play::read_chat_message(&mut r)?.to_owned();
+                        if let Some(reason) = chat_violation(&text, &mut chat_spam, self.op_level(uuid) > 0) {
+                            conn.send(&text::disconnect_json(ids.disconnect, reason)).await?;
+                            conn.flush().await?;
+                            return Ok(());
+                        }
                         // Плагины: `AsyncPlayerChatEvent`/`AsyncChatEvent` — отмена или своё сообщение.
                         let reply = self.plugin_event(Event::Chat, uuid, || text.clone()).await;
                         match reply.as_deref().map(str::trim) {
@@ -21974,12 +22187,8 @@ impl PlayPlan {
     /// добавляет узоры и имя из блок-сущности, настенное отдаёт стоячим.
     fn clone_item(&self, uuid: Uuid, pos: [i32; 3], _include_data: bool) -> Option<Stack> {
         let (feet, _, _) = self.player_at(uuid)?;
-        let (dx, dy, dz) = (
-            feet[0] - (pos[0] as f64 + 0.5),
-            feet[1] + 1.62 - (pos[1] as f64 + 0.5),
-            feet[2] - (pos[2] as f64 + 0.5),
-        );
-        if dx * dx + dy * dy + dz * dz > 64.0 {
+        // `handlePickItemFromBlock`: `isWithinBlockInteractionRange(pos, 1.0)`.
+        if !block_reach(eye_of(feet), pos, self.block_interaction_range(uuid) + 1.0) {
             return None;
         }
         let state_name = self.state_name(self.block(pos)?).to_owned();
@@ -23560,6 +23769,63 @@ impl PlayPlan {
     }
 
     /// Окно всё ещё у своего блока (сундук не сломали).
+    /// Дальняя часть `stillValid`: блок — `isWithinBlockInteractionRange(pos,
+    /// 4.0)` (`Container.stillValidBlockEntity`, `AbstractContainerMenu.stillValid`),
+    /// вагонетка, лодка и торговец — `canInteractWithEntity(box, 4.0)`.
+    /// Окна плагинов от места не зависят.
+    fn window_in_reach(&self, w: &Window, uuid: Uuid) -> bool {
+        let Some((feet, _, _)) = self.player_at(uuid) else {
+            return false;
+        };
+        let eye = eye_of(feet);
+        let entity_reach = || self.entity_interaction_range(uuid) + 4.0;
+        let near_box = |pos: [f64; 3], (w, h): (f64, f64)| {
+            let lo = [pos[0] - w / 2.0, pos[1], pos[2] - w / 2.0];
+            let hi = [pos[0] + w / 2.0, pos[1] + h, pos[2] + w / 2.0];
+            let d2: f64 = (0..3)
+                .map(|i| {
+                    let d = eye[i] - eye[i].clamp(lo[i], hi[i]);
+                    d * d
+                })
+                .sum();
+            d2 < entity_reach().powi(2)
+        };
+        if let Some(id) = mount_of(w.pos) {
+            let mob = self.sim().mobs.lock().unwrap().get(&id).map(|e| {
+                let scale = if e.mob.is_baby() { 0.5 } else { 1.0 };
+                let (w, h) = e.mob.species.info().size;
+                (e.mob.pos, (w * scale, h * scale))
+            });
+            return mob.is_none_or(|(pos, size)| near_box(pos, size));
+        }
+        if w.kind == Kind::Merchant {
+            return w
+                .merchant
+                .and_then(|m| self.villager_at(m.villager))
+                .is_none_or(|(pos, _)| near_box(pos, (0.6, 1.95)));
+        }
+        let block_reach_far = self.block_interaction_range(uuid) + 4.0;
+        w.positions().iter().all(|&p| {
+            if plugin_of(p).is_some() {
+                true
+            } else if let Some(id) = cart_of(p) {
+                let pos = self
+                    .sim()
+                    .minecarts
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .map(|e| e.cart.pos);
+                pos.is_none_or(|pos| near_box(pos, (0.98, 0.7)))
+            } else if let Some(id) = boat_of(p) {
+                let pos = self.sim().boats.lock().unwrap().get(&id).map(|b| b.pos);
+                pos.is_none_or(|pos| near_box(pos, (1.375, 0.5625)))
+            } else {
+                block_reach(eye, p, block_reach_far)
+            }
+        })
+    }
+
     fn window_valid(&self, w: &Window) -> bool {
         match w.kind {
             Kind::Chest(_) => w.positions().iter().all(|&p| match plugin_of(p) {
@@ -23622,6 +23888,15 @@ impl PlayPlan {
                 .block(w.pos)
                 .is_some_and(|s| self.state_name(s) == crafter::CRAFTER),
             Kind::Merchant => w.merchant.is_some_and(|m| self.is_villager(m.villager)),
+            // `HorseInventoryMenu.stillValid`: животное живо.
+            Kind::Mount(_) => mount_of(w.pos).is_some_and(|id| {
+                self.sim()
+                    .mobs
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .is_some_and(|e| e.mob.alive())
+            }),
             _ => self
                 .block(w.pos)
                 .is_some_and(|s| self.state_name(s) == "minecraft:crafting_table"),
@@ -33462,6 +33737,39 @@ mod tests {
         let seq: Vec<_> = coords.iter().map(encode).collect();
         let par = super::PlayPlan::map_limited(&coords, 4, encode);
         assert_eq!(par, seq);
+    }
+
+    #[test]
+    fn packet_rate_limit_windows() {
+        let t0 = std::time::Instant::now();
+        let mut rate = super::PacketRate::default();
+        // 3500 пакетов за 7 с можно, 3501-й — нет.
+        for _ in 0..3500 {
+            assert!(rate.allow(t0));
+        }
+        assert!(!rate.allow(t0));
+        // Через окно старые корзины забыты.
+        let mut rate = super::PacketRate::default();
+        for _ in 0..3000 {
+            assert!(rate.allow(t0));
+        }
+        assert!(rate.allow(t0 + std::time::Duration::from_secs(8)));
+        assert_eq!(rate.buckets.iter().sum::<u32>(), 1);
+    }
+
+    #[test]
+    fn chat_illegal_characters_and_spam() {
+        let mut spam = 0;
+        assert!(super::chat_violation("\u{a7}cred", &mut spam, false).is_some());
+        assert!(super::chat_violation("a\nb", &mut spam, false).is_some());
+        assert_eq!(spam, 0);
+        // `TickThrottler(20, 200)`: девять сообщений подряд можно, десятое — кик.
+        for _ in 0..9 {
+            assert!(super::chat_violation("hi", &mut spam, false).is_none());
+        }
+        assert!(super::chat_violation("hi", &mut spam, false).is_some());
+        // Оператора не выкидывает.
+        assert!(super::chat_violation("hi", &mut spam, true).is_none());
     }
 
     #[test]

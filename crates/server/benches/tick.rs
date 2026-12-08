@@ -117,21 +117,55 @@ fn tick(c: &mut Criterion) {
         group.sample_size(100);
     }
 
-    // Мир с мобами и предметами: тик проходит AI, физику и подбор целиком.
-    // Это тот случай, где видна цена `block()` и пространственных запросов.
-    let center = [8.0, 70.0, 8.0];
-    let made = chunkwake_net::play::bench::populate(&plan, center, 200, 200);
-    eprintln!("tick bench: население {made} мобов, 200 предметов");
-    group.bench_function("mobs", |b| b.iter(|| plan.tick_once()));
     group.finish();
 
-    // Тесное стадо: больше мобов на том же радиусе, без предметов.
-    let heavy = chunkwake_net::play::bench::populate(&plan, center, 1000, 0);
-    eprintln!("tick bench: население {heavy} мобов (heavy)");
-    let mut heavy_group = c.benchmark_group("tick_heavy");
-    heavy_group.sample_size(20);
-    heavy_group.bench_function("mobs_1k", |b| b.iter(|| plan.tick_once()));
-    heavy_group.finish();
+    // Мир с мобами и предметами: тик проходит AI, физику и подбор целиком.
+    // Плоский мир: в шумовом коровы на y=70 застревали в холмах и тонули, а
+    // предметы живут 6000 тиков — за миллионы итераций бенч мерил пустоту.
+    // `keep_items` держит предметы, счётчики до/после проверяют население.
+    if let Some((mplan, mworld)) = build(&data, "level-type=minecraft:flat", "mobs") {
+        let r = 6;
+        mplan.set_simulated((-r..=r).flat_map(|x| (-r..=r).map(move |z| (x, z))));
+        let center = [8.0, -60.0, 8.0];
+        let made = chunkwake_net::play::bench::populate(&mplan, center, 200, 200);
+        for _ in 0..100 {
+            mplan.tick_once();
+        }
+        eprintln!(
+            "tick bench: население {made} мобов, 200 предметов; до {:?}",
+            chunkwake_net::play::bench::counts(&mplan)
+        );
+        let mut mobs_group = c.benchmark_group("tick");
+        mobs_group.warm_up_time(std::time::Duration::from_millis(500));
+        mobs_group.measurement_time(std::time::Duration::from_secs(2));
+        mobs_group.bench_function("mobs", |b| {
+            b.iter(|| {
+                chunkwake_net::play::bench::keep_items(&mplan);
+                mplan.tick_once()
+            })
+        });
+        mobs_group.finish();
+        eprintln!("после: {:?}", chunkwake_net::play::bench::counts(&mplan));
+
+        // Тесное стадо: больше мобов на том же радиусе.
+        let heavy = chunkwake_net::play::bench::populate(&mplan, center, 1000, 0);
+        eprintln!("tick bench: население {heavy} мобов (heavy)");
+        let mut heavy_group = c.benchmark_group("tick_heavy");
+        heavy_group.sample_size(20);
+        heavy_group.bench_function("mobs_1k", |b| {
+            b.iter(|| {
+                chunkwake_net::play::bench::keep_items(&mplan);
+                mplan.tick_once()
+            })
+        });
+        heavy_group.finish();
+        eprintln!(
+            "после heavy: {:?}",
+            chunkwake_net::play::bench::counts(&mplan)
+        );
+        drop(mplan);
+        let _ = std::fs::remove_dir_all(&mworld);
+    }
 
     // Случайные тики при `randomTickSpeed` 4096 по 13 × 13 чанкам спавна
     // (строка «400 тиков при 4096» в README мерит то же на живом сервере).

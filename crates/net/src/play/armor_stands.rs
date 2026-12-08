@@ -465,6 +465,7 @@ impl PlayPlan {
         creative: bool,
     ) -> Option<Vec<usize>> {
         let (feet, _, _) = self.player_at(uuid)?;
+        let reach2 = (self.entity_interaction_range(uuid) + 3.0).powi(2);
         let hand_slot = Self::hand_index(inv, hand)?;
         let held = inv.slots[hand_slot];
         let mut stands = self.sim().armor_stands.lock().unwrap();
@@ -474,7 +475,7 @@ impl PlayPlan {
         }
         let center = st.center();
         let d2: f64 = (0..3).map(|i| (center[i] - feet[i]).powi(2)).sum();
-        if d2 > 36.0 {
+        if d2 > reach2 {
             return None;
         }
         let mut changed = Vec::new();
@@ -566,13 +567,14 @@ impl PlayPlan {
     /// творческом) — стойка ломается.
     pub(super) fn attack_armor_stand(&self, uuid: Uuid, target: i32, creative: bool) -> Option<()> {
         let feet = self.player_at(uuid)?.0;
+        let reach2 = (self.entity_interaction_range(uuid) + 3.0).powi(2);
         let now = self.game_time.load(Ordering::Relaxed);
         let (center, brk) = {
             let mut stands = self.sim().armor_stands.lock().unwrap();
             let st = stands.get_mut(&target)?;
             let center = st.center();
             let d2: f64 = (0..3).map(|i| (center[i] - feet[i]).powi(2)).sum();
-            if d2 > 36.0 || st.marker {
+            if d2 > reach2 || st.marker {
                 return None;
             }
             let brk = creative || now - st.last_hit <= 5;

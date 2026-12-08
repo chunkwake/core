@@ -981,6 +981,7 @@ impl PlayPlan {
         hit: super::mobs::MeleeHit,
     ) -> Option<()> {
         let pos = self.player_at(uuid)?.0;
+        let reach2 = (self.entity_interaction_range(uuid) + 3.0).powi(2);
         let item = held.and_then(|s| self.survival.items.get(s.item as usize));
         let sharp = held.map_or(0, |s| {
             chunkwake_protocol::components::stack_level(s.extra, "minecraft:sharpness")
@@ -1000,7 +1001,7 @@ impl PlayPlan {
             let carts = self.sim().minecarts.lock().unwrap();
             let e = carts.get(&target)?;
             let d: f64 = (0..3).map(|i| (e.cart.pos[i] - pos[i]).powi(2)).sum();
-            if d > 36.0 {
+            if d > reach2 {
                 return None;
             }
         }

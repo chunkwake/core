@@ -770,6 +770,9 @@ final class Events {
                 top.setLine(i, before[i]);
             }
         }
+        if (mode == 5) {
+            return inventoryDrag(plugins, view, l, cursorIndex, button, cursor);
+        }
         view.clicked(raw, cur, cursor);
         boolean outside = raw == -999;
         org.bukkit.event.inventory.ClickType click;
@@ -840,6 +843,29 @@ final class Events {
             }
         }
         return out.toString();
+    }
+
+    /**
+     * {@code InventoryDragEvent} на отпускании перетаскивания (режим 5): после
+     * курсора идут новый курсор и строки {@code сырой_слот стек} — что окажется
+     * в слотах. Отмена откатывает перетаскивание целиком, как у CraftBukkit.
+     */
+    private static String inventoryDrag(PluginManager plugins, ViewImpl view, String[] l,
+            int cursorIndex, int button, ItemStack oldCursor) {
+        int next = cursorIndex + 1;
+        ItemStack newCursor = l.length > next && !l[next].equals("-") ? StackImpl.parse(l[next]) : null;
+        java.util.Map<Integer, ItemStack> slots = new java.util.HashMap<>();
+        for (int i = next + 1; i < l.length; i++) {
+            int sp = l[i].indexOf(' ');
+            if (sp > 0) {
+                slots.put(Integer.parseInt(l[i].substring(0, sp)), StackImpl.parse(l[i].substring(sp + 1)));
+            }
+        }
+        boolean right = ((button >> 2) & 3) == 1;
+        ItemStack old = oldCursor == null ? new ItemStack(org.bukkit.Material.AIR) : oldCursor;
+        var e = new org.bukkit.event.inventory.InventoryDragEvent(view.api, newCursor, old, right, slots);
+        plugins.callEvent(e);
+        return e.isCancelled() ? "c" : "k";
     }
 
     /** Воткнутая стрела для {@code PlayerPickupArrowEvent}. */

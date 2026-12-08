@@ -492,13 +492,14 @@ impl PlayPlan {
     /// снимает предмет, следующий ломает рамку. В творческом ничего не падает.
     pub(super) fn attack_item_frame(&self, uuid: Uuid, target: i32, creative: bool) -> Option<()> {
         let feet = self.player_at(uuid)?.0;
+        let reach2 = (self.entity_interaction_range(uuid) + 3.0).powi(2);
         let (pos, center, fixed, has_item) = {
             let frames = self.sim().item_frames.lock().unwrap();
             let f = frames.get(&target)?;
             (f.pos, f.center(), f.fixed, f.item.is_some())
         };
         let d: f64 = (0..3).map(|i| (center[i] - feet[i]).powi(2)).sum();
-        if d > 36.0 || self.spawn_blocked(uuid, pos) {
+        if d > reach2 || self.spawn_blocked(uuid, pos) {
             return Some(());
         }
         // `canHurtWhenFixed`: закреплённую ломает только творческий, без дропа.

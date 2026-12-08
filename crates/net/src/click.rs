@@ -174,6 +174,16 @@ pub struct Drag {
     slots: Vec<usize>,
 }
 
+impl Drag {
+    /// Идущее перетаскивание: тип (0 поровну, 1 по одному, 2 клон) и сырые
+    /// слоты в порядке добавления. Для `InventoryDragEvent` до отпускания.
+    pub fn pending(&self) -> Option<(i8, &[usize])> {
+        self.kind
+            .filter(|_| !self.slots.is_empty())
+            .map(|k| (k, self.slots.as_slice()))
+    }
+}
+
 /// Окно на время клика. `craft` вызывается, когда игрок забрал результат: он
 /// списывает ингредиенты и кладёт новый результат в слот 0.
 pub struct Menu<'a> {
