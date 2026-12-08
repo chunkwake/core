@@ -69,8 +69,9 @@ enum Slot {
     ArgDataDir = 34,
     ArgDataDirLen = 35,
     FlagTickEvents = 36,
+    FlagListeners2 = 37,
 }
-const SLOTS: usize = 37;
+const SLOTS: usize = 38;
 
 /// Буфер ответа на событие (смерть с полным инвентарём укладывается с запасом).
 const EVENT_REPLY_CAP: usize = 64 << 10;
@@ -392,7 +393,13 @@ impl PluginHooks for Bridge {
     }
 
     fn listens(&self, kind: Event) -> bool {
-        get(self.table, Slot::FlagListeners) & kind.listener_bit() != 0
+        let (word, bit) = kind.listener_bit();
+        let slot = if word == 0 {
+            Slot::FlagListeners
+        } else {
+            Slot::FlagListeners2
+        };
+        get(self.table, slot) & bit != 0
     }
 
     fn event(&self, kind: Event, uuid: Uuid, arg: String) -> Option<oneshot::Receiver<String>> {

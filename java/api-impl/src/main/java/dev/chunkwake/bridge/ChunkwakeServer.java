@@ -806,6 +806,60 @@ final class ChunkwakeServer {
             api.getPluginManager().callEvent(e);
             return e.isCancelled() ? "c" : "";
         }
+        if (kind == Bridge.EVENT_WEATHER_CHANGE || kind == Bridge.EVENT_THUNDER_CHANGE) {
+            // 1|0 ПРИЧИНА
+            String[] f = arg.trim().split(" ");
+            boolean to = f[0].equals("1");
+            org.bukkit.event.Cancellable e;
+            if (kind == Bridge.EVENT_WEATHER_CHANGE) {
+                var cause = f.length > 1 ? org.bukkit.event.weather.WeatherChangeEvent.Cause.valueOf(f[1])
+                        : org.bukkit.event.weather.WeatherChangeEvent.Cause.UNKNOWN;
+                var w = new org.bukkit.event.weather.WeatherChangeEvent(world, to, cause);
+                api.getPluginManager().callEvent(w);
+                e = w;
+            } else {
+                var cause = f.length > 1 ? org.bukkit.event.weather.ThunderChangeEvent.Cause.valueOf(f[1])
+                        : org.bukkit.event.weather.ThunderChangeEvent.Cause.UNKNOWN;
+                var t = new org.bukkit.event.weather.ThunderChangeEvent(world, to, cause);
+                api.getPluginManager().callEvent(t);
+                e = t;
+            }
+            return e.isCancelled() ? "c" : "";
+        }
+        if (kind == Bridge.EVENT_IGNITE) {
+            // x y z ПРИЧИНА [sx sy sz|-] [uuid|-]
+            String[] f = arg.trim().split(" ");
+            var block = world.getBlockAt(Integer.parseInt(f[0]), Integer.parseInt(f[1]), Integer.parseInt(f[2]));
+            var cause = org.bukkit.event.block.BlockIgniteEvent.IgniteCause.valueOf(f[3]);
+            int i = 4;
+            org.bukkit.block.Block source = null;
+            if (f.length > i && !f[i].equals("-") && f.length > i + 2) {
+                source = world.getBlockAt(Integer.parseInt(f[i]), Integer.parseInt(f[i + 1]), Integer.parseInt(f[i + 2]));
+                i += 3;
+            } else {
+                i += 1;
+            }
+            org.bukkit.entity.Player player = null;
+            if (f.length > i && !f[i].equals("-")) {
+                PlayerImpl who = online.get(UUID.fromString(f[i]));
+                player = who == null ? null : who.api;
+            }
+            var e = player != null
+                    ? new org.bukkit.event.block.BlockIgniteEvent(block, cause, (org.bukkit.entity.Entity) player)
+                    : source != null
+                            ? new org.bukkit.event.block.BlockIgniteEvent(block, cause, source)
+                            : new org.bukkit.event.block.BlockIgniteEvent(block, cause, (org.bukkit.entity.Entity) null);
+            api.getPluginManager().callEvent(e);
+            return e.isCancelled() ? "c" : "";
+        }
+        if (kind == Bridge.EVENT_BURN) {
+            String[] f = arg.trim().split(" ");
+            var block = world.getBlockAt(Integer.parseInt(f[0]), Integer.parseInt(f[1]), Integer.parseInt(f[2]));
+            var fire = world.getBlockAt(Integer.parseInt(f[3]), Integer.parseInt(f[4]), Integer.parseInt(f[5]));
+            var e = new org.bukkit.event.block.BlockBurnEvent(block, fire);
+            api.getPluginManager().callEvent(e);
+            return e.isCancelled() ? "c" : "";
+        }
         if (kind == Bridge.EVENT_PRE_LOGIN) {
             return LoginEvents.preLogin(this, id, arg);
         }

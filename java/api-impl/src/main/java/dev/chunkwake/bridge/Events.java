@@ -168,6 +168,7 @@ final class Events {
                 yield "";
             }
             case Bridge.EVENT_TELEPORT -> teleport(plugins, p, arg);
+            case Bridge.EVENT_PROJECTILE_LAUNCH -> projectileLaunch(plugins, p, arg);
             case Bridge.EVENT_FOOD_LEVEL -> {
                 // уровень [предмет]
                 String[] f = arg.trim().split(" ", 2);
@@ -902,6 +903,41 @@ final class Events {
         var e = new org.bukkit.event.inventory.InventoryDragEvent(view.api, newCursor, old, right, slots);
         plugins.callEvent(e);
         return e.isCancelled() ? "c" : "k";
+    }
+
+    /** Брошенный предмет для {@code ProjectileLaunchEvent}: `ТИП x y z vx vy vz\nстопка`. */
+    private static String projectileLaunch(PluginManager plugins, PlayerImpl p, String arg) {
+        String[] lines = arg.split("\n", 2);
+        String[] f = lines[0].trim().split(" ");
+        var type = org.bukkit.entity.EntityType.valueOf(f[0]);
+        Location at = new Location(p.api.getWorld(), Double.parseDouble(f[1]), Double.parseDouble(f[2]),
+                Double.parseDouble(f[3]));
+        var vel = new org.bukkit.util.Vector(Double.parseDouble(f[4]), Double.parseDouble(f[5]),
+                Double.parseDouble(f[6]));
+        ItemStack item = lines.length > 1 && !lines[1].equals("-") ? StackImpl.parse(lines[1]) : null;
+        Class<? extends org.bukkit.entity.Projectile> iface = switch (type) {
+            case SNOWBALL -> org.bukkit.entity.Snowball.class;
+            case EGG -> org.bukkit.entity.Egg.class;
+            case ENDER_PEARL -> org.bukkit.entity.EnderPearl.class;
+            case EXPERIENCE_BOTTLE -> org.bukkit.entity.ThrownExpBottle.class;
+            default -> org.bukkit.entity.ThrownPotion.class;
+        };
+        var shot = Stub.of(iface, new ThrownImpl(at, vel, type, p.api, item));
+        var e = new org.bukkit.event.entity.ProjectileLaunchEvent(shot);
+        plugins.callEvent(e);
+        return e.isCancelled() ? "c" : "";
+    }
+
+    /** Снаряд в момент броска. */
+    record ThrownImpl(Location location, org.bukkit.util.Vector velocity, org.bukkit.entity.EntityType type,
+            org.bukkit.entity.Player shooter, ItemStack item) {
+        public Location getLocation() { return location.clone(); }
+        public World getWorld() { return location.getWorld(); }
+        public org.bukkit.util.Vector getVelocity() { return velocity.clone(); }
+        public org.bukkit.entity.EntityType getType() { return type; }
+        public org.bukkit.projectiles.ProjectileSource getShooter() { return shooter; }
+        public ItemStack getItem() { return item == null ? null : item.clone(); }
+        public boolean isValid() { return true; }
     }
 
     /** Воткнутая стрела для {@code PlayerPickupArrowEvent}. */

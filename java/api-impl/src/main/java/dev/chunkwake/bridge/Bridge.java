@@ -66,7 +66,8 @@ public final class Bridge {
     static final int ARG_DATA_DIR = 34;
     static final int ARG_DATA_DIR_LEN = 35;
     static final int FLAG_TICK_EVENTS = 36;
-    static final int SLOTS = 37;
+    static final int FLAG_LISTENERS2 = 37;
+    static final int SLOTS = 38;
 
     /** События с ответом ({@code chunkwake_net::live::Event}). */
     static final int EVENT_DAMAGE = 1, EVENT_DEATH = 2, EVENT_DROP = 3, EVENT_PICKUP = 4, EVENT_GAME_MODE = 5,
@@ -83,11 +84,18 @@ public final class Bridge {
             EVENT_ITEM_HELD = 43, EVENT_TOGGLE_SNEAK = 44, EVENT_TOGGLE_SPRINT = 45, EVENT_CHANGED_WORLD = 46,
             EVENT_SIGN_UNCHECKED = 47, EVENT_SIGN_CHANGE = 48, EVENT_OPEN_SIGN = 49,
             EVENT_EDIT_BOOK = 50, EVENT_SLIME_SPLIT = 51, EVENT_CHUNK_LOAD = 52,
-            EVENT_INVENTORY_OPEN = 53, EVENT_RESOURCE_PACK = 54, EVENT_SWAP_HANDS = 55, EVENT_CONSUME = 56, EVENT_FOOD_LEVEL = 57;
+            EVENT_INVENTORY_OPEN = 53, EVENT_RESOURCE_PACK = 54, EVENT_SWAP_HANDS = 55, EVENT_CONSUME = 56, EVENT_FOOD_LEVEL = 57,
+            EVENT_WEATHER_CHANGE = 58, EVENT_THUNDER_CHANGE = 59, EVENT_IGNITE = 60, EVENT_BURN = 61,
+            EVENT_PROJECTILE_LAUNCH = 62;
 
     /** Биты маски слушателей. */
     static final long LISTEN_JOIN = 1, LISTEN_QUIT = 2, LISTEN_BLOCK_BREAK = 4;
     /** Бит события {@code kind}: {@code 4 << kind}. */
+    /** Бит события {@code kind} от 62 и дальше: {@code 1 << (kind - 62)} в {@link #FLAG_LISTENERS2}. */
+    static long listenBit2(int kind) {
+        return 1L << (kind - 62);
+    }
+
     static long listenBit(int kind) {
         return 4L << kind;
     }

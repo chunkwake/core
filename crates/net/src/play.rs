@@ -7940,10 +7940,13 @@ impl PlayPlan {
     fn advance_time(&self) {
         let now = self.game_time.fetch_add(1, Ordering::Relaxed) + 1;
         let old_weather = self.vars.weather();
-        if let Some(weather) = self.vars.tick_weather()
-            && old_weather.rain != weather.rain
-        {
-            self.broadcast_weather(weather);
+        if let Some(mut weather) = self.vars.tick_weather() {
+            if self.weather_events(old_weather, &mut weather, "NATURAL") {
+                self.vars.set_weather_flags(weather.rain, weather.thunder);
+            }
+            if old_weather.rain != weather.rain {
+                self.broadcast_weather(weather);
+            }
         }
         self.tick_weather_levels();
         let _ = self
@@ -7954,6 +7957,39 @@ impl PlayPlan {
         if now % 20 == 0 {
             self.broadcast_time();
         }
+    }
+
+    /// `WeatherChangeEvent`/`ThunderChangeEvent` (как `CraftWorld.setStorm`/
+    /// `setThundering` в Paper): отменённая смена возвращает прежнее
+    /// значение в `new`. `true` — что-то отменили.
+    fn weather_events(
+        &self,
+        old: commands::state::Weather,
+        new: &mut commands::state::Weather,
+        cause: &str,
+    ) -> bool {
+        let mut reverted = false;
+        if old.rain != new.rain
+            && self
+                .sync_event(Event::WeatherChange, || {
+                    format!("{} {cause}", u8::from(new.rain))
+                })
+                .is_some_and(|r| r.trim() == "c")
+        {
+            new.rain = old.rain;
+            reverted = true;
+        }
+        if old.thunder != new.thunder
+            && self
+                .sync_event(Event::ThunderChange, || {
+                    format!("{} {cause}", u8::from(new.thunder))
+                })
+                .is_some_and(|r| r.trim() == "c")
+        {
+            new.thunder = old.thunder;
+            reverted = true;
+        }
+        reverted
     }
 
     fn tick_weather_levels(&self) {
@@ -9042,14 +9078,20 @@ impl PlayPlan {
         }
         self.day_time.store(0, Ordering::Relaxed);
         self.broadcast_time();
-        let clear = commands::state::Weather {
+        let old = self.vars.weather();
+        let mut clear = commands::state::Weather {
             rain: false,
             thunder: false,
             ticks: 6000,
             ..Default::default()
         };
+        // `ServerLevel.resetWeatherCycle`: таймеры сбрасываются всегда, а
+        // плагин может оставить дождь (`WeatherChangeEvent` с причиной SLEEP).
+        self.weather_events(old, &mut clear, "SLEEP");
         self.vars.set_weather(clear);
-        self.broadcast_weather(clear);
+        if old.rain != clear.rain {
+            self.broadcast_weather(clear);
+        }
         for uuid in sleepers {
             self.wake_player(uuid);
         }
@@ -11174,7 +11216,10 @@ impl PlayPlan {
             match kind {
                 ar::ThrownKind::SmallFireball => {
                     // `SmallFireball.onHitBlock`: огонь в соседней пустой клетке.
-                    self.ignite_at(pos.map(|c| c.floor() as i32), 0);
+                    let at = pos.map(|c| c.floor() as i32);
+                    if !self.ignite_cancelled(at, "FIREBALL", None, None) {
+                        self.ignite_at(at, 0);
+                    }
                 }
                 ar::ThrownKind::LargeFireball => self.explode_fireball(pos),
                 ar::ThrownKind::WindCharge => self.wind_burst(pos, owner),
@@ -13047,6 +13092,34 @@ impl PlayPlan {
         spawn
     }
 
+    /// `BlockIgniteEvent`: `x y z ПРИЧИНА [sx sy sz|-] [uuid|-]` → `c` отменяет.
+    fn ignite_cancelled(
+        &self,
+        pos: [i32; 3],
+        cause: &str,
+        source: Option<[i32; 3]>,
+        player: Option<Uuid>,
+    ) -> bool {
+        self.sync_event(Event::Ignite, || {
+            let src =
+                source.map_or_else(|| "-".to_owned(), |s| format!("{} {} {}", s[0], s[1], s[2]));
+            let who = player.map_or_else(|| "-".to_owned(), |u| u.to_string());
+            format!("{} {} {} {cause} {src} {who}", pos[0], pos[1], pos[2])
+        })
+        .is_some_and(|r| r.trim() == "c")
+    }
+
+    /// `BlockBurnEvent`: `x y z sx sy sz` (горящий блок и огонь) → `c` отменяет.
+    fn burn_cancelled(&self, pos: [i32; 3], fire: [i32; 3]) -> bool {
+        self.sync_event(Event::Burn, || {
+            format!(
+                "{} {} {} {} {} {}",
+                pos[0], pos[1], pos[2], fire[0], fire[1], fire[2]
+            )
+        })
+        .is_some_and(|r| r.trim() == "c")
+    }
+
     fn ignite_at(&self, pos: [i32; 3], age: u8) -> bool {
         let Some(state) = self.block(pos) else {
             return false;
@@ -13134,6 +13207,10 @@ impl PlayPlan {
             if rand::random::<u32>() % denominator >= burn {
                 continue;
             }
+            // `BlockBurnEvent` в `checkBurnOut` (CraftBukkit) — до поджига ТНТ.
+            if self.burn_cancelled(target, pos) {
+                continue;
+            }
             if self.state_name(self.block(target).unwrap_or(AIR)) == "minecraft:tnt" {
                 self.ignite_at(target, 0);
                 continue;
@@ -13184,6 +13261,7 @@ impl PlayPlan {
             if encouragement > 0
                 && rand::random::<u32>() % (age as u32 + 30) < encouragement / 3
                 && !self.fire_rained_on(target)
+                && !self.ignite_cancelled(target, "SPREAD", Some(pos), None)
             {
                 self.ignite_at(target, age.saturating_add(1).min(15));
             }
@@ -13301,6 +13379,7 @@ impl PlayPlan {
                     .block(above)
                     .is_some_and(|s| self.state_name(s).ends_with(":air"))
                     && !self.fire_rained_on(above)
+                    && !self.ignite_cancelled(above, "LAVA", Some(p), None)
                 {
                     self.ignite_at(above, 0);
                 }
@@ -13308,6 +13387,7 @@ impl PlayPlan {
                 .block(target)
                 .is_some_and(|s| self.state_name(s).ends_with(":air"))
                 && !self.fire_rained_on(target)
+                && !self.ignite_cancelled(target, "LAVA", Some(p), None)
             {
                 self.ignite_at(target, 0);
             }
@@ -13679,7 +13759,7 @@ impl PlayPlan {
             }
         }
         self.lightning_mobs(pos);
-        if target == at {
+        if target == at && !self.ignite_cancelled(at, "LIGHTNING", None, None) {
             self.ignite_at(at, 0);
         }
         (id, target)
@@ -16233,6 +16313,42 @@ impl PlayPlan {
             Some(r) => Some(r.parse().unwrap_or(level)),
             None => Some(level),
         }
+    }
+
+    /// `ProjectileLaunchEvent` брошенного предмета:
+    /// `ТИП x y z vx vy vz\nстопка` → `c` отменяет.
+    async fn launch_cancelled(
+        &self,
+        uuid: Uuid,
+        kind: crate::arrows::ThrownKind,
+        at: [f64; 3],
+        vel: [f64; 3],
+        stack: Stack,
+    ) -> bool {
+        use crate::arrows::ThrownKind as K;
+        let ty = match kind {
+            K::Snowball => "SNOWBALL",
+            K::Egg => "EGG",
+            K::Pearl => "ENDER_PEARL",
+            K::Potion => "SPLASH_POTION",
+            K::Lingering => "LINGERING_POTION",
+            K::Experience => "EXPERIENCE_BOTTLE",
+            _ => return false,
+        };
+        self.plugin_event(Event::ProjectileLaunch, uuid, || {
+            format!(
+                "{ty} {} {} {} {} {} {}\n{}",
+                at[0],
+                at[1],
+                at[2],
+                vel[0],
+                vel[1],
+                vel[2],
+                self.slot_line(Some(stack))
+            )
+        })
+        .await
+        .is_some_and(|r| r.trim() == "c")
     }
 
     /// `PlayerItemConsumeEvent` перед тем, как еда или зелье подействуют:
@@ -20114,6 +20230,12 @@ impl PlayPlan {
                                 }
                                 shot.owner = Some(uuid);
                                 shot.left_owner = false;
+                                // `ProjectileLaunchEvent`: отмена — ни снаряда, ни траты предмета.
+                                if self.launch_cancelled(uuid, kind, origin, vel, stack).await {
+                                    self.send_slots(conn, &mut state.inv, &[slot]).await?;
+                                    conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence)).await?;
+                                    continue;
+                                }
                                 self.launch(ty, shot);
                                 self.player_sound(uuid, sound, 0.5, crate::sounds::pitch_09());
                                 if login.spawn.game_mode != 1 {
@@ -20967,7 +21089,15 @@ impl PlayPlan {
                             let target = [u.pos[0] + d[0], u.pos[1] + d[1], u.pos[2] + d[2]];
                             let light_campfire = matches!(clicked.as_str(), "minecraft:campfire" | "minecraft:soul_campfire");
                             let place = if light_campfire { u.pos } else { target };
-                            if !self.spawn_blocked(uuid, place) && self.ignite_at(place, 0) {
+                            if !self.spawn_blocked(uuid, place)
+                                && !self.ignite_cancelled(
+                                    place,
+                                    if self.item_name(held.item) == "minecraft:fire_charge" { "FIREBALL" } else { "FLINT_AND_STEEL" },
+                                    None,
+                                    Some(uuid),
+                                )
+                                && self.ignite_at(place, 0)
+                            {
                                 self.block_sound(None, "minecraft:item.flintandsteel.use", target, 1.0, 1.0);
                                 if login.spawn.game_mode != 1 {
                                     if self.item_name(held.item) == "minecraft:fire_charge" { state.inv.consume_at(slot); }

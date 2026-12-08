@@ -706,6 +706,13 @@ impl ServerVars {
         *self.weather.lock().unwrap() = weather;
     }
 
+    /// Только флаги дождя и грозы (плагин отменил смену погоды), таймеры не трогаем.
+    pub fn set_weather_flags(&self, rain: bool, thunder: bool) {
+        let mut weather = self.weather.lock().unwrap();
+        weather.rain = rain;
+        weather.thunder = thunder;
+    }
+
     /// Advance the weather cycle; return a new state only when clients must be updated.
     pub fn tick_weather(&self) -> Option<Weather> {
         if !self.flag("advance_weather") {

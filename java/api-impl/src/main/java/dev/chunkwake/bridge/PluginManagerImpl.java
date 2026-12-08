@@ -170,6 +170,7 @@ final class PluginManagerImpl {
     /** Какие события Rust вообще стоит присылать. */
     void updateListenerMask() {
         long mask = 0;
+        long mask2 = 0;
         if (has(org.bukkit.event.player.PlayerJoinEvent.getHandlerList())) mask |= Bridge.LISTEN_JOIN;
         if (has(org.bukkit.event.player.PlayerQuitEvent.getHandlerList())) mask |= Bridge.LISTEN_QUIT;
         if (has(org.bukkit.event.block.BlockBreakEvent.getHandlerList())) mask |= Bridge.LISTEN_BLOCK_BREAK;
@@ -301,6 +302,21 @@ final class PluginManagerImpl {
         if (has(org.bukkit.event.player.PlayerTeleportEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_TELEPORT);
         }
+        if (has(org.bukkit.event.entity.ProjectileLaunchEvent.getHandlerList())) {
+            mask2 |= Bridge.listenBit2(Bridge.EVENT_PROJECTILE_LAUNCH);
+        }
+        if (has(org.bukkit.event.weather.WeatherChangeEvent.getHandlerList())) {
+            mask |= Bridge.listenBit(Bridge.EVENT_WEATHER_CHANGE);
+        }
+        if (has(org.bukkit.event.weather.ThunderChangeEvent.getHandlerList())) {
+            mask |= Bridge.listenBit(Bridge.EVENT_THUNDER_CHANGE);
+        }
+        if (has(org.bukkit.event.block.BlockIgniteEvent.getHandlerList())) {
+            mask |= Bridge.listenBit(Bridge.EVENT_IGNITE);
+        }
+        if (has(org.bukkit.event.block.BlockBurnEvent.getHandlerList())) {
+            mask |= Bridge.listenBit(Bridge.EVENT_BURN);
+        }
         if (has(org.bukkit.event.entity.FoodLevelChangeEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_FOOD_LEVEL);
         }
@@ -339,6 +355,7 @@ final class PluginManagerImpl {
         // ответ клиента принимается всегда: без слушателей `callEvent` дёшев.
         mask |= Bridge.listenBit(Bridge.EVENT_RESOURCE_PACK);
         Bridge.setFlag(Bridge.FLAG_LISTENERS, mask);
+        Bridge.setFlag(Bridge.FLAG_LISTENERS2, mask2);
         long tickFlag = has(com.destroystokyo.paper.event.server.ServerTickEndEvent.getHandlerList())
                 || has(com.destroystokyo.paper.event.server.ServerTickStartEvent.getHandlerList())
                         ? 1L : 0L;

@@ -597,12 +597,30 @@ pub enum Event {
     Consume = 56,
     /// `FoodLevelChangeEvent`: `уровень [предмет]` → `c`, пусто или новый уровень.
     FoodLevel = 57,
+    /// `WeatherChangeEvent`: `1|0 ПРИЧИНА` (дождь начнётся или кончится) → `c` или пусто.
+    WeatherChange = 58,
+    /// `ThunderChangeEvent`: `1|0 ПРИЧИНА` → `c` или пусто.
+    ThunderChange = 59,
+    /// `BlockIgniteEvent`: `x y z ПРИЧИНА [sx sy sz|-] [uuid|-]` → `c` или пусто.
+    Ignite = 60,
+    /// `BlockBurnEvent`: `x y z sx sy sz` (блок и огонь) → `c` или пусто.
+    Burn = 61,
+    /// `ProjectileLaunchEvent` брошенного игроком предмета (второе слово маски):
+    /// `ТИП x y z vx vy vz`, строкой ниже стопка → `c` или пусто.
+    ProjectileLaunch = 62,
 }
 
 impl Event {
-    /// Бит в маске слушателей (`Bridge.LISTEN_*`).
-    pub fn listener_bit(self) -> u64 {
-        4 << self as i32
+    /// Слово и бит в маске слушателей: события 0–61 — `FLAG_LISTENERS`
+    /// (`4 << n`, младшие биты — `LISTEN_*`), дальше — `FLAG_LISTENERS2`
+    /// (`1 << (n - 62)`).
+    pub fn listener_bit(self) -> (usize, u64) {
+        let n = self as u32;
+        if n < 62 {
+            (0, 4 << n)
+        } else {
+            (1, 1 << (n - 62))
+        }
     }
 }
 
@@ -619,6 +637,14 @@ pub fn parse_stacks<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listener_bits_split_into_two_words() {
+        // Младшие два бита первого слова — `LISTEN_JOIN`/`LISTEN_QUIT`.
+        assert_eq!(Event::Damage.listener_bit(), (0, 4 << 1));
+        assert_eq!(Event::Burn.listener_bit(), (0, 1 << 63));
+        assert_eq!(Event::ProjectileLaunch.listener_bit(), (1, 1));
+    }
 
     fn ids(name: &str) -> Option<i32> {
         match name {
