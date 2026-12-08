@@ -68,8 +68,12 @@ pub enum Out {
     BreezeWindCharge { target: u128 },
     /// `BreezeAi.SlideToTargetSink.start`: звук `entity.breeze.slide`.
     BreezeSlide,
-    /// `Breeze.tick` в позе `SLIDING`: 20 частиц блока под ногами.
-    BreezeGroundParticles,
+    /// `Breeze.tick`: частицы блока под ногами (`count` — 1, 20 в слайде).
+    BreezeGroundParticles(i32),
+    /// `Breeze.emitJumpTrailParticles`: 3 частицы блока по скорости прыжка.
+    BreezeJumpTrail,
+    /// `Breeze.playWhirlSound`: `entity.breeze.whirl` раз в 1..=80 тиков.
+    BreezeWhirl,
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.

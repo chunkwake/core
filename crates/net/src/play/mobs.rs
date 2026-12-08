@@ -6644,55 +6644,14 @@ impl PlayPlan {
                         );
                     }
                 }
-                // `Breeze.tick` в `SLIDING`: 20 частиц блока под ногами.
-                Out::BreezeGroundParticles => {
-                    let info = self
-                        .sim()
-                        .mobs
-                        .lock()
-                        .unwrap()
-                        .get(&id)
-                        .map(|e| (e.mob.pos, e.vehicle.is_none()));
-                    let Some((pos, free)) = info else { continue };
-                    if !free {
-                        continue;
-                    }
-                    let at = [
-                        pos[0].floor() as i32,
-                        (pos[1] - 0.1).floor() as i32,
-                        pos[2].floor() as i32,
-                    ];
-                    let Some(state) = self.block_state_at(at) else {
-                        continue;
-                    };
-                    let name = self.state_name(state);
-                    if name.ends_with(":air")
-                        || matches!(
-                            name,
-                            "minecraft:barrier" | "minecraft:light" | "minecraft:structure_void"
-                        )
-                    {
-                        continue;
-                    }
-                    let Some(particle) = self.particle_id("minecraft:block") else {
-                        continue;
-                    };
-                    let mut body = chunkwake_protocol::Writer::new();
-                    body.var_int(state as i32);
-                    self.hub.send(
-                        None,
-                        play::level_particles_with(
-                            self.ids.level_particles,
-                            particle,
-                            Some(&body.buf),
-                            false,
-                            pos,
-                            [0.0; 3],
-                            0.0,
-                            20,
-                        ),
-                    );
+                // `Breeze.tick`: 1 частица блока в наземных позах, 20 в слайде.
+                Out::BreezeGroundParticles(count) => {
+                    self.breeze_ground_particles(id, count);
                 }
+                // `Breeze.emitJumpTrailParticles`: след из 3 частиц.
+                Out::BreezeJumpTrail => self.breeze_jump_trail(id),
+                // `Breeze.playWhirlSound`: звук вихря раз в 1..=80 тиков.
+                Out::BreezeWhirl => self.breeze_whirl(id),
                 Out::GuardianTarget { target } => {
                     self.mob_guardian_target(id, target.map(Uuid::from_u128))
                 }
@@ -8916,6 +8875,105 @@ impl PlayPlan {
             pos,
             1.0,
             1.0,
+        );
+    }
+
+    /// `Level.addParticle(BlockParticleOption(BLOCK, state), …)`: облако
+    /// частиц блока в точке `pos` с разбросом/скоростью `delta`.
+    fn breeze_block_particles(&self, at: [i32; 3], pos: [f64; 3], delta: [f32; 3], count: i32) {
+        let Some(state) = self.block_state_at(at) else {
+            return;
+        };
+        let name = self.state_name(state);
+        if name.ends_with(":air")
+            || matches!(
+                name,
+                "minecraft:barrier" | "minecraft:light" | "minecraft:structure_void"
+            )
+        {
+            return;
+        }
+        let Some(particle) = self.particle_id("minecraft:block") else {
+            return;
+        };
+        let mut body = chunkwake_protocol::Writer::new();
+        body.var_int(state as i32);
+        self.hub.send(
+            None,
+            play::level_particles_with(
+                self.ids.level_particles,
+                particle,
+                Some(&body.buf),
+                false,
+                pos,
+                delta,
+                0.0,
+                count,
+            ),
+        );
+    }
+
+    /// `Breeze.emitGroundParticles`: частицы блока под ногами (пассажир — нет).
+    fn breeze_ground_particles(&self, id: i32, count: i32) {
+        let info = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|e| (e.mob.pos, e.vehicle.is_none()));
+        let Some((pos, free)) = info else {
+            return;
+        };
+        if !free {
+            return;
+        }
+        let at = [
+            pos[0].floor() as i32,
+            (pos[1] - 0.1).floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        self.breeze_block_particles(at, pos, [0.0; 3], count);
+    }
+
+    /// `Breeze.emitJumpTrailParticles`: 3 частицы блока в точке
+    /// `pos + delta + (0, 0.1, 0)` со скоростью прыжка.
+    fn breeze_jump_trail(&self, id: i32) {
+        let info = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|e| (e.mob.pos, e.mob.vel, e.vehicle.is_none()));
+        let Some((pos, vel, free)) = info else {
+            return;
+        };
+        if !free {
+            return;
+        }
+        let at = [
+            pos[0].floor() as i32,
+            (pos[1] - 0.1).floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        let delta = [vel[0] as f32, vel[1] as f32, vel[2] as f32];
+        self.breeze_block_particles(
+            at,
+            [pos[0] + vel[0], pos[1] + vel[1] + 0.1, pos[2] + vel[2]],
+            delta,
+            3,
+        );
+    }
+
+    /// `Breeze.playWhirlSound`: привязанный к сущности звук для следящих.
+    fn breeze_whirl(&self, id: i32) {
+        self.play_entity_sound(
+            id,
+            "minecraft:entity.breeze.whirl",
+            crate::sounds::HOSTILE,
+            0.2 + rand::random::<f32>() * 0.8,
+            0.4 + rand::random::<f32>() * 0.7,
         );
     }
 

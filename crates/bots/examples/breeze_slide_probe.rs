@@ -1,6 +1,6 @@
-//! Breeze: `BreezeAi.SlideToTargetSink` — поза `SLIDING` (Entity.Pose id 15,
-//! `DATA_POSE` индекс 6, сериализатор 20), звук `entity.breeze.slide` и
-//! частицы блока под ногами.
+//! Breeze: `BreezeAi.SlideToTargetSink`/`LongJump`/`Breeze.tick` — позы
+//! `SLIDING` (15) и `LONG_JUMPING` (6), звуки `entity.breeze.slide`/
+//! `entity.breeze.whirl`, частицы блока (20 в слайде, 1 в покое, 3 в следе).
 //!
 //! `breeze_slide_probe <addr> <packets.json>`
 use chunkwake_bots::{Client, Ids};
@@ -18,12 +18,17 @@ struct Probe {
     sb_command: i32,
     cb_meta: i32,
     cb_sound: i32,
+    cb_sound_entity: i32,
     cb_particles: i32,
     slide_sound: i32,
+    whirl_sound: i32,
     block_particle: i32,
     saw_pose: bool,
     saw_sound: bool,
-    saw_particles: bool,
+    saw_whirl: bool,
+    saw_slide_particles: bool,
+    saw_idle_particles: bool,
+    saw_jump_particles: bool,
 }
 
 impl Probe {
@@ -36,24 +41,45 @@ impl Probe {
     fn drain(&mut self) {
         for (id, body) in std::mem::take(&mut self.c.captured_by) {
             if id == self.cb_meta {
-                // `entity_meta` с одной позой: entity id, 6, 20, 15, ff.
+                // `entity_meta` с одной позой: entity id, 6, 20, value, ff.
                 if body.windows(3).any(|w| w == [6, 20, 15]) {
                     self.saw_pose = true;
                 }
             } else if id == self.cb_sound {
                 let mut r = Reader::new(&body);
-                if let Ok(sound) = r.var_int() {
-                    // `play::sound` пишет id реестра как `sound + 1`.
-                    if sound - 1 == self.slide_sound {
-                        self.saw_sound = true;
-                    }
+                if let Ok(sound) = r.var_int()
+                    && sound - 1 == self.slide_sound
+                {
+                    self.saw_sound = true;
+                }
+            } else if id == self.cb_sound_entity {
+                let mut r = Reader::new(&body);
+                if let Ok(sound) = r.var_int()
+                    && sound - 1 == self.whirl_sound
+                {
+                    self.saw_whirl = true;
                 }
             } else if id == self.cb_particles {
+                // particle, тело блока (varint состояния), force ×2,
+                // pos ×3 f64, delta ×3 f32, speed ×3 f32, count.
                 let mut r = Reader::new(&body);
-                if let Ok(particle) = r.var_int()
-                    && particle == self.block_particle
+                if r.var_int().ok() != Some(self.block_particle) {
+                    continue;
+                }
+                if r.var_int().is_err()
+                    || r.bool().is_err()
+                    || r.bool().is_err()
+                    || (0..3).any(|_| r.f64().is_err())
+                    || (0..3).any(|_| r.f32().is_err())
+                    || (0..3).any(|_| r.f32().is_err())
                 {
-                    self.saw_particles = true;
+                    continue;
+                }
+                match r.var_int() {
+                    Ok(20) => self.saw_slide_particles = true,
+                    Ok(1) => self.saw_idle_particles = true,
+                    Ok(3) => self.saw_jump_particles = true,
+                    _ => {}
                 }
             }
         }
@@ -92,10 +118,13 @@ async fn main() {
             .unwrap(),
     )
     .unwrap();
-    let slide_sound = registries["minecraft:sound_event"]["entries"]
-        ["minecraft:entity.breeze.slide"]["protocol_id"]
-        .as_i64()
-        .unwrap() as i32;
+    let sound_id = |name: &str| {
+        registries["minecraft:sound_event"]["entries"][name]["protocol_id"]
+            .as_i64()
+            .unwrap() as i32
+    };
+    let slide_sound = sound_id("minecraft:entity.breeze.slide");
+    let whirl_sound = sound_id("minecraft:entity.breeze.whirl");
     let block_particle =
         registries["minecraft:particle_type"]["entries"]["minecraft:block"]["protocol_id"]
             .as_i64()
@@ -109,20 +138,26 @@ async fn main() {
         .unwrap();
     let cb_meta = cb("set_entity_data");
     let cb_sound = cb("sound");
+    let cb_sound_entity = cb("sound_entity");
     let cb_particles = cb("level_particles");
     let mut p = Probe {
         c,
         sb_command: sb("chat_command"),
         cb_meta,
         cb_sound,
+        cb_sound_entity,
         cb_particles,
         slide_sound,
+        whirl_sound,
         block_particle,
         saw_pose: false,
         saw_sound: false,
-        saw_particles: false,
+        saw_whirl: false,
+        saw_slide_particles: false,
+        saw_idle_particles: false,
+        saw_jump_particles: false,
     };
-    p.c.capture_also = vec![cb_meta, cb_sound, cb_particles];
+    p.c.capture_also = vec![cb_meta, cb_sound, cb_sound_entity, cb_particles];
     p.pump(2000).await;
 
     for line in [
@@ -156,16 +191,43 @@ async fn main() {
         p.cmd(&line).await;
     }
 
-    // У бриза цель в 26 блоках: `MeleeAttackGoal` ведёт его к игроку, на пути
-    // включается `SLIDING`; ближе 24 блоков он может начать вдох/выстрел.
+    // Цель в 26 блоках: `MeleeAttackGoal` ведёт бриза к игроку и включает
+    // `SLIDING`; ближе 24 блоков он может начать вдох/выстрел.
     let mut waited = 0;
-    while waited < 20_000 && !(p.saw_pose && p.saw_sound && p.saw_particles) {
+    while waited < 20_000 && !(p.saw_pose && p.saw_sound && p.saw_slide_particles && p.saw_whirl) {
         p.pump(250).await;
         waited += 250;
     }
     assert!(p.saw_pose, "не пришла поза SLIDING (6/20/15)");
     assert!(p.saw_sound, "не пришёл звук entity.breeze.slide");
-    assert!(p.saw_particles, "не пришли частицы блока под ногами");
-    println!("breeze slide pose, sound and ground particles ok");
+    assert!(p.saw_slide_particles, "не пришли 20 частиц слайда");
+    assert!(p.saw_idle_particles, "не пришли частицы покоя (1 за тик)");
+    assert!(p.saw_whirl, "не пришёл звук entity.breeze.whirl");
+
+    // Длинный прыжок: цель в 6 блоках за стеной (нет прямой видимости, чтобы
+    // не начался вдох), `Leap` с шансом 1/5 поднимает бриза в воздух.
+    p.cmd("kill @e[type=minecraft:breeze]").await;
+    p.cmd(&format!(
+        "fill {} {Y} {} {} {} {} minecraft:stone",
+        X + 3,
+        Z - 2,
+        X + 3,
+        Y + 2,
+        Z + 2
+    ))
+    .await;
+    p.cmd(&format!(
+        "summon minecraft:breeze {}.5 {Y} {Z}.5 {{PersistenceRequired:1b}}",
+        X + 6
+    ))
+    .await;
+
+    let mut waited = 0;
+    while waited < 15_000 && !p.saw_jump_particles {
+        p.pump(250).await;
+        waited += 250;
+    }
+    assert!(p.saw_jump_particles, "не пришёл след из 3 частиц прыжка");
+    println!("breeze slide/long-jump poses, whirl/slide sounds and particles ok");
     println!("breeze_slide_probe: ok");
 }

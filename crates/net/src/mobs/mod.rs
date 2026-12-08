@@ -1862,12 +1862,16 @@ pub struct Mob {
     pub creaking_home: Option<[i32; 3]>,
     /// `Creaking`: тики «разрушения» после поломки сердца (100 → исчез).
     pub creaking_tearing: i32,
-    /// `Entity.Pose` для метаданных (Breeze: INHALING/LONG_JUMPING/SHOOTING).
+    /// `Entity.Pose` для метаданных (Breeze: INHALING/LONG_JUMPING/SHOOTING/SLIDING).
     pub pose: u8,
     /// `Breeze.Shoot`: тики вдоха, перезарядка и длительность позы выстрела.
     pub breeze_charge: i32,
     pub breeze_cooldown: i32,
     pub breeze_pose_time: i32,
+    /// `Breeze.jumpTrailStartedTick`: первые 5 тиков длинного прыжка — след.
+    pub breeze_jump_trail: i32,
+    /// `Breeze.soundTick`: тики до следующего `entity.breeze.whirl`.
+    pub breeze_sound_tick: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2048,6 +2052,8 @@ impl Mob {
             breeze_charge: 0,
             breeze_cooldown: 0,
             breeze_pose_time: 0,
+            breeze_jump_trail: 0,
+            breeze_sound_tick: 0,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -3657,6 +3663,15 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     // `Breeze.Shoot`: 10 тиков вдоха (`INHALING`), выстрел (`SHOOTING`),
     // затем перезарядка 20 тиков. Пока заряжается — стоит на месте.
     if m.species == Species::Breeze {
+        // `Breeze.tick`: `soundTick` 1..=80, на нуле — `entity.breeze.whirl`.
+        m.breeze_sound_tick = if m.breeze_sound_tick != 0 {
+            m.breeze_sound_tick - 1
+        } else {
+            1 + ((s.rand)() * 80.0) as i32
+        };
+        if m.breeze_sound_tick == 0 {
+            m.out.push(goals::Out::BreezeWhirl);
+        }
         if m.breeze_pose_time > 0 {
             m.breeze_pose_time -= 1;
             if m.breeze_pose_time == 0 && m.pose == POSE_SHOOTING {
@@ -3682,6 +3697,9 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
                 m.breeze_pose_time = 10;
                 m.breeze_cooldown = 20;
             }
+            // `Breeze.tick`: в `INHALING`/`SHOOTING` — 1 частица блока.
+            m.breeze_jump_trail = 0;
+            m.out.push(goals::Out::BreezeGroundParticles(1));
             goals::look_tick(m);
             return;
         }
@@ -3695,15 +3713,26 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
             m.pose = POSE_INHALING;
         } else if m.breeze_pose_time == 0 {
             let next = breeze_pose(m.on_ground, in_water(m, w), m.nav.is_done());
-            if next == POSE_SLIDING {
-                if m.pose != POSE_SLIDING {
-                    // `SlideToTargetSink.start`: звук и старт анимации.
-                    m.out.push(goals::Out::BreezeSlide);
-                }
-                // `Breeze.tick`: 20 частиц блока под ногами каждый тик.
-                m.out.push(goals::Out::BreezeGroundParticles);
+            if next == POSE_SLIDING && m.pose != POSE_SLIDING {
+                // `SlideToTargetSink.start`: звук и старт анимации.
+                m.out.push(goals::Out::BreezeSlide);
             }
             m.pose = next;
+        }
+        // `Breeze.tick` по текущей позе: 20 частиц в слайде, 1 в остальных
+        // наземных позах, след из 3 частиц первые 5 тиков длинного прыжка.
+        match m.pose {
+            POSE_SLIDING => m.out.push(goals::Out::BreezeGroundParticles(20)),
+            POSE_LONG_JUMPING => {
+                m.breeze_jump_trail += 1;
+                if m.breeze_jump_trail <= 5 {
+                    m.out.push(goals::Out::BreezeJumpTrail);
+                }
+            }
+            _ => {
+                m.breeze_jump_trail = 0;
+                m.out.push(goals::Out::BreezeGroundParticles(1));
+            }
         }
     }
     if m.species == Species::Blaze {

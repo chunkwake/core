@@ -31601,6 +31601,26 @@ impl PlayPlan {
         );
     }
 
+    /// `Level.playLocalSound(Entity, …)`: звук, привязанный к сущности, для
+    /// игроков, которые её видят.
+    fn play_entity_sound(&self, entity: i32, name: &str, source: i32, volume: f32, pitch: f32) {
+        let Some(&id) = self.survival.sounds.get(name) else {
+            return;
+        };
+        self.hub.send_about(
+            entity,
+            play::sound_entity(
+                self.ids.sound_entity,
+                id,
+                source,
+                entity,
+                volume,
+                pitch,
+                rand::random(),
+            ),
+        );
+    }
+
     fn block_sound(&self, skip: Option<Uuid>, name: &str, pos: [i32; 3], volume: f32, pitch: f32) {
         let c = [
             pos[0] as f64 + 0.5,
