@@ -309,6 +309,10 @@ final class PluginManagerImpl {
         if (has(org.bukkit.event.player.PlayerBedEnterEvent.getHandlerList())) {
             mask2 |= Bridge.listenBit2(Bridge.EVENT_BED_ENTER);
         }
+        if (has(org.bukkit.event.entity.EntityTargetEvent.getHandlerList())
+                || has(org.bukkit.event.entity.EntityTargetLivingEntityEvent.getHandlerList())) {
+            mask2 |= Bridge.listenBit2(Bridge.EVENT_ENTITY_TARGET);
+        }
         if (has(org.bukkit.event.hanging.HangingPlaceEvent.getHandlerList())) {
             mask2 |= Bridge.listenBit2(Bridge.EVENT_HANGING_PLACE);
         }

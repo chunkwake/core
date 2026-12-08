@@ -847,6 +847,61 @@ impl PlayPlan {
     }
 
     /// Тик мобов: ИИ, физика, рассылка движений, звуки, исчезновение мёртвых.
+    /// `EntityTargetEvent`/`EntityTargetLivingEntityEvent` пачкой после
+    /// ИИ мобов: строка на смену цели `id вид ЦЕЛЬ` (`P uuid`, `M id вид`,
+    /// `-` — забыл цель). Ответ — строка на каждую: `c` возвращает прежнюю
+    /// цель. Цель меняется внутри шага ИИ, поэтому отмена действует со
+    /// следующего тика (у Paper — до смены).
+    fn target_events(&self, changes: Vec<(i32, Species, Option<u128>, Option<u128>)>) {
+        let players: std::collections::HashSet<u128> = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .map(|p| p.entry.uuid.as_u128())
+            .collect();
+        let mob_of: HashMap<u128, (i32, Species)> = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            changes
+                .iter()
+                .filter_map(|c| c.3)
+                .filter(|t| !players.contains(t))
+                .filter_map(|t| {
+                    mobs.iter()
+                        .find(|(_, e)| e.mob.uuid == t)
+                        .map(|(&id, e)| (t, (id, e.mob.species)))
+                })
+                .collect()
+        };
+        let mut arg = String::new();
+        for (id, species, _, new) in &changes {
+            if !arg.is_empty() {
+                arg.push('\n');
+            }
+            let target = match new {
+                None => "-".to_owned(),
+                Some(t) if players.contains(t) => format!("P {}", Uuid::from_u128(*t)),
+                Some(t) => match mob_of.get(t) {
+                    Some((tid, ts)) => format!("M {tid} {}", ts.short()),
+                    None => "-".to_owned(),
+                },
+            };
+            arg.push_str(&format!("{id} {} {target}", species.short()));
+        }
+        let Some(reply) = self.sync_event(Event::EntityTarget, || arg) else {
+            return;
+        };
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        for ((id, _, old, _), line) in changes.iter().zip(reply.split('\n')) {
+            if line.trim() == "c"
+                && let Some(e) = mobs.get_mut(id)
+            {
+                e.mob.target = *old;
+            }
+        }
+    }
+
     pub(super) fn tick_mobs(&self) {
         let loaded = std::mem::take(&mut *self.sim().mobs_loaded.lock().unwrap());
         if !loaded.is_empty() {
@@ -1006,6 +1061,8 @@ impl PlayPlan {
                 .map(|(&id, e)| (id, (e.cart.pos, e.cart.yaw, 0.13)))
                 .collect()
         };
+        let target_events = self.hooks().is_some_and(|h| h.listens(Event::EntityTarget));
+        let mut target_changes: Vec<(i32, Species, Option<u128>, Option<u128>)> = Vec::new();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             // Снимки до тика — одним проходом по мобам. Раньше их было девять,
@@ -1117,6 +1174,12 @@ impl PlayPlan {
                     }
                 }
             }
+            // `EntityTargetEvent`: цели до тика (только если плагин слушает).
+            let targets_before: Vec<(i32, Option<u128>)> = if target_events {
+                mobs.iter().map(|(&id, e)| (id, e.mob.target)).collect()
+            } else {
+                Vec::new()
+            };
             // Один замок мира на всю фазу: коробки коллизий читаются тысячами раз.
             self.with_world(|w| {
                 // Мобы считаются кусками на пуле тика (`crate::par`): каждый
@@ -2182,6 +2245,17 @@ impl PlayPlan {
                     elder_curses.extend(part.15);
                 }
             });
+            for (id, old) in targets_before {
+                if let Some(e) = mobs.get(&id)
+                    && e.mob.target != old
+                    && e.mob.alive()
+                {
+                    target_changes.push((id, e.mob.species, old, e.mob.target));
+                }
+            }
+        }
+        if !target_changes.is_empty() {
+            self.target_events(target_changes);
         }
         for (pos, state) in enderman_blocks {
             self.set_block(pos, state);

@@ -852,6 +852,39 @@ final class ChunkwakeServer {
             api.getPluginManager().callEvent(e);
             return e.isCancelled() ? "c" : "";
         }
+        if (kind == Bridge.EVENT_ENTITY_TARGET) {
+            // Строка на смену цели: `id вид ЦЕЛЬ` (`P uuid`, `M id вид`, `-`).
+            String[] lines = arg.split("\n", -1);
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < lines.length; i++) {
+                String[] f = lines[i].trim().split(" ");
+                if (i > 0) {
+                    out.append('\n');
+                }
+                if (f.length < 3) {
+                    continue;
+                }
+                var mob = MobImpl.of(Integer.parseInt(f[0]), f[1]);
+                org.bukkit.entity.LivingEntity target = null;
+                var reason = org.bukkit.event.entity.EntityTargetEvent.TargetReason.FORGOT_TARGET;
+                if (f[2].equals("P") && f.length > 3) {
+                    PlayerImpl who = online.get(UUID.fromString(f[3]));
+                    target = who == null ? null : who.api;
+                    reason = org.bukkit.event.entity.EntityTargetEvent.TargetReason.CLOSEST_PLAYER;
+                } else if (f[2].equals("M") && f.length > 4) {
+                    target = MobImpl.of(Integer.parseInt(f[3]), f[4]);
+                    reason = org.bukkit.event.entity.EntityTargetEvent.TargetReason.CLOSEST_ENTITY;
+                }
+                org.bukkit.event.entity.EntityTargetEvent e = target != null
+                        ? new org.bukkit.event.entity.EntityTargetLivingEntityEvent(mob, target, reason)
+                        : new org.bukkit.event.entity.EntityTargetEvent(mob, null, reason);
+                api.getPluginManager().callEvent(e);
+                if (e.isCancelled()) {
+                    out.append('c');
+                }
+            }
+            return out.toString();
+        }
         if (kind == Bridge.EVENT_LEAVES_DECAY) {
             String[] f = arg.trim().split(" ");
             var e = new org.bukkit.event.block.LeavesDecayEvent(

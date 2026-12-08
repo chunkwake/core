@@ -10769,7 +10769,7 @@ impl PlayPlan {
                         .lock()
                         .unwrap()
                         .get(&id)
-                        .map(|e| e.mob.species.name());
+                        .map(|e| e.mob.species.short());
                     match species {
                         Some(s) => format!("M {id} {s}"),
                         None => "-".to_owned(),

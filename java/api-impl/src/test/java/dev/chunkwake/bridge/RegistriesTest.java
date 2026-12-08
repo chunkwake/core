@@ -36,7 +36,13 @@ import org.junit.jupiter.api.Test;
  * ({@code target/vanilla-cache/26.3}); без него тест пропускается.
  */
 class RegistriesTest {
-    private static final Path ROOT = Path.of("../../target/vanilla-cache/26.3").toAbsolutePath().normalize();
+    private static final Path ROOT = java.util.stream.Stream.of(
+                    "../../target/vanilla-cache/26.3", "../../target/debug/generated/26.3",
+                    "../../target/release/generated/26.3")
+            .map(p -> Path.of(p).toAbsolutePath().normalize())
+            .filter(p -> Files.isRegularFile(p.resolve("reports/registries.json")))
+            .findFirst()
+            .orElse(Path.of("../../target/vanilla-cache/26.3").toAbsolutePath().normalize());
     private static final Map<String, List<String>> KEYS = new HashMap<>();
 
     @BeforeAll

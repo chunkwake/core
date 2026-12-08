@@ -1,0 +1,253 @@
+package dev.chunkwake.bridge;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.StringReader;
+import java.nio.file.Path;
+import java.util.UUID;
+import java.util.function.Consumer;
+import org.bukkit.Material;
+import org.bukkit.event.Event;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginDescriptionFile;
+import org.bukkit.plugin.RegisteredListener;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+/** События, добавленные в 2026-12: строки из Rust → событие Paper → ответ в Rust. */
+class NewEventsTest {
+    private static final UUID ID = UUID.fromString("0b8f6d4c-0000-4000-8000-000000000042");
+
+    private final ChunkwakeServer server = new ChunkwakeServer(Path.of("world"));
+    private final Plugin plugin;
+    private final PlayerImpl player = new PlayerImpl(server, ID, "Steve");
+
+    /** Исключения слушателей: Bukkit их глотает, тест должен их видеть. */
+    private final java.util.List<Throwable> errors = new java.util.ArrayList<>();
+
+    @org.junit.jupiter.api.BeforeAll
+    static void registries() {
+        RegistriesTest.vanillaSourceIfPresent();
+    }
+
+    NewEventsTest() throws Exception {
+        if (org.bukkit.Bukkit.getServer() == null) {
+            org.bukkit.Bukkit.setServer(server.api);
+        }
+        // Снимок игрока без Rust: мир — оверворлд.
+        var last = PlayerImpl.class.getDeclaredField("last");
+        last.setAccessible(true);
+        last.set(player, PlayerImpl.State.parse("20 20 5 0 0 0 0.5 64 0.5 0 0"));
+        player.online = false;
+        plugin = Stub.of(Plugin.class, new PaperCommandsTest.FakePlugin(
+                new PluginDescriptionFile(new StringReader("name: T\nversion: 1\nmain: t.T\n")), true));
+    }
+
+    @AfterEach
+    void unregister() {
+        HandlerList.unregisterAll(plugin);
+        if (!errors.isEmpty()) {
+            throw new AssertionError("listener failed", errors.get(0));
+        }
+    }
+
+    private <E extends Event> void on(Class<E> type, HandlerList handlers, Consumer<E> body) {
+        handlers.register(new RegisteredListener(new Listener() {}, (l, e) -> {
+            if (type.isInstance(e)) {
+                try {
+                    body.accept(type.cast(e));
+                } catch (Throwable t) {
+                    errors.add(t);
+                }
+            }
+        }, EventPriority.NORMAL, plugin, false));
+    }
+
+    private String fire(int kind, String arg) {
+        return Events.fire(server.api.getPluginManager(), player, kind, arg);
+    }
+
+    @Test
+    void swapHandsReplacesBothHands() {
+        on(org.bukkit.event.player.PlayerSwapHandItemsEvent.class,
+                org.bukkit.event.player.PlayerSwapHandItemsEvent.getHandlerList(), e -> {
+                    assertEquals(Material.STONE, e.getMainHandItem().getType());
+                    e.setMainHandItem(new ItemStack(Material.DIAMOND, 2));
+                    e.setOffHandItem(null);
+                });
+        String reply = fire(Bridge.EVENT_SWAP_HANDS, "minecraft:stone 1\n-");
+        assertEquals("i\nminecraft:diamond 2\n-", reply);
+    }
+
+    @Test
+    void swapHandsCancel() {
+        on(org.bukkit.event.player.PlayerSwapHandItemsEvent.class,
+                org.bukkit.event.player.PlayerSwapHandItemsEvent.getHandlerList(), e -> e.setCancelled(true));
+        assertEquals("c", fire(Bridge.EVENT_SWAP_HANDS, "-\nminecraft:stone 1"));
+    }
+
+    @Test
+    void consumeSeesItemAndHand() {
+        on(org.bukkit.event.player.PlayerItemConsumeEvent.class,
+                org.bukkit.event.player.PlayerItemConsumeEvent.getHandlerList(), e -> {
+                    assertEquals(Material.BREAD, e.getItem().getType());
+                    assertEquals(org.bukkit.inventory.EquipmentSlot.OFF_HAND, e.getHand());
+                    e.setCancelled(true);
+                });
+        assertEquals("c", fire(Bridge.EVENT_CONSUME, "OFF_HAND\nminecraft:bread 3"));
+    }
+
+    @Test
+    void foodLevelOverride() {
+        on(org.bukkit.event.entity.FoodLevelChangeEvent.class,
+                org.bukkit.event.entity.FoodLevelChangeEvent.getHandlerList(), e -> {
+                    assertEquals(17, e.getFoodLevel());
+                    assertEquals(Material.BREAD, e.getItem().getType());
+                    e.setFoodLevel(5);
+                });
+        assertEquals("5", fire(Bridge.EVENT_FOOD_LEVEL, "17 minecraft:bread"));
+    }
+
+    @Test
+    void projectileLaunchHasShooter() {
+        on(org.bukkit.event.entity.ProjectileLaunchEvent.class,
+                org.bukkit.event.entity.ProjectileLaunchEvent.getHandlerList(), e -> {
+                    assertInstanceOf(org.bukkit.entity.Snowball.class, e.getEntity());
+                    assertSame(player.api, e.getEntity().getShooter());
+                    e.setCancelled(true);
+                });
+        assertEquals("c", fire(Bridge.EVENT_PROJECTILE_LAUNCH, "SNOWBALL 1 65 2 0.1 0.2 0.3\nminecraft:snowball 1"));
+    }
+
+    @Test
+    void projectileHitBlockAndPlayer() {
+        int[] hits = new int[2];
+        on(org.bukkit.event.entity.ProjectileHitEvent.class,
+                org.bukkit.event.entity.ProjectileHitEvent.getHandlerList(), e -> {
+                    assertInstanceOf(org.bukkit.entity.Arrow.class, e.getEntity());
+                    if (e.getHitBlock() != null) {
+                        assertEquals(3, e.getHitBlock().getX());
+                        hits[0]++;
+                    } else {
+                        hits[1]++;
+                    }
+                });
+        fire(Bridge.EVENT_PROJECTILE_HIT, "ARROW 3.5 64.2 1.5\nB 3 64 1");
+        fire(Bridge.EVENT_PROJECTILE_HIT, "ARROW 3.5 64.2 1.5\n-");
+        assertEquals(1, hits[0]);
+        assertEquals(1, hits[1]);
+    }
+
+    @Test
+    void bedEnterAllowAndResult() {
+        on(org.bukkit.event.player.PlayerBedEnterEvent.class,
+                org.bukkit.event.player.PlayerBedEnterEvent.getHandlerList(), e -> {
+                    assertEquals(org.bukkit.event.player.PlayerBedEnterEvent.BedEnterResult.NOT_POSSIBLE_NOW,
+                            e.getBedEnterResult());
+                    e.setUseBed(Event.Result.ALLOW);
+                });
+        assertEquals("a", fire(Bridge.EVENT_BED_ENTER, "1 64 2 NOT_POSSIBLE_NOW"));
+    }
+
+    @Test
+    void vehicleEnterAndExit() {
+        on(org.bukkit.event.vehicle.VehicleEnterEvent.class,
+                org.bukkit.event.vehicle.VehicleEnterEvent.getHandlerList(), e -> {
+                    assertInstanceOf(org.bukkit.entity.Boat.class, e.getVehicle());
+                    assertSame(player.api, e.getEntered());
+                    e.setCancelled(true);
+                });
+        assertEquals("c", fire(Bridge.EVENT_VEHICLE_ENTER, "OAK_BOAT 7 1.5 63 2.5"));
+        on(org.bukkit.event.vehicle.VehicleExitEvent.class,
+                org.bukkit.event.vehicle.VehicleExitEvent.getHandlerList(), e -> {
+                    assertInstanceOf(org.bukkit.entity.minecart.RideableMinecart.class, e.getVehicle());
+                    e.setCancelled(true);
+                });
+        assertEquals("c", fire(Bridge.EVENT_VEHICLE_EXIT, "MINECART 8 1.5 63 2.5"));
+    }
+
+    @Test
+    void hangingPlaceAndBreak() {
+        on(org.bukkit.event.hanging.HangingPlaceEvent.class,
+                org.bukkit.event.hanging.HangingPlaceEvent.getHandlerList(), e -> {
+                    assertInstanceOf(org.bukkit.entity.ItemFrame.class, e.getEntity());
+                    assertEquals(org.bukkit.block.BlockFace.NORTH, e.getBlockFace());
+                    assertEquals(5, e.getBlock().getZ());
+                    e.setCancelled(true);
+                });
+        assertEquals("c", fire(Bridge.EVENT_HANGING_PLACE, "ITEM_FRAME 1 64 4 NORTH"));
+        on(org.bukkit.event.hanging.HangingBreakByEntityEvent.class,
+                org.bukkit.event.hanging.HangingBreakByEntityEvent.getHandlerList(), e -> {
+                    assertInstanceOf(org.bukkit.entity.Painting.class, e.getEntity());
+                    assertSame(player.api, e.getRemover());
+                    e.setCancelled(true);
+                });
+        assertEquals("c", fire(Bridge.EVENT_HANGING_BREAK, "PAINTING 9 1 64 4"));
+    }
+
+    @Test
+    void craftItemOnResultSlot() {
+        boolean[] seen = new boolean[1];
+        on(org.bukkit.event.inventory.CraftItemEvent.class,
+                org.bukkit.event.inventory.CraftItemEvent.getHandlerList(), e -> {
+                    assertNotNull(e.getRecipe());
+                    assertEquals(Material.CRAFTING_TABLE, e.getRecipe().getResult().getType());
+                    seen[0] = true;
+                    e.setCancelled(true);
+                });
+        String reply = fire(Bridge.EVENT_INVENTORY_CLICK,
+                "CRAFTING -1 5 0 0 0\nminecraft:crafting_table 1\nminecraft:oak_planks 1\nminecraft:oak_planks 1\n"
+                        + "minecraft:oak_planks 1\nminecraft:oak_planks 1\nminecraft:crafting_table 1\n-");
+        assertTrue(seen[0]);
+        assertTrue(reply.startsWith("c"));
+    }
+
+    @Test
+    void entityTargetBatchCancelsOnlyChosen() {
+        Bridge.server = server;
+        on(org.bukkit.event.entity.EntityTargetEvent.class,
+                org.bukkit.event.entity.EntityTargetEvent.getHandlerList(), e -> {
+                    if (e.getTarget() == null) {
+                        assertEquals(org.bukkit.event.entity.EntityTargetEvent.TargetReason.FORGOT_TARGET, e.getReason());
+                        return;
+                    }
+                    assertInstanceOf(org.bukkit.event.entity.EntityTargetLivingEntityEvent.class, e);
+                    e.setCancelled(true);
+                });
+        String reply = server.event(Bridge.EVENT_ENTITY_TARGET, new UUID(0, 0),
+                "5 zombie M 6 cow\n7 skeleton -");
+        assertEquals("c\n", reply);
+    }
+
+    @Test
+    void worldEvents() {
+        on(org.bukkit.event.weather.WeatherChangeEvent.class,
+                org.bukkit.event.weather.WeatherChangeEvent.getHandlerList(), e -> {
+                    assertTrue(e.toWeatherState());
+                    assertEquals(org.bukkit.event.weather.WeatherChangeEvent.Cause.NATURAL, e.getCause());
+                    e.setCancelled(true);
+                });
+        assertEquals("c", server.event(Bridge.EVENT_WEATHER_CHANGE, new UUID(0, 0), "1 NATURAL"));
+        on(org.bukkit.event.block.BlockIgniteEvent.class,
+                org.bukkit.event.block.BlockIgniteEvent.getHandlerList(), e -> {
+                    assertEquals(org.bukkit.event.block.BlockIgniteEvent.IgniteCause.SPREAD, e.getCause());
+                    assertNotNull(e.getIgnitingBlock());
+                    e.setCancelled(true);
+                });
+        assertEquals("c", server.event(Bridge.EVENT_IGNITE, new UUID(0, 0), "1 64 1 SPREAD 1 64 2 -"));
+        on(org.bukkit.event.block.BlockBurnEvent.class,
+                org.bukkit.event.block.BlockBurnEvent.getHandlerList(), e -> e.setCancelled(true));
+        assertEquals("c", server.event(Bridge.EVENT_BURN, new UUID(0, 0), "1 64 1 1 64 2"));
+        on(org.bukkit.event.block.LeavesDecayEvent.class,
+                org.bukkit.event.block.LeavesDecayEvent.getHandlerList(), e -> e.setCancelled(true));
+        assertEquals("c", server.event(Bridge.EVENT_LEAVES_DECAY, new UUID(0, 0), "4 70 4"));
+    }
+}

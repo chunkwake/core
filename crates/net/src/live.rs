@@ -624,6 +624,9 @@ pub enum Event {
     HangingPlace = 68,
     /// `HangingBreakByEntityEvent` от игрока: `ТИП id x y z` → `c` или пусто.
     HangingBreak = 69,
+    /// `EntityTargetEvent` пачкой: строка `id вид ЦЕЛЬ` (`P uuid`, `M id вид`, `-`)
+    /// на смену цели → строка на каждую: `c` (вернуть прежнюю) или пусто.
+    EntityTarget = 70,
 }
 
 impl Event {
