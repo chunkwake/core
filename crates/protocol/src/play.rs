@@ -2268,6 +2268,7 @@ mod lp_tests {
             i32::from_be_bytes(r.bytes(4).unwrap().try_into().unwrap()),
             0x26FF_0000u32 as i32
         );
+        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 
@@ -2282,6 +2283,7 @@ mod lp_tests {
         assert_eq!(r.f32().unwrap(), 1.5);
         assert_eq!(r.f32().unwrap(), -2.0);
         assert_eq!(r.f32().unwrap(), 3.0);
+        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 
@@ -2294,6 +2296,7 @@ mod lp_tests {
         assert_eq!(r.u8().unwrap(), 8);
         assert_eq!(r.var_int().unwrap(), 3);
         assert_eq!(r.f32().unwrap(), 2.5);
+        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 
@@ -2328,6 +2331,7 @@ mod lp_tests {
             crate::text::read_component(&mut r).unwrap(),
             serde_json::json!({"text": "ok"})
         );
+        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 }
@@ -2347,6 +2351,7 @@ mod copper_golem_meta_tests {
         assert_eq!(r.var_int().unwrap(), 11);
         assert!(r.bool().unwrap());
         assert_eq!(r.i64().unwrap(), pack_block_pos([1, 2, 3]));
+        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 
@@ -2368,6 +2373,7 @@ mod copper_golem_meta_tests {
         assert_eq!(r.u8().unwrap(), 17);
         assert_eq!(r.var_int().unwrap(), 37);
         assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 
