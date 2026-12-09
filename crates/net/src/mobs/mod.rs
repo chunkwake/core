@@ -518,6 +518,7 @@ pub enum Species {
     Camel,
     Horse,
     Mule,
+    SkeletonHorse,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -590,7 +591,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 80] = [
+const BUILTIN: [SpeciesInfo; 81] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1771,6 +1772,25 @@ const BUILTIN: [SpeciesInfo; 80] = [
             "minecraft:entities/mule",
         )
     },
+    // `SkeletonHorse`: 15 HP, 1.396x1.6, speed 0.2, прыжок 0.4..1.0.
+    SpeciesInfo {
+        size: (1.396_484_4, 1.6),
+        eye_height: 1.52,
+        max_health: 15.0,
+        speed: 0.2,
+        follow_range: 16.0,
+        step_height: 1.0,
+        safe_fall: 6.0,
+        panic_speed: 1.2,
+        tempt_speed: 1.25,
+        follow_parent_speed: 1.0,
+        volume: 0.8,
+        ..base(
+            "minecraft:skeleton_horse",
+            "minecraft:entity.skeleton_horse",
+            "minecraft:entities/skeleton_horse",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1810,7 +1830,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 80] = [
+    pub const ALL: [Species; 81] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1891,6 +1911,7 @@ impl Species {
         Species::Camel,
         Species::Horse,
         Species::Mule,
+        Species::SkeletonHorse,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1982,6 +2003,7 @@ impl Species {
                 | Species::Horse
                 | Species::Donkey
                 | Species::Mule
+                | Species::SkeletonHorse
                 | Species::Camel
         )
     }
@@ -2093,7 +2115,7 @@ impl Species {
             Species::Turtle => item == "seagrass",
             Species::Tadpole => item == "slime_ball",
             Species::Camel => item == "cactus",
-            Species::Horse | Species::Donkey | Species::Mule => matches!(
+            Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse => matches!(
                 item,
                 "wheat"
                     | "sugar"
@@ -2196,7 +2218,7 @@ impl WeatherState {
 fn baby_scale(species: Species) -> f64 {
     match species {
         Species::Armadillo => 0.6,
-        Species::Horse | Species::ZombieHorse => 0.7,
+        Species::Horse | Species::ZombieHorse | Species::SkeletonHorse => 0.7,
         _ => 0.5,
     }
 }
@@ -2447,6 +2469,9 @@ pub struct Mob {
     pub horse_jump: f64,
     /// `AbstractHorse`: седло (`EquipmentSlot.SADDLE`) и броня (`BODY`).
     pub horse_saddle: bool,
+    /// `SkeletonHorse.SkeletonTrap`/`SkeletonTrapTime`.
+    pub skeleton_trap: bool,
+    pub skeleton_trap_time: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2553,9 +2578,14 @@ impl Mob {
         // `Horse.randomizeAttributes`: три броска на скорость и прыжок.
         // `AbstractChestedHorse.randomizeAttributes` катает только здоровье.
         let horse = species == Species::Horse;
-        let equine = matches!(species, Species::Horse | Species::Donkey | Species::Mule);
+        let chested = matches!(species, Species::Donkey | Species::Mule);
+        let equine = chested || horse || species == Species::SkeletonHorse;
         let roll = |n: u32| rand::random::<u32>() % n;
-        let horse_health = 15.0 + roll(8) as f32 + roll(9) as f32;
+        let horse_health = if chested || horse {
+            15.0 + roll(8) as f32 + roll(9) as f32
+        } else {
+            species.max_health()
+        };
         let horse_speed = if horse {
             (0.45
                 + rand::random::<f64>() * 0.3
@@ -2565,9 +2595,9 @@ impl Mob {
         } else {
             species.speed()
         };
-        let horse_jump = if horse {
+        let horse_jump = if horse || species == Species::SkeletonHorse {
             0.4 + (rand::random::<f64>() + rand::random::<f64>() + rand::random::<f64>()) * 0.2
-        } else if equine {
+        } else if chested {
             0.5
         } else {
             0.7
@@ -2706,6 +2736,8 @@ impl Mob {
             horse_speed,
             horse_jump,
             horse_saddle: false,
+            skeleton_trap: false,
+            skeleton_trap_time: 0,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -2933,7 +2965,7 @@ impl Mob {
             (self.cube_size * self.cube_size) as f32
         } else if matches!(
             self.species,
-            Species::Horse | Species::Donkey | Species::Mule
+            Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse
         ) {
             self.horse_health
         } else {
@@ -4773,15 +4805,35 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     // `Mob.serverAiStep`: `++noActionTime`; сбрасывают удар и игрок рядом.
     m.no_action = m.no_action.saturating_add(1);
     if m.species.is_animal() {
-        if m.age < 0 {
-            m.age += 1;
-        } else if m.age > 0 {
-            m.age -= 1;
+        // `SkeletonHorse`/`ZombieHorse.canAgeUp` = false.
+        if !matches!(m.species, Species::SkeletonHorse | Species::ZombieHorse) {
+            if m.age < 0 {
+                m.age += 1;
+            } else if m.age > 0 {
+                m.age -= 1;
+            }
         }
         if m.species == Species::Tadpole && !m.tadpole_age_locked && m.age >= 0 {
             m.out.push(goals::Out::TadpoleGrow);
         }
         m.love = (m.love - 1).max(0);
+    }
+    // `SkeletonHorse.aiStep`: ловушка живёт 18000 тиков без имени/поводка.
+    if m.species == Species::SkeletonHorse && m.skeleton_trap && !m.persistent {
+        m.skeleton_trap_time = m.skeleton_trap_time.saturating_add(1);
+        if m.skeleton_trap_time >= 18000 {
+            m.discard = true;
+        }
+    }
+    // `SkeletonTrapGoal.canUse`: игрок в 10 блоках снимает ловушку.
+    if m.species == Species::SkeletonHorse
+        && m.skeleton_trap
+        && s.players.iter().any(|p| dist2(p.pos, m.pos) <= 100.0)
+    {
+        m.skeleton_trap = false;
+        m.tamed = true;
+        m.skeleton_trap_time = 0;
+        m.out.push(Out::SkeletonTrap);
     }
     // `CamelAi.RandomSitting`: каждые 400 тиков позы без всадника
     // верблюд садится или встаёт.
@@ -5659,6 +5711,7 @@ mod tests {
         assert!(!Species::Mule.is_food("minecraft:cactus"));
         assert!(Species::Mule.is_tempted("minecraft:golden_carrot"));
         assert!(!Species::Mule.is_tempted("minecraft:wheat"));
+        assert!(Species::SkeletonHorse.is_food("minecraft:golden_apple"));
     }
 
     #[test]

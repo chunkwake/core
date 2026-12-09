@@ -538,7 +538,7 @@ impl MobMeta {
             }
             // `AbstractHorse.DATA_ID_FLAGS` (18) и
             // `Horse.DATA_ID_TYPE_VARIANT` (19); у осла/мула на 19 — сундук.
-            Species::Horse | Species::Donkey | Species::Mule => {
+            Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse => {
                 if old.is_none_or(|m| m.horse_flags != self.horse_flags) {
                     out.push((18, Meta::Byte(self.horse_flags)));
                 }
@@ -547,7 +547,7 @@ impl MobMeta {
                 {
                     out.push((19, Meta::Int(self.horse_variant)));
                 }
-                if species != Species::Horse
+                if matches!(species, Species::Donkey | Species::Mule)
                     && old.is_none_or(|m| m.donkey_chested != self.donkey_chested)
                 {
                     out.push((19, Meta::Bool(self.donkey_chested)));
@@ -4237,8 +4237,10 @@ impl PlayPlan {
         }
         // `AbstractHorse.dropEquipment`: седло и броня лежат в инвентаре
         // и выпадают всегда.
-        if matches!(m.species, Species::Horse | Species::Donkey | Species::Mule)
-            && m.horse_saddle
+        if matches!(
+            m.species,
+            Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse
+        ) && m.horse_saddle
             && let Some(saddle) = self.item_id("minecraft:saddle")
         {
             drops.push(Stack::new(saddle, 1));
@@ -4349,7 +4351,10 @@ impl PlayPlan {
                 _ => m.camel_last_pose_tick,
             };
         }
-        if matches!(m.species, Species::Horse | Species::Donkey | Species::Mule) {
+        if matches!(
+            m.species,
+            Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse
+        ) {
             if m.species == Species::Horse
                 && let Some(Tag::Int(v)) = nbt.get("Variant")
             {
@@ -4400,6 +4405,14 @@ impl PlayPlan {
                     Some(h) => (h as f32).clamp(0.0, m.max_health()),
                     None => m.max_health(),
                 };
+            }
+        }
+        if m.species == Species::SkeletonHorse {
+            if let Some(Tag::Byte(trap)) = nbt.get("SkeletonTrap") {
+                m.skeleton_trap = *trap != 0;
+            }
+            if let Some(t) = nbt.get("SkeletonTrapTime").and_then(Tag::as_i64) {
+                m.skeleton_trap_time = t.max(0) as i32;
             }
         }
         if m.species == Species::Tadpole
@@ -6390,6 +6403,11 @@ impl PlayPlan {
             if !m.alive() {
                 return None;
             }
+            // `SkeletonHorse.mobInteract`: неприрученная лошадь-ловушка не
+            // реагирует на предметы (`InteractionResult.PASS`).
+            if m.species == Species::SkeletonHorse && !m.tamed {
+                return None;
+            }
             // `AbstractChestedHorse.mobInteract`: приседание на приручённом
             // взрослом осле уходит в `AbstractHorse.mobInteract` — еда и
             // надевание сундука не срабатывают.
@@ -6411,8 +6429,10 @@ impl PlayPlan {
                     "minecraft:entity.donkey.chest"
                 };
                 Act::Chest(m.pos, sound)
-            } else if matches!(m.species, Species::Horse | Species::Donkey | Species::Mule)
-                && name == "minecraft:saddle"
+            } else if matches!(
+                m.species,
+                Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse
+            ) && name == "minecraft:saddle"
                 && m.tamed
                 && !m.is_baby()
                 && !m.horse_saddle
@@ -7701,6 +7721,23 @@ impl PlayPlan {
                         self.remove_entity(id);
                     }
                 }
+                // `SkeletonTrapGoal.tick`: молния, скелет-всадник и ещё три
+                // лошади; всадники пока не поддерживаются — спавним скелета.
+                Out::SkeletonTrap => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        self.play_sound(
+                            None,
+                            "minecraft:entity.lightning_bolt.thunder",
+                            crate::sounds::AMBIENT,
+                            pos,
+                            10.0,
+                            1.0,
+                        );
+                        self.spawn_mob(Species::Skeleton, pos, 0.0, false, None);
+                        self.refresh_mob_meta(id);
+                    }
+                }
                 Out::ArmadilloScute => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos
@@ -8230,7 +8267,7 @@ pub(super) fn mob_to_nbt(
         Species::TropicalFish => {
             c.insert("Variant".into(), Tag::Int(m.tropical_variant));
         }
-        Species::Horse | Species::Donkey | Species::Mule => {
+        Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse => {
             if m.species == Species::Horse {
                 c.insert(
                     "Variant".into(),
@@ -8285,6 +8322,10 @@ pub(super) fn mob_to_nbt(
                         .collect();
                     c.insert("Items".into(), Tag::List(items));
                 }
+            }
+            if m.species == Species::SkeletonHorse {
+                c.insert("SkeletonTrap".into(), Tag::Byte(i8::from(m.skeleton_trap)));
+                c.insert("SkeletonTrapTime".into(), Tag::Int(m.skeleton_trap_time));
             }
         }
         Species::Bee => {
@@ -8522,7 +8563,10 @@ pub(super) fn mob_from_nbt(
         m.set_size(int("Size").unwrap_or(0) + 1, false);
         m.was_on_ground = byte("wasOnGround").is_some_and(|b| b != 0);
     }
-    if matches!(species, Species::Horse | Species::Donkey | Species::Mule) {
+    if matches!(
+        species,
+        Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse
+    ) {
         if species == Species::Horse
             && let Some(Tag::Int(v)) = c.get("Variant")
         {
@@ -8549,10 +8593,17 @@ pub(super) fn mob_from_nbt(
                 }
             }
         }
+        if species == Species::SkeletonHorse {
+            m.skeleton_trap = byte("SkeletonTrap").is_some_and(|b| b != 0);
+            m.skeleton_trap_time = int("SkeletonTrapTime").unwrap_or(0).max(0);
+        }
     }
     if let Some(Tag::Float(h)) = c.get("Health") {
         m.health = h.clamp(0.0, m.max_health());
-    } else if matches!(species, Species::Horse | Species::Donkey | Species::Mule) {
+    } else if matches!(
+        species,
+        Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse
+    ) {
         m.health = m.max_health();
     }
     m.on_ground = byte("OnGround").is_some_and(|b| b != 0);
@@ -8794,6 +8845,7 @@ pub(super) fn mob_from_nbt(
             | Species::Horse
             | Species::Donkey
             | Species::Mule
+            | Species::SkeletonHorse
     ) {
         m.tamed = byte("Tame").is_some_and(|b| b != 0);
         m.sitting = byte("Sitting").is_some_and(|b| b != 0);
@@ -11620,6 +11672,46 @@ mod tests {
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(18, play::Meta::Byte(2)), (19, play::Meta::Bool(true))]
         );
+    }
+
+    #[test]
+    fn skeleton_horse_flags_and_trap_nbt_roundtrip() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::SkeletonHorse, [0.5, 64.0, 0.5], 1);
+        m.tamed = false;
+        m.horse_bred = false;
+        m.horse_eating = false;
+        m.horse_standing = false;
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.tamed = true;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(18, play::Meta::Byte(2))]
+        );
+        m.health = 15.0;
+        m.horse_health = 15.0;
+        m.horse_speed = 0.2;
+        m.horse_jump = 0.8;
+        m.skeleton_trap = true;
+        m.skeleton_trap_time = 123;
+        let nbt = mob_to_nbt(&m, &std::collections::HashMap::new(), &[]);
+        assert_eq!(nbt.get("SkeletonTrap"), Some(&Tag::Byte(1)));
+        assert_eq!(nbt.get("SkeletonTrapTime"), Some(&Tag::Int(123)));
+        let back = mob_from_nbt(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(back.species, Species::SkeletonHorse);
+        assert!(back.tamed);
+        assert!(back.skeleton_trap);
+        assert_eq!(back.skeleton_trap_time, 123);
+        assert_eq!(back.max_health(), 15.0);
+        assert!((back.horse_jump - 0.8).abs() < 1e-9);
     }
 
     #[test]

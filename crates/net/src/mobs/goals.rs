@@ -88,6 +88,8 @@ pub enum Out {
     TurtleEgg([i32; 3]),
     /// `Tadpole.ageUp`: превратиться в лягушку.
     TadpoleGrow,
+    /// `SkeletonTrapGoal`: молния и скелет-всадник.
+    SkeletonTrap,
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.
@@ -2597,6 +2599,48 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `SkeletonHorse.addBehaviourGoals` пуст: без float/panic/tempt и
+        // без размножения (`canMate` = false).
+        Species::SkeletonHorse => {
+            return (
+                Selector::new(vec![
+                    (
+                        4,
+                        Goal::FollowParent {
+                            speed: info.follow_parent_speed,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        6,
+                        Goal::Stroll {
+                            speed: 0.7,
+                            interval: 120,
+                            avoid_water: true,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        7,
+                        Goal::LookAtPlayer {
+                            range: 6.0,
+                            at: None,
+                            time: 0,
+                        },
+                    ),
+                    (
+                        8,
+                        Goal::LookAround {
+                            rel: [0.0; 2],
+                            time: 0,
+                        },
+                    ),
+                ]),
+                Selector::default(),
+            );
+        }
         // `Giant` не имеет целей ИИ — только стоит.
         Species::Giant => return (Selector::default(), Selector::default()),
         // `ZombieHorse`: мирная лошадь без наездника.
@@ -3966,6 +4010,10 @@ mod tests {
                 (7, "look"),
                 (8, "around")
             ]
+        );
+        assert_eq!(
+            pri(Species::SkeletonHorse),
+            [(4, "follow"), (6, "stroll"), (7, "look"), (8, "around")]
         );
         assert_eq!(
             pri(Species::Zombie),

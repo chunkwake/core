@@ -1742,7 +1742,8 @@ impl PlayPlan {
             match entry.mob.species {
                 crate::mobs::Species::Horse
                 | crate::mobs::Species::Donkey
-                | crate::mobs::Species::Mule => {
+                | crate::mobs::Species::Mule
+                | crate::mobs::Species::SkeletonHorse => {
                     let m = &entry.mob;
                     if m.species == crate::mobs::Species::Horse {
                         root.insert(
@@ -1801,6 +1802,10 @@ impl PlayPlan {
                                 .collect();
                             root.insert("Items".into(), Tag::List(items));
                         }
+                    }
+                    if m.species == crate::mobs::Species::SkeletonHorse {
+                        root.insert("SkeletonTrap".into(), Tag::Byte(i8::from(m.skeleton_trap)));
+                        root.insert("SkeletonTrapTime".into(), Tag::Int(m.skeleton_trap_time));
                     }
                 }
                 crate::mobs::Species::CopperGolem => {
