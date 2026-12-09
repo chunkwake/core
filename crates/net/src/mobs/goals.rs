@@ -80,6 +80,8 @@ pub enum Out {
     ArmadilloScute,
     /// `GoatAi`: звук подготовки/удара тарана.
     GoatSound(&'static str),
+    /// `Frog.DATA_TONGUE_TARGET_ID`: цель языка (UUID) или сброс.
+    FrogTongue(Option<u128>),
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.
@@ -314,6 +316,8 @@ pub enum Goal {
     },
     /// `Panda`: сидеть, лежать на спине или кататься.
     PandaIdle { action: u8, time: i32 },
+    /// `Frog`: язык по мелкому слизню/магмовому кубу.
+    FrogTongue { target: Option<u128>, time: i32 },
     /// `LeapAtTargetGoal`.
     Leap { y: f64, target: Option<u128> },
     /// `CubeMobFloatGoal`: всплывать прыжками.
@@ -507,9 +511,10 @@ impl Goal {
             Goal::BreakDoor(_) => 0,
             Goal::NearestPlayer { .. } | Goal::HurtBy { .. } | Goal::NearestPrey { .. } => TARGET,
             Goal::Swell { .. } | Goal::FleeSun { .. } | Goal::AvoidPlayer { .. } => MOVE,
-            Goal::OcelotAttack { .. } | Goal::GoatRam { .. } | Goal::PandaIdle { .. } => {
-                MOVE | LOOK
-            }
+            Goal::OcelotAttack { .. }
+            | Goal::GoatRam { .. }
+            | Goal::PandaIdle { .. }
+            | Goal::FrogTongue { .. } => MOVE | LOOK,
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
             Goal::RestrictSun => 0,
@@ -528,6 +533,7 @@ impl Goal {
                 | Goal::OcelotAttack { .. }
                 | Goal::GoatRam { .. }
                 | Goal::PandaIdle { .. }
+                | Goal::FrogTongue { .. }
                 | Goal::Swell { .. }
                 | Goal::RangedBow(_)
                 | Goal::RangedCrossbow(_)
@@ -1271,6 +1277,21 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             };
             true
         }
+        // `FrogAi.Tongue`: цель — мелкий куб в 10 блоках.
+        Goal::FrogTongue { target, time } => {
+            let eye = m.eye();
+            let Some(p) =
+                c.s.prey
+                    .iter()
+                    .filter(|p| combat_ok(m, c, p, 10.0, true))
+                    .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
+            else {
+                return false;
+            };
+            *target = Some(p.uuid);
+            *time = 0;
+            true
+        }
         Goal::CubeFloat => super::in_liquid(m, c.w),
         Goal::CubeAttack { .. } => m.target.and_then(|t| c.prey(t)).is_some(),
         Goal::CubeRandomDir { .. } => {
@@ -1321,6 +1342,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             m.target.and_then(|t| c.prey(t)).is_some() && (g.follow || !m.nav.is_done())
         }
         Goal::PandaIdle { time, .. } => *time > 0 && m.target.is_none(),
+        Goal::FrogTongue { target, time } => target.and_then(|t| c.prey(t)).is_some() && *time < 10,
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::NearestPrey { tg, .. } => target_continue(tg, false, m, c),
@@ -1424,6 +1446,7 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::OcelotAttack { target, .. } => {
             *target = m.target;
         }
+        Goal::FrogTongue { time, .. } => *time = 0,
         Goal::PandaIdle { action, .. } => {
             m.nav.stop();
             match *action {
@@ -1531,6 +1554,12 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::OcelotAttack { target, .. } => {
             *target = None;
             m.nav.stop();
+        }
+        Goal::FrogTongue { target, .. } => {
+            if target.is_some() {
+                m.out.push(Out::FrogTongue(None));
+            }
+            *target = None;
         }
         Goal::PandaIdle { .. } => {
             m.set_panda_flag(super::PANDA_SITTING, false);
@@ -1714,6 +1743,22 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
             *attack_time = 20;
             m.strike = Some(p.uuid);
+        }
+        Goal::FrogTongue { target, time } => {
+            let Some(p) = target.and_then(|t| c.prey(t)) else {
+                *target = None;
+                return;
+            };
+            m.look_ctl.set(p.eye(), 30.0, 30.0);
+            if *time == 0 {
+                m.out.push(Out::FrogTongue(Some(p.uuid)));
+                m.strike = Some(p.uuid);
+            }
+            *time += 1;
+            if *time >= 10 {
+                m.out.push(Out::FrogTongue(None));
+                *target = None;
+            }
         }
         Goal::PandaIdle { time, .. } => {
             *time -= 1;
@@ -2942,6 +2987,71 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true)]),
             );
         }
+        // `FrogAi`: паника 1.3, размножение 1.0, приманка слизнем 1.0,
+        // язык по мелким кубам, родитель 1.25, плавание/прогулка 1.0.
+        Species::Frog => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (
+                        1,
+                        Goal::Panic {
+                            speed: info.panic_speed,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        1,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::Tempt {
+                            speed: info.tempt_speed,
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::FrogTongue {
+                            target: None,
+                            time: 0,
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::FollowParent {
+                            speed: info.follow_parent_speed,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        5,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 120,
+                            avoid_water: false,
+                            swim: true,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        6,
+                        Goal::LookAround {
+                            rel: [0.0; 2],
+                            time: 0,
+                        },
+                    ),
+                ]),
+                Selector::default(),
+            );
+        }
         // `PolarBear`: нейтрален; чужая цель — только обидчик (за детёныша
         // берётся в `server_ai_step`), бьёт `MeleeAttackGoal`.
         Species::PolarBear => {
@@ -3051,6 +3161,7 @@ mod tests {
                             Goal::OcelotAttack { .. } => "ocelot_attack",
                             Goal::GoatRam { .. } => "goat_ram",
                             Goal::PandaIdle { .. } => "panda_idle",
+                            Goal::FrogTongue { .. } => "frog_tongue",
                             Goal::Leap { .. } => "leap",
                             Goal::CubeFloat => "cube_float",
                             Goal::CubeAttack { .. } => "cube_attack",
@@ -3157,6 +3268,19 @@ mod tests {
                 (10, "around"),
                 (13, "follow"),
                 (14, "stroll")
+            ]
+        );
+        assert_eq!(
+            pri(Species::Frog),
+            [
+                (0, "float"),
+                (1, "panic"),
+                (1, "breed"),
+                (2, "tempt"),
+                (2, "frog_tongue"),
+                (4, "follow"),
+                (5, "stroll"),
+                (6, "around")
             ]
         );
         assert_eq!(

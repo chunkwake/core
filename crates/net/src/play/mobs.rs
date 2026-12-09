@@ -163,6 +163,9 @@ struct MobMeta {
     panda_main_gene: u8,
     panda_hidden_gene: u8,
     panda_flags: u8,
+    /// `Frog`: вариант и цель языка.
+    frog_variant: u8,
+    frog_tongue_target: i32,
 }
 
 impl Default for MobMeta {
@@ -209,6 +212,8 @@ impl Default for MobMeta {
             panda_main_gene: crate::mobs::PANDA_NORMAL,
             panda_hidden_gene: crate::mobs::PANDA_NORMAL,
             panda_flags: 0,
+            frog_variant: crate::mobs::FROG_TEMPERATE,
+            frog_tongue_target: -1,
         }
     }
 }
@@ -256,6 +261,8 @@ impl MobMeta {
             panda_main_gene: m.panda_main_gene,
             panda_hidden_gene: m.panda_hidden_gene,
             panda_flags: m.panda_flags,
+            frog_variant: m.frog_variant,
+            frog_tongue_target: m.frog_tongue_target,
         }
     }
 
@@ -414,6 +421,21 @@ impl MobMeta {
                 }
                 if old.is_none_or(|m| m.panda_flags != self.panda_flags) {
                     out.push((23, Meta::Byte(self.panda_flags)));
+                }
+            }
+            // `Frog`: вариант (18, FROG_VARIANT/29) и цель языка
+            // (19, OPTIONAL_UNSIGNED_INT/19: 0 — нет, иначе id+1).
+            Species::Frog => {
+                if old.is_none_or(|m| m.frog_variant != self.frog_variant) {
+                    out.push((18, Meta::FrogVariant(self.frog_variant)));
+                }
+                if old.is_none_or(|m| m.frog_tongue_target != self.frog_tongue_target) {
+                    out.push((
+                        19,
+                        Meta::OptInt(
+                            (self.frog_tongue_target >= 0).then_some(self.frog_tongue_target),
+                        ),
+                    ));
                 }
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
@@ -1303,7 +1325,10 @@ impl PlayPlan {
                 mut has_fox,
                 mut has_goat,
                 mut has_panda,
-            ) = (false, false, false, false, false, false, false, false);
+                mut has_frog,
+            ) = (
+                false, false, false, false, false, false, false, false, false,
+            );
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
                 let species = e.mob.species;
@@ -1316,6 +1341,7 @@ impl PlayPlan {
                     Species::Fox => has_fox = true,
                     Species::Goat => has_goat = true,
                     Species::Panda => has_panda = true,
+                    Species::Frog => has_frog = true,
                     _ => {}
                 }
                 if !e.mob.alive() {
@@ -1400,6 +1426,21 @@ impl PlayPlan {
                 let mut list = prey.clone();
                 list.extend(targets(|s| s != Species::Panda, false));
                 list
+            } else {
+                Vec::new()
+            };
+            // `Frog.canEat`: только мелкие слизни и магмовые кубы.
+            let frog_prey: Vec<mb::Prey> = if has_frog {
+                mobs.values()
+                    .filter(|e| e.mob.alive() && mb::frog_can_eat(&e.mob))
+                    .map(|e| mb::Prey {
+                        uuid: e.mob.uuid,
+                        pos: e.mob.pos,
+                        swimming: false,
+                        gold: false,
+                        sprinting: false,
+                    })
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -1861,6 +1902,8 @@ impl PlayPlan {
                                     &goat_prey[..]
                                 } else if species == Species::Panda {
                                     &panda_prey[..]
+                                } else if species == Species::Frog {
+                                    &frog_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
@@ -4140,6 +4183,11 @@ impl PlayPlan {
             && let Some(Tag::Byte(trusting)) = nbt.get("Trusting")
         {
             m.ocelot_trusting = *trusting != 0;
+        }
+        if m.species == Species::Frog
+            && let Some(Tag::String(variant)) = nbt.get("variant")
+        {
+            m.frog_variant = crate::mobs::frog_variant_from_name(variant);
         }
         if m.species == Species::Panda {
             if let Some(Tag::String(gene)) = nbt.get("MainGene") {
@@ -7149,6 +7197,17 @@ impl PlayPlan {
                         self.play_sound(None, name, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
                     }
                 }
+                Out::FrogTongue(uuid) => {
+                    let mut mobs = self.sim().mobs.lock().unwrap();
+                    let target = uuid.and_then(|u| {
+                        mobs.iter()
+                            .find(|(_, other)| other.mob.uuid == u)
+                            .map(|(&other_id, _)| other_id)
+                    });
+                    if let Some(e) = mobs.get_mut(&id) {
+                        e.mob.frog_tongue_target = target.unwrap_or(-1);
+                    }
+                }
                 Out::ArmadilloScute => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos
@@ -7763,6 +7822,13 @@ pub(super) fn mob_to_nbt(
         Species::Ocelot => {
             c.insert("Trusting".into(), Tag::Byte(i8::from(m.ocelot_trusting)));
         }
+        // `Frog.addAdditionalSaveData`: `variant`.
+        Species::Frog => {
+            c.insert(
+                "variant".into(),
+                Tag::String(crate::mobs::frog_variant_name(m.frog_variant).into()),
+            );
+        }
         // `Panda.addAdditionalSaveData`.
         Species::Panda => {
             c.insert(
@@ -7922,6 +7988,11 @@ pub(super) fn mob_from_nbt(
     }
     if species == Species::Ocelot {
         m.ocelot_trusting = byte("Trusting").is_some_and(|b| b != 0);
+    }
+    if species == Species::Frog
+        && let Some(Tag::String(variant)) = c.get("variant")
+    {
+        m.frog_variant = crate::mobs::frog_variant_from_name(variant);
     }
     if species == Species::Panda {
         if let Some(Tag::String(gene)) = c.get("MainGene") {
@@ -10741,6 +10812,25 @@ mod tests {
                 (21, play::Meta::Byte(crate::mobs::PANDA_BROWN)),
                 (22, play::Meta::Byte(crate::mobs::PANDA_LAZY)),
                 (23, play::Meta::Byte(12)),
+            ]
+        );
+    }
+
+    #[test]
+    fn frog_variant_and_tongue_are_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Frog, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.frog_variant = crate::mobs::FROG_WARM;
+        m.frog_tongue_target = 42;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![
+                (18, play::Meta::FrogVariant(crate::mobs::FROG_WARM)),
+                (19, play::Meta::OptInt(Some(42))),
             ]
         );
     }

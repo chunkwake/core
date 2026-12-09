@@ -241,6 +241,27 @@ pub fn fox_variant_from_name(name: &str) -> u8 {
     if name == "snow" { FOX_SNOW } else { FOX_RED }
 }
 
+/// `FrogVariant`: `temperate`, `warm`, `cold`.
+pub const FROG_TEMPERATE: u8 = 0;
+pub const FROG_WARM: u8 = 1;
+pub const FROG_COLD: u8 = 2;
+
+pub fn frog_variant_name(variant: u8) -> &'static str {
+    match variant {
+        FROG_WARM => "warm",
+        FROG_COLD => "cold",
+        _ => "temperate",
+    }
+}
+
+pub fn frog_variant_from_name(name: &str) -> u8 {
+    match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "warm" => FROG_WARM,
+        "cold" => FROG_COLD,
+        _ => FROG_TEMPERATE,
+    }
+}
+
 /// `Panda.Gene`: `normal`, `lazy`, `worried`, `playful`, `brown`, `weak`,
 /// `aggressive`.
 pub const PANDA_NORMAL: u8 = 0;
@@ -479,6 +500,7 @@ pub enum Species {
     Fox,
     Goat,
     Panda,
+    Frog,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -551,7 +573,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 71] = [
+const BUILTIN: [SpeciesInfo; 72] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1575,6 +1597,25 @@ const BUILTIN: [SpeciesInfo; 71] = [
             "minecraft:entities/panda",
         )
     },
+    // `Frog`: 10 HP, 0.5x0.5, eats slime balls, tongue eats small cubes.
+    SpeciesInfo {
+        size: (0.5, 0.5),
+        eye_height: 0.425,
+        max_health: 10.0,
+        speed: 1.0,
+        follow_range: 16.0,
+        attack_damage: 10.0,
+        step_height: 1.0,
+        safe_fall: 8.0,
+        panic_speed: 1.3,
+        tempt_speed: 1.0,
+        follow_parent_speed: 1.25,
+        ..base(
+            "minecraft:frog",
+            "minecraft:entity.frog",
+            "minecraft:entities/frog",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1614,7 +1655,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 71] = [
+    pub const ALL: [Species; 72] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1686,6 +1727,7 @@ impl Species {
         Species::Fox,
         Species::Goat,
         Species::Panda,
+        Species::Frog,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1770,6 +1812,7 @@ impl Species {
                 | Species::Fox
                 | Species::Goat
                 | Species::Panda
+                | Species::Frog
         )
     }
 
@@ -1874,6 +1917,7 @@ impl Species {
             Species::Fox => matches!(item, "sweet_berries" | "glow_berries"),
             Species::Goat => item == "wheat",
             Species::Panda => item == "bamboo",
+            Species::Frog => item == "slime_ball",
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -2158,6 +2202,9 @@ pub struct Mob {
     pub panda_unhappy: i32,
     pub panda_sneeze: i32,
     pub panda_eat: i32,
+    /// `Frog.DATA_VARIANT_ID` и `DATA_TONGUE_TARGET_ID` (-1 — нет цели).
+    pub frog_variant: u8,
+    pub frog_tongue_target: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2358,6 +2405,8 @@ impl Mob {
             panda_unhappy: 0,
             panda_sneeze: 0,
             panda_eat: 0,
+            frog_variant: FROG_TEMPERATE,
+            frog_tongue_target: -1,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -4318,6 +4367,11 @@ pub fn goat_ram_target(species: Species) -> bool {
     species != Species::Goat
 }
 
+/// `Frog.canEat`: мелкие слизни и магмовые кубы.
+pub fn frog_can_eat(m: &Mob) -> bool {
+    matches!(m.species, Species::Slime | Species::MagmaCube) && m.cube_size <= 1
+}
+
 /// `Fox.STALKABLE_PREY` + `fishTargetGoal`.
 pub fn fox_prey(species: Species) -> bool {
     matches!(
@@ -5257,6 +5311,8 @@ mod tests {
         assert!(!Species::Goat.is_food("minecraft:sweet_berries"));
         assert!(Species::Panda.is_food("minecraft:bamboo"));
         assert!(!Species::Panda.is_food("minecraft:wheat"));
+        assert!(Species::Frog.is_food("minecraft:slime_ball"));
+        assert!(!Species::Frog.is_food("minecraft:bamboo"));
     }
 
     #[test]
