@@ -1810,8 +1810,10 @@ pub struct Villager {
     pub level: i32,
     pub xp: i32,
     pub offers: Vec<Offer>,
-    /// `WanderingTrader.DespawnDelay`: 0 — не исчезает.
+    /// `WanderingTrader.DespawnDelay`: 0 - не исчезает.
     pub despawn_delay: i32,
+    /// `WanderingTrader.WanderTarget`: цель прогулки.
+    pub wander_target: Option<[i32; 3]>,
     /// Игровое время последнего пополнения (`LastRestock`).
     pub last_restock: i64,
     /// `RestocksToday`.
@@ -3549,6 +3551,25 @@ impl PlayPlan {
             && let Some(step) = self.trading_follow_step(v, player)
         {
             return Some(step);
+        }
+        // `WanderingTrader.WanderToPositionGoal(0.6)`: идёт к `WanderTarget`
+        // и стирает его по достижении.
+        if v.trader == TraderKind::Wandering
+            && v.trading_player.is_none()
+            && let Some(target) = v.wander_target
+        {
+            let center = [
+                f64::from(target[0]) + 0.5,
+                f64::from(target[1]),
+                f64::from(target[2]) + 0.5,
+            ];
+            if crate::mobs::dist2(v.pos, center) < 2.25 {
+                v.wander_target = None;
+            } else {
+                v.move_target = Some(center);
+                v.move_speed = 0.6;
+                return self.walk_step(v, center, 0.6);
+            }
         }
         // `GoToWantedItem` (work-пакет, приоритет 5).
         if v.activity == Activity::Work
@@ -7078,11 +7099,16 @@ impl PlayPlan {
             uuid: Uuid::from_u128(rand::random()),
             trader,
             kind: "minecraft:plains".into(),
-            profession: "minecraft:farmer".into(),
+            profession: if trader == TraderKind::Wandering {
+                "minecraft:wandering_trader".into()
+            } else {
+                "minecraft:farmer".into()
+            },
             level: 1,
             xp: 0,
             offers: Vec::new(),
             despawn_delay: 0,
+            wander_target: None,
             last_restock: 0,
             restocks_today: 0,
             last_restock_check_day: 0,
@@ -7259,6 +7285,13 @@ impl PlayPlan {
                     ),
                     (19, play::Meta::Bool(true)),
                 ],
+            ));
+        } else {
+            // `AbstractVillager.DATA_UNHAPPY_COUNTER` (17).
+            out.push(play::entity_meta(
+                self.ids.set_entity_data,
+                id,
+                &[(17, play::Meta::Int(0))],
             ));
         }
         Some(out)
@@ -8501,6 +8534,9 @@ impl PlayPlan {
             c.insert("LastWorkedAtPoi".into(), Tag::Long(v.last_worked_at));
         } else {
             c.insert("DespawnDelay".into(), Tag::Int(v.despawn_delay));
+            if let Some(t) = v.wander_target {
+                c.insert("WanderTarget".into(), Tag::IntArray(t.to_vec()));
+            }
         }
         c.insert("Offers".into(), self.offers_nbt(v));
         c.insert("Age".into(), Tag::Int(v.age));
@@ -8602,11 +8638,16 @@ impl PlayPlan {
             uuid: Uuid::from_u128(rand::random()),
             trader,
             kind: "minecraft:plains".into(),
-            profession: "minecraft:farmer".into(),
+            profession: if trader == TraderKind::Wandering {
+                "minecraft:wandering_trader".into()
+            } else {
+                "minecraft:farmer".into()
+            },
             level: 1,
             xp: 0,
             offers: Vec::new(),
             despawn_delay: 0,
+            wander_target: None,
             last_restock: 0,
             restocks_today: 0,
             last_restock_check_day: 0,
@@ -8913,6 +8954,29 @@ fn apply_villager_nbt(
     if let Some(delay) = c.get("DespawnDelay").and_then(Tag::as_i64) {
         v.despawn_delay = delay.max(0) as i32;
     }
+    if let Some(t) = c.get("WanderTarget") {
+        let nums = match t {
+            Tag::IntArray(a) => (a.len() == 3).then(|| [a[0], a[1], a[2]]),
+            Tag::List(list) if list.len() == 3 => {
+                let mut out = [0i32; 3];
+                let mut ok = true;
+                for (dst, item) in out.iter_mut().zip(list) {
+                    match item.as_i64() {
+                        Some(n) => *dst = n as i32,
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                ok.then_some(out)
+            }
+            _ => None,
+        };
+        if let Some(nums) = nums {
+            v.wander_target = Some(nums);
+        }
+    }
     if let Some(last) = c.get("LastRestock").and_then(Tag::as_i64) {
         v.last_restock = last;
     }
@@ -9033,6 +9097,7 @@ mod tests {
             xp: 0,
             offers: vec![offer],
             despawn_delay: 0,
+            wander_target: None,
             last_restock: 0,
             restocks_today: 0,
             last_restock_check_day: 0,
