@@ -86,6 +86,8 @@ pub enum Out {
     SnifferDig,
     /// `Turtle.TurtleLayEggGoal`: поставить блок `turtle_egg`.
     TurtleEgg([i32; 3]),
+    /// `Tadpole.ageUp`: превратиться в лягушку.
+    TadpoleGrow,
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.
@@ -2729,6 +2731,39 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `TadpoleAi`: плавание и приманка слизнем.
+        Species::Tadpole => {
+            return (
+                Selector::new(vec![
+                    (
+                        1,
+                        Goal::Panic {
+                            speed: info.panic_speed,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::Tempt {
+                            speed: info.tempt_speed,
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 40,
+                            avoid_water: false,
+                            swim: true,
+                            to: [0.0; 3],
+                        },
+                    ),
+                ]),
+                Selector::default(),
+            );
+        }
         // Рыба, спрут и светящийся спрут: `FishSwimGoal` (
         // `RandomSwimmingGoal(1.0, 40)`); без целей.
         Species::Cod
@@ -3700,6 +3735,10 @@ mod tests {
         assert_eq!(
             pri(Species::Allay),
             [(0, "float"), (2, "stroll"), (3, "look"), (4, "around")]
+        );
+        assert_eq!(
+            pri(Species::Tadpole),
+            [(1, "panic"), (3, "tempt"), (4, "stroll")]
         );
         assert_eq!(
             pri(Species::Zombie),

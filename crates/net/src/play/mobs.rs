@@ -37,6 +37,10 @@ fn bucket_of(species: Species) -> Option<(&'static str, &'static str)> {
             "minecraft:axolotl_bucket",
             "minecraft:item.bucket.fill_axolotl",
         ),
+        Species::Tadpole => (
+            "minecraft:tadpole_bucket",
+            "minecraft:item.bucket.fill_tadpole",
+        ),
         _ => return None,
     })
 }
@@ -178,6 +182,8 @@ struct MobMeta {
     /// `Allay.DATA_DANCING`/`DATA_CAN_DUPLICATE`.
     allay_dancing: bool,
     allay_can_duplicate: bool,
+    /// `Tadpole.AGE_LOCKED`.
+    tadpole_age_locked: bool,
 }
 
 impl Default for MobMeta {
@@ -234,6 +240,7 @@ impl Default for MobMeta {
             turtle_laying: false,
             allay_dancing: false,
             allay_can_duplicate: true,
+            tadpole_age_locked: false,
         }
     }
 }
@@ -291,6 +298,7 @@ impl MobMeta {
             turtle_laying: m.turtle_laying,
             allay_dancing: m.allay_dancing,
             allay_can_duplicate: m.allay_can_duplicate,
+            tadpole_age_locked: m.tadpole_age_locked,
         }
     }
 
@@ -501,6 +509,10 @@ impl MobMeta {
                 if changed(|m| m.allay_can_duplicate) {
                     out.push((17, Meta::Bool(self.allay_can_duplicate)));
                 }
+            }
+            // `Tadpole.AGE_LOCKED`: 16 после полей `Mob`.
+            Species::Tadpole if changed(|m| m.tadpole_age_locked) => {
+                out.push((16, Meta::Bool(self.tadpole_age_locked)));
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
             Species::Creaking => {
@@ -4273,6 +4285,11 @@ impl PlayPlan {
         {
             m.ocelot_trusting = *trusting != 0;
         }
+        if m.species == Species::Tadpole
+            && let Some(Tag::Byte(locked)) = nbt.get("AgeLocked")
+        {
+            m.tadpole_age_locked = *locked != 0;
+        }
         if m.species == Species::Allay {
             let cool = match nbt.get("DuplicationCooldown") {
                 Some(Tag::Long(v)) => Some(*v),
@@ -7432,6 +7449,13 @@ impl PlayPlan {
                         );
                     }
                 }
+                Out::TadpoleGrow => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        self.spawn_mob(Species::Frog, pos, 0.0, false, None);
+                        self.remove_entity(id);
+                    }
+                }
                 Out::ArmadilloScute => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos
@@ -8052,6 +8076,13 @@ pub(super) fn mob_to_nbt(
         Species::Ocelot => {
             c.insert("Trusting".into(), Tag::Byte(i8::from(m.ocelot_trusting)));
         }
+        // `Tadpole.addAdditionalSaveData`: `AgeLocked`.
+        Species::Tadpole => {
+            c.insert(
+                "AgeLocked".into(),
+                Tag::Byte(i8::from(m.tadpole_age_locked)),
+            );
+        }
         // `Allay.addAdditionalSaveData`: `DuplicationCooldown`.
         Species::Allay => {
             c.insert(
@@ -8232,6 +8263,9 @@ pub(super) fn mob_from_nbt(
     }
     if species == Species::Ocelot {
         m.ocelot_trusting = byte("Trusting").is_some_and(|b| b != 0);
+    }
+    if species == Species::Tadpole {
+        m.tadpole_age_locked = byte("AgeLocked").is_some_and(|b| b != 0);
     }
     if species == Species::Allay {
         let cool = match c.get("DuplicationCooldown") {
@@ -11160,6 +11194,21 @@ mod tests {
         assert_eq!(
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(16, play::Meta::Bool(true)), (17, play::Meta::Bool(false)),]
+        );
+    }
+
+    #[test]
+    fn tadpole_age_locked_is_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Tadpole, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.tadpole_age_locked = true;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(16, play::Meta::Bool(true))]
         );
     }
 

@@ -514,6 +514,7 @@ pub enum Species {
     Strider,
     Turtle,
     Allay,
+    Tadpole,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -586,7 +587,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 76] = [
+const BUILTIN: [SpeciesInfo; 77] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1694,6 +1695,21 @@ const BUILTIN: [SpeciesInfo; 76] = [
             "minecraft:entities/allay",
         )
     },
+    // `Tadpole`: 6 HP, 0.4x0.3, grows into a frog after 24000 ticks.
+    SpeciesInfo {
+        size: (0.4, 0.3),
+        eye_height: 0.195,
+        max_health: 6.0,
+        speed: 1.0,
+        follow_range: 16.0,
+        panic_speed: 1.25,
+        tempt_speed: 1.0,
+        ..base(
+            "minecraft:tadpole",
+            "minecraft:entity.tadpole",
+            "minecraft:entities/tadpole",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1733,7 +1749,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 76] = [
+    pub const ALL: [Species; 77] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1810,6 +1826,7 @@ impl Species {
         Species::Strider,
         Species::Turtle,
         Species::Allay,
+        Species::Tadpole,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -2006,6 +2023,7 @@ impl Species {
             Species::Sniffer => item == "torchflower_seeds",
             Species::Strider => item == "warped_fungus",
             Species::Turtle => item == "seagrass",
+            Species::Tadpole => item == "slime_ball",
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -2309,6 +2327,8 @@ pub struct Mob {
     pub allay_dancing: bool,
     pub allay_can_duplicate: bool,
     pub allay_duplication_cooldown: i64,
+    /// `Tadpole.AGE_LOCKED`.
+    pub tadpole_age_locked: bool,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2425,7 +2445,11 @@ impl Mob {
             invulnerable: 0,
             last_damage: 0.0,
             death_time: 0,
-            age: 0,
+            age: if species == Species::Tadpole {
+                -24000
+            } else {
+                0
+            },
             love: 0,
             sheared: false,
             color: 0,
@@ -2522,6 +2546,7 @@ impl Mob {
             allay_dancing: false,
             allay_can_duplicate: true,
             allay_duplication_cooldown: 0,
+            tadpole_age_locked: false,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -2630,7 +2655,11 @@ impl Mob {
         if self.species.is_cube() {
             return eye * f64::from(self.cube_size);
         }
-        if self.is_baby() { eye * 0.5 } else { eye }
+        if self.is_baby() && self.species != Species::Tadpole {
+            eye * 0.5
+        } else {
+            eye
+        }
     }
 
     pub fn eye(&self) -> [f64; 3] {
@@ -2725,7 +2754,7 @@ impl Mob {
             let k = f64::from(self.cube_size);
             return (w * k, h * k);
         }
-        if self.is_baby() {
+        if self.is_baby() && self.species != Species::Tadpole {
             // `Armadillo.BABY_SCALE` — 0.6, у остальных `AgeableMob` — 0.5.
             let k = if self.species == Species::Armadillo {
                 0.6
@@ -3358,7 +3387,8 @@ fn navigation_for(species: Species) -> Navigation {
         | Species::TropicalFish
         | Species::Pufferfish
         | Species::Guardian
-        | Species::ElderGuardian => Navigation::water(false),
+        | Species::ElderGuardian
+        | Species::Tadpole => Navigation::water(false),
         Species::Dolphin => Navigation::water(true),
         Species::Bat | Species::Phantom | Species::Ghast | Species::Allay => Navigation::flying(),
         Species::Bee => Navigation::flying(),
@@ -4583,6 +4613,9 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         } else if m.age > 0 {
             m.age -= 1;
         }
+        if m.species == Species::Tadpole && !m.tadpole_age_locked && m.age >= 0 {
+            m.out.push(goals::Out::TadpoleGrow);
+        }
         m.love = (m.love - 1).max(0);
     }
     // `LivingEntity.updateUsingItem`: лук натягивается.
@@ -5440,6 +5473,8 @@ mod tests {
         assert!(!Species::Strider.is_food("minecraft:wheat"));
         assert!(Species::Turtle.is_food("minecraft:seagrass"));
         assert!(!Species::Turtle.is_food("minecraft:warped_fungus"));
+        assert!(Species::Tadpole.is_food("minecraft:slime_ball"));
+        assert!(!Species::Tadpole.is_food("minecraft:seagrass"));
     }
 
     #[test]
