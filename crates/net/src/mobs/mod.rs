@@ -3008,6 +3008,7 @@ impl Mob {
             age: self.age,
             in_love: self.love > 0,
             panicking: self.panicking(),
+            tamed: self.tamed,
         }
     }
 

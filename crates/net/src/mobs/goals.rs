@@ -114,7 +114,7 @@ pub enum Out {
     DolphinGrace { target: u128 },
 }
 
-/// Сородич рядом: для `BreedGoal` и `FollowParentGoal`.
+/// Сородич рядом: для `BreedGoal`, `FollowParentGoal` и `AvoidEntityGoal`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Kin {
     pub id: i32,
@@ -123,6 +123,8 @@ pub struct Kin {
     pub age: i32,
     pub in_love: bool,
     pub panicking: bool,
+    /// `TamableAnimal.isTame`: лиса не боится прирученных волков.
+    pub tamed: bool,
 }
 
 /// Клетка для случайных точек прогулки (`getWalkTargetValue`) и еды овцы.
@@ -220,6 +222,13 @@ pub fn look_tick(m: &mut Mob) {
     }
 }
 
+/// Кого обходит `AvoidKin` (`AvoidEntityGoal` лисы).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AvoidKind {
+    Wolf,
+    PolarBear,
+}
+
 /// Цель и её состояние.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Goal {
@@ -304,6 +313,16 @@ pub enum Goal {
         walk: f64,
         sprint: f64,
         range: f64,
+        from: [f64; 3],
+        to: [f64; 3],
+    },
+    /// `AvoidEntityGoal<Wolf>` / `AvoidEntityGoal<PolarBear>`: лиса убегает
+    /// от волка (кроме прирученного) и белого медведя.
+    AvoidKin {
+        walk: f64,
+        sprint: f64,
+        range: f64,
+        kind: AvoidKind,
         from: [f64; 3],
         to: [f64; 3],
     },
@@ -522,7 +541,10 @@ impl Goal {
             Goal::EatBlock { .. } => MOVE | LOOK | JUMP,
             Goal::BreakDoor(_) => 0,
             Goal::NearestPlayer { .. } | Goal::HurtBy { .. } | Goal::NearestPrey { .. } => TARGET,
-            Goal::Swell { .. } | Goal::FleeSun { .. } | Goal::AvoidPlayer { .. } => MOVE,
+            Goal::Swell { .. }
+            | Goal::FleeSun { .. }
+            | Goal::AvoidPlayer { .. }
+            | Goal::AvoidKin { .. } => MOVE,
             Goal::OcelotAttack { .. }
             | Goal::GoatRam { .. }
             | Goal::PandaIdle { .. }
@@ -1209,6 +1231,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .iter()
                     .filter(|p| m.species != Species::Fox || !m.fox_trusts(p.uuid))
                     .filter(|p| dist2(p.pos, m.pos) <= range * range)
+                    .filter(|_| !(m.species == Species::Fox && m.fox_flag(super::FOX_DEFENDING)))
                     .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
             else {
                 return false;
@@ -1220,6 +1243,45 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             // `AvoidEntityGoal.canUse`: новая точка должна быть дальше от
             // угрозы, чем сам моб.
             if dist2(p.pos, pos) < dist2(p.pos, m.pos) {
+                return false;
+            }
+            *to = pos;
+            true
+        }
+        // `AvoidEntityGoal<Wolf>` / `<PolarBear>`: прирученного волка лиса
+        // не боится, а в стойке защиты (`FOX_DEFENDING`) не убегает ни от кого.
+        Goal::AvoidKin {
+            range,
+            kind,
+            from,
+            to,
+            ..
+        } => {
+            if m.species == Species::Fox && m.fox_flag(super::FOX_DEFENDING) {
+                return false;
+            }
+            let species = match kind {
+                AvoidKind::Wolf => Species::Wolf,
+                AvoidKind::PolarBear => Species::PolarBear,
+            };
+            let range = *range;
+            let Some(k) =
+                c.s.kin
+                    .iter()
+                    .filter(|k| k.species == species)
+                    .filter(|k| *kind != AvoidKind::Wolf || !k.tamed)
+                    .filter(|k| {
+                        dist2(k.pos, m.pos) <= range * range && (k.pos[1] - m.pos[1]).abs() <= 3.0
+                    })
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+            else {
+                return false;
+            };
+            *from = k.pos;
+            let Some(pos) = pos_away(m, c, range as i32, 7, k.pos) else {
+                return false;
+            };
+            if dist2(k.pos, pos) < dist2(k.pos, m.pos) {
                 return false;
             }
             *to = pos;
@@ -1406,6 +1468,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::AvoidPlayer { .. } => {
             (m.species != Species::Ocelot || !m.ocelot_trusting) && !m.nav.is_done()
         }
+        Goal::AvoidKin { .. } => !m.nav.is_done(),
         Goal::OcelotAttack { target, .. } => {
             target
                 .and_then(|t| c.prey(t))
@@ -1497,6 +1560,10 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             tg.unseen = 0;
         }
         Goal::AvoidPlayer { walk, to, .. } => {
+            let (walk, to) = (*walk, *to);
+            move_to(m, c, to, 0, walk);
+        }
+        Goal::AvoidKin { walk, to, .. } => {
             let (walk, to) = (*walk, *to);
             move_to(m, c, to, 0, walk);
         }
@@ -1680,6 +1747,7 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::Panic { .. }
         | Goal::LookAround { .. }
         | Goal::AvoidPlayer { .. }
+        | Goal::AvoidKin { .. }
         | Goal::FleeSun { .. }
         | Goal::Leap { .. }
         | Goal::CubeFloat
@@ -1786,6 +1854,9 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
         }
         Goal::AvoidPlayer {
+            walk, sprint, from, ..
+        }
+        | Goal::AvoidKin {
             walk, sprint, from, ..
         } => {
             m.nav.speed = if dist2(m.pos, *from) < 49.0 {
@@ -3164,9 +3235,9 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             );
         }
         // `Fox.registerGoals` (без сна, ягод и подбора предметов): паника 2.2,
-        // размножение 1.0, убегание от игроков 1.6/1.4, охота на кур и
-        // кроликов, прыжок 0.4, ближний бой 1.2, родитель 1.25, прогулка 1.0,
-        // взгляд на игрока 24.
+        // размножение 1.0, убегание от игроков 1.6/1.4, волков и белых
+        // медведей по 8 блоков, охота на кур и кроликов, прыжок 0.4,
+        // ближний бой 1.2, родитель 1.25, прогулка 1.0, взгляд 24.
         Species::Fox => {
             let mut melee = Melee::new(1.2, false);
             melee.follow = true;
@@ -3194,6 +3265,28 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             walk: 1.6,
                             sprint: 1.4,
                             range: 16.0,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::AvoidKin {
+                            walk: 1.6,
+                            sprint: 1.4,
+                            range: 8.0,
+                            kind: AvoidKind::Wolf,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::AvoidKin {
+                            walk: 1.6,
+                            sprint: 1.4,
+                            range: 8.0,
+                            kind: AvoidKind::PolarBear,
                             from: [0.0; 3],
                             to: [0.0; 3],
                         },
@@ -3864,6 +3957,10 @@ mod tests {
                             Goal::RestrictSun => "restrict_sun",
                             Goal::FleeSun { .. } => "flee_sun",
                             Goal::AvoidPlayer { .. } => "avoid_player",
+                            Goal::AvoidKin { kind, .. } => match kind {
+                                AvoidKind::Wolf => "avoid_wolf",
+                                AvoidKind::PolarBear => "avoid_polar_bear",
+                            },
                             Goal::NearestPrey { .. } => "nearest_prey",
                             Goal::OcelotAttack { .. } => "ocelot_attack",
                             Goal::GoatRam { .. } => "goat_ram",
@@ -3943,6 +4040,8 @@ mod tests {
                 (2, "panic"),
                 (3, "breed"),
                 (4, "avoid_player"),
+                (4, "avoid_wolf"),
+                (4, "avoid_polar_bear"),
                 (7, "melee"),
                 (8, "follow"),
                 (10, "leap"),
@@ -4145,6 +4244,60 @@ mod tests {
                 (2, "cube_attack")
             ]
         );
+    }
+
+    #[test]
+    fn fox_avoids_wild_wolf_but_not_tamed() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: 0,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        for tamed in [false, true] {
+            let mut m = Mob::new(Species::Fox, [0.5, 64.0, 0.5], 1);
+            let kin = [Kin {
+                id: 2,
+                species: Species::Wolf,
+                pos: [3.5, 64.0, 0.5],
+                age: 0,
+                in_love: false,
+                panicking: false,
+                tamed,
+            }];
+            let mut rnd = || 0.25;
+            let mut s = Senses {
+                players: &[],
+                rand: &mut rnd,
+                prey: &[],
+                tempters: &[],
+                kin: &kin,
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            let mut g = Goal::AvoidKin {
+                walk: 1.6,
+                sprint: 1.4,
+                range: 8.0,
+                kind: AvoidKind::Wolf,
+                from: [0.0; 3],
+                to: [0.0; 3],
+            };
+            assert_eq!(can_use(&mut g, &mut m, &mut c), !tamed);
+        }
     }
 
     #[test]
