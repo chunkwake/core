@@ -287,6 +287,20 @@ pub enum Goal {
     RestrictSun,
     /// `FleeSunGoal`.
     FleeSun { speed: f64, to: [f64; 3] },
+    /// `Ocelot.OcelotAvoidEntityGoal`: убегает от игрока, пока не доверяет.
+    AvoidPlayer {
+        speed: f64,
+        from: [f64; 3],
+        to: [f64; 3],
+    },
+    /// `NearestAttackableTargetGoal` без обязательной видимости (оцелот:
+    /// курица и детёныш черепахи).
+    NearestPrey { interval: i32, tg: TargetState },
+    /// `OcelotAttackGoal`: погоня с рывком и удар раз в 20 тиков.
+    OcelotAttack {
+        target: Option<u128>,
+        attack_time: i32,
+    },
     /// `LeapAtTargetGoal`.
     Leap { y: f64, target: Option<u128> },
     /// `CubeMobFloatGoal`: всплывать прыжками.
@@ -478,8 +492,9 @@ impl Goal {
             Goal::LookAround { .. } => MOVE | LOOK,
             Goal::EatBlock { .. } => MOVE | LOOK | JUMP,
             Goal::BreakDoor(_) => 0,
-            Goal::NearestPlayer { .. } | Goal::HurtBy { .. } => TARGET,
-            Goal::Swell { .. } | Goal::FleeSun { .. } => MOVE,
+            Goal::NearestPlayer { .. } | Goal::HurtBy { .. } | Goal::NearestPrey { .. } => TARGET,
+            Goal::Swell { .. } | Goal::FleeSun { .. } | Goal::AvoidPlayer { .. } => MOVE,
+            Goal::OcelotAttack { .. } => MOVE | LOOK,
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
             Goal::RestrictSun => 0,
@@ -495,6 +510,7 @@ impl Goal {
             Goal::Float
                 | Goal::LookAround { .. }
                 | Goal::Melee(_)
+                | Goal::OcelotAttack { .. }
                 | Goal::Swell { .. }
                 | Goal::RangedBow(_)
                 | Goal::RangedCrossbow(_)
@@ -784,6 +800,27 @@ pub fn default_pos(m: &Mob, c: &mut Ctx, h: i32, v: i32) -> Option<[f64; 3]> {
     generate(m, c, |m, c| {
         let d = random_dir(c, h, v);
         let p = toward(m, d);
+        (!outside(c, p) && stable(c, p) && !has_malus(m, c, p)).then_some(p)
+    })
+}
+
+/// `DefaultRandomPos.getPosAway`: 10 случайных точек в секторе ±90° от
+/// направления «прочь от угрозы», лучшая по `getWalkTargetValue`.
+fn pos_away(m: &Mob, c: &mut Ctx, h: i32, v: i32, from: [f64; 3]) -> Option<[f64; 3]> {
+    let dir = [m.pos[0] - from[0], m.pos[2] - from[2]];
+    generate(m, c, |m, c| {
+        // `RandomPos.generateRandomDirectionWithinRadians(rand, 0, h, 0, v,
+        // dir.x, dir.z, PI / 2)`.
+        let theta = path::atan2(dir[1], dir[0]) - std::f64::consts::FRAC_PI_2;
+        let theta = theta + (c.next_double() * 2.0 - 1.0) * std::f64::consts::FRAC_PI_2;
+        let dist = c.next_double().sqrt() * f64::from(h) * std::f64::consts::SQRT_2;
+        let dx = -dist * theta.sin();
+        let dz = dist * theta.cos();
+        if dx.abs() > f64::from(h) || dz.abs() > f64::from(h) {
+            return None;
+        }
+        let y = c.next_int(2 * v + 1) - v;
+        let p = toward(m, [dx.floor() as i32, y, dz.floor() as i32]);
         (!outside(c, p) && stable(c, p) && !has_malus(m, c, p)).then_some(p)
     })
 }
@@ -1110,6 +1147,49 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             }
             false
         }
+        // `Ocelot.reassessTrustingGoals`: без доверия игрок в 16 блоках
+        // включает убегание (0.8 → спринт 1.33).
+        Goal::AvoidPlayer { from, to, .. } => {
+            if m.ocelot_trusting {
+                return false;
+            }
+            let Some(p) =
+                c.s.players
+                    .iter()
+                    .filter(|p| dist2(p.pos, m.pos) <= 16.0 * 16.0)
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+            else {
+                return false;
+            };
+            *from = p.pos;
+            let Some(pos) = pos_away(m, c, 16, 7, p.pos) else {
+                return false;
+            };
+            // `AvoidEntityGoal.canUse`: новая точка должна быть дальше от
+            // угрозы, чем сам моб.
+            if dist2(p.pos, pos) < dist2(p.pos, m.pos) {
+                return false;
+            }
+            *to = pos;
+            true
+        }
+        // `OcelotAttackGoal.canUse`: цель уже выбрана.
+        Goal::OcelotAttack { .. } => m.target.is_some(),
+        // `NearestAttackableTargetGoal` оцелота: `mustSee = false`.
+        Goal::NearestPrey { interval, tg } => {
+            if *interval > 0 && c.next_int(*interval) != 0 {
+                return false;
+            }
+            let range = m.species.follow_range();
+            let eye = m.eye();
+            tg.target_mob =
+                c.s.prey
+                    .iter()
+                    .filter(|p| combat_ok(m, c, p, range, false))
+                    .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
+                    .map(|p| p.uuid);
+            tg.target_mob.is_some()
+        }
         Goal::CubeFloat => super::in_liquid(m, c.w),
         Goal::CubeAttack { .. } => m.target.and_then(|t| c.prey(t)).is_some(),
         Goal::CubeRandomDir { .. } => {
@@ -1118,7 +1198,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::CubeKeepJumping => true,
         Goal::BreakDoor(g) => break_door_can_use(g, m, c),
         Goal::Leap { target, .. } => {
-            let Some(p) = m.target.and_then(|t| c.player(t)) else {
+            let Some(p) = m.target.and_then(|t| c.prey(t).or_else(|| c.player(t))) else {
                 return false;
             };
             *target = Some(p.uuid);
@@ -1161,6 +1241,14 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
+        Goal::NearestPrey { tg, .. } => target_continue(tg, false, m, c),
+        Goal::AvoidPlayer { .. } => !m.ocelot_trusting && !m.nav.is_done(),
+        Goal::OcelotAttack { target, .. } => {
+            target
+                .and_then(|t| c.prey(t))
+                .is_some_and(|p| dist2(m.pos, p.pos) <= 225.0)
+                && (!m.nav.is_done() || m.target.is_some())
+        }
         Goal::RangedBow(_) => m.target.is_some() || !m.nav.is_done(),
         Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
         Goal::Patrol { cooldown_until, .. } => patrol_can_use(m, *cooldown_until),
@@ -1230,6 +1318,17 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.target = *found;
             tg.unseen = 0;
         }
+        Goal::NearestPrey { tg, .. } => {
+            m.target = tg.target_mob;
+            tg.unseen = 0;
+        }
+        Goal::AvoidPlayer { speed, to, .. } => {
+            let (speed, to) = (*speed, *to);
+            move_to(m, c, to, 0, speed);
+        }
+        Goal::OcelotAttack { target, .. } => {
+            *target = m.target;
+        }
         Goal::HurtBy {
             alert,
             timestamp,
@@ -1256,7 +1355,7 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             move_to(m, c, to, 1, speed);
         }
         Goal::Leap { y, target } => {
-            let Some(p) = target.and_then(|t| c.player(t)) else {
+            let Some(p) = target.and_then(|t| c.prey(t).or_else(|| c.player(t))) else {
                 return;
             };
             let d = [p.pos[0] - m.pos[0], 0.0, p.pos[2] - m.pos[2]];
@@ -1314,9 +1413,13 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.aggressive = false;
             m.nav.stop();
         }
-        Goal::NearestPlayer { tg, .. } | Goal::HurtBy { tg, .. } => {
+        Goal::NearestPlayer { tg, .. } | Goal::HurtBy { tg, .. } | Goal::NearestPrey { tg, .. } => {
             m.target = None;
             tg.target_mob = None;
+        }
+        Goal::OcelotAttack { target, .. } => {
+            *target = None;
+            m.nav.stop();
         }
         Goal::Swell { target } => *target = None,
         Goal::RangedBow(g) => {
@@ -1346,6 +1449,7 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::Float
         | Goal::Panic { .. }
         | Goal::LookAround { .. }
+        | Goal::AvoidPlayer { .. }
         | Goal::FleeSun { .. }
         | Goal::Leap { .. }
         | Goal::CubeFloat
@@ -1451,6 +1555,39 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 m.out.push(Out::DoorBroken(door));
             }
         }
+        Goal::AvoidPlayer { from, .. } => {
+            m.nav.speed = if dist2(m.pos, *from) < 49.0 {
+                1.33
+            } else {
+                0.8
+            };
+        }
+        Goal::OcelotAttack {
+            target,
+            attack_time,
+        } => {
+            let Some(p) = target.and_then(|t| c.prey(t)) else {
+                return;
+            };
+            m.look_ctl.set(p.eye(), 30.0, 30.0);
+            let radius = m.size().0 * 2.0;
+            let radius = radius * radius;
+            let d = dist2(m.pos, p.pos);
+            let speed = if d > radius && d < 16.0 {
+                1.33
+            } else if d < 225.0 {
+                0.6
+            } else {
+                0.8
+            };
+            move_to(m, c, p.pos, 1, speed);
+            *attack_time = (*attack_time - 1).max(0);
+            if d > radius || *attack_time > 0 {
+                return;
+            }
+            *attack_time = 20;
+            m.strike = Some(p.uuid);
+        }
         Goal::Melee(g) => melee_tick(g, m, c),
         Goal::Swell { target } => {
             // `SwellGoal.tick`: цель далеко (> 7) или не видна — сдуваться.
@@ -1492,6 +1629,7 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::Stroll { .. }
         | Goal::NearestPlayer { .. }
         | Goal::HurtBy { .. }
+        | Goal::NearestPrey { .. }
         | Goal::RestrictSun
         | Goal::FleeSun { .. }
         | Goal::Leap { .. } => {}
@@ -2334,6 +2472,80 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `Ocelot.registerGoals` + `reassessTrustingGoals`: приманка рыбой
+        // (3), убегание от игрока без доверия (4), прыжок (7), своя атака (8),
+        // размножение (9), прогулка (10), взгляд (11). Цель — курица и
+        // детёныш черепахи (черепахи в `Species` пока нет).
+        Species::Ocelot => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    (
+                        3,
+                        Goal::Tempt {
+                            speed: info.tempt_speed,
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::AvoidPlayer {
+                            speed: 0.8,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        7,
+                        Goal::Leap {
+                            y: 0.3,
+                            target: None,
+                        },
+                    ),
+                    (
+                        8,
+                        Goal::OcelotAttack {
+                            target: None,
+                            attack_time: 0,
+                        },
+                    ),
+                    (
+                        9,
+                        Goal::Breed {
+                            speed: 0.8,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        10,
+                        Goal::Stroll {
+                            speed: 0.8,
+                            interval: 120,
+                            avoid_water: true,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        11,
+                        Goal::LookAtPlayer {
+                            range: 10.0,
+                            at: None,
+                            time: 0,
+                        },
+                    ),
+                ]),
+                Selector::new(vec![(
+                    1,
+                    Goal::NearestPrey {
+                        interval: reduced(10),
+                        tg: TargetState::default(),
+                    },
+                )]),
+            );
+        }
         // `PolarBear`: нейтрален; чужая цель — только обидчик (за детёныша
         // берётся в `server_ai_step`), бьёт `MeleeAttackGoal`.
         Species::PolarBear => {
@@ -2438,6 +2650,9 @@ mod tests {
                             Goal::Patrol { .. } => "patrol",
                             Goal::RestrictSun => "restrict_sun",
                             Goal::FleeSun { .. } => "flee_sun",
+                            Goal::AvoidPlayer { .. } => "avoid_player",
+                            Goal::NearestPrey { .. } => "nearest_prey",
+                            Goal::OcelotAttack { .. } => "ocelot_attack",
                             Goal::Leap { .. } => "leap",
                             Goal::CubeFloat => "cube_float",
                             Goal::CubeAttack { .. } => "cube_attack",
@@ -2488,6 +2703,19 @@ mod tests {
                 (6, "stroll"),
                 (7, "look"),
                 (8, "around")
+            ]
+        );
+        assert_eq!(
+            pri(Species::Ocelot),
+            [
+                (1, "float"),
+                (3, "tempt"),
+                (4, "avoid_player"),
+                (7, "leap"),
+                (8, "ocelot_attack"),
+                (9, "breed"),
+                (10, "stroll"),
+                (11, "look")
             ]
         );
         assert_eq!(

@@ -401,6 +401,7 @@ pub enum Species {
     Rabbit,
     PolarBear,
     Armadillo,
+    Ocelot,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -473,7 +474,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 67] = [
+const BUILTIN: [SpeciesInfo; 68] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1429,6 +1430,22 @@ const BUILTIN: [SpeciesInfo; 67] = [
             "minecraft:entities/armadillo",
         )
     },
+    // `Ocelot`: 10 HP, 0.6×0.7, доверяет рыбе (1/3), иначе убегает.
+    SpeciesInfo {
+        size: (0.6, 0.7),
+        eye_height: 0.595,
+        max_health: 10.0,
+        speed: 0.3,
+        follow_range: 16.0,
+        attack_damage: 3.0,
+        panic_speed: 1.33,
+        tempt_speed: 0.6,
+        ..base(
+            "minecraft:ocelot",
+            "minecraft:entity.ocelot",
+            "minecraft:entities/ocelot",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1468,7 +1485,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 67] = [
+    pub const ALL: [Species; 68] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1536,6 +1553,7 @@ impl Species {
         Species::Rabbit,
         Species::PolarBear,
         Species::Armadillo,
+        Species::Ocelot,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1616,6 +1634,7 @@ impl Species {
                 | Species::Rabbit
                 | Species::PolarBear
                 | Species::Armadillo
+                | Species::Ocelot
         )
     }
 
@@ -1716,6 +1735,7 @@ impl Species {
             Species::Rabbit => matches!(item, "carrot" | "golden_carrot" | "dandelion"),
             Species::PolarBear => matches!(item, "cod" | "salmon"),
             Species::Armadillo => item == "spider_eye",
+            Species::Ocelot => matches!(item, "cod" | "salmon"),
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -1981,6 +2001,8 @@ pub struct Mob {
     pub armadillo_state: u8,
     pub armadillo_state_time: i32,
     pub armadillo_scute_time: i32,
+    /// `Ocelot.DATA_TRUSTING`: доверяет игроку после кормления.
+    pub ocelot_trusting: bool,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2168,6 +2190,7 @@ impl Mob {
             armadillo_state: ARMADILLO_IDLE,
             armadillo_state_time: 0,
             armadillo_scute_time: 6000 + (rand::random::<u32>() % 6000) as i32,
+            ocelot_trusting: false,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -4981,6 +5004,10 @@ mod tests {
         assert!(Species::PolarBear.is_food("minecraft:cod"));
         assert!(Species::PolarBear.is_food("minecraft:salmon"));
         assert!(!Species::PolarBear.is_food("minecraft:beef"));
+        // `#minecraft:ocelot_food`: только треска и лосось.
+        assert!(Species::Ocelot.is_food("minecraft:cod"));
+        assert!(Species::Ocelot.is_food("minecraft:salmon"));
+        assert!(!Species::Ocelot.is_food("minecraft:tropical_fish"));
     }
 
     #[test]

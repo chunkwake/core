@@ -146,6 +146,8 @@ struct MobMeta {
     polar_bear_standing: bool,
     /// `Armadillo.ARMADILLO_STATE`.
     armadillo_state: u8,
+    /// `Ocelot.DATA_TRUSTING`.
+    ocelot_trusting: bool,
 }
 
 impl Default for MobMeta {
@@ -179,6 +181,7 @@ impl Default for MobMeta {
             pose: 0,
             polar_bear_standing: false,
             armadillo_state: crate::mobs::ARMADILLO_IDLE,
+            ocelot_trusting: false,
         }
     }
 }
@@ -213,6 +216,7 @@ impl MobMeta {
             pose: m.pose,
             polar_bear_standing: m.target.is_some(),
             armadillo_state: m.armadillo_state,
+            ocelot_trusting: m.ocelot_trusting,
         }
     }
 
@@ -319,6 +323,10 @@ impl MobMeta {
             // сериализатор 36 (`EntityDataSerializers.ARMADILLO_STATE`).
             Species::Armadillo if old.is_none_or(|m| m.armadillo_state != self.armadillo_state) => {
                 out.push((18, Meta::ArmadilloState(self.armadillo_state)));
+            }
+            // `Ocelot.DATA_TRUSTING`: 18 после полей `Animal`/`AgeableMob`.
+            Species::Ocelot if changed(|m| m.ocelot_trusting) => {
+                out.push((18, Meta::Bool(self.ocelot_trusting)));
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
             Species::Creaking => {
@@ -1182,8 +1190,8 @@ impl PlayPlan {
             // `DragonHoldingPatternPhase.findNewTarget`: шанс посадки и атаки
             // зависит от числа живых кристаллов Края.
             let mut alive_crystals = 0i32;
-            let (mut has_dragon, mut has_axolotl, mut has_zoglin, mut has_brute) =
-                (false, false, false, false);
+            let (mut has_dragon, mut has_axolotl, mut has_zoglin, mut has_brute, mut has_ocelot) =
+                (false, false, false, false, false);
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
                 let species = e.mob.species;
@@ -1192,6 +1200,7 @@ impl PlayPlan {
                     Species::Axolotl => has_axolotl = true,
                     Species::Zoglin => has_zoglin = true,
                     Species::PiglinBrute => has_brute = true,
+                    Species::Ocelot => has_ocelot = true,
                     _ => {}
                 }
                 if !e.mob.alive() {
@@ -1247,6 +1256,13 @@ impl PlayPlan {
             // `#minecraft:axolotl_hunt_targets`: кого ищет аксолотль.
             let hunt: Vec<mb::Prey> = if has_axolotl {
                 targets(mb::axolotl_hunt_target, true)
+            } else {
+                Vec::new()
+            };
+            // `Ocelot.registerGoals`: куры и детёныши черепах на суше.
+            // Черепахи в `Species` пока нет — остаются только куры.
+            let ocelot_prey: Vec<mb::Prey> = if has_ocelot {
+                targets(|s| s == Species::Chicken, false)
             } else {
                 Vec::new()
             };
@@ -1700,6 +1716,8 @@ impl PlayPlan {
                                     &zoglin_prey[..]
                                 } else if species == Species::PiglinBrute {
                                     &brute_prey[..]
+                                } else if species == Species::Ocelot {
+                                    &ocelot_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
@@ -3972,6 +3990,11 @@ impl PlayPlan {
                 m.armadillo_scute_time = time as i32;
             }
         }
+        if m.species == Species::Ocelot
+            && let Some(Tag::Byte(trusting)) = nbt.get("Trusting")
+        {
+            m.ocelot_trusting = *trusting != 0;
+        }
         if m.species == Species::Bee
             && let Some(anger) = nbt
                 .get("AngerTime")
@@ -5793,6 +5816,8 @@ impl PlayPlan {
             MooshroomShear([f64; 3]),
             /// `Armadillo.brushOffScute`: щётка снимает scute.
             Brush([f64; 3]),
+            /// `Ocelot.mobInteract`: рыба до доверия (1/3) и частицы.
+            OcelotTame(bool, [f64; 3]),
         }
         let act = {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -5812,6 +5837,15 @@ impl PlayPlan {
             {
                 m.chested = true;
                 Act::Chest(m.pos)
+            } else if m.species == Species::Ocelot && !m.ocelot_trusting && m.species.is_food(&name)
+            {
+                // `Ocelot.mobInteract`: еда до доверия тратится всегда,
+                // доверие — с шансом 1/3; иначе дым без доверия.
+                let trusted = rand::random::<u32>().is_multiple_of(3);
+                if trusted {
+                    m.ocelot_trusting = true;
+                }
+                Act::OcelotTame(trusted, m.pos)
             } else if m.species.is_food(&name) {
                 if m.is_baby() {
                     m.age = feed_baby(m.age);
@@ -6195,6 +6229,53 @@ impl PlayPlan {
                         inv.selected,
                     );
                 }
+                self.refresh_mob_meta(target);
+            }
+            Act::OcelotTame(trusted, pos) => {
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                // `Ocelot.spawnTrustingParticles`: 7 сердечек или дыма около
+                // центра моба, `gaussian * 0.02` скорости.
+                if let Some(particle) = self.particle_id(if trusted {
+                    "minecraft:heart"
+                } else {
+                    "minecraft:smoke"
+                }) {
+                    for _ in 0..7 {
+                        let gaussian = || {
+                            let u = rand::random::<f64>() + rand::random::<f64>() - 1.0;
+                            let v = rand::random::<f64>() + rand::random::<f64>() - 1.0;
+                            u * 1.732_050_807_568_877 + v * 0.5
+                        };
+                        let at = [
+                            pos[0] + (rand::random::<f64>() - 0.5) * 0.6,
+                            pos[1] + rand::random::<f64>() * 0.7 + 0.5,
+                            pos[2] + (rand::random::<f64>() - 0.5) * 0.6,
+                        ];
+                        self.hub.send(
+                            None,
+                            play::level_particles(
+                                self.ids.level_particles,
+                                particle,
+                                false,
+                                at,
+                                [
+                                    (gaussian() * 0.02) as f32,
+                                    (gaussian() * 0.02) as f32,
+                                    (gaussian() * 0.02) as f32,
+                                ],
+                                0.0,
+                                1,
+                            ),
+                        );
+                    }
+                }
+                // `EntityEvent`: 41 — доверие, 40 — дым (не вышло).
+                self.hub.send_about(
+                    target,
+                    inv::entity_event(self.ids.entity_event, target, if trusted { 41 } else { 40 }),
+                );
                 self.refresh_mob_meta(target);
             }
             Act::Sit => {
@@ -7418,6 +7499,10 @@ pub(super) fn mob_to_nbt(
             );
             c.insert("scute_time".into(), Tag::Int(m.armadillo_scute_time));
         }
+        // `Ocelot.addAdditionalSaveData`: `Trusting`.
+        Species::Ocelot => {
+            c.insert("Trusting".into(), Tag::Byte(i8::from(m.ocelot_trusting)));
+        }
         _ => {}
     }
     if !m.effects.is_empty() {
@@ -7521,6 +7606,9 @@ pub(super) fn mob_from_nbt(
         if let Some(time) = int("scute_time") {
             m.armadillo_scute_time = time;
         }
+    }
+    if species == Species::Ocelot {
+        m.ocelot_trusting = byte("Trusting").is_some_and(|b| b != 0);
     }
     // `ConversionTracker.readAdditionalSaveData`: беда по умолчанию 0,
     // превращение — −1 (не идёт).
@@ -10229,6 +10317,21 @@ mod tests {
                 18,
                 play::Meta::ArmadilloState(crate::mobs::ARMADILLO_SCARED)
             )]
+        );
+    }
+
+    #[test]
+    fn ocelot_trusting_is_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Ocelot, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.ocelot_trusting = true;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(18, play::Meta::Bool(true))]
         );
     }
 
