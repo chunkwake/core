@@ -172,6 +172,9 @@ struct MobMeta {
     /// `Strider`: ускорение и удушье.
     strider_boost: i32,
     strider_suffocating: bool,
+    /// `Turtle.HAS_EGG`/`LAYING_EGG`.
+    turtle_has_egg: bool,
+    turtle_laying: bool,
 }
 
 impl Default for MobMeta {
@@ -224,6 +227,8 @@ impl Default for MobMeta {
             sniffer_seed_tick: 0,
             strider_boost: 0,
             strider_suffocating: false,
+            turtle_has_egg: false,
+            turtle_laying: false,
         }
     }
 }
@@ -277,6 +282,8 @@ impl MobMeta {
             sniffer_seed_tick: m.sniffer_seed_tick,
             strider_boost: m.strider_boost,
             strider_suffocating: m.strider_suffocating,
+            turtle_has_egg: m.turtle_has_egg,
+            turtle_laying: m.turtle_laying,
         }
     }
 
@@ -468,6 +475,15 @@ impl MobMeta {
                 }
                 if changed(|m| m.strider_suffocating) {
                     out.push((19, Meta::Bool(self.strider_suffocating)));
+                }
+            }
+            // `Turtle`: 18 — HAS_EGG, 19 — LAYING_EGG.
+            Species::Turtle => {
+                if changed(|m| m.turtle_has_egg) {
+                    out.push((18, Meta::Bool(self.turtle_has_egg)));
+                }
+                if changed(|m| m.turtle_laying) {
+                    out.push((19, Meta::Bool(self.turtle_laying)));
                 }
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
@@ -4216,6 +4232,16 @@ impl PlayPlan {
         {
             m.ocelot_trusting = *trusting != 0;
         }
+        if m.species == Species::Turtle {
+            if let Some(Tag::IntArray(a)) = nbt.get("home_pos")
+                && a.len() == 3
+            {
+                m.turtle_home = Some([a[0], a[1], a[2]]);
+            }
+            if let Some(Tag::Byte(egg)) = nbt.get("has_egg") {
+                m.turtle_has_egg = *egg != 0;
+            }
+        }
         if m.species == Species::Frog
             && let Some(Tag::String(variant)) = nbt.get("variant")
         {
@@ -7271,6 +7297,19 @@ impl PlayPlan {
                         );
                     }
                 }
+                Out::TurtleEgg(at) => {
+                    if let Some(&egg) = self.survival.block_defaults.get("minecraft:turtle_egg")
+                        && self
+                            .block(at)
+                            .is_some_and(|s| self.state_name(s) == "minecraft:air")
+                    {
+                        self.set_block(at, egg);
+                        self.hub.send(
+                            None,
+                            play::block_update(self.ids.block_update, at, egg as i32),
+                        );
+                    }
+                }
                 Out::ArmadilloScute => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos
@@ -7464,6 +7503,12 @@ impl PlayPlan {
         for (species, pos, mother, father, cause) in births {
             // `Fox.FoxBreedGoal`: игрок, который свёл пару, становится
             // доверенным для обоих родителей.
+            if species == Species::Turtle {
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                if let Some(e) = mobs.get_mut(&mother) {
+                    e.mob.turtle_has_egg = true;
+                }
+            }
             if species == Species::Fox
                 && let Some(player) = cause
             {
@@ -7885,6 +7930,13 @@ pub(super) fn mob_to_nbt(
         Species::Ocelot => {
             c.insert("Trusting".into(), Tag::Byte(i8::from(m.ocelot_trusting)));
         }
+        // `Turtle.addAdditionalSaveData`: `home_pos`, `has_egg`.
+        Species::Turtle => {
+            if let Some(home) = m.turtle_home {
+                c.insert("home_pos".into(), Tag::IntArray(home.to_vec()));
+            }
+            c.insert("has_egg".into(), Tag::Byte(i8::from(m.turtle_has_egg)));
+        }
         // `Frog.addAdditionalSaveData`: `variant`.
         Species::Frog => {
             c.insert(
@@ -8051,6 +8103,13 @@ pub(super) fn mob_from_nbt(
     }
     if species == Species::Ocelot {
         m.ocelot_trusting = byte("Trusting").is_some_and(|b| b != 0);
+    }
+    if species == Species::Turtle {
+        m.turtle_home = match c.get("home_pos") {
+            Some(Tag::IntArray(a)) if a.len() == 3 => Some([a[0], a[1], a[2]]),
+            _ => Some(pos.map(|v| v.floor() as i32)),
+        };
+        m.turtle_has_egg = byte("has_egg").is_some_and(|b| b != 0);
     }
     if species == Species::Frog
         && let Some(Tag::String(variant)) = c.get("variant")
@@ -10929,6 +10988,22 @@ mod tests {
         assert_eq!(
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(19, play::Meta::Bool(true))]
+        );
+    }
+
+    #[test]
+    fn turtle_egg_flags_are_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Turtle, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.turtle_has_egg = true;
+        m.turtle_laying = true;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(18, play::Meta::Bool(true)), (19, play::Meta::Bool(true)),]
         );
     }
 

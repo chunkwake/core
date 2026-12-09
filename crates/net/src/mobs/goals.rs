@@ -84,6 +84,8 @@ pub enum Out {
     FrogTongue(Option<u128>),
     /// `Sniffer.dropSeed`: древнее семя из `sniffer_digging`.
     SnifferDig,
+    /// `Turtle.TurtleLayEggGoal`: поставить блок `turtle_egg`.
+    TurtleEgg([i32; 3]),
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.
@@ -322,6 +324,8 @@ pub enum Goal {
     FrogTongue { target: Option<u128>, time: i32 },
     /// `SnifferAi`: поиск и выкапывание древних семян.
     SnifferDig { cooldown: i32, phase: u8, time: i32 },
+    /// `Turtle.TurtleLayEggGoal`: вернуться домой и отложить яйцо.
+    TurtleLayEgg { time: i32, cooldown: i32 },
     /// `LeapAtTargetGoal`.
     Leap { y: f64, target: Option<u128> },
     /// `CubeMobFloatGoal`: всплывать прыжками.
@@ -519,7 +523,8 @@ impl Goal {
             | Goal::GoatRam { .. }
             | Goal::PandaIdle { .. }
             | Goal::FrogTongue { .. }
-            | Goal::SnifferDig { .. } => MOVE | LOOK,
+            | Goal::SnifferDig { .. }
+            | Goal::TurtleLayEgg { .. } => MOVE | LOOK,
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
             Goal::RestrictSun => 0,
@@ -540,6 +545,7 @@ impl Goal {
                 | Goal::PandaIdle { .. }
                 | Goal::FrogTongue { .. }
                 | Goal::SnifferDig { .. }
+                | Goal::TurtleLayEgg { .. }
                 | Goal::Swell { .. }
                 | Goal::RangedBow(_)
                 | Goal::RangedCrossbow(_)
@@ -1323,6 +1329,20 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *time = 0;
             true
         }
+        // `Turtle.TurtleLayEggGoal`: взрослая самка с яйцом.
+        Goal::TurtleLayEgg { cooldown, .. } => {
+            if *cooldown > 0 {
+                *cooldown -= 1;
+                return false;
+            }
+            if m.is_baby() || !m.turtle_has_egg || m.turtle_laying {
+                return false;
+            }
+            if m.turtle_home.is_none() {
+                m.turtle_home = Some(m.pos.map(|v| v.floor() as i32));
+            }
+            true
+        }
         Goal::CubeFloat => super::in_liquid(m, c.w),
         Goal::CubeAttack { .. } => m.target.and_then(|t| c.prey(t)).is_some(),
         Goal::CubeRandomDir { .. } => {
@@ -1375,6 +1395,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::PandaIdle { time, .. } => *time > 0 && m.target.is_none(),
         Goal::FrogTongue { target, time } => target.and_then(|t| c.prey(t)).is_some() && *time < 10,
         Goal::SnifferDig { phase, .. } => *phase < 5 && m.target.is_none(),
+        Goal::TurtleLayEgg { time, .. } => m.turtle_has_egg && (*time > 0 || !m.turtle_laying),
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::NearestPrey { tg, .. } => target_continue(tg, false, m, c),
@@ -1483,6 +1504,7 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *phase = 0;
             m.sniffer_state = super::SNIFFER_SCENTING;
         }
+        Goal::TurtleLayEgg { time, .. } => *time = 0,
         Goal::PandaIdle { action, .. } => {
             m.nav.stop();
             match *action {
@@ -1602,6 +1624,13 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.sniffer_seed_tick = 0;
             if *cooldown <= 0 {
                 *cooldown = 100 + c.next_int(201);
+            }
+        }
+        Goal::TurtleLayEgg { cooldown, .. } => {
+            m.turtle_laying = false;
+            m.nav.stop();
+            if *cooldown <= 0 {
+                *cooldown = 600;
             }
         }
         Goal::PandaIdle { .. } => {
@@ -1786,6 +1815,34 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
             *attack_time = 20;
             m.strike = Some(p.uuid);
+        }
+        Goal::TurtleLayEgg { time, cooldown } => {
+            let Some(home) = m.turtle_home else {
+                return;
+            };
+            let to = [
+                f64::from(home[0]) + 0.5,
+                f64::from(home[1]),
+                f64::from(home[2]) + 0.5,
+            ];
+            if !m.turtle_laying {
+                if dist2(m.pos, to) > 4.0 {
+                    move_to(m, c, to, 1, 1.0);
+                    return;
+                }
+                m.turtle_laying = true;
+                m.nav.stop();
+                *time = 100;
+                return;
+            }
+            m.nav.stop();
+            *time -= 1;
+            if *time <= 0 {
+                m.out.push(Out::TurtleEgg(home));
+                m.turtle_has_egg = false;
+                m.turtle_laying = false;
+                *cooldown = 600;
+            }
         }
         Goal::SnifferDig { phase, time, .. } => {
             if *time > 0 {
@@ -3270,6 +3327,71 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `Turtle.registerGoals`: паника 1.2, размножение/кладка 1.0,
+        // приманка seagrass 1.1, родитель 1.0, взгляд 8, прогулка 1.0/100.
+        Species::Turtle => {
+            return (
+                Selector::new(vec![
+                    (
+                        0,
+                        Goal::Panic {
+                            speed: info.panic_speed,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        1,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        1,
+                        Goal::TurtleLayEgg {
+                            time: 0,
+                            cooldown: 0,
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::Tempt {
+                            speed: info.tempt_speed,
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (
+                        5,
+                        Goal::FollowParent {
+                            speed: info.follow_parent_speed,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        8,
+                        Goal::LookAtPlayer {
+                            range: 8.0,
+                            at: None,
+                            time: 0,
+                        },
+                    ),
+                    (
+                        9,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 100,
+                            avoid_water: false,
+                            swim: true,
+                            to: [0.0; 3],
+                        },
+                    ),
+                ]),
+                Selector::default(),
+            );
+        }
         // `PolarBear`: нейтрален; чужая цель — только обидчик (за детёныша
         // берётся в `server_ai_step`), бьёт `MeleeAttackGoal`.
         Species::PolarBear => {
@@ -3381,6 +3503,7 @@ mod tests {
                             Goal::PandaIdle { .. } => "panda_idle",
                             Goal::FrogTongue { .. } => "frog_tongue",
                             Goal::SnifferDig { .. } => "sniffer_dig",
+                            Goal::TurtleLayEgg { .. } => "turtle_lay_egg",
                             Goal::Leap { .. } => "leap",
                             Goal::CubeFloat => "cube_float",
                             Goal::CubeAttack { .. } => "cube_attack",
@@ -3526,6 +3649,18 @@ mod tests {
                 (7, "stroll"),
                 (8, "look"),
                 (8, "around")
+            ]
+        );
+        assert_eq!(
+            pri(Species::Turtle),
+            [
+                (0, "panic"),
+                (1, "breed"),
+                (1, "turtle_lay_egg"),
+                (2, "tempt"),
+                (5, "follow"),
+                (8, "look"),
+                (9, "stroll")
             ]
         );
         assert_eq!(

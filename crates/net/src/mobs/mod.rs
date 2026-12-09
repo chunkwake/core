@@ -512,6 +512,7 @@ pub enum Species {
     Frog,
     Sniffer,
     Strider,
+    Turtle,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -584,7 +585,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 74] = [
+const BUILTIN: [SpeciesInfo; 75] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1661,6 +1662,23 @@ const BUILTIN: [SpeciesInfo; 74] = [
             "minecraft:entities/strider",
         )
     },
+    // `Turtle`: 30 HP, 1.2x0.4, eats seagrass, lays turtle eggs.
+    SpeciesInfo {
+        size: (1.2, 0.4),
+        eye_height: 0.34,
+        max_health: 30.0,
+        speed: 0.25,
+        follow_range: 16.0,
+        step_height: 1.0,
+        panic_speed: 1.2,
+        tempt_speed: 1.1,
+        follow_parent_speed: 1.0,
+        ..base(
+            "minecraft:turtle",
+            "minecraft:entity.turtle",
+            "minecraft:entities/turtle",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1700,7 +1718,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 74] = [
+    pub const ALL: [Species; 75] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1775,6 +1793,7 @@ impl Species {
         Species::Frog,
         Species::Sniffer,
         Species::Strider,
+        Species::Turtle,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1862,6 +1881,7 @@ impl Species {
                 | Species::Frog
                 | Species::Sniffer
                 | Species::Strider
+                | Species::Turtle
         )
     }
 
@@ -1969,6 +1989,7 @@ impl Species {
             Species::Frog => item == "slime_ball",
             Species::Sniffer => item == "torchflower_seeds",
             Species::Strider => item == "warped_fungus",
+            Species::Turtle => item == "seagrass",
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -2262,6 +2283,12 @@ pub struct Mob {
     /// `Strider.DATA_BOOST_TIME`/`DATA_SUFFOCATING`.
     pub strider_boost: i32,
     pub strider_suffocating: bool,
+    /// `Turtle.HAS_EGG`/`LAYING_EGG`, дом и счётчик кладки.
+    pub turtle_has_egg: bool,
+    pub turtle_laying: bool,
+    pub turtle_home: Option<[i32; 3]>,
+    /// `Turtle.layEggCounter` до следующего яйца.
+    pub turtle_egg_counter: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2468,6 +2495,10 @@ impl Mob {
             sniffer_seed_tick: 0,
             strider_boost: 0,
             strider_suffocating: false,
+            turtle_has_egg: false,
+            turtle_laying: false,
+            turtle_home: None,
+            turtle_egg_counter: 0,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -5384,6 +5415,8 @@ mod tests {
         assert!(!Species::Sniffer.is_food("minecraft:slime_ball"));
         assert!(Species::Strider.is_food("minecraft:warped_fungus"));
         assert!(!Species::Strider.is_food("minecraft:wheat"));
+        assert!(Species::Turtle.is_food("minecraft:seagrass"));
+        assert!(!Species::Turtle.is_food("minecraft:warped_fungus"));
     }
 
     #[test]
