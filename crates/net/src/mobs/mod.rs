@@ -517,6 +517,7 @@ pub enum Species {
     Tadpole,
     Camel,
     Horse,
+    Mule,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -589,7 +590,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 79] = [
+const BUILTIN: [SpeciesInfo; 80] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1750,6 +1751,26 @@ const BUILTIN: [SpeciesInfo; 79] = [
             "minecraft:entities/horse",
         )
     },
+    // `Mule`: 53 базовых HP (на спавне 15..30), 1.396x1.6,
+    // speed 0.175, jump 0.5; грузовой вид без размножения.
+    SpeciesInfo {
+        size: (1.396_484_4, 1.6),
+        eye_height: 1.52,
+        max_health: 53.0,
+        speed: 0.175,
+        follow_range: 16.0,
+        step_height: 1.0,
+        safe_fall: 6.0,
+        panic_speed: 1.2,
+        tempt_speed: 1.25,
+        follow_parent_speed: 1.0,
+        volume: 0.8,
+        ..base(
+            "minecraft:mule",
+            "minecraft:entity.mule",
+            "minecraft:entities/mule",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1789,7 +1810,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 79] = [
+    pub const ALL: [Species; 80] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1869,6 +1890,7 @@ impl Species {
         Species::Tadpole,
         Species::Camel,
         Species::Horse,
+        Species::Mule,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1959,6 +1981,7 @@ impl Species {
                 | Species::Turtle
                 | Species::Horse
                 | Species::Donkey
+                | Species::Mule
                 | Species::Camel
         )
     }
@@ -2070,7 +2093,7 @@ impl Species {
             Species::Turtle => item == "seagrass",
             Species::Tadpole => item == "slime_ball",
             Species::Camel => item == "cactus",
-            Species::Horse => matches!(
+            Species::Horse | Species::Donkey | Species::Mule => matches!(
                 item,
                 "wheat"
                     | "sugar"
@@ -2097,7 +2120,7 @@ impl Species {
     /// `TemptGoal`-приманка: у лошади отдельный тег `horse_tempt_items`.
     pub fn is_tempted(self, item: &str) -> bool {
         let item = item.strip_prefix("minecraft:").unwrap_or(item);
-        if self == Species::Horse {
+        if matches!(self, Species::Horse | Species::Donkey | Species::Mule) {
             matches!(
                 item,
                 "golden_carrot" | "golden_apple" | "enchanted_golden_apple"
@@ -2173,7 +2196,7 @@ impl WeatherState {
 fn baby_scale(species: Species) -> f64 {
     match species {
         Species::Armadillo => 0.6,
-        Species::Horse | Species::Donkey | Species::ZombieHorse => 0.7,
+        Species::Horse | Species::ZombieHorse => 0.7,
         _ => 0.5,
     }
 }
@@ -2528,19 +2551,30 @@ impl Mob {
     pub fn new(species: Species, pos: [f64; 3], uuid: u128) -> Self {
         let (goals, targets) = goals::for_species(species);
         // `Horse.randomizeAttributes`: три броска на скорость и прыжок.
+        // `AbstractChestedHorse.randomizeAttributes` катает только здоровье.
         let horse = species == Species::Horse;
+        let equine = matches!(species, Species::Horse | Species::Donkey | Species::Mule);
         let roll = |n: u32| rand::random::<u32>() % n;
         let horse_health = 15.0 + roll(8) as f32 + roll(9) as f32;
-        let horse_speed = (0.45
-            + rand::random::<f64>() * 0.3
-            + rand::random::<f64>() * 0.3
-            + rand::random::<f64>() * 0.3)
-            * 0.25;
-        let horse_jump =
-            0.4 + (rand::random::<f64>() + rand::random::<f64>() + rand::random::<f64>()) * 0.2;
+        let horse_speed = if horse {
+            (0.45
+                + rand::random::<f64>() * 0.3
+                + rand::random::<f64>() * 0.3
+                + rand::random::<f64>() * 0.3)
+                * 0.25
+        } else {
+            species.speed()
+        };
+        let horse_jump = if horse {
+            0.4 + (rand::random::<f64>() + rand::random::<f64>() + rand::random::<f64>()) * 0.2
+        } else if equine {
+            0.5
+        } else {
+            0.7
+        };
         let horse_variant = if horse { roll(7) as u8 } else { 0 };
         let horse_markings = if horse { roll(5) as u8 } else { 0 };
-        let health = if horse {
+        let health = if equine {
             horse_health
         } else {
             species.max_health()
@@ -2897,7 +2931,10 @@ impl Mob {
     pub fn max_health(&self) -> f32 {
         if self.species.is_cube() {
             (self.cube_size * self.cube_size) as f32
-        } else if self.species == Species::Horse {
+        } else if matches!(
+            self.species,
+            Species::Horse | Species::Donkey | Species::Mule
+        ) {
             self.horse_health
         } else {
             self.species.max_health()
@@ -4622,7 +4659,11 @@ fn axolotl_tick(m: &mut Mob, w: &World) {
 /// `AbstractChestedHorse`: сундук надевается приручённому взрослому ослу,
 /// у которого его ещё нет.
 pub fn accepts_donkey_chest(m: &Mob) -> bool {
-    m.species == Species::Donkey && m.tamed && !m.is_baby() && !m.chested && m.alive()
+    matches!(m.species, Species::Donkey | Species::Mule)
+        && m.tamed
+        && !m.is_baby()
+        && !m.chested
+        && m.alive()
 }
 
 /// Цели охоты аксолотля (`#minecraft:axolotl_hunt_targets`).
@@ -5613,6 +5654,11 @@ mod tests {
         assert!(!Species::Tadpole.is_food("minecraft:seagrass"));
         assert!(Species::Camel.is_food("minecraft:cactus"));
         assert!(!Species::Camel.is_food("minecraft:wheat"));
+        assert!(Species::Mule.is_food("minecraft:hay_block"));
+        assert!(Species::Donkey.is_food("minecraft:golden_apple"));
+        assert!(!Species::Mule.is_food("minecraft:cactus"));
+        assert!(Species::Mule.is_tempted("minecraft:golden_carrot"));
+        assert!(!Species::Mule.is_tempted("minecraft:wheat"));
     }
 
     #[test]

@@ -1740,12 +1740,18 @@ impl PlayPlan {
                 root.insert("CustomName".into(), Tag::String(name.clone()));
             }
             match entry.mob.species {
-                crate::mobs::Species::Horse => {
+                crate::mobs::Species::Horse
+                | crate::mobs::Species::Donkey
+                | crate::mobs::Species::Mule => {
                     let m = &entry.mob;
-                    root.insert(
-                        "Variant".into(),
-                        Tag::Int(i32::from(m.horse_variant) | (i32::from(m.horse_markings) << 8)),
-                    );
+                    if m.species == crate::mobs::Species::Horse {
+                        root.insert(
+                            "Variant".into(),
+                            Tag::Int(
+                                i32::from(m.horse_variant) | (i32::from(m.horse_markings) << 8),
+                            ),
+                        );
+                    }
                     root.insert("Temper".into(), Tag::Int(m.horse_temper));
                     root.insert("Tame".into(), Tag::Byte(i8::from(m.tamed)));
                     root.insert("Bred".into(), Tag::Byte(i8::from(m.horse_bred)));
@@ -1775,6 +1781,27 @@ impl PlayPlan {
                             attr("minecraft:jump_strength", m.horse_jump),
                         ]),
                     );
+                    if matches!(
+                        m.species,
+                        crate::mobs::Species::Donkey | crate::mobs::Species::Mule
+                    ) {
+                        root.insert("ChestedHorse".into(), Tag::Byte(i8::from(m.chested)));
+                        if m.chested {
+                            let items: Vec<Tag> = m
+                                .chest_items
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, slot)| {
+                                    let s = (*slot)?;
+                                    let name = self.item_names.get(s.item as usize)?;
+                                    let mut c = crate::stack_nbt::to_nbt(s, name)?;
+                                    c.insert("Slot".into(), Tag::Byte(i as i8));
+                                    Some(Tag::Compound(c))
+                                })
+                                .collect();
+                            root.insert("Items".into(), Tag::List(items));
+                        }
+                    }
                 }
                 crate::mobs::Species::CopperGolem => {
                     root.insert(
