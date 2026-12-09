@@ -2474,6 +2474,72 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
+        // `AbstractHorse.registerGoals`: float/panic/breed/tempt/follow,
+        // прогулка 0.7 (избегает воды), взгляд 6, осмотр 8.
+        Species::Horse => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (
+                        1,
+                        Goal::Panic {
+                            speed: info.panic_speed,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::Tempt {
+                            speed: info.tempt_speed,
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::FollowParent {
+                            speed: info.follow_parent_speed,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        6,
+                        Goal::Stroll {
+                            speed: 0.7,
+                            interval: 120,
+                            avoid_water: true,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        7,
+                        Goal::LookAtPlayer {
+                            range: 6.0,
+                            at: None,
+                            time: 0,
+                        },
+                    ),
+                    (
+                        8,
+                        Goal::LookAround {
+                            rel: [0.0; 2],
+                            time: 0,
+                        },
+                    ),
+                ]),
+                Selector::default(),
+            );
+        }
         // `Giant` не имеет целей ИИ — только стоит.
         Species::Giant => return (Selector::default(), Selector::default()),
         // `ZombieHorse`: мирная лошадь без наездника.
@@ -3817,6 +3883,19 @@ mod tests {
                 (6, "stroll"),
                 (7, "look"),
                 (7, "around")
+            ]
+        );
+        assert_eq!(
+            pri(Species::Horse),
+            [
+                (0, "float"),
+                (1, "panic"),
+                (2, "breed"),
+                (3, "tempt"),
+                (4, "follow"),
+                (6, "stroll"),
+                (7, "look"),
+                (8, "around")
             ]
         );
         assert_eq!(

@@ -1740,6 +1740,42 @@ impl PlayPlan {
                 root.insert("CustomName".into(), Tag::String(name.clone()));
             }
             match entry.mob.species {
+                crate::mobs::Species::Horse => {
+                    let m = &entry.mob;
+                    root.insert(
+                        "Variant".into(),
+                        Tag::Int(i32::from(m.horse_variant) | (i32::from(m.horse_markings) << 8)),
+                    );
+                    root.insert("Temper".into(), Tag::Int(m.horse_temper));
+                    root.insert("Tame".into(), Tag::Byte(i8::from(m.tamed)));
+                    root.insert("Bred".into(), Tag::Byte(i8::from(m.horse_bred)));
+                    root.insert("EatingHaystack".into(), Tag::Byte(i8::from(m.horse_eating)));
+                    if let Some(owner) = m.owner {
+                        root.insert(
+                            "Owner".into(),
+                            Tag::IntArray(
+                                (0..4)
+                                    .rev()
+                                    .map(|i| (owner >> (32 * i)) as u32 as i32)
+                                    .collect(),
+                            ),
+                        );
+                    }
+                    let attr = |id: &str, base: f64| {
+                        let mut a = Compound::new();
+                        a.insert("id".into(), Tag::String(id.into()));
+                        a.insert("base".into(), Tag::Double(base));
+                        Tag::Compound(a)
+                    };
+                    root.insert(
+                        "attributes".into(),
+                        Tag::List(vec![
+                            attr("minecraft:max_health", f64::from(m.horse_health)),
+                            attr("minecraft:movement_speed", m.horse_speed),
+                            attr("minecraft:jump_strength", m.horse_jump),
+                        ]),
+                    );
+                }
                 crate::mobs::Species::CopperGolem => {
                     root.insert(
                         "next_weather_age".into(),

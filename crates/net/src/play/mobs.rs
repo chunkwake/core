@@ -187,6 +187,9 @@ struct MobMeta {
     /// `Camel.DASH`/`LAST_POSE_CHANGE_TICK`.
     camel_dash: bool,
     camel_last_pose_tick: i64,
+    /// `AbstractHorse.DATA_ID_FLAGS` (18) и `Horse.DATA_ID_TYPE_VARIANT` (19).
+    horse_flags: u8,
+    horse_variant: i32,
 }
 
 impl Default for MobMeta {
@@ -246,6 +249,8 @@ impl Default for MobMeta {
             tadpole_age_locked: false,
             camel_dash: false,
             camel_last_pose_tick: 0,
+            horse_flags: 0,
+            horse_variant: 0,
         }
     }
 }
@@ -306,6 +311,11 @@ impl MobMeta {
             tadpole_age_locked: m.tadpole_age_locked,
             camel_dash: m.camel_dash,
             camel_last_pose_tick: m.camel_last_pose_tick,
+            horse_flags: (u8::from(m.tamed) * 2)
+                | (u8::from(m.horse_bred) * 8)
+                | (u8::from(m.horse_eating) * 16)
+                | (u8::from(m.horse_standing) * 32),
+            horse_variant: i32::from(m.horse_variant) | (i32::from(m.horse_markings) << 8),
         }
     }
 
@@ -528,6 +538,16 @@ impl MobMeta {
                 }
                 if old.is_none_or(|m| m.camel_last_pose_tick != self.camel_last_pose_tick) {
                     out.push((20, Meta::VarLong(self.camel_last_pose_tick)));
+                }
+            }
+            // `AbstractHorse.DATA_ID_FLAGS` (18) и
+            // `Horse.DATA_ID_TYPE_VARIANT` (19).
+            Species::Horse => {
+                if old.is_none_or(|m| m.horse_flags != self.horse_flags) {
+                    out.push((18, Meta::Byte(self.horse_flags)));
+                }
+                if old.is_none_or(|m| m.horse_variant != self.horse_variant) {
+                    out.push((19, Meta::Int(self.horse_variant)));
                 }
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
@@ -843,6 +863,11 @@ impl PlayPlan {
         // `CopperGolem.EQUIPMENT_SLOT_ANTENNA` (`EquipmentSlot.SADDLE`).
         if let Some(antenna) = m.antenna {
             worn.push((7, Some(antenna)));
+        }
+        if m.horse_saddle
+            && let Some(saddle) = self.item_id("minecraft:saddle")
+        {
+            worn.push((7, Some(Stack::new(saddle, 1))));
         }
         if !worn.is_empty() {
             out.push(play::set_equipment(self.ids.set_equipment, id, &worn));
@@ -1300,7 +1325,7 @@ impl PlayPlan {
             for (pos, held, ..) in &hands {
                 for species in mb::Species::ALL {
                     let slot = species as usize;
-                    if !seen[slot] && held.iter().flatten().any(|n| species.is_food(n)) {
+                    if !seen[slot] && held.iter().flatten().any(|n| species.is_tempted(n)) {
                         seen[slot] = true;
                         food_by_species[slot].push(*pos);
                     }
@@ -4207,6 +4232,18 @@ impl PlayPlan {
             // `AbstractHorse.dropEquipment`: всё содержимое инвентаря.
             drops.extend(m.chest_items.iter().flatten().copied());
         }
+        // `AbstractHorse.dropEquipment`: седло и броня лежат в инвентаре
+        // и выпадают всегда.
+        if m.species == Species::Horse {
+            if m.horse_saddle
+                && let Some(saddle) = self.item_id("minecraft:saddle")
+            {
+                drops.push(Stack::new(saddle, 1));
+            }
+            if let Some(armor) = m.body_armor {
+                drops.push(armor);
+            }
+        }
         // `EntityDeathEvent`: плагин меняет дроп и опыт.
         if let Some(reply) = self.sync_event(Event::MobDeath, || {
             let mut arg = format!(
@@ -4307,6 +4344,57 @@ impl PlayPlan {
                 Some(Tag::Int(v)) => i64::from(*v),
                 _ => m.camel_last_pose_tick,
             };
+        }
+        if m.species == Species::Horse {
+            if let Some(Tag::Int(v)) = nbt.get("Variant") {
+                m.horse_variant = (*v & 0xFF) as u8;
+                m.horse_markings = ((*v >> 8) & 0xFF) as u8;
+            }
+            if let Some(t) = nbt.get("Temper").and_then(Tag::as_i64) {
+                m.horse_temper = (t as i32).clamp(0, 100);
+            }
+            if let Some(Tag::Byte(bred)) = nbt.get("Bred") {
+                m.horse_bred = *bred != 0;
+            }
+            if let Some(Tag::Byte(eating)) = nbt.get("EatingHaystack") {
+                m.horse_eating = *eating != 0;
+            }
+            let mut attrs = false;
+            if let Some(Tag::List(list)) = nbt.get("attributes") {
+                for tag in list {
+                    let Tag::Compound(a) = tag else { continue };
+                    let (Some(Tag::String(id)), Some(base)) = (
+                        a.get("id"),
+                        a.get("base").and_then(crate::play::commands::snbt::number),
+                    ) else {
+                        continue;
+                    };
+                    match id.as_str() {
+                        "minecraft:max_health" => {
+                            m.horse_health = (base as f32).max(1.0);
+                            attrs = true;
+                        }
+                        "minecraft:movement_speed" => {
+                            m.horse_speed = base.max(0.0);
+                            attrs = true;
+                        }
+                        "minecraft:jump_strength" => {
+                            m.horse_jump = base.max(0.0);
+                            attrs = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if attrs {
+                m.health = match nbt
+                    .get("Health")
+                    .and_then(crate::play::commands::snbt::number)
+                {
+                    Some(h) => (h as f32).clamp(0.0, m.max_health()),
+                    None => m.max_health(),
+                };
+            }
         }
         if m.species == Species::Tadpole
             && let Some(Tag::Byte(locked)) = nbt.get("AgeLocked")
@@ -4543,7 +4631,7 @@ impl PlayPlan {
                 m.set_item(i, stack);
                 changed.push((*id, m.item(i)));
             }
-            // `EquipmentSlot.BODY` (id 6) - волчья броня.
+            // `EquipmentSlot.BODY` (id 6) - волчья/лошадиная броня.
             if let Some(tag) = eq.get("body") {
                 m.body_armor = match tag {
                     Tag::Compound(c) if c.contains_key("id") => {
@@ -4552,6 +4640,17 @@ impl PlayPlan {
                     _ => None,
                 };
                 changed.push((6, m.body_armor));
+            }
+            // `EquipmentSlot.SADDLE` (id 7).
+            if eq.get("saddle").is_some_and(|t| {
+                t.as_compound()
+                    .and_then(|c| c.get("id"))
+                    .is_some_and(|id| id == &Tag::String("minecraft:saddle".into()))
+            }) {
+                m.horse_saddle = true;
+                if let Some(saddle) = self.item_id("minecraft:saddle") {
+                    changed.push((7, Some(Stack::new(saddle, 1))));
+                }
             }
         }
         if let Some(Tag::Compound(chances)) = nbt.get("drop_chances") {
@@ -6153,6 +6252,37 @@ impl PlayPlan {
             if m.alive() && m.species == Species::Donkey && m.tamed && !m.is_baby() && sneaking {
                 return Some(MobUse::Mount);
             }
+            // `AbstractHorse.mobInteract` → `doPlayerRide`: всадника пока нет,
+            // поэтому приручение считается по кликам (Temper до 100).
+            if m.alive() && m.species == Species::Horse && !m.is_baby() {
+                if m.tamed {
+                    return None;
+                }
+                let gain = 1 + rand::random::<u32>() % 6;
+                m.horse_temper = (m.horse_temper + gain as i32).min(100);
+                let tamed = m.horse_temper >= 100;
+                if tamed {
+                    m.tamed = true;
+                    m.owner = Some(uuid.as_u128());
+                    m.horse_temper = 0;
+                }
+                let pos = m.pos;
+                drop(mobs);
+                self.play_sound(
+                    Some(uuid),
+                    "minecraft:entity.horse.angry",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                if tamed {
+                    self.hub
+                        .send_about(target, inv::entity_event(self.ids.entity_event, target, 7));
+                }
+                self.refresh_mob_meta(target);
+                return Some(MobUse::Slots(Vec::new()));
+            }
             // `Allay.mobInteract`: пустая рука забирает предмет из рук.
             if m.alive() && m.species == Species::Allay {
                 let at = m.pos;
@@ -6237,6 +6367,10 @@ impl PlayPlan {
             AllayGive([f64; 3]),
             /// `Allay.mobInteract`: дублирование за аметистовый осколок.
             AllayDuplicate([f64; 3]),
+            /// `AbstractHorse`: надеть седло (`EquipmentSlot.SADDLE`).
+            HorseSaddle([f64; 3]),
+            /// `AbstractHorse`: надеть лошадиную броню (`EquipmentSlot.BODY`).
+            HorseArmor([f64; 3]),
         }
         let act = {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -6256,6 +6390,21 @@ impl PlayPlan {
             {
                 m.chested = true;
                 Act::Chest(m.pos)
+            } else if m.species == Species::Horse
+                && name == "minecraft:saddle"
+                && m.tamed
+                && !m.is_baby()
+                && !m.horse_saddle
+            {
+                m.horse_saddle = true;
+                Act::HorseSaddle(m.pos)
+            } else if m.species == Species::Horse
+                && name.ends_with("_horse_armor")
+                && !m.is_baby()
+                && m.body_armor.is_none()
+            {
+                m.body_armor = Some(Stack { count: 1, ..stack });
+                Act::HorseArmor(m.pos)
             } else if m.species == Species::Allay
                 && name == "minecraft:amethyst_shard"
                 && m.allay_dancing
@@ -6615,6 +6764,65 @@ impl PlayPlan {
             Act::EquipBody => {
                 if !creative {
                     inv.consume_at(slot);
+                }
+                self.refresh_mob(target);
+            }
+            Act::HorseSaddle(pos) => {
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                self.play_sound(
+                    None,
+                    "minecraft:entity.horse.saddle",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    0.8,
+                    1.0,
+                );
+                if let Some(saddle) = self.item_id("minecraft:saddle") {
+                    self.hub.send_about(
+                        target,
+                        play::set_equipment(
+                            self.ids.set_equipment,
+                            target,
+                            &[(7, Some(Stack::new(saddle, 1)))],
+                        ),
+                    );
+                }
+                self.refresh_mob(target);
+            }
+            Act::HorseArmor(pos) => {
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                let sound = if name.ends_with("leather_horse_armor") {
+                    "minecraft:item.armor.equip_leather"
+                } else if name.ends_with("copper_horse_armor") {
+                    "minecraft:item.armor.equip_copper"
+                } else if name.ends_with("golden_horse_armor") {
+                    "minecraft:item.armor.equip_gold"
+                } else if name.ends_with("chainmail_horse_armor") {
+                    "minecraft:item.armor.equip_chain"
+                } else if name.ends_with("iron_horse_armor") {
+                    "minecraft:item.armor.equip_iron"
+                } else if name.ends_with("diamond_horse_armor") {
+                    "minecraft:item.armor.equip_diamond"
+                } else {
+                    "minecraft:item.armor.equip_netherite"
+                };
+                self.play_sound(None, sound, crate::sounds::PLAYERS, pos, 1.0, 1.0);
+                if let Some(armor) = self
+                    .sim()
+                    .mobs
+                    .lock()
+                    .unwrap()
+                    .get(&target)
+                    .and_then(|e| e.mob.body_armor)
+                {
+                    self.hub.send_about(
+                        target,
+                        play::set_equipment(self.ids.set_equipment, target, &[(6, Some(armor))]),
+                    );
                 }
                 self.refresh_mob(target);
             }
@@ -7765,6 +7973,12 @@ pub(super) fn equipment_to_nbt(m: &Mob, item_names: &[String]) -> Option<Tag> {
             map.insert("body".to_owned(), Tag::Compound(c));
         }
     }
+    if m.horse_saddle
+        && let Some(item) = item_names.iter().position(|n| n == "minecraft:saddle")
+        && let Some(c) = crate::stack_nbt::to_nbt(Stack::new(item as i32, 1), "minecraft:saddle")
+    {
+        map.insert("saddle".to_owned(), Tag::Compound(c));
+    }
     (!map.is_empty()).then_some(Tag::Compound(map))
 }
 
@@ -7804,6 +8018,13 @@ pub(super) fn equipment_from_nbt(
         }
         if let Some(tag) = eq.get("body") {
             m.body_armor = read_stack(Some(tag));
+        }
+        if eq.get("saddle").is_some_and(|t| {
+            t.as_compound()
+                .and_then(|c| c.get("id"))
+                .is_some_and(|id| id == &Tag::String("minecraft:saddle".into()))
+        }) {
+            m.horse_saddle = true;
         }
     } else {
         let mut legacy = |key: &str, order: &[usize]| {
@@ -7994,6 +8215,41 @@ pub(super) fn mob_to_nbt(
         }
         Species::TropicalFish => {
             c.insert("Variant".into(), Tag::Int(m.tropical_variant));
+        }
+        Species::Horse => {
+            c.insert(
+                "Variant".into(),
+                Tag::Int(i32::from(m.horse_variant) | (i32::from(m.horse_markings) << 8)),
+            );
+            c.insert("Temper".into(), Tag::Int(m.horse_temper));
+            c.insert("Tame".into(), Tag::Byte(i8::from(m.tamed)));
+            c.insert("Bred".into(), Tag::Byte(i8::from(m.horse_bred)));
+            c.insert("EatingHaystack".into(), Tag::Byte(i8::from(m.horse_eating)));
+            if let Some(owner) = m.owner {
+                c.insert(
+                    "Owner".into(),
+                    Tag::IntArray(
+                        (0..4)
+                            .rev()
+                            .map(|i| (owner >> (32 * i)) as u32 as i32)
+                            .collect(),
+                    ),
+                );
+            }
+            let attr = |id: &str, base: f64| {
+                let mut a = Compound::new();
+                a.insert("id".into(), Tag::String(id.into()));
+                a.insert("base".into(), Tag::Double(base));
+                Tag::Compound(a)
+            };
+            c.insert(
+                "attributes".into(),
+                Tag::List(vec![
+                    attr("minecraft:max_health", f64::from(m.horse_health)),
+                    attr("minecraft:movement_speed", m.horse_speed),
+                    attr("minecraft:jump_strength", m.horse_jump),
+                ]),
+            );
         }
         Species::Donkey => {
             c.insert("ChestedHorse".into(), Tag::Byte(i8::from(m.chested)));
@@ -8250,8 +8506,36 @@ pub(super) fn mob_from_nbt(
         m.set_size(int("Size").unwrap_or(0) + 1, false);
         m.was_on_ground = byte("wasOnGround").is_some_and(|b| b != 0);
     }
+    if species == Species::Horse {
+        if let Some(Tag::Int(v)) = c.get("Variant") {
+            m.horse_variant = (*v & 0xFF) as u8;
+            m.horse_markings = ((*v >> 8) & 0xFF) as u8;
+        }
+        m.horse_temper = int("Temper").unwrap_or(0).clamp(0, 100);
+        m.horse_bred = byte("Bred").is_some_and(|b| b != 0);
+        m.horse_eating = byte("EatingHaystack").is_some_and(|b| b != 0);
+        if let Some(Tag::List(list)) = c.get("attributes") {
+            for tag in list {
+                let Tag::Compound(a) = tag else { continue };
+                let (Some(Tag::String(id)), Some(base)) = (
+                    a.get("id"),
+                    a.get("base").and_then(crate::play::commands::snbt::number),
+                ) else {
+                    continue;
+                };
+                match id.as_str() {
+                    "minecraft:max_health" => m.horse_health = (base as f32).max(1.0),
+                    "minecraft:movement_speed" => m.horse_speed = base.max(0.0),
+                    "minecraft:jump_strength" => m.horse_jump = base.max(0.0),
+                    _ => {}
+                }
+            }
+        }
+    }
     if let Some(Tag::Float(h)) = c.get("Health") {
         m.health = h.clamp(0.0, m.max_health());
+    } else if species == Species::Horse {
+        m.health = m.max_health();
     }
     m.on_ground = byte("OnGround").is_some_and(|b| b != 0);
     m.no_gravity = byte("NoGravity").is_some_and(|b| b != 0);
@@ -8484,7 +8768,10 @@ pub(super) fn mob_from_nbt(
         }
         m.ignited = byte("ignited").is_some_and(|b| b != 0);
     }
-    if matches!(species, Species::Wolf | Species::Cat | Species::Parrot) {
+    if matches!(
+        species,
+        Species::Wolf | Species::Cat | Species::Parrot | Species::Horse
+    ) {
         m.tamed = byte("Tame").is_some_and(|b| b != 0);
         m.sitting = byte("Sitting").is_some_and(|b| b != 0);
         if let Some(Tag::IntArray(a)) = c.get("Owner")
@@ -11260,6 +11547,75 @@ mod tests {
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(19, play::Meta::Bool(true)), (20, play::Meta::VarLong(-1)),]
         );
+    }
+
+    #[test]
+    fn horse_flags_and_variant_are_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Horse, [0.5, 64.0, 0.5], 1);
+        m.horse_variant = 0;
+        m.horse_markings = 0;
+        m.tamed = false;
+        m.horse_bred = false;
+        m.horse_eating = false;
+        m.horse_standing = false;
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.tamed = true;
+        m.horse_bred = true;
+        m.horse_eating = true;
+        m.horse_standing = true;
+        m.horse_variant = 3;
+        m.horse_markings = 2;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![
+                (18, play::Meta::Byte(2 | 8 | 16 | 32)),
+                (19, play::Meta::Int(3 | (2 << 8)))
+            ]
+        );
+    }
+
+    #[test]
+    fn horse_nbt_keeps_variant_attributes_and_saddle() {
+        let mut m = Mob::new(Species::Horse, [0.5, 64.0, 0.5], 9);
+        m.horse_variant = 3;
+        m.horse_markings = 2;
+        m.horse_temper = 42;
+        m.tamed = true;
+        m.owner = Some(7);
+        m.horse_health = 27.5;
+        m.health = 27.5;
+        m.horse_speed = 0.2;
+        m.horse_jump = 0.8;
+        m.horse_saddle = true;
+        let names = vec!["minecraft:saddle".to_owned()];
+        let nbt = mob_to_nbt(&m, &std::collections::HashMap::new(), &names);
+        assert_eq!(nbt.get("Variant"), Some(&Tag::Int(3 | (2 << 8))));
+        assert_eq!(nbt.get("Temper"), Some(&Tag::Int(42)));
+        assert_eq!(nbt.get("Bred"), Some(&Tag::Byte(0)));
+        let Some(Tag::List(attrs)) = nbt.get("attributes") else {
+            panic!("нет attributes")
+        };
+        assert_eq!(attrs.len(), 3);
+        let back = mob_from_nbt(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(back.horse_variant, 3);
+        assert_eq!(back.horse_markings, 2);
+        assert_eq!(back.horse_temper, 42);
+        assert!(back.tamed);
+        assert_eq!(back.owner, Some(7));
+        assert_eq!(back.max_health(), 27.5);
+        assert_eq!(back.health, 27.5);
+        assert!((back.horse_speed - 0.2).abs() < 1e-9);
+        assert!((back.horse_jump - 0.8).abs() < 1e-9);
+        assert!(back.horse_saddle);
     }
 
     #[test]

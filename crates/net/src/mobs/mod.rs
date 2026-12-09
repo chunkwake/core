@@ -516,6 +516,7 @@ pub enum Species {
     Allay,
     Tadpole,
     Camel,
+    Horse,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -588,7 +589,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 78] = [
+const BUILTIN: [SpeciesInfo; 79] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1729,6 +1730,26 @@ const BUILTIN: [SpeciesInfo; 78] = [
             "minecraft:entities/camel",
         )
     },
+    // `Horse`: 53 базовых HP (на спавне 15..30), 1.396x1.6,
+    // speed 0.1125..0.3375, jump 0.4..1.0.
+    SpeciesInfo {
+        size: (1.396_484_4, 1.6),
+        eye_height: 1.52,
+        max_health: 53.0,
+        speed: 0.225,
+        follow_range: 16.0,
+        step_height: 1.0,
+        safe_fall: 6.0,
+        panic_speed: 1.2,
+        tempt_speed: 1.25,
+        follow_parent_speed: 1.0,
+        volume: 0.8,
+        ..base(
+            "minecraft:horse",
+            "minecraft:entity.horse",
+            "minecraft:entities/horse",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1768,7 +1789,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 78] = [
+    pub const ALL: [Species; 79] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1847,6 +1868,7 @@ impl Species {
         Species::Allay,
         Species::Tadpole,
         Species::Camel,
+        Species::Horse,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1935,6 +1957,9 @@ impl Species {
                 | Species::Sniffer
                 | Species::Strider
                 | Species::Turtle
+                | Species::Horse
+                | Species::Donkey
+                | Species::Camel
         )
     }
 
@@ -2045,6 +2070,17 @@ impl Species {
             Species::Turtle => item == "seagrass",
             Species::Tadpole => item == "slime_ball",
             Species::Camel => item == "cactus",
+            Species::Horse => matches!(
+                item,
+                "wheat"
+                    | "sugar"
+                    | "hay_block"
+                    | "apple"
+                    | "carrot"
+                    | "golden_carrot"
+                    | "golden_apple"
+                    | "enchanted_golden_apple"
+            ),
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -2055,6 +2091,19 @@ impl Species {
                     | "pitcher_pod"
             ),
             _ => false,
+        }
+    }
+
+    /// `TemptGoal`-приманка: у лошади отдельный тег `horse_tempt_items`.
+    pub fn is_tempted(self, item: &str) -> bool {
+        let item = item.strip_prefix("minecraft:").unwrap_or(item);
+        if self == Species::Horse {
+            matches!(
+                item,
+                "golden_carrot" | "golden_apple" | "enchanted_golden_apple"
+            )
+        } else {
+            self.is_food(item)
         }
     }
 
@@ -2117,6 +2166,15 @@ impl WeatherState {
             WeatherState::Exposed => WeatherState::Weathered,
             WeatherState::Weathered | WeatherState::Oxidized => WeatherState::Oxidized,
         }
+    }
+}
+
+/// `AgeableMob.getAgeScale`/`AbstractHorse.BABY_SCALE`.
+fn baby_scale(species: Species) -> f64 {
+    match species {
+        Species::Armadillo => 0.6,
+        Species::Horse | Species::Donkey | Species::ZombieHorse => 0.7,
+        _ => 0.5,
     }
 }
 
@@ -2353,6 +2411,19 @@ pub struct Mob {
     /// `Camel.DASH`/`LAST_POSE_CHANGE_TICK`.
     pub camel_dash: bool,
     pub camel_last_pose_tick: i64,
+    /// `Horse`: `Temper`/`Bred`/`EatingHaystack`, флаги и `Variant`.
+    pub horse_temper: i32,
+    pub horse_bred: bool,
+    pub horse_eating: bool,
+    pub horse_standing: bool,
+    pub horse_variant: u8,
+    pub horse_markings: u8,
+    /// `Horse.randomizeAttributes`: база `max_health`/`movement_speed`/`jump_strength`.
+    pub horse_health: f32,
+    pub horse_speed: f64,
+    pub horse_jump: f64,
+    /// `AbstractHorse`: седло (`EquipmentSlot.SADDLE`) и броня (`BODY`).
+    pub horse_saddle: bool,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2456,6 +2527,24 @@ pub struct Mob {
 impl Mob {
     pub fn new(species: Species, pos: [f64; 3], uuid: u128) -> Self {
         let (goals, targets) = goals::for_species(species);
+        // `Horse.randomizeAttributes`: три броска на скорость и прыжок.
+        let horse = species == Species::Horse;
+        let roll = |n: u32| rand::random::<u32>() % n;
+        let horse_health = 15.0 + roll(8) as f32 + roll(9) as f32;
+        let horse_speed = (0.45
+            + rand::random::<f64>() * 0.3
+            + rand::random::<f64>() * 0.3
+            + rand::random::<f64>() * 0.3)
+            * 0.25;
+        let horse_jump =
+            0.4 + (rand::random::<f64>() + rand::random::<f64>() + rand::random::<f64>()) * 0.2;
+        let horse_variant = if horse { roll(7) as u8 } else { 0 };
+        let horse_markings = if horse { roll(5) as u8 } else { 0 };
+        let health = if horse {
+            horse_health
+        } else {
+            species.max_health()
+        };
         Self {
             species,
             uuid,
@@ -2464,7 +2553,7 @@ impl Mob {
             yaw: 0.0,
             head_yaw: 0.0,
             pitch: 0.0,
-            health: species.max_health(),
+            health,
             on_ground: false,
             invulnerable: 0,
             last_damage: 0.0,
@@ -2573,6 +2662,16 @@ impl Mob {
             tadpole_age_locked: false,
             camel_dash: false,
             camel_last_pose_tick: 0,
+            horse_temper: 0,
+            horse_bred: false,
+            horse_eating: false,
+            horse_standing: false,
+            horse_variant,
+            horse_markings,
+            horse_health,
+            horse_speed,
+            horse_jump,
+            horse_saddle: false,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -2663,6 +2762,8 @@ impl Mob {
     pub fn speed(&self) -> f64 {
         let base = if self.species.is_cube() {
             cube::speed(self.cube_size)
+        } else if self.species == Species::Horse {
+            self.horse_speed
         } else if matches!(
             self.species,
             Species::Zombie | Species::ZombieVillager | Species::Drowned
@@ -2682,7 +2783,7 @@ impl Mob {
             return eye * f64::from(self.cube_size);
         }
         if self.is_baby() && self.species != Species::Tadpole {
-            eye * 0.5
+            eye * baby_scale(self.species)
         } else {
             eye
         }
@@ -2781,12 +2882,7 @@ impl Mob {
             return (w * k, h * k);
         }
         if self.is_baby() && self.species != Species::Tadpole {
-            // `Armadillo.BABY_SCALE` — 0.6, у остальных `AgeableMob` — 0.5.
-            let k = if self.species == Species::Armadillo {
-                0.6
-            } else {
-                0.5
-            };
+            let k = baby_scale(self.species);
             (w * k, h * k)
         } else if self.species == Species::Shulker && self.shulker_attach == 0 {
             // `Shulker.getDefaultDimensions`: у крепления DOWN рамка растёт
@@ -2801,6 +2897,8 @@ impl Mob {
     pub fn max_health(&self) -> f32 {
         if self.species.is_cube() {
             (self.cube_size * self.cube_size) as f32
+        } else if self.species == Species::Horse {
+            self.horse_health
         } else {
             self.species.max_health()
         }
