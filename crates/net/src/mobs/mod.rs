@@ -513,6 +513,7 @@ pub enum Species {
     Sniffer,
     Strider,
     Turtle,
+    Allay,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -585,7 +586,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 75] = [
+const BUILTIN: [SpeciesInfo; 76] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1679,6 +1680,20 @@ const BUILTIN: [SpeciesInfo; 75] = [
             "minecraft:entities/turtle",
         )
     },
+    // `Allay`: 20 HP, 0.35x0.6, flies and carries one item.
+    SpeciesInfo {
+        size: (0.35, 0.6),
+        eye_height: 0.36,
+        max_health: 20.0,
+        speed: 0.1,
+        follow_range: 16.0,
+        attack_damage: 2.0,
+        ..base(
+            "minecraft:allay",
+            "minecraft:entity.allay",
+            "minecraft:entities/allay",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1718,7 +1733,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 75] = [
+    pub const ALL: [Species; 76] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1794,6 +1809,7 @@ impl Species {
         Species::Sniffer,
         Species::Strider,
         Species::Turtle,
+        Species::Allay,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -2289,6 +2305,10 @@ pub struct Mob {
     pub turtle_home: Option<[i32; 3]>,
     /// `Turtle.layEggCounter` до следующего яйца.
     pub turtle_egg_counter: i32,
+    /// `Allay.DATA_DANCING`/`DATA_CAN_DUPLICATE` и кулдаун дублирования.
+    pub allay_dancing: bool,
+    pub allay_can_duplicate: bool,
+    pub allay_duplication_cooldown: i64,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2499,6 +2519,9 @@ impl Mob {
             turtle_laying: false,
             turtle_home: None,
             turtle_egg_counter: 0,
+            allay_dancing: false,
+            allay_can_duplicate: true,
+            allay_duplication_cooldown: 0,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -3337,7 +3360,7 @@ fn navigation_for(species: Species) -> Navigation {
         | Species::Guardian
         | Species::ElderGuardian => Navigation::water(false),
         Species::Dolphin => Navigation::water(true),
-        Species::Bat | Species::Phantom | Species::Ghast => Navigation::flying(),
+        Species::Bat | Species::Phantom | Species::Ghast | Species::Allay => Navigation::flying(),
         Species::Bee => Navigation::flying(),
         Species::Drowned => Navigation::amphibious(),
         Species::Axolotl => Navigation::amphibious(),

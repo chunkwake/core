@@ -3392,6 +3392,40 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `AllayAi`: полёт, случайная прогулка, взгляд на игрока и вокруг.
+        Species::Allay => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (
+                        2,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 60,
+                            avoid_water: false,
+                            swim: true,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::LookAtPlayer {
+                            range: 8.0,
+                            at: None,
+                            time: 0,
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::LookAround {
+                            rel: [0.0; 2],
+                            time: 0,
+                        },
+                    ),
+                ]),
+                Selector::default(),
+            );
+        }
         // `PolarBear`: нейтрален; чужая цель — только обидчик (за детёныша
         // берётся в `server_ai_step`), бьёт `MeleeAttackGoal`.
         Species::PolarBear => {
@@ -3662,6 +3696,10 @@ mod tests {
                 (8, "look"),
                 (9, "stroll")
             ]
+        );
+        assert_eq!(
+            pri(Species::Allay),
+            [(0, "float"), (2, "stroll"), (3, "look"), (4, "around")]
         );
         assert_eq!(
             pri(Species::Zombie),

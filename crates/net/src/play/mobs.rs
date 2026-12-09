@@ -175,6 +175,9 @@ struct MobMeta {
     /// `Turtle.HAS_EGG`/`LAYING_EGG`.
     turtle_has_egg: bool,
     turtle_laying: bool,
+    /// `Allay.DATA_DANCING`/`DATA_CAN_DUPLICATE`.
+    allay_dancing: bool,
+    allay_can_duplicate: bool,
 }
 
 impl Default for MobMeta {
@@ -229,6 +232,8 @@ impl Default for MobMeta {
             strider_suffocating: false,
             turtle_has_egg: false,
             turtle_laying: false,
+            allay_dancing: false,
+            allay_can_duplicate: true,
         }
     }
 }
@@ -284,6 +289,8 @@ impl MobMeta {
             strider_suffocating: m.strider_suffocating,
             turtle_has_egg: m.turtle_has_egg,
             turtle_laying: m.turtle_laying,
+            allay_dancing: m.allay_dancing,
+            allay_can_duplicate: m.allay_can_duplicate,
         }
     }
 
@@ -484,6 +491,15 @@ impl MobMeta {
                 }
                 if changed(|m| m.turtle_laying) {
                     out.push((19, Meta::Bool(self.turtle_laying)));
+                }
+            }
+            // `Allay`: 16 — DATA_DANCING, 17 — DATA_CAN_DUPLICATE.
+            Species::Allay => {
+                if changed(|m| m.allay_dancing) {
+                    out.push((16, Meta::Bool(self.allay_dancing)));
+                }
+                if changed(|m| m.allay_can_duplicate) {
+                    out.push((17, Meta::Bool(self.allay_can_duplicate)));
                 }
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
@@ -1342,6 +1358,15 @@ impl PlayPlan {
         };
         let target_events = self.hooks().is_some_and(|h| h.listens(Event::EntityTarget));
         let mut target_changes: Vec<(i32, Species, Option<u128>, Option<u128>)> = Vec::new();
+        // `Allay`: музыкальный блок в 16 блоках включает танец.
+        let jukeboxes: Vec<[i32; 3]> = self
+            .sim()
+            .jukeboxes
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .collect();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             // Снимки до тика — одним проходом по мобам. Раньше их было девять,
@@ -1578,6 +1603,22 @@ impl PlayPlan {
                                 continue;
                             }
                             let species = e.mob.species;
+                            // `Allay`: танец у играющего музыкального блока,
+                            // кулдаун дублирования 6000 тиков.
+                            if species == Species::Allay {
+                                e.mob.allay_dancing = jukeboxes.iter().any(|&j| {
+                                    let dx = e.mob.pos[0] - f64::from(j[0]);
+                                    let dy = e.mob.pos[1] - f64::from(j[1]);
+                                    let dz = e.mob.pos[2] - f64::from(j[2]);
+                                    dx * dx + dy * dy + dz * dz <= 256.0
+                                });
+                                if e.mob.allay_duplication_cooldown > 0 {
+                                    e.mob.allay_duplication_cooldown -= 1;
+                                    e.mob.allay_can_duplicate = false;
+                                } else {
+                                    e.mob.allay_can_duplicate = true;
+                                }
+                            }
                             // `OfferFlowerGoal` + `IronGolem.offerFlower`.
                             if species == Species::IronGolem && e.mob.alive() {
                                 if e.mob.offer_flower > 0 {
@@ -4232,6 +4273,17 @@ impl PlayPlan {
         {
             m.ocelot_trusting = *trusting != 0;
         }
+        if m.species == Species::Allay {
+            let cool = match nbt.get("DuplicationCooldown") {
+                Some(Tag::Long(v)) => Some(*v),
+                Some(Tag::Int(v)) => Some(i64::from(*v)),
+                _ => None,
+            };
+            if let Some(cool) = cool {
+                m.allay_duplication_cooldown = cool;
+                m.allay_can_duplicate = cool <= 0;
+            }
+        }
         if m.species == Species::Turtle {
             if let Some(Tag::IntArray(a)) = nbt.get("home_pos")
                 && a.len() == 3
@@ -6061,6 +6113,30 @@ impl PlayPlan {
             if m.alive() && m.species == Species::Donkey && m.tamed && !m.is_baby() && sneaking {
                 return Some(MobUse::Mount);
             }
+            // `Allay.mobInteract`: пустая рука забирает предмет из рук.
+            if m.alive() && m.species == Species::Allay {
+                let at = m.pos;
+                let held = m.equipment[0].take();
+                drop(mobs);
+                if let Some(st) = held {
+                    if let Some(left) = inv.add_stack(st, st.count)
+                        && let Some((feet, yaw, pitch)) = self.player_at(uuid)
+                    {
+                        self.throw(uuid, feet, yaw, pitch, left);
+                    }
+                    self.refresh_mob(target);
+                    self.play_sound(
+                        Some(uuid),
+                        "minecraft:entity.allay.item_taken",
+                        crate::sounds::NEUTRAL,
+                        at,
+                        2.0,
+                        1.0,
+                    );
+                    return Some(MobUse::Slots((0..inv.slots.len()).collect()));
+                }
+                return None;
+            }
             // `Wolf`/`Cat`/`Parrot.mobInteract`: пустая рука у владельца
             // переключает «сидеть».
             if !m.alive()
@@ -6117,6 +6193,10 @@ impl PlayPlan {
             PandaEat([f64; 3]),
             /// `Panda.mobInteract`: встать со спины.
             PandaStand,
+            /// `Allay.mobInteract`: взять предмет в руку.
+            AllayGive([f64; 3]),
+            /// `Allay.mobInteract`: дублирование за аметистовый осколок.
+            AllayDuplicate([f64; 3]),
         }
         let act = {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -6136,6 +6216,17 @@ impl PlayPlan {
             {
                 m.chested = true;
                 Act::Chest(m.pos)
+            } else if m.species == Species::Allay
+                && name == "minecraft:amethyst_shard"
+                && m.allay_dancing
+                && m.allay_can_duplicate
+            {
+                m.allay_can_duplicate = false;
+                m.allay_duplication_cooldown = 6000;
+                Act::AllayDuplicate(m.pos)
+            } else if m.species == Species::Allay && m.equipment[0].is_none() {
+                m.equipment[0] = Some(Stack { count: 1, ..stack });
+                Act::AllayGive(m.pos)
             } else if m.species == Species::Panda && m.panda_flag(crate::mobs::PANDA_ON_BACK) {
                 m.set_panda_flag(crate::mobs::PANDA_ON_BACK, false);
                 Act::PandaStand
@@ -6393,6 +6484,37 @@ impl PlayPlan {
                 self.refresh_mob_meta(target);
             }
             Act::PandaStand => self.refresh_mob_meta(target),
+            Act::AllayGive(pos) => {
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                self.play_sound(
+                    Some(uuid),
+                    "minecraft:entity.allay.item_given",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    2.0,
+                    1.0,
+                );
+                self.refresh_mob(target);
+            }
+            Act::AllayDuplicate(pos) => {
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                self.spawn_mob(Species::Allay, pos, 0.0, false, None);
+                self.hub
+                    .send_about(target, inv::entity_event(self.ids.entity_event, target, 18));
+                self.play_sound(
+                    Some(uuid),
+                    "minecraft:block.amethyst_block.chime",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    2.0,
+                    1.0,
+                );
+                self.refresh_mob_meta(target);
+            }
             Act::Shear(pos, color) => {
                 self.shear_drops(target, pos, color, crate::sounds::PLAYERS);
                 if !creative {
@@ -7930,6 +8052,13 @@ pub(super) fn mob_to_nbt(
         Species::Ocelot => {
             c.insert("Trusting".into(), Tag::Byte(i8::from(m.ocelot_trusting)));
         }
+        // `Allay.addAdditionalSaveData`: `DuplicationCooldown`.
+        Species::Allay => {
+            c.insert(
+                "DuplicationCooldown".into(),
+                Tag::Long(m.allay_duplication_cooldown),
+            );
+        }
         // `Turtle.addAdditionalSaveData`: `home_pos`, `has_egg`.
         Species::Turtle => {
             if let Some(home) = m.turtle_home {
@@ -8103,6 +8232,17 @@ pub(super) fn mob_from_nbt(
     }
     if species == Species::Ocelot {
         m.ocelot_trusting = byte("Trusting").is_some_and(|b| b != 0);
+    }
+    if species == Species::Allay {
+        let cool = match c.get("DuplicationCooldown") {
+            Some(Tag::Long(v)) => Some(*v),
+            Some(Tag::Int(v)) => Some(i64::from(*v)),
+            _ => None,
+        };
+        if let Some(cool) = cool {
+            m.allay_duplication_cooldown = cool;
+            m.allay_can_duplicate = cool <= 0;
+        }
     }
     if species == Species::Turtle {
         m.turtle_home = match c.get("home_pos") {
@@ -11004,6 +11144,22 @@ mod tests {
         assert_eq!(
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(18, play::Meta::Bool(true)), (19, play::Meta::Bool(true)),]
+        );
+    }
+
+    #[test]
+    fn allay_dancing_and_duplication_are_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Allay, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.allay_dancing = true;
+        m.allay_can_duplicate = false;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(16, play::Meta::Bool(true)), (17, play::Meta::Bool(false)),]
         );
     }
 
