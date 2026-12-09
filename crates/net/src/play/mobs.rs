@@ -169,6 +169,9 @@ struct MobMeta {
     /// `Sniffer`: состояние и тик дропа семени.
     sniffer_state: u8,
     sniffer_seed_tick: i32,
+    /// `Strider`: ускорение и удушье.
+    strider_boost: i32,
+    strider_suffocating: bool,
 }
 
 impl Default for MobMeta {
@@ -219,6 +222,8 @@ impl Default for MobMeta {
             frog_tongue_target: -1,
             sniffer_state: crate::mobs::SNIFFER_IDLING,
             sniffer_seed_tick: 0,
+            strider_boost: 0,
+            strider_suffocating: false,
         }
     }
 }
@@ -270,6 +275,8 @@ impl MobMeta {
             frog_tongue_target: m.frog_tongue_target,
             sniffer_state: m.sniffer_state,
             sniffer_seed_tick: m.sniffer_seed_tick,
+            strider_boost: m.strider_boost,
+            strider_suffocating: m.strider_suffocating,
         }
     }
 
@@ -452,6 +459,15 @@ impl MobMeta {
                 }
                 if old.is_none_or(|m| m.sniffer_seed_tick != self.sniffer_seed_tick) {
                     out.push((19, Meta::Int(self.sniffer_seed_tick)));
+                }
+            }
+            // `Strider`: 18 — boost time (INT), 19 — suffocating (BOOLEAN).
+            Species::Strider => {
+                if old.is_none_or(|m| m.strider_boost != self.strider_boost) {
+                    out.push((18, Meta::Int(self.strider_boost)));
+                }
+                if changed(|m| m.strider_suffocating) {
+                    out.push((19, Meta::Bool(self.strider_suffocating)));
                 }
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
@@ -10898,6 +10914,21 @@ mod tests {
                 (18, play::Meta::SnifferState(crate::mobs::SNIFFER_DIGGING)),
                 (19, play::Meta::Int(321)),
             ]
+        );
+    }
+
+    #[test]
+    fn strider_suffocating_is_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Strider, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.strider_suffocating = true;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(19, play::Meta::Bool(true))]
         );
     }
 

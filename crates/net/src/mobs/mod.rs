@@ -511,6 +511,7 @@ pub enum Species {
     Panda,
     Frog,
     Sniffer,
+    Strider,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -583,7 +584,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 73] = [
+const BUILTIN: [SpeciesInfo; 74] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1643,6 +1644,23 @@ const BUILTIN: [SpeciesInfo; 73] = [
             "minecraft:entities/sniffer",
         )
     },
+    // `Strider`: 20 HP, 0.9x1.7, immune to fire, walks on lava.
+    SpeciesInfo {
+        size: (0.9, 1.7),
+        eye_height: 1.445,
+        max_health: 20.0,
+        speed: 0.175,
+        follow_range: 16.0,
+        fire_immune: true,
+        panic_speed: 1.65,
+        tempt_speed: 1.4,
+        follow_parent_speed: 1.0,
+        ..base(
+            "minecraft:strider",
+            "minecraft:entity.strider",
+            "minecraft:entities/strider",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1682,7 +1700,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 73] = [
+    pub const ALL: [Species; 74] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1756,6 +1774,7 @@ impl Species {
         Species::Panda,
         Species::Frog,
         Species::Sniffer,
+        Species::Strider,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1842,6 +1861,7 @@ impl Species {
                 | Species::Panda
                 | Species::Frog
                 | Species::Sniffer
+                | Species::Strider
         )
     }
 
@@ -1948,6 +1968,7 @@ impl Species {
             Species::Panda => item == "bamboo",
             Species::Frog => item == "slime_ball",
             Species::Sniffer => item == "torchflower_seeds",
+            Species::Strider => item == "warped_fungus",
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -2238,6 +2259,9 @@ pub struct Mob {
     /// `Sniffer.DATA_STATE`/`DATA_DROP_SEED_AT_TICK`.
     pub sniffer_state: u8,
     pub sniffer_seed_tick: i32,
+    /// `Strider.DATA_BOOST_TIME`/`DATA_SUFFOCATING`.
+    pub strider_boost: i32,
+    pub strider_suffocating: bool,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2442,6 +2466,8 @@ impl Mob {
             frog_tongue_target: -1,
             sniffer_state: SNIFFER_IDLING,
             sniffer_seed_tick: 0,
+            strider_boost: 0,
+            strider_suffocating: false,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -4086,6 +4112,12 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     if m.no_ai {
         return;
     }
+    if m.species == Species::Strider {
+        // `Strider.tick`: удушье вне лавы/тёплых блоков.
+        let feet = m.pos.map(|v| v.floor() as i32);
+        let warm = |p: [i32; 3]| path::cell(w, p).kind == path::PathType::Lava;
+        m.strider_suffocating = !(warm(feet) || warm([feet[0], feet[1] - 1, feet[2]]));
+    }
     if m.species == Species::Panda {
         if m.panda_eat > 0 {
             m.panda_eat -= 1;
@@ -5350,6 +5382,8 @@ mod tests {
         assert!(!Species::Frog.is_food("minecraft:bamboo"));
         assert!(Species::Sniffer.is_food("minecraft:torchflower_seeds"));
         assert!(!Species::Sniffer.is_food("minecraft:slime_ball"));
+        assert!(Species::Strider.is_food("minecraft:warped_fungus"));
+        assert!(!Species::Strider.is_food("minecraft:wheat"));
     }
 
     #[test]

@@ -3205,6 +3205,71 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `Strider.registerGoals`: паника 1.65, размножение 1.0, приманка
+        // warped fungus 1.4, родитель 1.0, прогулка 1.0/60, взгляд 8.
+        Species::Strider => {
+            return (
+                Selector::new(vec![
+                    (
+                        1,
+                        Goal::Panic {
+                            speed: info.panic_speed,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::Tempt {
+                            speed: info.tempt_speed,
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (
+                        5,
+                        Goal::FollowParent {
+                            speed: info.follow_parent_speed,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        7,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 60,
+                            avoid_water: false,
+                            swim: true,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        8,
+                        Goal::LookAtPlayer {
+                            range: 8.0,
+                            at: None,
+                            time: 0,
+                        },
+                    ),
+                    (
+                        8,
+                        Goal::LookAround {
+                            rel: [0.0; 2],
+                            time: 0,
+                        },
+                    ),
+                ]),
+                Selector::default(),
+            );
+        }
         // `PolarBear`: нейтрален; чужая цель — только обидчик (за детёныша
         // берётся в `server_ai_step`), бьёт `MeleeAttackGoal`.
         Species::PolarBear => {
@@ -3449,6 +3514,18 @@ mod tests {
                 (4, "stroll"),
                 (5, "look"),
                 (6, "around")
+            ]
+        );
+        assert_eq!(
+            pri(Species::Strider),
+            [
+                (1, "panic"),
+                (2, "breed"),
+                (3, "tempt"),
+                (5, "follow"),
+                (7, "stroll"),
+                (8, "look"),
+                (8, "around")
             ]
         );
         assert_eq!(
