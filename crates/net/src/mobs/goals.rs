@@ -3461,6 +3461,72 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `CamelAi`/`AbstractHorse`: плавание, паника 1.6, размножение 1.0,
+        // приманка кактусом 1.25, родитель 1.0, прогулка 1.0/60, взгляд 8.
+        Species::Camel => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (
+                        1,
+                        Goal::Panic {
+                            speed: info.panic_speed,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        1,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::Tempt {
+                            speed: info.tempt_speed,
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (
+                        5,
+                        Goal::FollowParent {
+                            speed: info.follow_parent_speed,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        6,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 60,
+                            avoid_water: true,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        7,
+                        Goal::LookAtPlayer {
+                            range: 8.0,
+                            at: None,
+                            time: 0,
+                        },
+                    ),
+                    (
+                        7,
+                        Goal::LookAround {
+                            rel: [0.0; 2],
+                            time: 0,
+                        },
+                    ),
+                ]),
+                Selector::default(),
+            );
+        }
         // `PolarBear`: нейтрален; чужая цель — только обидчик (за детёныша
         // берётся в `server_ai_step`), бьёт `MeleeAttackGoal`.
         Species::PolarBear => {
@@ -3739,6 +3805,19 @@ mod tests {
         assert_eq!(
             pri(Species::Tadpole),
             [(1, "panic"), (3, "tempt"), (4, "stroll")]
+        );
+        assert_eq!(
+            pri(Species::Camel),
+            [
+                (0, "float"),
+                (1, "panic"),
+                (1, "breed"),
+                (2, "tempt"),
+                (5, "follow"),
+                (6, "stroll"),
+                (7, "look"),
+                (7, "around")
+            ]
         );
         assert_eq!(
             pri(Species::Zombie),

@@ -2080,6 +2080,8 @@ pub enum Meta {
     FrogVariant(u8),
     /// `EntityDataSerializers.SNIFFER_STATE` (id 35): VarInt.
     SnifferState(u8),
+    /// `EntityDataSerializers.LONG` (id 2): VarLong.
+    VarLong(i64),
     /// `EntityDataSerializers.OPTIONAL_UNSIGNED_INT` (id 19): 0 = нет,
     /// иначе значение + 1.
     OptInt(Option<i32>),
@@ -2173,6 +2175,9 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
             }
             Meta::SnifferState(v) => {
                 w.u8(*i).var_int(35).var_int(i32::from(*v));
+            }
+            Meta::VarLong(v) => {
+                w.u8(*i).var_int(2).var_long(*v);
             }
             Meta::OptInt(v) => {
                 w.u8(*i).var_int(19).var_int(match v {

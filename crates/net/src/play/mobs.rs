@@ -184,6 +184,9 @@ struct MobMeta {
     allay_can_duplicate: bool,
     /// `Tadpole.AGE_LOCKED`.
     tadpole_age_locked: bool,
+    /// `Camel.DASH`/`LAST_POSE_CHANGE_TICK`.
+    camel_dash: bool,
+    camel_last_pose_tick: i64,
 }
 
 impl Default for MobMeta {
@@ -241,6 +244,8 @@ impl Default for MobMeta {
             allay_dancing: false,
             allay_can_duplicate: true,
             tadpole_age_locked: false,
+            camel_dash: false,
+            camel_last_pose_tick: 0,
         }
     }
 }
@@ -299,6 +304,8 @@ impl MobMeta {
             allay_dancing: m.allay_dancing,
             allay_can_duplicate: m.allay_can_duplicate,
             tadpole_age_locked: m.tadpole_age_locked,
+            camel_dash: m.camel_dash,
+            camel_last_pose_tick: m.camel_last_pose_tick,
         }
     }
 
@@ -513,6 +520,15 @@ impl MobMeta {
             // `Tadpole.AGE_LOCKED`: 16 после полей `Mob`.
             Species::Tadpole if changed(|m| m.tadpole_age_locked) => {
                 out.push((16, Meta::Bool(self.tadpole_age_locked)));
+            }
+            // `Camel`: 19 — DASH, 20 — LAST_POSE_CHANGE_TICK.
+            Species::Camel => {
+                if changed(|m| m.camel_dash) {
+                    out.push((19, Meta::Bool(self.camel_dash)));
+                }
+                if old.is_none_or(|m| m.camel_last_pose_tick != self.camel_last_pose_tick) {
+                    out.push((20, Meta::VarLong(self.camel_last_pose_tick)));
+                }
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
             Species::Creaking => {
@@ -4284,6 +4300,13 @@ impl PlayPlan {
             && let Some(Tag::Byte(trusting)) = nbt.get("Trusting")
         {
             m.ocelot_trusting = *trusting != 0;
+        }
+        if m.species == Species::Camel {
+            m.camel_last_pose_tick = match nbt.get("LastPoseTick") {
+                Some(Tag::Long(v)) => *v,
+                Some(Tag::Int(v)) => i64::from(*v),
+                _ => m.camel_last_pose_tick,
+            };
         }
         if m.species == Species::Tadpole
             && let Some(Tag::Byte(locked)) = nbt.get("AgeLocked")
@@ -8076,6 +8099,10 @@ pub(super) fn mob_to_nbt(
         Species::Ocelot => {
             c.insert("Trusting".into(), Tag::Byte(i8::from(m.ocelot_trusting)));
         }
+        // `Camel.addAdditionalSaveData`: `LastPoseTick`.
+        Species::Camel => {
+            c.insert("LastPoseTick".into(), Tag::Long(m.camel_last_pose_tick));
+        }
         // `Tadpole.addAdditionalSaveData`: `AgeLocked`.
         Species::Tadpole => {
             c.insert(
@@ -8263,6 +8290,13 @@ pub(super) fn mob_from_nbt(
     }
     if species == Species::Ocelot {
         m.ocelot_trusting = byte("Trusting").is_some_and(|b| b != 0);
+    }
+    if species == Species::Camel {
+        m.camel_last_pose_tick = match c.get("LastPoseTick") {
+            Some(Tag::Long(v)) => *v,
+            Some(Tag::Int(v)) => i64::from(*v),
+            _ => 0,
+        };
     }
     if species == Species::Tadpole {
         m.tadpole_age_locked = byte("AgeLocked").is_some_and(|b| b != 0);
@@ -11209,6 +11243,22 @@ mod tests {
         assert_eq!(
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(16, play::Meta::Bool(true))]
+        );
+    }
+
+    #[test]
+    fn camel_dash_and_pose_tick_are_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Camel, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.camel_dash = true;
+        m.camel_last_pose_tick = -1;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(19, play::Meta::Bool(true)), (20, play::Meta::VarLong(-1)),]
         );
     }
 

@@ -515,6 +515,7 @@ pub enum Species {
     Turtle,
     Allay,
     Tadpole,
+    Camel,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -587,7 +588,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 77] = [
+const BUILTIN: [SpeciesInfo; 78] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1710,6 +1711,24 @@ const BUILTIN: [SpeciesInfo; 77] = [
             "minecraft:entities/tadpole",
         )
     },
+    // `Camel`: 32 HP, 1.7x2.375, eats cactus, has dash and sit poses.
+    SpeciesInfo {
+        size: (1.7, 2.375),
+        eye_height: 2.275,
+        max_health: 32.0,
+        speed: 0.09,
+        follow_range: 16.0,
+        step_height: 1.5,
+        safe_fall: 6.0,
+        panic_speed: 1.6,
+        tempt_speed: 1.25,
+        follow_parent_speed: 1.0,
+        ..base(
+            "minecraft:camel",
+            "minecraft:entity.camel",
+            "minecraft:entities/camel",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1749,7 +1768,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 77] = [
+    pub const ALL: [Species; 78] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1827,6 +1846,7 @@ impl Species {
         Species::Turtle,
         Species::Allay,
         Species::Tadpole,
+        Species::Camel,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -2024,6 +2044,7 @@ impl Species {
             Species::Strider => item == "warped_fungus",
             Species::Turtle => item == "seagrass",
             Species::Tadpole => item == "slime_ball",
+            Species::Camel => item == "cactus",
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -2329,6 +2350,9 @@ pub struct Mob {
     pub allay_duplication_cooldown: i64,
     /// `Tadpole.AGE_LOCKED`.
     pub tadpole_age_locked: bool,
+    /// `Camel.DASH`/`LAST_POSE_CHANGE_TICK`.
+    pub camel_dash: bool,
+    pub camel_last_pose_tick: i64,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2547,6 +2571,8 @@ impl Mob {
             allay_can_duplicate: true,
             allay_duplication_cooldown: 0,
             tadpole_age_locked: false,
+            camel_dash: false,
+            camel_last_pose_tick: 0,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -4618,6 +4644,18 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         }
         m.love = (m.love - 1).max(0);
     }
+    // `CamelAi.RandomSitting`: каждые 400 тиков позы без всадника
+    // верблюд садится или встаёт.
+    if m.species == Species::Camel && m.age == 0 && !m.in_water && m.on_ground && !m.camel_dash {
+        let now = i64::from(m.tick_count);
+        if now - m.camel_last_pose_tick.saturating_abs() >= 400 {
+            m.camel_last_pose_tick = if m.camel_last_pose_tick < 0 {
+                now
+            } else {
+                -now
+            };
+        }
+    }
     // `LivingEntity.updateUsingItem`: лук натягивается.
     if let Some(t) = &mut m.using_item {
         *t += 1;
@@ -5475,6 +5513,8 @@ mod tests {
         assert!(!Species::Turtle.is_food("minecraft:warped_fungus"));
         assert!(Species::Tadpole.is_food("minecraft:slime_ball"));
         assert!(!Species::Tadpole.is_food("minecraft:seagrass"));
+        assert!(Species::Camel.is_food("minecraft:cactus"));
+        assert!(!Species::Camel.is_food("minecraft:wheat"));
     }
 
     #[test]
