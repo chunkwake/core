@@ -312,6 +312,8 @@ pub enum Goal {
         prepare: i32,
         ram: i32,
     },
+    /// `Panda`: сидеть, лежать на спине или кататься.
+    PandaIdle { action: u8, time: i32 },
     /// `LeapAtTargetGoal`.
     Leap { y: f64, target: Option<u128> },
     /// `CubeMobFloatGoal`: всплывать прыжками.
@@ -505,7 +507,9 @@ impl Goal {
             Goal::BreakDoor(_) => 0,
             Goal::NearestPlayer { .. } | Goal::HurtBy { .. } | Goal::NearestPrey { .. } => TARGET,
             Goal::Swell { .. } | Goal::FleeSun { .. } | Goal::AvoidPlayer { .. } => MOVE,
-            Goal::OcelotAttack { .. } | Goal::GoatRam { .. } => MOVE | LOOK,
+            Goal::OcelotAttack { .. } | Goal::GoatRam { .. } | Goal::PandaIdle { .. } => {
+                MOVE | LOOK
+            }
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
             Goal::RestrictSun => 0,
@@ -523,6 +527,7 @@ impl Goal {
                 | Goal::Melee(_)
                 | Goal::OcelotAttack { .. }
                 | Goal::GoatRam { .. }
+                | Goal::PandaIdle { .. }
                 | Goal::Swell { .. }
                 | Goal::RangedBow(_)
                 | Goal::RangedCrossbow(_)
@@ -1244,6 +1249,28 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .map(|p| p.uuid);
             tg.target_mob.is_some()
         }
+        // `PandaSitGoal`/`PandaLieOnBackGoal`/`PandaRollGoal`: редкая поза,
+        // только без цели, любви, еды и воды.
+        Goal::PandaIdle { action, time } => {
+            if m.target.is_some()
+                || m.love > 0
+                || !m.panda_can_act()
+                || super::in_water(m, c.w)
+                || c.next_int(200) != 0
+            {
+                return false;
+            }
+            *action = match c.next_int(3) {
+                0 => 1,
+                1 => 2,
+                _ => 3,
+            };
+            *time = match *action {
+                1 | 2 => 100 + c.next_int(200),
+                _ => 20 + c.next_int(40),
+            };
+            true
+        }
         Goal::CubeFloat => super::in_liquid(m, c.w),
         Goal::CubeAttack { .. } => m.target.and_then(|t| c.prey(t)).is_some(),
         Goal::CubeRandomDir { .. } => {
@@ -1293,6 +1320,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             // Творческий и наблюдатель — не добыча. Без `follow` — пока не дошли.
             m.target.and_then(|t| c.prey(t)).is_some() && (g.follow || !m.nav.is_done())
         }
+        Goal::PandaIdle { time, .. } => *time > 0 && m.target.is_none(),
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::NearestPrey { tg, .. } => target_continue(tg, false, m, c),
@@ -1396,6 +1424,14 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::OcelotAttack { target, .. } => {
             *target = m.target;
         }
+        Goal::PandaIdle { action, .. } => {
+            m.nav.stop();
+            match *action {
+                1 => m.set_panda_flag(super::PANDA_SITTING, true),
+                2 => m.set_panda_flag(super::PANDA_ON_BACK, true),
+                _ => m.set_panda_flag(super::PANDA_ROLLING, true),
+            }
+        }
         Goal::GoatRam { .. } => {
             m.nav.stop();
             m.out.push(Out::GoatSound(if m.goat_screaming {
@@ -1495,6 +1531,11 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::OcelotAttack { target, .. } => {
             *target = None;
             m.nav.stop();
+        }
+        Goal::PandaIdle { .. } => {
+            m.set_panda_flag(super::PANDA_SITTING, false);
+            m.set_panda_flag(super::PANDA_ON_BACK, false);
+            m.set_panda_flag(super::PANDA_ROLLING, false);
         }
         Goal::GoatRam {
             cooldown, target, ..
@@ -1673,6 +1714,10 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
             *attack_time = 20;
             m.strike = Some(p.uuid);
+        }
+        Goal::PandaIdle { time, .. } => {
+            *time -= 1;
+            m.nav.stop();
         }
         Goal::GoatRam {
             cooldown,
@@ -2826,6 +2871,77 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `Panda.registerGoals`: паника 2.0, размножение 1.0, атака 1.2,
+        // приманка бамбуком 1.0, редкие позы (сидит/лежит/катается), взгляд 6,
+        // родитель 1.25, прогулка 1.0; цель — только обидчик.
+        Species::Panda => {
+            let mut melee = Melee::new(1.2, false);
+            melee.follow = true;
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (
+                        2,
+                        Goal::Panic {
+                            speed: info.panic_speed,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (3, Goal::Melee(Box::new(melee))),
+                    (
+                        4,
+                        Goal::Tempt {
+                            speed: info.tempt_speed,
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (7, Goal::PandaIdle { action: 0, time: 0 }),
+                    (
+                        9,
+                        Goal::LookAtPlayer {
+                            range: 6.0,
+                            at: None,
+                            time: 0,
+                        },
+                    ),
+                    (
+                        10,
+                        Goal::LookAround {
+                            rel: [0.0; 2],
+                            time: 0,
+                        },
+                    ),
+                    (
+                        13,
+                        Goal::FollowParent {
+                            speed: info.follow_parent_speed,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        14,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 120,
+                            avoid_water: true,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                ]),
+                Selector::new(vec![hurt_by(1, true)]),
+            );
+        }
         // `PolarBear`: нейтрален; чужая цель — только обидчик (за детёныша
         // берётся в `server_ai_step`), бьёт `MeleeAttackGoal`.
         Species::PolarBear => {
@@ -2934,6 +3050,7 @@ mod tests {
                             Goal::NearestPrey { .. } => "nearest_prey",
                             Goal::OcelotAttack { .. } => "ocelot_attack",
                             Goal::GoatRam { .. } => "goat_ram",
+                            Goal::PandaIdle { .. } => "panda_idle",
                             Goal::Leap { .. } => "leap",
                             Goal::CubeFloat => "cube_float",
                             Goal::CubeAttack { .. } => "cube_attack",
@@ -3025,6 +3142,21 @@ mod tests {
                 (4, "stroll"),
                 (5, "look"),
                 (6, "around")
+            ]
+        );
+        assert_eq!(
+            pri(Species::Panda),
+            [
+                (0, "float"),
+                (2, "panic"),
+                (2, "breed"),
+                (3, "melee"),
+                (4, "tempt"),
+                (7, "panda_idle"),
+                (9, "look"),
+                (10, "around"),
+                (13, "follow"),
+                (14, "stroll")
             ]
         );
         assert_eq!(

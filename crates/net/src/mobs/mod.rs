@@ -240,6 +240,59 @@ pub fn fox_variant_name(variant: u8) -> &'static str {
 pub fn fox_variant_from_name(name: &str) -> u8 {
     if name == "snow" { FOX_SNOW } else { FOX_RED }
 }
+
+/// `Panda.Gene`: `normal`, `lazy`, `worried`, `playful`, `brown`, `weak`,
+/// `aggressive`.
+pub const PANDA_NORMAL: u8 = 0;
+pub const PANDA_LAZY: u8 = 1;
+pub const PANDA_WORRIED: u8 = 2;
+pub const PANDA_PLAYFUL: u8 = 3;
+pub const PANDA_BROWN: u8 = 4;
+pub const PANDA_WEAK: u8 = 5;
+pub const PANDA_AGGRESSIVE: u8 = 6;
+
+/// `Panda.DATA_ID_FLAGS`.
+pub const PANDA_SNEEZING: u8 = 2;
+pub const PANDA_ROLLING: u8 = 4;
+pub const PANDA_SITTING: u8 = 8;
+pub const PANDA_ON_BACK: u8 = 16;
+
+pub fn panda_gene_name(gene: u8) -> &'static str {
+    match gene {
+        PANDA_LAZY => "lazy",
+        PANDA_WORRIED => "worried",
+        PANDA_PLAYFUL => "playful",
+        PANDA_BROWN => "brown",
+        PANDA_WEAK => "weak",
+        PANDA_AGGRESSIVE => "aggressive",
+        _ => "normal",
+    }
+}
+
+pub fn panda_gene_from_name(name: &str) -> u8 {
+    match name {
+        "lazy" => PANDA_LAZY,
+        "worried" => PANDA_WORRIED,
+        "playful" => PANDA_PLAYFUL,
+        "brown" => PANDA_BROWN,
+        "weak" => PANDA_WEAK,
+        "aggressive" => PANDA_AGGRESSIVE,
+        _ => PANDA_NORMAL,
+    }
+}
+
+/// `Panda.Gene.getRandom`.
+pub fn panda_random_gene(roll: u8) -> u8 {
+    match roll % 16 {
+        0 => PANDA_LAZY,
+        1 => PANDA_WORRIED,
+        2 => PANDA_PLAYFUL,
+        4 => PANDA_AGGRESSIVE,
+        5..=8 => PANDA_WEAK,
+        9 | 10 => PANDA_BROWN,
+        _ => PANDA_NORMAL,
+    }
+}
 /// `MobCategory.despawnDistance` и `noDespawnDistance`.
 pub const DESPAWN_DISTANCE: f64 = 128.0;
 pub const NO_DESPAWN_DISTANCE: f64 = 32.0;
@@ -425,6 +478,7 @@ pub enum Species {
     Ocelot,
     Fox,
     Goat,
+    Panda,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -497,7 +551,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 70] = [
+const BUILTIN: [SpeciesInfo; 71] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1503,6 +1557,24 @@ const BUILTIN: [SpeciesInfo; 70] = [
             "minecraft:entities/goat",
         )
     },
+    // `Panda`: 20 HP, 1.3x1.25, eats bamboo, genes and lazy poses.
+    SpeciesInfo {
+        size: (1.3, 1.25),
+        eye_height: 1.0625,
+        max_health: 20.0,
+        speed: 0.15,
+        follow_range: 16.0,
+        attack_damage: 6.0,
+        safe_fall: 3.0,
+        panic_speed: 2.0,
+        tempt_speed: 1.0,
+        follow_parent_speed: 1.25,
+        ..base(
+            "minecraft:panda",
+            "minecraft:entity.panda",
+            "minecraft:entities/panda",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1542,7 +1614,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 70] = [
+    pub const ALL: [Species; 71] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1613,6 +1685,7 @@ impl Species {
         Species::Ocelot,
         Species::Fox,
         Species::Goat,
+        Species::Panda,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1696,6 +1769,7 @@ impl Species {
                 | Species::Ocelot
                 | Species::Fox
                 | Species::Goat
+                | Species::Panda
         )
     }
 
@@ -1799,6 +1873,7 @@ impl Species {
             Species::Ocelot => matches!(item, "cod" | "salmon"),
             Species::Fox => matches!(item, "sweet_berries" | "glow_berries"),
             Species::Goat => item == "wheat",
+            Species::Panda => item == "bamboo",
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -2076,6 +2151,13 @@ pub struct Mob {
     pub goat_screaming: bool,
     pub goat_left_horn: bool,
     pub goat_right_horn: bool,
+    /// `Panda`: гены, флаги и счётчики.
+    pub panda_main_gene: u8,
+    pub panda_hidden_gene: u8,
+    pub panda_flags: u8,
+    pub panda_unhappy: i32,
+    pub panda_sneeze: i32,
+    pub panda_eat: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2270,6 +2352,12 @@ impl Mob {
             goat_screaming: false,
             goat_left_horn: true,
             goat_right_horn: true,
+            panda_main_gene: PANDA_NORMAL,
+            panda_hidden_gene: PANDA_NORMAL,
+            panda_flags: 0,
+            panda_unhappy: 0,
+            panda_sneeze: 0,
+            panda_eat: 0,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -2414,6 +2502,28 @@ impl Mob {
             return;
         }
         self.fox_trusted = [Some(uuid), self.fox_trusted[0]];
+    }
+
+    /// `Panda.getFlag`.
+    pub fn panda_flag(&self, flag: u8) -> bool {
+        self.panda_flags & flag != 0
+    }
+
+    /// `Panda.setFlag`.
+    pub fn set_panda_flag(&mut self, flag: u8, on: bool) {
+        if on {
+            self.panda_flags |= flag;
+        } else {
+            self.panda_flags &= !flag;
+        }
+    }
+
+    /// `Panda.canPerformAction`: сидеть/лежать/кататься/есть нельзя.
+    pub fn panda_can_act(&self) -> bool {
+        !self.panda_flag(PANDA_SITTING)
+            && !self.panda_flag(PANDA_ON_BACK)
+            && !self.panda_flag(PANDA_ROLLING)
+            && self.panda_eat <= 0
     }
 
     /// `Mob.setSpeed`: скорость и ход вперёд.
@@ -3892,6 +4002,14 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     if m.no_ai {
         return;
     }
+    if m.species == Species::Panda {
+        if m.panda_eat > 0 {
+            m.panda_eat -= 1;
+        }
+        if m.panda_sneeze > 0 {
+            m.panda_sneeze -= 1;
+        }
+    }
     if m.species == Species::Armadillo && armadillo_ai_step(m, s) {
         return;
     }
@@ -5137,6 +5255,8 @@ mod tests {
         assert!(!Species::Fox.is_food("minecraft:cod"));
         assert!(Species::Goat.is_food("minecraft:wheat"));
         assert!(!Species::Goat.is_food("minecraft:sweet_berries"));
+        assert!(Species::Panda.is_food("minecraft:bamboo"));
+        assert!(!Species::Panda.is_food("minecraft:wheat"));
     }
 
     #[test]

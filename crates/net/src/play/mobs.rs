@@ -156,6 +156,13 @@ struct MobMeta {
     goat_screaming: bool,
     goat_left_horn: bool,
     goat_right_horn: bool,
+    /// `Panda`: счётчики, гены и флаги.
+    panda_unhappy: i32,
+    panda_sneeze: i32,
+    panda_eat: i32,
+    panda_main_gene: u8,
+    panda_hidden_gene: u8,
+    panda_flags: u8,
 }
 
 impl Default for MobMeta {
@@ -196,6 +203,12 @@ impl Default for MobMeta {
             goat_screaming: false,
             goat_left_horn: true,
             goat_right_horn: true,
+            panda_unhappy: 0,
+            panda_sneeze: 0,
+            panda_eat: 0,
+            panda_main_gene: crate::mobs::PANDA_NORMAL,
+            panda_hidden_gene: crate::mobs::PANDA_NORMAL,
+            panda_flags: 0,
         }
     }
 }
@@ -237,6 +250,12 @@ impl MobMeta {
             goat_screaming: m.goat_screaming,
             goat_left_horn: m.goat_left_horn,
             goat_right_horn: m.goat_right_horn,
+            panda_unhappy: m.panda_unhappy,
+            panda_sneeze: m.panda_sneeze,
+            panda_eat: m.panda_eat,
+            panda_main_gene: m.panda_main_gene,
+            panda_hidden_gene: m.panda_hidden_gene,
+            panda_flags: m.panda_flags,
         }
     }
 
@@ -373,6 +392,28 @@ impl MobMeta {
                 }
                 if changed(|m| m.goat_right_horn) {
                     out.push((20, Meta::Bool(self.goat_right_horn)));
+                }
+            }
+            // `Panda`: 18/19/20 — счётчики (INT), 21/22 — гены (BYTE),
+            // 23 — флаги (BYTE).
+            Species::Panda => {
+                if old.is_none_or(|m| m.panda_unhappy != self.panda_unhappy) {
+                    out.push((18, Meta::Int(self.panda_unhappy)));
+                }
+                if old.is_none_or(|m| m.panda_sneeze != self.panda_sneeze) {
+                    out.push((19, Meta::Int(self.panda_sneeze)));
+                }
+                if old.is_none_or(|m| m.panda_eat != self.panda_eat) {
+                    out.push((20, Meta::Int(self.panda_eat)));
+                }
+                if old.is_none_or(|m| m.panda_main_gene != self.panda_main_gene) {
+                    out.push((21, Meta::Byte(self.panda_main_gene)));
+                }
+                if old.is_none_or(|m| m.panda_hidden_gene != self.panda_hidden_gene) {
+                    out.push((22, Meta::Byte(self.panda_hidden_gene)));
+                }
+                if old.is_none_or(|m| m.panda_flags != self.panda_flags) {
+                    out.push((23, Meta::Byte(self.panda_flags)));
                 }
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
@@ -871,6 +912,11 @@ impl PlayPlan {
                 }
             }
         }
+        // `Panda.finalizeSpawn`: случайные основной и скрытый гены.
+        if finalize && species == Species::Panda {
+            m.panda_main_gene = mb::panda_random_gene(rand::random::<u8>());
+            m.panda_hidden_gene = mb::panda_random_gene(rand::random::<u8>());
+        }
         // `TropicalFish.finalizeSpawn`: случайный узор и цвета (0..12/16).
         if finalize && species == Species::TropicalFish {
             m.tropical_variant = mb::tropical_variant(
@@ -1256,7 +1302,8 @@ impl PlayPlan {
                 mut has_ocelot,
                 mut has_fox,
                 mut has_goat,
-            ) = (false, false, false, false, false, false, false);
+                mut has_panda,
+            ) = (false, false, false, false, false, false, false, false);
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
                 let species = e.mob.species;
@@ -1268,6 +1315,7 @@ impl PlayPlan {
                     Species::Ocelot => has_ocelot = true,
                     Species::Fox => has_fox = true,
                     Species::Goat => has_goat = true,
+                    Species::Panda => has_panda = true,
                     _ => {}
                 }
                 if !e.mob.alive() {
@@ -1343,6 +1391,14 @@ impl PlayPlan {
             let goat_prey: Vec<mb::Prey> = if has_goat {
                 let mut list = prey.clone();
                 list.extend(targets(mb::goat_ram_target, false));
+                list
+            } else {
+                Vec::new()
+            };
+            // `Panda` отвечает на удар по обидчику (HurtByTargetGoal).
+            let panda_prey: Vec<mb::Prey> = if has_panda {
+                let mut list = prey.clone();
+                list.extend(targets(|s| s != Species::Panda, false));
                 list
             } else {
                 Vec::new()
@@ -1803,6 +1859,8 @@ impl PlayPlan {
                                     &fox_prey[..]
                                 } else if species == Species::Goat {
                                     &goat_prey[..]
+                                } else if species == Species::Panda {
+                                    &panda_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
@@ -4055,6 +4113,9 @@ impl PlayPlan {
         if let Some(age) = nbt.get("Age").and_then(Tag::as_i64) {
             m.age = age as i32;
         }
+        if let Some(love) = nbt.get("InLove").and_then(Tag::as_i64) {
+            m.love = love as i32;
+        }
         if let Some(Tag::Byte(persistent)) = nbt.get("PersistenceRequired") {
             m.persistent = *persistent != 0;
         }
@@ -4079,6 +4140,14 @@ impl PlayPlan {
             && let Some(Tag::Byte(trusting)) = nbt.get("Trusting")
         {
             m.ocelot_trusting = *trusting != 0;
+        }
+        if m.species == Species::Panda {
+            if let Some(Tag::String(gene)) = nbt.get("MainGene") {
+                m.panda_main_gene = crate::mobs::panda_gene_from_name(gene);
+            }
+            if let Some(Tag::String(gene)) = nbt.get("HiddenGene") {
+                m.panda_hidden_gene = crate::mobs::panda_gene_from_name(gene);
+            }
         }
         if m.species == Species::Goat {
             if let Some(Tag::Byte(on)) = nbt.get("IsScreamingGoat") {
@@ -5938,6 +6007,10 @@ impl PlayPlan {
             Brush([f64; 3]),
             /// `Ocelot.mobInteract`: рыба до доверия (1/3) и частицы.
             OcelotTame(bool, [f64; 3]),
+            /// `Panda.mobInteract`: бамбук усаживает и запускает еду.
+            PandaEat([f64; 3]),
+            /// `Panda.mobInteract`: встать со спины.
+            PandaStand,
         }
         let act = {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -5957,6 +6030,26 @@ impl PlayPlan {
             {
                 m.chested = true;
                 Act::Chest(m.pos)
+            } else if m.species == Species::Panda && m.panda_flag(crate::mobs::PANDA_ON_BACK) {
+                m.set_panda_flag(crate::mobs::PANDA_ON_BACK, false);
+                Act::PandaStand
+            } else if m.species == Species::Panda && m.species.is_food(&name) {
+                if m.is_baby() {
+                    m.age = feed_baby(m.age);
+                    Act::Grow
+                } else if m.age == 0 && m.love == 0 {
+                    m.love = 600;
+                    self.love_cause.lock().unwrap().insert(target, uuid);
+                    Act::Love
+                } else if !m.panda_flag(crate::mobs::PANDA_SITTING)
+                    && !self.standing_in_water(m.pos)
+                {
+                    m.set_panda_flag(crate::mobs::PANDA_SITTING, true);
+                    m.panda_eat = 40;
+                    Act::PandaEat(m.pos)
+                } else {
+                    return None;
+                }
             } else if m.species == Species::Ocelot && !m.ocelot_trusting && m.species.is_food(&name)
             {
                 // `Ocelot.mobInteract`: еда до доверия тратится всегда,
@@ -6179,6 +6272,21 @@ impl PlayPlan {
                         .send_about(target, inv::entity_event(self.ids.entity_event, target, 18));
                 }
             }
+            Act::PandaEat(pos) => {
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                self.play_sound(
+                    None,
+                    "minecraft:entity.panda.eat",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                self.refresh_mob_meta(target);
+            }
+            Act::PandaStand => self.refresh_mob_meta(target),
             Act::Shear(pos, color) => {
                 self.shear_drops(target, pos, color, crate::sounds::PLAYERS);
                 if !creative {
@@ -7655,6 +7763,17 @@ pub(super) fn mob_to_nbt(
         Species::Ocelot => {
             c.insert("Trusting".into(), Tag::Byte(i8::from(m.ocelot_trusting)));
         }
+        // `Panda.addAdditionalSaveData`.
+        Species::Panda => {
+            c.insert(
+                "MainGene".into(),
+                Tag::String(crate::mobs::panda_gene_name(m.panda_main_gene).into()),
+            );
+            c.insert(
+                "HiddenGene".into(),
+                Tag::String(crate::mobs::panda_gene_name(m.panda_hidden_gene).into()),
+            );
+        }
         // `Goat.addAdditionalSaveData`.
         Species::Goat => {
             c.insert(
@@ -7803,6 +7922,14 @@ pub(super) fn mob_from_nbt(
     }
     if species == Species::Ocelot {
         m.ocelot_trusting = byte("Trusting").is_some_and(|b| b != 0);
+    }
+    if species == Species::Panda {
+        if let Some(Tag::String(gene)) = c.get("MainGene") {
+            m.panda_main_gene = crate::mobs::panda_gene_from_name(gene);
+        }
+        if let Some(Tag::String(gene)) = c.get("HiddenGene") {
+            m.panda_hidden_gene = crate::mobs::panda_gene_from_name(gene);
+        }
     }
     if species == Species::Goat {
         m.goat_screaming = byte("IsScreamingGoat").is_some_and(|b| b != 0);
@@ -10594,6 +10721,27 @@ mod tests {
         assert_eq!(
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(18, play::Meta::Bool(true)), (19, play::Meta::Bool(false)),]
+        );
+    }
+
+    #[test]
+    fn panda_genes_and_flags_are_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Panda, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.panda_main_gene = crate::mobs::PANDA_BROWN;
+        m.panda_hidden_gene = crate::mobs::PANDA_LAZY;
+        m.panda_flags = crate::mobs::PANDA_SITTING | crate::mobs::PANDA_ROLLING;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![
+                (21, play::Meta::Byte(crate::mobs::PANDA_BROWN)),
+                (22, play::Meta::Byte(crate::mobs::PANDA_LAZY)),
+                (23, play::Meta::Byte(12)),
+            ]
         );
     }
 
