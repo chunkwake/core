@@ -28458,6 +28458,16 @@ impl PlayPlan {
 
     /// Наступившие тики жидкостей: растекание, высыхание, смыв, застывание.
     fn tick_fluids(&self, now: u64) {
+        // Очередь жидкостей своя у каждого измерения; тикаем все, а не только
+        // то, в котором стоит игрок (`ServerLevel` тикает независимо).
+        let mut dims: Vec<Dimension> = self.dims.keys().copied().collect();
+        dims.sort();
+        for dim in dims {
+            with_dim(dim, || self.tick_fluids_in(now));
+        }
+    }
+
+    fn tick_fluids_in(&self, now: u64) {
         use crate::fluids as fl;
         if self.sim().fluid_ticks.lock().unwrap().is_empty() {
             return;
