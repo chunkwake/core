@@ -2518,6 +2518,8 @@ pub struct Mob {
     pub horse_saddle: bool,
     /// `Cat.DATA_COLLAR_COLOR` (DyeColor id).
     pub cat_collar: u8,
+    /// `Fox.SleepGoal` countdown.
+    pub fox_sleep_countdown: i32,
     /// `SkeletonHorse.SkeletonTrap`/`SkeletonTrapTime`.
     pub skeleton_trap: bool,
     pub skeleton_trap_time: i32,
@@ -2801,6 +2803,7 @@ impl Mob {
             horse_jump,
             horse_saddle: false,
             cat_collar: 14,
+            fox_sleep_countdown: rand::random::<u32>() as i32 % 140,
             skeleton_trap: false,
             skeleton_trap_time: 0,
             llama_strength,
@@ -4896,6 +4899,32 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             m.out.push(goals::Out::TadpoleGrow);
         }
         m.love = (m.love - 1).max(0);
+    }
+    // `Fox.SleepGoal`: днём под укрытием и без игроков рядом лиса спит.
+    if m.species == Species::Fox {
+        let (_, h) = m.size();
+        let above = [
+            m.pos[0].floor() as i32,
+            (m.pos[1] + h).floor() as i32,
+            m.pos[2].floor() as i32,
+        ];
+        let sheltered = w.info.is_some_and(|f| !f(above).sky);
+        let near = s.players.iter().any(|p| dist2(p.pos, m.pos) < 144.0);
+        let can = s.bright_outside && sheltered && !near && !m.in_powder_snow;
+        if m.fox_flag(crate::mobs::FOX_SLEEPING) {
+            if !can {
+                m.set_fox_flag(crate::mobs::FOX_SLEEPING, false);
+                m.fox_sleep_countdown = rand::random::<u32>() as i32 % 140;
+            }
+        } else if m.fox_sleep_countdown > 0 {
+            m.fox_sleep_countdown -= 1;
+        } else if can {
+            m.set_fox_flag(crate::mobs::FOX_SLEEPING, true);
+            m.nav.stop();
+            m.move_ctl.op = path::MoveOp::Wait;
+            m.move_ctl.speed = 0.0;
+            m.zza = 0.0;
+        }
     }
     // `TraderLlama.maybeDespawn`: неприрученная без поводка исчезает.
     if m.species == Species::TraderLlama && !m.tamed && !m.persistent && m.leash.is_none() {
