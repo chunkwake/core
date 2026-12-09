@@ -2516,6 +2516,8 @@ pub struct Mob {
     pub horse_jump: f64,
     /// `AbstractHorse`: седло (`EquipmentSlot.SADDLE`) и броня (`BODY`).
     pub horse_saddle: bool,
+    /// `Cat.DATA_COLLAR_COLOR` (DyeColor id).
+    pub cat_collar: u8,
     /// `SkeletonHorse.SkeletonTrap`/`SkeletonTrapTime`.
     pub skeleton_trap: bool,
     pub skeleton_trap_time: i32,
@@ -2798,6 +2800,7 @@ impl Mob {
             horse_speed,
             horse_jump,
             horse_saddle: false,
+            cat_collar: 14,
             skeleton_trap: false,
             skeleton_trap_time: 0,
             llama_strength,

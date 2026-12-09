@@ -193,6 +193,8 @@ struct MobMeta {
     /// `Llama.DATA_STRENGTH_ID` (20) и `DATA_VARIANT_ID` (21).
     llama_strength: u8,
     llama_variant: u8,
+    /// `Cat.DATA_COLLAR_COLOR` (23).
+    cat_collar: u8,
 }
 
 impl Default for MobMeta {
@@ -256,6 +258,7 @@ impl Default for MobMeta {
             horse_variant: 0,
             llama_strength: 0,
             llama_variant: 0,
+            cat_collar: 14,
         }
     }
 }
@@ -323,6 +326,7 @@ impl MobMeta {
             horse_variant: i32::from(m.horse_variant) | (i32::from(m.horse_markings) << 8),
             llama_strength: m.llama_strength,
             llama_variant: m.llama_variant,
+            cat_collar: m.cat_collar,
         }
     }
 
@@ -394,10 +398,13 @@ impl MobMeta {
                 out.push((17, Meta::Int(self.guardian_target)));
             }
             // `TamableAnimal.DATA_FLAGS_ID`: 18, бит 1 — сидит, бит 4 — приручён.
-            Species::Wolf | Species::Cat | Species::Parrot
-                if old.is_none_or(|m| m.tame_flags != self.tame_flags) =>
-            {
-                out.push((18, Meta::Byte(self.tame_flags)));
+            Species::Wolf | Species::Cat | Species::Parrot => {
+                if old.is_none_or(|m| m.tame_flags != self.tame_flags) {
+                    out.push((18, Meta::Byte(self.tame_flags)));
+                }
+                if species == Species::Cat && old.is_none_or(|m| m.cat_collar != self.cat_collar) {
+                    out.push((23, Meta::Int(i32::from(self.cat_collar))));
+                }
             }
             // `Enderman.DATA_CARRY_STATE`: 16 после полей `Mob`.
             Species::Enderman if old.is_none_or(|m| m.carried_block != self.carried_block) => {
@@ -4623,6 +4630,13 @@ impl PlayPlan {
         if let Some(Tag::Byte(sitting)) = nbt.get("Sitting") {
             m.sitting = *sitting != 0;
         }
+        if m.species == Species::Cat
+            && let Some(collar) = nbt
+                .get("CollarColor")
+                .and_then(crate::play::commands::snbt::number)
+        {
+            m.cat_collar = collar.clamp(0.0, 15.0) as u8;
+        }
         if matches!(
             m.species,
             Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
@@ -6704,6 +6718,27 @@ impl PlayPlan {
             } else if m.species == Species::Cat
                 && m.tamed
                 && m.owner == Some(uuid.as_u128())
+                && self.cat_collar_dye(&name)
+            {
+                let color = name
+                    .strip_prefix("minecraft:")
+                    .and_then(|n| n.strip_suffix("_dye"))
+                    .and_then(|c| {
+                        chunkwake_protocol::components::DYE_COLORS
+                            .iter()
+                            .position(|d| *d == c)
+                    })
+                    .map(|c| c as u8);
+                let color = color?;
+                if color == m.cat_collar {
+                    return None;
+                }
+                m.cat_collar = color;
+                m.persistent = true;
+                Act::Dye(m.pos)
+            } else if m.species == Species::Cat
+                && m.tamed
+                && m.owner == Some(uuid.as_u128())
                 && !self.cat_collar_dye(&name)
             {
                 // `Cat.mobInteract`: любой другой предмет у владельца
@@ -8436,6 +8471,9 @@ pub(super) fn mob_to_nbt(
         Species::Wolf | Species::Cat | Species::Parrot => {
             c.insert("Tame".into(), Tag::Byte(i8::from(m.tamed)));
             c.insert("Sitting".into(), Tag::Byte(i8::from(m.sitting)));
+            if m.species == Species::Cat {
+                c.insert("CollarColor".into(), Tag::Int(i32::from(m.cat_collar)));
+            }
             if let Some(owner) = m.owner {
                 c.insert(
                     "Owner".into(),
@@ -8961,6 +8999,13 @@ pub(super) fn mob_from_nbt(
     ) {
         m.tamed = byte("Tame").is_some_and(|b| b != 0);
         m.sitting = byte("Sitting").is_some_and(|b| b != 0);
+        if species == Species::Cat
+            && let Some(collar) = c
+                .get("CollarColor")
+                .and_then(crate::play::commands::snbt::number)
+        {
+            m.cat_collar = collar.clamp(0.0, 15.0) as u8;
+        }
         if let Some(Tag::IntArray(a)) = c.get("Owner")
             && a.len() == 4
         {
@@ -11898,6 +11943,31 @@ mod tests {
         .unwrap();
         assert_eq!(back.species, Species::TraderLlama);
         assert_eq!(back.trader_despawn_delay, 1234);
+    }
+
+    #[test]
+    fn cat_collar_is_synced_and_saved() {
+        let mut m = Mob::new(Species::Cat, [0.5, 64.0, 0.5], 1);
+        m.tamed = false;
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.cat_collar = 5;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(23, play::Meta::Int(5))]
+        );
+        let nbt = mob_to_nbt(&m, &std::collections::HashMap::new(), &[]);
+        assert_eq!(nbt.get("CollarColor"), Some(&Tag::Int(5)));
+        let back = mob_from_nbt(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(back.cat_collar, 5);
     }
 
     #[test]

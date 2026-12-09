@@ -1822,6 +1822,12 @@ impl PlayPlan {
                         root.insert("DespawnDelay".into(), Tag::Int(m.trader_despawn_delay));
                     }
                 }
+                crate::mobs::Species::Cat => {
+                    root.insert(
+                        "CollarColor".into(),
+                        Tag::Int(i32::from(entry.mob.cat_collar)),
+                    );
+                }
                 crate::mobs::Species::CopperGolem => {
                     root.insert(
                         "next_weather_age".into(),
