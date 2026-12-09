@@ -2073,6 +2073,9 @@ pub enum Meta {
     WeatheringState(i32),
     /// `EntityDataSerializers.ARMADILLO_STATE` (id 36): VarInt.
     ArmadilloState(u8),
+    /// `EntityDataSerializers.OPTIONAL_LIVING_ENTITY_REFERENCE` (id 13):
+    /// флаг и UUID цели.
+    OptUuid(Option<u128>),
     /// `EntityDataSerializers.OPTIONAL_BLOCK_POS` (id 11): флаг + позиция.
     OptBlockPos(Option<[i32; 3]>),
     /// `EntityDataSerializers.OPTIONAL_BLOCK_STATE` (id 15): флаг + ID состояния.
@@ -2157,6 +2160,17 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
             }
             Meta::ArmadilloState(v) => {
                 w.u8(*i).var_int(36).var_int(i32::from(*v));
+            }
+            Meta::OptUuid(uuid) => {
+                w.u8(*i).var_int(13);
+                match uuid {
+                    Some(u) => {
+                        w.bool(true).uuid(Uuid::from_u128(*u));
+                    }
+                    None => {
+                        w.bool(false);
+                    }
+                }
             }
             Meta::OptBlockPos(pos) => {
                 w.u8(*i).var_int(11);
@@ -2380,6 +2394,31 @@ mod copper_golem_meta_tests {
         assert_eq!(r.var_int().unwrap(), 1);
         assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
+    }
+
+    /// `Fox`: OPTIONAL_LIVING_ENTITY_REFERENCE (13) — флаг и UUID.
+    #[test]
+    fn optional_living_entity_reference_meta() {
+        let uuid = Uuid::from_u128(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
+        let packet = entity_meta(0, 5, &[(20, Meta::OptUuid(Some(uuid.as_u128())))]);
+        let mut r = Reader::new(&packet);
+        assert_eq!(r.var_int().unwrap(), 0);
+        assert_eq!(r.var_int().unwrap(), 5);
+        assert_eq!(r.u8().unwrap(), 20);
+        assert_eq!(r.var_int().unwrap(), 13);
+        assert!(r.bool().unwrap());
+        assert_eq!(r.uuid().unwrap(), uuid);
+        assert_eq!(r.u8().unwrap(), 0xff);
+        assert!(r.remaining().is_empty());
+
+        let packet = entity_meta(0, 5, &[(21, Meta::OptUuid(None))]);
+        let mut r = Reader::new(&packet);
+        assert_eq!(r.var_int().unwrap(), 0);
+        assert_eq!(r.var_int().unwrap(), 5);
+        assert_eq!(r.u8().unwrap(), 21);
+        assert_eq!(r.var_int().unwrap(), 13);
+        assert!(!r.bool().unwrap());
+        assert_eq!(r.u8().unwrap(), 0xff);
     }
 
     #[test]

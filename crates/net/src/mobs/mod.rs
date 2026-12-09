@@ -219,6 +219,27 @@ pub fn armadillo_state_from_name(name: &str) -> u8 {
         _ => ARMADILLO_IDLE,
     }
 }
+
+/// `Fox.Variant`: `red`/`snow`.
+pub const FOX_RED: u8 = 0;
+pub const FOX_SNOW: u8 = 1;
+
+/// `Fox` flags (`DATA_FLAGS_ID`).
+pub const FOX_SITTING: u8 = 1;
+pub const FOX_CROUCHING: u8 = 2;
+pub const FOX_INTERESTED: u8 = 4;
+pub const FOX_POUNCING: u8 = 8;
+pub const FOX_SLEEPING: u8 = 16;
+pub const FOX_FACEPLANTED: u8 = 32;
+pub const FOX_DEFENDING: u8 = 64;
+
+pub fn fox_variant_name(variant: u8) -> &'static str {
+    if variant == FOX_SNOW { "snow" } else { "red" }
+}
+
+pub fn fox_variant_from_name(name: &str) -> u8 {
+    if name == "snow" { FOX_SNOW } else { FOX_RED }
+}
 /// `MobCategory.despawnDistance` и `noDespawnDistance`.
 pub const DESPAWN_DISTANCE: f64 = 128.0;
 pub const NO_DESPAWN_DISTANCE: f64 = 32.0;
@@ -402,6 +423,7 @@ pub enum Species {
     PolarBear,
     Armadillo,
     Ocelot,
+    Fox,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -474,7 +496,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 68] = [
+const BUILTIN: [SpeciesInfo; 69] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1446,6 +1468,22 @@ const BUILTIN: [SpeciesInfo; 68] = [
             "minecraft:entities/ocelot",
         )
     },
+    // `Fox`: 10 HP, 0.6x0.7, eats sweet and glow berries.
+    SpeciesInfo {
+        size: (0.6, 0.7),
+        eye_height: 0.4,
+        max_health: 10.0,
+        speed: 0.3,
+        follow_range: 32.0,
+        attack_damage: 2.0,
+        safe_fall: 5.0,
+        panic_speed: 2.2,
+        ..base(
+            "minecraft:fox",
+            "minecraft:entity.fox",
+            "minecraft:entities/fox",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1485,7 +1523,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 68] = [
+    pub const ALL: [Species; 69] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1554,6 +1592,7 @@ impl Species {
         Species::PolarBear,
         Species::Armadillo,
         Species::Ocelot,
+        Species::Fox,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1635,6 +1674,7 @@ impl Species {
                 | Species::PolarBear
                 | Species::Armadillo
                 | Species::Ocelot
+                | Species::Fox
         )
     }
 
@@ -1736,6 +1776,7 @@ impl Species {
             Species::PolarBear => matches!(item, "cod" | "salmon"),
             Species::Armadillo => item == "spider_eye",
             Species::Ocelot => matches!(item, "cod" | "salmon"),
+            Species::Fox => matches!(item, "sweet_berries" | "glow_berries"),
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -2003,6 +2044,12 @@ pub struct Mob {
     pub armadillo_scute_time: i32,
     /// `Ocelot.DATA_TRUSTING`: доверяет игроку после кормления.
     pub ocelot_trusting: bool,
+    /// `Fox.DATA_TYPE_ID`: 0 — рыжая, 1 — снежная.
+    pub fox_variant: u8,
+    /// `Fox.DATA_FLAGS_ID`.
+    pub fox_flags: u8,
+    /// `Fox.DATA_TRUSTED_ID_0/1`: игроки, которых лиса не боится.
+    pub fox_trusted: [Option<u128>; 2],
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2191,6 +2238,9 @@ impl Mob {
             armadillo_state_time: 0,
             armadillo_scute_time: 6000 + (rand::random::<u32>() % 6000) as i32,
             ocelot_trusting: false,
+            fox_variant: FOX_RED,
+            fox_flags: 0,
+            fox_trusted: [None, None],
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -2308,6 +2358,33 @@ impl Mob {
 
     pub fn is_baby(&self) -> bool {
         self.age < 0
+    }
+
+    /// `Fox.getFlag`.
+    pub fn fox_flag(&self, flag: u8) -> bool {
+        self.fox_flags & flag != 0
+    }
+
+    /// `Fox.setFlag`.
+    pub fn set_fox_flag(&mut self, flag: u8, on: bool) {
+        if on {
+            self.fox_flags |= flag;
+        } else {
+            self.fox_flags &= !flag;
+        }
+    }
+
+    /// `Fox.trusts`.
+    pub fn fox_trusts(&self, uuid: u128) -> bool {
+        self.species == Species::Fox && self.fox_trusted.contains(&Some(uuid))
+    }
+
+    /// `Fox.addTrustedEntity`: не больше двух, старые вытесняются.
+    pub fn fox_trust(&mut self, uuid: u128) {
+        if self.species != Species::Fox || self.fox_trusted.contains(&Some(uuid)) {
+            return;
+        }
+        self.fox_trusted = [Some(uuid), self.fox_trusted[0]];
     }
 
     /// `Mob.setSpeed`: скорость и ход вперёд.
@@ -4089,6 +4166,19 @@ pub fn piglin_brute_target(species: Species) -> bool {
     )
 }
 
+/// `Fox.STALKABLE_PREY` + `fishTargetGoal`.
+pub fn fox_prey(species: Species) -> bool {
+    matches!(
+        species,
+        Species::Chicken
+            | Species::Rabbit
+            | Species::Cod
+            | Species::Salmon
+            | Species::TropicalFish
+            | Species::Pufferfish
+    )
+}
+
 pub fn axolotl_hunt_target(species: Species) -> bool {
     matches!(
         species,
@@ -5008,6 +5098,9 @@ mod tests {
         assert!(Species::Ocelot.is_food("minecraft:cod"));
         assert!(Species::Ocelot.is_food("minecraft:salmon"));
         assert!(!Species::Ocelot.is_food("minecraft:tropical_fish"));
+        assert!(Species::Fox.is_food("minecraft:sweet_berries"));
+        assert!(Species::Fox.is_food("minecraft:glow_berries"));
+        assert!(!Species::Fox.is_food("minecraft:cod"));
     }
 
     #[test]

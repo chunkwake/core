@@ -287,9 +287,11 @@ pub enum Goal {
     RestrictSun,
     /// `FleeSunGoal`.
     FleeSun { speed: f64, to: [f64; 3] },
-    /// `Ocelot.OcelotAvoidEntityGoal`: убегает от игрока, пока не доверяет.
+    /// `AvoidEntityGoal<Player>`: оцелот и лиса убегают от игрока.
     AvoidPlayer {
-        speed: f64,
+        walk: f64,
+        sprint: f64,
+        range: f64,
         from: [f64; 3],
         to: [f64; 3],
     },
@@ -1149,20 +1151,24 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         // `Ocelot.reassessTrustingGoals`: без доверия игрок в 16 блоках
         // включает убегание (0.8 → спринт 1.33).
-        Goal::AvoidPlayer { from, to, .. } => {
-            if m.ocelot_trusting {
+        Goal::AvoidPlayer {
+            range, from, to, ..
+        } => {
+            let range = *range;
+            if m.species == Species::Ocelot && m.ocelot_trusting {
                 return false;
             }
             let Some(p) =
                 c.s.players
                     .iter()
-                    .filter(|p| dist2(p.pos, m.pos) <= 16.0 * 16.0)
+                    .filter(|p| m.species != Species::Fox || !m.fox_trusts(p.uuid))
+                    .filter(|p| dist2(p.pos, m.pos) <= range * range)
                     .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
             else {
                 return false;
             };
             *from = p.pos;
-            let Some(pos) = pos_away(m, c, 16, 7, p.pos) else {
+            let Some(pos) = pos_away(m, c, range as i32, 7, p.pos) else {
                 return false;
             };
             // `AvoidEntityGoal.canUse`: новая точка должна быть дальше от
@@ -1242,7 +1248,9 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::NearestPrey { tg, .. } => target_continue(tg, false, m, c),
-        Goal::AvoidPlayer { .. } => !m.ocelot_trusting && !m.nav.is_done(),
+        Goal::AvoidPlayer { .. } => {
+            (m.species != Species::Ocelot || !m.ocelot_trusting) && !m.nav.is_done()
+        }
         Goal::OcelotAttack { target, .. } => {
             target
                 .and_then(|t| c.prey(t))
@@ -1322,9 +1330,9 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.target = tg.target_mob;
             tg.unseen = 0;
         }
-        Goal::AvoidPlayer { speed, to, .. } => {
-            let (speed, to) = (*speed, *to);
-            move_to(m, c, to, 0, speed);
+        Goal::AvoidPlayer { walk, to, .. } => {
+            let (walk, to) = (*walk, *to);
+            move_to(m, c, to, 0, walk);
         }
         Goal::OcelotAttack { target, .. } => {
             *target = m.target;
@@ -1555,11 +1563,13 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 m.out.push(Out::DoorBroken(door));
             }
         }
-        Goal::AvoidPlayer { from, .. } => {
+        Goal::AvoidPlayer {
+            walk, sprint, from, ..
+        } => {
             m.nav.speed = if dist2(m.pos, *from) < 49.0 {
-                1.33
+                *sprint
             } else {
-                0.8
+                *walk
             };
         }
         Goal::OcelotAttack {
@@ -2491,7 +2501,9 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     (
                         4,
                         Goal::AvoidPlayer {
-                            speed: 0.8,
+                            walk: 0.8,
+                            sprint: 1.33,
+                            range: 16.0,
                             from: [0.0; 3],
                             to: [0.0; 3],
                         },
@@ -2539,6 +2551,85 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 ]),
                 Selector::new(vec![(
                     1,
+                    Goal::NearestPrey {
+                        interval: reduced(10),
+                        tg: TargetState::default(),
+                    },
+                )]),
+            );
+        }
+        // `Fox.registerGoals` (без сна, ягод и подбора предметов): паника 2.2,
+        // размножение 1.0, убегание от игроков 1.6/1.4, охота на кур и
+        // кроликов, прыжок 0.4, ближний бой 1.2, родитель 1.25, прогулка 1.0,
+        // взгляд на игрока 24.
+        Species::Fox => {
+            let mut melee = Melee::new(1.2, false);
+            melee.follow = true;
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (
+                        2,
+                        Goal::Panic {
+                            speed: info.panic_speed,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::AvoidPlayer {
+                            walk: 1.6,
+                            sprint: 1.4,
+                            range: 16.0,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (7, Goal::Melee(Box::new(melee))),
+                    (
+                        8,
+                        Goal::FollowParent {
+                            speed: 1.25,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        10,
+                        Goal::Leap {
+                            y: 0.4,
+                            target: None,
+                        },
+                    ),
+                    (
+                        11,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 120,
+                            avoid_water: true,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        12,
+                        Goal::LookAtPlayer {
+                            range: 24.0,
+                            at: None,
+                            time: 0,
+                        },
+                    ),
+                ]),
+                Selector::new(vec![(
+                    4,
                     Goal::NearestPrey {
                         interval: reduced(10),
                         tg: TargetState::default(),
@@ -2716,6 +2807,20 @@ mod tests {
                 (9, "breed"),
                 (10, "stroll"),
                 (11, "look")
+            ]
+        );
+        assert_eq!(
+            pri(Species::Fox),
+            [
+                (0, "float"),
+                (2, "panic"),
+                (3, "breed"),
+                (4, "avoid_player"),
+                (7, "melee"),
+                (8, "follow"),
+                (10, "leap"),
+                (11, "stroll"),
+                (12, "look")
             ]
         );
         assert_eq!(

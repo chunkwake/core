@@ -148,6 +148,10 @@ struct MobMeta {
     armadillo_state: u8,
     /// `Ocelot.DATA_TRUSTING`.
     ocelot_trusting: bool,
+    /// `Fox.DATA_TYPE_ID`/`DATA_FLAGS_ID`/`DATA_TRUSTED_ID_0/1`.
+    fox_variant: u8,
+    fox_flags: u8,
+    fox_trusted: [Option<u128>; 2],
 }
 
 impl Default for MobMeta {
@@ -182,6 +186,9 @@ impl Default for MobMeta {
             polar_bear_standing: false,
             armadillo_state: crate::mobs::ARMADILLO_IDLE,
             ocelot_trusting: false,
+            fox_variant: crate::mobs::FOX_RED,
+            fox_flags: 0,
+            fox_trusted: [None, None],
         }
     }
 }
@@ -217,6 +224,9 @@ impl MobMeta {
             polar_bear_standing: m.target.is_some(),
             armadillo_state: m.armadillo_state,
             ocelot_trusting: m.ocelot_trusting,
+            fox_variant: m.fox_variant,
+            fox_flags: m.fox_flags,
+            fox_trusted: m.fox_trusted,
         }
     }
 
@@ -327,6 +337,21 @@ impl MobMeta {
             // `Ocelot.DATA_TRUSTING`: 18 после полей `Animal`/`AgeableMob`.
             Species::Ocelot if changed(|m| m.ocelot_trusting) => {
                 out.push((18, Meta::Bool(self.ocelot_trusting)));
+            }
+            // `Fox`: тип (18, INT), флаги (19, BYTE), доверенные (20/21).
+            Species::Fox => {
+                if old.is_none_or(|m| m.fox_variant != self.fox_variant) {
+                    out.push((18, Meta::Int(i32::from(self.fox_variant))));
+                }
+                if old.is_none_or(|m| m.fox_flags != self.fox_flags) {
+                    out.push((19, Meta::Byte(self.fox_flags)));
+                }
+                if old.is_none_or(|m| m.fox_trusted[0] != self.fox_trusted[0]) {
+                    out.push((20, Meta::OptUuid(self.fox_trusted[0])));
+                }
+                if old.is_none_or(|m| m.fox_trusted[1] != self.fox_trusted[1]) {
+                    out.push((21, Meta::OptUuid(self.fox_trusted[1])));
+                }
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
             Species::Creaking => {
@@ -1190,8 +1215,14 @@ impl PlayPlan {
             // `DragonHoldingPatternPhase.findNewTarget`: шанс посадки и атаки
             // зависит от числа живых кристаллов Края.
             let mut alive_crystals = 0i32;
-            let (mut has_dragon, mut has_axolotl, mut has_zoglin, mut has_brute, mut has_ocelot) =
-                (false, false, false, false, false);
+            let (
+                mut has_dragon,
+                mut has_axolotl,
+                mut has_zoglin,
+                mut has_brute,
+                mut has_ocelot,
+                mut has_fox,
+            ) = (false, false, false, false, false, false);
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
                 let species = e.mob.species;
@@ -1201,6 +1232,7 @@ impl PlayPlan {
                     Species::Zoglin => has_zoglin = true,
                     Species::PiglinBrute => has_brute = true,
                     Species::Ocelot => has_ocelot = true,
+                    Species::Fox => has_fox = true,
                     _ => {}
                 }
                 if !e.mob.alive() {
@@ -1263,6 +1295,12 @@ impl PlayPlan {
             // Черепахи в `Species` пока нет — остаются только куры.
             let ocelot_prey: Vec<mb::Prey> = if has_ocelot {
                 targets(|s| s == Species::Chicken, false)
+            } else {
+                Vec::new()
+            };
+            // `Fox`: куры, кролики и рыба.
+            let fox_prey: Vec<mb::Prey> = if has_fox {
+                targets(mb::fox_prey, false)
             } else {
                 Vec::new()
             };
@@ -1718,6 +1756,8 @@ impl PlayPlan {
                                     &brute_prey[..]
                                 } else if species == Species::Ocelot {
                                     &ocelot_prey[..]
+                                } else if species == Species::Fox {
+                                    &fox_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
@@ -3994,6 +4034,30 @@ impl PlayPlan {
             && let Some(Tag::Byte(trusting)) = nbt.get("Trusting")
         {
             m.ocelot_trusting = *trusting != 0;
+        }
+        if m.species == Species::Fox {
+            if let Some(Tag::String(kind)) = nbt.get("Type") {
+                m.fox_variant = crate::mobs::fox_variant_from_name(kind);
+            }
+            if let Some(Tag::Byte(on)) = nbt.get("Sleeping") {
+                m.set_fox_flag(crate::mobs::FOX_SLEEPING, *on != 0);
+            }
+            if let Some(Tag::Byte(on)) = nbt.get("Sitting") {
+                m.set_fox_flag(crate::mobs::FOX_SITTING, *on != 0);
+            }
+            if let Some(Tag::Byte(on)) = nbt.get("Crouching") {
+                m.set_fox_flag(crate::mobs::FOX_CROUCHING, *on != 0);
+            }
+            if let Some(Tag::List(list)) = nbt.get("Trusted") {
+                m.fox_trusted = [None, None];
+                for tag in list {
+                    if let Tag::IntArray(a) = tag
+                        && let Some(u) = ints_uuid(a)
+                    {
+                        m.fox_trust(u);
+                    }
+                }
+            }
         }
         if m.species == Species::Bee
             && let Some(anger) = nbt
@@ -7104,6 +7168,18 @@ impl PlayPlan {
             }
         }
         for (species, pos, mother, father, cause) in births {
+            // `Fox.FoxBreedGoal`: игрок, который свёл пару, становится
+            // доверенным для обоих родителей.
+            if species == Species::Fox
+                && let Some(player) = cause
+            {
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                for parent in [mother, father] {
+                    if let Some(e) = mobs.get_mut(&parent) {
+                        e.mob.fox_trust(player.as_u128());
+                    }
+                }
+            }
             let Some(child) = self.spawn_mob(species, pos, 0.0, true, Some("BREEDING")) else {
                 continue;
             };
@@ -7270,6 +7346,18 @@ fn custom_name_text(tag: &Tag) -> String {
         },
         _ => crate::stack_nbt::tag_to_json(tag).to_string(),
     }
+}
+
+/// `UUIDUtil.CODEC`: UUID как массив из четырёх int.
+fn uuid_ints(u: u128) -> Vec<i32> {
+    (0..4)
+        .rev()
+        .map(|i| (u >> (32 * i)) as u32 as i32)
+        .collect()
+}
+
+fn ints_uuid(a: &[i32]) -> Option<u128> {
+    (a.len() == 4).then(|| a.iter().fold(0u128, |acc, &v| acc << 32 | v as u32 as u128))
 }
 
 pub(super) fn mob_to_nbt(
@@ -7503,6 +7591,36 @@ pub(super) fn mob_to_nbt(
         Species::Ocelot => {
             c.insert("Trusting".into(), Tag::Byte(i8::from(m.ocelot_trusting)));
         }
+        // `Fox.addAdditionalSaveData`: `Trusted`, `Sleeping`, `Type`,
+        // `Sitting`, `Crouching`.
+        Species::Fox => {
+            c.insert(
+                "Trusted".into(),
+                Tag::List(
+                    m.fox_trusted
+                        .iter()
+                        .flatten()
+                        .map(|u| Tag::IntArray(uuid_ints(*u)))
+                        .collect(),
+                ),
+            );
+            c.insert(
+                "Sleeping".into(),
+                Tag::Byte(i8::from(m.fox_flag(crate::mobs::FOX_SLEEPING))),
+            );
+            c.insert(
+                "Type".into(),
+                Tag::String(crate::mobs::fox_variant_name(m.fox_variant).into()),
+            );
+            c.insert(
+                "Sitting".into(),
+                Tag::Byte(i8::from(m.fox_flag(crate::mobs::FOX_SITTING))),
+            );
+            c.insert(
+                "Crouching".into(),
+                Tag::Byte(i8::from(m.fox_flag(crate::mobs::FOX_CROUCHING))),
+            );
+        }
         _ => {}
     }
     if !m.effects.is_empty() {
@@ -7609,6 +7727,32 @@ pub(super) fn mob_from_nbt(
     }
     if species == Species::Ocelot {
         m.ocelot_trusting = byte("Trusting").is_some_and(|b| b != 0);
+    }
+    if species == Species::Fox {
+        if let Some(Tag::String(kind)) = c.get("Type") {
+            m.fox_variant = crate::mobs::fox_variant_from_name(kind);
+        }
+        m.set_fox_flag(
+            crate::mobs::FOX_SLEEPING,
+            byte("Sleeping").is_some_and(|b| b != 0),
+        );
+        m.set_fox_flag(
+            crate::mobs::FOX_SITTING,
+            byte("Sitting").is_some_and(|b| b != 0),
+        );
+        m.set_fox_flag(
+            crate::mobs::FOX_CROUCHING,
+            byte("Crouching").is_some_and(|b| b != 0),
+        );
+        if let Some(Tag::List(list)) = c.get("Trusted") {
+            for tag in list {
+                if let Tag::IntArray(a) = tag
+                    && let Some(u) = ints_uuid(a)
+                {
+                    m.fox_trust(u);
+                }
+            }
+        }
     }
     // `ConversionTracker.readAdditionalSaveData`: беда по умолчанию 0,
     // превращение — −1 (не идёт).
@@ -10332,6 +10476,27 @@ mod tests {
         assert_eq!(
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(18, play::Meta::Bool(true))]
+        );
+    }
+
+    #[test]
+    fn fox_variant_flags_and_trust_are_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Fox, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.fox_variant = crate::mobs::FOX_SNOW;
+        m.fox_flags = crate::mobs::FOX_SLEEPING | crate::mobs::FOX_CROUCHING;
+        m.fox_trust(7);
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![
+                (18, play::Meta::Int(1)),
+                (19, play::Meta::Byte(18)),
+                (20, play::Meta::OptUuid(Some(7))),
+            ]
         );
     }
 
