@@ -1743,7 +1743,9 @@ impl PlayPlan {
                 crate::mobs::Species::Horse
                 | crate::mobs::Species::Donkey
                 | crate::mobs::Species::Mule
-                | crate::mobs::Species::SkeletonHorse => {
+                | crate::mobs::Species::SkeletonHorse
+                | crate::mobs::Species::Llama
+                | crate::mobs::Species::TraderLlama => {
                     let m = &entry.mob;
                     if m.species == crate::mobs::Species::Horse {
                         root.insert(
@@ -1752,6 +1754,12 @@ impl PlayPlan {
                                 i32::from(m.horse_variant) | (i32::from(m.horse_markings) << 8),
                             ),
                         );
+                    } else if matches!(
+                        m.species,
+                        crate::mobs::Species::Llama | crate::mobs::Species::TraderLlama
+                    ) {
+                        root.insert("Variant".into(), Tag::Int(i32::from(m.llama_variant)));
+                        root.insert("Strength".into(), Tag::Int(i32::from(m.llama_strength)));
                     }
                     root.insert("Temper".into(), Tag::Int(m.horse_temper));
                     root.insert("Tame".into(), Tag::Byte(i8::from(m.tamed)));
@@ -1784,7 +1792,10 @@ impl PlayPlan {
                     );
                     if matches!(
                         m.species,
-                        crate::mobs::Species::Donkey | crate::mobs::Species::Mule
+                        crate::mobs::Species::Donkey
+                            | crate::mobs::Species::Mule
+                            | crate::mobs::Species::Llama
+                            | crate::mobs::Species::TraderLlama
                     ) {
                         root.insert("ChestedHorse".into(), Tag::Byte(i8::from(m.chested)));
                         if m.chested {
@@ -1806,6 +1817,9 @@ impl PlayPlan {
                     if m.species == crate::mobs::Species::SkeletonHorse {
                         root.insert("SkeletonTrap".into(), Tag::Byte(i8::from(m.skeleton_trap)));
                         root.insert("SkeletonTrapTime".into(), Tag::Int(m.skeleton_trap_time));
+                    }
+                    if m.species == crate::mobs::Species::TraderLlama {
+                        root.insert("DespawnDelay".into(), Tag::Int(m.trader_despawn_delay));
                     }
                 }
                 crate::mobs::Species::CopperGolem => {

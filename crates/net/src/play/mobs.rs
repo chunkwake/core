@@ -190,6 +190,9 @@ struct MobMeta {
     /// `AbstractHorse.DATA_ID_FLAGS` (18) и `Horse.DATA_ID_TYPE_VARIANT` (19).
     horse_flags: u8,
     horse_variant: i32,
+    /// `Llama.DATA_STRENGTH_ID` (20) и `DATA_VARIANT_ID` (21).
+    llama_strength: u8,
+    llama_variant: u8,
 }
 
 impl Default for MobMeta {
@@ -251,6 +254,8 @@ impl Default for MobMeta {
             camel_last_pose_tick: 0,
             horse_flags: 0,
             horse_variant: 0,
+            llama_strength: 0,
+            llama_variant: 0,
         }
     }
 }
@@ -316,6 +321,8 @@ impl MobMeta {
                 | (u8::from(m.horse_eating) * 16)
                 | (u8::from(m.horse_standing) * 32),
             horse_variant: i32::from(m.horse_variant) | (i32::from(m.horse_markings) << 8),
+            llama_strength: m.llama_strength,
+            llama_variant: m.llama_variant,
         }
     }
 
@@ -553,6 +560,21 @@ impl MobMeta {
                     out.push((19, Meta::Bool(self.donkey_chested)));
                 }
             }
+            // `Llama`: сундук 19, `DATA_STRENGTH_ID` 20, `DATA_VARIANT_ID` 21.
+            Species::Llama | Species::TraderLlama => {
+                if old.is_none_or(|m| m.horse_flags != self.horse_flags) {
+                    out.push((18, Meta::Byte(self.horse_flags)));
+                }
+                if old.is_none_or(|m| m.donkey_chested != self.donkey_chested) {
+                    out.push((19, Meta::Bool(self.donkey_chested)));
+                }
+                if old.is_none_or(|m| m.llama_strength != self.llama_strength) {
+                    out.push((20, Meta::Int(i32::from(self.llama_strength))));
+                }
+                if old.is_none_or(|m| m.llama_variant != self.llama_variant) {
+                    out.push((21, Meta::Int(i32::from(self.llama_variant))));
+                }
+            }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
             Species::Creaking => {
                 if old.is_none_or(|m| m.creaking_can_move != self.creaking_can_move) {
@@ -736,7 +758,13 @@ impl PlayPlan {
     /// `AbstractChestedHorse.getInventoryColumns`: 5 у осла с сундуком.
     pub(super) fn mob_mount_columns(&self, id: i32) -> usize {
         let mobs = self.sim().mobs.lock().unwrap();
-        mobs.get(&id).filter(|e| e.mob.chested).map_or(0, |_| 5)
+        mobs.get(&id).filter(|e| e.mob.chested).map_or(0, |e| {
+            if matches!(e.mob.species, Species::Llama | Species::TraderLlama) {
+                usize::from(e.mob.llama_strength.clamp(1, 5))
+            } else {
+                5
+            }
+        })
     }
 
     /// `Entity.getDisplayName` для заголовка `InventoryOpenEvent`.
@@ -4227,8 +4255,10 @@ impl PlayPlan {
             drops.push(stack);
         }
         // `AbstractChestedHorse.dropEquipment`: сундук выпадает вместе с ослом/мулом.
-        if matches!(m.species, Species::Donkey | Species::Mule)
-            && m.chested
+        if matches!(
+            m.species,
+            Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
+        ) && m.chested
             && let Some(chest) = self.item_id("minecraft:chest")
         {
             drops.push(Stack::new(chest, 1));
@@ -4353,13 +4383,26 @@ impl PlayPlan {
         }
         if matches!(
             m.species,
-            Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse
+            Species::Horse
+                | Species::Donkey
+                | Species::Mule
+                | Species::SkeletonHorse
+                | Species::Llama
+                | Species::TraderLlama
         ) {
             if m.species == Species::Horse
                 && let Some(Tag::Int(v)) = nbt.get("Variant")
             {
                 m.horse_variant = (*v & 0xFF) as u8;
                 m.horse_markings = ((*v >> 8) & 0xFF) as u8;
+            }
+            if matches!(m.species, Species::Llama | Species::TraderLlama) {
+                if let Some(Tag::Int(v)) = nbt.get("Variant") {
+                    m.llama_variant = (*v as u8).min(3);
+                }
+                if let Some(Tag::Int(v)) = nbt.get("Strength") {
+                    m.llama_strength = (*v).clamp(1, 5) as u8;
+                }
             }
             if let Some(t) = nbt.get("Temper").and_then(Tag::as_i64) {
                 m.horse_temper = (t as i32).clamp(0, 100);
@@ -4414,6 +4457,11 @@ impl PlayPlan {
             if let Some(t) = nbt.get("SkeletonTrapTime").and_then(Tag::as_i64) {
                 m.skeleton_trap_time = t.max(0) as i32;
             }
+        }
+        if m.species == Species::TraderLlama
+            && let Some(t) = nbt.get("DespawnDelay").and_then(Tag::as_i64)
+        {
+            m.trader_despawn_delay = t as i32;
         }
         if m.species == Species::Tadpole
             && let Some(Tag::Byte(locked)) = nbt.get("AgeLocked")
@@ -4575,13 +4623,17 @@ impl PlayPlan {
         if let Some(Tag::Byte(sitting)) = nbt.get("Sitting") {
             m.sitting = *sitting != 0;
         }
-        if matches!(m.species, Species::Donkey | Species::Mule)
-            && let Some(Tag::Byte(chest)) = nbt.get("ChestedHorse")
+        if matches!(
+            m.species,
+            Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
+        ) && let Some(Tag::Byte(chest)) = nbt.get("ChestedHorse")
         {
             m.chested = *chest != 0;
         }
-        if matches!(m.species, Species::Donkey | Species::Mule)
-            && m.chested
+        if matches!(
+            m.species,
+            Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
+        ) && m.chested
             && let Some(Tag::List(list)) = nbt.get("Items")
         {
             for t in list {
@@ -6269,7 +6321,10 @@ impl PlayPlan {
             // `AbstractHorse.openCustomInventoryScreen`: приседание на
             // приручённом взрослом животном открывает его инвентарь.
             if m.alive()
-                && matches!(m.species, Species::Donkey | Species::Mule)
+                && matches!(
+                    m.species,
+                    Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
+                )
                 && m.tamed
                 && !m.is_baby()
                 && sneaking
@@ -6277,17 +6332,29 @@ impl PlayPlan {
                 return Some(MobUse::Mount);
             }
             // `AbstractHorse.mobInteract` → `doPlayerRide`: всадника пока нет,
-            // поэтому приручение считается по кликам (Temper до 100).
+            // поэтому приручение считается по кликам (`getMaxTemper`: 30 у ламы).
             if m.alive()
-                && matches!(m.species, Species::Horse | Species::Donkey | Species::Mule)
+                && matches!(
+                    m.species,
+                    Species::Horse
+                        | Species::Donkey
+                        | Species::Mule
+                        | Species::Llama
+                        | Species::TraderLlama
+                )
                 && !m.is_baby()
             {
                 if m.tamed {
                     return None;
                 }
+                let max_temper = if matches!(m.species, Species::Llama | Species::TraderLlama) {
+                    30
+                } else {
+                    100
+                };
                 let gain = 1 + rand::random::<u32>() % 6;
-                m.horse_temper = (m.horse_temper + gain as i32).min(100);
-                let tamed = m.horse_temper >= 100;
+                m.horse_temper = (m.horse_temper + gain as i32).min(max_temper);
+                let tamed = m.horse_temper >= max_temper;
                 if tamed {
                     m.tamed = true;
                     m.owner = Some(uuid.as_u128());
@@ -6297,6 +6364,7 @@ impl PlayPlan {
                 let sound = match m.species {
                     Species::Donkey => "minecraft:entity.donkey.angry",
                     Species::Mule => "minecraft:entity.mule.angry",
+                    Species::Llama | Species::TraderLlama => "minecraft:entity.llama.angry",
                     _ => "minecraft:entity.horse.angry",
                 };
                 drop(mobs);
@@ -6411,22 +6479,26 @@ impl PlayPlan {
             // `AbstractChestedHorse.mobInteract`: приседание на приручённом
             // взрослом осле уходит в `AbstractHorse.mobInteract` — еда и
             // надевание сундука не срабатывают.
-            if matches!(m.species, Species::Donkey | Species::Mule)
-                && m.tamed
+            if matches!(
+                m.species,
+                Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
+            ) && m.tamed
                 && !m.is_baby()
                 && sneaking
             {
                 return None;
             }
-            if matches!(m.species, Species::Donkey | Species::Mule)
-                && name == "minecraft:chest"
+            if matches!(
+                m.species,
+                Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
+            ) && name == "minecraft:chest"
                 && crate::mobs::accepts_donkey_chest(m)
             {
                 m.chested = true;
-                let sound = if m.species == Species::Mule {
-                    "minecraft:entity.mule.chest"
-                } else {
-                    "minecraft:entity.donkey.chest"
+                let sound = match m.species {
+                    Species::Mule => "minecraft:entity.mule.chest",
+                    Species::Llama | Species::TraderLlama => "minecraft:entity.llama.chest",
+                    _ => "minecraft:entity.donkey.chest",
                 };
                 Act::Chest(m.pos, sound)
             } else if matches!(
@@ -8267,12 +8339,20 @@ pub(super) fn mob_to_nbt(
         Species::TropicalFish => {
             c.insert("Variant".into(), Tag::Int(m.tropical_variant));
         }
-        Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse => {
+        Species::Horse
+        | Species::Donkey
+        | Species::Mule
+        | Species::SkeletonHorse
+        | Species::Llama
+        | Species::TraderLlama => {
             if m.species == Species::Horse {
                 c.insert(
                     "Variant".into(),
                     Tag::Int(i32::from(m.horse_variant) | (i32::from(m.horse_markings) << 8)),
                 );
+            } else if matches!(m.species, Species::Llama | Species::TraderLlama) {
+                c.insert("Variant".into(), Tag::Int(i32::from(m.llama_variant)));
+                c.insert("Strength".into(), Tag::Int(i32::from(m.llama_strength)));
             }
             c.insert("Temper".into(), Tag::Int(m.horse_temper));
             c.insert("Tame".into(), Tag::Byte(i8::from(m.tamed)));
@@ -8303,7 +8383,10 @@ pub(super) fn mob_to_nbt(
                     attr("minecraft:jump_strength", m.horse_jump),
                 ]),
             );
-            if matches!(m.species, Species::Donkey | Species::Mule) {
+            if matches!(
+                m.species,
+                Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
+            ) {
                 c.insert("ChestedHorse".into(), Tag::Byte(i8::from(m.chested)));
                 if m.chested {
                     // `AbstractChestedHorse.addAdditionalSaveData`: `Items` —
@@ -8326,6 +8409,9 @@ pub(super) fn mob_to_nbt(
             if m.species == Species::SkeletonHorse {
                 c.insert("SkeletonTrap".into(), Tag::Byte(i8::from(m.skeleton_trap)));
                 c.insert("SkeletonTrapTime".into(), Tag::Int(m.skeleton_trap_time));
+            }
+            if m.species == Species::TraderLlama {
+                c.insert("DespawnDelay".into(), Tag::Int(m.trader_despawn_delay));
             }
         }
         Species::Bee => {
@@ -8565,13 +8651,26 @@ pub(super) fn mob_from_nbt(
     }
     if matches!(
         species,
-        Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse
+        Species::Horse
+            | Species::Donkey
+            | Species::Mule
+            | Species::SkeletonHorse
+            | Species::Llama
+            | Species::TraderLlama
     ) {
         if species == Species::Horse
             && let Some(Tag::Int(v)) = c.get("Variant")
         {
             m.horse_variant = (*v & 0xFF) as u8;
             m.horse_markings = ((*v >> 8) & 0xFF) as u8;
+        }
+        if matches!(species, Species::Llama | Species::TraderLlama) {
+            if let Some(Tag::Int(v)) = c.get("Variant") {
+                m.llama_variant = (*v as u8).min(3);
+            }
+            if let Some(Tag::Int(v)) = c.get("Strength") {
+                m.llama_strength = (*v).clamp(1, 5) as u8;
+            }
         }
         m.horse_temper = int("Temper").unwrap_or(0).clamp(0, 100);
         m.horse_bred = byte("Bred").is_some_and(|b| b != 0);
@@ -8597,12 +8696,20 @@ pub(super) fn mob_from_nbt(
             m.skeleton_trap = byte("SkeletonTrap").is_some_and(|b| b != 0);
             m.skeleton_trap_time = int("SkeletonTrapTime").unwrap_or(0).max(0);
         }
+        if species == Species::TraderLlama {
+            m.trader_despawn_delay = int("DespawnDelay").unwrap_or(47_999);
+        }
     }
     if let Some(Tag::Float(h)) = c.get("Health") {
         m.health = h.clamp(0.0, m.max_health());
     } else if matches!(
         species,
-        Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse
+        Species::Horse
+            | Species::Donkey
+            | Species::Mule
+            | Species::SkeletonHorse
+            | Species::Llama
+            | Species::TraderLlama
     ) {
         m.health = m.max_health();
     }
@@ -8808,7 +8915,10 @@ pub(super) fn mob_from_nbt(
             m.hive_pos = Some([a[0], a[1], a[2]]);
         }
     }
-    if matches!(species, Species::Donkey | Species::Mule) {
+    if matches!(
+        species,
+        Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
+    ) {
         m.chested = byte("ChestedHorse").is_some_and(|b| b != 0);
         if m.chested
             && let Some(Tag::List(list)) = c.get("Items")
@@ -8846,6 +8956,8 @@ pub(super) fn mob_from_nbt(
             | Species::Donkey
             | Species::Mule
             | Species::SkeletonHorse
+            | Species::Llama
+            | Species::TraderLlama
     ) {
         m.tamed = byte("Tame").is_some_and(|b| b != 0);
         m.sitting = byte("Sitting").is_some_and(|b| b != 0);
@@ -11712,6 +11824,80 @@ mod tests {
         assert_eq!(back.skeleton_trap_time, 123);
         assert_eq!(back.max_health(), 15.0);
         assert!((back.horse_jump - 0.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn llama_strength_variant_and_chest_are_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Llama, [0.5, 64.0, 0.5], 1);
+        m.tamed = false;
+        m.horse_bred = false;
+        m.horse_eating = false;
+        m.horse_standing = false;
+        m.chested = false;
+        m.llama_strength = 0;
+        m.llama_variant = 0;
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.tamed = true;
+        m.chested = true;
+        m.llama_strength = 4;
+        m.llama_variant = 2;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![
+                (18, play::Meta::Byte(2)),
+                (19, play::Meta::Bool(true)),
+                (20, play::Meta::Int(4)),
+                (21, play::Meta::Int(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn llama_nbt_keeps_strength_variant_and_chest() {
+        let mut names = vec!["minecraft:air".to_owned(); 8];
+        names[7] = "minecraft:stone".to_owned();
+        let mut items = std::collections::HashMap::new();
+        items.insert("minecraft:stone".to_owned(), 7_i32);
+        let mut m = Mob::new(Species::Llama, [0.5, 64.0, 0.5], 5);
+        m.horse_health = 22.5;
+        m.health = 22.5;
+        m.horse_speed = 0.175;
+        m.horse_jump = 0.5;
+        m.llama_strength = 4;
+        m.llama_variant = 2;
+        m.tamed = true;
+        m.chested = true;
+        m.chest_items[0] = Some(Stack::new(7, 3));
+        let nbt = mob_to_nbt(&m, &std::collections::HashMap::new(), &names);
+        assert_eq!(nbt.get("Variant"), Some(&Tag::Int(2)));
+        assert_eq!(nbt.get("Strength"), Some(&Tag::Int(4)));
+        assert_eq!(nbt.get("ChestedHorse"), Some(&Tag::Byte(1)));
+        let back = mob_from_nbt(&nbt, &std::collections::HashMap::new(), &items).unwrap();
+        assert_eq!(back.species, Species::Llama);
+        assert!(back.tamed);
+        assert!(back.chested);
+        assert_eq!(back.llama_strength, 4);
+        assert_eq!(back.llama_variant, 2);
+        assert_eq!(back.chest_items[0], Some(Stack::new(7, 3)));
+        assert_eq!(back.max_health(), 22.5);
+        assert_eq!(back.health, 22.5);
+
+        let mut t = Mob::new(Species::TraderLlama, [0.5, 64.0, 0.5], 6);
+        t.trader_despawn_delay = 1234;
+        let nbt = mob_to_nbt(&t, &std::collections::HashMap::new(), &[]);
+        assert_eq!(nbt.get("DespawnDelay"), Some(&Tag::Int(1234)));
+        let back = mob_from_nbt(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(back.species, Species::TraderLlama);
+        assert_eq!(back.trader_despawn_delay, 1234);
     }
 
     #[test]

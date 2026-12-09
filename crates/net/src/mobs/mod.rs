@@ -519,6 +519,8 @@ pub enum Species {
     Horse,
     Mule,
     SkeletonHorse,
+    Llama,
+    TraderLlama,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -591,7 +593,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 81] = [
+const BUILTIN: [SpeciesInfo; 83] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1791,6 +1793,44 @@ const BUILTIN: [SpeciesInfo; 81] = [
             "minecraft:entities/skeleton_horse",
         )
     },
+    // `Llama`: 53 базовых HP (15..30), 0.9x1.87, speed 0.175, jump 0.5.
+    SpeciesInfo {
+        size: (0.9, 1.87),
+        eye_height: 1.7765,
+        max_health: 53.0,
+        speed: 0.175,
+        follow_range: 16.0,
+        step_height: 1.0,
+        safe_fall: 6.0,
+        panic_speed: 1.2,
+        tempt_speed: 1.25,
+        follow_parent_speed: 1.0,
+        volume: 0.8,
+        ..base(
+            "minecraft:llama",
+            "minecraft:entity.llama",
+            "minecraft:entities/llama",
+        )
+    },
+    // `TraderLlama`: те же атрибуты, плюс `DespawnDelay`.
+    SpeciesInfo {
+        size: (0.9, 1.87),
+        eye_height: 1.7765,
+        max_health: 53.0,
+        speed: 0.175,
+        follow_range: 16.0,
+        step_height: 1.0,
+        safe_fall: 6.0,
+        panic_speed: 2.0,
+        tempt_speed: 1.25,
+        follow_parent_speed: 1.0,
+        volume: 0.8,
+        ..base(
+            "minecraft:trader_llama",
+            "minecraft:entity.trader_llama",
+            "minecraft:entities/trader_llama",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1830,7 +1870,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 81] = [
+    pub const ALL: [Species; 83] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1912,6 +1952,8 @@ impl Species {
         Species::Horse,
         Species::Mule,
         Species::SkeletonHorse,
+        Species::Llama,
+        Species::TraderLlama,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -2004,6 +2046,8 @@ impl Species {
                 | Species::Donkey
                 | Species::Mule
                 | Species::SkeletonHorse
+                | Species::Llama
+                | Species::TraderLlama
                 | Species::Camel
         )
     }
@@ -2126,6 +2170,7 @@ impl Species {
                     | "golden_apple"
                     | "enchanted_golden_apple"
             ),
+            Species::Llama | Species::TraderLlama => matches!(item, "wheat" | "hay_block"),
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -2142,7 +2187,9 @@ impl Species {
     /// `TemptGoal`-приманка: у лошади отдельный тег `horse_tempt_items`.
     pub fn is_tempted(self, item: &str) -> bool {
         let item = item.strip_prefix("minecraft:").unwrap_or(item);
-        if matches!(self, Species::Horse | Species::Donkey | Species::Mule) {
+        if matches!(self, Species::Llama | Species::TraderLlama) {
+            item == "hay_block"
+        } else if matches!(self, Species::Horse | Species::Donkey | Species::Mule) {
             matches!(
                 item,
                 "golden_carrot" | "golden_apple" | "enchanted_golden_apple"
@@ -2472,6 +2519,10 @@ pub struct Mob {
     /// `SkeletonHorse.SkeletonTrap`/`SkeletonTrapTime`.
     pub skeleton_trap: bool,
     pub skeleton_trap_time: i32,
+    /// `Llama.DATA_STRENGTH_ID`/`DATA_VARIANT_ID` и `TraderLlama.DespawnDelay`.
+    pub llama_strength: u8,
+    pub llama_variant: u8,
+    pub trader_despawn_delay: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2578,7 +2629,10 @@ impl Mob {
         // `Horse.randomizeAttributes`: три броска на скорость и прыжок.
         // `AbstractChestedHorse.randomizeAttributes` катает только здоровье.
         let horse = species == Species::Horse;
-        let chested = matches!(species, Species::Donkey | Species::Mule);
+        let chested = matches!(
+            species,
+            Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
+        );
         let equine = chested || horse || species == Species::SkeletonHorse;
         let roll = |n: u32| rand::random::<u32>() % n;
         let horse_health = if chested || horse {
@@ -2604,6 +2658,14 @@ impl Mob {
         };
         let horse_variant = if horse { roll(7) as u8 } else { 0 };
         let horse_markings = if horse { roll(5) as u8 } else { 0 };
+        // `Llama.setRandomStrength`: 1..5, в 4% случаев верхняя граница 5.
+        let llama = matches!(species, Species::Llama | Species::TraderLlama);
+        let llama_strength = if llama {
+            1 + roll(if rand::random::<f32>() < 0.04 { 5 } else { 3 }) as u8
+        } else {
+            0
+        };
+        let llama_variant = if llama { roll(4) as u8 } else { 0 };
         let health = if equine {
             horse_health
         } else {
@@ -2738,6 +2800,13 @@ impl Mob {
             horse_saddle: false,
             skeleton_trap: false,
             skeleton_trap_time: 0,
+            llama_strength,
+            llama_variant,
+            trader_despawn_delay: if species == Species::TraderLlama {
+                47_999
+            } else {
+                0
+            },
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -2965,7 +3034,12 @@ impl Mob {
             (self.cube_size * self.cube_size) as f32
         } else if matches!(
             self.species,
-            Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse
+            Species::Horse
+                | Species::Donkey
+                | Species::Mule
+                | Species::SkeletonHorse
+                | Species::Llama
+                | Species::TraderLlama
         ) {
             self.horse_health
         } else {
@@ -4691,8 +4765,10 @@ fn axolotl_tick(m: &mut Mob, w: &World) {
 /// `AbstractChestedHorse`: сундук надевается приручённому взрослому ослу,
 /// у которого его ещё нет.
 pub fn accepts_donkey_chest(m: &Mob) -> bool {
-    matches!(m.species, Species::Donkey | Species::Mule)
-        && m.tamed
+    matches!(
+        m.species,
+        Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
+    ) && m.tamed
         && !m.is_baby()
         && !m.chested
         && m.alive()
@@ -4817,6 +4893,13 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             m.out.push(goals::Out::TadpoleGrow);
         }
         m.love = (m.love - 1).max(0);
+    }
+    // `TraderLlama.maybeDespawn`: неприрученная без поводка исчезает.
+    if m.species == Species::TraderLlama && !m.tamed && !m.persistent && m.leash.is_none() {
+        m.trader_despawn_delay = m.trader_despawn_delay.saturating_sub(1);
+        if m.trader_despawn_delay <= 0 {
+            m.discard = true;
+        }
     }
     // `SkeletonHorse.aiStep`: ловушка живёт 18000 тиков без имени/поводка.
     if m.species == Species::SkeletonHorse && m.skeleton_trap && !m.persistent {
@@ -5712,6 +5795,11 @@ mod tests {
         assert!(Species::Mule.is_tempted("minecraft:golden_carrot"));
         assert!(!Species::Mule.is_tempted("minecraft:wheat"));
         assert!(Species::SkeletonHorse.is_food("minecraft:golden_apple"));
+        assert!(Species::Llama.is_food("minecraft:hay_block"));
+        assert!(Species::TraderLlama.is_food("minecraft:wheat"));
+        assert!(!Species::Llama.is_food("minecraft:golden_apple"));
+        assert!(Species::Llama.is_tempted("minecraft:hay_block"));
+        assert!(!Species::Llama.is_tempted("minecraft:wheat"));
     }
 
     #[test]

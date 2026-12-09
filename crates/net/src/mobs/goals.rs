@@ -2641,6 +2641,71 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `Llama.registerGoals`: float/panic/breed/tempt/follow/stroll/look.
+        Species::Llama | Species::TraderLlama => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (
+                        1,
+                        Goal::Panic {
+                            speed: info.panic_speed,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        5,
+                        Goal::Tempt {
+                            speed: info.tempt_speed,
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (
+                        6,
+                        Goal::FollowParent {
+                            speed: info.follow_parent_speed,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        7,
+                        Goal::Stroll {
+                            speed: 0.7,
+                            interval: 120,
+                            avoid_water: true,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        8,
+                        Goal::LookAtPlayer {
+                            range: 6.0,
+                            at: None,
+                            time: 0,
+                        },
+                    ),
+                    (
+                        9,
+                        Goal::LookAround {
+                            rel: [0.0; 2],
+                            time: 0,
+                        },
+                    ),
+                ]),
+                Selector::default(),
+            );
+        }
         // `Giant` не имеет целей ИИ — только стоит.
         Species::Giant => return (Selector::default(), Selector::default()),
         // `ZombieHorse`: мирная лошадь без наездника.
@@ -4014,6 +4079,19 @@ mod tests {
         assert_eq!(
             pri(Species::SkeletonHorse),
             [(4, "follow"), (6, "stroll"), (7, "look"), (8, "around")]
+        );
+        assert_eq!(
+            pri(Species::Llama),
+            [
+                (0, "float"),
+                (1, "panic"),
+                (4, "breed"),
+                (5, "tempt"),
+                (6, "follow"),
+                (7, "stroll"),
+                (8, "look"),
+                (9, "around")
+            ]
         );
         assert_eq!(
             pri(Species::Zombie),
