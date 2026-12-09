@@ -152,6 +152,10 @@ struct MobMeta {
     fox_variant: u8,
     fox_flags: u8,
     fox_trusted: [Option<u128>; 2],
+    /// `Goat.DATA_IS_SCREAMING_GOAT`/`DATA_HAS_LEFT_HORN`/`DATA_HAS_RIGHT_HORN`.
+    goat_screaming: bool,
+    goat_left_horn: bool,
+    goat_right_horn: bool,
 }
 
 impl Default for MobMeta {
@@ -189,6 +193,9 @@ impl Default for MobMeta {
             fox_variant: crate::mobs::FOX_RED,
             fox_flags: 0,
             fox_trusted: [None, None],
+            goat_screaming: false,
+            goat_left_horn: true,
+            goat_right_horn: true,
         }
     }
 }
@@ -227,6 +234,9 @@ impl MobMeta {
             fox_variant: m.fox_variant,
             fox_flags: m.fox_flags,
             fox_trusted: m.fox_trusted,
+            goat_screaming: m.goat_screaming,
+            goat_left_horn: m.goat_left_horn,
+            goat_right_horn: m.goat_right_horn,
         }
     }
 
@@ -351,6 +361,18 @@ impl MobMeta {
                 }
                 if old.is_none_or(|m| m.fox_trusted[1] != self.fox_trusted[1]) {
                     out.push((21, Meta::OptUuid(self.fox_trusted[1])));
+                }
+            }
+            // `Goat`: 18/19/20 — крик, левый и правый рог.
+            Species::Goat => {
+                if changed(|m| m.goat_screaming) {
+                    out.push((18, Meta::Bool(self.goat_screaming)));
+                }
+                if changed(|m| m.goat_left_horn) {
+                    out.push((19, Meta::Bool(self.goat_left_horn)));
+                }
+                if changed(|m| m.goat_right_horn) {
+                    out.push((20, Meta::Bool(self.goat_right_horn)));
                 }
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
@@ -838,6 +860,17 @@ impl PlayPlan {
                 true,
             );
         }
+        // `Goat.finalizeSpawn`: 2% крикливых, 5% с одним рогом.
+        if finalize && species == Species::Goat {
+            m.goat_screaming = rand::random::<f64>() < 0.02;
+            if rand::random::<f64>() < 0.05 {
+                if rand::random::<bool>() {
+                    m.goat_left_horn = false;
+                } else {
+                    m.goat_right_horn = false;
+                }
+            }
+        }
         // `TropicalFish.finalizeSpawn`: случайный узор и цвета (0..12/16).
         if finalize && species == Species::TropicalFish {
             m.tropical_variant = mb::tropical_variant(
@@ -1222,7 +1255,8 @@ impl PlayPlan {
                 mut has_brute,
                 mut has_ocelot,
                 mut has_fox,
-            ) = (false, false, false, false, false, false);
+                mut has_goat,
+            ) = (false, false, false, false, false, false, false);
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
                 let species = e.mob.species;
@@ -1233,6 +1267,7 @@ impl PlayPlan {
                     Species::PiglinBrute => has_brute = true,
                     Species::Ocelot => has_ocelot = true,
                     Species::Fox => has_fox = true,
+                    Species::Goat => has_goat = true,
                     _ => {}
                 }
                 if !e.mob.alive() {
@@ -1301,6 +1336,14 @@ impl PlayPlan {
             // `Fox`: куры, кролики и рыба.
             let fox_prey: Vec<mb::Prey> = if has_fox {
                 targets(mb::fox_prey, false)
+            } else {
+                Vec::new()
+            };
+            // `GoatAi.RAM_TARGET_CONDITIONS`: все живые, кроме коз.
+            let goat_prey: Vec<mb::Prey> = if has_goat {
+                let mut list = prey.clone();
+                list.extend(targets(mb::goat_ram_target, false));
+                list
             } else {
                 Vec::new()
             };
@@ -1758,6 +1801,8 @@ impl PlayPlan {
                                     &ocelot_prey[..]
                                 } else if species == Species::Fox {
                                     &fox_prey[..]
+                                } else if species == Species::Goat {
+                                    &goat_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
@@ -4035,6 +4080,17 @@ impl PlayPlan {
         {
             m.ocelot_trusting = *trusting != 0;
         }
+        if m.species == Species::Goat {
+            if let Some(Tag::Byte(on)) = nbt.get("IsScreamingGoat") {
+                m.goat_screaming = *on != 0;
+            }
+            if let Some(Tag::Byte(on)) = nbt.get("HasLeftHorn") {
+                m.goat_left_horn = *on != 0;
+            }
+            if let Some(Tag::Byte(on)) = nbt.get("HasRightHorn") {
+                m.goat_right_horn = *on != 0;
+            }
+        }
         if m.species == Species::Fox {
             if let Some(Tag::String(kind)) = nbt.get("Type") {
                 m.fox_variant = crate::mobs::fox_variant_from_name(kind);
@@ -5859,7 +5915,7 @@ impl PlayPlan {
             Grow,
             Shear([f64; 3], u8),
             ShearBogged([f64; 3]),
-            Milk([f64; 3]),
+            Milk([f64; 3], &'static str),
             Dye([f64; 3]),
             Name([f64; 3]),
             Ignite([f64; 3], bool),
@@ -5945,8 +6001,17 @@ impl PlayPlan {
             {
                 m.sheared = true;
                 Act::ShearBogged(m.pos)
+            } else if name == "minecraft:bucket" && m.species == Species::Goat && !m.is_baby() {
+                Act::Milk(
+                    m.pos,
+                    if m.goat_screaming {
+                        "minecraft:entity.goat.screaming.milk"
+                    } else {
+                        "minecraft:entity.goat.milk"
+                    },
+                )
             } else if name == "minecraft:bucket" && m.species == Species::Cow && !m.is_baby() {
-                Act::Milk(m.pos)
+                Act::Milk(m.pos, "minecraft:entity.cow.milk")
             } else if m.species == Species::Sheep
                 && !m.sheared
                 && let Some(color) = name
@@ -6474,15 +6539,8 @@ impl PlayPlan {
                     inv.slots[slot] = (max > 0 && s.damage < max).then_some(s);
                 }
             }
-            Act::Milk(pos) => {
-                self.play_sound(
-                    None,
-                    "minecraft:entity.cow.milk",
-                    crate::sounds::PLAYERS,
-                    pos,
-                    1.0,
-                    1.0,
-                );
+            Act::Milk(pos, sound) => {
+                self.play_sound(None, sound, crate::sounds::PLAYERS, pos, 1.0, 1.0);
                 let milk = Stack::new(self.item_id("minecraft:milk_bucket")?, 1);
                 // `ItemUtils.createFilledResult`: в креативе ведро остаётся, молоко — если его нет.
                 if creative || stack.count > 1 {
@@ -6977,6 +7035,12 @@ impl PlayPlan {
                     }
                 }
                 // `Armadillo.customServerAiStep`: подарок из `armadillo_shed`.
+                Out::GoatSound(name) => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        self.play_sound(None, name, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
+                    }
+                }
                 Out::ArmadilloScute => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos
@@ -7591,6 +7655,18 @@ pub(super) fn mob_to_nbt(
         Species::Ocelot => {
             c.insert("Trusting".into(), Tag::Byte(i8::from(m.ocelot_trusting)));
         }
+        // `Goat.addAdditionalSaveData`.
+        Species::Goat => {
+            c.insert(
+                "IsScreamingGoat".into(),
+                Tag::Byte(i8::from(m.goat_screaming)),
+            );
+            c.insert("HasLeftHorn".into(), Tag::Byte(i8::from(m.goat_left_horn)));
+            c.insert(
+                "HasRightHorn".into(),
+                Tag::Byte(i8::from(m.goat_right_horn)),
+            );
+        }
         // `Fox.addAdditionalSaveData`: `Trusted`, `Sleeping`, `Type`,
         // `Sitting`, `Crouching`.
         Species::Fox => {
@@ -7727,6 +7803,11 @@ pub(super) fn mob_from_nbt(
     }
     if species == Species::Ocelot {
         m.ocelot_trusting = byte("Trusting").is_some_and(|b| b != 0);
+    }
+    if species == Species::Goat {
+        m.goat_screaming = byte("IsScreamingGoat").is_some_and(|b| b != 0);
+        m.goat_left_horn = byte("HasLeftHorn").is_none_or(|b| b != 0);
+        m.goat_right_horn = byte("HasRightHorn").is_none_or(|b| b != 0);
     }
     if species == Species::Fox {
         if let Some(Tag::String(kind)) = c.get("Type") {
@@ -10497,6 +10578,22 @@ mod tests {
                 (19, play::Meta::Byte(18)),
                 (20, play::Meta::OptUuid(Some(7))),
             ]
+        );
+    }
+
+    #[test]
+    fn goat_screaming_and_horns_are_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Goat, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.goat_screaming = true;
+        m.goat_left_horn = false;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![(18, play::Meta::Bool(true)), (19, play::Meta::Bool(false)),]
         );
     }
 

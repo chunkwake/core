@@ -424,6 +424,7 @@ pub enum Species {
     Armadillo,
     Ocelot,
     Fox,
+    Goat,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -496,7 +497,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 69] = [
+const BUILTIN: [SpeciesInfo; 70] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1484,6 +1485,24 @@ const BUILTIN: [SpeciesInfo; 69] = [
             "minecraft:entities/fox",
         )
     },
+    // `Goat`: 10 HP, 0.9x1.3, eats wheat, rams nearby living entities.
+    SpeciesInfo {
+        size: (0.9, 1.3),
+        eye_height: 1.105,
+        max_health: 10.0,
+        speed: 0.2,
+        follow_range: 16.0,
+        attack_damage: 2.0,
+        safe_fall: 10.0,
+        panic_speed: 2.0,
+        tempt_speed: 1.25,
+        follow_parent_speed: 1.25,
+        ..base(
+            "minecraft:goat",
+            "minecraft:entity.goat",
+            "minecraft:entities/goat",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1523,7 +1542,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 69] = [
+    pub const ALL: [Species; 70] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1593,6 +1612,7 @@ impl Species {
         Species::Armadillo,
         Species::Ocelot,
         Species::Fox,
+        Species::Goat,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1675,6 +1695,7 @@ impl Species {
                 | Species::Armadillo
                 | Species::Ocelot
                 | Species::Fox
+                | Species::Goat
         )
     }
 
@@ -1777,6 +1798,7 @@ impl Species {
             Species::Armadillo => item == "spider_eye",
             Species::Ocelot => matches!(item, "cod" | "salmon"),
             Species::Fox => matches!(item, "sweet_berries" | "glow_berries"),
+            Species::Goat => item == "wheat",
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -2050,6 +2072,10 @@ pub struct Mob {
     pub fox_flags: u8,
     /// `Fox.DATA_TRUSTED_ID_0/1`: игроки, которых лиса не боится.
     pub fox_trusted: [Option<u128>; 2],
+    /// `Goat.DATA_IS_SCREAMING_GOAT`/`DATA_HAS_LEFT_HORN`/`DATA_HAS_RIGHT_HORN`.
+    pub goat_screaming: bool,
+    pub goat_left_horn: bool,
+    pub goat_right_horn: bool,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2241,6 +2267,9 @@ impl Mob {
             fox_variant: FOX_RED,
             fox_flags: 0,
             fox_trusted: [None, None],
+            goat_screaming: false,
+            goat_left_horn: true,
+            goat_right_horn: true,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -4166,6 +4195,11 @@ pub fn piglin_brute_target(species: Species) -> bool {
     )
 }
 
+/// `GoatAi.RAM_TARGET_CONDITIONS`: всё живое, кроме коз.
+pub fn goat_ram_target(species: Species) -> bool {
+    species != Species::Goat
+}
+
 /// `Fox.STALKABLE_PREY` + `fishTargetGoal`.
 pub fn fox_prey(species: Species) -> bool {
     matches!(
@@ -5101,6 +5135,8 @@ mod tests {
         assert!(Species::Fox.is_food("minecraft:sweet_berries"));
         assert!(Species::Fox.is_food("minecraft:glow_berries"));
         assert!(!Species::Fox.is_food("minecraft:cod"));
+        assert!(Species::Goat.is_food("minecraft:wheat"));
+        assert!(!Species::Goat.is_food("minecraft:sweet_berries"));
     }
 
     #[test]

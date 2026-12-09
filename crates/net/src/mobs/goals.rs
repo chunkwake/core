@@ -78,6 +78,8 @@ pub enum Out {
     ArmadilloSound(&'static str),
     /// `Armadillo.customServerAiStep`: сброс `armadillo_scute`.
     ArmadilloScute,
+    /// `GoatAi`: звук подготовки/удара тарана.
+    GoatSound(&'static str),
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.
@@ -303,6 +305,13 @@ pub enum Goal {
         target: Option<u128>,
         attack_time: i32,
     },
+    /// `GoatAi` RAM: подготовка и таран ближайшего живого.
+    GoatRam {
+        cooldown: i32,
+        target: Option<u128>,
+        prepare: i32,
+        ram: i32,
+    },
     /// `LeapAtTargetGoal`.
     Leap { y: f64, target: Option<u128> },
     /// `CubeMobFloatGoal`: всплывать прыжками.
@@ -496,7 +505,7 @@ impl Goal {
             Goal::BreakDoor(_) => 0,
             Goal::NearestPlayer { .. } | Goal::HurtBy { .. } | Goal::NearestPrey { .. } => TARGET,
             Goal::Swell { .. } | Goal::FleeSun { .. } | Goal::AvoidPlayer { .. } => MOVE,
-            Goal::OcelotAttack { .. } => MOVE | LOOK,
+            Goal::OcelotAttack { .. } | Goal::GoatRam { .. } => MOVE | LOOK,
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
             Goal::RestrictSun => 0,
@@ -513,6 +522,7 @@ impl Goal {
                 | Goal::LookAround { .. }
                 | Goal::Melee(_)
                 | Goal::OcelotAttack { .. }
+                | Goal::GoatRam { .. }
                 | Goal::Swell { .. }
                 | Goal::RangedBow(_)
                 | Goal::RangedCrossbow(_)
@@ -892,6 +902,15 @@ fn combat_ok(m: &Mob, c: &Ctx, p: &Prey, range: f64, see: bool) -> bool {
     dist2(p.pos, m.pos) <= range.max(2.0) * range.max(2.0) && (!see || c.sees(m, p))
 }
 
+/// `GoatAi.TIME_BETWEEN_RAMS` / `TIME_BETWEEN_RAMS_SCREAMER`.
+fn goat_ram_cooldown(m: &Mob, c: &mut Ctx) -> i32 {
+    if m.goat_screaming {
+        100 + c.next_int(201)
+    } else {
+        600 + c.next_int(5401)
+    }
+}
+
 /// `TargetGoal.canContinueToUse`.
 fn target_continue(tg: &mut TargetState, must_see: bool, m: &mut Mob, c: &mut Ctx) -> bool {
     let Some(uuid) = m.target.or(tg.target_mob) else {
@@ -1181,6 +1200,35 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         // `OcelotAttackGoal.canUse`: цель уже выбрана.
         Goal::OcelotAttack { .. } => m.target.is_some(),
+        // `GoatAi`: кулдаун 600–6000 (крикун 100–300), затем подготовка
+        // 20 тиков и таран в радиусе 7 блоков.
+        Goal::GoatRam {
+            cooldown,
+            target,
+            prepare,
+            ram,
+        } => {
+            if *cooldown < 0 {
+                *cooldown = goat_ram_cooldown(m, c);
+            }
+            if *cooldown > 0 {
+                *cooldown -= 1;
+                return false;
+            }
+            let eye = m.eye();
+            let Some(p) =
+                c.s.prey
+                    .iter()
+                    .filter(|p| combat_ok(m, c, p, 7.0, true))
+                    .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
+            else {
+                return false;
+            };
+            *target = Some(p.uuid);
+            *prepare = 20;
+            *ram = 0;
+            true
+        }
         // `NearestAttackableTargetGoal` оцелота: `mustSee = false`.
         Goal::NearestPrey { interval, tg } => {
             if *interval > 0 && c.next_int(*interval) != 0 {
@@ -1256,6 +1304,17 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 .and_then(|t| c.prey(t))
                 .is_some_and(|p| dist2(m.pos, p.pos) <= 225.0)
                 && (!m.nav.is_done() || m.target.is_some())
+        }
+        Goal::GoatRam {
+            target,
+            prepare,
+            ram,
+            ..
+        } => {
+            target
+                .and_then(|t| c.prey(t))
+                .is_some_and(|p| dist2(m.pos, p.pos) <= 256.0)
+                && (*prepare > 0 || *ram < 60)
         }
         Goal::RangedBow(_) => m.target.is_some() || !m.nav.is_done(),
         Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
@@ -1336,6 +1395,14 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::OcelotAttack { target, .. } => {
             *target = m.target;
+        }
+        Goal::GoatRam { .. } => {
+            m.nav.stop();
+            m.out.push(Out::GoatSound(if m.goat_screaming {
+                "minecraft:entity.goat.screaming.prepare_ram"
+            } else {
+                "minecraft:entity.goat.prepare_ram"
+            }));
         }
         Goal::HurtBy {
             alert,
@@ -1427,6 +1494,15 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::OcelotAttack { target, .. } => {
             *target = None;
+            m.nav.stop();
+        }
+        Goal::GoatRam {
+            cooldown, target, ..
+        } => {
+            *target = None;
+            if *cooldown <= 0 {
+                *cooldown = goat_ram_cooldown(m, c);
+            }
             m.nav.stop();
         }
         Goal::Swell { target } => *target = None,
@@ -1597,6 +1673,43 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
             *attack_time = 20;
             m.strike = Some(p.uuid);
+        }
+        Goal::GoatRam {
+            cooldown,
+            target,
+            prepare,
+            ram,
+        } => {
+            let Some(p) = target.and_then(|t| c.prey(t)) else {
+                *target = None;
+                return;
+            };
+            m.look_ctl.set(p.eye(), 30.0, 30.0);
+            if *prepare > 0 {
+                *prepare -= 1;
+                return;
+            }
+            *ram += 1;
+            if super::in_reach(m, &p) {
+                m.strike = Some(p.uuid);
+                m.out.push(Out::GoatSound(if m.goat_screaming {
+                    "minecraft:entity.goat.screaming.ram_impact"
+                } else {
+                    "minecraft:entity.goat.ram_impact"
+                }));
+                *cooldown = goat_ram_cooldown(m, c);
+                *target = None;
+                m.nav.stop();
+                return;
+            }
+            if *ram >= 60 {
+                *cooldown = goat_ram_cooldown(m, c);
+                *target = None;
+                m.nav.stop();
+                return;
+            }
+            let speed = if m.is_baby() { 1.0 } else { 2.5 };
+            move_to(m, c, p.pos, 1, speed);
         }
         Goal::Melee(g) => melee_tick(g, m, c),
         Goal::Swell { target } => {
@@ -2637,6 +2750,82 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 )]),
             );
         }
+        // `GoatAi`: паника 2.0, размножение 1.0, приманка 1.1, таран
+        // (600–6000 тиков, крикун 100–300), родитель 1.25, прогулка 1.0,
+        // взгляд на игрока 6. Длинный прыжок пока не сделан.
+        Species::Goat => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (
+                        1,
+                        Goal::Panic {
+                            speed: info.panic_speed,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        1,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::Tempt {
+                            speed: info.tempt_speed,
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::GoatRam {
+                            cooldown: -1,
+                            target: None,
+                            prepare: 0,
+                            ram: 0,
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::FollowParent {
+                            speed: info.follow_parent_speed,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 120,
+                            avoid_water: true,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        5,
+                        Goal::LookAtPlayer {
+                            range: 6.0,
+                            at: None,
+                            time: 0,
+                        },
+                    ),
+                    (
+                        6,
+                        Goal::LookAround {
+                            rel: [0.0; 2],
+                            time: 0,
+                        },
+                    ),
+                ]),
+                Selector::default(),
+            );
+        }
         // `PolarBear`: нейтрален; чужая цель — только обидчик (за детёныша
         // берётся в `server_ai_step`), бьёт `MeleeAttackGoal`.
         Species::PolarBear => {
@@ -2744,6 +2933,7 @@ mod tests {
                             Goal::AvoidPlayer { .. } => "avoid_player",
                             Goal::NearestPrey { .. } => "nearest_prey",
                             Goal::OcelotAttack { .. } => "ocelot_attack",
+                            Goal::GoatRam { .. } => "goat_ram",
                             Goal::Leap { .. } => "leap",
                             Goal::CubeFloat => "cube_float",
                             Goal::CubeAttack { .. } => "cube_attack",
@@ -2821,6 +3011,20 @@ mod tests {
                 (10, "leap"),
                 (11, "stroll"),
                 (12, "look")
+            ]
+        );
+        assert_eq!(
+            pri(Species::Goat),
+            [
+                (0, "float"),
+                (1, "panic"),
+                (1, "breed"),
+                (2, "tempt"),
+                (2, "goat_ram"),
+                (3, "follow"),
+                (4, "stroll"),
+                (5, "look"),
+                (6, "around")
             ]
         );
         assert_eq!(
