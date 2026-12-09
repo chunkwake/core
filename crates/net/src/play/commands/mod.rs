@@ -16,6 +16,7 @@ pub mod args;
 pub mod attribute;
 pub mod chat;
 pub mod data;
+pub mod datapack;
 pub mod dialog;
 pub mod dispatch;
 pub mod entity;

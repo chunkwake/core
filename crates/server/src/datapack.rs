@@ -69,6 +69,19 @@ fn pack_paths(dir: &Path) -> Result<Vec<PathBuf>, String> {
         }
     }
     packs.sort();
+    // `/datapack disable` пишет список включённых паков; без файла включены все.
+    if let Ok(text) = fs::read_to_string(dir.join(".chunkwake-enabled.json"))
+        && let Ok(names) = serde_json::from_str::<Vec<String>>(&text)
+    {
+        packs.retain(|p| {
+            let name = if p.is_dir() {
+                p.file_name().and_then(|n| n.to_str())
+            } else {
+                p.file_stem().and_then(|n| n.to_str())
+            };
+            name.is_some_and(|n| names.iter().any(|e| e == n))
+        });
+    }
     Ok(packs)
 }
 

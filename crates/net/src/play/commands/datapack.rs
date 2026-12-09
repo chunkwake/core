@@ -1,0 +1,256 @@
+//! `/datapack list|enable|disable|create`.
+//!
+//! Включённые паки хранятся в `<world>/datapacks/.chunkwake-enabled.json`;
+//! серверный загрузчик читает этот файл при старте. Список и создание пака
+//! работают сразу.
+
+use super::Context;
+use super::dispatch::{Call, Outcome, Spec};
+use super::entity::usage;
+use super::registry::{OWNERS, greedy, word};
+use serde_json::json;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const ENABLED_FILE: &str = ".chunkwake-enabled.json";
+
+fn datapacks_dir(ctx: &Context<'_>) -> Option<PathBuf> {
+    ctx.plan.world_dir.as_ref().map(|d| d.join("datapacks"))
+}
+
+fn pack_name(path: &Path) -> Option<String> {
+    if path.is_dir() {
+        path.file_name()?.to_str().map(str::to_owned)
+    } else if path.extension().is_some_and(|e| e == "zip") {
+        path.file_stem()?.to_str().map(str::to_owned)
+    } else {
+        None
+    }
+}
+
+fn packs(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ok = path.is_dir() && path.join("pack.mcmeta").is_file()
+            || path.extension().is_some_and(|e| e == "zip");
+        if ok && let Some(name) = pack_name(&path) {
+            out.push((name, path));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn enabled_path(dir: &Path) -> PathBuf {
+    dir.join(ENABLED_FILE)
+}
+
+fn read_enabled(dir: &Path, all: &[(String, PathBuf)]) -> Vec<String> {
+    match fs::read_to_string(enabled_path(dir)) {
+        Ok(text) => serde_json::from_str::<Vec<String>>(&text).unwrap_or_default(),
+        Err(_) => all.iter().map(|(n, _)| n.clone()).collect(),
+    }
+}
+
+fn write_enabled(dir: &Path, names: &[String]) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let text = serde_json::to_vec_pretty(names).unwrap_or_else(|_| b"[]".to_vec());
+    fs::write(enabled_path(dir), text)
+}
+
+fn list_text(ctx: &Context<'_>, available: bool) -> String {
+    let Some(dir) = datapacks_dir(ctx) else {
+        return "[vanilla]".into();
+    };
+    let all = packs(&dir);
+    let enabled = read_enabled(&dir, &all);
+    let mut names = vec!["vanilla".to_owned()];
+    for (name, _) in &all {
+        if available || enabled.contains(name) {
+            names.push(format!("file/{name}"));
+        }
+    }
+    format!(
+        "There are {} data packs: [{}]",
+        names.len(),
+        names.join(", ")
+    )
+}
+
+/// `/datapack list [available|enabled]`.
+pub(super) fn list(ctx: &Context<'_>, _call: &Call<'_>) -> Outcome {
+    Outcome::Feedback(json!({"text": list_text(ctx, true)}))
+}
+
+pub(super) fn list_available(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
+    list(ctx, call)
+}
+
+pub(super) fn list_enabled(ctx: &Context<'_>, _call: &Call<'_>) -> Outcome {
+    Outcome::Feedback(json!({"text": list_text(ctx, false)}))
+}
+
+fn edit_enabled(ctx: &Context<'_>, name: &str, enable: bool) -> Result<(), String> {
+    let Some(dir) = datapacks_dir(ctx) else {
+        return Err("world directory is unavailable".into());
+    };
+    let all = packs(&dir);
+    let mut enabled = read_enabled(&dir, &all);
+    let known = all.iter().any(|(n, _)| n == name);
+    if !known {
+        return Err(format!("unknown data pack {name}"));
+    }
+    if enable {
+        if !enabled.iter().any(|n| n == name) {
+            enabled.push(name.to_owned());
+        }
+    } else {
+        enabled.retain(|n| n != name);
+    }
+    write_enabled(&dir, &enabled).map_err(|e| e.to_string())
+}
+
+pub(super) fn enable(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
+    let mut input = call.t();
+    let Some(name) = input.word() else {
+        return usage("/datapack enable <name>");
+    };
+    let name = name.strip_prefix("file/").unwrap_or(name);
+    match edit_enabled(ctx, name, true) {
+        Ok(()) => Outcome::Feedback(json!({"text": format!("Enabled data pack {name}")})),
+        Err(e) => Outcome::Feedback(json!({"text": e})),
+    }
+}
+
+pub(super) fn disable(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
+    let mut input = call.t();
+    let Some(name) = input.word() else {
+        return usage("/datapack disable <name>");
+    };
+    let name = name.strip_prefix("file/").unwrap_or(name);
+    if name == "vanilla" {
+        return Outcome::Feedback(json!({"text": "The vanilla data pack cannot be disabled"}));
+    }
+    match edit_enabled(ctx, name, false) {
+        Ok(()) => Outcome::Feedback(json!({"text": format!("Disabled data pack {name}")})),
+        Err(e) => Outcome::Feedback(json!({"text": e})),
+    }
+}
+
+pub(super) fn create(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
+    let mut input = call.t();
+    let Some(id) = input.word() else {
+        return usage("/datapack create <id> <description>");
+    };
+    let description = input.greedy();
+    if description.is_empty() {
+        return usage("/datapack create <id> <description>");
+    }
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
+    {
+        return Outcome::Feedback(json!({"text": "Invalid data pack id"}));
+    }
+    let Some(dir) = datapacks_dir(ctx) else {
+        return Outcome::Feedback(json!({"text": "world directory is unavailable"}));
+    };
+    let pack = dir.join(id);
+    if pack.exists() {
+        return Outcome::Feedback(json!({"text": format!("Data pack {id} already exists")}));
+    }
+    let meta = json!({
+        "pack": {
+            "description": {"text": description},
+            "min_format": 121,
+            "max_format": 121
+        }
+    });
+    let result = (|| -> std::io::Result<()> {
+        fs::create_dir_all(pack.join("data"))?;
+        fs::write(
+            pack.join("pack.mcmeta"),
+            serde_json::to_vec_pretty(&meta).unwrap_or_default(),
+        )
+    })();
+    match result {
+        Ok(()) => Outcome::Feedback(json!({"text": format!("Created data pack {id}")})),
+        Err(e) => Outcome::Feedback(json!({"text": e.to_string()})),
+    }
+}
+
+pub(super) fn specs() -> Vec<Spec> {
+    vec![
+        Spec::group(
+            "datapack",
+            OWNERS,
+            vec![
+                Spec::group(
+                    "list",
+                    OWNERS,
+                    vec![
+                        Spec::literal_leaf("available", OWNERS, list_available),
+                        Spec::literal_leaf("enabled", OWNERS, list_enabled),
+                    ],
+                )
+                .with_handler(list),
+                Spec::group(
+                    "enable",
+                    OWNERS,
+                    vec![Spec::arg_leaf("name", OWNERS, word(), enable)],
+                )
+                .with_handler(enable),
+                Spec::group(
+                    "disable",
+                    OWNERS,
+                    vec![Spec::arg_leaf("name", OWNERS, word(), disable)],
+                )
+                .with_handler(disable),
+                Spec::group(
+                    "create",
+                    OWNERS,
+                    vec![
+                        Spec::arg_leaf("id", OWNERS, word(), create).with_children(vec![
+                            Spec::arg_leaf("description", OWNERS, greedy(), create),
+                        ]),
+                    ],
+                )
+                .with_handler(create),
+            ],
+        )
+        .with_handler(list),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packs_and_enabled_file_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "chunkwake-datapack-test-{}-{}",
+            std::process::id(),
+            std::line!()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("a")).unwrap();
+        fs::write(dir.join("a").join("pack.mcmeta"), "{}").unwrap();
+        fs::create_dir_all(dir.join("b")).unwrap();
+        fs::write(dir.join("b").join("pack.mcmeta"), "{}").unwrap();
+        fs::write(dir.join("ignore.txt"), "").unwrap();
+        let all = packs(&dir);
+        assert_eq!(
+            all.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert_eq!(read_enabled(&dir, &all), ["a", "b"]);
+        write_enabled(&dir, &["b".to_owned()]).unwrap();
+        assert_eq!(read_enabled(&dir, &all), ["b"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

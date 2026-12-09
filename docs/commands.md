@@ -116,7 +116,7 @@
 [`commands_parity.rs`](../crates/net/tests/commands_parity.rs) сверяет дерево с
 ванильным 26.3 и падает, если список ниже разойдётся с кодом.
 
-`compute`, `datapack`,
+`compute`,
 `fetchprofile`, `jfr`,
 `test`.
 

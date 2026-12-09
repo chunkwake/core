@@ -9,8 +9,8 @@
 
 use super::dispatch::{Handler, Spec};
 use super::{
-    admin, advancement, attribute, chat, data, dialog, entity, execute, extra, function, item_cmd,
-    living, loot_cmd, meta, particle, place_cmd, recipe, ret, schedule, scoreboard,
+    admin, advancement, attribute, chat, data, datapack, dialog, entity, execute, extra, function,
+    item_cmd, living, loot_cmd, meta, particle, place_cmd, recipe, ret, schedule, scoreboard,
     team as team_cmd, waypoint, world,
 };
 use chunkwake_protocol::text::Parser;
@@ -249,6 +249,7 @@ pub fn commands() -> Vec<Spec> {
     out.extend(scoreboard::specs());
     out.extend(team_cmd::specs());
     out.extend(data::specs());
+    out.extend(datapack::specs());
     out.extend(execute::specs());
     out.extend(living::specs());
     out.extend(extra::specs());
@@ -292,6 +293,9 @@ mod tests {
             "say hello",
             "gamerule doMobSpawning false",
             "tp @s 1 2 3",
+            "datapack list",
+            "datapack enable pack",
+            "datapack create probe description",
         ] {
             assert!(
                 tree().parse(line).is_some(),
@@ -321,6 +325,7 @@ mod tests {
             ("tick", ADMINS),
             ("debug", ADMINS),
             ("setidletimeout", ADMINS),
+            ("datapack", OWNERS),
             ("stop", OWNERS),
             ("save-all", OWNERS),
             ("perf", OWNERS),
