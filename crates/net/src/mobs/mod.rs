@@ -241,6 +241,15 @@ pub fn fox_variant_from_name(name: &str) -> u8 {
     if name == "snow" { FOX_SNOW } else { FOX_RED }
 }
 
+/// `Sniffer.State`: `IDLING`..`RISING`.
+pub const SNIFFER_IDLING: u8 = 0;
+pub const SNIFFER_FEELING_HAPPY: u8 = 1;
+pub const SNIFFER_SCENTING: u8 = 2;
+pub const SNIFFER_SNIFFING: u8 = 3;
+pub const SNIFFER_SEARCHING: u8 = 4;
+pub const SNIFFER_DIGGING: u8 = 5;
+pub const SNIFFER_RISING: u8 = 6;
+
 /// `FrogVariant`: `temperate`, `warm`, `cold`.
 pub const FROG_TEMPERATE: u8 = 0;
 pub const FROG_WARM: u8 = 1;
@@ -501,6 +510,7 @@ pub enum Species {
     Goat,
     Panda,
     Frog,
+    Sniffer,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -573,7 +583,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 72] = [
+const BUILTIN: [SpeciesInfo; 73] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1616,6 +1626,23 @@ const BUILTIN: [SpeciesInfo; 72] = [
             "minecraft:entities/frog",
         )
     },
+    // `Sniffer`: 14 HP, 1.9x1.75, digs ancient seeds.
+    SpeciesInfo {
+        size: (1.9, 1.75),
+        eye_height: 1.05,
+        max_health: 14.0,
+        speed: 0.1,
+        follow_range: 16.0,
+        safe_fall: 3.0,
+        panic_speed: 1.0,
+        tempt_speed: 1.0,
+        follow_parent_speed: 1.25,
+        ..base(
+            "minecraft:sniffer",
+            "minecraft:entity.sniffer",
+            "minecraft:entities/sniffer",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -1655,7 +1682,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 72] = [
+    pub const ALL: [Species; 73] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -1728,6 +1755,7 @@ impl Species {
         Species::Goat,
         Species::Panda,
         Species::Frog,
+        Species::Sniffer,
     ];
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
@@ -1813,6 +1841,7 @@ impl Species {
                 | Species::Goat
                 | Species::Panda
                 | Species::Frog
+                | Species::Sniffer
         )
     }
 
@@ -1918,6 +1947,7 @@ impl Species {
             Species::Goat => item == "wheat",
             Species::Panda => item == "bamboo",
             Species::Frog => item == "slime_ball",
+            Species::Sniffer => item == "torchflower_seeds",
             Species::Chicken => matches!(
                 item,
                 "wheat_seeds"
@@ -2205,6 +2235,9 @@ pub struct Mob {
     /// `Frog.DATA_VARIANT_ID` и `DATA_TONGUE_TARGET_ID` (-1 — нет цели).
     pub frog_variant: u8,
     pub frog_tongue_target: i32,
+    /// `Sniffer.DATA_STATE`/`DATA_DROP_SEED_AT_TICK`.
+    pub sniffer_state: u8,
+    pub sniffer_seed_tick: i32,
     /// `Guardian.GuardianAttackGoal`: тики луча и синхронизированная цель.
     pub guardian_attack_time: i32,
     pub guardian_beam: bool,
@@ -2407,6 +2440,8 @@ impl Mob {
             panda_eat: 0,
             frog_variant: FROG_TEMPERATE,
             frog_tongue_target: -1,
+            sniffer_state: SNIFFER_IDLING,
+            sniffer_seed_tick: 0,
             guardian_attack_time: -10,
             guardian_beam: false,
             guardian_target_id: 0,
@@ -5313,6 +5348,8 @@ mod tests {
         assert!(!Species::Panda.is_food("minecraft:wheat"));
         assert!(Species::Frog.is_food("minecraft:slime_ball"));
         assert!(!Species::Frog.is_food("minecraft:bamboo"));
+        assert!(Species::Sniffer.is_food("minecraft:torchflower_seeds"));
+        assert!(!Species::Sniffer.is_food("minecraft:slime_ball"));
     }
 
     #[test]

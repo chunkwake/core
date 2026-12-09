@@ -166,6 +166,9 @@ struct MobMeta {
     /// `Frog`: вариант и цель языка.
     frog_variant: u8,
     frog_tongue_target: i32,
+    /// `Sniffer`: состояние и тик дропа семени.
+    sniffer_state: u8,
+    sniffer_seed_tick: i32,
 }
 
 impl Default for MobMeta {
@@ -214,6 +217,8 @@ impl Default for MobMeta {
             panda_flags: 0,
             frog_variant: crate::mobs::FROG_TEMPERATE,
             frog_tongue_target: -1,
+            sniffer_state: crate::mobs::SNIFFER_IDLING,
+            sniffer_seed_tick: 0,
         }
     }
 }
@@ -263,6 +268,8 @@ impl MobMeta {
             panda_flags: m.panda_flags,
             frog_variant: m.frog_variant,
             frog_tongue_target: m.frog_tongue_target,
+            sniffer_state: m.sniffer_state,
+            sniffer_seed_tick: m.sniffer_seed_tick,
         }
     }
 
@@ -436,6 +443,15 @@ impl MobMeta {
                             (self.frog_tongue_target >= 0).then_some(self.frog_tongue_target),
                         ),
                     ));
+                }
+            }
+            // `Sniffer`: 18 — состояние (SNIFFER_STATE/35), 19 — тик семени.
+            Species::Sniffer => {
+                if old.is_none_or(|m| m.sniffer_state != self.sniffer_state) {
+                    out.push((18, Meta::SnifferState(self.sniffer_state)));
+                }
+                if old.is_none_or(|m| m.sniffer_seed_tick != self.sniffer_seed_tick) {
+                    out.push((19, Meta::Int(self.sniffer_seed_tick)));
                 }
             }
             // `Creaking.CAN_MOVE` (16) и `IS_ACTIVE` (17).
@@ -7208,6 +7224,37 @@ impl PlayPlan {
                         e.mob.frog_tongue_target = target.unwrap_or(-1);
                     }
                 }
+                Out::SnifferDig => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        let name = if rand::random::<bool>() {
+                            "minecraft:torchflower_seeds"
+                        } else {
+                            "minecraft:pitcher_pod"
+                        };
+                        if let Some(item) = self.item_id(name) {
+                            let vel = [
+                                (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                                0.15,
+                                (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                            ];
+                            self.drop_item(
+                                [pos[0], pos[1] + 0.5, pos[2]],
+                                vel,
+                                Stack::new(item, 1),
+                                items::BLOCK_DELAY,
+                            );
+                        }
+                        self.play_sound(
+                            None,
+                            "minecraft:entity.sniffer.drop_seed",
+                            crate::sounds::NEUTRAL,
+                            pos,
+                            1.0,
+                            1.0,
+                        );
+                    }
+                }
                 Out::ArmadilloScute => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos
@@ -10831,6 +10878,25 @@ mod tests {
             vec![
                 (18, play::Meta::FrogVariant(crate::mobs::FROG_WARM)),
                 (19, play::Meta::OptInt(Some(42))),
+            ]
+        );
+    }
+
+    #[test]
+    fn sniffer_state_and_seed_tick_are_synced() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::Sniffer, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.sniffer_state = crate::mobs::SNIFFER_DIGGING;
+        m.sniffer_seed_tick = 321;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
+            vec![
+                (18, play::Meta::SnifferState(crate::mobs::SNIFFER_DIGGING)),
+                (19, play::Meta::Int(321)),
             ]
         );
     }

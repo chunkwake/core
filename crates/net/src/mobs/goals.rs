@@ -82,6 +82,8 @@ pub enum Out {
     GoatSound(&'static str),
     /// `Frog.DATA_TONGUE_TARGET_ID`: цель языка (UUID) или сброс.
     FrogTongue(Option<u128>),
+    /// `Sniffer.dropSeed`: древнее семя из `sniffer_digging`.
+    SnifferDig,
     /// `Guardian.setActiveAttackTarget`: включить/выключить луч (`DATA_ID_ATTACK_TARGET`).
     GuardianTarget { target: Option<u128> },
     /// `GuardianAttackGoal`: урон луча после `ATTACK_TIME`.
@@ -318,6 +320,8 @@ pub enum Goal {
     PandaIdle { action: u8, time: i32 },
     /// `Frog`: язык по мелкому слизню/магмовому кубу.
     FrogTongue { target: Option<u128>, time: i32 },
+    /// `SnifferAi`: поиск и выкапывание древних семян.
+    SnifferDig { cooldown: i32, phase: u8, time: i32 },
     /// `LeapAtTargetGoal`.
     Leap { y: f64, target: Option<u128> },
     /// `CubeMobFloatGoal`: всплывать прыжками.
@@ -514,7 +518,8 @@ impl Goal {
             Goal::OcelotAttack { .. }
             | Goal::GoatRam { .. }
             | Goal::PandaIdle { .. }
-            | Goal::FrogTongue { .. } => MOVE | LOOK,
+            | Goal::FrogTongue { .. }
+            | Goal::SnifferDig { .. } => MOVE | LOOK,
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
             Goal::RestrictSun => 0,
@@ -534,6 +539,7 @@ impl Goal {
                 | Goal::GoatRam { .. }
                 | Goal::PandaIdle { .. }
                 | Goal::FrogTongue { .. }
+                | Goal::SnifferDig { .. }
                 | Goal::Swell { .. }
                 | Goal::RangedBow(_)
                 | Goal::RangedCrossbow(_)
@@ -1292,6 +1298,31 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *time = 0;
             true
         }
+        // `Sniffer.canDig`: взрослый, на земле, не в воде, без паники.
+        Goal::SnifferDig {
+            cooldown,
+            phase,
+            time,
+        } => {
+            if *cooldown < 0 {
+                *cooldown = 100 + c.next_int(201);
+            }
+            if *cooldown > 0 {
+                *cooldown -= 1;
+                return false;
+            }
+            if m.is_baby()
+                || m.target.is_some()
+                || m.love > 0
+                || !m.on_ground
+                || super::in_water(m, c.w)
+            {
+                return false;
+            }
+            *phase = 0;
+            *time = 0;
+            true
+        }
         Goal::CubeFloat => super::in_liquid(m, c.w),
         Goal::CubeAttack { .. } => m.target.and_then(|t| c.prey(t)).is_some(),
         Goal::CubeRandomDir { .. } => {
@@ -1343,6 +1374,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         Goal::PandaIdle { time, .. } => *time > 0 && m.target.is_none(),
         Goal::FrogTongue { target, time } => target.and_then(|t| c.prey(t)).is_some() && *time < 10,
+        Goal::SnifferDig { phase, .. } => *phase < 5 && m.target.is_none(),
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::NearestPrey { tg, .. } => target_continue(tg, false, m, c),
@@ -1447,6 +1479,10 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *target = m.target;
         }
         Goal::FrogTongue { time, .. } => *time = 0,
+        Goal::SnifferDig { phase, .. } => {
+            *phase = 0;
+            m.sniffer_state = super::SNIFFER_SCENTING;
+        }
         Goal::PandaIdle { action, .. } => {
             m.nav.stop();
             match *action {
@@ -1560,6 +1596,13 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 m.out.push(Out::FrogTongue(None));
             }
             *target = None;
+        }
+        Goal::SnifferDig { cooldown, .. } => {
+            m.sniffer_state = super::SNIFFER_IDLING;
+            m.sniffer_seed_tick = 0;
+            if *cooldown <= 0 {
+                *cooldown = 100 + c.next_int(201);
+            }
         }
         Goal::PandaIdle { .. } => {
             m.set_panda_flag(super::PANDA_SITTING, false);
@@ -1743,6 +1786,41 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
             *attack_time = 20;
             m.strike = Some(p.uuid);
+        }
+        Goal::SnifferDig { phase, time, .. } => {
+            if *time > 0 {
+                *time -= 1;
+                return;
+            }
+            match *phase {
+                0 => {
+                    *phase = 1;
+                    m.sniffer_state = super::SNIFFER_SNIFFING;
+                    *time = 20;
+                }
+                1 => {
+                    *phase = 2;
+                    m.sniffer_state = super::SNIFFER_SEARCHING;
+                    *time = 20;
+                }
+                2 => {
+                    *phase = 3;
+                    m.sniffer_state = super::SNIFFER_DIGGING;
+                    m.sniffer_seed_tick = m.tick_count as i32 + 120;
+                    *time = 120;
+                }
+                3 => {
+                    m.out.push(Out::SnifferDig);
+                    *phase = 4;
+                    m.sniffer_state = super::SNIFFER_RISING;
+                    m.sniffer_seed_tick = 0;
+                    *time = 20;
+                }
+                _ => {
+                    *phase = 5;
+                    m.sniffer_state = super::SNIFFER_IDLING;
+                }
+            }
         }
         Goal::FrogTongue { target, time } => {
             let Some(p) = target.and_then(|t| c.prey(t)) else {
@@ -3052,6 +3130,81 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
+        // `SnifferAi`: паника, размножение и приманка torchflower seeds,
+        // выкапывание древних семян (SCENTING→SNIFFING→SEARCHING→DIGGING→
+        // RISING), родитель 1.25, прогулка 1.0, взгляд 6.
+        Species::Sniffer => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (
+                        1,
+                        Goal::Panic {
+                            speed: info.panic_speed,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        1,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::Tempt {
+                            speed: info.tempt_speed,
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::SnifferDig {
+                            cooldown: -1,
+                            phase: 0,
+                            time: 0,
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::FollowParent {
+                            speed: info.follow_parent_speed,
+                            parent: None,
+                            recalc: 0,
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::Stroll {
+                            speed: 1.0,
+                            interval: 120,
+                            avoid_water: true,
+                            swim: false,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        5,
+                        Goal::LookAtPlayer {
+                            range: 6.0,
+                            at: None,
+                            time: 0,
+                        },
+                    ),
+                    (
+                        6,
+                        Goal::LookAround {
+                            rel: [0.0; 2],
+                            time: 0,
+                        },
+                    ),
+                ]),
+                Selector::default(),
+            );
+        }
         // `PolarBear`: нейтрален; чужая цель — только обидчик (за детёныша
         // берётся в `server_ai_step`), бьёт `MeleeAttackGoal`.
         Species::PolarBear => {
@@ -3162,6 +3315,7 @@ mod tests {
                             Goal::GoatRam { .. } => "goat_ram",
                             Goal::PandaIdle { .. } => "panda_idle",
                             Goal::FrogTongue { .. } => "frog_tongue",
+                            Goal::SnifferDig { .. } => "sniffer_dig",
                             Goal::Leap { .. } => "leap",
                             Goal::CubeFloat => "cube_float",
                             Goal::CubeAttack { .. } => "cube_attack",
@@ -3280,6 +3434,20 @@ mod tests {
                 (2, "frog_tongue"),
                 (4, "follow"),
                 (5, "stroll"),
+                (6, "around")
+            ]
+        );
+        assert_eq!(
+            pri(Species::Sniffer),
+            [
+                (0, "float"),
+                (1, "panic"),
+                (1, "breed"),
+                (2, "tempt"),
+                (2, "sniffer_dig"),
+                (3, "follow"),
+                (4, "stroll"),
+                (5, "look"),
                 (6, "around")
             ]
         );

@@ -2076,8 +2076,10 @@ pub enum Meta {
     /// `EntityDataSerializers.OPTIONAL_LIVING_ENTITY_REFERENCE` (id 13):
     /// флаг и UUID цели.
     OptUuid(Option<u128>),
-    /// `EntityDataSerializers.FROG_VARIANT` (id 29): VarInt.
+    /// `EntityDataSerializers.FROG_VARIANT` (id 28): VarInt.
     FrogVariant(u8),
+    /// `EntityDataSerializers.SNIFFER_STATE` (id 35): VarInt.
+    SnifferState(u8),
     /// `EntityDataSerializers.OPTIONAL_UNSIGNED_INT` (id 19): 0 = нет,
     /// иначе значение + 1.
     OptInt(Option<i32>),
@@ -2167,7 +2169,10 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                 w.u8(*i).var_int(36).var_int(i32::from(*v));
             }
             Meta::FrogVariant(v) => {
-                w.u8(*i).var_int(29).var_int(i32::from(*v));
+                w.u8(*i).var_int(28).var_int(i32::from(*v));
+            }
+            Meta::SnifferState(v) => {
+                w.u8(*i).var_int(35).var_int(i32::from(*v));
             }
             Meta::OptInt(v) => {
                 w.u8(*i).var_int(19).var_int(match v {
@@ -2435,7 +2440,7 @@ mod copper_golem_meta_tests {
         assert_eq!(r.u8().unwrap(), 0xff);
     }
 
-    /// `Frog`: FROG_VARIANT (29) и OPTIONAL_UNSIGNED_INT (19).
+    /// `Frog`: FROG_VARIANT (28) и OPTIONAL_UNSIGNED_INT (19).
     #[test]
     fn frog_meta_serializers() {
         let packet = entity_meta(
@@ -2447,7 +2452,7 @@ mod copper_golem_meta_tests {
         assert_eq!(r.var_int().unwrap(), 0);
         assert_eq!(r.var_int().unwrap(), 5);
         assert_eq!(r.u8().unwrap(), 18);
-        assert_eq!(r.var_int().unwrap(), 29);
+        assert_eq!(r.var_int().unwrap(), 28);
         assert_eq!(r.var_int().unwrap(), 2);
         assert_eq!(r.u8().unwrap(), 19);
         assert_eq!(r.var_int().unwrap(), 19);
