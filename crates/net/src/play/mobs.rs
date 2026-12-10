@@ -8315,6 +8315,88 @@ impl PlayPlan {
                         );
                     }
                 }
+                // `Goat.dropHorn`: таран блока из `#minecraft:snaps_goat_horn`
+                // снимает рог и роняет `goat_horn` с инструментом.
+                Out::GoatHornBreak => {
+                    let data = self
+                        .sim()
+                        .mobs
+                        .lock()
+                        .unwrap()
+                        .get(&id)
+                        .map(|e| (e.mob.pos, e.mob.vel, e.mob.is_baby(), e.mob.goat_screaming));
+                    let Some((pos, vel, baby, screaming)) = data else {
+                        continue;
+                    };
+                    if baby {
+                        continue;
+                    }
+                    let len = (vel[0] * vel[0] + vel[2] * vel[2]).sqrt();
+                    if len < 1e-6 {
+                        continue;
+                    }
+                    let front = [
+                        (pos[0] + vel[0] / len).floor() as i32,
+                        pos[1].floor() as i32,
+                        (pos[2] + vel[2] / len).floor() as i32,
+                    ];
+                    let tag = self.survival.block_tags.get("minecraft:snaps_goat_horn");
+                    let snaps = |p: [i32; 3]| {
+                        self.block(p)
+                            .is_some_and(|s| tag.is_some_and(|t| t.contains(self.state_name(s))))
+                    };
+                    if !snaps(front) && !snaps([front[0], front[1] + 1, front[2]]) {
+                        continue;
+                    }
+                    let removed = {
+                        let mut mobs = self.sim().mobs.lock().unwrap();
+                        mobs.get_mut(&id)
+                            .is_some_and(|e| mb::goat_remove_horn(&mut e.mob))
+                    };
+                    if !removed {
+                        continue;
+                    }
+                    let names: &[&str] = if screaming {
+                        &mb::SCREAMING_GOAT_HORNS
+                    } else {
+                        &mb::REGULAR_GOAT_HORNS
+                    };
+                    let name = names[rand::random::<usize>() % names.len()];
+                    let Some(instrument) = chunkwake_protocol::components::instrument_id(name)
+                    else {
+                        continue;
+                    };
+                    let Some(item) = self.item_id("minecraft:goat_horn") else {
+                        continue;
+                    };
+                    let extra = chunkwake_protocol::components::intern(
+                        chunkwake_protocol::components::Extra {
+                            instrument: Some(instrument),
+                            ..Default::default()
+                        },
+                    );
+                    let stack = Stack {
+                        item,
+                        count: 1,
+                        damage: 0,
+                        extra,
+                    };
+                    let v = [
+                        (rand::random::<f64>() - rand::random::<f64>()) * 0.2,
+                        0.3 + rand::random::<f64>() * 0.4,
+                        (rand::random::<f64>() - rand::random::<f64>()) * 0.2,
+                    ];
+                    self.drop_item([pos[0], pos[1] + 0.5, pos[2]], v, stack, items::BLOCK_DELAY);
+                    self.play_sound(
+                        None,
+                        "minecraft:entity.goat.horn_break",
+                        crate::sounds::NEUTRAL,
+                        pos,
+                        1.0,
+                        1.0,
+                    );
+                    self.refresh_mob_meta(id);
+                }
                 Out::GuardianTarget { target } => {
                     self.mob_guardian_target(id, target.map(Uuid::from_u128))
                 }

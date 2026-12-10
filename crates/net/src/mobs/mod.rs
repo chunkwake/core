@@ -321,6 +321,45 @@ pub fn panda_gene_from_name(name: &str) -> u8 {
     }
 }
 
+/// `InstrumentTags.REGULAR_GOAT_HORNS`.
+pub const REGULAR_GOAT_HORNS: [&str; 4] = [
+    "minecraft:ponder_goat_horn",
+    "minecraft:sing_goat_horn",
+    "minecraft:seek_goat_horn",
+    "minecraft:feel_goat_horn",
+];
+
+/// `InstrumentTags.SCREAMING_GOAT_HORNS`.
+pub const SCREAMING_GOAT_HORNS: [&str; 4] = [
+    "minecraft:admire_goat_horn",
+    "minecraft:call_goat_horn",
+    "minecraft:yearn_goat_horn",
+    "minecraft:dream_goat_horn",
+];
+
+/// `Goat.dropHorn`: убирает один рог; `false` — рогов нет.
+pub fn goat_remove_horn(m: &mut Mob) -> bool {
+    match (m.goat_left_horn, m.goat_right_horn) {
+        (false, false) => false,
+        (true, false) => {
+            m.goat_left_horn = false;
+            true
+        }
+        (false, true) => {
+            m.goat_right_horn = false;
+            true
+        }
+        (true, true) => {
+            if rand::random::<bool>() {
+                m.goat_left_horn = false;
+            } else {
+                m.goat_right_horn = false;
+            }
+            true
+        }
+    }
+}
+
 /// `Goat.getBreedOffspring`: крик от случайно выбранного родителя или 2 %.
 pub fn goat_inherit_screaming(
     mother: bool,
@@ -6046,6 +6085,19 @@ mod tests {
         hurt(&mut m, 10.0, Source::default(), 0.0);
         // `(10 − 1) / 2 = 4.5`.
         assert!((m.health - 7.5).abs() < 1e-6, "{}", m.health);
+    }
+
+    #[test]
+    fn goat_horn_drop_removes_one_horn() {
+        let mut m = Mob::new(Species::Goat, [0.5, 64.0, 0.5], 1);
+        m.goat_left_horn = true;
+        m.goat_right_horn = false;
+        assert!(goat_remove_horn(&mut m));
+        assert!(!m.goat_left_horn);
+        assert!(!m.goat_right_horn);
+        assert!(!goat_remove_horn(&mut m));
+        assert_eq!(REGULAR_GOAT_HORNS[0], "minecraft:ponder_goat_horn");
+        assert_eq!(SCREAMING_GOAT_HORNS[0], "minecraft:admire_goat_horn");
     }
 
     #[test]

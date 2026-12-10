@@ -84,6 +84,8 @@ pub enum Out {
     PandaPreSneeze,
     /// `Panda.afterSneeze`: частица, звук, прыжки соседних панд, дроп слизи.
     PandaSneeze,
+    /// `Goat.dropHorn`: таран блока из `#minecraft:snaps_goat_horn`.
+    GoatHornBreak,
     /// `GoatAi`: звук подготовки/удара тарана.
     GoatSound(&'static str),
     /// `Frog.DATA_TONGUE_TARGET_ID`: цель языка (UUID) или сброс.
@@ -2494,6 +2496,8 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 } else {
                     "minecraft:entity.goat.ram_impact"
                 }));
+                // `RamTarget.hasRammedHornBreakingBlock` + `Goat.dropHorn`.
+                m.out.push(Out::GoatHornBreak);
                 *cooldown = goat_ram_cooldown(m, c);
                 *target = None;
                 m.nav.stop();
