@@ -2196,7 +2196,10 @@ impl PlayPlan {
                                 tempters: &food_by_species[species as usize][..],
                                 kin: if species.is_raider() {
                                     &patrollers[..]
-                                } else if monster && species != Species::Hoglin {
+                                } else if monster
+                                    && species != Species::Hoglin
+                                    && species != Species::Creeper
+                                {
                                     &[]
                                 } else {
                                     &kin[..]

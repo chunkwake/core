@@ -245,11 +245,15 @@ pub fn look_tick(m: &mut Mob) {
     }
 }
 
-/// Кого обходит `AvoidKin` (`AvoidEntityGoal` лисы).
+/// Кого обходит `AvoidKin` (`AvoidEntityGoal` лисы и крипера).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AvoidKind {
     Wolf,
     PolarBear,
+    /// `Creeper.registerGoals`: `AvoidEntityGoal<Cat>`.
+    Cat,
+    /// `Creeper.registerGoals`: `AvoidEntityGoal<Ocelot>`.
+    Ocelot,
 }
 
 /// Цель и её состояние.
@@ -1510,6 +1514,8 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             let species = match kind {
                 AvoidKind::Wolf => Species::Wolf,
                 AvoidKind::PolarBear => Species::PolarBear,
+                AvoidKind::Cat => Species::Cat,
+                AvoidKind::Ocelot => Species::Ocelot,
             };
             let range = *range;
             let Some(k) =
@@ -3308,12 +3314,35 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
-        // `AvoidEntityGoal` от кошек (3) пропущен: кошек нет.
         Species::Creeper => {
             return (
                 Selector::new(vec![
                     (1, Goal::Float),
                     (2, Goal::Swell { target: None }),
+                    // `Creeper.registerGoals`: `AvoidEntityGoal<Ocelot>` и
+                    // `<Cat>` в 6 блоках, спринт 1.0, шаг 1.2.
+                    (
+                        3,
+                        Goal::AvoidKin {
+                            walk: 1.0,
+                            sprint: 1.2,
+                            range: 6.0,
+                            kind: AvoidKind::Ocelot,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::AvoidKin {
+                            walk: 1.0,
+                            sprint: 1.2,
+                            range: 6.0,
+                            kind: AvoidKind::Cat,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
                     (4, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                     stroll_at(5, 0.8),
                     look(6, 8.0),
@@ -4463,6 +4492,8 @@ mod tests {
                             Goal::AvoidKin { kind, .. } => match kind {
                                 AvoidKind::Wolf => "avoid_wolf",
                                 AvoidKind::PolarBear => "avoid_polar_bear",
+                                AvoidKind::Cat => "avoid_cat",
+                                AvoidKind::Ocelot => "avoid_ocelot",
                             },
                             Goal::NearestPrey { .. } => "nearest_prey",
                             Goal::DefendTrusted { .. } => "defend_trusted",
@@ -4713,6 +4744,8 @@ mod tests {
             [
                 (1, "float"),
                 (2, "swell"),
+                (3, "avoid_ocelot"),
+                (3, "avoid_cat"),
                 (4, "melee"),
                 (5, "stroll"),
                 (6, "look"),
@@ -5061,6 +5094,68 @@ mod tests {
                 to: [0.0; 3],
             };
             assert_eq!(can_use(&mut g, &mut m, &mut c), !tamed);
+        }
+    }
+
+    #[test]
+    fn creeper_avoids_cat_and_ocelot() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: 0,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        for (kind, species) in [
+            (AvoidKind::Cat, Species::Cat),
+            (AvoidKind::Ocelot, Species::Ocelot),
+        ] {
+            let mut m = Mob::new(Species::Creeper, [0.5, 64.0, 0.5], 1);
+            let kin = [Kin {
+                id: 2,
+                species,
+                pos: [3.5, 64.0, 0.5],
+                age: 0,
+                in_love: false,
+                panicking: false,
+                tamed: false,
+            }];
+            let mut rnd = || 0.25;
+            let mut s = Senses {
+                players: &[],
+                rand: &mut rnd,
+                prey: &[],
+                tempters: &[],
+                kin: &kin,
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+                items: &[],
+                trusted_hurts: &[],
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            let mut g = Goal::AvoidKin {
+                walk: 1.0,
+                sprint: 1.2,
+                range: 6.0,
+                kind,
+                from: [0.0; 3],
+                to: [0.0; 3],
+            };
+            assert!(
+                can_use(&mut g, &mut m, &mut c),
+                "{kind:?} не испугал крипера"
+            );
         }
     }
 
