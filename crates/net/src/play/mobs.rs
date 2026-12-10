@@ -1529,11 +1529,12 @@ impl PlayPlan {
                 mut has_brute,
                 mut has_ocelot,
                 mut has_fox,
+                mut has_llama,
                 mut has_goat,
                 mut has_panda,
                 mut has_frog,
             ) = (
-                false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
             );
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
@@ -1545,6 +1546,7 @@ impl PlayPlan {
                     Species::PiglinBrute => has_brute = true,
                     Species::Ocelot => has_ocelot = true,
                     Species::Fox => has_fox = true,
+                    Species::Llama | Species::TraderLlama => has_llama = true,
                     Species::Goat => has_goat = true,
                     Species::Panda => has_panda = true,
                     Species::Frog => has_frog = true,
@@ -1619,6 +1621,21 @@ impl PlayPlan {
             // `Fox`: куры, кролики и рыба.
             let fox_prey: Vec<mb::Prey> = if has_fox {
                 targets(mb::fox_prey, false)
+            } else {
+                Vec::new()
+            };
+            // `Llama.LlamaAttackWolfGoal`: только неприрученные волки.
+            let llama_prey: Vec<mb::Prey> = if has_llama {
+                mobs.values()
+                    .filter(|e| e.mob.alive() && e.mob.species == Species::Wolf && !e.mob.tamed)
+                    .map(|e| mb::Prey {
+                        uuid: e.mob.uuid,
+                        pos: e.mob.pos,
+                        swimming: false,
+                        gold: false,
+                        sprinting: false,
+                    })
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -2200,6 +2217,8 @@ impl PlayPlan {
                                     &panda_prey[..]
                                 } else if species == Species::Frog {
                                     &frog_prey[..]
+                                } else if matches!(species, Species::Llama | Species::TraderLlama) {
+                                    &llama_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
@@ -8077,6 +8096,7 @@ impl PlayPlan {
                 Out::ShootCrossbow { target } => {
                     self.mob_shoot(id, Uuid::from_u128(target), 1.0, true)
                 }
+                Out::LlamaSpit { target } => self.mob_llama_spit(id, Uuid::from_u128(target)),
                 // `LongDistancePatrolGoal.tick`: спутники лидера в 16 блоках
                 // (`getBoundingBox().inflate(16)`) получают его точку пути.
                 Out::PatrolTarget(to) => self.share_patrol_target(id, to),
@@ -11178,6 +11198,73 @@ impl PlayPlan {
             from,
             1.0,
             1.0 / (rand::random::<f32>() * 0.4 + 0.8),
+        );
+    }
+
+    /// `Llama.spit`: `LlamaSpit` из пасти (смещение по `yaw`), скорость
+    /// `(dx, dy + d·0.2, dz)` с силой 1.5 и разбросом 10, звук `entity.llama.spit`.
+    fn mob_llama_spit(&self, id: i32, target: Uuid) {
+        let data = self.sim().mobs.lock().unwrap().get(&id).map(|e| {
+            let m = &e.mob;
+            (m.pos, m.eye(), m.yaw, m.uuid, m.size().0)
+        });
+        let Some((pos, eye, yaw, uuid, width)) = data else {
+            return;
+        };
+        let target_pos = if let Some(p) = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get(&target)
+            .map(|p| (p.pos, mb::PLAYER_SIZE.1))
+        {
+            Some(p)
+        } else {
+            self.sim()
+                .mobs
+                .lock()
+                .unwrap()
+                .values()
+                .find(|e| e.mob.uuid == target.as_u128())
+                .map(|e| (e.mob.pos, e.mob.size().1))
+        };
+        let Some((feet, height)) = target_pos else {
+            return;
+        };
+        let yaw = f64::from(yaw * 0.017453292f32);
+        let (sin, cos) = (
+            f64::from(chunkwake_worldgen::carver::sin(yaw)),
+            f64::from(chunkwake_worldgen::carver::cos(yaw)),
+        );
+        let from = [
+            pos[0] - (width + 1.0) * 0.5 * sin,
+            eye[1] - 0.1,
+            pos[2] + (width + 1.0) * 0.5 * cos,
+        ];
+        let dx = feet[0] - from[0];
+        let dy = feet[1] + height / 3.0 - from[1];
+        let dz = feet[2] - from[2];
+        let d = (dx * dx + dz * dz).sqrt();
+        let vel = crate::arrows::shoot([dx, dy + d * 0.2, dz], 1.5, 10.0, rand::random());
+        let mut arrow = crate::arrows::Arrow::flight(from, vel, true);
+        arrow.thrown_kind = Some(crate::arrows::ThrownKind::LlamaSpit);
+        arrow.owner = Some(Uuid::from_u128(uuid));
+        arrow.left_owner = false;
+        let ty = self
+            .survival
+            .entity_types
+            .get("minecraft:llama_spit")
+            .copied()
+            .unwrap_or(self.survival.arrow_entity_type);
+        self.launch(ty, arrow);
+        self.play_sound(
+            None,
+            "minecraft:entity.llama.spit",
+            crate::sounds::NEUTRAL,
+            from,
+            1.0,
+            1.0,
         );
     }
 

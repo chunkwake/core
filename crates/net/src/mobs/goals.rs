@@ -54,6 +54,8 @@ pub enum Out {
     Shoot { target: u128, power: f32 },
     /// `CrossbowAttackMob.performCrossbowAttack`: болт из арбалета в цель.
     ShootCrossbow { target: u128 },
+    /// `Llama.performRangedAttack`: плевок `LlamaSpit` в цель.
+    LlamaSpit { target: u128 },
     /// `LongDistancePatrolGoal.tick`: лидер передал спутникам точку пути.
     PatrolTarget([i32; 3]),
     /// `BlazeAttackGoal`: малый огненный шар в цель.
@@ -359,6 +361,8 @@ pub enum Goal {
     Swell { target: Option<u128> },
     /// `RangedBowAttackGoal`.
     RangedBow(Box<RangedBow>),
+    /// `Llama`/`RangedAttackGoal`: плевок раз в 40 тиков с дистанции до 20.
+    LlamaSpit { attack_time: i32, see_time: i32 },
     /// `RangedCrossbowAttackGoal`.
     RangedCrossbow(Box<RangedCrossbow>),
     /// `PatrollingMonster.LongDistancePatrolGoal`: скорость спутника,
@@ -643,7 +647,7 @@ impl Goal {
             | Goal::FrogTongue { .. }
             | Goal::SnifferDig { .. }
             | Goal::TurtleLayEgg { .. } => MOVE | LOOK,
-            Goal::RangedBow(_) | Goal::RangedCrossbow(_) => MOVE | LOOK,
+            Goal::RangedBow(_) | Goal::RangedCrossbow(_) | Goal::LlamaSpit { .. } => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
             Goal::RestrictSun | Goal::PandaSneeze => 0,
             Goal::Leap { .. } => JUMP | MOVE,
@@ -672,6 +676,7 @@ impl Goal {
                 | Goal::Swell { .. }
                 | Goal::RangedBow(_)
                 | Goal::RangedCrossbow(_)
+                | Goal::LlamaSpit { .. }
                 | Goal::CubeFloat
                 | Goal::CubeAttack { .. }
                 | Goal::BreakDoor(_)
@@ -1183,7 +1188,11 @@ fn target_continue(tg: &mut TargetState, must_see: bool, m: &mut Mob, c: &mut Ct
         return false;
     };
     // `canAttack`: игрок жив и не в творческом.
-    let Some(p) = c.prey(uuid) else {
+    let Some(p) = c.prey(uuid).or_else(|| {
+        matches!(m.species, Species::Llama | Species::TraderLlama)
+            .then(|| c.player(uuid))
+            .flatten()
+    }) else {
         return false;
     };
     let range = m.species.follow_range();
@@ -1463,7 +1472,10 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 return false;
             };
             // `HURT_BY_TARGETING` без дальности и взгляда: лишь бы можно было бить.
-            stamp != *timestamp && c.prey(attacker).is_some()
+            stamp != *timestamp
+                && (c.prey(attacker).is_some()
+                    || (matches!(m.species, Species::Llama | Species::TraderLlama)
+                        && c.player(attacker).is_some()))
         }
         Goal::Swell { .. } => {
             m.swell_dir > 0
@@ -1472,6 +1484,22 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .is_some_and(|p| dist2(m.pos, p.pos) < 9.0)
         }
         Goal::RangedBow(_) => m.target.is_some(),
+        // `RangedAttackGoal.canUse`: цель жива и видна.
+        Goal::LlamaSpit { .. } => {
+            if m.species != Species::Llama && m.species != Species::TraderLlama {
+                return false;
+            }
+            if m.is_baby() {
+                return false;
+            }
+            let Some(t) = m.target else {
+                return false;
+            };
+            let Some(p) = c.prey(t).or_else(|| c.player(t)) else {
+                return false;
+            };
+            dist2(m.pos, p.pos) <= 400.0 && c.sees(m, &p)
+        }
         // `isValidTarget && isHoldingCrossbow`: оружие в главной руке.
         Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
         Goal::Patrol { cooldown_until, .. } => patrol_can_use(m, *cooldown_until),
@@ -1941,6 +1969,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 && target.is_some_and(|id| c.s.items.iter().any(|g| g.id == id))
         }
         Goal::RangedBow(_) => m.target.is_some() || !m.nav.is_done(),
+        Goal::LlamaSpit { .. } => m.target.is_some(),
         Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
         Goal::Patrol { cooldown_until, .. } => patrol_can_use(m, *cooldown_until),
         Goal::FleeSun { .. } => !m.nav.is_done(),
@@ -2169,6 +2198,14 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *target = m.target;
         }
         Goal::RangedBow(_) | Goal::RangedCrossbow(_) => m.aggressive = true,
+        Goal::LlamaSpit {
+            attack_time,
+            see_time,
+        } => {
+            *attack_time = -1;
+            *see_time = 0;
+            m.aggressive = true;
+        }
         Goal::RestrictSun => m.nav.avoid_sun = true,
         Goal::FleeSun { speed, to } => {
             let (speed, to) = (*speed, *to);
@@ -2296,6 +2333,14 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             g.see_time = 0;
             g.attack_time = -1;
             m.using_item = None;
+        }
+        Goal::LlamaSpit {
+            attack_time,
+            see_time,
+        } => {
+            *attack_time = -1;
+            *see_time = 0;
+            m.aggressive = false;
         }
         // `RangedCrossbowAttackGoal.stop`: цель сбрасывается, заряд — нет.
         Goal::RangedCrossbow(g) => {
@@ -2758,6 +2803,10 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             };
         }
         Goal::RangedBow(g) => bow_tick(g, m, c),
+        Goal::LlamaSpit {
+            attack_time,
+            see_time,
+        } => llama_spit_tick(attack_time, see_time, m, c),
         Goal::RangedCrossbow(g) => crossbow_tick(g, m, c),
         Goal::Patrol {
             speed,
@@ -2801,6 +2850,37 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
 }
 
 /// `RangedBowAttackGoal.tick`.
+fn llama_spit_tick(attack_time: &mut i32, see_time: &mut i32, m: &mut Mob, c: &mut Ctx) {
+    let Some(t) = m.target else {
+        return;
+    };
+    let Some(p) = c.prey(t).or_else(|| c.player(t)) else {
+        return;
+    };
+    let d2 = dist2(m.pos, p.pos);
+    let see = c.sees(m, &p);
+    if see {
+        *see_time += 1;
+    } else {
+        *see_time = 0;
+    }
+    if d2 > 400.0 || *see_time < 5 {
+        move_to(m, c, p.pos, 1, 1.25);
+    } else {
+        m.nav.stop();
+    }
+    m.look_ctl.set(p.eye(), 30.0, MAX_HEAD_X);
+    *attack_time -= 1;
+    if *attack_time == 0 {
+        if see {
+            m.out.push(Out::LlamaSpit { target: t });
+            *attack_time = 40;
+        }
+    } else if *attack_time < 0 {
+        *attack_time = 40;
+    }
+}
+
 fn bow_tick(g: &mut RangedBow, m: &mut Mob, c: &mut Ctx) {
     let Some(p) = m.target.and_then(|t| c.player(t)) else {
         return;
@@ -3466,6 +3546,13 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         },
                     ),
                     (
+                        3,
+                        Goal::LlamaSpit {
+                            attack_time: -1,
+                            see_time: 0,
+                        },
+                    ),
+                    (
                         4,
                         Goal::Breed {
                             speed: 1.0,
@@ -3515,7 +3602,23 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         },
                     ),
                 ]),
-                Selector::default(),
+                Selector::new(vec![
+                    (
+                        1,
+                        Goal::HurtBy {
+                            alert: false,
+                            timestamp: 0,
+                            tg: TargetState::default(),
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::NearestPrey {
+                            interval: 0,
+                            tg: TargetState::default(),
+                        },
+                    ),
+                ]),
             );
         }
         // `Giant` не имеет целей ИИ — только стоит.
@@ -4787,6 +4890,7 @@ mod tests {
                             Goal::TurtleLayEgg { .. } => "turtle_lay_egg",
                             Goal::AllayPickup { .. } => "allay_pickup",
                             Goal::StriderLava { .. } => "strider_lava",
+                            Goal::LlamaSpit { .. } => "llama_spit",
                             Goal::Leap { .. } => "leap",
                             Goal::CubeFloat => "cube_float",
                             Goal::CubeAttack { .. } => "cube_attack",
@@ -5014,6 +5118,7 @@ mod tests {
             [
                 (0, "float"),
                 (1, "panic"),
+                (3, "llama_spit"),
                 (4, "breed"),
                 (5, "tempt"),
                 (6, "follow"),
@@ -5452,6 +5557,66 @@ mod tests {
                 target: Some([0, 63, 0])
             }
         );
+    }
+
+    #[test]
+    fn llama_spits_after_forty_ticks() {
+        let shape = |_: [i32; 3]| &[] as &[[f64; 6]];
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: path::Cell::AIR | path::Cell::LAND,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let player = Prey {
+            uuid: 7,
+            pos: [3.5, 64.0, 0.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        };
+        let mut m = Mob::new(Species::Llama, [0.5, 64.0, 0.5], 1);
+        m.target = Some(7);
+        m.on_ground = true;
+        let mut rnd = || 0.5;
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut s = Senses {
+            players: &[player],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut g = Goal::LlamaSpit {
+            attack_time: -1,
+            see_time: 0,
+        };
+        assert!(can_use(&mut g, &mut m, &mut c));
+        start(&mut g, &mut m, &mut c);
+        let mut spat = false;
+        for _ in 0..45 {
+            tick(&mut g, &mut m, &mut c);
+            if m.out.iter().any(|o| matches!(o, Out::LlamaSpit { .. })) {
+                spat = true;
+                break;
+            }
+        }
+        assert!(spat, "llama did not spit");
     }
 
     #[test]

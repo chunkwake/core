@@ -11543,7 +11543,8 @@ impl PlayPlan {
                 ar::ThrownKind::SmallFireball
                 | ar::ThrownKind::LargeFireball
                 | ar::ThrownKind::WindCharge
-                | ar::ThrownKind::ShulkerBullet => {}
+                | ar::ThrownKind::ShulkerBullet
+                | ar::ThrownKind::LlamaSpit => {}
             }
         }
         for (kind, pos, owner, _) in special_blocks {

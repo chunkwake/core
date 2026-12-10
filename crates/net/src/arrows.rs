@@ -50,6 +50,8 @@ pub enum ThrownKind {
     ShulkerBullet,
     /// `WindCharge`: без гравитации и трения, взрыв-порыв при попадании.
     WindCharge,
+    /// `LlamaSpit`: снаряд ламы, 1 урон, гаснет в воде и о блоках.
+    LlamaSpit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,6 +153,7 @@ impl Arrow {
             Some(ThrownKind::LargeFireball) => "minecraft:fireball",
             Some(ThrownKind::ShulkerBullet) => "minecraft:shulker_bullet",
             Some(ThrownKind::WindCharge) => "minecraft:wind_charge",
+            Some(ThrownKind::LlamaSpit) => "minecraft:llama_spit",
             None => "minecraft:arrow",
         }
     }
@@ -496,6 +499,8 @@ pub fn step_frames(
             let roll = a.crit.then(rand::random::<u32>);
             let dmg = if a.trident {
                 a.base_damage as f32
+            } else if a.thrown_kind == Some(ThrownKind::LlamaSpit) {
+                1.0
             } else if a.thrown {
                 0.0
             } else {
@@ -534,6 +539,8 @@ pub fn step_frames(
             let roll = a.crit.then(rand::random::<u32>);
             let dmg = if a.trident {
                 a.base_damage as f32
+            } else if a.thrown_kind == Some(ThrownKind::LlamaSpit) {
+                1.0
             } else if a.thrown {
                 0.0
             } else {
@@ -627,6 +634,16 @@ pub fn step_frames(
         // Наведение и отсутствие гравитации посчитаны выше.
         return hits;
     }
+    if a.thrown_kind == Some(ThrownKind::LlamaSpit) {
+        // `LlamaSpit`: гравитация 0.06, трение 0.99, в воде исчезает.
+        if liquid {
+            hits.push(Hit::Block);
+            return hits;
+        }
+        a.vel = a.vel.map(|v| v * DRAG);
+        a.vel[1] -= 0.06;
+        return hits;
+    }
     let drag = if liquid {
         if a.thrown {
             THROWN_WATER_DRAG
@@ -675,6 +692,40 @@ pub fn in_cell(feet: [f64; 3], cell: [i32; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn llama_spit_hits_for_one_and_dies_in_water() {
+        let target = [(uuid::Uuid::nil(), [3.0, 64.0, 0.0])];
+        let mut spit = Arrow::flight([0.0, 64.0, 0.0], [3.0, 0.0, 0.0], true);
+        spit.thrown_kind = Some(ThrownKind::LlamaSpit);
+        let hits = step(
+            &mut spit,
+            &target,
+            &[],
+            |_, _| true,
+            |_| false,
+            |_| false,
+            |_, to| to,
+        );
+        assert!(
+            matches!(hits.as_slice(), [Hit::Player(_, dmg, _)] if (*dmg - 1.0).abs() < 1e-6),
+            "{hits:?}"
+        );
+        let mut wet = Arrow::flight([0.0, 64.0, 0.0], [3.0, 0.0, 0.0], true);
+        wet.thrown_kind = Some(ThrownKind::LlamaSpit);
+        assert_eq!(
+            step(
+                &mut wet,
+                &[],
+                &[],
+                |_, _| true,
+                |_| false,
+                |_| true,
+                |_, to| to
+            ),
+            vec![Hit::Block]
+        );
+    }
 
     #[test]
     fn tipped_arrow_is_arrow_for_selectors_but_tipped_for_plugins() {
