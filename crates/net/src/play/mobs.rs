@@ -674,6 +674,16 @@ pub(super) struct SweepHit {
 pub(super) type MobEquipment = Vec<(&'static str, String, i32)>;
 
 impl PlayPlan {
+    /// `/summon minecraft:item <pos> {Item:{...}}`: `ItemEntity` с готовой
+    /// стопкой, как `SummonCommand.createEntity`.
+    pub(super) fn summon_item_nbt(&self, pos: [f64; 3], nbt: Option<&Compound>) -> Option<i32> {
+        let stack = nbt
+            .and_then(|n| n.get("Item").and_then(Tag::as_compound))
+            .and_then(|c| crate::stack_nbt::from_nbt(c, |name| self.item_id(name)))
+            .or_else(|| self.item_id("minecraft:stone").map(|i| Stack::new(i, 1)))?;
+        Some(self.drop_item(pos, [0.0; 3], stack, std::time::Duration::ZERO))
+    }
+
     /// Пометить убийцу для добычи/статистики (стрелы, трезубец, riptide).
     pub(super) fn set_mob_killer(
         &self,
@@ -1458,6 +1468,20 @@ impl PlayPlan {
             .keys()
             .copied()
             .collect();
+        // `Fox.FoxSearchForItemsGoal`: снимок предметов на земле до тика.
+        let items: Vec<mb::GroundItem> = {
+            let dropped = self.sim().dropped.lock().unwrap();
+            dropped
+                .iter()
+                .map(|(&id, d)| mb::GroundItem {
+                    id,
+                    pos: d.pos,
+                    item: d.stack.item,
+                    count: d.stack.count,
+                    pickup_delay: d.pickup_delay,
+                })
+                .collect()
+        };
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             // Снимки до тика — одним проходом по мобам. Раньше их было девять,
@@ -2117,6 +2141,7 @@ impl PlayPlan {
                                 } else {
                                     &kin[..]
                                 },
+                                items: &items,
                                 sight: &sight,
                                 difficulty,
                                 entity_id: id,
@@ -2768,6 +2793,94 @@ impl PlayPlan {
                     target_changes.push((id, e.mob.species, old, e.mob.target));
                 }
             }
+        }
+        // `Mob.aiStep` + `Fox.pickUpItem`: лиса подбирает предмет, с которым
+        // пересекается её хитбокс (+1 по XZ), и меняет несъедобный предмет
+        // в пасти на еду. Остаток стопки остаётся в мире.
+        let mut fox_taken = Vec::new();
+        let mut fox_equipment = Vec::new();
+        let mut fox_spits = Vec::new();
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let mut dropped = self.sim().dropped.lock().unwrap();
+            let reach = |m: &Mob, pos: [f64; 3]| {
+                let (w, h) = m.size();
+                (pos[0] - m.pos[0]).abs() <= w / 2.0 + 1.0 + 0.125
+                    && (pos[2] - m.pos[2]).abs() <= w / 2.0 + 1.0 + 0.125
+                    && pos[1] >= m.pos[1] - 0.25
+                    && pos[1] <= m.pos[1] + h + 0.25
+            };
+            for (&id, e) in mobs.iter_mut() {
+                if e.mob.species != Species::Fox || !e.mob.alive() {
+                    continue;
+                }
+                let Some((item_id, stack)) = dropped
+                    .iter()
+                    .filter(|(_, d)| d.pickup_delay == 0 && reach(&e.mob, d.pos))
+                    .min_by(|a, b| {
+                        mb::dist2(a.1.pos, e.mob.pos).total_cmp(&mb::dist2(b.1.pos, e.mob.pos))
+                    })
+                    .map(|(&item_id, d)| (item_id, d.stack))
+                else {
+                    continue;
+                };
+                let food = |s: Stack| {
+                    self.survival
+                        .items
+                        .get(s.item as usize)
+                        .is_some_and(|i| i.food.is_some())
+                };
+                let can_hold = e.mob.equipment[0].is_none()
+                    || (food(stack) && e.mob.equipment[0].is_none_or(|held| !food(held)));
+                if !can_hold {
+                    continue;
+                }
+                if let Some(d) = dropped.get_mut(&item_id) {
+                    if d.stack.count > 1 {
+                        d.stack.count -= 1;
+                    } else {
+                        fox_taken.push(item_id);
+                    }
+                }
+                let one = Stack::new(stack.item, 1);
+                if let Some(old) = e.mob.equipment[0].replace(one) {
+                    fox_spits.push((e.mob.pos, e.mob.yaw, old));
+                }
+                fox_equipment.push((id, one));
+            }
+            for id in &fox_taken {
+                dropped.remove(id);
+            }
+        }
+        for (id, stack) in fox_equipment {
+            packets.push((
+                id,
+                play::set_equipment(self.ids.set_equipment, id, &[(0, Some(stack))]),
+            ));
+        }
+        for (pos, yaw, stack) in fox_spits {
+            let a = f64::from(yaw).to_radians();
+            self.drop_item(
+                [pos[0] - a.sin(), pos[1] + 1.0, pos[2] + a.cos()],
+                [-a.sin() * 0.1, 0.1, a.cos() * 0.1],
+                stack,
+                items::THROW_DELAY,
+            );
+            sounds.push((
+                "minecraft:entity.fox.spit".to_owned(),
+                pos,
+                1.0,
+                false,
+                crate::sounds::NEUTRAL,
+            ));
+        }
+        if !fox_taken.is_empty() {
+            self.hub.send(
+                None,
+                play::remove_entities(self.ids.remove_entities, &fox_taken),
+            );
+            self.hub.remove_tracked(&fox_taken);
+            self.mark_drops_dirty();
         }
         if !target_changes.is_empty() {
             self.target_events(target_changes);

@@ -298,6 +298,9 @@ pub enum Goal {
         try_ticks: i32,
         max_stay: i32,
     },
+    /// `Fox.FoxSearchForItemsGoal`: идёт к ближайшему предмету в 8 блоках,
+    /// пока пасть пуста.
+    FoxSearchForItems { target: Option<i32> },
     /// `BreakDoorGoal`: закрытая деревянная дверь в узлах пути.
     BreakDoor(BreakDoor),
     /// `MeleeAttackGoal`; `zombie` — `ZombieAttackGoal` (поднятые руки).
@@ -565,6 +568,7 @@ impl Goal {
             Goal::LookAround { .. } => MOVE | LOOK,
             Goal::EatBlock { .. } => MOVE | LOOK | JUMP,
             Goal::FoxEatBerries { .. } => MOVE | JUMP,
+            Goal::FoxSearchForItems { .. } => MOVE,
             Goal::BreakDoor(_) => 0,
             Goal::NearestPlayer { .. } | Goal::HurtBy { .. } | Goal::NearestPrey { .. } => TARGET,
             Goal::Swell { .. }
@@ -852,6 +856,28 @@ fn find_berry(m: &Mob, c: &Ctx, search: i32, vertical: i32) -> Option<[i32; 3]> 
         }
     }
     None
+}
+
+/// `Fox.canMove`: не спит, не сидит и не лежит лицом вниз.
+fn fox_can_move(m: &Mob) -> bool {
+    !m.fox_flag(super::FOX_SLEEPING)
+        && !m.fox_flag(super::FOX_SITTING)
+        && !m.fox_flag(super::FOX_FACEPLANTED)
+}
+
+/// `Fox.FoxSearchForItemsGoal.canUse`: предмет без задержки подбора в кубе
+/// `boundingBox.inflate(8, 8, 8)`.
+fn fox_item_target(m: &Mob, c: &Ctx) -> Option<i32> {
+    c.s.items
+        .iter()
+        .filter(|i| i.pickup_delay == 0)
+        .filter(|i| {
+            (i.pos[0] - m.pos[0]).abs() <= 8.0
+                && (i.pos[1] - m.pos[1]).abs() <= 8.0
+                && (i.pos[2] - m.pos[2]).abs() <= 8.0
+        })
+        .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+        .map(|i| i.id)
 }
 
 /// `BlockPos.closerToCenterThan(mob.position(), 2.0)` для `blockPos.above()`.
@@ -1240,6 +1266,23 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *try_ticks = 0;
             true
         }
+        // `Fox.FoxSearchForItemsGoal.canUse`: пустая пасть, нет цели/обидчика,
+        // можно двигаться и `nextInt(reducedTickDelay(10)) == 0`.
+        Goal::FoxSearchForItems { target } => {
+            if m.equipment[0].is_some()
+                || m.target.is_some()
+                || m.last_hurt_by.is_some()
+                || !fox_can_move(m)
+                || c.next_int(reduced(10)) != 0
+            {
+                return false;
+            }
+            let Some(item) = fox_item_target(m, c) else {
+                return false;
+            };
+            *target = Some(item);
+            true
+        }
         Goal::Melee(g) => {
             // `MeleeAttack` пиглина: не с арбалетом в руке и не детёнышем.
             if m.species == Species::Piglin && (super::holds_crossbow(m) || m.is_baby()) {
@@ -1574,6 +1617,11 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 && *try_ticks >= -*max_stay
                 && *try_ticks <= 1200
         }
+        Goal::FoxSearchForItems { target } => {
+            m.equipment[0].is_none()
+                && fox_can_move(m)
+                && target.is_some_and(|id| c.s.items.iter().any(|i| i.id == id))
+        }
         Goal::Melee(g) => {
             if g.spider && mob_brightness(m, c) >= 0.5 && c.next_int(100) == 0 {
                 m.target = None;
@@ -1689,6 +1737,13 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                     0,
                     1.2,
                 );
+            }
+        }
+        // `Fox.FoxSearchForItemsGoal.start`: идти к предмету (1.2).
+        Goal::FoxSearchForItems { target } => {
+            if let Some(pos) = target.and_then(|id| c.s.items.iter().find(|i| i.id == id)) {
+                let to = pos.pos;
+                move_to(m, c, to, 1, 1.2);
             }
         }
         Goal::Melee(g) => {
@@ -1899,6 +1954,7 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::AvoidPlayer { .. }
         | Goal::AvoidKin { .. }
         | Goal::FoxEatBerries { .. }
+        | Goal::FoxSearchForItems { .. }
         | Goal::FleeSun { .. }
         | Goal::Leap { .. }
         | Goal::CubeFloat
@@ -2022,6 +2078,16 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                         1.2,
                     );
                 }
+            }
+        }
+        // `Fox.FoxSearchForItemsGoal.tick`: каждый тик держит путь к предмету.
+        Goal::FoxSearchForItems { target } => {
+            if m.equipment[0].is_some() {
+                return;
+            }
+            if let Some(pos) = target.and_then(|id| c.s.items.iter().find(|i| i.id == id)) {
+                let to = pos.pos;
+                move_to(m, c, to, 1, 1.2);
             }
         }
         Goal::BreakDoor(g) => {
@@ -3424,10 +3490,10 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 )]),
             );
         }
-        // `Fox.registerGoals` (без сна и подбора предметов): паника 2.2,
-        // размножение 1.0, убегание от игроков 1.6/1.4, волков и белых
-        // медведей по 8 блоков, охота на кур и кроликов, поедание ягод на 10,
-        // прыжок 0.4, ближний бой 1.2, родитель 1.25, прогулка 1.0, взгляд 24.
+        // `Fox.registerGoals` (без сна): паника 2.2, размножение 1.0,
+        // убегание от игроков 1.6/1.4, волков и белых медведей по 8 блоков,
+        // охота на кур и кроликов, поедание ягод на 10, прыжок 0.4, ближний
+        // бой 1.2, родитель 1.25, прогулка и подбор предметов на 11, взгляд 24.
         Species::Fox => {
             let mut melee = Melee::new(1.2, false);
             melee.follow = true;
@@ -3517,6 +3583,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
+                    (11, Goal::FoxSearchForItems { target: None }),
                     (
                         12,
                         Goal::LookAtPlayer {
@@ -4147,6 +4214,7 @@ mod tests {
                             Goal::FollowParent { .. } => "follow",
                             Goal::EatBlock { .. } => "eat",
                             Goal::FoxEatBerries { .. } => "fox_eat_berries",
+                            Goal::FoxSearchForItems { .. } => "fox_search_items",
                             Goal::Stroll { .. } => "stroll",
                             Goal::LookAtPlayer { .. } => "look",
                             Goal::LookAround { .. } => "around",
@@ -4248,6 +4316,7 @@ mod tests {
                 (10, "fox_eat_berries"),
                 (10, "leap"),
                 (11, "stroll"),
+                (11, "fox_search_items"),
                 (12, "look")
             ]
         );
@@ -4449,6 +4518,58 @@ mod tests {
     }
 
     #[test]
+    fn fox_searches_for_items_with_empty_mouth() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: 0,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let items = [crate::mobs::GroundItem {
+            id: 7,
+            pos: [0.5, 64.0, 3.5],
+            item: 1,
+            count: 1,
+            pickup_delay: 0,
+        }];
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        for occupied in [false, true] {
+            let mut m = Mob::new(Species::Fox, [0.5, 64.0, 0.5], 1);
+            if occupied {
+                m.equipment[0] = Some(chunkwake_protocol::inventory::Stack::new(1, 1));
+            }
+            let mut rnd = || 0.0;
+            let mut s = Senses {
+                players: &[],
+                rand: &mut rnd,
+                prey: &[],
+                tempters: &[],
+                kin: &[],
+                items: &items,
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            let mut g = Goal::FoxSearchForItems { target: None };
+            assert_eq!(can_use(&mut g, &mut m, &mut c), !occupied);
+            if !occupied {
+                assert_eq!(g, Goal::FoxSearchForItems { target: Some(7) });
+            }
+        }
+    }
+
+    #[test]
     fn fox_eats_sweet_berries_after_wait() {
         let shape = |_: [i32; 3]| crate::mobs::FULL;
         let water = |_: [i32; 3]| false;
@@ -4487,6 +4608,7 @@ mod tests {
                 bright_outside: true,
                 mob_griefing: true,
                 jump_boost: None,
+                items: &[],
             };
             let mut c = Ctx { w: &w, s: &mut s };
             let mut g = Goal::FoxEatBerries {
@@ -4562,6 +4684,7 @@ mod tests {
                 bright_outside: true,
                 mob_griefing: true,
                 jump_boost: None,
+                items: &[],
             };
             let mut c = Ctx { w: &w, s: &mut s };
             let mut g = Goal::AvoidKin {
@@ -4620,6 +4743,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: true,
             jump_boost: None,
+            items: &[],
         };
         let mut c = Ctx { w: &w, s: &mut s };
         let mut last = -1;

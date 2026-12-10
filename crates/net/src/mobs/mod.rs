@@ -3239,12 +3239,24 @@ const STEP: f64 = 0.6;
 /// едой этого вида в руке (отфильтрованы сервером раз на вид за тик, а не на
 /// моба), `kin` — животные рядом для пар и детёнышей, `sight` — прямая
 /// видимость между двумя точками (`Sensing.hasLineOfSight`, луч `COLLIDER`).
+/// Предмет-сущность на земле для целей моба (`FoxSearchForItemsGoal`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundItem {
+    pub id: i32,
+    pub pos: [f64; 3],
+    pub item: i32,
+    pub count: i32,
+    pub pickup_delay: u32,
+}
+
 pub struct Senses<'a> {
     pub players: &'a [Prey],
     pub rand: &'a mut dyn FnMut() -> f64,
     pub prey: &'a [Prey],
     pub tempters: &'a [[f64; 3]],
     pub kin: &'a [Kin],
+    /// Предметы на земле рядом с мобом (`Fox.FoxSearchForItemsGoal`).
+    pub items: &'a [GroundItem],
     pub sight: &'a dyn Fn([f64; 3], [f64; 3]) -> bool,
     /// Сложность (`Difficulty.getId`): глубина падения с целью.
     pub difficulty: u8,
@@ -5771,6 +5783,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: true,
             jump_boost: None,
+            items: &[],
         };
         vex_ai_step(&mut m, &mut s);
         assert!(!m.discard);
@@ -5960,6 +5973,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: true,
             jump_boost: None,
+            items: &[],
         };
         dragon_ai_step(&mut m, &mut s);
         assert!(m.no_gravity);
@@ -6046,6 +6060,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: true,
             jump_boost: None,
+            items: &[],
         };
         wither_ai_step(&mut m, &mut s);
         assert!(m.no_gravity);
@@ -6084,6 +6099,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: true,
             jump_boost: None,
+            items: &[],
         };
         let mut seen = [false; 11];
         let mut breaths = 0;
@@ -6132,6 +6148,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: true,
             jump_boost: None,
+            items: &[],
         }
     }
 
@@ -6373,6 +6390,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         tick(&mut m, &w, &mut s);
         assert_eq!(m.touch_strikes, vec![7, 8]);
@@ -6424,6 +6442,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         // Первые тики — разгон от нуля (за 30 тиков скорость сходится до 1e-8).
         for _ in 0..30 {
@@ -6583,6 +6602,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         let mut max_x: f64 = 0.0;
         for _ in 0..200 {
@@ -6629,6 +6649,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         let start = m.pos;
         let mut ran = false;
@@ -6666,6 +6687,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         let gone = (0..30).position(|_| tick(&mut m, &w, &mut s));
         assert_eq!(gone, Some(19));
@@ -6697,6 +6719,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         for _ in 0..100 {
             tick(&mut m, &w, &mut s);
@@ -6867,6 +6890,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         let mut strikes = Vec::new();
         for t in 0..ticks {
@@ -6934,6 +6958,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         let mut hit = None;
         for t in 0..400 {
@@ -7037,6 +7062,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         // `mob_path_probe` на `server.jar`: (тик движения, x, z) относительно
         // игрока по шаговым дельтам `move_entity` (трекер шлёт раз в 3 тика).
@@ -7169,6 +7195,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         tick(&mut m, &w, &mut s);
         assert_eq!(m.target, Some(7));
@@ -7220,6 +7247,7 @@ mod tests {
                 bright_outside: false,
                 mob_griefing: false,
                 jump_boost: None,
+                items: &[],
             };
             tick(&mut m, &w, &mut s);
             assert_eq!(m.target, None);
@@ -7260,6 +7288,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         for _ in 0..10 {
             tick(&mut z, &w, &mut s);
@@ -7923,6 +7952,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: true,
             jump_boost: None,
+            items: &[],
         };
         tick(&mut m, &w, &mut s);
         assert_eq!(m.axolotl_air, 0);
@@ -7955,6 +7985,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: true,
             jump_boost: None,
+            items: &[],
         };
         let pos = m.pos;
         tick(&mut m, &w, &mut s);
@@ -7998,6 +8029,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         tick(&mut m, &w, &mut s);
         assert_eq!(m.puff_state, 1);
@@ -8049,6 +8081,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         tick(&mut m, &w, &mut s);
         assert!(m.has_nectar);
@@ -8083,6 +8116,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         tick(&mut m, &w, &mut s);
         assert_eq!(m.enter_hive, Some([0, 64, 0]));
@@ -8115,6 +8149,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         tick(&mut m, &w, &mut s);
         assert!(!m.alive(), "bee survived the stinger death roll");
@@ -8147,6 +8182,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         for _ in 0..40 {
             tick(&mut m, &w, &mut s);
@@ -8193,6 +8229,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         tick(&mut m, &w, &mut s);
         assert!(
@@ -8212,6 +8249,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         tick(&mut m, &w, &mut s);
         assert!(
@@ -8431,6 +8469,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         let mut outs = Vec::new();
         for t in 0..ticks {
@@ -8503,6 +8542,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         for _ in 0..12 {
             assert!(!tick(&mut m, &w, &mut s));
@@ -8716,6 +8756,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         let y0 = m.pos[1];
         tick(&mut m, &w, &mut s);
@@ -8755,6 +8796,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         for _ in 0..200 {
             tick(&mut m, &w, &mut s);
@@ -8801,6 +8843,7 @@ mod tests {
             bright_outside: false,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         for _ in 0..200 {
             tick(&mut m, &w, &mut s);
@@ -8866,6 +8909,7 @@ mod tests {
             bright_outside: true,
             mob_griefing: false,
             jump_boost: None,
+            items: &[],
         };
         let mut stung = false;
         for _ in 0..100 {

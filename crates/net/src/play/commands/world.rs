@@ -412,6 +412,8 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         ctx.plan.summon_villager(coords, nbt.as_ref())
     } else if name == "minecraft:wandering_trader" {
         ctx.plan.summon_wandering_trader(coords, nbt.as_ref())
+    } else if name == "minecraft:item" {
+        ctx.plan.summon_item_nbt(coords, nbt.as_ref())
     } else if name == "minecraft:arrow" {
         let vel = nbt
             .as_ref()
