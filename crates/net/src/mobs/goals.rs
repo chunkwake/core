@@ -112,6 +112,16 @@ pub enum Out {
     PufferSound { blow_up: bool },
     /// `DolphinSwimWithPlayerGoal`: игроку рядом с дельфином — Dolphin's Grace.
     DolphinGrace { target: u128 },
+    /// `Fox.FoxEatBerriesGoal.tick`: звук `entity.fox.sniff` на пути к кусту.
+    FoxSniff,
+    /// `Fox.FoxEatBerriesGoal`: сорвать ягоды (куст/лиана), `count` — сколько
+    /// выпадет, `mouth` — лиса сначала берёт одну ягоду в пасть.
+    FoxEatBerries {
+        pos: [i32; 3],
+        glow: bool,
+        count: i32,
+        mouth: bool,
+    },
 }
 
 /// Сородич рядом: для `BreedGoal`, `FollowParentGoal` и `AvoidEntityGoal`.
@@ -138,6 +148,10 @@ pub struct CellInfo {
     pub brightness: f32,
     /// `Level.canSeeSky`.
     pub sky: bool,
+    /// `SweetBerryBushBlock.AGE`: `Some(age)` для созревшего куста (`age >= 2`).
+    pub sweet_berry_age: Option<u8>,
+    /// `CaveVines.hasGlowBerries`: на лиане есть светящиеся ягоды.
+    pub glow_berries: bool,
 }
 
 impl Default for CellInfo {
@@ -147,6 +161,8 @@ impl Default for CellInfo {
             short_grass: false,
             brightness: 0.5,
             sky: false,
+            sweet_berry_age: None,
+            glow_berries: false,
         }
     }
 }
@@ -273,6 +289,15 @@ pub enum Goal {
     LookAround { rel: [f64; 2], time: i32 },
     /// `EatBlockGoal`.
     EatBlock { tick: i32 },
+    /// `Fox.FoxEatBerriesGoal` (`MoveToBlockGoal`): идёт к кусту ягод,
+    /// ждёт 40 тиков и срывает их.
+    FoxEatBerries {
+        target: Option<[i32; 3]>,
+        wait: i32,
+        next_start: i32,
+        try_ticks: i32,
+        max_stay: i32,
+    },
     /// `BreakDoorGoal`: закрытая деревянная дверь в узлах пути.
     BreakDoor(BreakDoor),
     /// `MeleeAttackGoal`; `zombie` — `ZombieAttackGoal` (поднятые руки).
@@ -539,6 +564,7 @@ impl Goal {
             Goal::LookAtPlayer { .. } => LOOK,
             Goal::LookAround { .. } => MOVE | LOOK,
             Goal::EatBlock { .. } => MOVE | LOOK | JUMP,
+            Goal::FoxEatBerries { .. } => MOVE | JUMP,
             Goal::BreakDoor(_) => 0,
             Goal::NearestPlayer { .. } | Goal::HurtBy { .. } | Goal::NearestPrey { .. } => TARGET,
             Goal::Swell { .. }
@@ -572,6 +598,7 @@ impl Goal {
                 | Goal::FrogTongue { .. }
                 | Goal::SnifferDig { .. }
                 | Goal::TurtleLayEgg { .. }
+                | Goal::FoxEatBerries { .. }
                 | Goal::Swell { .. }
                 | Goal::RangedBow(_)
                 | Goal::RangedCrossbow(_)
@@ -794,6 +821,69 @@ fn walk_value(m: &Mob, c: &Ctx, p: [i32; 3]) -> f64 {
         f64::from(-(c.info(p).brightness - 0.5))
     } else {
         0.0
+    }
+}
+
+/// `Fox.FoxEatBerriesGoal.isValidTarget`: спелый куст (`age >= 2`) или
+/// светящиеся ягоды на пещерной лиане.
+fn berry_valid(c: &Ctx, p: [i32; 3]) -> bool {
+    let info = c.info(p);
+    info.sweet_berry_age.is_some_and(|age| age >= 2) || info.glow_berries
+}
+
+/// `MoveToBlockGoal.findNearestBlock`: ближайшее кольцо вокруг моба, сначала
+/// `y - 1`, затем `y` (у лисы `searchRange = 12`, `verticalSearchRange = 1`).
+fn find_berry(m: &Mob, c: &Ctx, search: i32, vertical: i32) -> Option<[i32; 3]> {
+    let base = m.pos.map(|v| v.floor() as i32);
+    for vy in 0..=vertical {
+        let y = base[1] + vy - 1;
+        for radius in 0..=search {
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    if dx.abs().max(dz.abs()) != radius {
+                        continue;
+                    }
+                    let p = [base[0] + dx, y, base[2] + dz];
+                    if berry_valid(c, p) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `BlockPos.closerToCenterThan(mob.position(), 2.0)` для `blockPos.above()`.
+fn closer_to_above(pos: [f64; 3], p: [i32; 3], d: f64) -> bool {
+    let dx = pos[0] - (f64::from(p[0]) + 0.5);
+    let dy = pos[1] - (f64::from(p[1]) + 1.5);
+    let dz = pos[2] - (f64::from(p[2]) + 0.5);
+    dx * dx + dy * dy + dz * dz < d * d
+}
+
+/// `Fox.FoxEatBerriesGoal.pickSweetBerries`/`pickGlowBerry`.
+fn eat_berries(m: &mut Mob, c: &mut Ctx, p: [i32; 3]) {
+    let info = c.info(p);
+    if let Some(age) = info.sweet_berry_age {
+        let mut count = 1 + c.next_int(2) + i32::from(age == 3);
+        let mouth = m.equipment[0].is_none();
+        if mouth {
+            count -= 1;
+        }
+        m.out.push(Out::FoxEatBerries {
+            pos: p,
+            glow: false,
+            count,
+            mouth,
+        });
+    } else if info.glow_berries {
+        m.out.push(Out::FoxEatBerries {
+            pos: p,
+            glow: true,
+            count: 1,
+            mouth: false,
+        });
     }
 }
 
@@ -1126,6 +1216,30 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             let p = m.pos.map(|v| v.floor() as i32);
             c.info(p).short_grass || c.info([p[0], p[1] - 1, p[2]]).grass_block
         }
+        // `MoveToBlockGoal.canUse`: поиск раз в 100–200 тиков.
+        Goal::FoxEatBerries {
+            target,
+            wait,
+            next_start,
+            try_ticks,
+            ..
+        } => {
+            if m.fox_flag(super::FOX_SLEEPING) {
+                return false;
+            }
+            if *next_start > 0 {
+                *next_start -= 1;
+                return false;
+            }
+            *next_start = reduced(200 + c.next_int(200));
+            let Some(p) = find_berry(m, c, 12, 1) else {
+                return false;
+            };
+            *target = Some(p);
+            *wait = 0;
+            *try_ticks = 0;
+            true
+        }
         Goal::Melee(g) => {
             // `MeleeAttack` пиглина: не с арбалетом в руке и не детёнышем.
             if m.species == Species::Piglin && (super::holds_crossbow(m) || m.is_baby()) {
@@ -1450,6 +1564,16 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             .is_some_and(|p| dist2(m.pos, p.pos) <= *range * *range && *time > 0),
         Goal::LookAround { time, .. } => *time >= 0,
         Goal::EatBlock { tick } => *tick > 0,
+        Goal::FoxEatBerries {
+            target,
+            try_ticks,
+            max_stay,
+            ..
+        } => {
+            target.is_some_and(|p| berry_valid(c, p))
+                && *try_ticks >= -*max_stay
+                && *try_ticks <= 1200
+        }
         Goal::Melee(g) => {
             if g.spider && mob_brightness(m, c) >= 0.5 && c.next_int(100) == 0 {
                 m.target = None;
@@ -1540,6 +1664,32 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *tick = reduced(40);
             m.out.push(Out::EatStart);
             m.nav.stop();
+        }
+        // `Fox.FoxEatBerriesGoal.start`: встать и пойти к блоку.
+        Goal::FoxEatBerries {
+            target,
+            wait,
+            try_ticks,
+            max_stay,
+            ..
+        } => {
+            *wait = 0;
+            *try_ticks = 0;
+            *max_stay = 1200 + c.next_int(1200) + c.next_int(1200);
+            m.set_fox_flag(super::FOX_SITTING, false);
+            if let Some(p) = *target {
+                move_to(
+                    m,
+                    c,
+                    [
+                        f64::from(p[0]) + 0.5,
+                        f64::from(p[1]) + 1.0,
+                        f64::from(p[2]) + 0.5,
+                    ],
+                    0,
+                    1.2,
+                );
+            }
         }
         Goal::Melee(g) => {
             let path = g.path.take();
@@ -1748,6 +1898,7 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::LookAround { .. }
         | Goal::AvoidPlayer { .. }
         | Goal::AvoidKin { .. }
+        | Goal::FoxEatBerries { .. }
         | Goal::FleeSun { .. }
         | Goal::Leap { .. }
         | Goal::CubeFloat
@@ -1831,6 +1982,45 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                     m.out.push(Out::Eat(p, true));
                 } else if c.info(below).grass_block {
                     m.out.push(Out::Eat(below, false));
+                }
+            }
+        }
+        // `Fox.FoxEatBerriesGoal.tick`: у куста ждёт 40 тиков, иначе изредка
+        // принюхивается; путь пересчитывается каждые 100 тиков.
+        Goal::FoxEatBerries {
+            target,
+            wait,
+            try_ticks,
+            ..
+        } => {
+            let Some(p) = *target else { return };
+            let reached = closer_to_above(m.pos, p, 2.0);
+            if reached {
+                if *wait >= 40 {
+                    eat_berries(m, c, p);
+                } else {
+                    *wait += 1;
+                }
+            } else if c.next_float() < 0.05 {
+                m.out.push(Out::FoxSniff);
+            }
+            if reached {
+                *try_ticks -= 1;
+            } else {
+                *try_ticks += 1;
+                // `Fox.FoxEatBerriesGoal.shouldRecalculatePath`: `tryTicks % 100`.
+                if (*try_ticks).rem_euclid(100) == 0 {
+                    move_to(
+                        m,
+                        c,
+                        [
+                            f64::from(p[0]) + 0.5,
+                            f64::from(p[1]) + 1.0,
+                            f64::from(p[2]) + 0.5,
+                        ],
+                        0,
+                        1.2,
+                    );
                 }
             }
         }
@@ -3234,10 +3424,10 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 )]),
             );
         }
-        // `Fox.registerGoals` (без сна, ягод и подбора предметов): паника 2.2,
+        // `Fox.registerGoals` (без сна и подбора предметов): паника 2.2,
         // размножение 1.0, убегание от игроков 1.6/1.4, волков и белых
-        // медведей по 8 блоков, охота на кур и кроликов, прыжок 0.4,
-        // ближний бой 1.2, родитель 1.25, прогулка 1.0, взгляд 24.
+        // медведей по 8 блоков, охота на кур и кроликов, поедание ягод на 10,
+        // прыжок 0.4, ближний бой 1.2, родитель 1.25, прогулка 1.0, взгляд 24.
         Species::Fox => {
             let mut melee = Melee::new(1.2, false);
             melee.follow = true;
@@ -3298,6 +3488,16 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: 1.25,
                             parent: None,
                             recalc: 0,
+                        },
+                    ),
+                    (
+                        10,
+                        Goal::FoxEatBerries {
+                            target: None,
+                            wait: 0,
+                            next_start: 0,
+                            try_ticks: 0,
+                            max_stay: 0,
                         },
                     ),
                     (
@@ -3946,6 +4146,7 @@ mod tests {
                             Goal::Tempt { .. } => "tempt",
                             Goal::FollowParent { .. } => "follow",
                             Goal::EatBlock { .. } => "eat",
+                            Goal::FoxEatBerries { .. } => "fox_eat_berries",
                             Goal::Stroll { .. } => "stroll",
                             Goal::LookAtPlayer { .. } => "look",
                             Goal::LookAround { .. } => "around",
@@ -4044,6 +4245,7 @@ mod tests {
                 (4, "avoid_polar_bear"),
                 (7, "melee"),
                 (8, "follow"),
+                (10, "fox_eat_berries"),
                 (10, "leap"),
                 (11, "stroll"),
                 (12, "look")
@@ -4244,6 +4446,80 @@ mod tests {
                 (2, "cube_attack")
             ]
         );
+    }
+
+    #[test]
+    fn fox_eats_sweet_berries_after_wait() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: 0,
+        };
+        let bush = [0, 64, 2];
+        let info = move |p: [i32; 3]| CellInfo {
+            sweet_berry_age: (p == bush).then_some(3),
+            ..CellInfo::default()
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: Some(&info),
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        for occupied in [false, true] {
+            let mut m = Mob::new(Species::Fox, [0.5, 64.0, 1.9], 1);
+            if occupied {
+                m.equipment[0] = Some(chunkwake_protocol::inventory::Stack::new(1, 1));
+            }
+            let mut rnd = || 0.5;
+            let mut s = Senses {
+                players: &[],
+                rand: &mut rnd,
+                prey: &[],
+                tempters: &[],
+                kin: &[],
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            let mut g = Goal::FoxEatBerries {
+                target: None,
+                wait: 0,
+                next_start: 0,
+                try_ticks: 0,
+                max_stay: 0,
+            };
+            assert!(can_use(&mut g, &mut m, &mut c));
+            start(&mut g, &mut m, &mut c);
+            let mut eaten = None;
+            for _ in 0..60 {
+                tick(&mut g, &mut m, &mut c);
+                if let Some(Out::FoxEatBerries {
+                    pos,
+                    glow,
+                    count,
+                    mouth,
+                }) = m
+                    .out
+                    .iter()
+                    .find(|o| matches!(o, Out::FoxEatBerries { .. }))
+                {
+                    eaten = Some((*pos, *glow, *count, *mouth));
+                    break;
+                }
+            }
+            assert_eq!(
+                eaten,
+                Some((bush, false, if occupied { 3 } else { 2 }, !occupied))
+            );
+        }
     }
 
     #[test]

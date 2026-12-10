@@ -1778,6 +1778,23 @@ impl PlayPlan {
                                     }),
                                     brightness: mb::brightness(raw),
                                     sky: sky == 15,
+                                    sweet_berry_age: state.and_then(|s| {
+                                        (self.state_name(s) == "minecraft:sweet_berry_bush")
+                                            .then(|| {
+                                                self.survival
+                                                    .placement
+                                                    .prop(s, "age")
+                                                    .and_then(|v| v.parse::<u8>().ok())
+                                            })
+                                            .flatten()
+                                    }),
+                                    glow_berries: state.is_some_and(|s| {
+                                        matches!(
+                                            self.state_name(s),
+                                            "minecraft:cave_vines" | "minecraft:cave_vines_plant"
+                                        ) && self.survival.placement.prop(s, "berries")
+                                            == Some("true")
+                                    }),
                                 }
                             };
                             let world = mb::World {
@@ -7968,6 +7985,123 @@ impl PlayPlan {
                         }
                     }
                     self.refresh_mob(id);
+                }
+                // `Fox.FoxEatBerriesGoal`: сорвать спелый куст (`age >= 2`)
+                // или светящиеся ягоды с пещерной лианы.
+                Out::FoxEatBerries {
+                    pos,
+                    glow,
+                    count,
+                    mouth,
+                } => {
+                    let Some(state) = self.block(pos) else {
+                        continue;
+                    };
+                    let name = self.state_name(state);
+                    let pl = &self.survival.placement;
+                    if glow
+                        && matches!(name, "minecraft:cave_vines" | "minecraft:cave_vines_plant")
+                        && pl.prop(state, "berries") == Some("true")
+                        && let Some(next) = pl.with_prop(state, "berries", "false")
+                    {
+                        let edit = self.world_edit.lock().unwrap();
+                        self.set_block(pos, next);
+                        drop(edit);
+                        if let Some(item) = self.item_id("minecraft:glow_berries")
+                            && count > 0
+                        {
+                            let at = [
+                                f64::from(pos[0]) + 0.5,
+                                f64::from(pos[1]) + 1.01,
+                                f64::from(pos[2]) + 0.5,
+                            ];
+                            self.drop_item(
+                                at,
+                                [0.0, 0.1, 0.0],
+                                Stack::new(item, count),
+                                items::BLOCK_DELAY,
+                            );
+                        }
+                        self.play_sound(
+                            None,
+                            "minecraft:block.cave_vines.pick_berries",
+                            crate::sounds::BLOCKS,
+                            [
+                                f64::from(pos[0]) + 0.5,
+                                f64::from(pos[1]) + 0.5,
+                                f64::from(pos[2]) + 0.5,
+                            ],
+                            1.0,
+                            0.8 + rand::random::<f32>() * 0.4,
+                        );
+                    } else if name == "minecraft:sweet_berry_bush"
+                        && let Some(age) = pl.prop(state, "age").and_then(|v| v.parse::<u8>().ok())
+                        && age >= 2
+                        && let Some(next) = pl.with_prop(state, "age", "1")
+                    {
+                        let edit = self.world_edit.lock().unwrap();
+                        self.set_block(pos, next);
+                        drop(edit);
+                        if let Some(item) = self.item_id("minecraft:sweet_berries") {
+                            if mouth {
+                                let mut mobs = self.sim().mobs.lock().unwrap();
+                                if let Some(e) = mobs.get_mut(&id)
+                                    && e.mob.equipment[0].is_none()
+                                {
+                                    e.mob.equipment[0] = Some(Stack::new(item, 1));
+                                }
+                            }
+                            if count > 0 {
+                                let at = [
+                                    f64::from(pos[0]) + 0.5,
+                                    f64::from(pos[1]) + 1.01,
+                                    f64::from(pos[2]) + 0.5,
+                                ];
+                                self.drop_item(
+                                    at,
+                                    [0.0, 0.1, 0.0],
+                                    Stack::new(item, count),
+                                    items::BLOCK_DELAY,
+                                );
+                            }
+                            if mouth {
+                                self.refresh_mob(id);
+                            }
+                        }
+                        self.play_sound(
+                            None,
+                            "minecraft:block.sweet_berry_bush.pick_berries",
+                            crate::sounds::BLOCKS,
+                            [
+                                f64::from(pos[0]) + 0.5,
+                                f64::from(pos[1]) + 0.5,
+                                f64::from(pos[2]) + 0.5,
+                            ],
+                            1.0,
+                            1.0,
+                        );
+                    }
+                    self.emit_vibration(
+                        [
+                            f64::from(pos[0]) + 0.5,
+                            f64::from(pos[1]) + 0.5,
+                            f64::from(pos[2]) + 0.5,
+                        ],
+                        "minecraft:block_change",
+                    );
+                }
+                // `Fox.FoxEatBerriesGoal.tick`: принюхивание на пути к кусту.
+                Out::FoxSniff => {
+                    let data = self
+                        .sim()
+                        .mobs
+                        .lock()
+                        .unwrap()
+                        .get(&id)
+                        .map(|e| (e.mob.pos, e.mob.sound("sniff"), e.mob.species));
+                    if let Some((pos, sound, species)) = data {
+                        self.play_sound(None, &sound, sound_source(species), pos, 1.0, 1.0);
+                    }
                 }
                 // `BreakDoorGoal.tick`: звук удара по деревянной двери и взмах.
                 Out::DoorHit(pos) => {
