@@ -78,6 +78,8 @@ pub enum Out {
     ArmadilloSound(&'static str),
     /// `Armadillo.customServerAiStep`: сброс `armadillo_scute`.
     ArmadilloScute,
+    /// `ArmadilloBallUp.tick`: `ServerLevel.broadcastEntityEvent(64)`.
+    ArmadilloPeek,
     /// `GoatAi`: звук подготовки/удара тарана.
     GoatSound(&'static str),
     /// `Frog.DATA_TONGUE_TARGET_ID`: цель языка (UUID) или сброс.

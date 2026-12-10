@@ -2063,9 +2063,24 @@ impl Species {
     }
 
     pub fn is_undead(self) -> bool {
+        // `EntityTypeTags.UNDEAD` = `#skeletons` + `#zombies` + wither + phantom.
         matches!(
             self,
-            Species::Zombie | Species::ZombieVillager | Species::Skeleton | Species::Drowned
+            Species::Zombie
+                | Species::ZombieVillager
+                | Species::Drowned
+                | Species::Husk
+                | Species::Skeleton
+                | Species::Stray
+                | Species::Bogged
+                | Species::Parched
+                | Species::WitherSkeleton
+                | Species::SkeletonHorse
+                | Species::ZombieHorse
+                | Species::ZombifiedPiglin
+                | Species::Zoglin
+                | Species::Wither
+                | Species::Phantom
         )
     }
 
@@ -2470,6 +2485,10 @@ pub struct Mob {
     pub armadillo_state: u8,
     pub armadillo_state_time: i32,
     pub armadillo_scute_time: i32,
+    /// `ArmadilloAi.ArmadilloBallUp.nextPeekTimer`: тики до события 64.
+    pub armadillo_next_peek: i32,
+    /// `ArmadilloBallUp.dangerWasAround`: сброс таймера при смене угрозы.
+    pub armadillo_danger_was_around: bool,
     /// `Ocelot.DATA_TRUSTING`: доверяет игроку после кормления.
     pub ocelot_trusting: bool,
     /// `Fox.DATA_TYPE_ID`: 0 — рыжая, 1 — снежная.
@@ -2783,6 +2802,8 @@ impl Mob {
             armadillo_state: ARMADILLO_IDLE,
             armadillo_state_time: 0,
             armadillo_scute_time: 6000 + (rand::random::<u32>() % 6000) as i32,
+            armadillo_next_peek: 0,
+            armadillo_danger_was_around: false,
             ocelot_trusting: false,
             fox_variant: FOX_RED,
             fox_flags: 0,
@@ -4467,7 +4488,16 @@ fn armadillo_ai_step(m: &mut Mob, s: &Senses) -> bool {
     let hurt_recent = m
         .last_hurt_by
         .is_some_and(|(_, t)| m.tick_count.wrapping_sub(t) <= 80);
+    // `Armadillo.isScaredBy`: нежить в раздутой на 7/2/7 рамке пугает даже
+    // без спринта и урона.
+    let undead = s.kin.iter().any(|k| {
+        k.species.is_undead()
+            && (k.pos[0] - m.pos[0]).abs() <= 7.7
+            && (k.pos[1] - m.pos[1]).abs() <= 2.7
+            && (k.pos[2] - m.pos[2]).abs() <= 7.7
+    });
     let threat = hurt_recent
+        || undead
         || s.prey.iter().any(|p| {
             let dx = (p.pos[0] - m.pos[0]).abs();
             let dy = (p.pos[1] - m.pos[1]).abs();
@@ -4479,6 +4509,16 @@ fn armadillo_ai_step(m: &mut Mob, s: &Senses) -> bool {
                     || m.last_hurt_by
                         .is_some_and(|(attacker, _)| attacker == p.uuid))
         });
+    // `ArmadilloBallUp.tick`: таймер выглядывания сбрасывается при смене
+    // состояния угрозы; сам пик — событие 64 раз в 50 + 100..=400 тиков.
+    let danger_recent = threat;
+    if danger_recent != m.armadillo_danger_was_around {
+        m.armadillo_next_peek = 50 + (100 + rand::random::<u32>() % 301) as i32;
+    }
+    m.armadillo_danger_was_around = danger_recent;
+    if m.armadillo_next_peek > 0 {
+        m.armadillo_next_peek -= 1;
+    }
     let can_stay = !m.panicking() && !m.in_water && !m.no_ai;
     match m.armadillo_state {
         ARMADILLO_IDLE if threat && can_stay => {
@@ -4518,6 +4558,16 @@ fn armadillo_ai_step(m: &mut Mob, s: &Senses) -> bool {
             ));
         }
         _ => {}
+    }
+    // `ArmadilloBallUp.tick`: в SCARED на земле при живой угрозе раз в
+    // 50 + 100..=400 тиков выглядывает (клиентское событие 64).
+    if m.armadillo_state == ARMADILLO_SCARED
+        && m.on_ground
+        && danger_recent
+        && m.armadillo_next_peek == 0
+    {
+        m.out.push(goals::Out::ArmadilloPeek);
+        m.armadillo_next_peek = 50 + (100 + rand::random::<u32>() % 301) as i32;
     }
     if m.armadillo_state != ARMADILLO_IDLE {
         // `stopInPlace`: пока свёрнут, не идёт и не прыгает.
@@ -5918,6 +5968,56 @@ mod tests {
         hurt(&mut m, 10.0, Source::default(), 0.0);
         // `(10 − 1) / 2 = 4.5`.
         assert!((m.health - 7.5).abs() < 1e-6, "{}", m.health);
+    }
+
+    #[test]
+    fn armadillo_fears_undead_and_peeks() {
+        let mut rnd = || 0.5;
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let kin = [Kin {
+            id: 2,
+            species: Species::Zombie,
+            pos: [3.5, 64.0, 0.5],
+            age: 0,
+            in_love: false,
+            panicking: false,
+            tamed: false,
+        }];
+        let senses = Senses {
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &kin,
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+            items: &[],
+            trusted_hurts: &[],
+        };
+        let mut m = Mob::new(Species::Armadillo, [0.5, 64.0, 0.5], 1);
+        m.on_ground = true;
+        // `Armadillo.isScaredBy`: зомби в рамке 7/2/7 пугает без спринта.
+        assert!(armadillo_ai_step(&mut m, &senses));
+        assert_eq!(m.armadillo_state, ARMADILLO_ROLLING);
+        assert!(m.armadillo_next_peek > 0);
+
+        // `ArmadilloBallUp.tick`: в SCARED на земле с угрозой — событие 64.
+        m.armadillo_state = ARMADILLO_SCARED;
+        m.armadillo_state_time = 0;
+        m.armadillo_next_peek = 0;
+        m.armadillo_danger_was_around = true;
+        m.out.clear();
+        assert!(armadillo_ai_step(&mut m, &senses));
+        assert!(
+            m.out.iter().any(|o| matches!(o, goals::Out::ArmadilloPeek)),
+            "нет события выглядывания: {:?}",
+            m.out
+        );
+        assert!(m.armadillo_next_peek >= 50);
     }
 
     #[test]

@@ -1553,7 +1553,10 @@ impl PlayPlan {
                 if !e.mob.alive() {
                     continue;
                 }
-                if species.is_animal() {
+                // `Armadillo.isScaredBy` смотрит на `#minecraft:undead`; нежить
+                // попадает в общий снапшот соседей и не мешает `BreedGoal`
+                // (там фильтр по виду).
+                if species.is_animal() || species.is_undead() {
                     kin.push(e.mob.kin(id));
                 } else if species.is_raider() && !raiders.contains(&e.mob.uuid) {
                     patrollers.push(e.mob.kin(id));
@@ -8228,6 +8231,11 @@ impl PlayPlan {
                             pitch,
                         );
                     }
+                }
+                // `ArmadilloBallUp.tick`: выглядывание из шара.
+                Out::ArmadilloPeek => {
+                    self.hub
+                        .send_about(id, inv::entity_event(self.ids.entity_event, id, 64));
                 }
                 Out::GuardianTarget { target } => {
                     self.mob_guardian_target(id, target.map(Uuid::from_u128))
