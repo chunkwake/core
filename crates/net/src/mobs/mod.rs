@@ -3060,6 +3060,18 @@ impl Mob {
         if self.species.is_cube() {
             return eye * f64::from(self.cube_size);
         }
+        if self.species == Species::Camel {
+            if self.is_baby() {
+                return if self.camel_last_pose_tick < 0 {
+                    0.41
+                } else {
+                    1.38
+                };
+            }
+            if self.camel_last_pose_tick < 0 {
+                return 0.845;
+            }
+        }
         if self.is_baby() && self.species != Species::Tadpole {
             eye * baby_scale(self.species)
         } else {
@@ -3179,6 +3191,20 @@ impl Mob {
         if self.species.is_cube() {
             let k = f64::from(self.cube_size);
             return (w * k, h * k);
+        }
+        if self.species == Species::Camel {
+            // `Camel.getDefaultDimensions`: детёныш 0.95×1.4, сидящий
+            // взрослый ниже на 1.43 блока.
+            if self.is_baby() {
+                return if self.camel_last_pose_tick < 0 {
+                    (0.95, 0.425)
+                } else {
+                    (0.95, 1.4)
+                };
+            }
+            if self.camel_last_pose_tick < 0 {
+                return (w, h - 1.43);
+            }
         }
         if self.is_baby() && self.species != Species::Tadpole {
             let k = baby_scale(self.species);
@@ -9585,6 +9611,30 @@ mod tests {
             m.out.clear();
         }
         assert!(dug, "sniffer did not dig: state={}", m.sniffer_state);
+    }
+
+    #[test]
+    fn camel_sitting_dimensions_are_shorter() {
+        let mut m = Mob::new(Species::Camel, [0.5, 64.0, 0.5], 1);
+        m.camel_last_pose_tick = -1;
+        let (w, h) = m.size();
+        assert!(
+            (w - 1.7).abs() < 1e-9 && (h - 0.945).abs() < 1e-9,
+            "{w} {h}"
+        );
+        assert!((m.eye_height() - 0.845).abs() < 1e-9);
+        m.age = -1;
+        m.camel_last_pose_tick = 1;
+        let (w, h) = m.size();
+        assert!((w - 0.95).abs() < 1e-9 && (h - 1.4).abs() < 1e-9, "{w} {h}");
+        assert!((m.eye_height() - 1.38).abs() < 1e-9);
+        m.camel_last_pose_tick = -1;
+        let (w, h) = m.size();
+        assert!(
+            (w - 0.95).abs() < 1e-9 && (h - 0.425).abs() < 1e-9,
+            "{w} {h}"
+        );
+        assert!((m.eye_height() - 0.41).abs() < 1e-9);
     }
 
     #[test]
