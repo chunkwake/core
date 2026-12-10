@@ -1861,6 +1861,16 @@ impl PlayPlan {
                                         ) && self.survival.placement.prop(s, "berries")
                                             == Some("true")
                                     }),
+                                    carrot_age: state.and_then(|s| {
+                                        (self.state_name(s) == "minecraft:carrots")
+                                            .then(|| {
+                                                self.survival
+                                                    .placement
+                                                    .prop(s, "age")
+                                                    .and_then(|v| v.parse::<u8>().ok())
+                                            })
+                                            .flatten()
+                                    }),
                                 }
                             };
                             let world = mb::World {
@@ -4822,6 +4832,11 @@ impl PlayPlan {
         }
         if let Some(Tag::Byte(tame)) = nbt.get("Tame") {
             m.tamed = *tame != 0;
+        }
+        if m.species == Species::Rabbit
+            && let Some(Tag::Int(v)) = nbt.get("MoreCarrotTicks")
+        {
+            m.more_carrot_ticks = *v;
         }
         if let Some(Tag::IntArray(a)) = nbt.get("Owner")
             && a.len() == 4
@@ -8174,6 +8189,41 @@ impl PlayPlan {
                     }
                     self.refresh_mob(id);
                 }
+                // `Rabbit.RaidGardenGoal`: откусить стадию моркови; `None` —
+                // возраст 0, блок становится воздухом.
+                Out::RabbitRaid { pos, age } => {
+                    let Some(state) = self.block(pos) else {
+                        continue;
+                    };
+                    if self.state_name(state) != "minecraft:carrots" {
+                        continue;
+                    }
+                    let next = match age {
+                        Some(age) => {
+                            self.survival
+                                .placement
+                                .with_prop(state, "age", &age.to_string())
+                        }
+                        None => self.survival.block_defaults.get("minecraft:air").copied(),
+                    };
+                    if let Some(next) = next {
+                        let edit = self.world_edit.lock().unwrap();
+                        self.set_block(pos, next);
+                        drop(edit);
+                    }
+                    self.hub.send(
+                        None,
+                        play::level_event(self.ids.level_event, 2001, pos, state as i32, false),
+                    );
+                    self.emit_vibration(
+                        [
+                            f64::from(pos[0]) + 0.5,
+                            f64::from(pos[1]) + 0.5,
+                            f64::from(pos[2]) + 0.5,
+                        ],
+                        "minecraft:block_change",
+                    );
+                }
                 // `Fox.FoxEatBerriesGoal`: сорвать спелый куст (`age >= 2`)
                 // или светящиеся ягоды с пещерной лианы.
                 Out::FoxEatBerries {
@@ -8867,6 +8917,10 @@ pub(super) fn mob_to_nbt(
                 Tag::String(crate::mobs::armadillo_state_name(m.armadillo_state).into()),
             );
             c.insert("scute_time".into(), Tag::Int(m.armadillo_scute_time));
+        }
+        // `Rabbit.addAdditionalSaveData`: `MoreCarrotTicks`.
+        Species::Rabbit => {
+            c.insert("MoreCarrotTicks".into(), Tag::Int(m.more_carrot_ticks));
         }
         // `Ocelot.addAdditionalSaveData`: `Trusting`.
         Species::Ocelot => {

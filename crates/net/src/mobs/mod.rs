@@ -2532,6 +2532,8 @@ pub struct Mob {
     pub fox_sleep_countdown: i32,
     /// `Fox.ticksSinceEaten`: еда в пасти съедается на 560/600 тиках.
     pub fox_ticks_since_eaten: i32,
+    /// `Rabbit.moreCarrotTicks`: пауза перед следующим набегом на грядки.
+    pub more_carrot_ticks: i32,
     /// `SkeletonHorse.SkeletonTrap`/`SkeletonTrapTime`.
     pub skeleton_trap: bool,
     pub skeleton_trap_time: i32,
@@ -2817,6 +2819,7 @@ impl Mob {
             cat_collar: 14,
             fox_sleep_countdown: rand::random::<u32>() as i32 % 140,
             fox_ticks_since_eaten: 0,
+            more_carrot_ticks: 0,
             skeleton_trap: false,
             skeleton_trap_time: 0,
             llama_strength,
@@ -5037,6 +5040,10 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         m.vel = [0.0; 3];
     } else {
         server_ai_step(m, w, s);
+    }
+    // `Rabbit.aiStep`: `moreCarrotTicks -= nextInt(3)` до нуля.
+    if m.species == Species::Rabbit && m.alive() && m.more_carrot_ticks > 0 {
+        m.more_carrot_ticks = (m.more_carrot_ticks - (rand::random::<u32>() % 3) as i32).max(0);
     }
     // `Rabbit.aiStep`: прыжки во время движения, в панике чаще.
     if m.species == Species::Rabbit && m.alive() && m.on_ground {

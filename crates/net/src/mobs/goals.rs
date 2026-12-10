@@ -112,6 +112,8 @@ pub enum Out {
     PufferSound { blow_up: bool },
     /// `DolphinSwimWithPlayerGoal`: игроку рядом с дельфином — Dolphin's Grace.
     DolphinGrace { target: u128 },
+    /// `Rabbit.RaidGardenGoal`: съесть стадию моркови (`age - 1` или воздух).
+    RabbitRaid { pos: [i32; 3], age: Option<u8> },
     /// `Fox.DefendTrustedTargetGoal.start`: звук `entity.fox.aggro`.
     FoxAggro,
     /// `Fox.FoxEatBerriesGoal.tick`: звук `entity.fox.sniff` на пути к кусту.
@@ -154,6 +156,8 @@ pub struct CellInfo {
     pub sweet_berry_age: Option<u8>,
     /// `CaveVines.hasGlowBerries`: на лиане есть светящиеся ягоды.
     pub glow_berries: bool,
+    /// `CarrotBlock.AGE`: возраст моркови (`7` — максимум).
+    pub carrot_age: Option<u8>,
 }
 
 impl Default for CellInfo {
@@ -165,6 +169,7 @@ impl Default for CellInfo {
             sky: false,
             sweet_berry_age: None,
             glow_berries: false,
+            carrot_age: None,
         }
     }
 }
@@ -303,6 +308,15 @@ pub enum Goal {
     /// `Fox.FoxSearchForItemsGoal`: идёт к ближайшему предмету в 8 блоках,
     /// пока пасть пуста.
     FoxSearchForItems { target: Option<i32> },
+    /// `Rabbit.RaidGardenGoal` (`MoveToBlockGoal`): идёт к моркови `age=7`,
+    /// откусывает одну стадию роста и ставит паузу 40 тиков.
+    RabbitRaidGarden {
+        target: Option<[i32; 3]>,
+        next_start: i32,
+        try_ticks: i32,
+        max_stay: i32,
+        can_raid: bool,
+    },
     /// `BreakDoorGoal`: закрытая деревянная дверь в узлах пути.
     BreakDoor(BreakDoor),
     /// `MeleeAttackGoal`; `zombie` — `ZombieAttackGoal` (поднятые руки).
@@ -576,6 +590,7 @@ impl Goal {
             Goal::LookAround { .. } => MOVE | LOOK,
             Goal::EatBlock { .. } => MOVE | LOOK | JUMP,
             Goal::FoxEatBerries { .. } => MOVE | JUMP,
+            Goal::RabbitRaidGarden { .. } => MOVE | JUMP,
             Goal::FoxSearchForItems { .. } => MOVE,
             Goal::BreakDoor(_) => 0,
             Goal::NearestPlayer { .. }
@@ -614,6 +629,7 @@ impl Goal {
                 | Goal::SnifferDig { .. }
                 | Goal::TurtleLayEgg { .. }
                 | Goal::FoxEatBerries { .. }
+                | Goal::RabbitRaidGarden { .. }
                 | Goal::Swell { .. }
                 | Goal::RangedBow(_)
                 | Goal::RangedCrossbow(_)
@@ -894,6 +910,36 @@ fn fox_item_target(m: &Mob, c: &Ctx) -> Option<i32> {
         })
         .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
         .map(|i| i.id)
+}
+
+/// `Rabbit.RaidGardenGoal.isValidTarget`: морковь максимального возраста.
+fn find_carrot(m: &Mob, c: &Ctx, search: i32, vertical: i32) -> Option<[i32; 3]> {
+    let base = m.pos.map(|v| v.floor() as i32);
+    for vy in 0..=vertical {
+        let y = base[1] + vy - 1;
+        for radius in 0..=search {
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    if dx.abs().max(dz.abs()) != radius {
+                        continue;
+                    }
+                    let p = [base[0] + dx, y, base[2] + dz];
+                    if c.info(p).carrot_age == Some(7) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `BlockPos.closerToCenterThan(pos, d)`.
+fn closer_to_block(pos: [f64; 3], p: [i32; 3], d: f64) -> bool {
+    let dx = pos[0] - (f64::from(p[0]) + 0.5);
+    let dy = pos[1] - (f64::from(p[1]) + 0.5);
+    let dz = pos[2] - (f64::from(p[2]) + 0.5);
+    dx * dx + dy * dy + dz * dz < d * d
 }
 
 /// `BlockPos.closerToCenterThan(mob.position(), 2.0)` для `blockPos.above()`.
@@ -1299,6 +1345,34 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *target = Some(item);
             true
         }
+        // `Rabbit.RaidGardenGoal.canUse`: `mobGriefing`, пауза `nextStartTick`,
+        // `wantsMoreFood` (`moreCarrotTicks <= 0`) и морковь `age=7`.
+        Goal::RabbitRaidGarden {
+            target,
+            next_start,
+            try_ticks,
+            can_raid,
+            ..
+        } => {
+            if !c.s.mob_griefing {
+                return false;
+            }
+            if *next_start > 0 {
+                *next_start -= 1;
+                return false;
+            }
+            *next_start = reduced(200 + c.next_int(200));
+            if m.more_carrot_ticks > 0 {
+                return false;
+            }
+            let Some(p) = find_carrot(m, c, 16, 1) else {
+                return false;
+            };
+            *target = Some(p);
+            *try_ticks = 0;
+            *can_raid = true;
+            true
+        }
         Goal::Melee(g) => {
             // `MeleeAttack` пиглина: не с арбалетом в руке и не детёнышем.
             if m.species == Species::Piglin && (super::holds_crossbow(m) || m.is_baby()) {
@@ -1662,6 +1736,18 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 && fox_can_move(m)
                 && target.is_some_and(|id| c.s.items.iter().any(|i| i.id == id))
         }
+        Goal::RabbitRaidGarden {
+            target,
+            try_ticks,
+            max_stay,
+            can_raid,
+            ..
+        } => {
+            *can_raid
+                && target.is_some_and(|p| c.info(p).carrot_age == Some(7))
+                && *try_ticks >= -*max_stay
+                && *try_ticks <= 1200
+        }
         Goal::Melee(g) => {
             if g.spider && mob_brightness(m, c) >= 0.5 && c.next_int(100) == 0 {
                 m.target = None;
@@ -1785,6 +1871,29 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             if let Some(pos) = target.and_then(|id| c.s.items.iter().find(|i| i.id == id)) {
                 let to = pos.pos;
                 move_to(m, c, to, 1, 1.2);
+            }
+        }
+        // `Rabbit.RaidGardenGoal.start`: идти к грядке (0.7).
+        Goal::RabbitRaidGarden {
+            target,
+            try_ticks,
+            max_stay,
+            ..
+        } => {
+            *try_ticks = 0;
+            *max_stay = 1200 + c.next_int(1200) + c.next_int(1200);
+            if let Some(p) = *target {
+                move_to(
+                    m,
+                    c,
+                    [
+                        f64::from(p[0]) + 0.5,
+                        f64::from(p[1]),
+                        f64::from(p[2]) + 0.5,
+                    ],
+                    0,
+                    0.7,
+                );
             }
         }
         Goal::Melee(g) => {
@@ -2009,6 +2118,7 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::AvoidKin { .. }
         | Goal::FoxEatBerries { .. }
         | Goal::FoxSearchForItems { .. }
+        | Goal::RabbitRaidGarden { .. }
         | Goal::FleeSun { .. }
         | Goal::Leap { .. }
         | Goal::CubeFloat
@@ -2142,6 +2252,51 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             if let Some(pos) = target.and_then(|id| c.s.items.iter().find(|i| i.id == id)) {
                 let to = pos.pos;
                 move_to(m, c, to, 1, 1.2);
+            }
+        }
+        // `Rabbit.RaidGardenGoal.tick`: дойти и откусить одну стадию моркови.
+        Goal::RabbitRaidGarden {
+            target,
+            next_start,
+            try_ticks,
+            can_raid,
+            ..
+        } => {
+            let Some(p) = *target else { return };
+            m.look_ctl.look([
+                f64::from(p[0]) + 0.5,
+                f64::from(p[1]) + 0.5,
+                f64::from(p[2]) + 0.5,
+            ]);
+            let reached = closer_to_block(m.pos, p, 1.0);
+            if reached {
+                if *can_raid {
+                    let age = c.info(p).carrot_age;
+                    if let Some(age) = age {
+                        m.out.push(Out::RabbitRaid {
+                            pos: p,
+                            age: age.checked_sub(1),
+                        });
+                        m.more_carrot_ticks = 40;
+                    }
+                }
+                *can_raid = false;
+                *next_start = 10;
+            } else {
+                *try_ticks += 1;
+                if (*try_ticks).rem_euclid(40) == 0 {
+                    move_to(
+                        m,
+                        c,
+                        [
+                            f64::from(p[0]) + 0.5,
+                            f64::from(p[1]),
+                            f64::from(p[2]) + 0.5,
+                        ],
+                        0,
+                        0.7,
+                    );
+                }
             }
         }
         Goal::BreakDoor(g) => {
@@ -4204,7 +4359,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
     // `EatBlockGoal` на 5, прогулка и взгляд сдвинуты на единицу.
     let sheep = species == Species::Sheep;
     let pig = u8::from(species == Species::Pig);
-    let shift = u8::from(sheep) + pig;
+    let rabbit = species == Species::Rabbit;
+    let shift = u8::from(sheep) + pig + u8::from(rabbit);
     let mut goals = vec![
         (0, Goal::Float),
         (
@@ -4241,6 +4397,18 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
     ];
     if sheep {
         goals.push((5, Goal::EatBlock { tick: 0 }));
+    }
+    if rabbit {
+        goals.push((
+            5,
+            Goal::RabbitRaidGarden {
+                target: None,
+                next_start: 0,
+                try_ticks: 0,
+                max_stay: 0,
+                can_raid: false,
+            },
+        ));
     }
     goals.push(stroll_at(5 + shift, 1.0));
     goals.push(look(6 + shift, 6.0));
@@ -4280,6 +4448,7 @@ mod tests {
                             Goal::EatBlock { .. } => "eat",
                             Goal::FoxEatBerries { .. } => "fox_eat_berries",
                             Goal::FoxSearchForItems { .. } => "fox_search_items",
+                            Goal::RabbitRaidGarden { .. } => "rabbit_raid_garden",
                             Goal::Stroll { .. } => "stroll",
                             Goal::LookAtPlayer { .. } => "look",
                             Goal::LookAround { .. } => "around",
@@ -4646,6 +4815,68 @@ mod tests {
                 assert!(m.fox_flag(crate::mobs::FOX_DEFENDING));
             }
         }
+    }
+
+    #[test]
+    fn rabbit_raids_carrot_garden() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: 0,
+        };
+        let carrot = [0, 64, 2];
+        let info = move |p: [i32; 3]| CellInfo {
+            carrot_age: (p == carrot).then_some(7),
+            ..CellInfo::default()
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: Some(&info),
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::Rabbit, [0.5, 64.0, 1.9], 1);
+        m.more_carrot_ticks = 0;
+        let mut rnd = || 0.0;
+        let mut s = Senses {
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &|_: [f64; 3], _: [f64; 3]| true,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut g = Goal::RabbitRaidGarden {
+            target: None,
+            next_start: 0,
+            try_ticks: 0,
+            max_stay: 0,
+            can_raid: false,
+        };
+        assert!(can_use(&mut g, &mut m, &mut c));
+        start(&mut g, &mut m, &mut c);
+        let mut raided = None;
+        for _ in 0..20 {
+            tick(&mut g, &mut m, &mut c);
+            if let Some(Out::RabbitRaid { pos, age }) =
+                m.out.iter().find(|o| matches!(o, Out::RabbitRaid { .. }))
+            {
+                raided = Some((*pos, *age));
+                break;
+            }
+        }
+        assert_eq!(raided, Some((carrot, Some(6))));
+        assert_eq!(m.more_carrot_ticks, 40);
     }
 
     #[test]
