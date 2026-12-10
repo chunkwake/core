@@ -8663,9 +8663,25 @@ impl PlayPlan {
                     }
                 }
             }
+            // `Panda.getBreedOffspring`: гены ребёнка — от родителей.
+            let panda_genes = if species == Species::Panda {
+                let mobs = self.sim().mobs.lock().unwrap();
+                let get = |id: i32| {
+                    mobs.get(&id)
+                        .map(|e| (e.mob.panda_main_gene, e.mob.panda_hidden_gene))
+                };
+                Some((get(mother), get(father)))
+            } else {
+                None
+            };
             let Some(child) = self.spawn_mob(species, pos, 0.0, true, Some("BREEDING")) else {
                 continue;
             };
+            if let Some((Some(m), Some(f))) = panda_genes
+                && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child)
+            {
+                mb::panda_inherit_genes(&mut e.mob, m, f);
+            }
             let mut xp = 1 + (rand::random::<u32>() % 7) as i32;
             let reply = self.sync_event(Event::Breed, || format!("{child} {mother} {father} {xp}"));
             match reply.as_deref().map(str::trim) {

@@ -321,6 +321,41 @@ pub fn panda_gene_from_name(name: &str) -> u8 {
     }
 }
 
+/// `Panda.setGeneFromParents`: 50/50 от каждого родителя, затем 1/32 на
+/// случайную замену главного и скрытого гена. `next_int` — `RandomSource`.
+pub fn panda_inherit_genes_with(
+    child: &mut Mob,
+    mother: (u8, u8),
+    father: (u8, u8),
+    mut next_bool: impl FnMut() -> bool,
+    mut next_int: impl FnMut(u32) -> u32,
+) {
+    let (mut main, mut hidden) = if next_bool() {
+        let m = if next_bool() { mother.0 } else { mother.1 };
+        let f = if next_bool() { father.0 } else { father.1 };
+        (m, f)
+    } else {
+        let f = if next_bool() { father.0 } else { father.1 };
+        let m = if next_bool() { mother.0 } else { mother.1 };
+        (f, m)
+    };
+    if next_int(32) == 0 {
+        main = panda_random_gene(next_int(16) as u8);
+    }
+    if next_int(32) == 0 {
+        hidden = panda_random_gene(next_int(16) as u8);
+    }
+    child.panda_main_gene = main;
+    child.panda_hidden_gene = hidden;
+}
+
+/// [`panda_inherit_genes_with`] на `rand::random`.
+pub fn panda_inherit_genes(child: &mut Mob, mother: (u8, u8), father: (u8, u8)) {
+    panda_inherit_genes_with(child, mother, father, rand::random::<bool>, |n| {
+        rand::random::<u32>() % n
+    });
+}
+
 /// `Panda.Gene.getRandom`.
 pub fn panda_random_gene(roll: u8) -> u8 {
     match roll % 16 {
@@ -5981,6 +6016,24 @@ mod tests {
         hurt(&mut m, 10.0, Source::default(), 0.0);
         // `(10 − 1) / 2 = 4.5`.
         assert!((m.health - 7.5).abs() < 1e-6, "{}", m.health);
+    }
+
+    #[test]
+    fn panda_genes_come_from_parents() {
+        let mut child = Mob::new(Species::Panda, [0.5, 64.0, 0.5], 1);
+        let mut bools = [true, false, true].into_iter();
+        let mut ints = [31u32, 15].into_iter();
+        panda_inherit_genes_with(
+            &mut child,
+            (PANDA_BROWN, PANDA_LAZY),
+            (PANDA_AGGRESSIVE, PANDA_WEAK),
+            || bools.next().unwrap(),
+            |n| ints.next().unwrap() % n,
+        );
+        // Главный — от матери (lazy), скрытый — от отца (aggressive),
+        // обе замены 1/32 не сработали.
+        assert_eq!(child.panda_main_gene, PANDA_LAZY);
+        assert_eq!(child.panda_hidden_gene, PANDA_AGGRESSIVE);
     }
 
     #[test]
