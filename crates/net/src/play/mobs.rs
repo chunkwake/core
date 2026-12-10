@@ -8188,6 +8188,64 @@ impl PlayPlan {
                         );
                     }
                 }
+                // `Allay.pickUpItem` → `InventoryCarrier.pickUpItem`: стопка
+                // того же вида уходит в единственный слот (до max stack),
+                // остаток остаётся на земле.
+                Out::AllayPickup(gid) => {
+                    let stack = {
+                        let dropped = self.sim().dropped.lock().unwrap();
+                        dropped.get(&gid).map(|d| d.stack)
+                    };
+                    let Some(stack) = stack else {
+                        continue;
+                    };
+                    let max = self.max_stack(stack.item);
+                    let added = {
+                        let mut mobs = self.sim().mobs.lock().unwrap();
+                        let Some(e) = mobs.get_mut(&id) else {
+                            continue;
+                        };
+                        if e.mob.species != Species::Allay {
+                            continue;
+                        }
+                        let Some(held) = e.mob.equipment[0] else {
+                            continue;
+                        };
+                        if !held.same_kind(&stack) {
+                            continue;
+                        }
+                        let take = (max - held.count).min(stack.count);
+                        if take <= 0 {
+                            continue;
+                        }
+                        e.mob.equipment[0] = Some(Stack {
+                            count: held.count + take,
+                            ..held
+                        });
+                        take
+                    };
+                    if added == stack.count {
+                        self.sim().dropped.lock().unwrap().remove(&gid);
+                        self.mark_drops_dirty();
+                        self.hub.remove_tracked(&[gid]);
+                    } else {
+                        let mut dropped = self.sim().dropped.lock().unwrap();
+                        if let Some(d) = dropped.get_mut(&gid) {
+                            d.stack.count -= added;
+                            let stack = d.stack;
+                            drop(dropped);
+                            self.hub.send_about(
+                                gid,
+                                chunkwake_protocol::inventory::set_entity_item(
+                                    self.ids.set_entity_data,
+                                    gid,
+                                    Some(stack),
+                                ),
+                            );
+                        }
+                    }
+                    self.refresh_mob(id);
+                }
                 Out::TadpoleGrow => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos {

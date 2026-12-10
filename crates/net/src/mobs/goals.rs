@@ -86,6 +86,8 @@ pub enum Out {
     PandaSneeze,
     /// `Goat.dropHorn`: таран блока из `#minecraft:snaps_goat_horn`.
     GoatHornBreak,
+    /// `Allay`: подобрать предмет с земли (id сущности).
+    AllayPickup(i32),
     /// `GoatAi`: звук подготовки/удара тарана.
     GoatSound(&'static str),
     /// `Frog.DATA_TONGUE_TARGET_ID`: цель языка (UUID) или сброс.
@@ -405,6 +407,8 @@ pub enum Goal {
     },
     /// `GoatAi.LONG_JUMP`: прыжок в случайную точку (`LONG_JUMPING`).
     GoatLongJump { cooldown: i32 },
+    /// `Allay`: летит к предмету того же вида, что держит.
+    AllayPickup { target: Option<i32>, to: [f64; 3] },
     /// `Panda`: сидеть, лежать на спине или кататься.
     PandaIdle { action: u8, time: i32 },
     /// `Panda.PandaSneezeGoal`: младенец чихает.
@@ -616,7 +620,8 @@ impl Goal {
             Goal::Swell { .. }
             | Goal::FleeSun { .. }
             | Goal::AvoidPlayer { .. }
-            | Goal::AvoidKin { .. } => MOVE,
+            | Goal::AvoidKin { .. }
+            | Goal::AllayPickup { .. } => MOVE,
             Goal::OcelotAttack { .. }
             | Goal::GoatRam { .. }
             | Goal::GoatLongJump { .. }
@@ -642,6 +647,7 @@ impl Goal {
                 | Goal::OcelotAttack { .. }
                 | Goal::GoatRam { .. }
                 | Goal::GoatLongJump { .. }
+                | Goal::AllayPickup { .. }
                 | Goal::PandaIdle { .. }
                 | Goal::PandaSneeze
                 | Goal::FrogTongue { .. }
@@ -1597,6 +1603,30 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             }
             m.on_ground && m.target.is_none() && m.love == 0 && !m.panicking()
         }
+        // `Allay`: ищет предмет того же вида, что держит, в 16 блоках.
+        Goal::AllayPickup { target, to } => {
+            if m.species != Species::Allay || m.allay_dancing || !c.s.mob_griefing {
+                return false;
+            }
+            let Some(wanted) = m.equipment[0] else {
+                return false;
+            };
+            if wanted.count >= 64 {
+                return false;
+            }
+            let Some(g) =
+                c.s.items
+                    .iter()
+                    .filter(|g| g.item == wanted.item && g.pickup_delay == 0)
+                    .filter(|g| dist2(g.pos, m.pos) <= 256.0)
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+            else {
+                return false;
+            };
+            *target = Some(g.id);
+            *to = g.pos;
+            true
+        }
         // `NearestAttackableTargetGoal` оцелота: `mustSee = false`.
         Goal::NearestPrey { interval, tg } => {
             if *interval > 0 && c.next_int(*interval) != 0 {
@@ -1829,6 +1859,10 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 && (*prepare > 0 || *ram < 60)
         }
         Goal::GoatLongJump { .. } => !m.on_ground,
+        Goal::AllayPickup { target, .. } => {
+            m.equipment[0].is_some_and(|s| s.count < 64)
+                && target.is_some_and(|id| c.s.items.iter().any(|g| g.id == id))
+        }
         Goal::RangedBow(_) => m.target.is_some() || !m.nav.is_done(),
         Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
         Goal::Patrol { cooldown_until, .. } => patrol_can_use(m, *cooldown_until),
@@ -2017,6 +2051,10 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 "minecraft:entity.goat.long_jump"
             }));
         }
+        Goal::AllayPickup { to, .. } => {
+            let to = *to;
+            move_to(m, c, to, 1, 1.0);
+        }
         Goal::HurtBy {
             alert,
             timestamp,
@@ -2180,6 +2218,10 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
             g.door = None;
         }
+        Goal::AllayPickup { target, .. } => {
+            *target = None;
+            m.nav.stop();
+        }
         Goal::Float
         | Goal::Panic { .. }
         | Goal::LookAround { .. }
@@ -2205,6 +2247,29 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             if c.next_float() < 0.8 {
                 m.jump = true;
             }
+        }
+        // `GoToWantedItem`: летит к предмету; подбор — в `Mob.aiStep`
+        // (`ITEM_PICKUP_REACH` = (1,1,1) вокруг хитбокса).
+        Goal::AllayPickup { target, to } => {
+            let Some(gid) = *target else {
+                return;
+            };
+            let Some(g) = c.s.items.iter().find(|g| g.id == gid) else {
+                *target = None;
+                m.nav.stop();
+                return;
+            };
+            let dx = (g.pos[0] - m.pos[0]).abs();
+            let dz = (g.pos[2] - m.pos[2]).abs();
+            let dy = g.pos[1] - m.pos[1];
+            if dx <= 1.175 && dz <= 1.175 && (-1.0..=1.6).contains(&dy) {
+                m.out.push(Out::AllayPickup(gid));
+                *target = None;
+                m.nav.stop();
+                return;
+            }
+            *to = g.pos;
+            move_to(m, c, g.pos, 1, 1.0);
         }
         Goal::Breed {
             speed,
@@ -4344,6 +4409,13 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![
                     (0, Goal::Float),
                     (
+                        1,
+                        Goal::AllayPickup {
+                            target: None,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (
                         2,
                         Goal::Stroll {
                             speed: 1.0,
@@ -4575,6 +4647,7 @@ mod tests {
                             Goal::FrogTongue { .. } => "frog_tongue",
                             Goal::SnifferDig { .. } => "sniffer_dig",
                             Goal::TurtleLayEgg { .. } => "turtle_lay_egg",
+                            Goal::AllayPickup { .. } => "allay_pickup",
                             Goal::Leap { .. } => "leap",
                             Goal::CubeFloat => "cube_float",
                             Goal::CubeAttack { .. } => "cube_attack",
@@ -4742,7 +4815,13 @@ mod tests {
         );
         assert_eq!(
             pri(Species::Allay),
-            [(0, "float"), (2, "stroll"), (3, "look"), (4, "around")]
+            [
+                (0, "float"),
+                (1, "allay_pickup"),
+                (2, "stroll"),
+                (3, "look"),
+                (4, "around")
+            ]
         );
         assert_eq!(
             pri(Species::Tadpole),
@@ -5037,6 +5116,82 @@ mod tests {
                 assert_eq!(g, Goal::FoxSearchForItems { target: Some(7) });
             }
         }
+    }
+
+    #[test]
+    fn allay_seeks_only_matching_item_while_holding() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: 0,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let items = [
+            crate::mobs::GroundItem {
+                id: 7,
+                pos: [0.5, 64.0, 3.5],
+                item: 1,
+                count: 5,
+                pickup_delay: 0,
+            },
+            crate::mobs::GroundItem {
+                id: 8,
+                pos: [0.5, 64.0, 4.5],
+                item: 2,
+                count: 5,
+                pickup_delay: 0,
+            },
+        ];
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let check = |held: Option<chunkwake_protocol::inventory::Stack>, griefing, dancing| {
+            let mut m = Mob::new(Species::Allay, [0.5, 64.0, 0.5], 1);
+            m.equipment[0] = held;
+            m.allay_dancing = dancing;
+            let mut rnd = || 0.0;
+            let mut s = Senses {
+                players: &[],
+                rand: &mut rnd,
+                prey: &[],
+                tempters: &[],
+                kin: &[],
+                items: &items,
+                trusted_hurts: &[],
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: griefing,
+                jump_boost: None,
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            let mut g = Goal::AllayPickup {
+                target: None,
+                to: [0.0; 3],
+            };
+            let ok = can_use(&mut g, &mut m, &mut c);
+            (ok, g)
+        };
+        let stack = |count| Some(chunkwake_protocol::inventory::Stack::new(1, count));
+        assert!(!check(None, true, false).0);
+        let (ok, g) = check(stack(1), true, false);
+        assert!(ok);
+        assert_eq!(
+            g,
+            Goal::AllayPickup {
+                target: Some(7),
+                to: [0.5, 64.0, 3.5]
+            }
+        );
+        assert!(!check(stack(64), true, false).0);
+        assert!(!check(stack(1), false, false).0);
+        assert!(!check(stack(1), true, true).0);
     }
 
     #[test]

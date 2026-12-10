@@ -166,6 +166,8 @@ async fn main() {
     };
     p.c.capture_also = vec![cb_add_entity, cb_meta, cb_chat];
     p.pump(2000).await;
+    p.c.confirm_loaded().await.unwrap();
+    p.pump(200).await;
 
     for line in [
         "difficulty normal".to_string(),
@@ -202,7 +204,8 @@ async fn main() {
 
     assert!(
         p.cannot_duplicate,
-        "DATA_CAN_DUPLICATE=false (17) не синхронизирован"
+        "DATA_CAN_DUPLICATE=false (17) не синхронизирован; chat: {}",
+        p.chat
     );
     println!("allay duplication cooldown metadata ok");
 
@@ -235,5 +238,34 @@ async fn main() {
         "аллей не вернул камень"
     );
     println!("allay returns item ok");
+
+    // `Allay.pickUpItem`/`Mob.aiStep`: аллей подбирает стопку того же вида
+    // и складывает её в единственный слот (1 + 5 = 6).
+    p.cmd("item replace entity @s hotbar.0 with minecraft:stone")
+        .await;
+    p.select(0).await;
+    p.interact(allay).await;
+    p.cmd(&format!(
+        "summon minecraft:item {}.5 {Y} {Z}.5 {{Item:{{id:\"minecraft:stone\",count:5}}}}",
+        X + 3
+    ))
+    .await;
+    assert!(
+        p.check(
+            "unless entity @e[type=minecraft:item,distance=..8]",
+            "ITEM_GONE"
+        )
+        .await,
+        "аллей не подобрал камень с земли"
+    );
+    p.chat.clear();
+    p.cmd("data get entity @e[type=minecraft:allay,limit=1] equipment.mainhand.count")
+        .await;
+    assert!(
+        p.chat.contains('6'),
+        "аллей не сложил камень в стопку: {}",
+        p.chat
+    );
+    println!("allay picks up matching items ok");
     println!("allay_probe: ok");
 }
