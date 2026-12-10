@@ -8174,10 +8174,17 @@ impl PlayPlan {
                             .block(at)
                             .is_some_and(|s| self.state_name(s) == "minecraft:air")
                     {
-                        self.set_block(at, egg);
+                        // `TurtleLayEggGoal`: `EGGS = random.nextInt(4) + 1`.
+                        let eggs = 1 + rand::random::<u32>() % 4;
+                        let state = self
+                            .survival
+                            .placement
+                            .with_prop(egg, "eggs", &eggs.to_string())
+                            .unwrap_or(egg);
+                        self.set_block(at, state);
                         self.hub.send(
                             None,
-                            play::block_update(self.ids.block_update, at, egg as i32),
+                            play::block_update(self.ids.block_update, at, state as i32),
                         );
                     }
                 }

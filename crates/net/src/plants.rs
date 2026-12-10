@@ -1,4 +1,4 @@
-//! Random-tick rules for plants and leaves.
+//! Правила случайных тиков растений и листвы.
 
 pub fn age_limit(name: &str) -> Option<u8> {
     match name {
@@ -39,6 +39,7 @@ pub fn random_tick_candidate(name: &str) -> bool {
                 | "minecraft:ice"
                 | "minecraft:open_eyeblossom"
                 | "minecraft:closed_eyeblossom"
+                | "minecraft:turtle_egg"
         )
 }
 
@@ -64,7 +65,7 @@ pub fn tree_wood(name: &str) -> Option<&str> {
     }
 }
 
-/// Growing head → stem left behind, and direction of growth.
+/// Растущая верхушка: оставляет стебель и направление роста.
 pub fn climbing_tip(name: &str) -> Option<(&'static str, i32)> {
     match name {
         "minecraft:kelp" => Some(("minecraft:kelp_plant", 1)),
@@ -115,6 +116,7 @@ mod tests {
         assert!(random_tick_candidate("minecraft:bamboo_sapling"));
         assert!(random_tick_candidate("minecraft:brown_mushroom"));
         assert!(random_tick_candidate("minecraft:closed_eyeblossom"));
+        assert!(random_tick_candidate("minecraft:turtle_egg"));
         assert!(!eyeblossom_open_at(12599));
         assert!(eyeblossom_open_at(12600));
         assert!(eyeblossom_open_at(23400));

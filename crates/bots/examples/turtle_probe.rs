@@ -190,5 +190,39 @@ async fn main() {
     assert!(laid, "черепаха не отложила turtle_egg за 15 с");
     assert!(p.no_egg, "HAS_EGG=false после кладки не синхронизирован");
     println!("turtle lays egg ok");
+
+    // Инкубация: песок под яйцами, ускоренные случайные тики и hatch=2.
+    p.cmd("kill @e[type=minecraft:turtle]").await;
+    p.cmd("gamerule random_tick_speed 4096").await;
+    p.cmd(&format!(
+        "fill {} 99 {} {} 99 {} minecraft:sand",
+        X + 2,
+        Z - 1,
+        X + 7,
+        Z + 1
+    ))
+    .await;
+    for dx in 0..4 {
+        p.cmd(&format!(
+            "setblock {} {Y} {Z} minecraft:turtle_egg[eggs=1,hatch=2]",
+            X + 3 + dx
+        ))
+        .await;
+    }
+    let mut waited = 0;
+    let hatched = loop {
+        if p.check("if entity @e[type=minecraft:turtle]", "HATCHED")
+            .await
+        {
+            break true;
+        }
+        waited += 750;
+        if waited >= 30_000 {
+            break false;
+        }
+        p.pump(500).await;
+    };
+    assert!(hatched, "яйца не вылупились за 30 с");
+    println!("turtle egg hatches ok");
     println!("turtle_probe: ok");
 }

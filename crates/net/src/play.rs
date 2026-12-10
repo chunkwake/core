@@ -13722,6 +13722,10 @@ impl PlayPlan {
                 self.tick_weathering(p, sampled_state);
                 continue;
             }
+            if self.state_name(sampled_state) == "minecraft:turtle_egg" {
+                self.tick_turtle_egg(p, sampled_state);
+                continue;
+            }
             if !self.is_kind(sampled_state, kinds::LAVA) {
                 self.tick_plant(p, sampled_state);
                 continue;
@@ -13745,6 +13749,95 @@ impl PlayPlan {
             {
                 self.ignite_at(target, 0);
             }
+        }
+    }
+
+    /// `TurtleEggBlock.randomTick`: трещина (hatch 0→1→2), затем вылупление
+    /// `eggs` детёнышей черепахи с `home_pos` в клетке яйца.
+    fn tick_turtle_egg(&self, pos: [i32; 3], state: u32) {
+        let prop = |key: &str| {
+            self.survival
+                .placement
+                .prop(state, key)
+                .and_then(|v| v.parse::<u8>().ok())
+        };
+        let hatch = prop("hatch").unwrap_or(0);
+        let eggs = prop("eggs").unwrap_or(1).clamp(1, 4);
+        // `EnvironmentAttributes.TURTLE_EGG_HATCH_CHANCE` по умолчанию 0.002.
+        if rand::random::<f32>() >= 0.002 {
+            return;
+        }
+        let below = [pos[0], pos[1] - 1, pos[2]];
+        let on_sand = self.block(below).is_some_and(|s| {
+            self.survival
+                .block_tags
+                .get("minecraft:sand")
+                .is_some_and(|tag| tag.contains(self.state_name(s)))
+        });
+        if !on_sand {
+            return;
+        }
+        let sound_pos = [
+            f64::from(pos[0]) + 0.5,
+            f64::from(pos[1]) + 0.5,
+            f64::from(pos[2]) + 0.5,
+        ];
+        let pitch = 0.9 + rand::random::<f32>() * 0.2;
+        if hatch < 2 {
+            self.play_sound(
+                None,
+                "minecraft:block.turtle_egg.crack",
+                crate::sounds::BLOCKS,
+                sound_pos,
+                0.7,
+                pitch,
+            );
+            if let Some(next) =
+                self.survival
+                    .placement
+                    .with_prop(state, "hatch", &(hatch + 1).to_string())
+            {
+                self.set_block(pos, next);
+                self.hub.send(
+                    None,
+                    play::block_update(self.ids.block_update, pos, next as i32),
+                );
+            }
+            return;
+        }
+        self.play_sound(
+            None,
+            "minecraft:block.turtle_egg.hatch",
+            crate::sounds::BLOCKS,
+            sound_pos,
+            0.7,
+            pitch,
+        );
+        self.set_block(pos, AIR);
+        self.hub.send(
+            None,
+            play::block_update(self.ids.block_update, pos, AIR as i32),
+        );
+        self.hub.send(
+            None,
+            play::level_event(self.ids.level_event, 2001, pos, state as i32, false),
+        );
+        for i in 0..eggs {
+            let at = [
+                f64::from(pos[0]) + 0.3 + f64::from(i) * 0.2,
+                f64::from(pos[1]),
+                f64::from(pos[2]) + 0.3,
+            ];
+            self.spawn_mob_with(
+                crate::mobs::Species::Turtle,
+                at,
+                0.0,
+                true,
+                Some("BREEDING"),
+                |m| {
+                    m.turtle_home = Some(pos);
+                },
+            );
         }
     }
 
