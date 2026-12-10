@@ -1882,6 +1882,12 @@ impl PlayPlan {
                                             })
                                             .flatten()
                                     }),
+                                    warm: state.is_some_and(|s| {
+                                        self.survival
+                                            .block_tags
+                                            .get("minecraft:strider_warm_blocks")
+                                            .is_some_and(|t| t.contains(self.state_name(s)))
+                                    }),
                                 }
                             };
                             let world = mb::World {
@@ -2643,14 +2649,18 @@ impl PlayPlan {
                                     ),
                                 ));
                             }
+                            let fire_immune = e.mob.species.info().fire_immune;
                             for (hit, amount) in [
                                 (pulse.drown && drowning_damage, 2.0),
                                 (pulse.freeze && freeze_damage, 1.0),
-                                (pulse.lava && fire_damage, 4.0),
-                                (pulse.burn && fire_damage && !pulse.lava, 1.0),
+                                (pulse.lava && fire_damage && !fire_immune, 4.0),
+                                (
+                                    pulse.burn && fire_damage && !pulse.lava && !fire_immune,
+                                    1.0,
+                                ),
                                 (pulse.cactus, 1.0),
                                 (pulse.berries && moving, 1.0),
-                                (pulse.magma && fire_damage, 1.0),
+                                (pulse.magma && fire_damage && !fire_immune, 1.0),
                             ]
                             .into_iter()
                             .chain([

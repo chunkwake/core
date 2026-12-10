@@ -290,6 +290,10 @@ pub struct Walker {
 pub const ANIMAL_MALUS: &[(PathType, f32)] =
     &[(PathType::FireInNeighbor, 16.0), (PathType::Fire, -1.0)];
 
+/// `Strider`: лава — обычная поверхность (`StriderPathNavigation` +
+/// `setPathfindingMalus(LAVA, 0)`).
+pub const STRIDER_MALUS: &[(PathType, f32)] = &[(PathType::Lava, 0.0)];
+
 /// `WaterAnimal`: вода проходима бесплатно (по умолчанию у `PathType.WATER`
 /// штраф 8, он остаётся только у наземных мобов).
 pub const WATER_MALUS: &[(PathType, f32)] = &[(PathType::Water, 0.0)];

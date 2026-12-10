@@ -3897,6 +3897,8 @@ pub fn walker(m: &Mob, w: &World, difficulty: u8, in_water: bool) -> path::Walke
             path::WATER_MALUS
         } else if matches!(m.species, Species::Drowned | Species::Axolotl) {
             path::AMPHIBIOUS_MALUS
+        } else if m.species == Species::Strider {
+            path::STRIDER_MALUS
         } else if animal {
             path::ANIMAL_MALUS
         } else {
@@ -4701,6 +4703,46 @@ fn panda_sneeze_tick(m: &mut Mob) {
     }
 }
 
+/// `Strider.tick`: `#minecraft:strider_warm_blocks` или лава под ногами.
+fn strider_suffocating(m: &Mob, w: &World) -> bool {
+    let feet = m.pos.map(|v| v.floor() as i32);
+    let warm = |p: [i32; 3]| {
+        path::cell(w, p).kind == path::PathType::Lava || w.info.is_some_and(|f| f(p).warm)
+    };
+    !(warm(feet) || warm([feet[0], feet[1] - 1, feet[2]]))
+}
+
+/// `Strider.floatStrider`: лава держит страйдера на поверхности
+/// (`getLiquidCollisionShape` — столб 16×8 пикселей, верх на 0.5 блока).
+fn strider_float(m: &mut Mob, w: &World) {
+    let feet = [
+        m.pos[0].floor() as i32,
+        m.pos[1].floor() as i32,
+        m.pos[2].floor() as i32,
+    ];
+    let lava = |p: [i32; 3]| path::cell(w, p).kind == path::PathType::Lava;
+    let surface = if lava(feet) {
+        let mut top = feet[1];
+        while top - feet[1] < 8 && lava([feet[0], top + 1, feet[2]]) {
+            top += 1;
+        }
+        Some(top as f64 + 0.5)
+    } else if lava([feet[0], feet[1] - 1, feet[2]]) {
+        Some(f64::from(feet[1]) - 0.5)
+    } else {
+        None
+    };
+    if let Some(surface) = surface {
+        if m.pos[1] < surface {
+            m.pos[1] = surface;
+            m.vel[1] = 0.0;
+            m.on_ground = true;
+        } else if m.pos[1] <= surface + 0.05 {
+            m.on_ground = true;
+        }
+    }
+}
+
 fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     // `Mob.isEffectiveAi`: без целей, навигации и LookControl.
     if m.no_ai {
@@ -4708,9 +4750,7 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     }
     if m.species == Species::Strider {
         // `Strider.tick`: удушье вне лавы/тёплых блоков.
-        let feet = m.pos.map(|v| v.floor() as i32);
-        let warm = |p: [i32; 3]| path::cell(w, p).kind == path::PathType::Lava;
-        m.strider_suffocating = !(warm(feet) || warm([feet[0], feet[1] - 1, feet[2]]));
+        m.strider_suffocating = strider_suffocating(m, w);
     }
     if m.species == Species::Panda {
         if m.panda_eat > 0 {
@@ -5206,6 +5246,11 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     // `applyInput`: ход затухает до ИИ (`WAIT` гасит только `zza`).
     m.xxa = f64::from(m.xxa as f32 * 0.98);
     m.zza = f64::from(m.zza as f32 * 0.98);
+    // `LivingEntity.aiStep` → `isSensitiveToWater`: страйдер получает 1 урон
+    // за тик в воде/под дождём.
+    if m.species == Species::Strider && m.alive() && in_water(m, w) {
+        let _ = hurt(m, 1.0, Source::default(), 0.0);
+    }
     if m.species == Species::Axolotl {
         axolotl_tick(m, w);
     }
@@ -5254,6 +5299,9 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     }
     let blocked = travel(m, m.zza, w);
     m.horizontal_collision = blocked;
+    if m.species == Species::Strider {
+        strider_float(m, w);
+    }
     m.jump = false;
     // `Spider.tick`: лезет, пока упёрся.
     if matches!(m.species, Species::Spider | Species::CaveSpider) {
@@ -9322,6 +9370,133 @@ mod tests {
         assert!(m.no_gravity);
         assert!(m.pos[0] > 1.0, "bee did not fly: {:?}", m.pos);
         assert_eq!(m.anger_time, 0);
+    }
+
+    #[test]
+    fn strider_warm_blocks_prevent_suffocation() {
+        use crate::mobs::goals::CellInfo;
+        let shape = |_: [i32; 3]| &[] as &[[f64; 6]];
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: path::Cell::AIR,
+        };
+        let m = Mob::new(Species::Strider, [0.5, 64.0, 0.5], 1);
+        let warm_info = |_: [i32; 3]| CellInfo {
+            warm: true,
+            ..CellInfo::default()
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: Some(&warm_info),
+            min_y: -64,
+        };
+        assert!(
+            !strider_suffocating(&m, &w),
+            "warm block must not suffocate"
+        );
+        let cold_info = |_: [i32; 3]| CellInfo::default();
+        let cold = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: Some(&cold_info),
+            min_y: -64,
+        };
+        assert!(strider_suffocating(&m, &cold));
+    }
+
+    #[test]
+    fn strider_walks_on_lava_and_floats() {
+        let shape = |_: [i32; 3]| &[] as &[[f64; 6]];
+        let water = |_: [i32; 3]| false;
+        let cell = |p: [i32; 3]| {
+            if p[1] <= 63 {
+                path::Cell {
+                    kind: path::PathType::Lava,
+                    flags: 0,
+                }
+            } else {
+                path::Cell {
+                    kind: path::PathType::Open,
+                    flags: path::Cell::AIR,
+                }
+            }
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::Strider, [0.5, 63.2, 0.5], 1);
+        assert_eq!(
+            walker(&m, &w, 1, false).malus(path::PathType::Lava),
+            0.0,
+            "strider must path through lava"
+        );
+        strider_float(&mut m, &w);
+        assert!(m.on_ground);
+        assert!((m.pos[1] - 63.5).abs() < 1e-9, "pos={:?}", m.pos);
+    }
+
+    #[test]
+    fn strider_settles_on_lava_surface() {
+        let shape = |p: [i32; 3]| {
+            if p[1] < 99 { FULL } else { &[] as &[[f64; 6]] }
+        };
+        let water = |_: [i32; 3]| false;
+        let cell = |p: [i32; 3]| match p[1] {
+            99 => path::Cell {
+                kind: path::PathType::Lava,
+                flags: 0,
+            },
+            y if y < 99 => path::Cell {
+                kind: path::PathType::Blocked,
+                flags: path::Cell::SOLID,
+            },
+            _ => path::Cell {
+                kind: path::PathType::Open,
+                flags: path::Cell::AIR | path::Cell::LAND,
+            },
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::Strider, [0.5, 100.0, 0.5], 1);
+        let mut rnd = || 0.5;
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut s = Senses {
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        for _ in 0..40 {
+            tick(&mut m, &w, &mut s);
+        }
+        assert!(m.alive(), "strider died in lava");
+        assert!(
+            (m.pos[1] - 99.5).abs() < 0.1,
+            "strider did not settle on lava: {:?}",
+            m.pos
+        );
     }
 
     #[test]

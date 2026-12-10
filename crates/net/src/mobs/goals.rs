@@ -166,8 +166,10 @@ pub struct CellInfo {
     pub sweet_berry_age: Option<u8>,
     /// `CaveVines.hasGlowBerries`: на лиане есть светящиеся ягоды.
     pub glow_berries: bool,
-    /// `CarrotBlock.AGE`: возраст моркови (`7` — максимум).
+    /// `CarrotBlock.AGE`: возраст моркови (`7` - максимум).
     pub carrot_age: Option<u8>,
+    /// Блок в `#minecraft:strider_warm_blocks` (`Strider.tick`).
+    pub warm: bool,
 }
 
 impl Default for CellInfo {
@@ -180,6 +182,7 @@ impl Default for CellInfo {
             sweet_berry_age: None,
             glow_berries: false,
             carrot_age: None,
+            warm: false,
         }
     }
 }
@@ -407,6 +410,8 @@ pub enum Goal {
     },
     /// `GoatAi.LONG_JUMP`: прыжок в случайную точку (`LONG_JUMPING`).
     GoatLongJump { cooldown: i32 },
+    /// `StriderGoToLavaGoal`: идёт к ближайшей лаве, пока не окажется в ней.
+    StriderLava { target: Option<[i32; 3]> },
     /// `Allay`: летит к предмету того же вида, что держит.
     AllayPickup { target: Option<i32>, to: [f64; 3] },
     /// `Panda`: сидеть, лежать на спине или кататься.
@@ -621,7 +626,8 @@ impl Goal {
             | Goal::FleeSun { .. }
             | Goal::AvoidPlayer { .. }
             | Goal::AvoidKin { .. }
-            | Goal::AllayPickup { .. } => MOVE,
+            | Goal::AllayPickup { .. }
+            | Goal::StriderLava { .. } => MOVE,
             Goal::OcelotAttack { .. }
             | Goal::GoatRam { .. }
             | Goal::GoatLongJump { .. }
@@ -1603,6 +1609,40 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             }
             m.on_ground && m.target.is_none() && m.love == 0 && !m.panicking()
         }
+        // `StriderGoToLavaGoal`: лава в 8 блоках по горизонтали и 2 по вертикали,
+        // над ней проходимая клетка (`isValidTarget`).
+        Goal::StriderLava { target } => {
+            if m.species != Species::Strider {
+                return false;
+            }
+            let feet = m.pos.map(|v| v.floor() as i32);
+            if path::cell(c.w, feet).kind == path::PathType::Lava {
+                return false;
+            }
+            let mut best: Option<(i32, [i32; 3])> = None;
+            for dx in -8..=8 {
+                for dz in -8..=8 {
+                    for dy in -2..=2 {
+                        let p = [feet[0] + dx, feet[1] + dy, feet[2] + dz];
+                        if path::cell(c.w, p).kind != path::PathType::Lava {
+                            continue;
+                        }
+                        if !path::cell(c.w, [p[0], p[1] + 1, p[2]]).has(path::Cell::LAND) {
+                            continue;
+                        }
+                        let d = dx * dx + dz * dz + dy * dy;
+                        if best.is_none_or(|(bd, _)| d < bd) {
+                            best = Some((d, p));
+                        }
+                    }
+                }
+            }
+            let Some((_, p)) = best else {
+                return false;
+            };
+            *target = Some(p);
+            true
+        }
         // `Allay`: ищет предмет того же вида, что держит, в 16 блоках.
         Goal::AllayPickup { target, to } => {
             if m.species != Species::Allay || m.allay_dancing || !c.s.mob_griefing {
@@ -1859,6 +1899,11 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 && (*prepare > 0 || *ram < 60)
         }
         Goal::GoatLongJump { .. } => !m.on_ground,
+        Goal::StriderLava { target } => {
+            let feet = m.pos.map(|v| v.floor() as i32);
+            path::cell(c.w, feet).kind != path::PathType::Lava
+                && target.is_some_and(|p| path::cell(c.w, p).kind == path::PathType::Lava)
+        }
         Goal::AllayPickup { target, .. } => {
             m.equipment[0].is_some_and(|s| s.count < 64)
                 && target.is_some_and(|id| c.s.items.iter().any(|g| g.id == id))
@@ -2051,6 +2096,16 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 "minecraft:entity.goat.long_jump"
             }));
         }
+        Goal::StriderLava { target } => {
+            if let Some(p) = *target {
+                let to = [
+                    f64::from(p[0]) + 0.5,
+                    f64::from(p[1]),
+                    f64::from(p[2]) + 0.5,
+                ];
+                move_to(m, c, to, 1, 1.0);
+            }
+        }
         Goal::AllayPickup { to, .. } => {
             let to = *to;
             move_to(m, c, to, 1, 1.0);
@@ -2218,6 +2273,10 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
             g.door = None;
         }
+        Goal::StriderLava { target } => {
+            *target = None;
+            m.nav.stop();
+        }
         Goal::AllayPickup { target, .. } => {
             *target = None;
             m.nav.stop();
@@ -2247,6 +2306,23 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             if c.next_float() < 0.8 {
                 m.jump = true;
             }
+        }
+        // `StriderGoToLavaGoal`: идёт к лаве, пока не окажется в ней.
+        Goal::StriderLava { target } => {
+            let Some(p) = *target else {
+                return;
+            };
+            if path::cell(c.w, m.pos.map(|v| v.floor() as i32)).kind == path::PathType::Lava {
+                *target = None;
+                m.nav.stop();
+                return;
+            }
+            let to = [
+                f64::from(p[0]) + 0.5,
+                f64::from(p[1]),
+                f64::from(p[2]) + 0.5,
+            ];
+            move_to(m, c, to, 1, 1.0);
         }
         // `GoToWantedItem`: летит к предмету; подбор — в `Mob.aiStep`
         // (`ITEM_PICKUP_REACH` = (1,1,1) вокруг хитбокса).
@@ -4301,6 +4377,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             player: None,
                         },
                     ),
+                    (4, Goal::StriderLava { target: None }),
                     (
                         5,
                         Goal::FollowParent {
@@ -4648,6 +4725,7 @@ mod tests {
                             Goal::SnifferDig { .. } => "sniffer_dig",
                             Goal::TurtleLayEgg { .. } => "turtle_lay_egg",
                             Goal::AllayPickup { .. } => "allay_pickup",
+                            Goal::StriderLava { .. } => "strider_lava",
                             Goal::Leap { .. } => "leap",
                             Goal::CubeFloat => "cube_float",
                             Goal::CubeAttack { .. } => "cube_attack",
@@ -4795,6 +4873,7 @@ mod tests {
                 (1, "panic"),
                 (2, "breed"),
                 (3, "tempt"),
+                (4, "strider_lava"),
                 (5, "follow"),
                 (7, "stroll"),
                 (8, "look"),
@@ -5192,6 +5271,59 @@ mod tests {
         assert!(!check(stack(64), true, false).0);
         assert!(!check(stack(1), false, false).0);
         assert!(!check(stack(1), true, true).0);
+    }
+
+    #[test]
+    fn strider_lava_goal_finds_nearest_lava() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |p: [i32; 3]| {
+            if p == [3, 64, 0] {
+                path::Cell {
+                    kind: path::PathType::Lava,
+                    flags: 0,
+                }
+            } else {
+                path::Cell {
+                    kind: path::PathType::Open,
+                    flags: path::Cell::AIR | path::Cell::LAND,
+                }
+            }
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::Strider, [0.5, 64.0, 0.5], 1);
+        let mut rnd = || 0.0;
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut s = Senses {
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut g = Goal::StriderLava { target: None };
+        assert!(can_use(&mut g, &mut m, &mut c));
+        assert_eq!(
+            g,
+            Goal::StriderLava {
+                target: Some([3, 64, 0])
+            }
+        );
     }
 
     #[test]
