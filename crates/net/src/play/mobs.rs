@@ -8237,6 +8237,84 @@ impl PlayPlan {
                     self.hub
                         .send_about(id, inv::entity_event(self.ids.entity_event, id, 64));
                 }
+                // `Panda.aiStep`: первый тик чихания — звук pre_sneeze.
+                Out::PandaPreSneeze => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        self.play_sound(
+                            None,
+                            "minecraft:entity.panda.pre_sneeze",
+                            crate::sounds::NEUTRAL,
+                            pos,
+                            1.0,
+                            1.0,
+                        );
+                    }
+                }
+                // `Panda.afterSneeze`: частица у носа, звук, прыжки взрослых
+                // панд в 10 блоках и редкий дроп слизи (1/700).
+                Out::PandaSneeze => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    let Some(pos) = pos else {
+                        continue;
+                    };
+                    if let Some(particle) = self.particle_id("minecraft:sneeze") {
+                        self.hub.send(
+                            None,
+                            play::level_particles(
+                                self.ids.level_particles,
+                                particle,
+                                false,
+                                [pos[0], pos[1] + 1.0, pos[2]],
+                                [0.0; 3],
+                                0.0,
+                                1,
+                            ),
+                        );
+                    }
+                    self.play_sound(
+                        None,
+                        "minecraft:entity.panda.sneeze",
+                        crate::sounds::NEUTRAL,
+                        pos,
+                        1.0,
+                        1.0,
+                    );
+                    {
+                        let mut mobs = self.sim().mobs.lock().unwrap();
+                        for e in mobs.values_mut() {
+                            let d2 = (e.mob.pos[0] - pos[0]).powi(2)
+                                + (e.mob.pos[1] - pos[1]).powi(2)
+                                + (e.mob.pos[2] - pos[2]).powi(2);
+                            if e.mob.species == Species::Panda
+                                && e.mob.alive()
+                                && !e.mob.is_baby()
+                                && e.mob.on_ground
+                                && !e.mob.in_water
+                                && e.mob.panda_can_act()
+                                && d2 <= 100.0
+                            {
+                                e.mob.jump = true;
+                            }
+                        }
+                    }
+                    if self.vars.flag("mob_drops")
+                        && rand::random::<u32>().is_multiple_of(700)
+                        && let Some(slime) = self.item_id("minecraft:slime_ball")
+                    {
+                        let vel = [
+                            (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                            rand::random::<f64>() * 0.05,
+                            (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                        ];
+                        self.drop_item(
+                            [pos[0], pos[1] + 0.5, pos[2]],
+                            vel,
+                            Stack::new(slime, 1),
+                            items::BLOCK_DELAY,
+                        );
+                    }
+                }
                 Out::GuardianTarget { target } => {
                     self.mob_guardian_target(id, target.map(Uuid::from_u128))
                 }

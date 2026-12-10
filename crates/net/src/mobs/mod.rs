@@ -4582,6 +4582,21 @@ fn armadillo_ai_step(m: &mut Mob, s: &Senses) -> bool {
     }
 }
 
+/// `Panda.aiStep`: счётчик чихания 1..=20, затем `afterSneeze`.
+fn panda_sneeze_tick(m: &mut Mob) {
+    if !m.panda_flag(PANDA_SNEEZING) {
+        return;
+    }
+    m.panda_sneeze += 1;
+    if m.panda_sneeze > 20 {
+        m.set_panda_flag(PANDA_SNEEZING, false);
+        m.panda_sneeze = 0;
+        m.out.push(goals::Out::PandaSneeze);
+    } else if m.panda_sneeze == 1 {
+        m.out.push(goals::Out::PandaPreSneeze);
+    }
+}
+
 fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     // `Mob.isEffectiveAi`: без целей, навигации и LookControl.
     if m.no_ai {
@@ -4597,9 +4612,7 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         if m.panda_eat > 0 {
             m.panda_eat -= 1;
         }
-        if m.panda_sneeze > 0 {
-            m.panda_sneeze -= 1;
-        }
+        panda_sneeze_tick(m);
     }
     if m.species == Species::Armadillo && armadillo_ai_step(m, s) {
         return;
@@ -5968,6 +5981,29 @@ mod tests {
         hurt(&mut m, 10.0, Source::default(), 0.0);
         // `(10 − 1) / 2 = 4.5`.
         assert!((m.health - 7.5).abs() < 1e-6, "{}", m.health);
+    }
+
+    #[test]
+    fn panda_sneeze_counter_emits_pre_and_after() {
+        let mut m = Mob::new(Species::Panda, [0.5, 64.0, 0.5], 1);
+        m.set_panda_flag(PANDA_SNEEZING, true);
+        panda_sneeze_tick(&mut m);
+        assert!(
+            m.out
+                .iter()
+                .any(|o| matches!(o, goals::Out::PandaPreSneeze)),
+            "нет pre_sneeze: {:?}",
+            m.out
+        );
+        m.panda_sneeze = 20;
+        m.out.clear();
+        panda_sneeze_tick(&mut m);
+        assert!(!m.panda_flag(PANDA_SNEEZING));
+        assert!(
+            m.out.iter().any(|o| matches!(o, goals::Out::PandaSneeze)),
+            "нет afterSneeze: {:?}",
+            m.out
+        );
     }
 
     #[test]

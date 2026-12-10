@@ -80,6 +80,10 @@ pub enum Out {
     ArmadilloScute,
     /// `ArmadilloBallUp.tick`: `ServerLevel.broadcastEntityEvent(64)`.
     ArmadilloPeek,
+    /// `Panda`: счётчик чихания стал 1 — звук `entity.panda.pre_sneeze`.
+    PandaPreSneeze,
+    /// `Panda.afterSneeze`: частица, звук, прыжки соседних панд, дроп слизи.
+    PandaSneeze,
     /// `GoatAi`: звук подготовки/удара тарана.
     GoatSound(&'static str),
     /// `Frog.DATA_TONGUE_TARGET_ID`: цель языка (UUID) или сброс.
@@ -399,6 +403,8 @@ pub enum Goal {
     },
     /// `Panda`: сидеть, лежать на спине или кататься.
     PandaIdle { action: u8, time: i32 },
+    /// `Panda.PandaSneezeGoal`: младенец чихает.
+    PandaSneeze,
     /// `Frog`: язык по мелкому слизню/магмовому кубу.
     FrogTongue { target: Option<u128>, time: i32 },
     /// `SnifferAi`: поиск и выкапывание древних семян.
@@ -615,7 +621,7 @@ impl Goal {
             | Goal::TurtleLayEgg { .. } => MOVE | LOOK,
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
-            Goal::RestrictSun => 0,
+            Goal::RestrictSun | Goal::PandaSneeze => 0,
             Goal::Leap { .. } => JUMP | MOVE,
             Goal::CubeFloat | Goal::CubeKeepJumping => JUMP | MOVE,
             Goal::CubeAttack { .. } | Goal::CubeRandomDir { .. } => LOOK,
@@ -631,6 +637,7 @@ impl Goal {
                 | Goal::OcelotAttack { .. }
                 | Goal::GoatRam { .. }
                 | Goal::PandaIdle { .. }
+                | Goal::PandaSneeze
                 | Goal::FrogTongue { .. }
                 | Goal::SnifferDig { .. }
                 | Goal::TurtleLayEgg { .. }
@@ -1614,6 +1621,16 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         // `PandaSitGoal`/`PandaLieOnBackGoal`/`PandaRollGoal`: редкая поза,
         // только без цели, любви, еды и воды.
+        // `Panda.PandaSneezeGoal.canUse`: только младенец; слабый чихает
+        // в 500 раз чаще (1/500 против 1/6000 за тик).
+        Goal::PandaSneeze => {
+            let chance = if m.panda_main_gene == super::PANDA_WEAK {
+                500
+            } else {
+                6000
+            };
+            m.is_baby() && m.panda_can_act() && c.next_int(reduced(chance)) == 0
+        }
         Goal::PandaIdle { action, time } => {
             if m.target.is_some()
                 || m.love > 0
@@ -1765,6 +1782,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             m.target.and_then(|t| c.prey(t)).is_some() && (g.follow || !m.nav.is_done())
         }
         Goal::PandaIdle { time, .. } => *time > 0 && m.target.is_none(),
+        Goal::PandaSneeze => false,
         Goal::FrogTongue { target, time } => target.and_then(|t| c.prey(t)).is_some() && *time < 10,
         Goal::SnifferDig { phase, .. } => *phase < 5 && m.target.is_none(),
         Goal::TurtleLayEgg { time, .. } => m.turtle_has_egg && (*time > 0 || !m.turtle_laying),
@@ -1955,6 +1973,11 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 _ => m.set_panda_flag(super::PANDA_ROLLING, true),
             }
         }
+        // `Panda.sneeze(true)`: флаг и сброс счётчика.
+        Goal::PandaSneeze => {
+            m.set_panda_flag(super::PANDA_SNEEZING, true);
+            m.panda_sneeze = 0;
+        }
         Goal::GoatRam { .. } => {
             m.nav.stop();
             m.out.push(Out::GoatSound(if m.goat_screaming {
@@ -2133,6 +2156,7 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::CubeAttack { .. }
         | Goal::CubeRandomDir { .. }
         | Goal::CubeKeepJumping
+        | Goal::PandaSneeze
         | Goal::Patrol { .. } => {}
     }
 }
@@ -2529,6 +2553,7 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::DefendTrusted { .. }
         | Goal::RestrictSun
         | Goal::FleeSun { .. }
+        | Goal::PandaSneeze
         | Goal::Leap { .. } => {}
     }
 }
@@ -3963,6 +3988,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         },
                     ),
                     (7, Goal::PandaIdle { action: 0, time: 0 }),
+                    (8, Goal::PandaSneeze),
                     (
                         9,
                         Goal::LookAtPlayer {
@@ -4502,6 +4528,7 @@ mod tests {
                             Goal::OcelotAttack { .. } => "ocelot_attack",
                             Goal::GoatRam { .. } => "goat_ram",
                             Goal::PandaIdle { .. } => "panda_idle",
+                            Goal::PandaSneeze => "panda_sneeze",
                             Goal::FrogTongue { .. } => "frog_tongue",
                             Goal::SnifferDig { .. } => "sniffer_dig",
                             Goal::TurtleLayEgg { .. } => "turtle_lay_egg",
@@ -4611,6 +4638,7 @@ mod tests {
                 (3, "melee"),
                 (4, "tempt"),
                 (7, "panda_idle"),
+                (8, "panda_sneeze"),
                 (9, "look"),
                 (10, "around"),
                 (13, "follow"),

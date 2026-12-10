@@ -27,6 +27,7 @@ struct Probe {
     lazy_hidden: bool,
     aggressive: bool,
     sitting: bool,
+    sneezing: bool,
 }
 
 fn flatten(v: &Value) -> String {
@@ -78,6 +79,13 @@ impl Probe {
                 }
                 if body.windows(3).any(|w| w == [23, 0, 8]) {
                     self.sitting = true;
+                }
+                // `Panda.FLAG_SNEEZE` — бит 2 в `DATA_ID_FLAGS`.
+                if body
+                    .windows(3)
+                    .any(|w| w[0] == 23 && w[1] == 0 && w[2] & 2 != 0)
+                {
+                    self.sneezing = true;
                 }
             } else if id == self.cb_chat {
                 let mut r = Reader::new(&body);
@@ -179,6 +187,7 @@ async fn main() {
         lazy_hidden: false,
         aggressive: false,
         sitting: false,
+        sneezing: false,
     };
     p.c.capture_also = vec![cb_add_entity, cb_meta, cb_chat];
     p.pump(2000).await;
@@ -242,5 +251,24 @@ async fn main() {
     p.interact(panda).await;
     assert!(p.sitting, "DATA_ID_FLAGS=sitting (23) не синхронизирован");
     println!("panda sits on bamboo ok");
+
+    // `Panda.PandaSneezeGoal`: слабый младенец чихает с шансом 1/500 за тик.
+    p.sneezing = false;
+    // Пять слабых младенцев: шанс 1/500 за тик на каждого, чтобы проба была
+    // надёжной без ожидания многих минут.
+    for i in 0..5 {
+        p.cmd(&format!(
+            "summon minecraft:panda {}.5 {Y} {Z}.5 {{IsBaby:1b,MainGene:\"weak\",PersistenceRequired:1b}}",
+            X + 6 + i
+        ))
+        .await;
+    }
+    let mut waited = 0;
+    while waited < 30_000 && !p.sneezing {
+        p.pump(250).await;
+        waited += 250;
+    }
+    assert!(p.sneezing, "младенцы-панды не чихнули за 30 с");
+    println!("panda sneeze ok");
     println!("panda_probe: ok");
 }
