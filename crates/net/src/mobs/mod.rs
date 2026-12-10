@@ -321,6 +321,17 @@ pub fn panda_gene_from_name(name: &str) -> u8 {
     }
 }
 
+/// `Goat.getBreedOffspring`: крик от случайно выбранного родителя или 2 %.
+pub fn goat_inherit_screaming(
+    mother: bool,
+    father: bool,
+    mut next_bool: impl FnMut() -> bool,
+    mut next_double: impl FnMut() -> f64,
+) -> bool {
+    let parent = if next_bool() { mother } else { father };
+    parent || next_double() < 0.02
+}
+
 /// `Panda.setGeneFromParents`: 50/50 от каждого родителя, затем 1/32 на
 /// случайную замену главного и скрытого гена. `next_int` — `RandomSource`.
 pub fn panda_inherit_genes_with(
@@ -3273,6 +3284,11 @@ impl Mob {
 
     /// Звук `kind` (`hurt`, `death`): у маленького слизня — `<kind>_small`.
     pub fn sound(&self, kind: &str) -> String {
+        // `Goat.getAmbientSound`/`getHurtSound`/`getDeathSound`/`getEatingSound`:
+        // у крикуна своя ветка `entity.goat.screaming.*`.
+        if self.species == Species::Goat && self.goat_screaming {
+            return format!("minecraft:entity.goat.screaming.{kind}");
+        }
         if self.species == Species::CopperGolem {
             // `CopperGolemOxidationLevels`: у weathered/oxidized свои звуки.
             let base = match self.weather_state {
@@ -6016,6 +6032,23 @@ mod tests {
         hurt(&mut m, 10.0, Source::default(), 0.0);
         // `(10 − 1) / 2 = 4.5`.
         assert!((m.health - 7.5).abs() < 1e-6, "{}", m.health);
+    }
+
+    #[test]
+    fn goat_screaming_sound_and_inheritance() {
+        let mut m = Mob::new(Species::Goat, [0.5, 64.0, 0.5], 1);
+        m.goat_screaming = true;
+        assert_eq!(
+            m.sound("ambient"),
+            "minecraft:entity.goat.screaming.ambient"
+        );
+        assert_eq!(m.sound("hurt"), "minecraft:entity.goat.screaming.hurt");
+        m.goat_screaming = false;
+        assert_eq!(m.sound("death"), "minecraft:entity.goat.death");
+        // `getBreedOffspring`: крик от случайного родителя или 2 %.
+        assert!(goat_inherit_screaming(true, false, || true, || 0.5));
+        assert!(!goat_inherit_screaming(false, false, || true, || 0.5));
+        assert!(goat_inherit_screaming(false, false, || true, || 0.01));
     }
 
     #[test]

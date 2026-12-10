@@ -8674,6 +8674,14 @@ impl PlayPlan {
             } else {
                 None
             };
+            // `Goat.getBreedOffspring`: крик от случайного родителя или 2 %.
+            let goat_screaming = if species == Species::Goat {
+                let mobs = self.sim().mobs.lock().unwrap();
+                let get = |id: i32| mobs.get(&id).map(|e| e.mob.goat_screaming);
+                Some((get(mother), get(father)))
+            } else {
+                None
+            };
             let Some(child) = self.spawn_mob(species, pos, 0.0, true, Some("BREEDING")) else {
                 continue;
             };
@@ -8681,6 +8689,13 @@ impl PlayPlan {
                 && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child)
             {
                 mb::panda_inherit_genes(&mut e.mob, m, f);
+            }
+            if let Some((Some(m), Some(f))) = goat_screaming {
+                let scream =
+                    mb::goat_inherit_screaming(m, f, rand::random::<bool>, rand::random::<f64>);
+                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
+                    e.mob.goat_screaming = scream;
+                }
             }
             let mut xp = 1 + (rand::random::<u32>() % 7) as i32;
             let reply = self.sync_event(Event::Breed, || format!("{child} {mother} {father} {xp}"));
