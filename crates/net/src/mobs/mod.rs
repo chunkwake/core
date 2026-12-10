@@ -2997,6 +2997,9 @@ impl Mob {
             cube::speed(self.cube_size)
         } else if self.species == Species::Horse {
             self.horse_speed
+        } else if self.species == Species::Panda && self.panda_main_gene == PANDA_LAZY {
+            // `Panda.setAttributes`: ленивая панда медленнее (0.07).
+            0.07
         } else if matches!(
             self.species,
             Species::Zombie | Species::ZombieVillager | Species::Drowned
@@ -3161,6 +3164,9 @@ impl Mob {
                 | Species::TraderLlama
         ) {
             self.horse_health
+        } else if self.species == Species::Panda && self.panda_main_gene == PANDA_WEAK {
+            // `Panda.setAttributes`: слабая панда — 10 HP вместо 20.
+            10.0
         } else {
             self.species.max_health()
         }
@@ -3284,6 +3290,14 @@ impl Mob {
 
     /// Звук `kind` (`hurt`, `death`): у маленького слизня — `<kind>_small`.
     pub fn sound(&self, kind: &str) -> String {
+        // `Panda.getAmbientSound`: у aggressive/worried свои ambient-звуки.
+        if self.species == Species::Panda && kind == "ambient" {
+            return match self.panda_main_gene {
+                PANDA_AGGRESSIVE => "minecraft:entity.panda.aggressive_ambient".to_owned(),
+                PANDA_WORRIED => "minecraft:entity.panda.worried_ambient".to_owned(),
+                _ => "minecraft:entity.panda.ambient".to_owned(),
+            };
+        }
         // `Goat.getAmbientSound`/`getHurtSound`/`getDeathSound`/`getEatingSound`:
         // у крикуна своя ветка `entity.goat.screaming.*`.
         if self.species == Species::Goat && self.goat_screaming {
@@ -6049,6 +6063,26 @@ mod tests {
         assert!(goat_inherit_screaming(true, false, || true, || 0.5));
         assert!(!goat_inherit_screaming(false, false, || true, || 0.5));
         assert!(goat_inherit_screaming(false, false, || true, || 0.01));
+    }
+
+    #[test]
+    fn panda_gene_attributes_and_sounds() {
+        let mut m = Mob::new(Species::Panda, [0.5, 64.0, 0.5], 1);
+        assert_eq!(m.max_health(), 20.0);
+        assert!((m.speed() - 0.15).abs() < 1e-9);
+        m.panda_main_gene = PANDA_WEAK;
+        assert_eq!(m.max_health(), 10.0);
+        m.panda_main_gene = PANDA_LAZY;
+        assert!((m.speed() - 0.07).abs() < 1e-9);
+        m.panda_main_gene = PANDA_AGGRESSIVE;
+        assert_eq!(
+            m.sound("ambient"),
+            "minecraft:entity.panda.aggressive_ambient"
+        );
+        m.panda_main_gene = PANDA_WORRIED;
+        assert_eq!(m.sound("ambient"), "minecraft:entity.panda.worried_ambient");
+        m.panda_main_gene = PANDA_NORMAL;
+        assert_eq!(m.sound("ambient"), "minecraft:entity.panda.ambient");
     }
 
     #[test]
