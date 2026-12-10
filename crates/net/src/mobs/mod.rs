@@ -3282,6 +3282,14 @@ pub struct GroundItem {
     pub pickup_delay: u32,
 }
 
+/// `Fox.DefendTrustedTargetGoal`: доверенный игрок и его недавний обидчик.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrustedHurt {
+    pub trusted: u128,
+    pub attacker: Prey,
+    pub at: i64,
+}
+
 pub struct Senses<'a> {
     pub players: &'a [Prey],
     pub rand: &'a mut dyn FnMut() -> f64,
@@ -3290,6 +3298,8 @@ pub struct Senses<'a> {
     pub kin: &'a [Kin],
     /// Предметы на земле рядом с мобом (`Fox.FoxSearchForItemsGoal`).
     pub items: &'a [GroundItem],
+    /// Недавние обидчики доверенных игроков (`Fox.DefendTrustedTargetGoal`).
+    pub trusted_hurts: &'a [TrustedHurt],
     pub sight: &'a dyn Fn([f64; 3], [f64; 3]) -> bool,
     /// Сложность (`Difficulty.getId`): глубина падения с целью.
     pub difficulty: u8,
@@ -5817,6 +5827,7 @@ mod tests {
             mob_griefing: true,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         vex_ai_step(&mut m, &mut s);
         assert!(!m.discard);
@@ -6007,6 +6018,7 @@ mod tests {
             mob_griefing: true,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         dragon_ai_step(&mut m, &mut s);
         assert!(m.no_gravity);
@@ -6094,6 +6106,7 @@ mod tests {
             mob_griefing: true,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         wither_ai_step(&mut m, &mut s);
         assert!(m.no_gravity);
@@ -6133,6 +6146,7 @@ mod tests {
             mob_griefing: true,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         let mut seen = [false; 11];
         let mut breaths = 0;
@@ -6182,6 +6196,7 @@ mod tests {
             mob_griefing: true,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         }
     }
 
@@ -6424,6 +6439,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         tick(&mut m, &w, &mut s);
         assert_eq!(m.touch_strikes, vec![7, 8]);
@@ -6476,6 +6492,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         // Первые тики — разгон от нуля (за 30 тиков скорость сходится до 1e-8).
         for _ in 0..30 {
@@ -6636,6 +6653,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         let mut max_x: f64 = 0.0;
         for _ in 0..200 {
@@ -6683,6 +6701,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         let start = m.pos;
         let mut ran = false;
@@ -6721,6 +6740,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         let gone = (0..30).position(|_| tick(&mut m, &w, &mut s));
         assert_eq!(gone, Some(19));
@@ -6753,6 +6773,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         for _ in 0..100 {
             tick(&mut m, &w, &mut s);
@@ -6924,6 +6945,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         let mut strikes = Vec::new();
         for t in 0..ticks {
@@ -6992,6 +7014,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         let mut hit = None;
         for t in 0..400 {
@@ -7096,6 +7119,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         // `mob_path_probe` на `server.jar`: (тик движения, x, z) относительно
         // игрока по шаговым дельтам `move_entity` (трекер шлёт раз в 3 тика).
@@ -7229,6 +7253,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         tick(&mut m, &w, &mut s);
         assert_eq!(m.target, Some(7));
@@ -7281,6 +7306,7 @@ mod tests {
                 mob_griefing: false,
                 jump_boost: None,
                 items: &[],
+                trusted_hurts: &[],
             };
             tick(&mut m, &w, &mut s);
             assert_eq!(m.target, None);
@@ -7322,6 +7348,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         for _ in 0..10 {
             tick(&mut z, &w, &mut s);
@@ -7986,6 +8013,7 @@ mod tests {
             mob_griefing: true,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         tick(&mut m, &w, &mut s);
         assert_eq!(m.axolotl_air, 0);
@@ -8019,6 +8047,7 @@ mod tests {
             mob_griefing: true,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         let pos = m.pos;
         tick(&mut m, &w, &mut s);
@@ -8063,6 +8092,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         tick(&mut m, &w, &mut s);
         assert_eq!(m.puff_state, 1);
@@ -8115,6 +8145,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         tick(&mut m, &w, &mut s);
         assert!(m.has_nectar);
@@ -8150,6 +8181,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         tick(&mut m, &w, &mut s);
         assert_eq!(m.enter_hive, Some([0, 64, 0]));
@@ -8183,6 +8215,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         tick(&mut m, &w, &mut s);
         assert!(!m.alive(), "bee survived the stinger death roll");
@@ -8216,6 +8249,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         for _ in 0..40 {
             tick(&mut m, &w, &mut s);
@@ -8263,6 +8297,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         tick(&mut m, &w, &mut s);
         assert!(
@@ -8283,6 +8318,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         tick(&mut m, &w, &mut s);
         assert!(
@@ -8503,6 +8539,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         let mut outs = Vec::new();
         for t in 0..ticks {
@@ -8576,6 +8613,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         for _ in 0..12 {
             assert!(!tick(&mut m, &w, &mut s));
@@ -8790,6 +8828,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         let y0 = m.pos[1];
         tick(&mut m, &w, &mut s);
@@ -8830,6 +8869,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         for _ in 0..200 {
             tick(&mut m, &w, &mut s);
@@ -8877,6 +8917,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         for _ in 0..200 {
             tick(&mut m, &w, &mut s);
@@ -8943,6 +8984,7 @@ mod tests {
             mob_griefing: false,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         let mut stung = false;
         for _ in 0..100 {

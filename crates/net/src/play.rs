@@ -6487,6 +6487,8 @@ impl PlayPlan {
                 sneaking: false,
                 sprinting: false,
                 dimension: Dimension::Overworld,
+                last_hurt_by: None,
+                last_hurt_by_at: 0,
             },
         );
     }
@@ -7578,6 +7580,12 @@ impl PlayPlan {
     fn publish_live(&self, uuid: Uuid, st: &PlayerState, game_mode: u8) {
         let (pos, yaw, pitch) = self.player_at(uuid).unwrap_or(([0.0; 3], 0.0, 0.0));
         let v = &st.vitals;
+        let (last_hurt_by, last_hurt_by_at) = self
+            .live
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .map_or((None, 0), |l| (l.last_hurt_by, l.last_hurt_by_at));
         let mut live = Live {
             health: v.health,
             food: v.food,
@@ -7594,6 +7602,8 @@ impl PlayPlan {
             sneaking: false,
             sprinting: v.sprinting,
             dimension: self.player_dim(uuid),
+            last_hurt_by,
+            last_hurt_by_at,
         };
         {
             // Присед ставит `player_input`, а не этот снимок: переносим текущее
@@ -34294,6 +34304,8 @@ mod tests {
             xp: Default::default(),
             sneaking: false,
             sprinting: false,
+            last_hurt_by: None,
+            last_hurt_by_at: 0,
         };
         // Отпечаток меняется ровно тогда, когда меняется вывод.
         let text = |l: &Live| {

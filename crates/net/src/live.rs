@@ -42,6 +42,10 @@ pub struct Live {
     pub sprinting: bool,
     /// Измерение игрока (`Player.getWorld`): меняется переходом и респавном.
     pub dimension: crate::play::Dimension,
+    /// `LivingEntity.getLastHurtByMob`: кто последним ударил игрока.
+    pub last_hurt_by: Option<u128>,
+    /// `LivingEntity.getLastHurtByMobTimestamp` (тики игры).
+    pub last_hurt_by_at: i64,
 }
 
 impl Live {
@@ -704,6 +708,8 @@ mod tests {
             sneaking: false,
             sprinting: false,
             dimension: crate::play::Dimension::Overworld,
+            last_hurt_by: None,
+            last_hurt_by_at: 0,
         };
         let c = Control::parse_t("slot 0 minecraft:bread 3", ids).unwrap();
         assert_eq!(

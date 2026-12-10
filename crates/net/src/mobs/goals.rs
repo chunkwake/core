@@ -112,6 +112,8 @@ pub enum Out {
     PufferSound { blow_up: bool },
     /// `DolphinSwimWithPlayerGoal`: игроку рядом с дельфином — Dolphin's Grace.
     DolphinGrace { target: u128 },
+    /// `Fox.DefendTrustedTargetGoal.start`: звук `entity.fox.aggro`.
+    FoxAggro,
     /// `Fox.FoxEatBerriesGoal.tick`: звук `entity.fox.sniff` на пути к кусту.
     FoxSniff,
     /// `Fox.FoxEatBerriesGoal`: сорвать ягоды (куст/лиана), `count` — сколько
@@ -357,6 +359,12 @@ pub enum Goal {
     /// `NearestAttackableTargetGoal` без обязательной видимости (оцелот:
     /// курица и детёныш черепахи).
     NearestPrey { interval: i32, tg: TargetState },
+    /// `Fox.DefendTrustedTargetGoal`: атакует обидчика доверенного игрока.
+    DefendTrusted {
+        target: Option<u128>,
+        timestamp: i64,
+        tg: TargetState,
+    },
     /// `OcelotAttackGoal`: погоня с рывком и удар раз в 20 тиков.
     OcelotAttack {
         target: Option<u128>,
@@ -570,7 +578,10 @@ impl Goal {
             Goal::FoxEatBerries { .. } => MOVE | JUMP,
             Goal::FoxSearchForItems { .. } => MOVE,
             Goal::BreakDoor(_) => 0,
-            Goal::NearestPlayer { .. } | Goal::HurtBy { .. } | Goal::NearestPrey { .. } => TARGET,
+            Goal::NearestPlayer { .. }
+            | Goal::HurtBy { .. }
+            | Goal::NearestPrey { .. }
+            | Goal::DefendTrusted { .. } => TARGET,
             Goal::Swell { .. }
             | Goal::FleeSun { .. }
             | Goal::AvoidPlayer { .. }
@@ -731,7 +742,12 @@ impl Ctx<'_, '_, '_, '_, '_> {
     }
 
     fn prey(&self, uuid: u128) -> Option<Prey> {
-        self.s.prey.iter().find(|p| p.uuid == uuid).copied()
+        self.s
+            .prey
+            .iter()
+            .chain(self.s.trusted_hurts.iter().map(|h| &h.attacker))
+            .find(|p| p.uuid == uuid)
+            .copied()
     }
 
     fn kin(&self, id: i32) -> Option<Kin> {
@@ -1490,6 +1506,30 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .map(|p| p.uuid);
             tg.target_mob.is_some()
         }
+        // `Fox.DefendTrustedTargetGoal.canUse`: обидчик доверенного игрока,
+        // не доверенный сам по себе; проверка раз в 10 тиков.
+        Goal::DefendTrusted {
+            target,
+            timestamp,
+            tg,
+        } => {
+            if c.next_int(10) != 0 {
+                return false;
+            }
+            let range = m.species.follow_range();
+            let Some(h) = c.s.trusted_hurts.iter().find(|h| {
+                m.fox_trusts(h.trusted)
+                    && !m.fox_trusts(h.attacker.uuid)
+                    && h.at != *timestamp
+                    && combat_ok(m, c, &h.attacker, range, false)
+            }) else {
+                return false;
+            };
+            *target = Some(h.attacker.uuid);
+            tg.target_mob = Some(h.attacker.uuid);
+            *timestamp = h.at;
+            true
+        }
         // `PandaSitGoal`/`PandaLieOnBackGoal`/`PandaRollGoal`: редкая поза,
         // только без цели, любви, еды и воды.
         Goal::PandaIdle { action, time } => {
@@ -1637,6 +1677,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::NearestPrey { tg, .. } => target_continue(tg, false, m, c),
+        Goal::DefendTrusted { tg, .. } => target_continue(tg, false, m, c),
         Goal::AvoidPlayer { .. } => {
             (m.species != Species::Ocelot || !m.ocelot_trusting) && !m.nav.is_done()
         }
@@ -1764,6 +1805,14 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.target = tg.target_mob;
             tg.unseen = 0;
         }
+        // `Fox.DefendTrustedTargetGoal.start`: рычит, встаёт и защищает.
+        Goal::DefendTrusted { target, tg, .. } => {
+            m.target = *target;
+            tg.unseen = 0;
+            m.set_fox_flag(super::FOX_DEFENDING, true);
+            m.set_fox_flag(super::FOX_SLEEPING, false);
+            m.out.push(Out::FoxAggro);
+        }
         Goal::AvoidPlayer { walk, to, .. } => {
             let (walk, to) = (*walk, *to);
             move_to(m, c, to, 0, walk);
@@ -1884,6 +1933,11 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::NearestPlayer { tg, .. } | Goal::HurtBy { tg, .. } | Goal::NearestPrey { tg, .. } => {
             m.target = None;
             tg.target_mob = None;
+        }
+        Goal::DefendTrusted { tg, .. } => {
+            m.target = None;
+            tg.target_mob = None;
+            m.set_fox_flag(super::FOX_DEFENDING, false);
         }
         Goal::OcelotAttack { target, .. } => {
             *target = None;
@@ -2309,6 +2363,7 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::NearestPlayer { .. }
         | Goal::HurtBy { .. }
         | Goal::NearestPrey { .. }
+        | Goal::DefendTrusted { .. }
         | Goal::RestrictSun
         | Goal::FleeSun { .. }
         | Goal::Leap { .. } => {}
@@ -3593,13 +3648,23 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         },
                     ),
                 ]),
-                Selector::new(vec![(
-                    4,
-                    Goal::NearestPrey {
-                        interval: reduced(10),
-                        tg: TargetState::default(),
-                    },
-                )]),
+                Selector::new(vec![
+                    (
+                        3,
+                        Goal::DefendTrusted {
+                            target: None,
+                            timestamp: 0,
+                            tg: TargetState::default(),
+                        },
+                    ),
+                    (
+                        4,
+                        Goal::NearestPrey {
+                            interval: reduced(10),
+                            tg: TargetState::default(),
+                        },
+                    ),
+                ]),
             );
         }
         // `GoatAi`: паника 2.0, размножение 1.0, приманка 1.1, таран
@@ -4231,6 +4296,7 @@ mod tests {
                                 AvoidKind::PolarBear => "avoid_polar_bear",
                             },
                             Goal::NearestPrey { .. } => "nearest_prey",
+                            Goal::DefendTrusted { .. } => "defend_trusted",
                             Goal::OcelotAttack { .. } => "ocelot_attack",
                             Goal::GoatRam { .. } => "goat_ram",
                             Goal::PandaIdle { .. } => "panda_idle",
@@ -4518,6 +4584,71 @@ mod tests {
     }
 
     #[test]
+    fn fox_defends_trusted_player() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: 0,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let trusted = 7u128;
+        let attacker = 9u128;
+        let hurts = [crate::mobs::TrustedHurt {
+            trusted,
+            attacker: Prey {
+                uuid: attacker,
+                pos: [2.5, 64.0, 0.5],
+                swimming: false,
+                gold: false,
+                sprinting: false,
+            },
+            at: 42,
+        }];
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        for trusted_ok in [true, false] {
+            let mut m = Mob::new(Species::Fox, [0.5, 64.0, 0.5], 1);
+            if trusted_ok {
+                m.fox_trust(trusted);
+            }
+            let mut rnd = || 0.0;
+            let mut s = Senses {
+                players: &[],
+                rand: &mut rnd,
+                prey: &[],
+                tempters: &[],
+                kin: &[],
+                items: &[],
+                trusted_hurts: &hurts,
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            let mut g = Goal::DefendTrusted {
+                target: None,
+                timestamp: 0,
+                tg: TargetState::default(),
+            };
+            assert_eq!(can_use(&mut g, &mut m, &mut c), trusted_ok);
+            if trusted_ok {
+                start(&mut g, &mut m, &mut c);
+                assert_eq!(m.target, Some(attacker));
+                assert!(m.fox_flag(crate::mobs::FOX_DEFENDING));
+            }
+        }
+    }
+
+    #[test]
     fn fox_searches_for_items_with_empty_mouth() {
         let shape = |_: [i32; 3]| crate::mobs::FULL;
         let water = |_: [i32; 3]| false;
@@ -4553,6 +4684,7 @@ mod tests {
                 tempters: &[],
                 kin: &[],
                 items: &items,
+                trusted_hurts: &[],
                 sight: &sight,
                 difficulty: 1,
                 entity_id: 1,
@@ -4609,6 +4741,7 @@ mod tests {
                 mob_griefing: true,
                 jump_boost: None,
                 items: &[],
+                trusted_hurts: &[],
             };
             let mut c = Ctx { w: &w, s: &mut s };
             let mut g = Goal::FoxEatBerries {
@@ -4685,6 +4818,7 @@ mod tests {
                 mob_griefing: true,
                 jump_boost: None,
                 items: &[],
+                trusted_hurts: &[],
             };
             let mut c = Ctx { w: &w, s: &mut s };
             let mut g = Goal::AvoidKin {
@@ -4744,6 +4878,7 @@ mod tests {
             mob_griefing: true,
             jump_boost: None,
             items: &[],
+            trusted_hurts: &[],
         };
         let mut c = Ctx { w: &w, s: &mut s };
         let mut last = -1;

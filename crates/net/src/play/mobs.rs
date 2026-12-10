@@ -1482,6 +1482,16 @@ impl PlayPlan {
                 })
                 .collect()
         };
+        // `Fox.DefendTrustedTargetGoal`: кто недавно ударил игрока.
+        let player_hurts: Vec<(u128, u128, i64)> = {
+            let live = self.live.lock().unwrap();
+            live.iter()
+                .filter_map(|(uuid, l)| {
+                    l.last_hurt_by
+                        .map(|attacker| (uuid.as_u128(), attacker, l.last_hurt_by_at))
+                })
+                .collect()
+        };
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             // Снимки до тика — одним проходом по мобам. Раньше их было девять,
@@ -1654,6 +1664,38 @@ impl PlayPlan {
                 list
             } else {
                 Vec::new()
+            };
+            let trusted_hurts: Vec<mb::TrustedHurt> = if player_hurts.is_empty() {
+                Vec::new()
+            } else {
+                let now = self.game_time.load(Ordering::Relaxed);
+                player_hurts
+                    .iter()
+                    .filter_map(|&(trusted, attacker, at)| {
+                        if now.saturating_sub(at) > 600 {
+                            return None;
+                        }
+                        let prey = if let Some(p) = watchers.iter().find(|p| p.uuid == attacker) {
+                            *p
+                        } else {
+                            let e = mobs
+                                .values()
+                                .find(|e| e.mob.uuid == attacker && e.mob.alive())?;
+                            mb::Prey {
+                                uuid: attacker,
+                                pos: e.mob.pos,
+                                swimming: false,
+                                gold: false,
+                                sprinting: false,
+                            }
+                        };
+                        Some(mb::TrustedHurt {
+                            trusted,
+                            attacker: prey,
+                            at,
+                        })
+                    })
+                    .collect()
             };
             if has_dragon {
                 for e in mobs.values_mut() {
@@ -2142,6 +2184,7 @@ impl PlayPlan {
                                     &kin[..]
                                 },
                                 items: &items,
+                                trusted_hurts: &trusted_hurts,
                                 sight: &sight,
                                 difficulty,
                                 entity_id: id,
@@ -5571,6 +5614,10 @@ impl PlayPlan {
         ) {
             return None;
         }
+        if let Some(l) = self.live.lock().unwrap().get_mut(&target_uuid) {
+            l.last_hurt_by = Some(uuid.as_u128());
+            l.last_hurt_by_at = self.game_time.load(Ordering::Relaxed);
+        }
         // `causeExtraKnockback`: толчок от атакующего (20 тиков/с клиент).
         let (dx, dz) = (target_pos[0] - pos[0], target_pos[2] - pos[2]);
         let len = (dx * dx + dz * dz).sqrt();
@@ -8230,6 +8277,20 @@ impl PlayPlan {
                         ],
                         "minecraft:block_change",
                     );
+                }
+                // `Fox.DefendTrustedTargetGoal.start`: рычание.
+                Out::FoxAggro => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        self.play_sound(
+                            None,
+                            "minecraft:entity.fox.aggro",
+                            crate::sounds::NEUTRAL,
+                            pos,
+                            1.0,
+                            1.0,
+                        );
+                    }
                 }
                 // `Fox.FoxEatBerriesGoal.tick`: принюхивание на пути к кусту.
                 Out::FoxSniff => {
@@ -11089,6 +11150,10 @@ impl PlayPlan {
             Control::Hurt(damage, Cause::Mob(species.name()), Some(from), 0.0, 0),
         ) {
             return;
+        }
+        if let Some(l) = self.live.lock().unwrap().get_mut(&target) {
+            l.last_hurt_by = Some(attacker.as_u128());
+            l.last_hurt_by_at = self.game_time.load(Ordering::Relaxed);
         }
         // `WitherSkeleton.doHurtTarget`: иссушение на 10 секунд.
         if species == Species::WitherSkeleton
