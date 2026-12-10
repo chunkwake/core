@@ -141,7 +141,7 @@ async fn main() {
         "clear @s".to_string(),
         "time set noon".to_string(),
         format!(
-            "fill {} 99 {} {} 99 {} minecraft:stone",
+            "fill {} 99 {} {} 99 {} minecraft:dirt",
             X - 16,
             Z - 16,
             X + 16,

@@ -1888,6 +1888,12 @@ impl PlayPlan {
                                             .get("minecraft:strider_warm_blocks")
                                             .is_some_and(|t| t.contains(self.state_name(s)))
                                     }),
+                                    sniffable: state.is_some_and(|s| {
+                                        self.survival
+                                            .block_tags
+                                            .get("minecraft:sniffer_diggable_block")
+                                            .is_some_and(|t| t.contains(self.state_name(s)))
+                                    }),
                                 }
                             };
                             let world = mb::World {
@@ -8148,35 +8154,46 @@ impl PlayPlan {
                     }
                 }
                 Out::SnifferDig => {
-                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
-                    if let Some(pos) = pos {
-                        let name = if rand::random::<bool>() {
-                            "minecraft:torchflower_seeds"
-                        } else {
-                            "minecraft:pitcher_pod"
+                    let pos = {
+                        let mut mobs = self.sim().mobs.lock().unwrap();
+                        let Some(e) = mobs.get_mut(&id) else {
+                            continue;
                         };
-                        if let Some(item) = self.item_id(name) {
-                            let vel = [
-                                (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
-                                0.15,
-                                (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
-                            ];
-                            self.drop_item(
-                                [pos[0], pos[1] + 0.5, pos[2]],
-                                vel,
-                                Stack::new(item, 1),
-                                items::BLOCK_DELAY,
-                            );
-                        }
-                        self.play_sound(
-                            None,
-                            "minecraft:entity.sniffer.drop_seed",
-                            crate::sounds::NEUTRAL,
-                            pos,
-                            1.0,
-                            1.0,
+                        let pos = e.mob.pos;
+                        let dig = [
+                            pos[0].floor() as i32,
+                            pos[1].floor() as i32 - 1,
+                            pos[2].floor() as i32,
+                        ];
+                        crate::mobs::remember_sniff(&mut e.mob, dig);
+                        pos
+                    };
+                    let name = if rand::random::<bool>() {
+                        "minecraft:torchflower_seeds"
+                    } else {
+                        "minecraft:pitcher_pod"
+                    };
+                    if let Some(item) = self.item_id(name) {
+                        let vel = [
+                            (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                            0.15,
+                            (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                        ];
+                        self.drop_item(
+                            [pos[0], pos[1] + 0.5, pos[2]],
+                            vel,
+                            Stack::new(item, 1),
+                            items::BLOCK_DELAY,
                         );
                     }
+                    self.play_sound(
+                        None,
+                        "minecraft:entity.sniffer.drop_seed",
+                        crate::sounds::NEUTRAL,
+                        pos,
+                        1.0,
+                        1.0,
+                    );
                 }
                 Out::TurtleEgg(at) => {
                     if let Some(&egg) = self.survival.block_defaults.get("minecraft:turtle_egg")
@@ -12340,6 +12357,23 @@ fn statue_facing(yaw: f32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sniffer_diggable_tag_contains_dirt() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/release/generated/26.3");
+        if !root
+            .join("data/minecraft/tags/block/sniffer_diggable_block.json")
+            .exists()
+        {
+            return;
+        }
+        let tags = crate::play::load_registry_tags(&root, "block");
+        let set = tags
+            .get("minecraft:sniffer_diggable_block")
+            .expect("sniffer tag");
+        assert!(set.contains("minecraft:dirt"), "{set:?}");
+    }
 
     #[test]
     fn statue_facing_follows_yaw() {

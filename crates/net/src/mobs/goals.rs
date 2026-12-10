@@ -170,6 +170,8 @@ pub struct CellInfo {
     pub carrot_age: Option<u8>,
     /// Блок в `#minecraft:strider_warm_blocks` (`Strider.tick`).
     pub warm: bool,
+    /// Блок в `#minecraft:sniffer_diggable_block` (`Sniffer.canDig`).
+    pub sniffable: bool,
 }
 
 impl Default for CellInfo {
@@ -183,6 +185,7 @@ impl Default for CellInfo {
             glow_berries: false,
             carrot_age: None,
             warm: false,
+            sniffable: false,
         }
     }
 }
@@ -421,7 +424,12 @@ pub enum Goal {
     /// `Frog`: язык по мелкому слизню/магмовому кубу.
     FrogTongue { target: Option<u128>, time: i32 },
     /// `SnifferAi`: поиск и выкапывание древних семян.
-    SnifferDig { cooldown: i32, phase: u8, time: i32 },
+    SnifferDig {
+        cooldown: i32,
+        phase: u8,
+        time: i32,
+        target: Option<[i32; 3]>,
+    },
     /// `Turtle.TurtleLayEggGoal`: вернуться домой и отложить яйцо.
     TurtleLayEgg { time: i32, cooldown: i32 },
     /// `LeapAtTargetGoal`.
@@ -1758,6 +1766,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             cooldown,
             phase,
             time,
+            target,
         } => {
             if *cooldown < 0 {
                 *cooldown = 100 + c.next_int(201);
@@ -1773,6 +1782,29 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 || super::in_water(m, c.w)
             {
                 return false;
+            }
+            if target.is_some_and(|t| m.sniffer_explored.contains(&t)) {
+                *target = None;
+            }
+            if target.is_none() {
+                let feet = m.pos.map(|v| v.floor() as i32);
+                let dig = [feet[0], feet[1] - 1, feet[2]];
+                if c.info(dig).sniffable && !m.sniffer_explored.contains(&dig) {
+                    *target = Some(dig);
+                } else if let Some(p) = land_pos(m, c, 10, 3) {
+                    let dig = [
+                        p[0].floor() as i32,
+                        p[1].floor() as i32 - 1,
+                        p[2].floor() as i32,
+                    ];
+                    if c.info(dig).sniffable && !m.sniffer_explored.contains(&dig) {
+                        *target = Some(dig);
+                    } else {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
             }
             *phase = 0;
             *time = 0;
@@ -2057,9 +2089,16 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *target = m.target;
         }
         Goal::FrogTongue { time, .. } => *time = 0,
-        Goal::SnifferDig { phase, .. } => {
-            *phase = 0;
+        Goal::SnifferDig { target, .. } => {
             m.sniffer_state = super::SNIFFER_SCENTING;
+            if let Some(p) = *target {
+                let to = [
+                    f64::from(p[0]) + 0.5,
+                    f64::from(p[1]) + 1.0,
+                    f64::from(p[2]) + 0.5,
+                ];
+                move_to(m, c, to, 1, 1.0);
+            }
         }
         Goal::TurtleLayEgg { time, .. } => *time = 0,
         Goal::PandaIdle { action, .. } => {
@@ -2213,9 +2252,12 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
             *target = None;
         }
-        Goal::SnifferDig { cooldown, .. } => {
+        Goal::SnifferDig {
+            cooldown, target, ..
+        } => {
             m.sniffer_state = super::SNIFFER_IDLING;
             m.sniffer_seed_tick = 0;
+            *target = None;
             if *cooldown <= 0 {
                 *cooldown = 100 + c.next_int(201);
             }
@@ -2595,17 +2637,35 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 *cooldown = 600;
             }
         }
-        Goal::SnifferDig { phase, time, .. } => {
+        Goal::SnifferDig {
+            phase,
+            time,
+            target,
+            ..
+        } => {
             if *time > 0 {
                 *time -= 1;
                 return;
             }
-            match *phase {
-                0 => {
-                    *phase = 1;
-                    m.sniffer_state = super::SNIFFER_SNIFFING;
-                    *time = 20;
+            if *phase == 0 {
+                let Some(p) = *target else {
+                    return;
+                };
+                let to = [
+                    f64::from(p[0]) + 0.5,
+                    f64::from(p[1]) + 1.0,
+                    f64::from(p[2]) + 0.5,
+                ];
+                if dist2(m.pos, to) > 4.0 {
+                    move_to(m, c, to, 1, 1.0);
+                    return;
                 }
+                *phase = 1;
+                m.sniffer_state = super::SNIFFER_SNIFFING;
+                *time = 20;
+                return;
+            }
+            match *phase {
                 1 => {
                     *phase = 2;
                     m.sniffer_state = super::SNIFFER_SEARCHING;
@@ -4310,6 +4370,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             cooldown: -1,
                             phase: 0,
                             time: 0,
+                            target: None,
                         },
                     ),
                     (
@@ -5322,6 +5383,73 @@ mod tests {
             g,
             Goal::StriderLava {
                 target: Some([3, 64, 0])
+            }
+        );
+    }
+
+    #[test]
+    fn sniffer_skips_explored_dig_position() {
+        use crate::mobs::goals::CellInfo;
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Blocked,
+            flags: path::Cell::SOLID,
+        };
+        let info = |_: [i32; 3]| CellInfo {
+            sniffable: true,
+            ..CellInfo::default()
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: Some(&info),
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let run = |explored: bool| {
+            let mut m = Mob::new(Species::Sniffer, [0.5, 64.0, 0.5], 1);
+            m.on_ground = true;
+            if explored {
+                m.sniffer_explored.push([0, 63, 0]);
+            }
+            let mut rnd = || 0.0;
+            let mut s = Senses {
+                players: &[],
+                rand: &mut rnd,
+                prey: &[],
+                tempters: &[],
+                kin: &[],
+                items: &[],
+                trusted_hurts: &[],
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            let mut g = Goal::SnifferDig {
+                cooldown: 0,
+                phase: 0,
+                time: 0,
+                target: None,
+            };
+            let ok = can_use(&mut g, &mut m, &mut c);
+            (ok, g)
+        };
+        assert!(!run(true).0, "explored position must not be dug again");
+        let (ok, g) = run(false);
+        assert!(ok);
+        assert_eq!(
+            g,
+            Goal::SnifferDig {
+                cooldown: 0,
+                phase: 0,
+                time: 0,
+                target: Some([0, 63, 0])
             }
         );
     }

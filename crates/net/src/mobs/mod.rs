@@ -2599,6 +2599,8 @@ pub struct Mob {
     /// `Sniffer.DATA_STATE`/`DATA_DROP_SEED_AT_TICK`.
     pub sniffer_state: u8,
     pub sniffer_seed_tick: i32,
+    /// `MemoryModuleType.SNIFFER_EXPLORED_POSITIONS`: до 20 последних точек.
+    pub sniffer_explored: Vec<[i32; 3]>,
     /// `Strider.DATA_BOOST_TIME`/`DATA_SUFFOCATING`.
     pub strider_boost: i32,
     pub strider_suffocating: bool,
@@ -2906,6 +2908,7 @@ impl Mob {
             frog_tongue_target: -1,
             sniffer_state: SNIFFER_IDLING,
             sniffer_seed_tick: 0,
+            sniffer_explored: Vec::new(),
             strider_boost: 0,
             strider_suffocating: false,
             turtle_has_egg: false,
@@ -4710,6 +4713,15 @@ fn strider_suffocating(m: &Mob, w: &World) -> bool {
         path::cell(w, p).kind == path::PathType::Lava || w.info.is_some_and(|f| f(p).warm)
     };
     !(warm(feet) || warm([feet[0], feet[1] - 1, feet[2]]))
+}
+
+/// `Sniffer.storeExploredPosition`: до 20 последних точек, новые в начале.
+pub fn remember_sniff(m: &mut Mob, pos: [i32; 3]) {
+    if m.sniffer_explored.contains(&pos) {
+        return;
+    }
+    m.sniffer_explored.insert(0, pos);
+    m.sniffer_explored.truncate(20);
 }
 
 /// `Strider.floatStrider`: лава держит страйдера на поверхности
@@ -9444,6 +9456,20 @@ mod tests {
     }
 
     #[test]
+    fn sniffer_remembers_up_to_twenty_positions() {
+        let mut m = Mob::new(Species::Sniffer, [0.5, 64.0, 0.5], 1);
+        for i in 0..25 {
+            remember_sniff(&mut m, [i, 63, 0]);
+        }
+        assert_eq!(m.sniffer_explored.len(), 20);
+        assert_eq!(m.sniffer_explored[0], [24, 63, 0]);
+        assert!(!m.sniffer_explored.contains(&[0, 63, 0]));
+        remember_sniff(&mut m, [24, 63, 0]);
+        assert_eq!(m.sniffer_explored.len(), 20);
+        assert_eq!(m.sniffer_explored[0], [24, 63, 0]);
+    }
+
+    #[test]
     fn strider_settles_on_lava_surface() {
         let shape = |p: [i32; 3]| {
             if p[1] < 99 { FULL } else { &[] as &[[f64; 6]] }
@@ -9497,6 +9523,68 @@ mod tests {
             "strider did not settle on lava: {:?}",
             m.pos
         );
+    }
+
+    #[test]
+    fn sniffer_digs_after_cooldown() {
+        use crate::mobs::goals::CellInfo;
+        let shape = |p: [i32; 3]| {
+            if p[1] < 64 { FULL } else { &[] as &[[f64; 6]] }
+        };
+        let water = |_: [i32; 3]| false;
+        let cell = |p: [i32; 3]| {
+            if p[1] < 64 {
+                path::Cell {
+                    kind: path::PathType::Blocked,
+                    flags: path::Cell::SOLID,
+                }
+            } else {
+                path::Cell {
+                    kind: path::PathType::Open,
+                    flags: path::Cell::AIR | path::Cell::LAND,
+                }
+            }
+        };
+        let info = |p: [i32; 3]| CellInfo {
+            sniffable: p[1] == 63,
+            ..CellInfo::default()
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: Some(&info),
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::Sniffer, [0.5, 64.0, 0.5], 1);
+        m.on_ground = true;
+        let mut rnd = || 0.5;
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut s = Senses {
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut dug = false;
+        for _ in 0..600 {
+            tick(&mut m, &w, &mut s);
+            if m.out.iter().any(|o| matches!(o, Out::SnifferDig)) {
+                dug = true;
+                break;
+            }
+            m.out.clear();
+        }
+        assert!(dug, "sniffer did not dig: state={}", m.sniffer_state);
     }
 
     #[test]
