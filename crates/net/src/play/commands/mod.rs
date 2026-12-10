@@ -15,6 +15,7 @@ pub mod advancement;
 pub mod args;
 pub mod attribute;
 pub mod chat;
+pub mod compute;
 pub mod data;
 pub mod datapack;
 pub mod dialog;

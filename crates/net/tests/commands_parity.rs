@@ -80,7 +80,7 @@ fn our_roots() -> Vec<String> {
 const EXTENSIONS: &[&str] = &["top", "tps", "mspt"];
 
 /// Команды ванили, которых у нас пока нет: этап C и позже.
-const NOT_YET: &[&str] = &["compute", "datapack", "fetchprofile", "jfr", "test"];
+const NOT_YET: &[&str] = &["datapack", "fetchprofile", "jfr", "test"];
 
 #[test]
 fn parity_with_vanilla_tree() {
@@ -543,6 +543,7 @@ fn nodes_match_vanilla_shape() {
         "stopsound",
         "team",
         "clone",
+        "compute",
         "worldborder",
         "tag",
         "swing",

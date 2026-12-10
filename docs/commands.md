@@ -75,6 +75,7 @@
 | `scoreboard objectives` | 2 | цели счёта | `modify` — `displayname`, `rendertype` и `numberformat` (`blank`, `fixed`, `styled`; голое слово сбрасывает формат). Формат цели уходит в `set_objective` |
 | `scoreboard players` | 2 | значения счёта | `display numberformat` хранится на счёте и в `set_score` не пишется; `enable` открывает цель `trigger` |
 | `data get\|merge\|modify` | 2 | NBT блока и сущности | путь `Foo.Bar[0]`, `merge`, `modify set\|merge\|append\|prepend\|insert` |
+| `compute` | 2 | посчитать провайдер числа | `default`, `block <pos>` или `entity <цель>`, затем `integer <провайдер>` или `float <провайдер> [масштаб]`. Число, `{snbt}` или id провайдера. `store result` получает целое (`float` — пол вниз после масштаба), `store success` — 1 и при нуле. Деление на ноль — `command.compute.result.*.invalid`. `environment_attribute` и `enchantment_level` не считаются |
 | `function <name> [{nbt}\|with block\|entity\|storage <source> [<path>]]` | 2 | выполнить `.mcfunction` или тег | файлы из датапаков; вложенность до 64. Строка с `$` без аргументов пропускается. `$(ключ)` берётся из составного тега (строка без кавычек), `$$` — один `$`; нет ключа — ошибка |
 | `execute … run <command>` | 2 | цепочка контекстов | `align`, `anchored`, `on`, `store` в счёт и в NBT блока или сущности; `summon` ставит сущность и продолжает от её имени; `if`/`unless` — `biome`, `blocks`, `data`, `loaded`, `items`, `slots`, `score matches`, `function` (ненулевой результат — истина, ноль и `return fail` — ложь); `positioned over` ставит Y по карте высот |
 | `tag` | 2 | метки сущностей | до 1024 меток; селектор `tag=` их видит |
@@ -94,8 +95,8 @@
 | `dialog` | 2 | закрыть или открыть диалог | `clear` шлёт пустой `clear_dialog`. `show` открывает запись реестра `dialog` (имя без `:` дополняется до `minecraft:`); неизвестный id — `argument.resource.not_found`; тег `#` не раскрывается |
 | `particle` | 2 | частицы у игроков рядом | простые типы (`flame`, `heart`, …) уходят `level_particles`. `dust` принимает `<r> <g> <b> <scale>`. `block`, `item`, `vibration` и прочие с телом пакета — `particle.invalidOptions`. Дальше 32 блоков нужна `force` (до 512) |
 | `return` | 2 | выход из функции | вне функции — ошибка. Внутри `.mcfunction` останавливает только её: `<value>` — успех с этим числом (и с нулём), `fail` — провал, `run` забирает результат и успех команды. Без `return` результат — результат последней строки. `execute store result` читает это число, `store success` — 1, если функция не провалилась |
-| `item` | 2 | предмет в слот | только `replace entity <targets> <slots> with <item> [count]`. Слоты: `weapon`, `weapon.mainhand`, `weapon.offhand`, `weapon.*`, `armor.head`…`armor.feet`, `armor.*`, `hotbar.N`, `inventory.N`, `container.N`. У моба слотов нет — `commands.item.target.no_such_slot`. Ветки `block`, `from`, `modify`, `fill`, `override` в дереве не объявлены |
-| `loot` | 2 | выдать или выбросить по таблице | `give players … loot`, `spawn <pos> loot`, `insert <pos> loot`, `replace block <pos> <slot> [count] loot`. Ключ таблицы — путь от `loot_table` (`minecraft:blocks/stone`, `minecraft:chests/abandoned_mineshaft`). `kill`, `fish`, `mine` отвечают, что нужен источник урона или удочка. `replace entity` не объявлен |
+| `item` | 2 | предмет в слот | `replace block <pos>` и `replace entity <targets>`: `with <item> [count]` ставит одну стопку в каждый названный слот; `from block <pos> <slots>` и `from entity <targets> <slots>` копируют стопки по порядку (пустая очищает слот, лишние слоты цели не меняются). Слоты игрока: `weapon`, `weapon.mainhand`, `weapon.offhand`, `weapon.*`, `armor.head`…`armor.feet`, `armor.*`, `hotbar.N`, `inventory.N`, `container.N`, а у `from` ещё `hotbar.*`, `inventory.*`, `container.*` и `contents`. Сундук — `container.N`. У моба слотов нет. Модификатор лута объявлен, но не применяется. `fill` повторяет стопки источника по всем слотам цели, `override` копирует по порядку и очищает хвост. `fill … with` кладёт предмет в каждый слот, `override … with` — в первый и очищает остальные. `replace … with` по-прежнему кладёт предмет в каждый названный слот. `modify` не объявлен |
+| `loot` | 2 | выдать или выбросить по таблице | `give players … loot`, `spawn <pos> loot`, `insert <pos> loot`, `replace block <pos> <slot> [count] loot`, `replace entity <targets> <slot> [count] loot`. Ключ таблицы — путь от `loot_table` (`minecraft:blocks/stone`, `minecraft:chests/abandoned_mineshaft`). У сущности ролл пишется в слоты игрока подряд от названного; `count` сначала очищает столько слотов. У моба слотов нет. `kill`, `fish`, `mine` отвечают, что нужен источник урона или удочка |
 | `place` | 2 | постройка из шаблона | только `template <id> <pos> [rotation] [mirror]`. Шаблоны берутся из `data/minecraft/structure`: `minecraft:desert_well/well`, `minecraft:igloo/bottom`. Блоки ставятся как `setblock replace`, блочные сущности (сундук, табличка) не заполняются. `integrity` и `seed` отвечают, что процессоров нет. `feature`, `jigsaw`, `structure` не объявлены |
 | `op`/`deop` | 3 | права оператора | `ops.json` ванилы |
 | `kick` | 3 | выгнать | причина попадает в ответ |
@@ -117,7 +118,6 @@
 [`commands_parity.rs`](../crates/net/tests/commands_parity.rs) сверяет дерево с
 ванильным 26.3 и падает, если список ниже разойдётся с кодом.
 
-`compute`,
 `fetchprofile`, `jfr`,
 `test`.
 

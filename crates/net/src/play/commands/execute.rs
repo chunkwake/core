@@ -1104,17 +1104,26 @@ fn stored_amount(outcome: &Outcome, mode: &str) -> i32 {
 /// `/function` после `/return 0` и терминальный `execute if|unless`, который
 /// прошёл с нулевым счётом. Провал функции и «Test failed» сюда не входят.
 fn succeeded_with_zero(outcome: &Outcome) -> bool {
-    match outcome {
-        Outcome::Feedback(value) | Outcome::Broadcast(value) => matches!(
-            value.get("translate").and_then(|key| key.as_str()),
-            Some(
-                "commands.function.success"
-                    | "commands.execute.conditional.pass"
-                    | "commands.execute.conditional.pass_count"
-            )
-        ),
-        Outcome::Silent => false,
-    }
+    let value = match outcome {
+        Outcome::Feedback(value) | Outcome::Broadcast(value) => value,
+        Outcome::Silent => return false,
+    };
+    let key = value
+        .get("translate")
+        .and_then(|key| key.as_str())
+        .unwrap_or("");
+    matches!(
+        key,
+        "commands.function.success"
+            | "commands.execute.conditional.pass"
+            | "commands.execute.conditional.pass_count"
+    ) || compute_success(key)
+}
+
+/// `/compute` успешен и с нулём: отказ — это `*.invalid`, не само число.
+fn compute_success(key: &str) -> bool {
+    key.starts_with("command.compute.result.")
+        && (key.ends_with(".exact") || key.ends_with(".rounded"))
 }
 
 /// Команда ответила отказом: красный текст или ключ ошибки.
@@ -1140,6 +1149,9 @@ pub(super) fn command_result(outcome: &Outcome) -> i32 {
         .unwrap_or("");
     if key == "commands.function.success" {
         return super::function::published_result();
+    }
+    if compute_success(key) {
+        return last_stored_number(value);
     }
     if key == "commands.stopwatch.query"
         || key.starts_with("commands.bossbar.get.")

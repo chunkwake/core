@@ -1836,6 +1836,454 @@ fn item_replaces_a_player_slot_and_refuses_a_mob() {
 }
 
 #[test]
+fn item_replace_from_copies_slots_in_order() {
+    let plan = world!();
+    let uuid = chunkwake_net::Uuid::from_u128(94);
+    plan.present_player(uuid, "Ada");
+    assert!(run(&plan, "give Ada minecraft:stone").contains("commands.give.success"));
+
+    let copied = run(
+        &plan,
+        "item replace entity Ada hotbar.1 from entity Ada hotbar.0",
+    );
+    assert!(
+        copied.contains("commands.item.entity.replace.success.single"),
+        "{copied}"
+    );
+    assert!(!copied.contains("known_item"), "{copied}");
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.0 minecraft:stone run say yes"
+        )
+        .contains("yes")
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.1 minecraft:stone run say yes"
+        )
+        .contains("yes")
+    );
+
+    let kept = run(
+        &plan,
+        "item replace entity Ada hotbar.0 from entity Ada hotbar.0",
+    );
+    assert!(
+        kept.contains("commands.item.entity.replace.success.single"),
+        "{kept}"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.0 minecraft:stone run say yes"
+        )
+        .contains("yes")
+    );
+
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.1 with minecraft:torch"
+        )
+        .contains("known_item")
+    );
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.2 with minecraft:diamond"
+        )
+        .contains("known_item")
+    );
+    let first_only = run(
+        &plan,
+        "item replace entity Ada inventory.0 from entity Ada hotbar.*",
+    );
+    assert!(
+        first_only.contains("commands.item.entity.replace.success.single"),
+        "{first_only}"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada inventory.0 minecraft:stone run say yes"
+        )
+        .contains("yes"),
+        "лишние стопки источника не должны попасть в единственный слот"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.1 minecraft:torch run say yes"
+        )
+        .contains("yes")
+    );
+
+    let leftover = run(
+        &plan,
+        "item replace entity Ada hotbar.* from entity Ada hotbar.2",
+    );
+    assert!(leftover.contains("replace.success.single"), "{leftover}");
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.0 minecraft:diamond run say yes"
+        )
+        .contains("yes")
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.1 minecraft:torch run say yes"
+        )
+        .contains("yes"),
+        "слоты цели после конца источника остаются"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.2 minecraft:diamond run say yes"
+        )
+        .contains("yes")
+    );
+
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.3 with minecraft:stone"
+        )
+        .contains("known_item")
+    );
+    let cleared = run(
+        &plan,
+        "item replace entity Ada hotbar.3 from entity Ada hotbar.8",
+    );
+    assert!(cleared.contains("replace.success.single"), "{cleared}");
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.3 minecraft:stone run say yes"
+        )
+        .contains("commands.execute.conditional.fail"),
+        "{cleared}"
+    );
+
+    let y = plan.spawn_point()[1].floor() as i32;
+    assert!(
+        run(&plan, &format!("setblock 0 {y} 0 minecraft:chest"))
+            .contains("commands.setblock.success")
+    );
+    assert!(
+        run(
+            &plan,
+            &format!("item replace block 0 {y} 0 container.0 with minecraft:stone 3")
+        )
+        .contains("commands.item.block.set.success")
+    );
+    let from_chest = run(
+        &plan,
+        &format!("item replace entity Ada hotbar.4 from block 0 {y} 0 container.0"),
+    );
+    assert!(
+        from_chest.contains("replace.success.single"),
+        "{from_chest}"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.4 minecraft:stone run say yes"
+        )
+        .contains("yes")
+    );
+    assert!(
+        run(
+            &plan,
+            &format!("execute if items block 0 {y} 0 container.0 minecraft:stone run say yes")
+        )
+        .contains("yes"),
+        "источник не тратится"
+    );
+
+    assert!(
+        run(&plan, &format!("setblock 2 {y} 2 minecraft:chest"))
+            .contains("commands.setblock.success")
+    );
+    let into_chest = run(
+        &plan,
+        &format!("item replace block 2 {y} 2 container.0 from entity Ada hotbar.1"),
+    );
+    assert!(
+        into_chest.contains("commands.item.block.replace.success"),
+        "{into_chest}"
+    );
+    assert!(!into_chest.contains("known_item"), "{into_chest}");
+    assert!(
+        run(
+            &plan,
+            &format!("execute if items block 2 {y} 2 container.0 minecraft:torch run say yes")
+        )
+        .contains("yes")
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.1 minecraft:torch run say yes"
+        )
+        .contains("yes")
+    );
+    let same_chest = run(
+        &plan,
+        &format!("item replace block 0 {y} 0 container.0 from block 0 {y} 0 container.0"),
+    );
+    assert!(
+        same_chest.contains("commands.item.block.replace.success"),
+        "{same_chest}"
+    );
+    assert!(
+        run(
+            &plan,
+            &format!("execute if items block 0 {y} 0 container.0 minecraft:stone run say yes")
+        )
+        .contains("yes")
+    );
+
+    let missing_block = run(
+        &plan,
+        "item replace entity Ada hotbar.0 from block 0 0 0 container.0",
+    );
+    assert!(
+        missing_block.contains("commands.item.source.not_a_container"),
+        "{missing_block}"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.0 minecraft:diamond run say yes"
+        )
+        .contains("yes"),
+        "ошибка источника не меняет цель"
+    );
+    let missing_target = run(
+        &plan,
+        "item replace block 0 0 0 container.0 from entity Ada hotbar.1",
+    );
+    assert!(
+        missing_target.contains("commands.item.target.not_a_container"),
+        "{missing_target}"
+    );
+
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.5 with minecraft:emerald"
+        )
+        .contains("known_item")
+    );
+    let modifier = run(
+        &plan,
+        "item replace entity Ada hotbar.5 from entity Ada hotbar.1 minecraft:no_modifier",
+    );
+    assert!(modifier.contains("not applied"), "{modifier}");
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.5 minecraft:emerald run say yes"
+        )
+        .contains("yes")
+    );
+}
+
+#[test]
+fn item_fill_cycles_and_override_clears_the_tail() {
+    let plan = world!();
+    let uuid = chunkwake_net::Uuid::from_u128(99);
+    plan.present_player(uuid, "Ada");
+    assert!(run(&plan, "give Ada minecraft:stone").contains("commands.give.success"));
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.1 with minecraft:torch"
+        )
+        .contains("known_item")
+    );
+
+    let replaced = run(
+        &plan,
+        "item replace entity Ada hotbar.* from entity Ada hotbar.0",
+    );
+    assert!(
+        replaced.contains("commands.item.entity.replace.success.single"),
+        "{replaced}"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.1 minecraft:torch run say yes"
+        )
+        .contains("yes"),
+        "replace не заполняет хвост"
+    );
+
+    let filled = run(
+        &plan,
+        "item fill entity Ada hotbar.* from entity Ada hotbar.0",
+    );
+    assert!(
+        filled.contains("commands.item.entity.replace.success.single"),
+        "{filled}"
+    );
+    assert!(!filled.contains("known_item"), "{filled}");
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.1 minecraft:stone run say yes"
+        )
+        .contains("yes")
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.8 minecraft:stone run say yes"
+        )
+        .contains("yes")
+    );
+
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.1 with minecraft:torch"
+        )
+        .contains("known_item")
+    );
+    let cleared = run(
+        &plan,
+        "item override entity Ada hotbar.* from entity Ada hotbar.0",
+    );
+    assert!(
+        cleared.contains("commands.item.entity.replace.success.single"),
+        "{cleared}"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.0 minecraft:stone run say yes"
+        )
+        .contains("yes")
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.1 minecraft:torch run say yes"
+        )
+        .contains("commands.execute.conditional.fail"),
+        "override очищает слоты после источника"
+    );
+
+    let armor = run(
+        &plan,
+        "item fill entity Ada armor.* with minecraft:iron_helmet",
+    );
+    assert!(armor.contains("known_item"), "{armor}");
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada armor.head minecraft:iron_helmet run say yes"
+        )
+        .contains("yes")
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada armor.feet minecraft:iron_helmet run say yes"
+        )
+        .contains("yes")
+    );
+
+    assert!(
+        run(
+            &plan,
+            "item fill entity Ada inventory.* with minecraft:stick"
+        )
+        .contains("known_item")
+    );
+    let first = run(
+        &plan,
+        "item override entity Ada inventory.* with minecraft:arrow",
+    );
+    assert!(first.contains("known_item"), "{first}");
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada inventory.0 minecraft:arrow run say yes"
+        )
+        .contains("yes")
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada inventory.1 minecraft:stick run say yes"
+        )
+        .contains("commands.execute.conditional.fail")
+    );
+
+    let y = plan.spawn_point()[1].floor() as i32;
+    assert!(
+        run(&plan, &format!("setblock 4 {y} 4 minecraft:chest"))
+            .contains("commands.setblock.success")
+    );
+    let chest = run(
+        &plan,
+        &format!("item fill block 4 {y} 4 container.* with minecraft:stone"),
+    );
+    assert!(
+        chest.contains("commands.item.block.replace.success.known_item"),
+        "{chest}"
+    );
+    assert!(
+        run(
+            &plan,
+            &format!("execute if items block 4 {y} 4 container.26 minecraft:stone run say yes")
+        )
+        .contains("yes")
+    );
+    let tail = run(
+        &plan,
+        &format!("item override block 4 {y} 4 container.* with minecraft:diamond"),
+    );
+    assert!(
+        tail.contains("commands.item.block.replace.success.known_item"),
+        "{tail}"
+    );
+    assert!(
+        run(
+            &plan,
+            &format!("execute if items block 4 {y} 4 container.0 minecraft:diamond run say yes")
+        )
+        .contains("yes")
+    );
+    assert!(
+        run(
+            &plan,
+            &format!("execute if items block 4 {y} 4 container.1 minecraft:stone run say yes")
+        )
+        .contains("commands.execute.conditional.fail")
+    );
+
+    let modifier = run(
+        &plan,
+        "item fill entity Ada hotbar.0 from entity Ada hotbar.0 minecraft:no_modifier",
+    );
+    assert!(modifier.contains("not applied"), "{modifier}");
+    assert!(run(&plan, "summon minecraft:cow").contains("commands.summon.success"));
+    let cow = run(
+        &plan,
+        "item fill entity @e[type=minecraft:cow,limit=1] weapon with minecraft:stone",
+    );
+    assert!(cow.contains("commands.item.target.no_such_slot"), "{cow}");
+}
+
+#[test]
 fn loot_rolls_block_entity_and_reports_unknown_tables() {
     let plan = world!();
     let uuid = chunkwake_net::Uuid::from_u128(95);
@@ -1910,6 +2358,166 @@ fn loot_rolls_block_entity_and_reports_unknown_tables() {
     );
     let kill = run(&plan, "loot give Ada kill @e[type=minecraft:cow,limit=1]");
     assert!(kill.contains("not supported"), "{kill}");
+}
+
+#[test]
+fn loot_replace_entity_puts_the_roll_in_a_player_slot() {
+    let plan = world!();
+    let uuid = chunkwake_net::Uuid::from_u128(97);
+    plan.present_player(uuid, "Ada");
+    plan.present_player(chunkwake_net::Uuid::from_u128(98), "Bea");
+
+    let placed = run(
+        &plan,
+        "loot replace entity Ada hotbar.0 loot minecraft:blocks/stone",
+    );
+    assert!(
+        placed.contains("commands.loot.replace.entity.success.single"),
+        "{placed}"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.0 minecraft:cobblestone run say yes"
+        )
+        .contains("yes"),
+        "{placed}"
+    );
+
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.1 with minecraft:torch"
+        )
+        .contains("known_item")
+    );
+    let counted = run(
+        &plan,
+        "loot replace entity Ada hotbar.0 2 loot minecraft:blocks/stone",
+    );
+    assert!(
+        counted.contains("commands.loot.replace.entity.success.single"),
+        "{counted}"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.0 minecraft:cobblestone run say yes"
+        )
+        .contains("yes")
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.1 minecraft:torch run say yes"
+        )
+        .contains("commands.execute.conditional.fail"),
+        "count очищает слоты, которым не хватило стопок"
+    );
+
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.0 with minecraft:emerald"
+        )
+        .contains("known_item")
+    );
+    let zero = run(
+        &plan,
+        "loot replace entity Ada hotbar.0 0 loot minecraft:blocks/stone",
+    );
+    assert!(
+        zero.contains("commands.loot.replace.entity.success.single"),
+        "{zero}"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.0 minecraft:emerald run say yes"
+        )
+        .contains("yes"),
+        "нулевой count ничего не пишет"
+    );
+
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.7 with minecraft:diamond"
+        )
+        .contains("known_item")
+    );
+    let overflow = run(
+        &plan,
+        "loot replace entity Ada hotbar.7 5 loot minecraft:blocks/stone",
+    );
+    assert!(
+        overflow.contains("commands.loot.replace.entity.noSuchSlot"),
+        "{overflow}"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.7 minecraft:diamond run say yes"
+        )
+        .contains("yes"),
+        "короткий хвост слотов не перезаписывается"
+    );
+
+    let unknown = run(
+        &plan,
+        "loot replace entity Ada saddle loot minecraft:blocks/stone",
+    );
+    assert!(unknown.contains("unknown slot"), "{unknown}");
+    let missing = run(
+        &plan,
+        "loot replace entity Ada hotbar.0 loot minecraft:nope/table",
+    );
+    assert!(missing.contains("argument.resource.not_found"), "{missing}");
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.0 minecraft:emerald run say yes"
+        )
+        .contains("yes")
+    );
+    let kill = run(
+        &plan,
+        "loot replace entity Ada hotbar.0 kill @e[type=minecraft:cow,limit=1]",
+    );
+    assert!(kill.contains("not supported"), "{kill}");
+
+    assert!(run(&plan, "summon minecraft:cow").contains("commands.summon.success"));
+    let cow = run(
+        &plan,
+        "loot replace entity @e[type=minecraft:cow,limit=1] weapon.mainhand loot minecraft:blocks/stone",
+    );
+    assert!(
+        cow.contains("commands.loot.replace.entity.noSuchSlot"),
+        "{cow}"
+    );
+
+    let both = run(
+        &plan,
+        "loot replace entity @a inventory.0 loot minecraft:blocks/stone",
+    );
+    assert!(
+        both.contains("commands.loot.replace.entity.success.multiple"),
+        "{both}"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada inventory.0 minecraft:cobblestone run say yes"
+        )
+        .contains("yes")
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Bea inventory.0 minecraft:cobblestone run say yes"
+        )
+        .contains("yes")
+    );
 }
 
 #[test]
@@ -2051,4 +2659,154 @@ fn place_template_builds_a_real_structure() {
         &format!("place template minecraft:desert_well/well 8 {y} 8 none none 0.5"),
     );
     assert!(integrity.contains("not supported"), "{integrity}");
+}
+
+#[test]
+fn compute_evaluates_providers_and_stores_the_integer() {
+    let Some((plan, dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
+
+    let seven = run(&plan, "compute default integer 7");
+    assert!(
+        seven.contains("command.compute.result.unnamed.exact"),
+        "{seven}"
+    );
+    run(
+        &plan,
+        "execute store result score C7 obj run compute default integer 7",
+    );
+    run(
+        &plan,
+        "execute store success score S7 obj run compute default integer 7",
+    );
+    assert_eq!(plan.score("C7", "obj"), Some(7));
+    assert_eq!(plan.score("S7", "obj"), Some(1));
+
+    run(
+        &plan,
+        "execute store result score Zero obj run compute default integer 0",
+    );
+    run(
+        &plan,
+        "execute store success score ZeroOk obj run compute default integer 0",
+    );
+    assert_eq!(plan.score("Zero", "obj"), Some(0));
+    assert_eq!(plan.score("ZeroOk", "obj"), Some(1));
+
+    run(
+        &plan,
+        r#"execute store result score Div obj run compute default integer {type:"div",left:-5,right:2}"#,
+    );
+    assert_eq!(plan.score("Div", "obj"), Some(-2));
+    run(
+        &plan,
+        r#"execute store result score Sum obj run compute default integer {type:"add",inputs:[2,3]}"#,
+    );
+    assert_eq!(plan.score("Sum", "obj"), Some(5));
+
+    let broken = feedback(
+        &plan,
+        r#"compute default integer {type:"div",left:1,right:0}"#,
+    );
+    assert_eq!(
+        broken.get("color").and_then(|color| color.as_str()),
+        Some("red"),
+        "{broken}"
+    );
+    assert!(
+        plain(&broken).contains("command.compute.result.unnamed.invalid"),
+        "{broken}"
+    );
+    run(
+        &plan,
+        r#"execute store success score Bad obj run compute default integer {type:"div",left:1,right:0}"#,
+    );
+    assert_eq!(plan.score("Bad", "obj"), Some(0));
+
+    let exact = run(&plan, "compute default float 2");
+    assert!(
+        exact.contains("command.compute.result.unnamed.exact"),
+        "{exact}"
+    );
+    assert!(!exact.contains("rounded"), "{exact}");
+    let scaled = run(&plan, "compute default float 2.5 2");
+    assert!(
+        scaled.contains("command.compute.result.unnamed.rounded"),
+        "{scaled}"
+    );
+    assert!(scaled.contains("2.5"), "{scaled}");
+    run(
+        &plan,
+        "execute store result score Scaled obj run compute default float 2.5 2",
+    );
+    assert_eq!(plan.score("Scaled", "obj"), Some(5));
+
+    let slow = run(
+        &plan,
+        "compute default integer minecraft:cooking/time_blaze_rod",
+    );
+    assert!(
+        slow.contains("command.compute.result.named.exact"),
+        "{slow}"
+    );
+    assert!(slow.contains("2400"), "{slow}");
+
+    let y = plan.spawn_point()[1].floor() as i32;
+    assert!(
+        run(&plan, &format!("setblock 4 {y} 4 minecraft:smoker"))
+            .contains("commands.setblock.success")
+    );
+    let fast = run(
+        &plan,
+        &format!("compute block 4 {y} 4 integer minecraft:cooking/time_blaze_rod"),
+    );
+    assert!(fast.contains("1200"), "{fast}");
+
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 6 {y} 6 minecraft:composter[level=0]")
+        )
+        .contains("commands.setblock.success")
+    );
+    run(
+        &plan,
+        &format!(
+            "execute store result score Compost obj run compute block 6 {y} 6 integer minecraft:compostable/low"
+        ),
+    );
+    assert_eq!(plan.score("Compost", "obj"), Some(1));
+
+    assert!(run(&plan, "scoreboard players set Ada obj 9").contains("success"));
+    run(
+        &plan,
+        r#"execute store result score Held obj run compute default integer {type:"score",target:{type:"fixed",name:"Ada"},score:"obj"}"#,
+    );
+    assert_eq!(plan.score("Held", "obj"), Some(9));
+
+    assert!(
+        run(&plan, r#"data merge storage minecraft:cw {n:4}"#).contains("commands.data.storage")
+    );
+    run(
+        &plan,
+        r#"execute store result score Stored obj run compute default integer {type:"storage",storage:"minecraft:cw",path:"n"}"#,
+    );
+    assert_eq!(plan.score("Stored", "obj"), Some(4));
+
+    let missing = run(&plan, "compute default integer minecraft:cw/missing");
+    assert!(missing.contains("argument.resource.not_found"), "{missing}");
+
+    let path =
+        dir.join(".chunkwake-datapack-data/data/minecraft/context_int_provider/cw/seven.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "7\n").unwrap();
+    let custom = run(&plan, "compute default integer minecraft:cw/seven");
+    assert!(
+        custom.contains("command.compute.result.named.exact"),
+        "{custom}"
+    );
+    assert!(custom.contains("7"), "{custom}");
 }

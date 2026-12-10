@@ -1,17 +1,20 @@
-//! `/loot give players <targets> loot <table>` и `/loot spawn <pos> loot <table>`.
+//! `/loot`: `give`, `spawn`, `insert`, `replace block` и `replace entity`.
 //!
-//! Ролл идёт по настоящим ванильным таблицам (`crate::loot::roll`).
-//! Контейнерных форм (`insert`, `replace block`) и `kill`/`mine`/`fish`
-//! здесь нет: им нужны слоты контейнера или убийство с источником урона.
+//! Ролл идёт по ванильным таблицам (`crate::loot::roll`). `replace entity`
+//! пишет подряд в инвентарь игрока. У моба слотов нет. `kill`, `mine` и
+//! `fish` не поддержаны: им нужен источник урона или удочка.
 
 use super::Context;
 use super::args::{self, Basis};
 use super::dispatch::{Call, Outcome, Source, translate};
 use super::entity::usage;
+use crate::live::Control;
 use crate::loot::Ctx;
 use crate::play::PlayPlan;
-use chunkwake_protocol::inventory::Stack;
+use crate::survival::OFFHAND;
+use chunkwake_protocol::inventory::{Slot, Stack};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 impl PlayPlan {
     /// Максимум в стопке для предмета (`item_stack` компонента).
@@ -28,6 +31,9 @@ pub(super) fn loot(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Some("give") => give(ctx, call.source, &path, &mut input),
         Some("spawn") => spawn(ctx, call.source, &mut input),
         Some("insert") => insert(ctx, call.source, &mut input),
+        Some("replace") if path.get(1) == Some(&"entity") => {
+            replace_entity(ctx, call.source, &mut input)
+        }
         Some("replace") => replace_block(ctx, call.source, &mut input),
         _ => usage("/loot give players <targets> loot <table>"),
     }
@@ -104,6 +110,194 @@ fn insert(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_>) -> Ou
         "commands.loot.insert.success",
         vec![json!(placed), json!(pos[0]), json!(pos[1]), json!(pos[2])],
     ))
+}
+
+/// `/loot replace entity <targets> <slot> [count] loot <table>`.
+///
+/// Без `count` стопки ложатся подряд, начиная со слота. С `count` эти слоты
+/// сначала очищаются, лишние стопки отбрасываются, нехватка стопок оставляет
+/// пустоту. Если подряд идущих слотов меньше, чем `count`, инвентарь не меняется.
+fn replace_entity(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_>) -> Outcome {
+    const USAGE: &str = "/loot replace entity <targets> <slot> [count] loot <table>";
+    let Some(targets_token) = input.balanced() else {
+        return usage(USAGE);
+    };
+    let targets = match ctx.select(source, targets_token, true) {
+        Ok(list) => list,
+        Err(error) => return Outcome::Feedback(error.component()),
+    };
+    let Some(slot_token) = input.balanced() else {
+        return usage(USAGE);
+    };
+    if let Err(error) = player_span(0, slot_token) {
+        return slot_error(slot_token, error);
+    }
+    let count = match input.peek_word() {
+        Some(word) if word.parse::<i32>().is_ok() => {
+            input.word();
+            match word.parse::<i32>() {
+                Ok(count) if count >= 0 => Some(count),
+                _ => {
+                    return failed(
+                        "argument.integer.range",
+                        vec![json!(0), json!(i32::MAX), json!({"text": word})],
+                    );
+                }
+            }
+        }
+        _ => None,
+    };
+    let rolled = match container_source(ctx, source, input, USAGE) {
+        Ok(list) => list,
+        Err(outcome) => return outcome,
+    };
+    if rolled.is_empty() && count != Some(0) {
+        return failed("commands.loot.failed", Vec::new());
+    }
+    let mut changed_targets = 0i32;
+    let mut changed_slots = 0i32;
+    let mut last_name = String::new();
+    let mut last_error = None;
+    for target in &targets {
+        if target.game_mode.is_none() {
+            last_error = Some(no_such_entity_slot(slot_token));
+            continue;
+        }
+        let windows = match player_span(selected_slot(ctx, target.uuid), slot_token) {
+            Ok(windows) => windows,
+            Err(error) => return slot_error(slot_token, error),
+        };
+        let writes = match planned_writes(&windows, &rolled, count) {
+            Ok(writes) => writes,
+            Err(()) => {
+                last_error = Some(no_such_entity_slot(slot_token));
+                continue;
+            }
+        };
+        for (window, stack) in &writes {
+            ctx.plan
+                .push_control(target.uuid, Control::Slot(*window, *stack));
+        }
+        changed_slots = writes.len() as i32;
+        changed_targets += 1;
+        last_name.clone_from(&target.name);
+    }
+    if changed_targets == 0 {
+        return last_error.unwrap_or_else(|| no_such_entity_slot(slot_token));
+    }
+    if targets.len() == 1 {
+        Outcome::Feedback(translate(
+            "commands.loot.replace.entity.success.single",
+            vec![json!(changed_slots), json!({"text": last_name})],
+        ))
+    } else {
+        Outcome::Feedback(translate(
+            "commands.loot.replace.entity.success.multiple",
+            vec![json!(changed_targets)],
+        ))
+    }
+}
+
+/// Запись в подряд идущие слоты. `Err` — `count` не помещается в хвост группы.
+fn planned_writes(
+    windows: &[usize],
+    rolled: &[Stack],
+    count: Option<i32>,
+) -> Result<Vec<(usize, Slot)>, ()> {
+    match count {
+        Some(count) => {
+            let count = count as usize;
+            if count > windows.len() {
+                return Err(());
+            }
+            Ok((0..count)
+                .map(|index| (windows[index], rolled.get(index).copied()))
+                .collect())
+        }
+        None => {
+            let count = windows.len().min(rolled.len());
+            Ok(windows
+                .iter()
+                .take(count)
+                .zip(rolled)
+                .map(|(&window, stack)| (window, Some(*stack)))
+                .collect())
+        }
+    }
+}
+
+fn no_such_entity_slot(slot: &str) -> Outcome {
+    failed(
+        "commands.loot.replace.entity.noSuchSlot",
+        vec![json!({"text": slot})],
+    )
+}
+
+fn slot_error(slot: &str, error: SpanError) -> Outcome {
+    match error {
+        SpanError::Missing => no_such_entity_slot(slot),
+        SpanError::Unknown(message) => Outcome::Feedback(json!({"text": message, "color": "red"})),
+    }
+}
+
+enum SpanError {
+    Unknown(String),
+    Missing,
+}
+
+/// Слоты игрока от названного и дальше в той же группе.
+///
+/// `hotbar.0` продолжается до `hotbar.8`, `weapon.mainhand` — от выбранной
+/// ячейки хотбара. Броня идёт как в инвентаре игрока: ступни, ноги, грудь, голова.
+fn player_span(selected: usize, token: &str) -> Result<Vec<usize>, SpanError> {
+    let slot = token.strip_prefix("minecraft:").unwrap_or(token);
+    let selected = selected.min(8);
+    match slot {
+        "weapon" | "weapon.mainhand" => Ok(((36 + selected)..45).collect()),
+        "weapon.offhand" => Ok(vec![OFFHAND]),
+        "armor.feet" => Ok(vec![8, 7, 6, 5]),
+        "armor.legs" => Ok(vec![7, 6, 5]),
+        "armor.chest" => Ok(vec![6, 5]),
+        "armor.head" => Ok(vec![5]),
+        _ => numbered_span(slot),
+    }
+}
+
+fn numbered_span(slot: &str) -> Result<Vec<usize>, SpanError> {
+    let unknown = || SpanError::Unknown(format!("unknown slot \"{slot}\""));
+    let Some((name, index)) = slot.split_once('.') else {
+        return Err(unknown());
+    };
+    let Ok(index) = index.parse::<usize>() else {
+        return Err(unknown());
+    };
+    match name {
+        "hotbar" if index < 9 => Ok(((36 + index)..45).collect()),
+        "inventory" if index < 27 => Ok(((9 + index)..36).collect()),
+        "container" if index <= 40 => Ok((index..=40).map(container_window).collect()),
+        "hotbar" | "inventory" | "container" => Err(SpanError::Missing),
+        _ => Err(unknown()),
+    }
+}
+
+/// Окно `container.N`, то же соответствие, что у `/item replace`.
+fn container_window(index: usize) -> usize {
+    match index {
+        0..=8 => 36 + index,
+        9..=35 => index,
+        36..=39 => 39 - index,
+        40 => OFFHAND,
+        _ => 36,
+    }
+}
+
+fn selected_slot(ctx: &Context<'_>, uuid: Uuid) -> usize {
+    ctx.plan
+        .live
+        .lock()
+        .unwrap()
+        .get(&uuid)
+        .map_or(0, |live| live.selected)
 }
 
 /// `/loot replace block <pos> <slot> [count] loot <table>`.
@@ -413,6 +607,18 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
             )],
         )],
     );
+    let table = || {
+        Spec::group(
+            "loot",
+            GAMEMASTERS,
+            vec![Spec::arg_leaf(
+                "loot_table",
+                GAMEMASTERS,
+                loot_table(),
+                loot,
+            )],
+        )
+    };
     let loot_branch = |children: Vec<Spec>| {
         Spec::group(
             "loot",
@@ -457,7 +663,32 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                 Spec::group(
                     "replace",
                     GAMEMASTERS,
-                    vec![Spec::group("block", GAMEMASTERS, vec![replace_block])],
+                    vec![
+                        Spec::group("block", GAMEMASTERS, vec![replace_block]),
+                        Spec::group(
+                            "entity",
+                            GAMEMASTERS,
+                            vec![Spec::arg(
+                                "entities",
+                                GAMEMASTERS,
+                                ent(false, false),
+                                vec![Spec::arg(
+                                    "slot",
+                                    GAMEMASTERS,
+                                    chunkwake_protocol::text::Parser::ItemSlot,
+                                    vec![
+                                        Spec::arg(
+                                            "count",
+                                            GAMEMASTERS,
+                                            int(0, i32::MAX),
+                                            vec![table()],
+                                        ),
+                                        table(),
+                                    ],
+                                )],
+                            )],
+                        ),
+                    ],
                 ),
                 Spec::group("spawn", GAMEMASTERS, vec![spawn]),
             ],

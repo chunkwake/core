@@ -1,9 +1,10 @@
-//! `/item replace entity <targets> <slots> with <item> [count]`.
+//! `/item replace|fill|override <block|entity> <slots> with|from …`.
 //!
 //! Слот игрока берётся из зеркала сессии, новая вещь уходит тем же
-//! `Control::Slot`, что и `/give`. У моба инвентаря нет, и он отвечает отказом.
-//! Остальные ветки ванили (`block`, `from`, `modify`, `fill`, `override`) в дереве
-//! не объявлены: у них нет ни источника, ни приёмника.
+//! `Control::Slot`, что и `/give`. `replace` копирует стопки по порядку и
+//! останавливается, когда источник кончился. `fill` повторяет их, пока не
+//! заполнит цель. `override` копирует и очищает хвост. У моба инвентаря нет.
+//! `modify` не объявлен.
 
 use super::Context;
 use super::dispatch::{Call, Outcome, translate};
@@ -11,8 +12,27 @@ use super::entity::usage;
 use super::item::parse_item;
 use crate::live::Control;
 use crate::survival::OFFHAND;
-use chunkwake_protocol::inventory::Stack;
+use chunkwake_protocol::inventory::{Slot, Stack};
 use serde_json::{Value, json};
+use uuid::Uuid;
+
+const ENTITY_USAGE: &str =
+    "/item replace entity <targets> <slots> with <item> [count] | from <block|entity> <slots>";
+const BLOCK_USAGE: &str =
+    "/item replace block <pos> <slots> with <item> [count] | from <block|entity> <slots>";
+const FROM_USAGE: &str =
+    "/item <replace|fill|override> <target> <slots> from <block <pos>|entity <targets>> <slots>";
+
+/// Как разложить стопки источника по слотам цели.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spread {
+    /// Хвост цели не трогать.
+    Replace,
+    /// Повторять источник, пока цель не кончится.
+    Fill,
+    /// Хвост цели очистить.
+    Override,
+}
 
 /// Слоты окна игрока для имени из `slot_source`.
 ///
@@ -74,35 +94,47 @@ fn container_slot(index: usize) -> usize {
 /// `/item …`
 pub(super) fn item(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let path: Vec<&str> = call.path.iter().map(String::as_str).collect();
-    match path.as_slice() {
-        ["replace", "entity"] | ["replace", "entity", ..] => replace(ctx, call),
-        ["replace", "block", ..] => replace_block(ctx, call),
-        _ => usage("/item replace entity <targets> <slots> with <item> [count]"),
+    let spread = match path.first().copied() {
+        Some("fill") => Spread::Fill,
+        Some("override") => Spread::Override,
+        Some("replace") => Spread::Replace,
+        _ => return usage(ENTITY_USAGE),
+    };
+    match path.get(1).copied() {
+        Some("entity") => replace(ctx, call, spread),
+        Some("block") => replace_block(ctx, call, spread),
+        _ => usage(ENTITY_USAGE),
     }
 }
 
-fn replace(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
+fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
     let mut input = call.t();
     let Some(targets_token) = input.word() else {
-        return usage("/item replace entity <targets> <slots> with <item> [count]");
+        return usage(ENTITY_USAGE);
     };
     let targets = match ctx.select(call.source, targets_token, true) {
         Ok(list) => list,
         Err(error) => return Outcome::Feedback(error.component()),
     };
-    let Some(slot_token) = input.word() else {
-        return usage("/item replace entity <targets> <slots> with <item> [count]");
+    let Some(slot_token) = input.balanced() else {
+        return usage(ENTITY_USAGE);
     };
     let Some(mode) = input.word() else {
-        return usage("/item replace entity <targets> <slots> with <item> [count]");
+        return usage(ENTITY_USAGE);
     };
-    if mode != "with" {
-        return Outcome::Feedback(json!({
-            "text": format!(
-                "item replace entity ... {mode} is not supported yet; this server supports \"with <item> [count]\""
-            ),
-            "color": "red",
-        }));
+    match mode {
+        "with" => {}
+        "from" => {
+            return replace_entity_from(ctx, call, &targets, slot_token, &mut input, spread);
+        }
+        _ => {
+            return Outcome::Feedback(json!({
+                "text": format!(
+                    "item replace entity ... {mode} is not supported yet; this server supports \"with <item> [count]\" and \"from <block|entity> <slots>\""
+                ),
+                "color": "red",
+            }));
+        }
     }
     let Some(stack_token) = input.balanced() else {
         return usage("/item replace entity <targets> <slots> with <item> [count]");
@@ -137,6 +169,9 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         extra,
     };
     let shown = item_name(ctx, parsed.id);
+    if spread != Spread::Replace {
+        return spread_with_entity(ctx, &targets, slot_token, stack, shown, spread);
+    }
     let mut changed_targets = 0i32;
     let mut changed_slots = 0i32;
     let mut last_error = None;
@@ -193,48 +228,38 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
 }
 
 /// `/item replace block <pos> container.N with <item> [count]`.
-fn replace_block(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
+fn replace_block(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
     let mut input = call.t();
-    let Some(x) = input.word() else {
-        return usage("/item replace block <pos> container.N with <item> [count]");
+    let pos = match read_block_pos(ctx, call, &mut input, BLOCK_USAGE) {
+        Ok(pos) => pos,
+        Err(outcome) => return outcome,
     };
-    let Some(y) = input.word() else {
-        return usage("/item replace block <pos> container.N with <item> [count]");
-    };
-    let Some(z) = input.word() else {
-        return usage("/item replace block <pos> container.N with <item> [count]");
-    };
-    let Some(coords) = super::args::coords3(x, y, z) else {
-        return usage("/item replace block <pos> container.N with <item> [count]");
-    };
-    let base = call.position(ctx);
-    let pos = super::args::block_pos(coords, base, super::args::Basis::from_rotation(0.0, 0.0));
-    let Some(slot_token) = input.word() else {
-        return usage("/item replace block <pos> container.N with <item> [count]");
-    };
-    let Some((name, index)) = slot_token.split_once('.') else {
-        return Outcome::Feedback(json!({
-            "text": format!("unknown slot \"{slot_token}\": use container.N"),
-            "color": "red",
-        }));
-    };
-    let Some(index) = index.parse::<usize>().ok().filter(|_| name == "container") else {
-        return Outcome::Feedback(json!({
-            "text": format!("unknown slot \"{slot_token}\": use container.N"),
-            "color": "red",
-        }));
+    let Some(slot_token) = input.balanced() else {
+        return usage(BLOCK_USAGE);
     };
     let Some(mode) = input.word() else {
-        return usage("/item replace block <pos> container.N with <item> [count]");
+        return usage(BLOCK_USAGE);
     };
-    if mode != "with" {
-        return Outcome::Feedback(json!({
-            "text": format!("item replace block ... {mode} is not supported yet; use \"with <item> [count]\""),
-            "color": "red",
-        }));
+    match mode {
+        "from" => return replace_block_from(ctx, call, pos, slot_token, &mut input, spread),
+        "with" if spread != Spread::Replace => {
+            return spread_with_block(ctx, pos, slot_token, &mut input, spread);
+        }
+        "with" => {}
+        _ => {
+            return red(format!(
+                "item replace block ... {mode} is not supported yet; use \"with <item> [count]\" or \"from <block|entity> <slots>\""
+            ));
+        }
     }
+    let Some((name, index)) = slot_token.split_once('.') else {
+        return red(format!("unknown slot \"{slot_token}\": use container.N"));
+    };
+    let Some(index) = index.parse::<usize>().ok().filter(|_| name == "container") else {
+        return red(format!("unknown slot \"{slot_token}\": use container.N"));
+    };
     let Some(stack_token) = input.balanced() else {
-        return usage("/item replace block <pos> container.N with <item> [count]");
+        return usage(BLOCK_USAGE);
     };
     let Some(parsed) = parse_item(stack_token, &ctx.plan.survival.item_ids) else {
         return failed(
@@ -289,10 +314,468 @@ fn replace_block(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     ))
 }
 
+/// `from` берёт снимок источника до записи.
+///
+/// `replace` останавливается, когда стопки кончились. `fill` повторяет их.
+/// `override` дописывает пустые стопки до конца цели.
+fn replace_entity_from(
+    ctx: &Context<'_>,
+    call: &Call<'_>,
+    targets: &[super::selector::Target],
+    slot_token: &str,
+    input: &mut super::args::Input<'_>,
+    spread: Spread,
+) -> Outcome {
+    let sources = match source_stacks(ctx, call, input) {
+        Ok(sources) => sources,
+        Err(outcome) => return outcome,
+    };
+    if sources.is_empty() {
+        return no_slot("commands.item.source.no_such_slot", slot_token);
+    }
+    let mut changed_targets = 0i32;
+    let mut changed_slots = 0i32;
+    let mut last_error = None;
+    for target in targets {
+        if target.game_mode.is_none() {
+            last_error = Some(no_slot("commands.item.target.no_such_slot", slot_token));
+            continue;
+        }
+        let windows = match player_range(selected_slot(ctx, target.uuid), slot_token) {
+            Ok(windows) => windows,
+            Err(message) => return red(message),
+        };
+        let writes = paired(&windows, &sources, spread);
+        if writes.is_empty() {
+            last_error = Some(no_slot("commands.item.target.no_such_slot", slot_token));
+            continue;
+        }
+        for (window, stack) in writes {
+            ctx.plan
+                .push_control(target.uuid, Control::Slot(window, stack));
+            changed_slots += 1;
+        }
+        changed_targets += 1;
+    }
+    if changed_targets == 0 {
+        return last_error
+            .unwrap_or_else(|| no_slot("commands.item.target.no_such_slot", slot_token));
+    }
+    if targets.len() == 1 {
+        Outcome::Feedback(translate(
+            "commands.item.entity.replace.success.single",
+            vec![json!(changed_slots), json!({"text": targets[0].name})],
+        ))
+    } else {
+        Outcome::Feedback(translate(
+            "commands.item.entity.replace.success.multiple",
+            vec![json!(changed_targets)],
+        ))
+    }
+}
+
+fn replace_block_from(
+    ctx: &Context<'_>,
+    call: &Call<'_>,
+    pos: [i32; 3],
+    slot_token: &str,
+    input: &mut super::args::Input<'_>,
+    spread: Spread,
+) -> Outcome {
+    let sources = match source_stacks(ctx, call, input) {
+        Ok(sources) => sources,
+        Err(outcome) => return outcome,
+    };
+    if sources.is_empty() {
+        return no_slot("commands.item.source.no_such_slot", slot_token);
+    }
+    let Some(mut slots) = ctx.plan.container_slots(pos) else {
+        return not_container("commands.item.target.not_a_container", pos);
+    };
+    let indexes = match block_range(slots.len(), slot_token) {
+        Ok(indexes) => indexes,
+        Err(RangeError::Missing) => {
+            return no_slot("commands.item.target.no_such_slot", slot_token);
+        }
+        Err(RangeError::Text(message)) => return red(message),
+    };
+    let writes = paired(&indexes, &sources, spread);
+    if writes.is_empty() {
+        return no_slot("commands.item.target.no_such_slot", slot_token);
+    }
+    let count = writes.len() as i32;
+    for (index, stack) in writes {
+        slots[index] = stack;
+    }
+    ctx.plan.set_container_slots(pos, &slots);
+    Outcome::Feedback(translate(
+        "commands.item.block.replace.success",
+        vec![json!(count), json!(pos[0]), json!(pos[1]), json!(pos[2])],
+    ))
+}
+
+/// Одна стопка `with` на всю цель: `fill` повторяет её, `override` очищает хвост.
+fn spread_with_entity(
+    ctx: &Context<'_>,
+    targets: &[super::selector::Target],
+    slot_token: &str,
+    stack: Stack,
+    shown: Value,
+    spread: Spread,
+) -> Outcome {
+    let sources = [Some(stack)];
+    let mut changed_targets = 0i32;
+    let mut changed_slots = 0i32;
+    let mut last_error = None;
+    for target in targets {
+        if target.game_mode.is_none() {
+            last_error = Some(no_slot("commands.item.target.no_such_slot", slot_token));
+            continue;
+        }
+        let windows = match player_range(selected_slot(ctx, target.uuid), slot_token) {
+            Ok(windows) => windows,
+            Err(message) => return red(message),
+        };
+        let writes = paired(&windows, &sources, spread);
+        if writes.is_empty() {
+            last_error = Some(no_slot("commands.item.target.no_such_slot", slot_token));
+            continue;
+        }
+        for (window, item) in writes {
+            ctx.plan
+                .push_control(target.uuid, Control::Slot(window, item));
+            changed_slots += 1;
+        }
+        changed_targets += 1;
+    }
+    if changed_targets == 0 {
+        return last_error.unwrap_or_else(|| {
+            failed(
+                "commands.item.target.failed.known_item",
+                vec![shown.clone()],
+            )
+        });
+    }
+    if targets.len() == 1 {
+        Outcome::Feedback(translate(
+            "commands.item.entity.replace.success.single.known_item",
+            vec![
+                json!(changed_slots),
+                json!({"text": targets[0].name}),
+                shown,
+            ],
+        ))
+    } else {
+        Outcome::Feedback(translate(
+            "commands.item.entity.replace.success.multiple.known_item",
+            vec![json!(changed_targets), shown],
+        ))
+    }
+}
+
+fn spread_with_block(
+    ctx: &Context<'_>,
+    pos: [i32; 3],
+    slot_token: &str,
+    input: &mut super::args::Input<'_>,
+    spread: Spread,
+) -> Outcome {
+    let (stack, shown) = match read_stack(ctx, input) {
+        Ok(parsed) => parsed,
+        Err(outcome) => return outcome,
+    };
+    let Some(mut slots) = ctx.plan.container_slots(pos) else {
+        return not_container("commands.item.target.not_a_container", pos);
+    };
+    let indexes = match block_range(slots.len(), slot_token) {
+        Ok(indexes) => indexes,
+        Err(RangeError::Missing) => {
+            return no_slot("commands.item.target.no_such_slot", slot_token);
+        }
+        Err(RangeError::Text(message)) => return red(message),
+    };
+    let sources = [Some(stack)];
+    let writes = paired(&indexes, &sources, spread);
+    if writes.is_empty() {
+        return no_slot("commands.item.target.no_such_slot", slot_token);
+    }
+    for (index, item) in &writes {
+        slots[*index] = *item;
+    }
+    ctx.plan.set_container_slots(pos, &slots);
+    Outcome::Feedback(translate(
+        "commands.item.block.replace.success.known_item",
+        vec![
+            json!(writes.len() as i32),
+            json!(pos[0]),
+            json!(pos[1]),
+            json!(pos[2]),
+            shown,
+        ],
+    ))
+}
+
+fn read_stack(
+    ctx: &Context<'_>,
+    input: &mut super::args::Input<'_>,
+) -> Result<(Stack, Value), Outcome> {
+    let Some(stack_token) = input.balanced() else {
+        return Err(usage(BLOCK_USAGE));
+    };
+    let Some(parsed) = parse_item(stack_token, &ctx.plan.survival.item_ids) else {
+        return Err(failed(
+            "argument.item.id.invalid",
+            vec![json!({"text": stack_token})],
+        ));
+    };
+    let count = match input.word() {
+        Some(token) => match token.parse::<i32>() {
+            Ok(count) if (1..=99).contains(&count) => count,
+            _ => {
+                return Err(failed(
+                    "argument.integer.range",
+                    vec![json!(1), json!(99), json!({"text": token})],
+                ));
+            }
+        },
+        None => 1,
+    };
+    let extra = parsed
+        .potion
+        .as_deref()
+        .and_then(|potion| ctx.plan.with_potion(parsed.id, parsed.extra, potion))
+        .unwrap_or(parsed.extra);
+    let stack = Stack {
+        item: parsed.id,
+        count,
+        damage: parsed.damage.unwrap_or(0),
+        extra,
+    };
+    Ok((stack, item_name(ctx, parsed.id)))
+}
+
+/// Стопки, которые реально пишутся: индекс слота и новое содержимое.
+fn paired(dest: &[usize], sources: &[Slot], spread: Spread) -> Vec<(usize, Slot)> {
+    let count = match spread {
+        Spread::Replace => dest.len().min(sources.len()),
+        Spread::Fill | Spread::Override => dest.len(),
+    };
+    (0..count)
+        .map(|index| {
+            let stack = match spread {
+                Spread::Fill => sources[index % sources.len()],
+                Spread::Replace | Spread::Override => sources.get(index).copied().unwrap_or(None),
+            };
+            (dest[index], stack)
+        })
+        .collect()
+}
+
+fn source_stacks(
+    ctx: &Context<'_>,
+    call: &Call<'_>,
+    input: &mut super::args::Input<'_>,
+) -> Result<Vec<Slot>, Outcome> {
+    match input.word() {
+        Some("block") => source_block(ctx, call, input),
+        Some("entity") => source_entity(ctx, call, input),
+        _ => Err(usage(FROM_USAGE)),
+    }
+}
+
+/// Снимок до любой записи: тот же сундук или слот читается в прежнем виде.
+fn source_block(
+    ctx: &Context<'_>,
+    call: &Call<'_>,
+    input: &mut super::args::Input<'_>,
+) -> Result<Vec<Slot>, Outcome> {
+    let pos = read_block_pos(ctx, call, input, FROM_USAGE)?;
+    let Some(slot_token) = input.balanced() else {
+        return Err(usage(FROM_USAGE));
+    };
+    let Some(slots) = ctx.plan.container_slots(pos) else {
+        return Err(not_container("commands.item.source.not_a_container", pos));
+    };
+    let indexes = match block_range(slots.len(), slot_token) {
+        Ok(indexes) => indexes,
+        Err(RangeError::Missing) => {
+            return Err(no_slot("commands.item.source.no_such_slot", slot_token));
+        }
+        Err(RangeError::Text(message)) => return Err(red(message)),
+    };
+    reject_modifier(input)?;
+    Ok(indexes.into_iter().map(|index| slots[index]).collect())
+}
+
+fn source_entity(
+    ctx: &Context<'_>,
+    call: &Call<'_>,
+    input: &mut super::args::Input<'_>,
+) -> Result<Vec<Slot>, Outcome> {
+    let Some(token) = input.balanced() else {
+        return Err(usage(FROM_USAGE));
+    };
+    let list = match ctx.select(call.source, token, true) {
+        Ok(list) => list,
+        Err(error) => return Err(Outcome::Feedback(error.component())),
+    };
+    let Some(slot_token) = input.balanced() else {
+        return Err(usage(FROM_USAGE));
+    };
+    if list.is_empty() {
+        return Err(no_slot("commands.item.source.no_such_slot", slot_token));
+    }
+    let mut out = Vec::new();
+    for target in &list {
+        if target.game_mode.is_none() {
+            return Err(no_slot("commands.item.source.no_such_slot", slot_token));
+        }
+        let indexes = match player_range(selected_slot(ctx, target.uuid), slot_token) {
+            Ok(indexes) => indexes,
+            Err(message) => return Err(red(message)),
+        };
+        out.extend(player_stacks(ctx, target.uuid, &indexes));
+    }
+    reject_modifier(input)?;
+    if out.is_empty() {
+        return Err(no_slot("commands.item.source.no_such_slot", slot_token));
+    }
+    Ok(out)
+}
+
+fn read_block_pos(
+    ctx: &Context<'_>,
+    call: &Call<'_>,
+    input: &mut super::args::Input<'_>,
+    usage_text: &str,
+) -> Result<[i32; 3], Outcome> {
+    let (Some(x), Some(y), Some(z)) = (input.word(), input.word(), input.word()) else {
+        return Err(usage(usage_text));
+    };
+    let Some(coords) = super::args::coords3(x, y, z) else {
+        return Err(failed("argument.pos.invalid", Vec::new()));
+    };
+    Ok(super::args::block_pos(
+        coords,
+        call.position(ctx),
+        super::args::Basis::from_rotation(0.0, 0.0),
+    ))
+}
+
+fn reject_modifier(input: &super::args::Input<'_>) -> Result<(), Outcome> {
+    if input.is_empty() {
+        Ok(())
+    } else {
+        Err(red("item modifiers are not applied".into()))
+    }
+}
+
+enum RangeError {
+    Text(String),
+    Missing,
+}
+
+/// Имя диапазона: голое `hotbar.0` или `{slots:"hotbar.0"}`.
+fn slot_name(token: &str) -> Result<String, String> {
+    if !token.starts_with('{') {
+        return Ok(token.to_owned());
+    }
+    let unknown = || format!("unknown slot \"{token}\"");
+    let Some(tag) = super::snbt::parse_value(token) else {
+        return Err(unknown());
+    };
+    let Some(slots) = tag
+        .as_compound()
+        .and_then(|compound| compound.get("slots"))
+        .and_then(|value| value.as_str())
+    else {
+        return Err(unknown());
+    };
+    Ok(slots.to_owned())
+}
+
+fn player_range(selected: usize, token: &str) -> Result<Vec<usize>, String> {
+    let name = slot_name(token)?;
+    let bare = name.strip_prefix("minecraft:").unwrap_or(&name).to_owned();
+    match bare.as_str() {
+        "contents" => Ok((9..36)
+            .chain(36..45)
+            .chain(5..9)
+            .chain(std::iter::once(OFFHAND))
+            .collect()),
+        "hotbar.*" => Ok((0..9).map(|index| 36 + index).collect()),
+        "inventory.*" => Ok((0..27).map(|index| 9 + index).collect()),
+        "container.*" => Ok((0..=40).map(container_slot).collect()),
+        other => window_slots(selected, other),
+    }
+}
+
+fn block_range(len: usize, token: &str) -> Result<Vec<usize>, RangeError> {
+    let name = slot_name(token).map_err(RangeError::Text)?;
+    let bare = name.strip_prefix("minecraft:").unwrap_or(&name);
+    if bare == "contents" || bare == "container.*" {
+        return Ok((0..len).collect());
+    }
+    let Some((kind, index)) = bare.split_once('.') else {
+        return Err(RangeError::Text(format!(
+            "unknown slot \"{bare}\": use container.N"
+        )));
+    };
+    if kind != "container" {
+        return Err(RangeError::Text(format!(
+            "unknown slot \"{bare}\": use container.N"
+        )));
+    }
+    if index == "*" {
+        return Ok((0..len).collect());
+    }
+    let Ok(index) = index.parse::<usize>() else {
+        return Err(RangeError::Text(format!(
+            "unknown slot \"{bare}\": use container.N"
+        )));
+    };
+    if index >= len {
+        return Err(RangeError::Missing);
+    }
+    Ok(vec![index])
+}
+
+fn player_stacks(ctx: &Context<'_>, uuid: Uuid, windows: &[usize]) -> Vec<Slot> {
+    let live = ctx.plan.live.lock().unwrap();
+    let Some(live) = live.get(&uuid) else {
+        return vec![None; windows.len()];
+    };
+    windows
+        .iter()
+        .map(|window| live.slots.get(*window).copied().unwrap_or(None))
+        .collect()
+}
+
+fn selected_slot(ctx: &Context<'_>, uuid: Uuid) -> usize {
+    ctx.plan
+        .live
+        .lock()
+        .unwrap()
+        .get(&uuid)
+        .map_or(0, |live| live.selected)
+}
+
 fn item_name(ctx: &Context<'_>, id: i32) -> Value {
     let name = ctx.plan.item_name_of(id);
     let path = name.strip_prefix("minecraft:").unwrap_or(name);
     json!({"translate": format!("item.minecraft.{path}")})
+}
+
+fn red(text: String) -> Outcome {
+    Outcome::Feedback(json!({"text": text, "color": "red"}))
+}
+
+fn no_slot(key: &str, slot: &str) -> Outcome {
+    failed(key, vec![json!({"text": slot})])
+}
+
+fn not_container(key: &str, pos: [i32; 3]) -> Outcome {
+    failed(key, vec![json!(pos[0]), json!(pos[1]), json!(pos[2])])
 }
 
 fn failed(key: &str, with: Vec<Value>) -> Outcome {
@@ -303,74 +786,132 @@ fn failed(key: &str, with: Vec<Value>) -> Outcome {
     Outcome::Feedback(value)
 }
 
+fn from_node() -> super::dispatch::Spec {
+    use super::dispatch::Spec;
+    use super::registry::{GAMEMASTERS, block_pos, ent};
+    use chunkwake_protocol::text::Parser;
+    let source_slots = || {
+        Spec::arg_leaf(
+            "sourceSlots",
+            GAMEMASTERS,
+            Parser::Raw("minecraft:slot_source"),
+            item,
+        )
+        .with_children(vec![Spec::arg_leaf(
+            "modifier",
+            GAMEMASTERS,
+            Parser::LootModifier,
+            item,
+        )])
+    };
+    Spec::group(
+        "from",
+        GAMEMASTERS,
+        vec![
+            Spec::group(
+                "block",
+                GAMEMASTERS,
+                vec![Spec::arg(
+                    "source",
+                    GAMEMASTERS,
+                    block_pos(),
+                    vec![source_slots()],
+                )],
+            ),
+            Spec::group(
+                "entity",
+                GAMEMASTERS,
+                vec![Spec::arg(
+                    "source",
+                    GAMEMASTERS,
+                    ent(false, false),
+                    vec![source_slots()],
+                )],
+            ),
+        ],
+    )
+}
+
 pub(super) fn specs() -> Vec<super::dispatch::Spec> {
     use super::dispatch::Spec;
-    use super::registry::{GAMEMASTERS, block_pos, ent, int, item_stack};
+    use super::registry::GAMEMASTERS;
     vec![
         Spec::group(
             "item",
             GAMEMASTERS,
-            vec![Spec::group(
-                "replace",
-                GAMEMASTERS,
-                vec![
-                    Spec::group(
-                        "block",
-                        GAMEMASTERS,
-                        vec![Spec::arg(
-                            "target",
-                            GAMEMASTERS,
-                            block_pos(),
-                            vec![Spec::arg(
-                                "slots",
-                                GAMEMASTERS,
-                                chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
-                                vec![Spec::group(
-                                    "with",
-                                    GAMEMASTERS,
-                                    vec![
-                                        Spec::arg_leaf("item", GAMEMASTERS, item_stack(), item)
-                                            .with_children(vec![Spec::arg_leaf(
-                                                "count",
-                                                GAMEMASTERS,
-                                                int(1, 99),
-                                                item,
-                                            )]),
-                                    ],
-                                )],
-                            )],
-                        )],
-                    ),
-                    Spec::group(
-                        "entity",
-                        GAMEMASTERS,
-                        vec![Spec::arg(
-                            "target",
-                            GAMEMASTERS,
-                            ent(false, false),
-                            vec![Spec::arg(
-                                "slots",
-                                GAMEMASTERS,
-                                chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
-                                vec![Spec::group(
-                                    "with",
-                                    GAMEMASTERS,
-                                    vec![
-                                        Spec::arg_leaf("item", GAMEMASTERS, item_stack(), item)
-                                            .with_children(vec![Spec::arg_leaf(
-                                                "count",
-                                                GAMEMASTERS,
-                                                int(1, 99),
-                                                item,
-                                            )]),
-                                    ],
-                                )],
-                            )],
-                        )],
-                    ),
-                ],
-            )],
+            vec![
+                Spec::group("fill", GAMEMASTERS, operation()),
+                Spec::group("override", GAMEMASTERS, operation()),
+                Spec::group("replace", GAMEMASTERS, operation()),
+            ],
         )
         .with_handler(item),
+    ]
+}
+
+fn operation() -> Vec<super::dispatch::Spec> {
+    use super::dispatch::Spec;
+    use super::registry::{GAMEMASTERS, block_pos, ent, int, item_stack};
+    vec![
+        Spec::group(
+            "block",
+            GAMEMASTERS,
+            vec![Spec::arg(
+                "target",
+                GAMEMASTERS,
+                block_pos(),
+                vec![Spec::arg(
+                    "slots",
+                    GAMEMASTERS,
+                    chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
+                    vec![
+                        from_node(),
+                        Spec::group(
+                            "with",
+                            GAMEMASTERS,
+                            vec![
+                                Spec::arg_leaf("item", GAMEMASTERS, item_stack(), item)
+                                    .with_children(vec![Spec::arg_leaf(
+                                        "count",
+                                        GAMEMASTERS,
+                                        int(1, 99),
+                                        item,
+                                    )]),
+                            ],
+                        ),
+                    ],
+                )],
+            )],
+        ),
+        Spec::group(
+            "entity",
+            GAMEMASTERS,
+            vec![Spec::arg(
+                "target",
+                GAMEMASTERS,
+                ent(false, false),
+                vec![Spec::arg(
+                    "slots",
+                    GAMEMASTERS,
+                    chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
+                    vec![
+                        from_node(),
+                        Spec::group(
+                            "with",
+                            GAMEMASTERS,
+                            vec![
+                                Spec::arg_leaf("item", GAMEMASTERS, item_stack(), item)
+                                    .with_children(vec![Spec::arg_leaf(
+                                        "count",
+                                        GAMEMASTERS,
+                                        int(1, 99),
+                                        item,
+                                    )]),
+                            ],
+                        ),
+                    ],
+                )],
+            )],
+        ),
     ]
 }
