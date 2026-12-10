@@ -350,6 +350,15 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                     ),
                 ],
             ),
+            // Результат `.mcfunction`: ненулевое число — истина, ноль и `/return fail` — ложь.
+            literal_branch(
+                "function",
+                vec![branch(
+                    "name",
+                    chunkwake_protocol::text::Parser::Function,
+                    Vec::new(),
+                )],
+            ),
             // `slots`: ровно один слот и его стопка, в отличие от `items`.
             literal_branch(
                 "slots",
@@ -787,9 +796,10 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str, budget: &mut usize) -> 
                     "loaded" => loaded_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
                     "items" => items_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
                     "slots" => slots_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
+                    "function" => function_test(ctx, &exec, tail2),
                     _ => {
                         return Outcome::Feedback(error_component(
-                            "/execute if|unless <entity|block|score|biome|blocks|data|loaded|items|slots> …",
+                            "/execute if|unless <entity|block|score|biome|blocks|data|loaded|items|slots|function> …",
                         ));
                     }
                 };
@@ -826,6 +836,30 @@ fn conditional_outcome(pass: bool, count: Option<i64>) -> Outcome {
     };
     let with = count.map(|n| vec![json!(n)]).unwrap_or_default();
     Outcome::Feedback(translate(key, with))
+}
+
+/// `if|unless function <name>`: функция выполняется, условие смотрит на её число.
+///
+/// Ненулевой успешный результат — истина. `/return 0` и `/return fail` — ложь.
+/// Нет файла — ошибка команды, а не «тест не прошёл».
+fn function_test<'a>(
+    ctx: &Context<'_>,
+    exec: &Exec,
+    text: &'a str,
+) -> Result<(bool, Option<i64>, &'a str), Outcome> {
+    let (name, next) = split(text);
+    if name.is_empty() {
+        return Err(Outcome::Feedback(error_component(
+            "/execute if|unless function <name> …",
+        )));
+    }
+    match super::function::run(ctx.plan, &exec.source, name) {
+        Ok(ran) => {
+            let pass = !ran.failed && ran.value != 0;
+            Ok((pass, Some(i64::from(ran.value)), next))
+        }
+        Err(error) => Err(Outcome::Feedback(json!({"text": error, "color": "red"}))),
+    }
 }
 
 /// `execute summon <entity> …`: ставит сущность и выполняет хвост от её имени.
@@ -953,12 +987,7 @@ fn store_score(
         ));
     }
     let outcome = run_chain(ctx, exec, next, budget);
-    let returned = command_result(&outcome);
-    let stored = if mode == "success" {
-        i32::from(returned != 0)
-    } else {
-        returned
-    };
+    let stored = stored_amount(&outcome, mode);
     ctx.plan.set_score(holder, objective, Some(stored));
     outcome
 }
@@ -1048,36 +1077,69 @@ fn write_stored(
     write: impl FnOnce(Tag) -> Option<()>,
 ) -> Option<()> {
     let _ = (ctx, path);
-    let returned = command_result(outcome);
-    let number = if mode == "success" {
-        f64::from(returned != 0)
-    } else {
-        f64::from(returned)
-    };
+    let number = stored_amount(outcome, mode) as f64;
     let scale = scale.parse::<f64>().unwrap_or(1.0);
     let tag = snbt::numeric_tag(kind, number * scale)?;
     write(tag)
 }
 
+/// Число для `store result`, или 0/1 для `store success`.
+///
+/// Успех не выводится из числа: `/return 0` и прошедший `unless` с нулём пишут 1.
+fn stored_amount(outcome: &Outcome, mode: &str) -> i32 {
+    let returned = command_result(outcome);
+    if mode == "success" {
+        if succeeded_with_zero(outcome) {
+            1
+        } else {
+            i32::from(returned != 0)
+        }
+    } else {
+        returned
+    }
+}
+
+/// Команда успешна, даже если её число — 0.
+///
+/// `/function` после `/return 0` и терминальный `execute if|unless`, который
+/// прошёл с нулевым счётом. Провал функции и «Test failed» сюда не входят.
+fn succeeded_with_zero(outcome: &Outcome) -> bool {
+    match outcome {
+        Outcome::Feedback(value) | Outcome::Broadcast(value) => matches!(
+            value.get("translate").and_then(|key| key.as_str()),
+            Some(
+                "commands.function.success"
+                    | "commands.execute.conditional.pass"
+                    | "commands.execute.conditional.pass_count"
+            )
+        ),
+        Outcome::Silent => false,
+    }
+}
+
+/// Команда ответила отказом: красный текст или ключ ошибки.
+pub(super) fn command_failed(outcome: &Outcome) -> bool {
+    match outcome {
+        Outcome::Feedback(value) | Outcome::Broadcast(value) => is_failure(value),
+        Outcome::Silent => false,
+    }
+}
+
 /// Число, которое ванильный `store result` записал бы в счёт.
-fn command_result(outcome: &Outcome) -> i32 {
+pub(super) fn command_result(outcome: &Outcome) -> i32 {
     let value = match outcome {
         Outcome::Feedback(value) | Outcome::Broadcast(value) => value,
         Outcome::Silent => return 0,
     };
-    if value.get("color").and_then(|c| c.as_str()) == Some("red") {
+    if is_failure(value) {
         return 0;
     }
     let key = value
         .get("translate")
         .and_then(|k| k.as_str())
         .unwrap_or("");
-    if key.contains("failed")
-        || key.contains("unknown")
-        || key.contains("not_found")
-        || key.contains(".invalid")
-    {
-        return 0;
+    if key == "commands.function.success" {
+        return super::function::published_result();
     }
     if key == "commands.stopwatch.query"
         || key.starts_with("commands.bossbar.get.")
@@ -1099,6 +1161,8 @@ fn command_result(outcome: &Outcome) -> i32 {
                 | "commands.spreadplayers.success.entities"
                 | "commands.spreadplayers.success.teams"
                 | "commands.fillbiome.success.count"
+                | "commands.execute.conditional.pass_count"
+                | "commands.execute.conditional.fail_count"
         )
     {
         return value
@@ -1112,6 +1176,20 @@ fn command_result(outcome: &Outcome) -> i32 {
             .unwrap_or(0) as i32;
     }
     1
+}
+
+fn is_failure(value: &serde_json::Value) -> bool {
+    if value.get("color").and_then(|c| c.as_str()) == Some("red") {
+        return true;
+    }
+    let key = value
+        .get("translate")
+        .and_then(|k| k.as_str())
+        .unwrap_or("");
+    key.contains("failed")
+        || key.contains("unknown")
+        || key.contains("not_found")
+        || key.contains(".invalid")
 }
 
 /// Последнее число в `with`: id в сообщении стоит раньше результата.

@@ -1,7 +1,8 @@
 //! `/dialog clear` закрывает диалог пакетом `clear_dialog`.
 //!
-//! `/dialog show` не открывает окно: на сервере нет реестра диалогов,
-//! поэтому любой id отвечает «не найден».
+//! `/dialog show` открывает запись реестра `dialog` тем же `open_dialog`,
+//! что и клик по табличке. Имя без пространства имён дополняется до
+//! `minecraft:`. Тег `#…` не раскрывается.
 
 use super::Context;
 use super::args;
@@ -49,19 +50,44 @@ fn show(ctx: &Context<'_>, call: &Call<'_>, input: &mut args::Input<'_>) -> Outc
     let Some(token) = input.word() else {
         return usage("/dialog show <targets> <dialog>");
     };
-    if let Err(outcome) = players(ctx, call, token) {
-        return outcome;
-    }
+    let players = match players(ctx, call, token) {
+        Ok(list) => list,
+        Err(outcome) => return outcome,
+    };
     let Some(dialog) = input.balanced() else {
         return usage("/dialog show <targets> <dialog>");
     };
-    failed(
-        "argument.resource.not_found",
-        vec![
-            Value::String(dialog.to_owned()),
-            Value::String("minecraft:dialog".into()),
-        ],
-    )
+    let id = dialog_id(dialog);
+    let mut opened = false;
+    for player in &players {
+        opened |= ctx.plan.open_dialog(player.uuid, &id);
+    }
+    if !opened {
+        return failed(
+            "argument.resource.not_found",
+            vec![Value::String(id), Value::String("minecraft:dialog".into())],
+        );
+    }
+    if players.len() == 1 {
+        Outcome::Feedback(translate(
+            "commands.dialog.show.single",
+            vec![json!({"text": players[0].name})],
+        ))
+    } else {
+        Outcome::Feedback(translate(
+            "commands.dialog.show.multiple",
+            vec![json!(players.len() as i32)],
+        ))
+    }
+}
+
+/// `minecraft:` дописывается, если игрок его не указал. `#тег` остаётся как есть.
+fn dialog_id(name: &str) -> String {
+    if name.starts_with('#') || name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("minecraft:{name}")
+    }
 }
 
 fn players(ctx: &Context<'_>, call: &Call<'_>, token: &str) -> Result<Vec<Target>, Outcome> {

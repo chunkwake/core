@@ -21,6 +21,11 @@ fn data_dir() -> Option<PathBuf> {
 
 /// Мир в памяти: `level.dat` и регионы не нужны.
 fn world() -> Option<Arc<PlayPlan>> {
+    Some(world_at()?.0)
+}
+
+/// Тот же мир и каталог, куда пишутся `.mcfunction`.
+fn world_at() -> Option<(Arc<PlayPlan>, PathBuf)> {
     let data = data_dir()?;
     let props = Properties::parse("").ok()?;
     let dir = std::env::temp_dir().join(format!(
@@ -49,7 +54,7 @@ fn world() -> Option<Arc<PlayPlan>> {
         },
         &dir,
     );
-    Some(Arc::new(plan))
+    Some((Arc::new(plan), dir))
 }
 
 /// Выполняет строку от консоли и отдаёт текст ответа.
@@ -1461,6 +1466,21 @@ fn dialog_clear_and_simple_particles() {
     assert!(cleared.contains("Ada"), "{cleared}");
     let shown = run(&plan, "dialog show Ada minecraft:custom");
     assert!(shown.contains("argument.resource.not_found"), "{shown}");
+    let tagged = run(&plan, "dialog show Ada #minecraft:server_links");
+    assert!(tagged.contains("argument.resource.not_found"), "{tagged}");
+    // Ключи реестра наружу не торчат: тот же запрос, что у плагинов.
+    let keys = plan.world_request("registry dialog 0");
+    if let Some(id) = keys.lines().next().filter(|id| !id.is_empty()) {
+        let opened = run(&plan, &format!("dialog show Ada {id}"));
+        assert!(opened.contains("commands.dialog.show"), "{opened}");
+        if let Some(bare) = id.strip_prefix("minecraft:") {
+            let bare_opened = run(&plan, &format!("dialog show Ada {bare}"));
+            assert!(
+                bare_opened.contains("commands.dialog.show"),
+                "{bare_opened}"
+            );
+        }
+    }
 
     let far = run(&plan, "particle flame 10000 0 10000 0 0 0 0 1");
     assert!(far.contains("commands.particle.failed"), "{far}");
@@ -1490,6 +1510,256 @@ fn return_outside_a_function_says_why() {
             "{line}: {reply}"
         );
     }
+}
+
+fn write_function(dir: &std::path::Path, name: &str, body: &str) {
+    let path = dir
+        .join(".chunkwake-datapack-data")
+        .join("data")
+        .join("minecraft")
+        .join("function")
+        .join(format!("{name}.mcfunction"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+}
+
+fn feedback(plan: &PlayPlan, line: &str) -> Value {
+    let source = Source::console();
+    match commands::execute(plan, &source, line) {
+        Some(Outcome::Feedback(value)) | Some(Outcome::Broadcast(value)) => value,
+        other => panic!("нет ответа на {line}: {other:?}"),
+    }
+}
+
+#[test]
+fn return_stops_the_current_function_and_stores_the_value() {
+    let Some((plan, dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    write_function(
+        &dir,
+        "cw_ret7",
+        "return 7\nscoreboard players set Leak obj 9\n",
+    );
+    write_function(&dir, "cw_ret0", "return 0\n");
+    write_function(&dir, "cw_fail", "return fail\n");
+    write_function(
+        &dir,
+        "cw_inner",
+        "return 4\nscoreboard players set Inner obj 1\n",
+    );
+    write_function(
+        &dir,
+        "cw_outer",
+        "function minecraft:cw_inner\nscoreboard players set Outer obj 1\n",
+    );
+    write_function(&dir, "cw_run", "return run time query daytime\n");
+
+    assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
+    let ran = run(&plan, "function minecraft:cw_ret7");
+    assert!(ran.contains("commands.function.success"), "{ran}");
+    assert_eq!(plan.score("Leak", "obj"), None);
+
+    run(
+        &plan,
+        "execute store result score R7 obj run function minecraft:cw_ret7",
+    );
+    run(
+        &plan,
+        "execute store success score S7 obj run function minecraft:cw_ret7",
+    );
+    assert_eq!(plan.score("R7", "obj"), Some(7));
+    assert_eq!(plan.score("S7", "obj"), Some(1));
+
+    run(
+        &plan,
+        "execute store result score R0 obj run function minecraft:cw_ret0",
+    );
+    run(
+        &plan,
+        "execute store success score S0 obj run function minecraft:cw_ret0",
+    );
+    assert_eq!(plan.score("R0", "obj"), Some(0));
+    assert_eq!(plan.score("S0", "obj"), Some(1));
+
+    let failed = feedback(&plan, "function minecraft:cw_fail");
+    assert_eq!(
+        failed.get("color").and_then(|color| color.as_str()),
+        Some("red"),
+        "{failed}"
+    );
+    assert!(
+        plain(&failed).contains("commands.function.failed"),
+        "{failed}"
+    );
+    run(
+        &plan,
+        "execute store result score Rf obj run function minecraft:cw_fail",
+    );
+    run(
+        &plan,
+        "execute store success score Sf obj run function minecraft:cw_fail",
+    );
+    assert_eq!(plan.score("Rf", "obj"), Some(0));
+    assert_eq!(plan.score("Sf", "obj"), Some(0));
+
+    run(&plan, "function minecraft:cw_outer");
+    assert_eq!(plan.score("Outer", "obj"), Some(1));
+    assert_eq!(plan.score("Inner", "obj"), None);
+
+    run(&plan, "time set day");
+    run(
+        &plan,
+        "execute store result score Day obj run function minecraft:cw_run",
+    );
+    assert_eq!(plan.score("Day", "obj"), Some(1000));
+}
+
+#[test]
+fn execute_if_function_reads_the_return_value() {
+    let Some((plan, dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    write_function(&dir, "cw_if7", "return 7\n");
+    write_function(&dir, "cw_if0", "return 0\n");
+    write_function(&dir, "cw_iffail", "return fail\n");
+    write_function(
+        &dir,
+        "cw_side",
+        "scoreboard players set Side obj 4\nreturn 0\n",
+    );
+    assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
+
+    let yes = run(&plan, "execute if function minecraft:cw_if7 run say yes");
+    assert!(yes.contains("yes"), "{yes}");
+    let zero = run(&plan, "execute if function minecraft:cw_if0 run say yes");
+    assert!(!zero.contains("yes"), "{zero}");
+    assert!(zero.contains("commands.execute.conditional.fail"), "{zero}");
+    let failed = run(&plan, "execute if function minecraft:cw_iffail run say yes");
+    assert!(!failed.contains("yes"), "{failed}");
+    assert!(
+        failed.contains("commands.execute.conditional.fail"),
+        "{failed}"
+    );
+
+    let unless_zero = run(
+        &plan,
+        "execute unless function minecraft:cw_if0 run say kept",
+    );
+    assert!(unless_zero.contains("kept"), "{unless_zero}");
+    let unless_seven = run(
+        &plan,
+        "execute unless function minecraft:cw_if7 run say kept",
+    );
+    assert!(!unless_seven.contains("kept"), "{unless_seven}");
+    let unless_fail = run(
+        &plan,
+        "execute unless function minecraft:cw_iffail run say kept",
+    );
+    assert!(unless_fail.contains("kept"), "{unless_fail}");
+
+    let side = run(&plan, "execute if function minecraft:cw_side run say yes");
+    assert!(!side.contains("yes"), "{side}");
+    assert_eq!(plan.score("Side", "obj"), Some(4));
+
+    let passed = run(&plan, "execute if function minecraft:cw_if7");
+    assert!(
+        passed.contains("commands.execute.conditional.pass_count"),
+        "{passed}"
+    );
+    assert!(passed.contains('7'), "{passed}");
+
+    run(
+        &plan,
+        "execute store result score R7 obj run execute if function minecraft:cw_if7",
+    );
+    run(
+        &plan,
+        "execute store success score S7 obj run execute if function minecraft:cw_if7",
+    );
+    assert_eq!(plan.score("R7", "obj"), Some(7));
+    assert_eq!(plan.score("S7", "obj"), Some(1));
+
+    run(
+        &plan,
+        "execute store result score R0 obj run execute if function minecraft:cw_if0",
+    );
+    run(
+        &plan,
+        "execute store success score S0 obj run execute if function minecraft:cw_if0",
+    );
+    assert_eq!(plan.score("R0", "obj"), Some(0));
+    assert_eq!(plan.score("S0", "obj"), Some(0));
+
+    run(
+        &plan,
+        "execute store result score U0 obj run execute unless function minecraft:cw_if0",
+    );
+    run(
+        &plan,
+        "execute store success score US obj run execute unless function minecraft:cw_if0",
+    );
+    assert_eq!(plan.score("U0", "obj"), Some(0));
+    assert_eq!(plan.score("US", "obj"), Some(1));
+
+    let missing = run(
+        &plan,
+        "execute if function minecraft:cw_missing run say yes",
+    );
+    assert!(!missing.contains("yes"), "{missing}");
+    assert!(missing.contains("cw_missing"), "{missing}");
+}
+
+#[test]
+fn function_macro_substitutes_arguments_and_skips_without_them() {
+    let Some((plan, dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    write_function(
+        &dir,
+        "cw_macro",
+        "$scoreboard players set $(who) obj $(n)\nscoreboard players set Plain obj 2\n",
+    );
+    write_function(&dir, "cw_dollar", "$scoreboard players set A$$B obj 1\n");
+    write_function(
+        &dir,
+        "cw_badmacro",
+        "$scoreboard players set $(missing) obj 1\nscoreboard players set After obj 1\n",
+    );
+    assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
+
+    run(&plan, "function minecraft:cw_macro");
+    assert_eq!(plan.score("Plain", "obj"), Some(2));
+    assert_eq!(plan.score("Ada", "obj"), None);
+
+    let substituted = run(&plan, "function minecraft:cw_macro {who:\"Ada\",n:7}");
+    assert!(
+        substituted.contains("commands.function.success"),
+        "{substituted}"
+    );
+    assert_eq!(plan.score("Ada", "obj"), Some(7));
+
+    let unknown = run(&plan, "function minecraft:cw_badmacro {}");
+    assert!(unknown.contains("missing"), "{unknown}");
+    assert_eq!(plan.score("After", "obj"), None);
+
+    run(&plan, "function minecraft:cw_dollar {}");
+    assert_eq!(plan.score("A$B", "obj"), Some(1));
+
+    let merged = run(&plan, "data merge storage minecraft:cw {who:\"Bea\",n:4}");
+    assert!(
+        merged.contains("commands.data.storage.modified"),
+        "{merged}"
+    );
+    let stored = run(
+        &plan,
+        "function minecraft:cw_macro with storage minecraft:cw",
+    );
+    assert!(stored.contains("commands.function.success"), "{stored}");
+    assert_eq!(plan.score("Bea", "obj"), Some(4));
 }
 
 #[test]

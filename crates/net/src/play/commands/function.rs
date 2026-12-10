@@ -1,14 +1,97 @@
 //! `/function <name>`: выполнение `.mcfunction` из датапаков.
+//!
+//! `/return` останавливает только текущий кадр. Число для `execute store`
+//! лежит отдельно от текста `commands.function.success`: в сообщении по-прежнему
+//! число выполненных строк.
+//!
+//! Строка с `$` — макрос. Без аргументов она пропускается. Аргументы — составной
+//! тег сразу после имени или `with block|entity|storage`. `$(ключ)` подставляет
+//! значение, `$$` — один `$`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use super::dispatch::{Call, Outcome, Source, Spec, translate};
-use super::registry::{GAMEMASTERS, greedy};
+use super::execute::command_result;
+use super::registry::GAMEMASTERS;
 use crate::play::PlayPlan;
+use chunkwake_world::nbt::{Compound, Tag};
 use serde_json::{Value, json};
 
 thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Кадры от внешней функции к внутренней. `Some` — `/return` уже остановил кадр.
+    static FRAMES: RefCell<Vec<Option<Stop>>> = const { RefCell::new(Vec::new()) };
+    /// Результат последней успешной `/function` для [`super::execute::command_result`].
+    static PUBLISHED: Cell<i32> = const { Cell::new(0) };
+}
+
+/// Остановка кадра: число и провал раздельно, чтобы `/return 0` оставался успехом.
+#[derive(Clone, Copy)]
+struct Stop {
+    value: i32,
+    failed: bool,
+}
+
+/// Чем закончился запуск функции или тега.
+pub(super) struct Ran {
+    pub(super) lines: usize,
+    pub(super) value: i32,
+    pub(super) failed: bool,
+}
+
+/// Сейчас выполняется `.mcfunction` (внешний `/return` ещё не внутри кадра).
+pub(super) fn in_function() -> bool {
+    DEPTH.with(Cell::get) > 0
+}
+
+/// Записать остановку текущего кадра. Повтор не затирает уже запрошенный выход.
+pub(super) fn request_return(value: i32, failed: bool) {
+    FRAMES.with(|frames| {
+        let mut frames = frames.borrow_mut();
+        let Some(slot) = frames.last_mut() else {
+            return;
+        };
+        if slot.is_none() {
+            *slot = Some(Stop { value, failed });
+        }
+    });
+}
+
+fn pending_return() -> Option<Stop> {
+    FRAMES.with(|frames| frames.borrow().last().copied().flatten())
+}
+
+/// Число, которое успешная `/function` отдаёт в `execute store result`.
+pub(super) fn published_result() -> i32 {
+    PUBLISHED.with(Cell::get)
+}
+
+fn publish_result(value: i32) {
+    PUBLISHED.with(|cell| cell.set(value));
+}
+
+/// Вход в кадр. Снимается при выходе из [`run`], в том числе по ошибке.
+struct DepthGuard;
+
+impl DepthGuard {
+    fn enter() -> Result<Self, String> {
+        let stack = DEPTH.with(Cell::get);
+        if stack >= MAX_DEPTH {
+            return Err(format!("function recursion limit ({MAX_DEPTH}) reached"));
+        }
+        DEPTH.with(|depth| depth.set(stack + 1));
+        FRAMES.with(|frames| frames.borrow_mut().push(None));
+        Ok(Self)
+    }
+}
+
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        FRAMES.with(|frames| {
+            frames.borrow_mut().pop();
+        });
+        DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
 }
 
 const MAX_DEPTH: u32 = 64;
@@ -40,32 +123,60 @@ fn function(ctx: &super::Context<'_>, call: &Call<'_>) -> Outcome {
     let Some(name) = input.word() else {
         return usage();
     };
-    match run(ctx.plan, call.source, name) {
-        Ok(count) => Outcome::Feedback(translate(
-            "commands.function.success",
-            vec![json!(count), json!({ "text": name })],
-        )),
+    let args = match macro_args(ctx, call, &mut input) {
+        Ok(args) => args,
+        Err(outcome) => return outcome,
+    };
+    match run_with(ctx.plan, call.source, name, args.as_ref()) {
+        Ok(done) if done.failed => failed_function(name),
+        Ok(done) => {
+            // Сначала число, потом ответ: `command_result` читает ячейку по ключу.
+            publish_result(done.value);
+            Outcome::Feedback(translate(
+                "commands.function.success",
+                vec![json!(done.lines), json!({ "text": name })],
+            ))
+        }
         Err(error) => Outcome::Feedback(json!({"text": error, "color": "red"})),
     }
 }
 
-/// Выполнить функцию или тег функций. Возвращает число выполненных функций.
-pub(super) fn run(plan: &PlayPlan, source: &Source, name: &str) -> Result<usize, String> {
-    let stack = DEPTH.with(Cell::get);
-    if stack >= MAX_DEPTH {
-        return Err(format!("function recursion limit ({MAX_DEPTH}) reached"));
+fn failed_function(name: &str) -> Outcome {
+    let mut value = translate("commands.function.failed", vec![json!({ "text": name })]);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("color".into(), json!("red"));
     }
-    DEPTH.with(|depth| depth.set(stack + 1));
-    let result = if let Some(tag) = name.strip_prefix('#') {
-        run_tag(plan, source, tag)
-    } else {
-        run_file(plan, source, name)
-    };
-    DEPTH.with(|depth| depth.set(stack));
-    result
+    Outcome::Feedback(value)
 }
 
-fn run_file(plan: &PlayPlan, source: &Source, name: &str) -> Result<usize, String> {
+/// Выполнить функцию или тег функций без аргументов макроса.
+pub(super) fn run(plan: &PlayPlan, source: &Source, name: &str) -> Result<Ran, String> {
+    run_with(plan, source, name, None)
+}
+
+fn run_with(
+    plan: &PlayPlan,
+    source: &Source,
+    name: &str,
+    args: Option<&Compound>,
+) -> Result<Ran, String> {
+    let _guard = DepthGuard::enter()?;
+    if let Some(tag) = name.strip_prefix('#') {
+        if args.is_some() {
+            return Err(format!("function tag #{tag} does not take macro arguments"));
+        }
+        run_tag(plan, source, tag)
+    } else {
+        run_file(plan, source, name, args)
+    }
+}
+
+fn run_file(
+    plan: &PlayPlan,
+    source: &Source,
+    name: &str,
+    args: Option<&Compound>,
+) -> Result<Ran, String> {
     let (namespace, path) =
         resource(name).ok_or_else(|| format!("invalid function name: {name}"))?;
     let root = data_root(plan)?;
@@ -77,25 +188,48 @@ fn run_file(plan: &PlayPlan, source: &Source, name: &str) -> Result<usize, Strin
     let text =
         std::fs::read_to_string(&file).map_err(|error| format!("function {name}: {error}"))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let mut count = 0;
+    let mut lines = 0;
+    let mut last = 0;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let line = line.strip_prefix('/').unwrap_or(line);
-        // Макросы (`$... $(...)`) требуют `with`-аргументов; строку без них
-        // выполнять нельзя, поэтому пропускаем.
-        if line.starts_with('$') {
-            continue;
+        // Без аргументов макрос не выполняется. С аргументами `$(ключ)` подставляется.
+        let expanded;
+        let line = if let Some(body) = line.strip_prefix('$') {
+            let Some(args) = args else {
+                continue;
+            };
+            expanded = expand_macro(body, args)?;
+            expanded.as_str()
+        } else {
+            line
+        };
+        let outcome = plan.run_command(source, line);
+        lines += 1;
+        // `/return` ставит флаг текущего кадра и не должен считаться «последней строкой».
+        if let Some(stop) = pending_return() {
+            return Ok(Ran {
+                lines,
+                value: stop.value,
+                failed: stop.failed,
+            });
         }
-        let _ = plan.run_command(source, line);
-        count += 1;
+        last = match outcome {
+            Some(outcome) => command_result(&outcome),
+            None => 0,
+        };
     }
-    Ok(count)
+    Ok(Ran {
+        lines,
+        value: last,
+        failed: false,
+    })
 }
 
-fn run_tag(plan: &PlayPlan, source: &Source, name: &str) -> Result<usize, String> {
+fn run_tag(plan: &PlayPlan, source: &Source, name: &str) -> Result<Ran, String> {
     let (namespace, path) =
         resource(name).ok_or_else(|| format!("invalid function tag: #{name}"))?;
     let root = data_root(plan)?;
@@ -110,9 +244,14 @@ fn run_tag(plan: &PlayPlan, source: &Source, name: &str) -> Result<usize, String
     let value: Value =
         serde_json::from_str(&text).map_err(|error| format!("function tag #{name}: {error}"))?;
     let Some(values) = value.get("values").and_then(Value::as_array) else {
-        return Ok(0);
+        return Ok(Ran {
+            lines: 0,
+            value: 0,
+            failed: false,
+        });
     };
-    let mut count = 0;
+    let mut lines = 0;
+    let mut value_sum: i32 = 0;
     for entry in values {
         let (id, required) = match entry {
             Value::String(id) => (id.as_str(), true),
@@ -129,12 +268,190 @@ fn run_tag(plan: &PlayPlan, source: &Source, name: &str) -> Result<usize, String
             continue;
         }
         match run(plan, source, id) {
-            Ok(n) => count += n,
+            Ok(ran) if ran.failed && required => {
+                return Ok(Ran {
+                    lines: lines + ran.lines,
+                    value: 0,
+                    failed: true,
+                });
+            }
+            Ok(ran) if ran.failed => {}
+            Ok(ran) => {
+                lines += ran.lines;
+                value_sum = value_sum.saturating_add(ran.value);
+            }
             Err(error) if required => return Err(error),
             Err(_) => {}
         }
     }
-    Ok(count)
+    Ok(Ran {
+        lines,
+        value: value_sum,
+        failed: false,
+    })
+}
+
+/// `$(ключ)` из составного тега. Строка вставляется без кавычек, остальное — SNBT.
+/// `$$` становится одним `$`.
+fn expand_macro(body: &str, args: &Compound) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = body;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some(tail) = rest.strip_prefix('$') {
+            out.push('$');
+            rest = tail;
+            continue;
+        }
+        let Some(tail) = rest.strip_prefix('(') else {
+            out.push('$');
+            continue;
+        };
+        let Some(end) = tail.find(')') else {
+            return Err("unclosed macro".into());
+        };
+        let key = &tail[..end];
+        let Some(tag) = args.get(key) else {
+            return Err(format!("unknown macro variable '{key}'"));
+        };
+        out.push_str(&macro_value(tag));
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn macro_value(tag: &Tag) -> String {
+    match tag {
+        Tag::String(text) => text.clone(),
+        other => super::snbt::format_tag(other),
+    }
+}
+
+/// Составной тег после имени, либо `with block|entity|storage`.
+fn macro_args(
+    ctx: &super::Context<'_>,
+    call: &Call<'_>,
+    input: &mut super::args::Input<'_>,
+) -> Result<Option<Compound>, Outcome> {
+    if input.rest().trim().is_empty() {
+        return Ok(None);
+    }
+    if input.peek_word().is_some_and(|word| word.starts_with('{')) {
+        let Some(token) = input.balanced() else {
+            return Err(bad("Expected compound"));
+        };
+        if !input.rest().trim().is_empty() {
+            return Err(bad("Expected compound"));
+        }
+        return compound_tag(token).map(Some);
+    }
+    if input.word() != Some("with") {
+        return Err(bad(
+            "/function <name> [{nbt}|with block|entity|storage <source>]",
+        ));
+    }
+    let Some(kind) = input.word() else {
+        return Err(bad("/function <name> with <block|entity|storage> <source>"));
+    };
+    let root = match kind {
+        "block" => block_args(ctx, call, input)?,
+        "entity" => entity_args(ctx, call, input)?,
+        "storage" => storage_args(ctx.plan, input)?,
+        _ => {
+            return Err(bad("/function <name> with <block|entity|storage> <source>"));
+        }
+    };
+    let path = input.balanced();
+    if !input.rest().trim().is_empty() {
+        return Err(bad("Expected compound"));
+    }
+    match path {
+        None => Ok(Some(root)),
+        Some(path) => compound_at(&Tag::Compound(root), path).map(Some),
+    }
+}
+
+fn compound_tag(text: &str) -> Result<Compound, Outcome> {
+    match super::snbt::parse_value(text) {
+        Some(Tag::Compound(map)) => Ok(map),
+        _ => Err(bad("Expected compound")),
+    }
+}
+
+fn compound_at(root: &Tag, path: &str) -> Result<Compound, Outcome> {
+    let Some(steps) = super::snbt::parse_path(path) else {
+        return Err(bad("Expected nbt path"));
+    };
+    match super::snbt::get_path(root, &steps) {
+        Some(Tag::Compound(map)) => Ok(map),
+        Some(_) => Err(bad("Macro arguments must be a compound")),
+        None => Err(bad("Expected nbt path")),
+    }
+}
+
+fn block_args(
+    ctx: &super::Context<'_>,
+    call: &Call<'_>,
+    input: &mut super::args::Input<'_>,
+) -> Result<Compound, Outcome> {
+    let (Some(x), Some(y), Some(z)) = (input.word(), input.word(), input.word()) else {
+        return Err(bad("/function <name> with block <pos> [<path>]"));
+    };
+    let Some(coords) = super::args::coords3(x, y, z) else {
+        return Err(bad("/function <name> with block <pos> [<path>]"));
+    };
+    let pos = super::args::block_pos(
+        coords,
+        call.position(ctx),
+        super::args::Basis::from_rotation(0.0, 0.0),
+    );
+    ctx.plan.block_nbt(pos).ok_or_else(|| {
+        Outcome::Feedback(translate(
+            "commands.data.block.invalid",
+            vec![
+                Value::from(pos[0]),
+                Value::from(pos[1]),
+                Value::from(pos[2]),
+            ],
+        ))
+    })
+}
+
+fn entity_args(
+    ctx: &super::Context<'_>,
+    call: &Call<'_>,
+    input: &mut super::args::Input<'_>,
+) -> Result<Compound, Outcome> {
+    let Some(token) = input.balanced() else {
+        return Err(bad("/function <name> with entity <target> [<path>]"));
+    };
+    let list = match ctx.select(call.source, token, true) {
+        Ok(list) => list,
+        Err(error) => return Err(Outcome::Feedback(error.component())),
+    };
+    let Ok([target]) = <[_; 1]>::try_from(list) else {
+        return Err(Outcome::Feedback(translate(
+            "argument.entity.notfound.entity",
+            Vec::new(),
+        )));
+    };
+    Ok(ctx.plan.entity_nbt(&target))
+}
+
+fn storage_args(plan: &PlayPlan, input: &mut super::args::Input<'_>) -> Result<Compound, Outcome> {
+    let Some(token) = input.word() else {
+        return Err(bad("/function <name> with storage <id> [<path>]"));
+    };
+    let Some(id) = crate::play::command_storage::storage_id(token) else {
+        return Err(bad("/function <name> with storage <id> [<path>]"));
+    };
+    Ok(crate::play::command_storage::command_storage_get(plan, &id))
+}
+
+fn bad(text: &str) -> Outcome {
+    Outcome::Feedback(json!({"text": text, "color": "red"}))
 }
 
 fn data_root(plan: &PlayPlan) -> Result<std::path::PathBuf, String> {
@@ -146,11 +463,35 @@ fn data_root(plan: &PlayPlan) -> Result<std::path::PathBuf, String> {
 }
 
 pub(super) fn specs() -> Vec<Spec> {
+    use super::registry::{block_pos, ent, nbt_compound, nbt_path, resource_location};
+    let path = || Spec::arg_leaf("path", GAMEMASTERS, nbt_path(), function);
+    let source = |parser| {
+        Spec::arg_leaf("source", GAMEMASTERS, parser, function).with_children(vec![path()])
+    };
     vec![
         Spec::group(
             "function",
             GAMEMASTERS,
-            vec![Spec::arg_leaf("name", GAMEMASTERS, greedy(), function)],
+            vec![
+                Spec::arg_leaf(
+                    "name",
+                    GAMEMASTERS,
+                    chunkwake_protocol::text::Parser::Function,
+                    function,
+                )
+                .with_children(vec![
+                    Spec::arg_leaf("arguments", GAMEMASTERS, nbt_compound(), function),
+                    Spec::group(
+                        "with",
+                        GAMEMASTERS,
+                        vec![
+                            Spec::group("block", GAMEMASTERS, vec![source(block_pos())]),
+                            Spec::group("entity", GAMEMASTERS, vec![source(ent(false, true))]),
+                            Spec::group("storage", GAMEMASTERS, vec![source(resource_location())]),
+                        ],
+                    ),
+                ]),
+            ],
         )
         .with_handler(function),
     ]
