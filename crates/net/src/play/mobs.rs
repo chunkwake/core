@@ -2810,9 +2810,42 @@ impl PlayPlan {
                     && pos[1] >= m.pos[1] - 0.25
                     && pos[1] <= m.pos[1] + h + 0.25
             };
+            let food = |s: Stack| {
+                self.survival
+                    .items
+                    .get(s.item as usize)
+                    .is_some_and(|i| i.food.is_some())
+            };
             for (&id, e) in mobs.iter_mut() {
                 if e.mob.species != Species::Fox || !e.mob.alive() {
                     continue;
+                }
+                // `Fox.aiStep`: жуёт/съедает еду из пасти до подбора.
+                let food_in_mouth = e.mob.equipment[0].is_some_and(food);
+                match e.mob.fox_eat_tick(food_in_mouth, rand::random::<f64>()) {
+                    mb::FoxEat::Finish => {
+                        e.mob.equipment[0] = None;
+                        fox_equipment.push((id, None));
+                        sounds.push((
+                            "minecraft:entity.generic.eat".to_owned(),
+                            e.mob.pos,
+                            1.0,
+                            false,
+                            crate::sounds::NEUTRAL,
+                        ));
+                        vibrations.push((e.mob.pos, "minecraft:eat"));
+                    }
+                    mb::FoxEat::Sound => {
+                        sounds.push((
+                            "minecraft:entity.fox.eat".to_owned(),
+                            e.mob.pos,
+                            1.0,
+                            false,
+                            crate::sounds::NEUTRAL,
+                        ));
+                        packets.push((id, inv::entity_event(self.ids.entity_event, id, 45)));
+                    }
+                    mb::FoxEat::None => {}
                 }
                 let Some((item_id, stack)) = dropped
                     .iter()
@@ -2823,12 +2856,6 @@ impl PlayPlan {
                     .map(|(&item_id, d)| (item_id, d.stack))
                 else {
                     continue;
-                };
-                let food = |s: Stack| {
-                    self.survival
-                        .items
-                        .get(s.item as usize)
-                        .is_some_and(|i| i.food.is_some())
                 };
                 let can_hold = e.mob.equipment[0].is_none()
                     || (food(stack) && e.mob.equipment[0].is_none_or(|held| !food(held)));
@@ -2846,7 +2873,8 @@ impl PlayPlan {
                 if let Some(old) = e.mob.equipment[0].replace(one) {
                     fox_spits.push((e.mob.pos, e.mob.yaw, old));
                 }
-                fox_equipment.push((id, one));
+                e.mob.fox_ticks_since_eaten = 0;
+                fox_equipment.push((id, Some(one)));
             }
             for id in &fox_taken {
                 dropped.remove(id);
@@ -2855,7 +2883,7 @@ impl PlayPlan {
         for (id, stack) in fox_equipment {
             packets.push((
                 id,
-                play::set_equipment(self.ids.set_equipment, id, &[(0, Some(stack))]),
+                play::set_equipment(self.ids.set_equipment, id, &[(0, stack)]),
             ));
         }
         for (pos, yaw, stack) in fox_spits {

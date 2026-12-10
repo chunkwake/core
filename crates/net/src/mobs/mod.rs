@@ -241,6 +241,16 @@ pub fn fox_variant_from_name(name: &str) -> u8 {
     if name == "snow" { FOX_SNOW } else { FOX_RED }
 }
 
+/// Что делает лиса с едой в пасти за тик (`Fox.aiStep`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoxEat {
+    None,
+    /// `playEatingSound` + `broadcastEntityEvent(45)` на 560–600 тиках.
+    Sound,
+    /// `finishUsingItem` после 600 тиков: предмет расходуется.
+    Finish,
+}
+
 /// `Sniffer.State`: `IDLING`..`RISING`.
 pub const SNIFFER_IDLING: u8 = 0;
 pub const SNIFFER_FEELING_HAPPY: u8 = 1;
@@ -2520,6 +2530,8 @@ pub struct Mob {
     pub cat_collar: u8,
     /// `Fox.SleepGoal` countdown.
     pub fox_sleep_countdown: i32,
+    /// `Fox.ticksSinceEaten`: еда в пасти съедается на 560/600 тиках.
+    pub fox_ticks_since_eaten: i32,
     /// `SkeletonHorse.SkeletonTrap`/`SkeletonTrapTime`.
     pub skeleton_trap: bool,
     pub skeleton_trap_time: i32,
@@ -2804,6 +2816,7 @@ impl Mob {
             horse_saddle: false,
             cat_collar: 14,
             fox_sleep_countdown: rand::random::<u32>() as i32 % 140,
+            fox_ticks_since_eaten: 0,
             skeleton_trap: false,
             skeleton_trap_time: 0,
             llama_strength,
@@ -2950,6 +2963,26 @@ impl Mob {
         } else {
             self.fox_flags &= !flag;
         }
+    }
+
+    /// `Fox.aiStep`: раз в тик считает `ticksSinceEaten`, на 560–600 тиках
+    /// жуёт еду в пасти, после 600 — съедает.
+    pub fn fox_eat_tick(&mut self, food: bool, rnd: f64) -> FoxEat {
+        if self.species != Species::Fox || self.no_ai || !self.alive() {
+            return FoxEat::None;
+        }
+        self.fox_ticks_since_eaten = self.fox_ticks_since_eaten.saturating_add(1);
+        if !food || self.target.is_some() || !self.on_ground || self.fox_flag(FOX_SLEEPING) {
+            return FoxEat::None;
+        }
+        if self.fox_ticks_since_eaten > 600 {
+            self.fox_ticks_since_eaten = 0;
+            return FoxEat::Finish;
+        }
+        if self.fox_ticks_since_eaten > 560 && rnd < 0.1 {
+            return FoxEat::Sound;
+        }
+        FoxEat::None
     }
 
     /// `Fox.trusts`.
@@ -8923,5 +8956,31 @@ mod tests {
         assert!(m.no_gravity);
         assert!(m.pos[0] > 1.0, "bee did not fly: {:?}", m.pos);
         assert_eq!(m.anger_time, 0);
+    }
+
+    #[test]
+    fn fox_eats_food_from_mouth_after_wait() {
+        use crate::mobs::{FOX_SLEEPING, FoxEat, Mob, Species};
+        let mut m = Mob::new(Species::Fox, [0.5, 64.0, 0.5], 1);
+        m.on_ground = true;
+        m.fox_ticks_since_eaten = 600;
+        assert_eq!(m.fox_eat_tick(true, 0.5), FoxEat::Finish);
+        assert_eq!(m.fox_ticks_since_eaten, 0);
+
+        m.fox_ticks_since_eaten = 561;
+        assert_eq!(m.fox_eat_tick(true, 0.05), FoxEat::Sound);
+        assert_eq!(m.fox_eat_tick(true, 0.5), FoxEat::None);
+
+        m.fox_ticks_since_eaten = 600;
+        m.target = Some(1);
+        assert_eq!(m.fox_eat_tick(true, 0.5), FoxEat::None);
+        m.target = None;
+        m.on_ground = false;
+        assert_eq!(m.fox_eat_tick(true, 0.5), FoxEat::None);
+        m.on_ground = true;
+        m.set_fox_flag(FOX_SLEEPING, true);
+        assert_eq!(m.fox_eat_tick(true, 0.5), FoxEat::None);
+        m.set_fox_flag(FOX_SLEEPING, false);
+        assert_eq!(m.fox_eat_tick(false, 0.5), FoxEat::None);
     }
 }
