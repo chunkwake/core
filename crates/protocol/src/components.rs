@@ -96,6 +96,8 @@ pub struct Extra {
     pub potion_effects: Vec<PotionEffect>,
     /// `minecraft:potion_contents.custom_color`: RGB, если задан вручную.
     pub potion_color: Option<i32>,
+    /// `minecraft:suspicious_stew_effects`: эффекты подозрительного супа.
+    pub suspicious: Vec<PotionEffect>,
     /// `minecraft:fireworks`: длительность полёта и взрывы.
     pub fireworks: Option<Fireworks>,
     /// `minecraft:instrument`: id инструмента (MusicInstrumentMeta).
@@ -237,6 +239,7 @@ impl Extra {
             && self.potion.is_none()
             && self.potion_effects.is_empty()
             && self.potion_color.is_none()
+            && self.suspicious.is_empty()
             && self.fireworks.is_none()
             && self.instrument.is_none()
             && self.custom_model_data.is_none()
@@ -352,6 +355,8 @@ pub static CUSTOM_MODEL_DATA_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static UNBREAKABLE_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:potion_contents` (PotionMeta) и имена ванильных зелий.
 pub static POTION_CONTENTS_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+/// `minecraft:suspicious_stew_effects`: эффект подозрительного супа.
+pub static SUSPICIOUS_STEW_EFFECTS_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:instrument` (MusicInstrumentMeta) и имена инструментов.
 pub static INSTRUMENT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 static INSTRUMENT_NAMES: OnceLock<Vec<String>> = OnceLock::new();

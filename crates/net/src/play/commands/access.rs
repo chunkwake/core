@@ -1869,6 +1869,27 @@ impl PlayPlan {
                         Tag::Byte(i8::from(entry.mob.can_break_doors)),
                     );
                 }
+                crate::mobs::Species::Mooshroom => {
+                    root.insert(
+                        "Type".into(),
+                        Tag::String(
+                            if entry.mob.mooshroom_brown {
+                                "brown"
+                            } else {
+                                "red"
+                            }
+                            .into(),
+                        ),
+                    );
+                    if let Some((id, duration)) = entry.mob.mooshroom_stew_effect
+                        && let Some(name) = self.effect_name(id)
+                    {
+                        let mut e = Compound::new();
+                        e.insert("id".into(), Tag::String(name.to_owned()));
+                        e.insert("duration".into(), Tag::Int(duration));
+                        root.insert("stew_effects".into(), Tag::List(vec![Tag::Compound(e)]));
+                    }
+                }
                 _ => {}
             }
             if !entry.mob.effects.is_empty() {

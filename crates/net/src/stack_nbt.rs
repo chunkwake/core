@@ -225,6 +225,24 @@ pub fn named_nbt(
         }
         comps.insert("minecraft:potion_contents".into(), Tag::Compound(contents));
     }
+    if !e.suspicious.is_empty() {
+        // `SuspiciousStewEffects.Entry`: `id` эффекта и `duration` (по умолчанию 160).
+        let effects = e
+            .suspicious
+            .iter()
+            .filter_map(|effect| {
+                let id = components::effect_name(effect.effect)?;
+                let mut c = Compound::new();
+                c.insert("id".into(), Tag::String(id.to_owned()));
+                c.insert("duration".into(), Tag::Int(effect.duration));
+                Some(Tag::Compound(c))
+            })
+            .collect();
+        comps.insert(
+            "minecraft:suspicious_stew_effects".into(),
+            Tag::List(effects),
+        );
+    }
     if let Some(fw) = &e.fireworks {
         let mut fireworks = Compound::new();
         fireworks.insert("flight_duration".into(), Tag::Byte(fw.flight as i8));
@@ -546,6 +564,28 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
                                 .get("show_icon")
                                 .and_then(Tag::as_i64)
                                 .is_some_and(|v| v != 0),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        e.suspicious = m
+            .get("minecraft:suspicious_stew_effects")
+            .and_then(Tag::as_list)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Tag::as_compound)
+                    .filter_map(|c| {
+                        Some(components::PotionEffect {
+                            effect: c
+                                .get("id")
+                                .and_then(Tag::as_str)
+                                .and_then(components::effect_id)?,
+                            amplifier: 0,
+                            duration: c.get("duration").and_then(Tag::as_i64).unwrap_or(160) as i32,
+                            ambient: false,
+                            show_particles: true,
+                            show_icon: true,
                         })
                     })
                     .collect()
@@ -967,6 +1007,19 @@ pub fn to_line(s: Stack, name: &str) -> String {
             .collect();
         j.insert("potion_effects".into(), Value::Array(effects));
     }
+    if !e.suspicious.is_empty() {
+        let effects: Vec<Value> = e
+            .suspicious
+            .iter()
+            .filter_map(|effect| {
+                Some(serde_json::json!({
+                    "effect": components::effect_name(effect.effect)?,
+                    "duration": effect.duration,
+                }))
+            })
+            .collect();
+        j.insert("suspicious_stew_effects".into(), Value::Array(effects));
+    }
     if let Some(fw) = &e.fireworks {
         let explosions: Vec<Value> = fw
             .explosions
@@ -1199,6 +1252,30 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
                                 .and_then(Value::as_bool)
                                 .unwrap_or(true),
                             show_icon: effect.get("icon").and_then(Value::as_bool).unwrap_or(true),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        e.suspicious = j
+            .get("suspicious_stew_effects")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|effect| {
+                        Some(components::PotionEffect {
+                            effect: effect
+                                .get("effect")
+                                .and_then(Value::as_str)
+                                .and_then(components::effect_id)?,
+                            amplifier: 0,
+                            duration: effect
+                                .get("duration")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(160) as i32,
+                            ambient: false,
+                            show_particles: true,
+                            show_icon: true,
                         })
                     })
                     .collect()
@@ -1946,6 +2023,43 @@ mod tests {
     }
 
     #[test]
+    fn suspicious_stew_effect_round_trips_nbt_and_line() {
+        components::set_effects(vec!["minecraft:speed".into(), "minecraft:poison".into()]);
+        let stack = Stack {
+            extra: components::intern(Extra {
+                suspicious: vec![components::PotionEffect {
+                    effect: 1,
+                    amplifier: 0,
+                    duration: 160,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                }],
+                ..Default::default()
+            }),
+            ..Stack::new(7, 1)
+        };
+        let id = |n: &str| (n == "minecraft:suspicious_stew").then_some(7);
+        let nbt = to_nbt(stack, "minecraft:suspicious_stew").unwrap();
+        let comps = nbt.get("components").and_then(Tag::as_compound).unwrap();
+        let effects = comps
+            .get("minecraft:suspicious_stew_effects")
+            .and_then(Tag::as_list)
+            .unwrap();
+        assert_eq!(effects.len(), 1);
+        assert_eq!(
+            effects[0]
+                .as_compound()
+                .and_then(|c| c.get("id"))
+                .and_then(Tag::as_str),
+            Some("minecraft:poison")
+        );
+        assert_eq!(from_nbt(&nbt, id).unwrap(), stack);
+        let line = to_line(stack, "minecraft:suspicious_stew");
+        assert_eq!(from_line(&line, id).unwrap(), stack);
+    }
+
+    #[test]
     fn container_contents_survive_nbt() {
         let names = |id: i32| {
             Some(
@@ -2015,6 +2129,7 @@ mod tests {
             attribute_modifiers: Vec::new(),
             potion_effects: Vec::new(),
             potion_color: None,
+            suspicious: Vec::new(),
             instrument: Some(0),
             fireworks: Some(components::Fireworks {
                 flight: 2,

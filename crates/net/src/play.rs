@@ -14112,7 +14112,7 @@ impl PlayPlan {
                 self.push_control(uuid, Control::Hurt(5.0, Cause::Fire, Some(pos), 0.0, 0));
             }
         }
-        self.lightning_mobs(pos);
+        self.lightning_mobs(pos, id);
         if target == at && !self.ignite_cancelled(at, "LIGHTNING", None, None) {
             self.ignite_at(at, 0);
         }
@@ -18738,6 +18738,13 @@ impl PlayPlan {
                         let same = state.inv.slots[slot].and_then(|s| self.survival.items.get(s.item as usize))
                             .and_then(|i| i.food) == Some(food);
                         let eaten = state.inv.slots[slot].map(|s| self.item_name(s.item).to_owned());
+                        let suspicious = state.inv.slots[slot]
+                            .map(|s| {
+                                chunkwake_protocol::components::get(s.extra)
+                                    .suspicious
+                                    .clone()
+                            })
+                            .unwrap_or_default();
                         let in_hand = slot == state.inv.held_slot() || slot == survival::OFFHAND;
                         if same && in_hand && self.consume_cancelled(uuid, state.inv.slots[slot], slot).await {
                             // Paper: отмена — `stopUsingItem` и пересылка предмета и сытости.
@@ -18749,6 +18756,24 @@ impl PlayPlan {
                             let old = state.vitals.food;
                             if let Some(level) = self.food_event(uuid, old + food.nutrition, eaten.as_deref()).await {
                                 state.vitals.eat(level - old, food.saturation);
+                            }
+                            for e in suspicious {
+                                let effect = survival::Effect::plain(
+                                    e.effect,
+                                    e.amplifier.clamp(0, 255) as u8,
+                                    e.duration,
+                                );
+                                if state.vitals.add_effect(effect, false) {
+                                    conn.send(&chunkwake_protocol::inventory::update_mob_effect(
+                                        self.ids.update_mob_effect,
+                                        me.entity_id,
+                                        effect.id,
+                                        effect.amplifier as i32,
+                                        effect.duration,
+                                        effect.flags(),
+                                    ))
+                                    .await?;
+                                }
                             }
                             self.send_slots(conn, &mut state.inv, &[slot]).await?;
                             self.send_health(conn, &state.vitals).await?;

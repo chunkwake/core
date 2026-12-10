@@ -2534,6 +2534,12 @@ pub struct Mob {
     pub fox_ticks_since_eaten: i32,
     /// `Rabbit.moreCarrotTicks`: пауза перед следующим набегом на грядки.
     pub more_carrot_ticks: i32,
+    /// `MushroomCow.Variant.BROWN`.
+    pub mooshroom_brown: bool,
+    /// `MushroomCow.stewEffects`: `(id эффекта, тики)`.
+    pub mooshroom_stew_effect: Option<(i32, i32)>,
+    /// `MushroomCow.lastLightningBoltUUID`: не переключать дважды одну молнию.
+    pub mooshroom_last_lightning: Option<i32>,
     /// `SkeletonHorse.SkeletonTrap`/`SkeletonTrapTime`.
     pub skeleton_trap: bool,
     pub skeleton_trap_time: i32,
@@ -2820,6 +2826,9 @@ impl Mob {
             fox_sleep_countdown: rand::random::<u32>() as i32 % 140,
             fox_ticks_since_eaten: 0,
             more_carrot_ticks: 0,
+            mooshroom_brown: false,
+            mooshroom_stew_effect: None,
+            mooshroom_last_lightning: None,
             skeleton_trap: false,
             skeleton_trap_time: 0,
             llama_strength,

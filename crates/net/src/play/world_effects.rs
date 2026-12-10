@@ -219,7 +219,7 @@ impl PlayPlan {
                     self.push_control(uuid, Control::Hurt(5.0, Cause::Fire, Some(pos), 0.0, 0));
                 }
             }
-            self.lightning_mobs(pos);
+            self.lightning_mobs(pos, id);
             self.ignite_at(at, 0);
         }
         Some(id)

@@ -105,6 +105,8 @@ pub(super) struct MobEntry {
 /// Синхронизируемые поля вида (`SynchedEntityData`), которые меняет тик.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MobMeta {
+    /// `MushroomCow.DATA_TYPE`: 1 — brown.
+    mooshroom_brown: bool,
     swell_dir: i32,
     powered: bool,
     ignited: bool,
@@ -201,6 +203,7 @@ impl Default for MobMeta {
     fn default() -> Self {
         // Клиентский `DATA_PHASE` тоже стартует с `HOVERING`.
         Self {
+            mooshroom_brown: false,
             swell_dir: 0,
             powered: false,
             ignited: false,
@@ -266,6 +269,7 @@ impl Default for MobMeta {
 impl MobMeta {
     fn of(m: &Mob) -> Self {
         Self {
+            mooshroom_brown: m.mooshroom_brown,
             swell_dir: m.swell_dir,
             powered: m.powered,
             ignited: m.ignited,
@@ -336,6 +340,10 @@ impl MobMeta {
         let mut out = Vec::new();
         let changed = |f: fn(&Self) -> bool| old.is_none_or(|o| f(&o) != f(&self));
         match species {
+            // `MushroomCow.DATA_TYPE` после `AgeableMob` (16): 17.
+            Species::Mooshroom if old.is_none_or(|o| o.mooshroom_brown != self.mooshroom_brown) => {
+                out.push((17, Meta::Int(i32::from(self.mooshroom_brown))));
+            }
             // `Creeper.DATA_SWELL_DIR`, `DATA_IS_POWERED`, `DATA_IS_IGNITED`.
             Species::Creeper => {
                 if old.is_none_or(|o| o.swell_dir != self.swell_dir) {
@@ -4838,6 +4846,22 @@ impl PlayPlan {
         {
             m.more_carrot_ticks = *v;
         }
+        if m.species == Species::Mooshroom {
+            if let Some(Tag::String(kind)) = nbt.get("Type") {
+                m.mooshroom_brown = kind == "brown";
+            }
+            if let Some(Tag::List(list)) = nbt.get("stew_effects")
+                && let Some(Tag::Compound(e)) = list.first()
+                && let Some(Tag::String(name)) = e.get("id")
+                && let Some(&id) = self.survival.effects.get(name)
+            {
+                let duration = e
+                    .get("duration")
+                    .and_then(crate::play::commands::snbt::number)
+                    .unwrap_or(160.0) as i32;
+                m.mooshroom_stew_effect = Some((id, duration));
+            }
+        }
         if let Some(Tag::IntArray(a)) = nbt.get("Owner")
             && a.len() == 4
         {
@@ -6519,6 +6543,27 @@ impl PlayPlan {
             .is_some_and(|tag| tag.contains(name))
     }
 
+    /// `SuspiciousEffectHolder`: цветок → эффект подозрительного супа.
+    fn suspicious_stew_effect(&self, item: &str) -> Option<(i32, i32)> {
+        let (effect, duration) = match item {
+            "minecraft:poppy" | "minecraft:torchflower" => ("minecraft:night_vision", 100),
+            "minecraft:dandelion" | "minecraft:blue_orchid" => ("minecraft:saturation", 7),
+            "minecraft:allium" => ("minecraft:fire_resistance", 80),
+            "minecraft:azure_bluet" | "minecraft:closed_eyeblossom" => ("minecraft:blindness", 160),
+            "minecraft:red_tulip"
+            | "minecraft:orange_tulip"
+            | "minecraft:white_tulip"
+            | "minecraft:pink_tulip" => ("minecraft:weakness", 140),
+            "minecraft:oxeye_daisy" => ("minecraft:regeneration", 160),
+            "minecraft:cornflower" => ("minecraft:jump_boost", 120),
+            "minecraft:lily_of_the_valley" => ("minecraft:poison", 240),
+            "minecraft:wither_rose" => ("minecraft:wither", 160),
+            "minecraft:open_eyeblossom" => ("minecraft:night_vision", 100),
+            _ => return None,
+        };
+        Some((*self.survival.effects.get(effect)?, duration))
+    }
+
     pub(super) async fn interact_mob(
         &self,
         uuid: Uuid,
@@ -6679,7 +6724,9 @@ impl PlayPlan {
             Chest([f64; 3], &'static str),
             Cure([f64; 3]),
             /// `MushroomCow`: миска супа (корова остаётся).
-            MooshroomStew([f64; 3]),
+            MooshroomStew([f64; 3], Option<(i32, i32)>),
+            /// `MushroomCow`: бурая корова съела цветок.
+            MooshroomEat([f64; 3], bool),
             /// `MushroomCow.shear`: снять грибы и превратить в корову.
             MooshroomShear([f64; 3]),
             /// `Armadillo.brushOffScute`: щётка снимает scute.
@@ -6804,10 +6851,22 @@ impl PlayPlan {
                 } else {
                     return None;
                 }
+            } else if m.species == Species::Mooshroom
+                && !m.is_baby()
+                && m.mooshroom_brown
+                && let Some(effect) = self.suspicious_stew_effect(&name)
+            {
+                // `MushroomCow.mobInteract`: бурая корова запоминает цветок.
+                let fresh = m.mooshroom_stew_effect.is_none();
+                if fresh {
+                    m.mooshroom_stew_effect = Some(effect);
+                }
+                Act::MooshroomEat(m.pos, fresh)
             } else if m.species == Species::Mooshroom && !m.is_baby() && name == "minecraft:bowl" {
-                // `MushroomCow.mobInteract`: миска → тушёные грибы, грибная
-                // корова остаётся; звук `mooshroom.milk`.
-                Act::MooshroomStew(m.pos)
+                // `MushroomCow.mobInteract`: миска → тушёные грибы или
+                // подозрительный суп, корова остаётся.
+                let effect = m.mooshroom_stew_effect.take();
+                Act::MooshroomStew(m.pos, effect)
             } else if m.species == Species::Mooshroom && !m.is_baby() && name == "minecraft:shears"
             {
                 Act::MooshroomShear(m.pos)
@@ -7382,16 +7441,42 @@ impl PlayPlan {
                     1.0,
                 );
             }
-            Act::MooshroomStew(pos) => {
+            Act::MooshroomStew(pos, effect) => {
                 self.play_sound(
                     None,
-                    "minecraft:entity.mooshroom.milk",
+                    if effect.is_some() {
+                        "minecraft:entity.mooshroom.milk_suspiciously"
+                    } else {
+                        "minecraft:entity.mooshroom.milk"
+                    },
                     crate::sounds::NEUTRAL,
                     pos,
                     1.0,
                     1.0,
                 );
-                let stew = Stack::new(self.item_id("minecraft:mushroom_stew")?, 1);
+                let stew = if let Some((effect, duration)) = effect {
+                    let extra = chunkwake_protocol::components::intern(
+                        chunkwake_protocol::components::Extra {
+                            suspicious: vec![chunkwake_protocol::components::PotionEffect {
+                                effect,
+                                amplifier: 0,
+                                duration,
+                                ambient: false,
+                                show_particles: true,
+                                show_icon: true,
+                            }],
+                            ..Default::default()
+                        },
+                    );
+                    Stack {
+                        item: self.item_id("minecraft:suspicious_stew")?,
+                        count: 1,
+                        damage: 0,
+                        extra,
+                    }
+                } else {
+                    Stack::new(self.item_id("minecraft:mushroom_stew")?, 1)
+                };
                 // `ItemUtils.createFilledResult`: миска заменяется супом, в
                 // креативе остаётся в руке.
                 if creative || stack.count > 1 {
@@ -7408,6 +7493,55 @@ impl PlayPlan {
                 } else {
                     inv.slots[slot] = Some(stew);
                 }
+            }
+            Act::MooshroomEat(pos, fresh) => {
+                // `MushroomCow.mobInteract`: уже запомненный эффект — только
+                // дым и без расхода; иначе предмет съедается, эффект
+                // запоминается, зелье-частицы и `mooshroom.eat`.
+                if fresh && !creative {
+                    inv.consume_at(slot);
+                }
+                if fresh {
+                    if let Some(particle) = self.particle_id("minecraft:effect") {
+                        let mut body = chunkwake_protocol::Writer::new();
+                        body.i32(-1).f32(1.0);
+                        self.hub.send(
+                            None,
+                            play::level_particles_with(
+                                self.ids.level_particles,
+                                particle,
+                                Some(&body.buf),
+                                false,
+                                [pos[0], pos[1] + 0.5, pos[2]],
+                                [0.5, 0.0, 0.5],
+                                0.0,
+                                4,
+                            ),
+                        );
+                    }
+                    self.play_sound(
+                        None,
+                        "minecraft:entity.mooshroom.eat",
+                        crate::sounds::NEUTRAL,
+                        pos,
+                        2.0,
+                        1.0,
+                    );
+                } else if let Some(particle) = self.particle_id("minecraft:smoke") {
+                    self.hub.send(
+                        None,
+                        play::level_particles(
+                            self.ids.level_particles,
+                            particle,
+                            false,
+                            [pos[0], pos[1] + 0.5, pos[2]],
+                            [0.5, 0.0, 0.5],
+                            0.0,
+                            2,
+                        ),
+                    );
+                }
+                self.refresh_mob_meta(target);
             }
             Act::MooshroomShear(pos) => {
                 self.play_sound(
@@ -8922,6 +9056,21 @@ pub(super) fn mob_to_nbt(
         Species::Rabbit => {
             c.insert("MoreCarrotTicks".into(), Tag::Int(m.more_carrot_ticks));
         }
+        // `MushroomCow.addAdditionalSaveData`: `Type`, `stew_effects`.
+        Species::Mooshroom => {
+            c.insert(
+                "Type".into(),
+                Tag::String(if m.mooshroom_brown { "brown" } else { "red" }.into()),
+            );
+            if let Some((id, duration)) = m.mooshroom_stew_effect
+                && let Some((name, _)) = effects.iter().find(|&(_, &v)| v == id)
+            {
+                let mut e = Compound::new();
+                e.insert("id".into(), Tag::String(name.clone()));
+                e.insert("duration".into(), Tag::Int(duration));
+                c.insert("stew_effects".into(), Tag::List(vec![Tag::Compound(e)]));
+            }
+        }
         // `Ocelot.addAdditionalSaveData`: `Trusting`.
         Species::Ocelot => {
             c.insert("Trusting".into(), Tag::Byte(i8::from(m.ocelot_trusting)));
@@ -9218,6 +9367,22 @@ pub(super) fn mob_from_nbt(
         }
         if let Some(Tag::String(gene)) = c.get("HiddenGene") {
             m.panda_hidden_gene = crate::mobs::panda_gene_from_name(gene);
+        }
+    }
+    if species == Species::Mooshroom {
+        if let Some(Tag::String(kind)) = c.get("Type") {
+            m.mooshroom_brown = kind == "brown";
+        }
+        if let Some(Tag::List(list)) = c.get("stew_effects")
+            && let Some(Tag::Compound(e)) = list.first()
+            && let Some(Tag::String(name)) = e.get("id")
+            && let Some(&id) = effects.get(name)
+        {
+            let duration = e
+                .get("duration")
+                .and_then(crate::play::commands::snbt::number)
+                .unwrap_or(160.0) as i32;
+            m.mooshroom_stew_effect = Some((id, duration));
         }
     }
     if species == Species::Goat {
@@ -10483,7 +10648,7 @@ impl PlayPlan {
 
     /// `Entity.thunderHit` для мобов: 5 урона, огонь на 8 секунд,
     /// крипер заряжается. Область — `AABB(pos).inflate(3)` вверх до `y + 9`.
-    pub(super) fn lightning_mobs(&self, at: [f64; 3]) {
+    pub(super) fn lightning_mobs(&self, at: [f64; 3], bolt: i32) {
         // `LightningBolt`: AABB x±3, y−3…+6, z±3.
         let lo = [at[0] - 3.0, at[1] - 3.0, at[2] - 3.0];
         let hi = [at[0] + 3.0, at[1] + 6.0, at[2] + 3.0];
@@ -10495,6 +10660,7 @@ impl PlayPlan {
         let peaceful = self.difficulty().id() == 0;
         let mut hits = Vec::new();
         let mut pigs = Vec::new();
+        let mut conversions = Vec::new();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             for (&id, e) in mobs.iter_mut() {
@@ -10510,6 +10676,14 @@ impl PlayPlan {
                 if e.mob.species == Species::Pig && !peaceful {
                     pigs.push(id);
                     continue;
+                }
+                // `MushroomCow.thunderHit`: красный <-> бурый, раз на молнию.
+                if e.mob.species == Species::Mooshroom
+                    && e.mob.mooshroom_last_lightning != Some(bolt)
+                {
+                    e.mob.mooshroom_brown = !e.mob.mooshroom_brown;
+                    e.mob.mooshroom_last_lightning = Some(bolt);
+                    conversions.push((id, e.mob.pos));
                 }
                 let died = mb::hurt(&mut e.mob, 5.0, mb::Source::default(), 0.0) == Some(true);
                 e.environment.burning = e.environment.burning.max(160);
@@ -10528,6 +10702,17 @@ impl PlayPlan {
                     died,
                 ));
             }
+        }
+        for (id, pos) in conversions {
+            self.play_sound(
+                None,
+                "minecraft:entity.mooshroom.convert",
+                crate::sounds::NEUTRAL,
+                pos,
+                2.0,
+                1.0,
+            );
+            self.refresh_mob_meta(id);
         }
         for (id, (name, pos, volume, baby, source), died) in hits {
             self.hub
@@ -12713,6 +12898,27 @@ mod tests {
         let plain = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 9);
         let nbt = mob_to_nbt(&plain, &std::collections::HashMap::new(), &[]);
         assert!(!nbt.contains_key("NoAI"));
+    }
+
+    #[test]
+    fn mooshroom_nbt_keeps_variant_and_stew_effect() {
+        let mut m = Mob::new(Species::Mooshroom, [0.5, 64.0, 0.5], 7);
+        m.mooshroom_brown = true;
+        m.mooshroom_stew_effect = Some((3, 160));
+        let names = std::collections::HashMap::from([("minecraft:poison".to_owned(), 3)]);
+        let nbt = mob_to_nbt(&m, &names, &[]);
+        assert_eq!(nbt.get("Type"), Some(&Tag::String("brown".to_owned())));
+        // `SuspiciousStewEffects.Entry` в NBT: `id` эффекта, не `effect`.
+        let Some(Tag::List(list)) = nbt.get("stew_effects") else {
+            panic!("нет stew_effects");
+        };
+        assert!(matches!(
+            list.first(),
+            Some(Tag::Compound(e)) if e.contains_key("id") && !e.contains_key("effect")
+        ));
+        let back = mob_from_nbt(&nbt, &names, &Default::default()).unwrap();
+        assert!(back.mooshroom_brown);
+        assert_eq!(back.mooshroom_stew_effect, Some((3, 160)));
     }
 
     #[test]

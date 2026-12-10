@@ -368,6 +368,8 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.block_entity_data.is_some()
             && id_of(&crate::components::BLOCK_ENTITY_DATA_COMPONENT) >= 0,
         e.entity_data.is_some() && id_of(&crate::components::ENTITY_DATA_COMPONENT) >= 0,
+        !e.suspicious.is_empty()
+            && id_of(&crate::components::SUSPICIOUS_STEW_EFFECTS_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -538,6 +540,14 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         w.var_int(id_of(&crate::components::ENTITY_DATA_COMPONENT))
             .var_int(data.kind);
         w.buf.extend_from_slice(&data.tag);
+    }
+    if parts[30] {
+        // `SuspiciousStewEffects`: список `{effect: Holder<MobEffect>, duration}`.
+        w.var_int(id_of(&crate::components::SUSPICIOUS_STEW_EFFECTS_COMPONENT))
+            .var_int(e.suspicious.len() as i32);
+        for effect in &e.suspicious {
+            w.var_int(effect.effect).var_int(effect.duration);
+        }
     }
     if let Some(tail) = &e.raw_tail {
         w.buf.extend_from_slice(&tail.bytes);
