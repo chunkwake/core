@@ -403,6 +403,8 @@ pub enum Goal {
         prepare: i32,
         ram: i32,
     },
+    /// `GoatAi.LONG_JUMP`: прыжок в случайную точку (`LONG_JUMPING`).
+    GoatLongJump { cooldown: i32 },
     /// `Panda`: сидеть, лежать на спине или кататься.
     PandaIdle { action: u8, time: i32 },
     /// `Panda.PandaSneezeGoal`: младенец чихает.
@@ -617,6 +619,7 @@ impl Goal {
             | Goal::AvoidKin { .. } => MOVE,
             Goal::OcelotAttack { .. }
             | Goal::GoatRam { .. }
+            | Goal::GoatLongJump { .. }
             | Goal::PandaIdle { .. }
             | Goal::FrogTongue { .. }
             | Goal::SnifferDig { .. }
@@ -638,6 +641,7 @@ impl Goal {
                 | Goal::Melee(_)
                 | Goal::OcelotAttack { .. }
                 | Goal::GoatRam { .. }
+                | Goal::GoatLongJump { .. }
                 | Goal::PandaIdle { .. }
                 | Goal::PandaSneeze
                 | Goal::FrogTongue { .. }
@@ -1582,6 +1586,17 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *ram = 0;
             true
         }
+        // `GoatAi.LONG_JUMP`: раз в 600–6000 тиков, на земле и без цели.
+        Goal::GoatLongJump { cooldown } => {
+            if *cooldown < 0 {
+                *cooldown = 600 + c.next_int(5401);
+            }
+            if *cooldown > 0 {
+                *cooldown -= 1;
+                return false;
+            }
+            m.on_ground && m.target.is_none() && m.love == 0 && !m.panicking()
+        }
         // `NearestAttackableTargetGoal` оцелота: `mustSee = false`.
         Goal::NearestPrey { interval, tg } => {
             if *interval > 0 && c.next_int(*interval) != 0 {
@@ -1813,6 +1828,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 .is_some_and(|p| dist2(m.pos, p.pos) <= 256.0)
                 && (*prepare > 0 || *ram < 60)
         }
+        Goal::GoatLongJump { .. } => !m.on_ground,
         Goal::RangedBow(_) => m.target.is_some() || !m.nav.is_done(),
         Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
         Goal::Patrol { cooldown_until, .. } => patrol_can_use(m, *cooldown_until),
@@ -1988,6 +2004,19 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 "minecraft:entity.goat.prepare_ram"
             }));
         }
+        // `LongJumpToRandomPos`: прыжок в случайную точку в 1..=5 блоках.
+        Goal::GoatLongJump { .. } => {
+            m.nav.stop();
+            let angle = c.next_double() * std::f64::consts::TAU;
+            let dist = 1.0 + c.next_double() * 4.0;
+            m.vel = [angle.cos() * dist * 0.25, 0.5, angle.sin() * dist * 0.25];
+            m.pose = super::POSE_LONG_JUMPING;
+            m.out.push(Out::GoatSound(if m.goat_screaming {
+                "minecraft:entity.goat.screaming.long_jump"
+            } else {
+                "minecraft:entity.goat.long_jump"
+            }));
+        }
         Goal::HurtBy {
             alert,
             timestamp,
@@ -2118,6 +2147,13 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 *cooldown = goat_ram_cooldown(m, c);
             }
             m.nav.stop();
+        }
+        // `LongJumpMidJump.stop`: приземление — снова STANDING и кулдаун.
+        Goal::GoatLongJump { cooldown } => {
+            m.pose = super::POSE_STANDING;
+            if *cooldown <= 0 {
+                *cooldown = 600 + c.next_int(5401);
+            }
         }
         Goal::Swell { target } => *target = None,
         Goal::RangedBow(g) => {
@@ -2558,6 +2594,7 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::RestrictSun
         | Goal::FleeSun { .. }
         | Goal::PandaSneeze
+        | Goal::GoatLongJump { .. }
         | Goal::Leap { .. } => {}
     }
 }
@@ -3884,7 +3921,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         }
         // `GoatAi`: паника 2.0, размножение 1.0, приманка 1.1, таран
         // (600–6000 тиков, крикун 100–300), родитель 1.25, прогулка 1.0,
-        // взгляд на игрока 6. Длинный прыжок пока не сделан.
+        // взгляд на игрока 6; длинный прыжок — раз в 600–6000 тиков.
         Species::Goat => {
             return (
                 Selector::new(vec![
@@ -3921,6 +3958,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             ram: 0,
                         },
                     ),
+                    (2, Goal::GoatLongJump { cooldown: -1 }),
                     (
                         3,
                         Goal::FollowParent {
@@ -4531,6 +4569,7 @@ mod tests {
                             Goal::DefendTrusted { .. } => "defend_trusted",
                             Goal::OcelotAttack { .. } => "ocelot_attack",
                             Goal::GoatRam { .. } => "goat_ram",
+                            Goal::GoatLongJump { .. } => "goat_long_jump",
                             Goal::PandaIdle { .. } => "panda_idle",
                             Goal::PandaSneeze => "panda_sneeze",
                             Goal::FrogTongue { .. } => "frog_tongue",
@@ -4627,6 +4666,7 @@ mod tests {
                 (1, "breed"),
                 (2, "tempt"),
                 (2, "goat_ram"),
+                (2, "goat_long_jump"),
                 (3, "follow"),
                 (4, "stroll"),
                 (5, "look"),
@@ -5191,6 +5231,58 @@ mod tests {
                 "{kind:?} не испугал крипера"
             );
         }
+    }
+
+    #[test]
+    fn goat_long_jump_starts_and_lands() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: 0,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut m = Mob::new(Species::Goat, [0.5, 64.0, 0.5], 1);
+        m.on_ground = true;
+        let mut rnd = || 0.5;
+        let mut s = Senses {
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+            items: &[],
+            trusted_hurts: &[],
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut g = Goal::GoatLongJump { cooldown: 0 };
+        assert!(can_use(&mut g, &mut m, &mut c));
+        start(&mut g, &mut m, &mut c);
+        assert_eq!(m.pose, crate::mobs::POSE_LONG_JUMPING);
+        assert!(m.vel[1] > 0.0);
+        m.on_ground = false;
+        assert!(can_continue(&mut g, &mut m, &mut c));
+        m.on_ground = true;
+        assert!(!can_continue(&mut g, &mut m, &mut c));
+        stop(&mut g, &mut m, &mut c);
+        assert_eq!(m.pose, crate::mobs::POSE_STANDING);
+        let Goal::GoatLongJump { cooldown } = g else {
+            panic!("не GoatLongJump");
+        };
+        assert!(cooldown >= 600);
     }
 
     #[test]

@@ -422,8 +422,8 @@ impl MobMeta {
             Species::Ghast if old.is_none_or(|m| m.ghast_charging != self.ghast_charging) => {
                 out.push((16, Meta::Bool(self.ghast_charging)));
             }
-            // `Entity.DATA_POSE` (6) — позы Breeze.
-            Species::Breeze if old.is_none_or(|m| m.pose != self.pose) => {
+            // `Entity.DATA_POSE` (6) — позы Breeze и `LONG_JUMPING` козы.
+            Species::Breeze | Species::Goat if old.is_none_or(|m| m.pose != self.pose) => {
                 out.push((6, Meta::Pose(self.pose)));
             }
             // `Bogged.DATA_SHEARED`: 16 после полей `AbstractSkeleton`.
