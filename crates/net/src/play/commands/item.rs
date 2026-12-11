@@ -476,6 +476,20 @@ fn apply_one(
             extra.fireworks = Some(fireworks_of(map));
             true
         }
+        "sign_text_front" | "sign_text_back" => {
+            let Some(map) = value.as_compound() else {
+                return false;
+            };
+            let Some(text) = crate::stack_nbt::sign_text_from_compound(map) else {
+                return false;
+            };
+            if bare(key) == "sign_text_back" {
+                extra.sign_back = Some(text);
+            } else {
+                extra.sign_front = Some(text);
+            }
+            true
+        }
         "firework_explosion" => {
             let Some(map) = value.as_compound() else {
                 return false;

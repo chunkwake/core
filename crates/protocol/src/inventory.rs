@@ -260,6 +260,63 @@ fn read_explosion(r: &mut Reader) -> Result<crate::components::Explosion> {
     })
 }
 
+/// `SignText.STREAM_CODEC`: четыре строки, необязательный фильтр, цвет, свечение.
+fn write_sign_text(w: &mut Writer, text: &crate::components::SignText) {
+    for line in sign_lines(&text.messages) {
+        crate::text::write_component(w, &line);
+    }
+    if let Some(filtered) = &text.filtered {
+        w.bool(true);
+        for line in sign_lines(filtered) {
+            crate::text::write_component(w, &line);
+        }
+    } else {
+        w.bool(false);
+    }
+    let color = crate::components::DYE_COLORS
+        .iter()
+        .position(|name| *name == text.color)
+        .unwrap_or(0) as i32;
+    w.var_int(color).bool(text.glowing);
+}
+
+fn sign_lines(lines: &[String]) -> [serde_json::Value; 4] {
+    let mut out = std::array::from_fn(|_| serde_json::Value::String(String::new()));
+    for (slot, line) in out.iter_mut().zip(lines) {
+        *slot =
+            serde_json::from_str(line).unwrap_or_else(|_| serde_json::Value::String(line.clone()));
+    }
+    out
+}
+
+fn read_sign_text(r: &mut Reader) -> Result<crate::components::SignText> {
+    let mut messages = Vec::with_capacity(4);
+    for _ in 0..4 {
+        messages.push(crate::text::read_component(r)?.to_string());
+    }
+    let filtered = if r.bool()? {
+        let mut lines = Vec::with_capacity(4);
+        for _ in 0..4 {
+            lines.push(crate::text::read_component(r)?.to_string());
+        }
+        Some(lines)
+    } else {
+        None
+    };
+    let color_id = r.var_int()?;
+    let color = crate::components::DYE_COLORS
+        .get(usize::try_from(color_id).unwrap_or(0))
+        .copied()
+        .unwrap_or("white")
+        .to_owned();
+    Ok(crate::components::SignText {
+        messages,
+        filtered,
+        color,
+        glowing: r.bool()?,
+    })
+}
+
 fn write_patch(w: &mut Writer, s: &Stack) {
     use crate::components::{
         CHARGED_PROJECTILES_COMPONENT, CONTAINER_COMPONENT, CUSTOM_NAME_COMPONENT,
@@ -420,6 +477,8 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.block_state.is_some() && id_of(&crate::components::BLOCK_STATE_COMPONENT) >= 0,
         !e.bees.is_empty() && id_of(&crate::components::BEES_COMPONENT) >= 0,
         e.explosion.is_some() && id_of(&crate::components::FIREWORK_EXPLOSION_COMPONENT) >= 0,
+        e.sign_front.is_some() && id_of(&crate::components::SIGN_TEXT_FRONT_COMPONENT) >= 0,
+        e.sign_back.is_some() && id_of(&crate::components::SIGN_TEXT_BACK_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -571,6 +630,14 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     if let (true, Some(ex)) = (parts[36], &e.explosion) {
         w.var_int(id_of(&crate::components::FIREWORK_EXPLOSION_COMPONENT));
         write_explosion(w, ex);
+    }
+    if let (true, Some(text)) = (parts[37], &e.sign_front) {
+        w.var_int(id_of(&crate::components::SIGN_TEXT_FRONT_COMPONENT));
+        write_sign_text(w, text);
+    }
+    if let (true, Some(text)) = (parts[38], &e.sign_back) {
+        w.var_int(id_of(&crate::components::SIGN_TEXT_BACK_COMPONENT));
+        write_sign_text(w, text);
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
@@ -1105,6 +1172,10 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             e.fireworks = Some(crate::components::Fireworks { flight, explosions });
         } else if t == id_of(&crate::components::FIREWORK_EXPLOSION_COMPONENT) {
             e.explosion = Some(read_explosion(r)?);
+        } else if t == id_of(&crate::components::SIGN_TEXT_FRONT_COMPONENT) {
+            e.sign_front = Some(read_sign_text(r)?);
+        } else if t == id_of(&crate::components::SIGN_TEXT_BACK_COMPONENT) {
+            e.sign_back = Some(read_sign_text(r)?);
         } else if t == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
@@ -1508,6 +1579,14 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
         } else if kind == id_of(&crate::components::FIREWORK_EXPLOSION_COMPONENT) {
             if let Ok(ex) = read_explosion(&mut body) {
                 e.explosion = Some(ex);
+            }
+        } else if kind == id_of(&crate::components::SIGN_TEXT_FRONT_COMPONENT) {
+            if let Ok(text) = read_sign_text(&mut body) {
+                e.sign_front = Some(text);
+            }
+        } else if kind == id_of(&crate::components::SIGN_TEXT_BACK_COMPONENT) {
+            if let Ok(text) = read_sign_text(&mut body) {
+                e.sign_back = Some(text);
             }
         } else if kind == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             if let Ok(cmd) = read_custom_model_data(&mut body) {
@@ -2154,6 +2233,54 @@ mod tests {
         let want = crate::components::get(stack.extra);
         assert_eq!(got.explosion, want.explosion, "explosion");
         assert_eq!(got.fireworks, want.fireworks, "fireworks");
+        assert_eq!(back, stack);
+    }
+
+    #[test]
+    fn sign_text_roundtrips() {
+        use std::sync::atomic::Ordering;
+        crate::components::SIGN_TEXT_FRONT_COMPONENT.store(118, Ordering::Relaxed);
+        crate::components::SIGN_TEXT_BACK_COMPONENT.store(119, Ordering::Relaxed);
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                sign_front: Some(crate::components::SignText {
+                    messages: vec![
+                        r#""Hello""#.into(),
+                        r#""""#.into(),
+                        r#""""#.into(),
+                        r#""""#.into(),
+                    ],
+                    filtered: None,
+                    color: "red".into(),
+                    glowing: true,
+                }),
+                sign_back: Some(crate::components::SignText {
+                    messages: vec![
+                        r#""A""#.into(),
+                        r#""B""#.into(),
+                        r#""C""#.into(),
+                        r#""D""#.into(),
+                    ],
+                    filtered: Some(vec![
+                        r#""a""#.into(),
+                        r#""b""#.into(),
+                        r#""c""#.into(),
+                        r#""d""#.into(),
+                    ]),
+                    color: "black".into(),
+                    glowing: false,
+                }),
+                ..Default::default()
+            }),
+            ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        let back = read_stack(&mut Reader::new(&w.buf)).unwrap().unwrap();
+        let got = crate::components::get(back.extra);
+        let want = crate::components::get(stack.extra);
+        assert_eq!(got.sign_front, want.sign_front);
+        assert_eq!(got.sign_back, want.sign_back);
         assert_eq!(back, stack);
     }
 

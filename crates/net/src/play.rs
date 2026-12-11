@@ -23489,7 +23489,11 @@ impl PlayPlan {
                                     self.place_banner(target, hand_slot.and_then(|i| state.inv.slots[i]));
                                 }
                                 if let Some(id) = signs::sign_entity(self.state_name(place)) {
-                                    self.place_sign(target, id);
+                                    self.place_sign(
+                                        target,
+                                        id,
+                                        hand_slot.and_then(|i| state.inv.slots[i]),
+                                    );
                                 }
                                 if is_skull_block(self.state_name(place)) {
                                     self.place_skull(target, hand_slot.and_then(|i| state.inv.slots[i]));

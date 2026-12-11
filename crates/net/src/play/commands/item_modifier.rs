@@ -968,6 +968,8 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         }
         "fireworks" => extra.fireworks = None,
         "firework_explosion" => extra.explosion = None,
+        "sign_text_front" => extra.sign_front = None,
+        "sign_text_back" => extra.sign_back = None,
         "suspicious_stew_effects" => extra.suspicious.clear(),
         "map_id" => extra.map_id = None,
         "trim" => extra.trim = None,

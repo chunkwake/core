@@ -293,6 +293,18 @@ pub fn named_nbt(
             Tag::Compound(explosion_tag(ex)),
         );
     }
+    if let Some(text) = &e.sign_front {
+        comps.insert(
+            "minecraft:sign_text_front".into(),
+            Tag::Compound(sign_text_tag(text)),
+        );
+    }
+    if let Some(text) = &e.sign_back {
+        comps.insert(
+            "minecraft:sign_text_back".into(),
+            Tag::Compound(sign_text_tag(text)),
+        );
+    }
     if let Some(name) = e.instrument.and_then(components::instrument_name) {
         comps.insert("minecraft:instrument".into(), Tag::String(name.to_owned()));
     }
@@ -668,6 +680,14 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
             .get("minecraft:firework_explosion")
             .and_then(Tag::as_compound)
             .and_then(explosion_from_compound);
+        e.sign_front = m
+            .get("minecraft:sign_text_front")
+            .and_then(Tag::as_compound)
+            .and_then(sign_text_from_compound);
+        e.sign_back = m
+            .get("minecraft:sign_text_back")
+            .and_then(Tag::as_compound)
+            .and_then(sign_text_from_compound);
         e.instrument = m
             .get("minecraft:instrument")
             .and_then(Tag::as_str)
@@ -1096,6 +1116,12 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if let Some(ex) = &e.explosion {
         j.insert("firework_explosion".into(), explosion_json(ex));
     }
+    if let Some(text) = &e.sign_front {
+        j.insert("sign_text_front".into(), sign_text_json(text));
+    }
+    if let Some(text) = &e.sign_back {
+        j.insert("sign_text_back".into(), sign_text_json(text));
+    }
     if let Some(fw) = &e.fireworks {
         let explosions: Vec<Value> = fw
             .explosions
@@ -1386,6 +1412,8 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
             })
             .unwrap_or_default();
         e.explosion = j.get("firework_explosion").and_then(explosion_from_json);
+        e.sign_front = j.get("sign_text_front").and_then(sign_text_from_json);
+        e.sign_back = j.get("sign_text_back").and_then(sign_text_from_json);
         e.fireworks = j.get("fireworks").map(|fw| components::Fireworks {
             flight: fw.get("flight").and_then(Value::as_i64).unwrap_or(0) as i32,
             explosions: fw
@@ -1647,6 +1675,92 @@ pub fn banner_layers_from_tag(t: &Tag) -> Vec<(i32, i32)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn json_line(line: &str) -> Tag {
+    serde_json::from_str::<serde_json::Value>(line)
+        .map(|v| json_to_tag(&v))
+        .unwrap_or_else(|_| Tag::String(line.to_owned()))
+}
+
+fn text_lines(tag: &Tag) -> Option<Vec<String>> {
+    Some(
+        tag.as_list()?
+            .iter()
+            .map(|line| tag_to_json(line).to_string())
+            .collect(),
+    )
+}
+
+/// `SignText`: четыре строки, цвет и свечение. Фильтр пишется, только если отличается.
+pub fn sign_text_tag(text: &components::SignText) -> Compound {
+    let mut messages: Vec<Tag> = text
+        .messages
+        .iter()
+        .take(4)
+        .map(|line| json_line(line))
+        .collect();
+    messages.resize(4, Tag::String(String::new()));
+    let mut c = Compound::new();
+    c.insert("messages".into(), Tag::List(messages));
+    if let Some(filtered) = &text.filtered {
+        let mut lines: Vec<Tag> = filtered
+            .iter()
+            .take(4)
+            .map(|line| json_line(line))
+            .collect();
+        lines.resize(4, Tag::String(String::new()));
+        c.insert("filtered_messages".into(), Tag::List(lines));
+    }
+    c.insert("color".into(), Tag::String(text.color.clone()));
+    c.insert("has_glowing_text".into(), Tag::Byte(i8::from(text.glowing)));
+    c
+}
+
+pub fn sign_text_from_compound(c: &Compound) -> Option<components::SignText> {
+    let messages = text_lines(c.get("messages")?)?;
+    if messages.len() != 4 {
+        return None;
+    }
+    let filtered = match c.get("filtered_messages") {
+        None => None,
+        Some(tag) => {
+            let lines = text_lines(tag)?;
+            if lines.len() != 4 {
+                return None;
+            }
+            (lines != messages).then_some(lines)
+        }
+    };
+    let color = c.get("color").and_then(Tag::as_str).unwrap_or("black");
+    if !components::DYE_COLORS.contains(&color) {
+        return None;
+    }
+    let glowing = match c.get("has_glowing_text") {
+        None => false,
+        Some(Tag::Byte(b)) => *b != 0,
+        Some(Tag::Short(n)) => *n != 0,
+        Some(Tag::Int(n)) => *n != 0,
+        Some(Tag::Long(n)) => *n != 0,
+        _ => return None,
+    };
+    Some(components::SignText {
+        messages,
+        filtered,
+        color: color.to_owned(),
+        glowing,
+    })
+}
+
+fn sign_text_json(text: &components::SignText) -> serde_json::Value {
+    tag_to_json(&Tag::Compound(sign_text_tag(text)))
+}
+
+fn sign_text_from_json(v: &serde_json::Value) -> Option<components::SignText> {
+    let Tag::Compound(c) = json_to_tag(v) else {
+        return None;
+    };
+    sign_text_from_compound(&c)
 }
 
 fn explosion_tag(ex: &components::Explosion) -> Compound {
@@ -2501,6 +2615,8 @@ mod tests {
             ominous_amplifier: None,
             block_state: None,
             bees: Vec::new(),
+            sign_front: None,
+            sign_back: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([

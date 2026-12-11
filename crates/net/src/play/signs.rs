@@ -39,6 +39,36 @@ fn empty_text() -> Compound {
     ])
 }
 
+/// NBT таблички с предмета: тег блок-сущности, затем компоненты сторон.
+pub(super) fn placed_sign_nbt(id: &str, item: Slot) -> Compound {
+    let mut nbt = new_sign_nbt();
+    let Some(stack) = item else {
+        return nbt;
+    };
+    let extra = chunkwake_protocol::components::get(stack.extra);
+    if let Some(data) = &extra.block_entity_data
+        && let Some((bed, data)) = super::block_entity_data_nbt(data)
+        && bed == id
+    {
+        for (key, value) in data {
+            nbt.insert(key, value);
+        }
+    }
+    if let Some(front) = &extra.sign_front {
+        nbt.insert(
+            "front_text".into(),
+            Tag::Compound(crate::stack_nbt::sign_text_tag(front)),
+        );
+    }
+    if let Some(back) = &extra.sign_back {
+        nbt.insert(
+            "back_text".into(),
+            Tag::Compound(crate::stack_nbt::sign_text_tag(back)),
+        );
+    }
+    nbt
+}
+
 /// NBT новой таблички (`saveAdditional`: `front_text`, `back_text`, `is_waxed`).
 pub(super) fn new_sign_nbt() -> Compound {
     Compound::from([
@@ -331,9 +361,10 @@ pub(super) enum SignUse {
 }
 
 impl PlayPlan {
-    /// Новая табличка без текста; клиентам — `block_entity_data`.
-    pub(super) fn place_sign(&self, pos: [i32; 3], id: &str) {
-        self.put_sign(pos, id, new_sign_nbt());
+    /// Новая табличка. `block_entity_data` грузится первым, затем
+    /// `sign_text_front` и `sign_text_back` перекрывают стороны.
+    pub(super) fn place_sign(&self, pos: [i32; 3], id: &str, item: Slot) {
+        self.put_sign(pos, id, placed_sign_nbt(id, item));
     }
 
     /// Блок-сущность таблички и `sendBlockUpdated` всем.
@@ -999,6 +1030,61 @@ mod tests {
             Tag::List(vec![Tag::String(String::new())]),
         );
         assert_eq!(run_commands(&text, true), vec!["/say hi".to_owned()]);
+    }
+
+    #[test]
+    fn placed_sign_copies_item_text_over_block_entity_data() {
+        if chunkwake_protocol::components::block_entity_type_name(0).is_none() {
+            chunkwake_protocol::components::set_block_entity_types(vec!["minecraft:sign".into()]);
+        }
+        let front = chunkwake_protocol::components::SignText {
+            messages: vec![
+                r#""Hello""#.into(),
+                r#""""#.into(),
+                r#""""#.into(),
+                r#""""#.into(),
+            ],
+            filtered: None,
+            color: "red".into(),
+            glowing: true,
+        };
+        let mut extra = chunkwake_protocol::components::Extra {
+            sign_front: Some(front),
+            ..Default::default()
+        };
+        if let Some(kind) = chunkwake_protocol::components::block_entity_type_id("minecraft:sign") {
+            let waxed = Compound::from([("is_waxed".into(), Tag::Byte(1))]);
+            extra.block_entity_data = Some(chunkwake_protocol::components::BlockEntityData {
+                kind,
+                tag: crate::stack_nbt::compound_to_net(&waxed),
+            });
+        }
+        let item = Some(chunkwake_protocol::inventory::Stack {
+            extra: chunkwake_protocol::components::intern(extra),
+            ..chunkwake_protocol::inventory::Stack::new(1, 1)
+        });
+        let nbt = placed_sign_nbt(SIGN, item);
+        if chunkwake_protocol::components::block_entity_type_id(SIGN).is_some() {
+            assert_eq!(nbt.get("is_waxed"), Some(&Tag::Byte(1)));
+        }
+        let side = nbt.get("front_text").and_then(Tag::as_compound).unwrap();
+        assert_eq!(
+            side.get("messages").and_then(Tag::as_list).unwrap()[0],
+            Tag::String("Hello".into())
+        );
+        assert_eq!(side.get("color").and_then(Tag::as_str), Some("red"));
+        assert_eq!(side.get("has_glowing_text"), Some(&Tag::Byte(1)));
+        let other = placed_sign_nbt(HANGING_SIGN, item);
+        assert_eq!(other.get("is_waxed"), Some(&Tag::Byte(0)));
+        assert_eq!(
+            other
+                .get("front_text")
+                .and_then(Tag::as_compound)
+                .and_then(|c| c.get("messages"))
+                .and_then(Tag::as_list)
+                .unwrap()[0],
+            Tag::String("Hello".into())
+        );
     }
 
     #[test]

@@ -167,6 +167,10 @@ pub struct Extra {
     pub block_state: Option<Vec<(String, String)>>,
     /// `minecraft:bees`: жильцы улья на предмете. Пустой список — компонента нет.
     pub bees: Vec<HiveBee>,
+    /// `minecraft:sign_text_front`: лицевая сторона таблички на предмете.
+    pub sign_front: Option<SignText>,
+    /// `minecraft:sign_text_back`: оборотная сторона таблички на предмете.
+    pub sign_back: Option<SignText>,
 }
 
 /// Пчела внутри улья (`Bees.Bee`): данные сущности и сколько она уже сидит.
@@ -234,6 +238,18 @@ pub struct AttributeModifier {
 }
 
 pub type Filterable = (String, Option<String>);
+
+/// `SignText`: четыре строки, необязательный фильтр, цвет красителя и свечение.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SignText {
+    /// JSON текстового компонента, ровно четыре строки.
+    pub messages: Vec<String>,
+    /// `filtered_messages`, если отличаются от `messages`.
+    pub filtered: Option<Vec<String>>,
+    /// Имя из `DyeColor`, по умолчанию `black`.
+    pub color: String,
+    pub glowing: bool,
+}
 
 /// `minecraft:block_entity_data`: `TypedEntityData<BlockEntityType<?>>`.
 /// `tag` — сетевой NBT compound без `id`, `kind` — id `block_entity_type`.
@@ -319,6 +335,8 @@ impl Extra {
             && self.ominous_amplifier.is_none()
             && self.block_state.is_none()
             && self.bees.is_empty()
+            && self.sign_front.is_none()
+            && self.sign_back.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {
@@ -407,6 +425,9 @@ pub static WRITTEN_BOOK_CONTENT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static WRITABLE_BOOK_CONTENT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static FIREWORKS_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static FIREWORK_EXPLOSION_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+/// `minecraft:sign_text_front` / `sign_text_back`.
+pub static SIGN_TEXT_FRONT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+pub static SIGN_TEXT_BACK_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static MAP_ID_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static MAP_POST_PROCESSING_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:item_name`, `item_model`, `tooltip_style`, `hide_tooltip`,
