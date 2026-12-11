@@ -4867,6 +4867,40 @@ fn death_chat_follows_the_team_visibility() {
 }
 
 #[test]
+fn command_block_cart_nbt_round_trips_through_data() {
+    let plan = world!();
+    let spawn = plan.spawn_point();
+    let (x, y, z) = (spawn[0], spawn[1], spawn[2]);
+    let summoned = run(
+        &plan,
+        &format!(
+            "summon minecraft:command_block_minecart {x} {y} {z} {{Command:\"time set day\"}}"
+        ),
+    );
+    assert!(summoned.contains("commands.summon.success"), "{summoned}");
+    let command = run(
+        &plan,
+        "data get entity @e[type=minecraft:command_block_minecart,limit=1] Command",
+    );
+    assert!(command.contains("time set day"), "{command}");
+    let merged = run(
+        &plan,
+        "data merge entity @e[type=minecraft:command_block_minecart,limit=1] {Command:\"say hi\",SuccessCount:3}",
+    );
+    assert!(merged.contains("commands.data.entity.modified"), "{merged}");
+    let command = run(
+        &plan,
+        "data get entity @e[type=minecraft:command_block_minecart,limit=1] Command",
+    );
+    assert!(command.contains("say hi"), "{command}");
+    let count = run(
+        &plan,
+        "data get entity @e[type=minecraft:command_block_minecart,limit=1] SuccessCount",
+    );
+    assert!(count.contains('3'), "{count}");
+}
+
+#[test]
 fn command_success_is_told_to_other_operators() {
     let plan = world!();
     let ada = chunkwake_net::Uuid::from_u128(11);

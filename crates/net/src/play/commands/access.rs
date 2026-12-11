@@ -1999,6 +1999,7 @@ impl PlayPlan {
             let carts = self.sim().minecarts.lock().unwrap();
             if let Some(e) = carts.get(&target.entity_id) {
                 insert_pos_rot(&mut root, e.cart.pos, e.cart.yaw, 0.0);
+                Self::write_minecart_command(e, &mut root);
                 return root;
             }
         }
@@ -2324,6 +2325,9 @@ impl PlayPlan {
             .contains_key(&target.entity_id)
         {
             self.store_villager_nbt(target.entity_id, nbt);
+            return;
+        }
+        if self.apply_minecart_data(target.entity_id, nbt) {
             return;
         }
         let changed: Vec<(u8, chunkwake_protocol::inventory::Slot)> = {
@@ -3579,6 +3583,10 @@ fn is_live_key(key: &str) -> bool {
             | "UUID"
             | "NoAI"
             | "CustomName"
+            | "Command"
+            | "TrackOutput"
+            | "SuccessCount"
+            | "LastOutput"
             | "PersistenceRequired"
             | "leash"
             | "active_effects"

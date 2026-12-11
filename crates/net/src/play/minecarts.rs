@@ -2098,6 +2098,54 @@ impl PlayPlan {
         true
     }
 
+    /// `Command`, `LastOutput` и имя — живые поля `/data` у вагонетки с командным блоком.
+    pub(super) fn write_minecart_command(e: &MinecartEntry, root: &mut Compound) {
+        if let Some(name) = &e.custom_name {
+            root.insert("CustomName".into(), Tag::String(name.clone()));
+        }
+        if e.variant != Variant::CommandBlock {
+            return;
+        }
+        root.insert("Command".into(), Tag::String(e.command.clone()));
+        root.insert("TrackOutput".into(), Tag::Byte(i8::from(e.track_output)));
+        root.insert("SuccessCount".into(), Tag::Int(e.success_count));
+        if let Some(out) = &e.last_output {
+            root.insert("LastOutput".into(), Tag::String(out.clone()));
+        }
+    }
+
+    /// `data merge` пишет команду и счётчик обратно в вагонетку.
+    pub(super) fn apply_minecart_data(&self, id: i32, nbt: &Compound) -> bool {
+        let mut carts = self.sim().minecarts.lock().unwrap();
+        let Some(e) = carts.get_mut(&id) else {
+            return false;
+        };
+        if let Some(Tag::String(name)) = nbt.get("CustomName") {
+            e.custom_name = Some(name.clone());
+        }
+        if e.variant != Variant::CommandBlock {
+            return true;
+        }
+        if let Some(Tag::String(command)) = nbt.get("Command") {
+            e.command = command.clone();
+        }
+        if let Some(value) = nbt.get("TrackOutput").and_then(Tag::as_i64) {
+            e.track_output = value != 0;
+            if !e.track_output {
+                e.last_output = None;
+            }
+        }
+        if let Some(value) = nbt.get("SuccessCount").and_then(Tag::as_i64) {
+            e.success_count = value as i32;
+        }
+        if e.track_output
+            && let Some(Tag::String(out)) = nbt.get("LastOutput")
+        {
+            e.last_output = Some(out.clone());
+        }
+        true
+    }
+
     /// Поля вагонетки без `Items` (их имена — из реестра, вне замка).
     fn cart_nbt(e: &MinecartEntry) -> Compound {
         let c0 = &e.cart;
