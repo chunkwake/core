@@ -123,7 +123,7 @@ pub fn defaults() -> BTreeMap<String, RuleValue> {
         ("water_source_conversion", true),
     ];
     let numbers: &[(&str, i64)] = &[
-        ("fire_spread_radius_around_player", 0),
+        ("fire_spread_radius_around_player", 128),
         ("max_block_modifications", 32_768),
         ("max_command_forks", 65_536),
         ("max_command_sequence_length", 65_536),

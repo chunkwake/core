@@ -109,6 +109,22 @@ pub fn next_age(age: u8, random: u32) -> u8 {
     age.saturating_add((random % 3 / 2) as u8).min(15)
 }
 
+/// `ChunkMap.playerIsCloseEnoughTo`: евклидово расстояние от ног игрока до
+/// угла блока строго меньше радиуса. Отрицательный радиус никого не достаёт
+/// (`-1` разбирается снаружи как «без ограничения»).
+pub fn within_spread(player: [f64; 3], block: [i32; 3], radius: i64) -> bool {
+    if radius < 0 {
+        return false;
+    }
+    let radius = radius as f64;
+    let (dx, dy, dz) = (
+        player[0] - block[0] as f64,
+        player[1] - block[1] as f64,
+        player[2] - block[2] as f64,
+    );
+    dx * dx + dy * dy + dz * dz < radius * radius
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,5 +145,13 @@ mod tests {
         assert_eq!(next_age(0, 0), 0);
         assert_eq!(next_age(0, 2), 1);
         assert_eq!(next_age(15, 2), 15);
+    }
+
+    #[test]
+    fn spread_radius_is_a_strict_euclidean_ball() {
+        assert!(within_spread([0.0, 64.0, 0.0], [0, 64, 0], 128));
+        assert!(!within_spread([128.0, 64.0, 0.0], [0, 64, 0], 128));
+        assert!(!within_spread([0.0, 64.0, 0.0], [0, 64, 0], 0));
+        assert!(!within_spread([0.0, 64.0, 0.0], [0, 64, 0], -2));
     }
 }

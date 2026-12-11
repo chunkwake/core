@@ -3608,6 +3608,8 @@ fn ground_y(plan: &PlayPlan, x: i32, z: i32) -> i32 {
     y
 }
 
+// Тестовому помощнику удобнее передавать границы шестью аргументами.
+#[allow(clippy::too_many_arguments)]
 fn any_block(
     plan: &PlayPlan,
     x0: i32,
@@ -4127,6 +4129,86 @@ fn tnt_without_drop_decay_always_drops_the_block() {
         "execute as @e[type=minecraft:item] run scoreboard players add total drops 1",
     );
     assert_eq!(plan.score("total", "drops"), Some(1), "{counted}");
+}
+
+#[test]
+fn fire_ticks_only_near_a_living_player() {
+    let plan = world!();
+    let queried = run(&plan, "gamerule fire_spread_radius_around_player");
+    assert!(queried.contains("128"), "{queried}");
+
+    let uuid = chunkwake_net::Uuid::from_u128(11);
+    plan.present_player(uuid, "Ada");
+    let head = plan.player_state(uuid).expect("игрок");
+    let nums: Vec<f64> = head
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    let (x, y, z) = (nums[6] as i32, nums[7] as i32, nums[8] as i32);
+    let fy = y + 48;
+
+    let place_loose_fire = |at: i32| {
+        let _ = run(
+            &plan,
+            &format!(
+                "fill {} {} {} {} {} {} minecraft:air",
+                at - 1,
+                fy - 1,
+                z - 1,
+                at + 1,
+                fy + 1,
+                z + 1
+            ),
+        );
+        let placed = run(&plan, &format!("setblock {at} {fy} {z} minecraft:fire"));
+        assert!(placed.contains("commands.setblock.success"), "{placed}");
+    };
+
+    // Радиус 0: огонь в воздухе не гаснет, даже рядом с игроком.
+    assert!(
+        run(&plan, "gamerule fire_spread_radius_around_player 0").contains("commands.gamerule.set")
+    );
+    place_loose_fire(x);
+    for _ in 0..50 {
+        plan.tick_once();
+    }
+    assert_eq!(
+        plan.block_name_at([x, fy, z]).as_deref(),
+        Some("minecraft:fire")
+    );
+
+    // `-1` снимает ограничение: без опоры огонь гаснет.
+    assert!(
+        run(&plan, "gamerule fire_spread_radius_around_player -1")
+            .contains("commands.gamerule.set")
+    );
+    place_loose_fire(x + 2);
+    for _ in 0..50 {
+        plan.tick_once();
+    }
+    assert_eq!(
+        plan.block_name_at([x + 2, fy, z]).as_deref(),
+        Some("minecraft:air")
+    );
+
+    // Наблюдатель не считается, поэтому радиус 128 огонь не будит.
+    let _ = plan.player_control(uuid, "mode 3");
+    assert!(
+        run(&plan, "gamerule fire_spread_radius_around_player 128")
+            .contains("commands.gamerule.set")
+    );
+    place_loose_fire(x + 4);
+    for _ in 0..50 {
+        plan.tick_once();
+    }
+    assert_eq!(
+        plan.block_name_at([x + 4, fy, z]).as_deref(),
+        Some("minecraft:fire"),
+        "наблюдатель не должен будить огонь"
+    );
 }
 
 fn uuid_ints(uuid: chunkwake_net::Uuid) -> String {

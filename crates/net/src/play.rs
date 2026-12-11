@@ -13551,7 +13551,40 @@ impl PlayPlan {
         true
     }
 
+    /// `ServerLevel.canSpreadFireAround`: `-1` обновляет огонь везде, иначе
+    /// только если игрок не в режиме наблюдателя ближе радиуса.
+    fn fire_may_spread(&self, pos: [i32; 3]) -> bool {
+        let radius = self.vars.number("fire_spread_radius_around_player");
+        if radius == -1 {
+            return true;
+        }
+        let dim = self.active_dim();
+        // `live` раньше `hub.players` (docs/lock-order.md).
+        let modes: Vec<(Uuid, u8)> = self
+            .live
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, live)| (*id, live.game_mode))
+            .collect();
+        let players = self.hub.players.lock().unwrap();
+        players.values().filter(|p| p.dimension == dim).any(|p| {
+            let mode = modes
+                .iter()
+                .find(|(id, _)| *id == p.entry.uuid)
+                .map(|(_, mode)| i32::from(*mode))
+                .unwrap_or(p.entry.game_mode);
+            mode != 3 && crate::fire::within_spread(p.pos, pos, radius)
+        })
+    }
+
     fn fire_tick(&self, pos: [i32; 3], old: u32) {
+        // `FireBlock.tick` всегда ставит следующий тик, а само обновление
+        // (возраст, затухание, распространение) — только рядом с игроком.
+        if !self.fire_may_spread(pos) {
+            self.schedule(pos, crate::fire::TICK_DELAY);
+            return;
+        }
         let old_name = self.state_name(old);
         let age = self
             .survival
