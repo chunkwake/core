@@ -4248,7 +4248,7 @@ fn toggle_action(pl: &crate::placement::Placement, state: u32) -> Option<ToggleA
 }
 
 /// Красный ответ и ключи провала: их пишем в консоль отдельно от успеха.
-fn command_error(value: &serde_json::Value) -> bool {
+pub(crate) fn command_error(value: &serde_json::Value) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
@@ -7912,7 +7912,8 @@ impl PlayPlan {
         LAST_ADMIN.with(|slot| slot.borrow_mut().take());
         let outcome = run();
         let child = LAST_ADMIN.with(|slot| slot.borrow().clone());
-        if let Some(crate::play::commands::dispatch::Outcome::Feedback(msg)) = &outcome
+        if source.inform_admins
+            && let Some(crate::play::commands::dispatch::Outcome::Feedback(msg)) = &outcome
             && !msg.is_null()
             && !command_error(msg)
         {

@@ -19,6 +19,9 @@ pub struct Source {
     pub name: String,
     /// Уровень прав: 0 — игрок, 2 — гейм-мастер, 3 — админ, 4 — владелец.
     pub level: i32,
+    /// `CommandSource.shouldInformAdmins`. У игрока и консоли всегда истина.
+    /// У командного блока — `command_block_output` и включённый `TrackOutput`.
+    pub inform_admins: bool,
 }
 
 impl Source {
@@ -27,6 +30,7 @@ impl Source {
             uuid: None,
             name: "Server".into(),
             level: 4,
+            inform_admins: true,
         }
     }
 
@@ -35,11 +39,14 @@ impl Source {
             uuid: Some(uuid),
             name: name.into(),
             level,
+            inform_admins: true,
         }
     }
 
+    /// Консоль сервера. Командный блок тоже без uuid, но это не сервер:
+    /// его успех пишется в лог, если `log_admin_commands` включено.
     pub fn is_console(&self) -> bool {
-        self.uuid.is_none()
+        self.uuid.is_none() && self.name == "Server"
     }
 }
 

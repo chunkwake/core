@@ -1378,7 +1378,7 @@ impl PlayPlan {
         let mut mob_ejected: Vec<(i32, i32, [f64; 3])> = Vec::new();
         let mut hoppers = Vec::new();
         let mut primed = Vec::new();
-        let mut commands: Vec<(i32, String, [f64; 3])> = Vec::new();
+        let mut commands: Vec<(i32, String, [f64; 3], bool, String)> = Vec::new();
         let now = self.game_time.load(Ordering::Relaxed);
         let border = self.border_at(now);
         // Взорвавшиеся ТНТ: позиция, квадрат скорости, был ли фитиль.
@@ -1493,7 +1493,14 @@ impl PlayPlan {
                                     && self.vars.flag("command_blocks_work") =>
                             {
                                 e.last_activated = now;
-                                commands.push((id, e.command.clone(), e.cart.pos));
+                                let name = e.custom_name.clone().unwrap_or_else(|| "@".into());
+                                commands.push((
+                                    id,
+                                    e.command.clone(),
+                                    e.cart.pos,
+                                    e.track_output,
+                                    name,
+                                ));
                             }
                             _ => {}
                         },
@@ -1666,29 +1673,37 @@ impl PlayPlan {
                 ));
             }
         }
-        for (id, line, pos) in commands {
+        for (id, line, pos, track, name) in commands {
             let line = line.trim().trim_start_matches('/');
             if line.is_empty() {
                 continue;
             }
+            // `BaseCommandBlock`: админам — только при `command_block_output`
+            // и `TrackOutput`. Свой успех в `LastOutput` — при
+            // `send_command_feedback`. Провал пишется, пока вывод включён.
+            let inform = track && self.vars.flag("command_block_output");
+            let accept_success = track && self.vars.flag("send_command_feedback");
             let source = crate::play::commands::dispatch::Source {
                 uuid: None,
-                name: "CommandBlock".into(),
+                name,
                 level: 2,
+                inform_admins: inform,
             };
             let outcome = self.run_command_at(&source, line, pos, 0.0, 0.0);
-            let (text, success) = match outcome {
+            let (text, success) = match &outcome {
                 Some(crate::play::commands::dispatch::Outcome::Feedback(value))
                 | Some(crate::play::commands::dispatch::Outcome::Broadcast(value)) => {
-                    (Some(self.command_text(&value)), 1)
+                    let failed = crate::play::command_error(value);
+                    let show = if failed { track } else { accept_success };
+                    (show.then(|| self.command_text(value)), i32::from(!failed))
                 }
                 Some(crate::play::commands::dispatch::Outcome::Silent) => (None, 1),
-                None => (Some(format!("Unknown command: {line}")), 0),
+                None => (track.then(|| format!("Unknown command: {line}")), 0),
             };
             if let Some(e) = self.sim().minecarts.lock().unwrap().get_mut(&id) {
                 e.success_count = success;
-                if e.track_output {
-                    e.last_output = text;
+                if let Some(text) = text {
+                    e.last_output = Some(text);
                 }
             }
         }

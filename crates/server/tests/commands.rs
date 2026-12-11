@@ -4676,6 +4676,107 @@ fn advance_time_freezes_the_day_but_not_the_game_clock() {
 }
 
 #[test]
+fn command_block_cart_tells_admins_only_when_the_rule_allows_it() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(51);
+    plan.present_player(ada, "Ada");
+    let ops_path = std::env::temp_dir().join(format!(
+        "chunkwake-ops-cart-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    plan.set_ops(chunkwake_net::ops::OpList::load(ops_path).expect("пустой список операторов"));
+    assert!(run(&plan, "op Ada").contains("commands.op.success"));
+    assert!(
+        run(&plan, "scoreboard objectives add obj dummy")
+            .contains("commands.scoreboard.objectives.add.success")
+    );
+
+    let spawn = plan.spawn_point();
+    let (x, y, z) = (
+        spawn[0].floor() as i32,
+        spawn[1].floor() as i32,
+        spawn[2].floor() as i32,
+    );
+    let under = y - 1;
+    let power = run(
+        &plan,
+        &format!("setblock {x} {under} {z} minecraft:redstone_block"),
+    );
+    assert!(power.contains("commands.setblock.success"), "{power}");
+    let rail = run(
+        &plan,
+        &format!("setblock {x} {y} {z} minecraft:activator_rail[powered=true]"),
+    );
+    assert!(rail.contains("commands.setblock.success"), "{rail}");
+    let cart = run(
+        &plan,
+        &format!(
+            "summon minecraft:command_block_minecart {x}.5 {y} {z}.5 {{Command:\"scoreboard players add Marker obj 1\"}}"
+        ),
+    );
+    assert!(cart.contains("commands.summon.success"), "{cart}");
+
+    let _ = plan.take_admin_notices();
+    for _ in 0..6 {
+        plan.tick_once();
+        if plan.score("Marker", "obj").unwrap_or(0) >= 1 {
+            break;
+        }
+    }
+    let block = plan.block_name_at([x, y, z]);
+    assert!(
+        plan.score("Marker", "obj").unwrap_or(0) >= 1,
+        "вагонетка не выполнила команду, блок {block:?}"
+    );
+    let told = plan.take_admin_notices();
+    assert!(
+        told.iter()
+            .any(|(id, text)| *id == ada && text.contains("chat.type.admin") && text.contains('@')),
+        "{told:?}"
+    );
+    assert!(
+        told.iter()
+            .any(|(id, text)| id.is_nil() && text.contains("chat.type.admin")),
+        "командный блок не сервер, успех пишется в лог: {told:?}"
+    );
+
+    assert!(run(&plan, "gamerule command_block_output false").contains("commands.gamerule.set"));
+    let _ = plan.take_admin_notices();
+    for _ in 0..8 {
+        plan.tick_once();
+    }
+    let score = plan.score("Marker", "obj").unwrap_or(0);
+    assert!(score > 1, "правило не останавливает команду, счёт {score}");
+    assert!(
+        plan.take_admin_notices().is_empty(),
+        "выключенный command_block_output молчит"
+    );
+
+    assert!(run(&plan, "gamerule command_block_output true").contains("commands.gamerule.set"));
+    assert!(run(&plan, "gamerule send_command_feedback false").contains("commands.gamerule.set"));
+    let before = score;
+    let _ = plan.take_admin_notices();
+    for _ in 0..8 {
+        plan.tick_once();
+    }
+    assert!(plan.score("Marker", "obj").unwrap_or(0) > before);
+    let quiet = plan.take_admin_notices();
+    assert!(
+        quiet.iter().all(|(id, _)| id.is_nil()),
+        "без send_command_feedback оператору не пишут: {quiet:?}"
+    );
+    assert!(
+        quiet
+            .iter()
+            .any(|(id, text)| id.is_nil() && text.contains("chat.type.admin")),
+        "лог остаётся: {quiet:?}"
+    );
+}
+
+#[test]
 fn command_success_is_told_to_other_operators() {
     let plan = world!();
     let ada = chunkwake_net::Uuid::from_u128(11);
