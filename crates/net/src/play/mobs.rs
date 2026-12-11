@@ -33,12 +33,14 @@ fn spider_jockey(roll: u32) -> bool {
 
 /// `Mob.getEquipmentSlotForItem`: слот для поднятого предмета.
 fn pickup_slot(equip: Option<&str>, attack: f32) -> Option<usize> {
+    // Индексы — позиции `EQUIPMENT_SLOTS`, а не сетевые id: 0 mainhand,
+    // 1 offhand, 2 feet, 3 legs, 4 chest, 5 head.
     match equip {
-        Some("head") => Some(4),
-        Some("chest") => Some(3),
-        Some("legs") => Some(2),
-        Some("feet") => Some(1),
-        Some("offhand") => Some(5),
+        Some("head") => Some(5),
+        Some("chest") => Some(4),
+        Some("legs") => Some(3),
+        Some("feet") => Some(2),
+        Some("offhand") => Some(1),
         Some("mainhand") => Some(0),
         _ if attack > 1.0 => Some(0),
         _ => None,
@@ -4842,6 +4844,24 @@ impl PlayPlan {
         self.sculk_catalyst_death(m.pos, charge);
     }
 
+    /// `Creeper.readAdditionalSaveData`: только `powered`, `Fuse`,
+    /// `ExplosionRadius` и `ignited`; отсутствующие ключи не сбрасывают поля
+    /// (`/data merge`).
+    fn creeper_from_nbt(m: &mut Mob, c: &Compound) {
+        if let Some(Tag::Byte(b)) = c.get("powered") {
+            m.powered = *b != 0;
+        }
+        if let Some(Tag::Short(f)) = c.get("Fuse") {
+            m.max_swell = i32::from(*f);
+        }
+        if let Some(Tag::Byte(r)) = c.get("ExplosionRadius") {
+            m.explosion_radius = i32::from(*r);
+        }
+        if let Some(Tag::Byte(b)) = c.get("ignited") {
+            m.ignited = *b != 0;
+        }
+    }
+
     /// Поля мобов из NBT: `/summon <entity> <pos> <nbt>` и
     /// `/data merge entity`. Повторяет `LivingEntity.readAdditionalSaveData`
     /// и `Mob.readAdditionalSaveData`: `Pos`/`Rotation` применяет вызывающий.
@@ -5281,6 +5301,9 @@ impl PlayPlan {
                     _ => {}
                 }
             }
+        }
+        if m.species == Species::Creeper {
+            Self::creeper_from_nbt(m, nbt);
         }
         changed
     }
@@ -10116,14 +10139,7 @@ pub(super) fn mob_from_nbt(
         }
     }
     if species == Species::Creeper {
-        m.powered = byte("powered").is_some_and(|b| b != 0);
-        if let Some(Tag::Short(f)) = c.get("Fuse") {
-            m.max_swell = i32::from(*f);
-        }
-        if let Some(r) = byte("ExplosionRadius") {
-            m.explosion_radius = i32::from(r);
-        }
-        m.ignited = byte("ignited").is_some_and(|b| b != 0);
+        PlayPlan::creeper_from_nbt(&mut m, c);
     }
     if matches!(
         species,
@@ -12865,15 +12881,18 @@ mod tests {
 
     #[test]
     fn zombie_pickup_slots_and_comparison() {
-        assert_eq!(pickup_slot(Some("head"), 0.0), Some(4));
-        assert_eq!(pickup_slot(Some("feet"), 0.0), Some(1));
+        assert_eq!(pickup_slot(Some("head"), 0.0), Some(5));
+        assert_eq!(pickup_slot(Some("chest"), 0.0), Some(4));
+        assert_eq!(pickup_slot(Some("legs"), 0.0), Some(3));
+        assert_eq!(pickup_slot(Some("feet"), 0.0), Some(2));
+        assert_eq!(pickup_slot(Some("offhand"), 0.0), Some(1));
         assert_eq!(pickup_slot(Some("mainhand"), 0.0), Some(0));
         assert_eq!(pickup_slot(None, 4.0), Some(0));
         assert_eq!(pickup_slot(None, 1.0), None);
         assert!(!pickup_better(0, (4.0, 0.0, 0.0), Some((5.0, 0.0, 0.0))));
         assert!(pickup_better(0, (6.0, 0.0, 0.0), Some((5.0, 0.0, 0.0))));
-        assert!(pickup_better(4, (0.0, 2.0, 0.0), Some((0.0, 1.0, 0.0))));
-        assert!(!pickup_better(4, (0.0, 1.0, 0.0), Some((0.0, 2.0, 0.0))));
+        assert!(pickup_better(5, (0.0, 2.0, 0.0), Some((0.0, 1.0, 0.0))));
+        assert!(!pickup_better(5, (0.0, 1.0, 0.0), Some((0.0, 2.0, 0.0))));
     }
 
     #[test]
@@ -13797,6 +13816,31 @@ mod tests {
         )
         .unwrap();
         assert!(back.can_break_doors);
+    }
+
+    /// `Creeper.readAdditionalSaveData` для `/summon`/`/data merge`:
+    /// `powered`, `Fuse`, `ExplosionRadius`, `ignited`; отсутствующие ключи
+    /// не сбрасывают поля.
+    #[test]
+    fn creeper_nbt_applies_powered_fuse_and_ignition() {
+        let mut m = Mob::new(Species::Creeper, [0.5, 64.0, 0.5], 3);
+        let mut c = Compound::new();
+        c.insert("powered".into(), Tag::Byte(1));
+        c.insert("Fuse".into(), Tag::Short(80));
+        c.insert("ExplosionRadius".into(), Tag::Byte(5));
+        c.insert("ignited".into(), Tag::Byte(1));
+        PlayPlan::creeper_from_nbt(&mut m, &c);
+        assert!(m.powered);
+        assert_eq!(m.max_swell, 80);
+        assert_eq!(m.explosion_radius, 5);
+        assert!(m.ignited);
+
+        let mut merge = Compound::new();
+        merge.insert("ignited".into(), Tag::Byte(0));
+        PlayPlan::creeper_from_nbt(&mut m, &merge);
+        assert!(!m.ignited);
+        assert!(m.powered, "absent keys keep the current value");
+        assert_eq!(m.max_swell, 80);
     }
 
     #[test]
