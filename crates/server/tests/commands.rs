@@ -3645,6 +3645,80 @@ fn fetchprofile_resolves_a_player_and_rejects_a_mob() {
     assert!(cow.contains("commands.fetchprofile.no_profile"), "{cow}");
 }
 
+#[test]
+fn gametest_creates_and_clears_a_marker() {
+    let plan = world!();
+    let spawn = plan.spawn_point();
+    let at = [
+        spawn[0].floor() as i32,
+        spawn[1].floor() as i32,
+        spawn[2].floor() as i32,
+    ];
+
+    let huge = run(&plan, "test create minecraft:huge 49");
+    assert!(huge.contains("commands.test.error.too_large"), "{huge}");
+    assert_ne!(
+        plan.block_name_at(at).as_deref(),
+        Some("minecraft:test_instance_block")
+    );
+
+    let missing = run(&plan, "test pos");
+    assert!(
+        missing.contains("commands.test.error.no_test_containing_pos"),
+        "{missing}"
+    );
+    let reset = run(&plan, "test resetthese");
+    assert!(
+        reset.contains("commands.test.reset.error.no_tests"),
+        "{reset}"
+    );
+    let none = run(&plan, "test run minecraft:nope");
+    assert!(
+        none.contains("commands.test.error.no_test_instances")
+            || none.contains("commands.test.error.non_existant_test"),
+        "{none}"
+    );
+
+    let created = run(&plan, "test create minecraft:demo");
+    assert!(
+        created.contains("commands.test.create.success"),
+        "{created}"
+    );
+    assert_eq!(
+        plan.block_name_at(at).as_deref(),
+        Some("minecraft:test_instance_block")
+    );
+
+    let found = run(&plan, "test locate minecraft:demo");
+    assert!(
+        found.contains("commands.test.locate.found") || found.contains("commands.test.locate.done"),
+        "{found}"
+    );
+    let missing_id = run(&plan, "test locate minecraft:nope");
+    assert!(
+        missing_id.contains("commands.test.error.non_existant_test"),
+        "{missing_id}"
+    );
+    let rel = run(&plan, "test pos");
+    assert!(rel.contains("commands.test.relative_position"), "{rel}");
+
+    let cleared = run(&plan, "test clearall");
+    assert!(cleared.contains("commands.test.clear.success"), "{cleared}");
+    assert!(
+        cleared.split_whitespace().any(|word| word == "1"),
+        "{cleared}"
+    );
+    assert_ne!(
+        plan.block_name_at(at).as_deref(),
+        Some("minecraft:test_instance_block")
+    );
+    let again = run(&plan, "test clearall");
+    assert!(
+        again.contains("commands.test.clear.error.no_tests"),
+        "{again}"
+    );
+}
+
 fn raw(plan: &PlayPlan, line: &str) -> String {
     let source = Source::console();
     match commands::execute(plan, &source, line) {

@@ -1229,6 +1229,8 @@ pub(super) fn command_result(outcome: &Outcome) -> i32 {
                 | "commands.fillbiome.success.count"
                 | "commands.execute.conditional.pass_count"
                 | "commands.execute.conditional.fail_count"
+                | "commands.test.clear.success"
+                | "commands.test.reset.success"
         )
     {
         return value

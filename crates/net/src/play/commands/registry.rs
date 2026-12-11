@@ -11,7 +11,7 @@ use super::dispatch::{Handler, Spec};
 use super::{
     admin, advancement, attribute, chat, compute, data, datapack, dialog, entity, execute, extra,
     fetchprofile, function, item_cmd, living, loot_cmd, meta, particle, place_cmd, recipe, ret,
-    schedule, scoreboard, team as team_cmd, waypoint, world,
+    schedule, scoreboard, team as team_cmd, test_cmd, waypoint, world,
 };
 use chunkwake_protocol::text::Parser;
 use std::sync::OnceLock;
@@ -263,6 +263,7 @@ pub fn commands() -> Vec<Spec> {
     out.extend(loot_cmd::specs());
     out.extend(place_cmd::specs());
     out.extend(fetchprofile::specs());
+    out.extend(test_cmd::specs());
     out.extend(advancement::specs());
     out.extend(recipe::specs());
     out.extend(function::specs());

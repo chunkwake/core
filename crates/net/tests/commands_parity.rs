@@ -80,7 +80,7 @@ fn our_roots() -> Vec<String> {
 const EXTENSIONS: &[&str] = &["top", "tps", "mspt"];
 
 /// Команды ванили, которых у нас пока нет: этап C и позже.
-const NOT_YET: &[&str] = &["datapack", "jfr", "test"];
+const NOT_YET: &[&str] = &["datapack", "jfr"];
 
 #[test]
 fn parity_with_vanilla_tree() {
@@ -566,6 +566,7 @@ fn nodes_match_vanilla_shape() {
         "item",
         "loot",
         "place",
+        "test",
     ] {
         let Some(spec) = tree.spec(name) else {
             diffs.push(format!("{name}: не объявлена"));

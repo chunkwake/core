@@ -45,6 +45,7 @@ pub mod selector;
 pub mod snbt;
 pub mod state;
 pub mod team;
+pub mod test_cmd;
 pub mod waypoint;
 pub mod world;
 
