@@ -3021,6 +3021,52 @@ fn item_modify_applies_a_loot_function_in_place() {
 }
 
 #[test]
+fn item_modify_sets_stored_components() {
+    let Some((plan, _dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    let ada = chunkwake_net::Uuid::from_u128(121);
+    plan.present_player(ada, "Ada");
+    assert!(run(&plan, "give Ada minecraft:leather_helmet").contains("commands.give.success"));
+
+    let modified = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_components",components:{"minecraft:unbreakable":{},"minecraft:dyed_color":255,"minecraft:item_model":"minecraft:diamond","minecraft:enchantment_glint_override":true,"minecraft:repair_cost":4,"minecraft:custom_model_data":{"floats":[7]},"minecraft:tooltip_display":{"hide_tooltip":true,"hidden_components":[]},"minecraft:map_id":3,"minecraft:attribute_modifiers":{"modifiers":[{"type":"minecraft:attack_damage","id":"minecraft:bonus","amount":1.5,"operation":"add_value","slot":"mainhand"}]},"minecraft:potion_contents":{"custom_color":99},"minecraft:fireworks":{"flight_duration":2,"explosions":[{"shape":"star","colors":[1],"fade_colors":[],"has_trail":true,"has_twinkle":false}]}}}"#,
+    );
+    assert!(
+        modified.contains("commands.item.entity.modify.success.single"),
+        "{modified}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    for needle in [
+        "\"unbreakable\":true",
+        "\"dyed_color\":255",
+        "minecraft:diamond",
+        "\"glint_override\":true",
+        "\"repair_cost\":4",
+        "\"custom_model_data\":7",
+        "\"hide_tooltip\":true",
+        "\"map_id\":3",
+        "minecraft:attack_damage",
+        "minecraft:bonus",
+        "\"potion_color\":99",
+        "\"flight\":2",
+    ] {
+        assert!(state.contains(needle), "нет {needle} в {state}");
+    }
+
+    let potion = run(
+        &plan,
+        r#"give Ada minecraft:potion[potion_contents={potion:"minecraft:water",custom_color:1234}]"#,
+    );
+    assert!(potion.contains("commands.give.success"), "{potion}");
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("minecraft:water"), "{state}");
+    assert!(state.contains("\"potion_color\":1234"), "{state}");
+}
+
+#[test]
 fn loot_command_context_gates_commands_and_item_functions() {
     let Some((plan, dir)) = world_at() else {
         eprintln!("нет данных мира: сквозные тесты команд пропущены");

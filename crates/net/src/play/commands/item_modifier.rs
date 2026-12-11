@@ -897,14 +897,25 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         "stored_enchantments" => extra.stored.clear(),
         "custom_data" => extra.custom_data = None,
         "unbreakable" => extra.unbreakable = false,
-        "hide_tooltip" => extra.hide_tooltip = false,
         "enchantment_glint_override" => extra.glint_override = None,
         "repair_cost" => extra.repair_cost = 0,
         "rarity" => extra.rarity = None,
         "dyed_color" => extra.dyed_color = None,
         "item_model" => extra.item_model = None,
         "tooltip_style" => extra.tooltip_style = None,
+        "tooltip_display" | "hide_tooltip" => extra.hide_tooltip = false,
         "custom_model_data" => extra.custom_model_data = None,
+        "attribute_modifiers" => extra.attribute_modifiers.clear(),
+        "potion_contents" => {
+            extra.potion = None;
+            extra.potion_color = None;
+            extra.potion_effects.clear();
+        }
+        "fireworks" => extra.fireworks = None,
+        "suspicious_stew_effects" => extra.suspicious.clear(),
+        "map_id" => extra.map_id = None,
+        "trim" => extra.trim = None,
+        "instrument" => extra.instrument = None,
         other => {
             return Err(ModifierError::Message(format!(
                 "unsupported component {other}"

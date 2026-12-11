@@ -11,9 +11,23 @@ pub struct ParsedItem {
     pub extra: u32,
     /// `Some` — в аргументе был `minecraft:damage`. `None` — износ не фильтруем.
     pub damage: Option<i32>,
-    /// Зелье из `potion_contents` (`"minecraft:water"` или `{potion:…}`):
-    /// реестра зелий здесь нет, сырой компонент собирает вызывающий.
+    /// Зелье из `potion_contents` (`"minecraft:water"` или `{potion:…}`).
+    /// Если реестр уже знает id, он лежит в [`Extra::potion`]; иначе вызывающий
+    /// собирает сырой патч.
     pub potion: Option<String>,
+}
+
+impl ParsedItem {
+    /// Не затирать уже разобранное зелье сырым патчем: в нём нет цвета и эффектов.
+    pub fn extra_for_potion(&self, resolve: impl FnOnce(&str) -> Option<u32>) -> u32 {
+        if components::get(self.extra).potion.is_some() {
+            return self.extra;
+        }
+        self.potion
+            .as_deref()
+            .and_then(resolve)
+            .unwrap_or(self.extra)
+    }
 }
 
 /// `minecraft:stone[minecraft:custom_name="Hi"]` → id и интернированные компоненты.
@@ -302,6 +316,139 @@ fn apply_one(extra: &mut Extra, damage: &mut Option<i32>, key: &str, value: Tag)
             }
             true
         }
+        "unbreakable" => {
+            extra.unbreakable = match &value {
+                Tag::Compound(_) => true,
+                other => snbt::number(other).is_some_and(|n| n != 0.0),
+            };
+            matches!(value, Tag::Compound(_)) || snbt::number(&value).is_some()
+        }
+        "dyed_color" | "map_id" => {
+            let Some(n) = snbt::number(&value) else {
+                return false;
+            };
+            let n = n as i32;
+            if bare(key) == "map_id" {
+                extra.map_id = Some(n);
+            } else {
+                extra.dyed_color = Some(n);
+            }
+            true
+        }
+        "repair_cost" => {
+            let Some(n) = snbt::number(&value) else {
+                return false;
+            };
+            extra.repair_cost = n.max(0.0) as i32;
+            true
+        }
+        "item_model" | "tooltip_style" | "instrument" => {
+            let Some(name) = value.as_str() else {
+                return false;
+            };
+            let name = resource(name);
+            match bare(key) {
+                "item_model" => extra.item_model = Some(name),
+                "tooltip_style" => extra.tooltip_style = Some(name),
+                _ => {
+                    let Some(id) = components::instrument_id(&name) else {
+                        return false;
+                    };
+                    extra.instrument = Some(id);
+                }
+            }
+            true
+        }
+        "enchantment_glint_override" => {
+            let Some(n) = snbt::number(&value) else {
+                return false;
+            };
+            extra.glint_override = Some(n != 0.0);
+            true
+        }
+        "tooltip_display" | "hide_tooltip" => {
+            if bare(key) == "hide_tooltip" {
+                let Some(n) = snbt::number(&value) else {
+                    return false;
+                };
+                extra.hide_tooltip = n != 0.0;
+                return true;
+            }
+            let Some(map) = value.as_compound() else {
+                return false;
+            };
+            if map
+                .get("hidden_components")
+                .and_then(Tag::as_list)
+                .is_some_and(|list| !list.is_empty())
+            {
+                return false;
+            }
+            if map.get("hidden_components").is_some()
+                && map
+                    .get("hidden_components")
+                    .and_then(Tag::as_list)
+                    .is_none()
+            {
+                return false;
+            }
+            extra.hide_tooltip = map
+                .get("hide_tooltip")
+                .and_then(snbt::number)
+                .is_some_and(|n| n != 0.0);
+            true
+        }
+        "custom_model_data" => match &value {
+            Tag::Compound(map) => {
+                let Some(floats) = map.get("floats").and_then(Tag::as_list) else {
+                    return false;
+                };
+                extra.custom_model_data = floats.first().and_then(snbt::number).map(|n| n as i32);
+                true
+            }
+            other => {
+                let Some(n) = snbt::number(other) else {
+                    return false;
+                };
+                extra.custom_model_data = Some(n as i32);
+                true
+            }
+        },
+        "attribute_modifiers" => {
+            let Some(mods) = modifiers_of(&value) else {
+                return false;
+            };
+            extra.attribute_modifiers = mods;
+            true
+        }
+        "potion_contents" => apply_potion(extra, &value),
+        "suspicious_stew_effects" => {
+            let Some(list) = value.as_list() else {
+                return false;
+            };
+            extra.suspicious = effect_list(list, true);
+            true
+        }
+        "fireworks" => {
+            let Some(map) = value.as_compound() else {
+                return false;
+            };
+            extra.fireworks = Some(fireworks_of(map));
+            true
+        }
+        "trim" => {
+            let Some(map) = value.as_compound() else {
+                return false;
+            };
+            let Some(ids) = components::trim_ids(
+                map.get("material").and_then(Tag::as_str).unwrap_or(""),
+                map.get("pattern").and_then(Tag::as_str).unwrap_or(""),
+            ) else {
+                return false;
+            };
+            extra.trim = Some(ids);
+            true
+        }
         _ => false,
     }
 }
@@ -312,6 +459,172 @@ fn bare(key: &str) -> &str {
 
 fn text_of(tag: &Tag) -> String {
     crate::stack_nbt::tag_to_json(tag).to_string()
+}
+
+fn resource(name: &str) -> String {
+    if name.is_empty() || name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("minecraft:{name}")
+    }
+}
+
+fn modifiers_of(tag: &Tag) -> Option<Vec<components::AttributeModifier>> {
+    let list = tag.as_list().or_else(|| {
+        tag.as_compound()
+            .and_then(|map| map.get("modifiers"))
+            .and_then(Tag::as_list)
+    })?;
+    Some(
+        list.iter()
+            .filter_map(Tag::as_compound)
+            .filter_map(|map| {
+                let attribute = map.get("type").or_else(|| map.get("attribute"))?.as_str()?;
+                let amount = map.get("amount").and_then(snbt::number)?;
+                Some(components::AttributeModifier {
+                    attribute: resource(attribute),
+                    id: map
+                        .get("id")
+                        .and_then(Tag::as_str)
+                        .map(resource)
+                        .unwrap_or_default(),
+                    amount_bits: amount.to_bits(),
+                    operation: map
+                        .get("operation")
+                        .and_then(Tag::as_str)
+                        .unwrap_or("add_value")
+                        .to_owned(),
+                    slot: map.get("slot").and_then(Tag::as_str).map(str::to_owned),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn apply_potion(extra: &mut Extra, value: &Tag) -> bool {
+    match value {
+        Tag::String(name) => {
+            let name = resource(name);
+            if let Some(id) = components::potion_id(&name) {
+                extra.potion = Some(id);
+            }
+            true
+        }
+        Tag::Compound(map) => {
+            if let Some(name) = map.get("potion").and_then(Tag::as_str) {
+                let name = resource(name);
+                if let Some(id) = components::potion_id(&name) {
+                    extra.potion = Some(id);
+                }
+            }
+            if let Some(color) = map.get("custom_color").and_then(snbt::number) {
+                extra.potion_color = Some(color as i32);
+            }
+            if let Some(list) = map.get("custom_effects").and_then(Tag::as_list) {
+                extra.potion_effects = effect_list(list, false);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// `stew` — `suspicious_stew_effects`: длительность по умолчанию 160, без усилителя.
+fn effect_list(list: &[Tag], stew: bool) -> Vec<components::PotionEffect> {
+    list.iter()
+        .filter_map(Tag::as_compound)
+        .filter_map(|map| {
+            let name = resource(map.get("id").and_then(Tag::as_str)?);
+            Some(components::PotionEffect {
+                effect: components::effect_id(&name)?,
+                amplifier: if stew {
+                    0
+                } else {
+                    map.get("amplifier").and_then(snbt::number).unwrap_or(0.0) as i32
+                },
+                duration: map
+                    .get("duration")
+                    .and_then(snbt::number)
+                    .unwrap_or(if stew { 160.0 } else { 0.0 }) as i32,
+                ambient: !stew
+                    && map
+                        .get("ambient")
+                        .and_then(snbt::number)
+                        .is_some_and(|n| n != 0.0),
+                show_particles: if stew {
+                    true
+                } else {
+                    map.get("show_particles")
+                        .and_then(snbt::number)
+                        .is_some_and(|n| n != 0.0)
+                },
+                show_icon: if stew {
+                    true
+                } else {
+                    map.get("show_icon")
+                        .and_then(snbt::number)
+                        .is_some_and(|n| n != 0.0)
+                },
+            })
+        })
+        .collect()
+}
+
+fn fireworks_of(map: &chunkwake_world::nbt::Compound) -> components::Fireworks {
+    components::Fireworks {
+        flight: map
+            .get("flight_duration")
+            .and_then(snbt::number)
+            .unwrap_or(0.0) as i32,
+        explosions: map
+            .get("explosions")
+            .and_then(Tag::as_list)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Tag::as_compound)
+                    .map(|ex| components::Explosion {
+                        shape: ex
+                            .get("shape")
+                            .and_then(Tag::as_str)
+                            .and_then(firework_shape)
+                            .unwrap_or(0),
+                        colors: int_list(ex.get("colors")),
+                        fade: int_list(ex.get("fade_colors")),
+                        trail: ex
+                            .get("has_trail")
+                            .and_then(snbt::number)
+                            .is_some_and(|n| n != 0.0),
+                        twinkle: ex
+                            .get("has_twinkle")
+                            .and_then(snbt::number)
+                            .is_some_and(|n| n != 0.0),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+fn firework_shape(name: &str) -> Option<u8> {
+    Some(match name {
+        "small_ball" => 0,
+        "large_ball" => 1,
+        "star" => 2,
+        "creeper" => 3,
+        "burst" => 4,
+        _ => return None,
+    })
+}
+
+fn int_list(tag: Option<&Tag>) -> Vec<i32> {
+    tag.and_then(Tag::as_list)
+        .map(|list| {
+            list.iter()
+                .filter_map(snbt::number)
+                .map(|n| n as i32)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn levels_of(tag: &Tag) -> Vec<(i32, i32)> {
@@ -395,7 +708,7 @@ mod tests {
     fn reads_name_damage_and_keeps_the_rest() {
         let ids = HashMap::from([("minecraft:stone".into(), 1)]);
         let parsed = parse_item(
-            r#"minecraft:stone[minecraft:custom_name="Ada",minecraft:damage=3,minecraft:potion_contents={}]"#,
+            r#"minecraft:stone[minecraft:custom_name="Ada",minecraft:damage=3,minecraft:food={}]"#,
             &ids,
         )
         .unwrap();
@@ -403,7 +716,7 @@ mod tests {
         assert_eq!(parsed.damage, Some(3));
         let extra = components::get(parsed.extra);
         assert!(extra.custom_name.as_deref().unwrap().contains("Ada"));
-        assert!(extra.rest.as_deref().unwrap().contains("potion_contents"));
+        assert!(extra.rest.as_deref().unwrap().contains("food"));
         assert_eq!(parsed.potion, None);
     }
 
@@ -417,5 +730,42 @@ mod tests {
             let parsed = parse_item(token, &ids).unwrap();
             assert_eq!(parsed.potion.as_deref(), Some("minecraft:water"), "{token}");
         }
+    }
+
+    #[test]
+    fn reads_components_the_stack_already_stores() {
+        let ids = HashMap::from([("minecraft:stone".into(), 1)]);
+        let parsed = parse_item(
+            r#"minecraft:stone[unbreakable={},dyed_color=255,item_model="diamond",tooltip_style="x:style",enchantment_glint_override=1b,repair_cost=4,tooltip_display={hide_tooltip:1b,hidden_components:[]},custom_model_data={floats:[7f]},map_id=3,attribute_modifiers={modifiers:[{type:"attack_damage",id:"bonus",amount:1.5d,operation:"add_value",slot:"mainhand"}]},potion_contents={custom_color:99},fireworks={flight_duration:2b,explosions:[{shape:"star",colors:[1],fade_colors:[],has_trail:1b,has_twinkle:0b}]}]"#,
+            &ids,
+        )
+        .unwrap();
+        let extra = components::get(parsed.extra);
+        assert!(extra.unbreakable);
+        assert_eq!(extra.dyed_color, Some(255));
+        assert_eq!(extra.item_model.as_deref(), Some("minecraft:diamond"));
+        assert_eq!(extra.tooltip_style.as_deref(), Some("x:style"));
+        assert_eq!(extra.glint_override, Some(true));
+        assert_eq!(extra.repair_cost, 4);
+        assert!(extra.hide_tooltip);
+        assert_eq!(extra.custom_model_data, Some(7));
+        assert_eq!(extra.map_id, Some(3));
+        assert_eq!(extra.attribute_modifiers.len(), 1);
+        assert_eq!(
+            extra.attribute_modifiers[0].attribute,
+            "minecraft:attack_damage"
+        );
+        assert_eq!(
+            f64::from_bits(extra.attribute_modifiers[0].amount_bits),
+            1.5
+        );
+        assert_eq!(extra.potion_color, Some(99));
+        assert!(extra.rest.is_none());
+        let fw = extra.fireworks.as_ref().unwrap();
+        assert_eq!(fw.flight, 2);
+        assert_eq!(fw.explosions.len(), 1);
+        assert_eq!(fw.explosions[0].shape, 2);
+        assert!(fw.explosions[0].trail);
+        assert_eq!(parsed.potion, None);
     }
 }

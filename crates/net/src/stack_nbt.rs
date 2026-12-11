@@ -905,6 +905,9 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if let Some(sound) = &e.note_block_sound {
         j.insert("note_block_sound".into(), Value::from(sound.clone()));
     }
+    if let Some(color) = e.dyed_color {
+        j.insert("dyed_color".into(), color.into());
+    }
     if let Some(rarity) = e.rarity
         && let Some(name) = components::RARITY_NAMES.get(rarity as usize)
     {
@@ -1140,6 +1143,10 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
             .get("note_block_sound")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        e.dyed_color = j
+            .get("dyed_color")
+            .and_then(Value::as_i64)
+            .map(|v| v as i32);
         e.rarity = j
             .get("rarity")
             .and_then(Value::as_str)

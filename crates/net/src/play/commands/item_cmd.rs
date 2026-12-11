@@ -161,11 +161,7 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
         },
         None => 1,
     };
-    let extra = parsed
-        .potion
-        .as_deref()
-        .and_then(|p| ctx.plan.with_potion(parsed.id, parsed.extra, p))
-        .unwrap_or(parsed.extra);
+    let extra = parsed.extra_for_potion(|p| ctx.plan.with_potion(parsed.id, parsed.extra, p));
     let stack = Stack {
         item: parsed.id,
         count,
@@ -283,11 +279,7 @@ fn replace_block(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome 
         },
         None => 1,
     };
-    let extra = parsed
-        .potion
-        .as_deref()
-        .and_then(|p| ctx.plan.with_potion(parsed.id, parsed.extra, p))
-        .unwrap_or(parsed.extra);
+    let extra = parsed.extra_for_potion(|p| ctx.plan.with_potion(parsed.id, parsed.extra, p));
     let stack = Stack {
         item: parsed.id,
         count,
@@ -544,11 +536,8 @@ fn read_stack(
         },
         None => 1,
     };
-    let extra = parsed
-        .potion
-        .as_deref()
-        .and_then(|potion| ctx.plan.with_potion(parsed.id, parsed.extra, potion))
-        .unwrap_or(parsed.extra);
+    let extra =
+        parsed.extra_for_potion(|potion| ctx.plan.with_potion(parsed.id, parsed.extra, potion));
     let stack = Stack {
         item: parsed.id,
         count,
