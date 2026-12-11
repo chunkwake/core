@@ -5333,6 +5333,16 @@ impl PlayPlan {
         if m.species == Species::Creeper {
             Self::creeper_from_nbt(m, nbt);
         }
+        if m.species == Species::Enderman
+            && let Some(Tag::Compound(state)) = nbt.get("carriedBlockState")
+            && let Some(Tag::String(name)) = state.get("Name")
+        {
+            m.carried_block = self
+                .survival
+                .block_defaults
+                .get(name)
+                .map(|state| *state as i32);
+        }
         changed
     }
 
@@ -9413,6 +9423,15 @@ pub(super) fn mob_to_nbt(
     effects: &std::collections::HashMap<String, i32>,
     item_names: &[String],
 ) -> Compound {
+    mob_to_nbt_with_blocks(m, effects, item_names, &[])
+}
+
+pub(super) fn mob_to_nbt_with_blocks(
+    m: &Mob,
+    effects: &std::collections::HashMap<String, i32>,
+    item_names: &[String],
+    block_names: &[String],
+) -> Compound {
     let mut c = Compound::new();
     let u = m.uuid;
     c.insert("id".into(), Tag::String(m.species.name().to_owned()));
@@ -9835,14 +9854,37 @@ pub(super) fn mob_to_nbt(
     if let Some(tag) = drop_chances_to_nbt(m) {
         c.insert("drop_chances".into(), tag);
     }
+    // `Enderman.addAdditionalSaveData`: `carriedBlockState` как
+    // `{Name: "minecraft:..."}`; Properties не пишем — состояние берём
+    // из палитры (у holdable-блоков нет значимых свойств).
+    if m.species == Species::Enderman
+        && let Some(state) = m.carried_block
+    {
+        let name = block_names
+            .get(state as usize)
+            .map_or("minecraft:air", String::as_str);
+        let mut state_nbt = Compound::new();
+        state_nbt.insert("Name".into(), Tag::String(name.to_owned()));
+        c.insert("carriedBlockState".into(), Tag::Compound(state_nbt));
+    }
     c
 }
 
 /// Обратно из NBT; чужие виды — `None`.
+#[cfg(test)]
 pub(super) fn mob_from_nbt(
     c: &Compound,
     effects: &std::collections::HashMap<String, i32>,
     items: &std::collections::HashMap<String, i32>,
+) -> Option<Mob> {
+    mob_from_nbt_with_blocks(c, effects, items, &std::collections::HashMap::new())
+}
+
+pub(super) fn mob_from_nbt_with_blocks(
+    c: &Compound,
+    effects: &std::collections::HashMap<String, i32>,
+    items: &std::collections::HashMap<String, i32>,
+    blocks: &std::collections::HashMap<String, u32>,
 ) -> Option<Mob> {
     let Some(Tag::String(id)) = c.get("id") else {
         return None;
@@ -10246,6 +10288,13 @@ pub(super) fn mob_from_nbt(
             });
         }
     }
+    // `Enderman.readAdditionalSaveData`.
+    if species == Species::Enderman
+        && let Some(Tag::Compound(state)) = c.get("carriedBlockState")
+        && let Some(Tag::String(name)) = state.get("Name")
+    {
+        m.carried_block = blocks.get(name).map(|state| *state as i32);
+    }
     equipment_from_nbt(&mut m, c, items);
     (m.health > 0.0).then_some(m)
 }
@@ -10281,8 +10330,12 @@ impl PlayPlan {
                     written.insert(pos);
                     continue;
                 }
-                let Some(m) = mob_from_nbt(c, &self.survival.effects, &self.survival.item_ids)
-                else {
+                let Some(m) = mob_from_nbt_with_blocks(
+                    c,
+                    &self.survival.effects,
+                    &self.survival.item_ids,
+                    &self.survival.block_defaults,
+                ) else {
                     continue;
                 };
                 if !known.insert(m.uuid) {
@@ -10490,7 +10543,12 @@ impl PlayPlan {
                 (e.mob.pos[0].floor() as i32) >> 4,
                 (e.mob.pos[2].floor() as i32) >> 4,
             );
-            let mut nbt = mob_to_nbt(&e.mob, &self.survival.effects, &self.item_names);
+            let mut nbt = mob_to_nbt_with_blocks(
+                &e.mob,
+                &self.survival.effects,
+                &self.item_names,
+                &self.survival.block_names,
+            );
             if !e.tags.is_empty() {
                 nbt.insert(
                     "Tags".into(),
@@ -13027,6 +13085,36 @@ mod tests {
                 .fields(Species::Enderman, Some(carrying))
                 .contains(&(16, play::Meta::OptBlockState(None)))
         );
+    }
+
+    /// `Enderman.addAdditionalSaveData`: `carriedBlockState` переживает
+    /// сохранение и загрузку через палитру блоков.
+    #[test]
+    fn enderman_carried_block_round_trips_nbt() {
+        let mut m = Mob::new(Species::Enderman, [0.5, 64.0, 0.5], 1);
+        m.carried_block = Some(2);
+        let names: Vec<String> = ["minecraft:air", "minecraft:dirt", "minecraft:grass_block"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let nbt = mob_to_nbt_with_blocks(&m, &std::collections::HashMap::new(), &[], &names);
+        let state = nbt
+            .get("carriedBlockState")
+            .and_then(Tag::as_compound)
+            .unwrap();
+        assert_eq!(
+            state.get("Name"),
+            Some(&Tag::String("minecraft:grass_block".into()))
+        );
+        let blocks = std::collections::HashMap::from([("minecraft:grass_block".to_owned(), 2u32)]);
+        let back = mob_from_nbt_with_blocks(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            &blocks,
+        )
+        .unwrap();
+        assert_eq!(back.carried_block, Some(2));
     }
 
     #[test]
