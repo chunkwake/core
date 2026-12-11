@@ -637,6 +637,19 @@ impl Effect {
         }
     }
 
+    /// `OminousBottleItem`: Bad Omen на 120000 тиков, уровень 0..=4, без частиц.
+    pub fn ominous_bottle(id: i32, amplifier: i32) -> Self {
+        Self {
+            id,
+            amplifier: amplifier.clamp(0, 4) as u8,
+            duration: 120_000,
+            ambient: false,
+            particles: false,
+            show_icon: true,
+            age: 0,
+        }
+    }
+
     /// Флаги пакета `update_mob_effect`: 1 — фон, 2 — частицы, 4 — значок.
     pub fn flags(&self) -> u8 {
         let mut f = 0;
@@ -1551,6 +1564,23 @@ mod tests {
     /// Время ломки в тиках, как у ванилы: прогресс копится до 1.
     fn ticks(p: f32) -> u32 {
         (1.0 / p).ceil() as u32
+    }
+
+    #[test]
+    fn ominous_bottle_effect_hides_particles() {
+        let omen = Effect::ominous_bottle(7, 2);
+        assert_eq!(
+            (
+                omen.id,
+                omen.amplifier,
+                omen.duration,
+                omen.particles,
+                omen.show_icon
+            ),
+            (7, 2, 120_000, false, true)
+        );
+        assert_eq!(Effect::ominous_bottle(7, 9).amplifier, 4);
+        assert_eq!(Effect::ominous_bottle(7, -3).amplifier, 0);
     }
 
     #[test]

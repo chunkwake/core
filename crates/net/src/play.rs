@@ -33150,8 +33150,8 @@ impl PlayPlan {
             }
             self.send_inventory(conn, &mut state.inv).await?;
         }
+        let mut list = Vec::new();
         if let Some(c) = contents {
-            let mut list = Vec::new();
             if let Some(id) = c.potion
                 && let Some(name) = self
                     .survival
@@ -33176,39 +33176,53 @@ impl PlayPlan {
                     age: 0,
                 });
             }
-            for e in list {
-                if !survival::will_apply(&state.vitals.effects, e, false) {
-                    continue;
-                }
-                let old = state.vitals.effect(e.id).copied();
-                let action = if old.is_some() { "CHANGED" } else { "ADDED" };
-                let name = self.effect_name(e.id).unwrap_or_default();
-                if self
-                    .potion_cancelled(
-                        me.entry.uuid,
-                        "POTION_DRINK",
-                        action,
-                        name,
-                        Some(&e),
-                        old.as_ref(),
-                    )
-                    .await
-                {
-                    continue;
-                }
-                self.grant_effect(
-                    conn,
-                    me,
-                    &mut state.vitals,
-                    &mut state.inv,
-                    &mut state.xp,
-                    takes_damage,
-                    e,
-                    false,
-                    false,
-                )
-                .await?;
+        }
+        if self.item_name(stack.item) == "minecraft:ominous_bottle"
+            && let Some(&id) = self.survival.effects.get("minecraft:bad_omen")
+        {
+            let amp = chunkwake_protocol::components::get(stack.extra)
+                .ominous_amplifier
+                .unwrap_or(0);
+            list.push(survival::Effect::ominous_bottle(id, amp));
+            self.player_sound(
+                me.entry.uuid,
+                "minecraft:item.ominous_bottle.dispose",
+                1.0,
+                1.0,
+            );
+        }
+        for e in list {
+            if !survival::will_apply(&state.vitals.effects, e, false) {
+                continue;
             }
+            let old = state.vitals.effect(e.id).copied();
+            let action = if old.is_some() { "CHANGED" } else { "ADDED" };
+            let name = self.effect_name(e.id).unwrap_or_default();
+            if self
+                .potion_cancelled(
+                    me.entry.uuid,
+                    "POTION_DRINK",
+                    action,
+                    name,
+                    Some(&e),
+                    old.as_ref(),
+                )
+                .await
+            {
+                continue;
+            }
+            self.grant_effect(
+                conn,
+                me,
+                &mut state.vitals,
+                &mut state.inv,
+                &mut state.xp,
+                takes_damage,
+                e,
+                false,
+                false,
+            )
+            .await?;
         }
         conn.send(&chunkwake_protocol::inventory::entity_event(
             self.ids.entity_event,

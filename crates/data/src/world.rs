@@ -230,7 +230,7 @@ pub struct Drink {
 pub struct ItemInfo {
     pub max_stack: u8,
     pub food: Option<Food>,
-    /// Питьё с `potion_contents` и без `food`.
+    /// Питьё без `food`: зелье (`potion_contents`) или зловещая бутылка.
     pub drink: Option<Drink>,
     /// Слот `minecraft:equippable`: `head`, `chest`, `legs`, `feet`, `offhand`…
     pub equip: Option<&'static str>,
@@ -573,6 +573,7 @@ pub fn load_items(root: &Path, items: &HashMap<String, i32>) -> Result<Vec<ItemI
         // Еды, зелий и копий немного: такие файлы разбираем целиком.
         if text.contains("\"minecraft:food\"")
             || text.contains("\"minecraft:potion_contents\"")
+            || text.contains("\"minecraft:ominous_bottle_amplifier\"")
             || text.contains("\"minecraft:equippable\"")
             || text.contains("\"minecraft:cooking_fuel\"")
             || text.contains("attack_damage")
@@ -816,9 +817,13 @@ fn parse_weapon(c: &serde_json::Value) -> Option<WeaponInfo> {
     })
 }
 
-/// Зелье: есть `potion_contents` и `consumable`, нет `food` (еда идёт своим путём).
+/// Питьё: `consumable` без `food`. Зелье несёт `potion_contents`, зловещая
+/// бутылка — `ominous_bottle_amplifier`. Молоко сюда не входит.
 fn parse_drink(c: &serde_json::Value, items: &HashMap<String, i32>) -> Option<Drink> {
-    if c.get("minecraft:food").is_some() || c.get("minecraft:potion_contents").is_none() {
+    if c.get("minecraft:food").is_some()
+        || (c.get("minecraft:potion_contents").is_none()
+            && c.get("minecraft:ominous_bottle_amplifier").is_none())
+    {
         return None;
     }
     let cons = c.get("minecraft:consumable")?;
@@ -1824,6 +1829,45 @@ mod loot_tests {
             "minecraft:potion_contents": {}
         });
         assert!(parse_drink(&food, &items).is_none());
+    }
+
+    #[test]
+    fn ominous_bottle_is_a_drink_and_milk_is_not() {
+        let items = HashMap::new();
+        let bottle = serde_json::json!({
+            "minecraft:consumable": {"animation": "drink"},
+            "minecraft:ominous_bottle_amplifier": 0
+        });
+        let d = parse_drink(&bottle, &items).unwrap();
+        assert_eq!((d.seconds, d.remainder), (1.6, -1));
+        let milk = serde_json::json!({
+            "minecraft:consumable": {
+                "animation": "drink",
+                "on_consume_effects": [{"type": "minecraft:clear_all_effects"}]
+            },
+            "minecraft:use_remainder": {"id": "minecraft:bucket"}
+        });
+        assert!(parse_drink(&milk, &items).is_none());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/release/generated/26.3");
+        let file = root.join("reports/minecraft/components/item/ominous_bottle.json");
+        if !file.is_file() {
+            return;
+        }
+        let named = HashMap::from([
+            ("minecraft:ominous_bottle".to_owned(), 1),
+            ("minecraft:potion".to_owned(), 2),
+            ("minecraft:milk_bucket".to_owned(), 3),
+            ("minecraft:honey_bottle".to_owned(), 4),
+            ("minecraft:glass_bottle".to_owned(), 5),
+        ]);
+        let loaded = load_items(&root, &named).expect("предметы");
+        let bottle = loaded[1].drink.expect("зловещая бутылка пьётся");
+        assert_eq!((bottle.seconds, bottle.remainder), (1.6, -1));
+        assert_eq!(loaded[2].drink.expect("зелье").remainder, 5);
+        assert!(loaded[3].drink.is_none(), "молоко не зелье");
+        assert!(loaded[4].drink.is_none());
+        assert!(loaded[4].food.is_some());
     }
 
     #[test]
