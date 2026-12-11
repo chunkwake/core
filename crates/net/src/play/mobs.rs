@@ -26,6 +26,11 @@ fn copy_conversion(old: &Mob, m: &mut Mob) {
     m.effects.clone_from(&old.effects);
 }
 
+/// `Spider.finalizeSpawn`: `nextInt(100) == 0` — скелет-наездник.
+fn spider_jockey(roll: u32) -> bool {
+    roll.is_multiple_of(100)
+}
+
 /// `Mob.burnUndead`: шлем в слоте головы теряет `wear` прочности.
 /// `None` — шлема нет или он не дамагабельный; `Some(broken)` — износ прошёл.
 fn wear_sun_helmet(m: &mut Mob, wear: i32, max: i32) -> Option<bool> {
@@ -1220,6 +1225,21 @@ impl PlayPlan {
         // Три пакета спавна — одной рассылкой: одно сжатие и одно
         // пробуждение получателей вместо трёх.
         self.hub.spawn_tracked(tracked, packets);
+        // `Spider.finalizeSpawn`: с шансом 1/100 сверху появляется скелет
+        // (`EntitySpawnReason.JOCKEY`) и сразу садится на паука.
+        if finalize
+            && matches!(species, Species::Spider | Species::CaveSpider)
+            && spider_jockey(rand::random())
+            && let Some(jockey) = self.spawn_mob(Species::Skeleton, pos, yaw, false, Some("JOCKEY"))
+        {
+            if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&jockey) {
+                e.vehicle = Some(id);
+            }
+            self.hub.send_about(
+                id,
+                play::set_passengers(self.ids.set_passengers, id, &[jockey]),
+            );
+        }
         Some(id)
     }
 
@@ -12575,6 +12595,14 @@ fn statue_facing(yaw: f32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spider_jockey_rolls_one_in_a_hundred() {
+        assert!(spider_jockey(0));
+        assert!(spider_jockey(100));
+        assert!(!spider_jockey(1));
+        assert!(!spider_jockey(99));
+    }
 
     #[test]
     fn sun_helmet_wears_and_breaks() {
