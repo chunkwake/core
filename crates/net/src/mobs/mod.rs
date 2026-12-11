@@ -2439,6 +2439,10 @@ pub struct Mob {
     pub no_ai: bool,
     /// Поводок (`Leashable`): держатель-сущность или узел на заборе.
     pub leash: Option<crate::leash::Leash>,
+    /// `Llama.caravanHead`: id сущности впереди (караван `LlamaFollowCaravanGoal`).
+    pub caravan_head: Option<i32>,
+    /// `Llama.caravanTail`: id сущности сзади.
+    pub caravan_tail: Option<i32>,
     /// `Entity.horizontalCollision` прошлого хода: условие `DoorInteractGoal`.
     pub horizontal_collision: bool,
     /// `TameableAnimal.isTame` (`Tame` в NBT); владелец - UUID игрока.
@@ -2840,6 +2844,8 @@ impl Mob {
             can_break_doors: false,
             no_ai: false,
             leash: None,
+            caravan_head: None,
+            caravan_tail: None,
             horizontal_collision: false,
             tamed: false,
             owner: None,
@@ -3178,6 +3184,9 @@ impl Mob {
             in_love: self.love > 0,
             panicking: self.panicking(),
             tamed: self.tamed,
+            leashed: self.leash.is_some(),
+            caravan_head: self.caravan_head,
+            caravan_tail: self.caravan_tail.is_some(),
         }
     }
 
@@ -6276,6 +6285,9 @@ mod tests {
             in_love: false,
             panicking: false,
             tamed: false,
+            leashed: false,
+            caravan_head: None,
+            caravan_tail: false,
         }];
         let senses = Senses {
             players: &[],

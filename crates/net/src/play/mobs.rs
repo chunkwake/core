@@ -8146,6 +8146,8 @@ impl PlayPlan {
                     self.mob_shoot(id, Uuid::from_u128(target), 1.0, true)
                 }
                 Out::LlamaSpit { target } => self.mob_llama_spit(id, Uuid::from_u128(target)),
+                Out::LlamaJoinCaravan { head } => self.llama_join_caravan(id, head),
+                Out::LlamaLeaveCaravan { head } => self.llama_leave_caravan(id, head),
                 // `LongDistancePatrolGoal.tick`: спутники лидера в 16 блоках
                 // (`getBoundingBox().inflate(16)`) получают его точку пути.
                 Out::PatrolTarget(to) => self.share_patrol_target(id, to),
@@ -11315,6 +11317,35 @@ impl PlayPlan {
             1.0,
             1.0,
         );
+    }
+
+    /// `Llama.joinCaravan`: у головы каравана появляется хвост, у ламы — голова.
+    fn llama_join_caravan(&self, id: i32, head: i32) {
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        if !mobs.contains_key(&id) || !mobs.contains_key(&head) {
+            return;
+        }
+        if let Some(e) = mobs.get_mut(&id) {
+            e.mob.caravan_head = Some(head);
+        }
+        if let Some(e) = mobs.get_mut(&head) {
+            e.mob.caravan_tail = Some(id);
+        }
+    }
+
+    /// `Llama.leaveCaravan`: снять связи, если хвост всё ещё указывает на ламу.
+    fn llama_leave_caravan(&self, id: i32, head: i32) {
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        if let Some(e) = mobs.get_mut(&id)
+            && e.mob.caravan_head == Some(head)
+        {
+            e.mob.caravan_head = None;
+        }
+        if let Some(e) = mobs.get_mut(&head)
+            && e.mob.caravan_tail == Some(id)
+        {
+            e.mob.caravan_tail = None;
+        }
     }
 
     /// `Blaze.BlazeAttackGoal`: `SmallFireball` в цель со случайным

@@ -56,6 +56,10 @@ pub enum Out {
     ShootCrossbow { target: u128 },
     /// `Llama.performRangedAttack`: плевок `LlamaSpit` в цель.
     LlamaSpit { target: u128 },
+    /// `Llama.joinCaravan`: связать хвост головы с этой ламой.
+    LlamaJoinCaravan { head: i32 },
+    /// `Llama.leaveCaravan`: снять хвост у головы.
+    LlamaLeaveCaravan { head: i32 },
     /// `LongDistancePatrolGoal.tick`: лидер передал спутникам точку пути.
     PatrolTarget([i32; 3]),
     /// `BlazeAttackGoal`: малый огненный шар в цель.
@@ -151,6 +155,12 @@ pub struct Kin {
     pub panicking: bool,
     /// `TamableAnimal.isTame`: лиса не боится прирученных волков.
     pub tamed: bool,
+    /// `Leashable.isLeashed`: лама на поводке может быть головой каравана.
+    pub leashed: bool,
+    /// `Llama.caravanHead`: id ламы впереди.
+    pub caravan_head: Option<i32>,
+    /// `Llama.caravanTail != null`.
+    pub caravan_tail: bool,
 }
 
 /// Клетка для случайных точек прогулки (`getWalkTargetValue`) и еды овцы.
@@ -363,6 +373,8 @@ pub enum Goal {
     RangedBow(Box<RangedBow>),
     /// `Llama`/`RangedAttackGoal`: плевок раз в 40 тиков с дистанции до 20.
     LlamaSpit { attack_time: i32, see_time: i32 },
+    /// `LlamaFollowCaravanGoal`: непривязанная лама идёт за караваном.
+    LlamaCaravan { speed: f64, dist_check: i32 },
     /// `RangedCrossbowAttackGoal`.
     RangedCrossbow(Box<RangedCrossbow>),
     /// `PatrollingMonster.LongDistancePatrolGoal`: скорость спутника,
@@ -663,6 +675,7 @@ impl Goal {
             | Goal::AvoidPlayer { .. }
             | Goal::AvoidKin { .. }
             | Goal::AllayPickup { .. }
+            | Goal::LlamaCaravan { .. }
             | Goal::StriderLava { .. } => MOVE,
             Goal::OcelotAttack { .. }
             | Goal::GoatRam { .. }
@@ -1200,6 +1213,39 @@ fn combat_ok(m: &Mob, c: &Ctx, p: &Prey, range: f64, see: bool) -> bool {
     dist2(p.pos, m.pos) <= range.max(2.0) * range.max(2.0) && (!see || c.sees(m, p))
 }
 
+/// `LlamaFollowCaravanGoal.firstIsLeashed`: голова каравана или её голова
+/// (до восьми звеньев) держит поводок.
+fn first_is_leashed(c: &Ctx, llama: i32, depth: i32) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    let Some(k) = c.kin(llama) else {
+        return false;
+    };
+    let Some(head) = k.caravan_head else {
+        return false;
+    };
+    let Some(h) = c.kin(head) else {
+        return false;
+    };
+    h.leashed || first_is_leashed(c, head, depth + 1)
+}
+
+/// `Level.getEntities(this, getBoundingBox().inflate(9, 4, 9))` для ламы.
+fn caravan_near(m: &Mob, k: &Kin) -> bool {
+    let (w, h) = m.size();
+    let (kw, kh) = k.species.size();
+    let (kw, kh) = if k.age < 0 {
+        (kw * 0.5, kh * 0.5)
+    } else {
+        (kw, kh)
+    };
+    (k.pos[0] - m.pos[0]).abs() <= 9.0 + (w + kw) / 2.0
+        && (k.pos[2] - m.pos[2]).abs() <= 9.0 + (w + kw) / 2.0
+        && k.pos[1] + kh >= m.pos[1] - 4.0
+        && k.pos[1] <= m.pos[1] + h + 4.0
+}
+
 /// `GoatAi.TIME_BETWEEN_RAMS` / `TIME_BETWEEN_RAMS_SCREAMER`.
 fn goat_ram_cooldown(m: &Mob, c: &mut Ctx) -> i32 {
     if m.goat_screaming {
@@ -1526,6 +1572,44 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 return false;
             };
             dist2(m.pos, p.pos) <= 400.0 && c.sees(m, &p)
+        }
+        // `LlamaFollowCaravanGoal.canUse`: непривязанная лама присоединяется
+        // к хвосту каравана или к одинокой ламе на поводке. `joinCaravan`
+        // в ванили вызывается прямо здесь, до проверки флагов.
+        Goal::LlamaCaravan { .. } => {
+            if !matches!(m.species, Species::Llama | Species::TraderLlama)
+                || m.leash.is_some()
+                || m.caravan_head.is_some()
+            {
+                return false;
+            }
+            let nearest = |tail: bool| -> Option<Kin> {
+                c.s.kin
+                    .iter()
+                    .filter(|k| {
+                        matches!(k.species, Species::Llama | Species::TraderLlama)
+                            && caravan_near(m, k)
+                            && if tail {
+                                k.caravan_head.is_some() && !k.caravan_tail
+                            } else {
+                                k.leashed && !k.caravan_tail
+                            }
+                    })
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+                    .copied()
+            };
+            let Some(head) = nearest(true).or_else(|| nearest(false)) else {
+                return false;
+            };
+            if dist2(m.pos, head.pos) < 4.0 {
+                return false;
+            }
+            if !head.leashed && !first_is_leashed(c, head.id, 1) {
+                return false;
+            }
+            m.caravan_head = Some(head.id);
+            m.out.push(Out::LlamaJoinCaravan { head: head.id });
+            true
         }
         // `isValidTarget && isHoldingCrossbow`: оружие в главной руке.
         Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
@@ -2007,6 +2091,33 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
 fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
     match g {
         Goal::Panic { .. } | Goal::Stroll { .. } => !m.nav.is_done(),
+        // `LlamaFollowCaravanGoal.canContinueToUse`: голова жива, цепочка
+        // заканчивается поводком; дальше 26 блоков лама ускоряется.
+        Goal::LlamaCaravan { speed, dist_check } => {
+            let Some(head) = m.caravan_head else {
+                return false;
+            };
+            let Some(h) = c.kin(head) else {
+                return false;
+            };
+            if !first_is_leashed(c, c.s.entity_id, 0) {
+                return false;
+            }
+            if dist2(m.pos, h.pos) > 676.0 {
+                if *speed <= 3.0 {
+                    *speed *= 1.2;
+                    *dist_check = reduced(40);
+                    return true;
+                }
+                if *dist_check == 0 {
+                    return false;
+                }
+            }
+            if *dist_check > 0 {
+                *dist_check -= 1;
+            }
+            true
+        }
         Goal::Breed {
             partner, love_time, ..
         } => partner
@@ -2161,6 +2272,8 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             let (speed, to) = (*speed, *to);
             move_to(m, c, to, 1, speed);
         }
+        // `LlamaFollowCaravanGoal.joinCaravan` уже случился в `canUse`.
+        Goal::LlamaCaravan { dist_check, .. } => *dist_check = 0,
         Goal::FollowParent { recalc, .. } => *recalc = 0,
         Goal::Stroll { speed, to, .. } => {
             let (speed, to) = (*speed, *to);
@@ -2437,6 +2550,14 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
 
 fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
     match g {
+        // `LlamaFollowCaravanGoal.stop`: покинуть караван.
+        Goal::LlamaCaravan { speed, .. } => {
+            if let Some(head) = m.caravan_head.take() {
+                m.out.push(Out::LlamaLeaveCaravan { head });
+            }
+            m.nav.stop();
+            *speed = 2.1;
+        }
         Goal::Breed {
             partner, love_time, ..
         } => {
@@ -2602,6 +2723,30 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             if c.next_float() < 0.8 {
                 m.jump = true;
             }
+        }
+        // `LlamaFollowCaravanGoal.tick`: цель — на два блока позади головы,
+        // по прямой из текущей позиции ламы.
+        Goal::LlamaCaravan { speed, .. } => {
+            let Some(head) = m.caravan_head else {
+                return;
+            };
+            let Some(h) = c.kin(head) else {
+                return;
+            };
+            let dx = h.pos[0] - m.pos[0];
+            let dy = h.pos[1] - m.pos[1];
+            let dz = h.pos[2] - m.pos[2];
+            let len = (dx * dx + dy * dy + dz * dz).sqrt();
+            if len <= 1e-6 {
+                return;
+            }
+            let scale = (len - 2.0).max(0.0);
+            let to = [
+                m.pos[0] + dx / len * scale,
+                m.pos[1] + dy / len * scale,
+                m.pos[2] + dz / len * scale,
+            ];
+            move_to(m, c, to, 0, *speed);
         }
         // `StriderGoToLavaGoal`: идёт к лаве, пока не окажется в ней.
         Goal::StriderLava { target } => {
@@ -3830,6 +3975,13 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         Goal::Panic {
                             speed: info.panic_speed,
                             to: [0.0; 3],
+                        },
+                    ),
+                    (
+                        2,
+                        Goal::LlamaCaravan {
+                            speed: 2.1,
+                            dist_check: 0,
                         },
                     ),
                     (
@@ -5183,6 +5335,7 @@ mod tests {
                             Goal::AllayPickup { .. } => "allay_pickup",
                             Goal::StriderLava { .. } => "strider_lava",
                             Goal::LlamaSpit { .. } => "llama_spit",
+                            Goal::LlamaCaravan { .. } => "llama_caravan",
                             Goal::Leap { .. } => "leap",
                             Goal::CubeFloat => "cube_float",
                             Goal::CubeAttack { .. } => "cube_attack",
@@ -5413,6 +5566,7 @@ mod tests {
             [
                 (0, "float"),
                 (1, "panic"),
+                (2, "llama_caravan"),
                 (3, "llama_spit"),
                 (4, "breed"),
                 (5, "tempt"),
@@ -5622,6 +5776,96 @@ mod tests {
         };
         let mut m = leashed(Species::Llama);
         assert!(!can_use(&mut plain, &mut m, &mut c));
+    }
+
+    #[test]
+    fn llama_joins_a_caravan_tail_or_a_leashed_head() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: path::Cell::AIR | path::Cell::LAND,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let llama = |id: i32, x: f64, leashed: bool, head: Option<i32>, tail: bool| Kin {
+            id,
+            species: Species::Llama,
+            pos: [x, 64.0, 0.5],
+            age: 0,
+            in_love: false,
+            panicking: false,
+            tamed: false,
+            leashed,
+            caravan_head: head,
+            caravan_tail: tail,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let run = |kin: &[Kin], leash: bool| {
+            let mut m = Mob::new(Species::Llama, [0.5, 64.0, 0.5], 1);
+            if leash {
+                m.leash = Some(crate::leash::Leash::to(crate::leash::LeashHolder::Knot([
+                    0, 64, 0,
+                ])));
+            }
+            let mut rnd = || 0.0;
+            let mut s = Senses {
+                players: &[],
+                rand: &mut rnd,
+                prey: &[],
+                tempters: &[],
+                kin,
+                items: &[],
+                trusted_hurts: &[],
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            let mut g = Goal::LlamaCaravan {
+                speed: 2.1,
+                dist_check: 0,
+            };
+            (can_use(&mut g, &mut m, &mut c), m)
+        };
+        // Одинокая лама на поводке становится головой каравана.
+        let solo = [
+            llama(1, 0.5, false, None, false),
+            llama(2, 6.5, true, None, false),
+        ];
+        let (ok, m) = run(&solo, false);
+        assert!(ok);
+        assert_eq!(m.caravan_head, Some(2));
+        assert!(
+            m.out
+                .iter()
+                .any(|o| matches!(o, Out::LlamaJoinCaravan { head: 2 }))
+        );
+        // Лама на поводке сама в караван не встаёт.
+        assert!(!run(&solo, true).0);
+        // Второй хвост идёт за первым, а не за головой.
+        let chain = [
+            llama(1, 0.5, false, None, false),
+            llama(2, 6.5, false, Some(3), false),
+            llama(3, 12.5, true, None, true),
+        ];
+        let (ok, m) = run(&chain, false);
+        assert!(ok);
+        assert_eq!(m.caravan_head, Some(2));
+        // Ближе двух блоков караван не образуется.
+        let close = [
+            llama(1, 0.5, false, None, false),
+            llama(2, 1.5, true, None, false),
+        ];
+        assert!(!run(&close, false).0);
     }
 
     #[test]
@@ -6266,6 +6510,9 @@ mod tests {
                 in_love: false,
                 panicking: false,
                 tamed,
+                leashed: false,
+                caravan_head: None,
+                caravan_tail: false,
             }];
             let mut rnd = || 0.25;
             let mut s = Senses {
@@ -6325,6 +6572,9 @@ mod tests {
                 in_love: false,
                 panicking: false,
                 tamed: false,
+                leashed: false,
+                caravan_head: None,
+                caravan_tail: false,
             }];
             let mut rnd = || 0.25;
             let mut s = Senses {
