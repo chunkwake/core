@@ -503,6 +503,8 @@ pub struct PlayPlan {
     admin_notices: Mutex<Vec<(Uuid, String)>>,
     /// Объявления достижений в чат (`chat.type.advancement.*`).
     advancement_chat: Mutex<Vec<String>>,
+    /// Пакеты `globalLevelEvent`: кому, id, позиция звука, флаг global.
+    global_sounds: Mutex<Vec<(Uuid, i32, [i32; 3], bool)>>,
     /// Протокольные id `particle_type` для `/particle`.
     particle_types: Mutex<HashMap<String, i32>>,
     /// `en_us.json` из ванильного jar: фразы команд в консоли.
@@ -4263,6 +4265,47 @@ fn command_error(value: &serde_json::Value) -> bool {
         || key.contains("invalid")
 }
 
+/// Точка звука в пакете `globalLevelEvent` для одного игрока.
+///
+/// В том же измерении ближе 32 блоков до центра блока — сам центр. Дальше —
+/// точка в 32 блоках от ног в сторону центра. В другом измерении — блок под ногами.
+fn global_sound_block(event: [i32; 3], feet: [f64; 3], same_level: bool) -> [i32; 3] {
+    if !same_level {
+        return feet.map(|v| v.floor() as i32);
+    }
+    let center = [
+        event[0] as f64 + 0.5,
+        event[1] as f64 + 0.5,
+        event[2] as f64 + 0.5,
+    ];
+    let delta = [
+        center[0] - feet[0],
+        center[1] - feet[1],
+        center[2] - feet[2],
+    ];
+    let len2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+    if len2 < 32.0 * 32.0 {
+        return center.map(|v| v.floor() as i32);
+    }
+    let len = len2.sqrt();
+    [
+        feet[0] + delta[0] / len * 32.0,
+        feet[1] + delta[1] / len * 32.0,
+        feet[2] + delta[2] / len * 32.0,
+    ]
+    .map(|v| v.floor() as i32)
+}
+
+/// `levelEvent` слышен строже чем в 64 блоках от целых координат блока.
+fn hears_local_level_event(block: [i32; 3], feet: [f64; 3]) -> bool {
+    let d = [
+        block[0] as f64 - feet[0],
+        block[1] as f64 - feet[1],
+        block[2] as f64 - feet[2],
+    ];
+    d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 64.0 * 64.0
+}
+
 impl PlayPlan {
     pub fn build(
         packets: &PacketTable,
@@ -4632,6 +4675,7 @@ impl PlayPlan {
             waypoints: Mutex::new(HashMap::new()),
             admin_notices: Mutex::new(Vec::new()),
             advancement_chat: Mutex::new(Vec::new()),
+            global_sounds: Mutex::new(Vec::new()),
             particle_types: Mutex::new(HashMap::new()),
             command_lang: Mutex::new(HashMap::new()),
             links: Mutex::new(HashMap::new()),
@@ -7923,6 +7967,11 @@ impl PlayPlan {
     /// Снимает объявления достижений, ушедшие в общий чат.
     pub fn take_advancement_chat(&self) -> Vec<String> {
         std::mem::take(&mut *self.advancement_chat.lock().unwrap())
+    }
+
+    /// Снимает пакеты `globalLevelEvent`, только что отправленные игрокам.
+    pub fn take_global_sounds(&self) -> Vec<(Uuid, i32, [i32; 3], bool)> {
+        std::mem::take(&mut *self.global_sounds.lock().unwrap())
     }
 
     fn difficulty(&self) -> Difficulty {
@@ -13216,6 +13265,42 @@ impl PlayPlan {
 
     /// `EnderEyeItem.useOn`: глаз в рамку, и если кольцо из двенадцати рамок
     /// с глазами сошлось — портал 3×3 внутри.
+    /// `ServerLevel.globalLevelEvent`: 1023, 1028 и 1038.
+    ///
+    /// Правило включено — пакет с `global` каждому игроку, точка звука не
+    /// дальше 32 блоков от него в сторону события (в другом измерении — у ног).
+    /// Выключено — обычный `levelEvent` на 64 блока в этом измерении, без флага:
+    /// клиент эти три звука тогда не играет.
+    pub fn global_level_event(&self, event: i32, pos: [i32; 3], data: i32) {
+        let here = self.active_dim();
+        let players: Vec<(Uuid, [f64; 3], Dimension)> = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, p)| (*id, p.pos, p.dimension))
+            .collect();
+        let global = self.vars.flag("global_sound_events");
+        for (id, feet, dim) in players {
+            let (at, flag) = if global {
+                (global_sound_block(pos, feet, dim == here), true)
+            } else if dim == here && hears_local_level_event(pos, feet) {
+                (pos, false)
+            } else {
+                continue;
+            };
+            self.global_sounds
+                .lock()
+                .unwrap()
+                .push((id, event, at, flag));
+            self.send_to(
+                id,
+                play::level_event(self.ids.level_event, event, at, data, flag),
+            );
+        }
+    }
+
     pub(crate) fn insert_ender_eye(&self, pos: [i32; 3]) -> bool {
         let pl = &self.survival.placement;
         let Some(state) = self.block(pos) else {
@@ -13244,10 +13329,7 @@ impl PlayPlan {
                 }
             }
             let at = [min[0] + 1, min[1], min[2] + 1];
-            self.hub.send(
-                None,
-                play::level_event(self.ids.level_event, 1038, at, 0, true),
-            );
+            self.global_level_event(1038, at, 0);
         }
         true
     }
@@ -34194,6 +34276,23 @@ mod tests {
     /// Слоты динамических миров — общий статический реестр процесса: тесты,
     /// которые их занимают, не должны идти параллельно.
     static CUSTOM_SLOTS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn global_sound_sits_on_the_player_or_thirty_two_blocks_toward_it() {
+        let event = [0, 64, 0];
+        let feet = [0.0, 64.0, 0.0];
+        assert_eq!(super::global_sound_block(event, feet, true), [0, 64, 0]);
+        assert_eq!(
+            super::global_sound_block([100, 64, 0], feet, true),
+            [31, 64, 0]
+        );
+        assert_eq!(
+            super::global_sound_block(event, [10.9, -1.2, 3.0], false),
+            [10, -2, 3]
+        );
+        assert!(super::hears_local_level_event([0, 0, 0], [63.9, 0.0, 0.0]));
+        assert!(!super::hears_local_level_event([0, 0, 0], [64.0, 0.0, 0.0]));
+    }
 
     #[test]
     fn tracked_entity_uuid_is_stable_and_distinct_per_id() {

@@ -1077,6 +1077,49 @@ fn execute_conditions_height_and_numberformat() {
 }
 
 #[test]
+fn global_sound_events_follow_the_gamerule() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(31);
+    let bea = chunkwake_net::Uuid::from_u128(32);
+    plan.present_player(ada, "Ada");
+    plan.present_player(bea, "Bea");
+    let origin = plan.spawn_point().map(|v| v.floor() as i32);
+    plan.global_level_event(1038, origin, 0);
+    let near = plan.take_global_sounds();
+    assert_eq!(near.len(), 2, "{near:?}");
+    assert!(
+        near.iter()
+            .all(|(_, event, pos, global)| *event == 1038 && *pos == origin && *global),
+        "{near:?}"
+    );
+    let far = [origin[0] + 100, origin[1], origin[2]];
+    plan.global_level_event(1038, far, 0);
+    let directed = plan.take_global_sounds();
+    assert_eq!(directed.len(), 2, "{directed:?}");
+    assert!(
+        directed
+            .iter()
+            .all(|(_, _, pos, global)| *global && *pos != far && pos[0] != far[0]),
+        "{directed:?}"
+    );
+    assert!(run(&plan, "gamerule global_sound_events false").contains("commands.gamerule.set"));
+    plan.global_level_event(1038, far, 0);
+    assert!(
+        plan.take_global_sounds().is_empty(),
+        "дальше 64 блоков событие не уходит"
+    );
+    plan.global_level_event(1038, origin, 0);
+    let local = plan.take_global_sounds();
+    assert_eq!(local.len(), 2, "{local:?}");
+    assert!(
+        local
+            .iter()
+            .all(|(_, event, pos, global)| *event == 1038 && *pos == origin && !*global),
+        "{local:?}"
+    );
+}
+
+#[test]
 fn score_display_name_follows_the_score() {
     let plan = world!();
     assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
