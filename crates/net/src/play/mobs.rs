@@ -31,6 +31,16 @@ fn spider_jockey(roll: u32) -> bool {
     roll.is_multiple_of(100)
 }
 
+/// `Spider.SpiderEffectsGroupData.setRandomEffect`: `nextInt(5)`, 0–1 speed.
+fn spider_effect(roll: u32) -> &'static str {
+    match roll % 5 {
+        0 | 1 => "minecraft:speed",
+        2 => "minecraft:strength",
+        3 => "minecraft:regeneration",
+        _ => "minecraft:invisibility",
+    }
+}
+
 /// `Zombie.hurtServer`: смещение подкрепления — 7..40 блоков со знаком
 /// `nextInt(-1, 1)`.
 fn reinforcement_offset(roll: u32, sign: u32) -> i32 {
@@ -1211,6 +1221,20 @@ impl PlayPlan {
             }
         }
         setup(&mut m);
+        // `Spider.finalizeSpawn`: на сложной сложности шанс
+        // `0.1 × specialMultiplier` (1.5) даёт один эффект навсегда.
+        if finalize
+            && matches!(species, Species::Spider | Species::CaveSpider)
+            && self.difficulty() == Difficulty::Hard
+            && rand::random::<f32>() < 0.15
+            && let Some(effect) = self
+                .survival
+                .effects
+                .get(spider_effect(rand::random()))
+                .copied()
+        {
+            m.add_effect(crate::survival::Effect::plain(effect, 0, -1));
+        }
         if finalize && m.patrol_leader && species.is_raider() && m.equipment[5].is_none() {
             m.raid_leader = true;
             m.equipment[5] = self.ominous_banner();
@@ -12679,6 +12703,15 @@ fn statue_facing(yaw: f32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spider_effects_follow_next_int_five() {
+        assert_eq!(spider_effect(0), "minecraft:speed");
+        assert_eq!(spider_effect(1), "minecraft:speed");
+        assert_eq!(spider_effect(2), "minecraft:strength");
+        assert_eq!(spider_effect(3), "minecraft:regeneration");
+        assert_eq!(spider_effect(4), "minecraft:invisibility");
+    }
 
     #[test]
     fn zombie_reinforcement_offsets_and_chance() {
