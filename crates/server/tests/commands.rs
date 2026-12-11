@@ -4538,6 +4538,71 @@ fn command_success_is_told_to_other_operators() {
     );
 }
 
+#[test]
+fn advancement_chat_follows_the_gamerule() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(21);
+    plan.present_player(ada, "Ada");
+    let root = run(&plan, "advancement grant Ada only minecraft:story/root");
+    assert!(root.contains("success"), "{root}");
+    assert!(
+        plan.take_advancement_chat().is_empty(),
+        "корень истории в чат не объявляется"
+    );
+    let granted = run(
+        &plan,
+        "advancement grant Ada only minecraft:story/mine_stone",
+    );
+    assert!(granted.contains("success"), "{granted}");
+    let chat = plan.take_advancement_chat();
+    assert!(
+        chat.iter()
+            .any(|line| line.contains("chat.type.advancement.task")),
+        "{chat:?}"
+    );
+    run(
+        &plan,
+        "advancement grant Ada only minecraft:story/mine_stone",
+    );
+    assert!(
+        plan.take_advancement_chat().is_empty(),
+        "повторная выдача молчит"
+    );
+    assert!(
+        run(&plan, "gamerule show_advancement_messages false").contains("commands.gamerule.set")
+    );
+    run(
+        &plan,
+        "advancement revoke Ada only minecraft:story/mine_stone",
+    );
+    run(
+        &plan,
+        "advancement grant Ada only minecraft:story/mine_stone",
+    );
+    assert!(
+        plan.take_advancement_chat().is_empty(),
+        "выключенное правило не пишет в чат"
+    );
+    assert!(
+        run(&plan, "gamerule show_advancement_messages true").contains("commands.gamerule.set")
+    );
+    run(
+        &plan,
+        "advancement revoke Ada only minecraft:story/mine_stone",
+    );
+    run(
+        &plan,
+        "advancement grant Ada only minecraft:story/mine_stone",
+    );
+    let again = plan.take_advancement_chat();
+    assert!(
+        again
+            .iter()
+            .any(|line| line.contains("chat.type.advancement.task")),
+        "{again:?}"
+    );
+}
+
 fn uuid_ints(uuid: chunkwake_net::Uuid) -> String {
     let value = uuid.as_u128();
     let parts: Vec<i32> = (0..4)

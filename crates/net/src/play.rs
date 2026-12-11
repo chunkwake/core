@@ -501,6 +501,8 @@ pub struct PlayPlan {
     pub(crate) waypoints: Mutex<HashMap<Uuid, crate::play::commands::waypoint::WaypointIcon>>,
     /// Серые строки `chat.type.admin`, только что отданные операторам и логу.
     admin_notices: Mutex<Vec<(Uuid, String)>>,
+    /// Объявления достижений в чат (`chat.type.advancement.*`).
+    advancement_chat: Mutex<Vec<String>>,
     /// Протокольные id `particle_type` для `/particle`.
     particle_types: Mutex<HashMap<String, i32>>,
     /// `en_us.json` из ванильного jar: фразы команд в консоли.
@@ -4629,6 +4631,7 @@ impl PlayPlan {
             entity_attributes: Mutex::new(HashMap::new()),
             waypoints: Mutex::new(HashMap::new()),
             admin_notices: Mutex::new(Vec::new()),
+            advancement_chat: Mutex::new(Vec::new()),
             particle_types: Mutex::new(HashMap::new()),
             command_lang: Mutex::new(HashMap::new()),
             links: Mutex::new(HashMap::new()),
@@ -7915,6 +7918,11 @@ impl PlayPlan {
     /// Снимает строки `broadcastToAdmins`. `Uuid::nil` — запись в лог сервера.
     pub fn take_admin_notices(&self) -> Vec<(Uuid, String)> {
         std::mem::take(&mut *self.admin_notices.lock().unwrap())
+    }
+
+    /// Снимает объявления достижений, ушедшие в общий чат.
+    pub fn take_advancement_chat(&self) -> Vec<String> {
+        std::mem::take(&mut *self.advancement_chat.lock().unwrap())
     }
 
     fn difficulty(&self) -> Difficulty {

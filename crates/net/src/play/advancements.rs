@@ -2263,6 +2263,10 @@ impl PlayPlan {
         if !display.announce || display.hidden {
             return;
         }
+        // Тост уходит пакетом прогресса и при выключенном правиле. Чат — нет.
+        if !self.vars.flag("show_advancement_messages") {
+            return;
+        }
         let name = self
             .hub
             .players
@@ -2280,13 +2284,11 @@ impl PlayPlan {
             "translate": format!("chat.type.advancement.{kind}"),
             "with": [{"text": name}, display.title],
         });
+        let text = message.to_string();
+        self.advancement_chat.lock().unwrap().push(text.clone());
         self.hub.send(
             None,
-            chunkwake_protocol::text::system_chat_json(
-                self.ids.system_chat,
-                &message.to_string(),
-                false,
-            ),
+            chunkwake_protocol::text::system_chat_json(self.ids.system_chat, &text, false),
         );
     }
 
@@ -2488,6 +2490,12 @@ impl PlayPlan {
         let Some(def) = self.adv(id) else {
             return;
         };
+        let was = {
+            let all = self.advancement_progress.lock().unwrap();
+            all.get(&uuid)
+                .and_then(|progress| progress.get(id))
+                .is_some_and(|entry| Self::adv_done(entry, def))
+        };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
@@ -2516,7 +2524,17 @@ impl PlayPlan {
         for p in self.adv_ancestors(id) {
             changed.push(p.clone());
         }
+        let done = {
+            let all = self.advancement_progress.lock().unwrap();
+            all.get(&uuid)
+                .and_then(|progress| progress.get(id))
+                .is_some_and(|entry| Self::adv_done(entry, def))
+        };
         self.send_advancement_progress(uuid, &changed);
+        // `/advancement grant` объявляет только что закрытое достижение.
+        if !was && done {
+            self.announce_advancement(uuid, id);
+        }
     }
 
     pub(crate) fn advancement_revoke(&self, uuid: Uuid, id: &str, criterion: Option<&str>) {
