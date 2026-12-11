@@ -172,7 +172,7 @@ fn apply_stack(
                     continue;
                 }
                 let tag = json_to_tag(value);
-                if !apply_component(&mut extra, &mut damage, key, tag) {
+                if !apply_component(&mut extra, &mut damage, key, tag, ids) {
                     return Err(ModifierError::Message(format!(
                         "unsupported component {key}"
                     )));
@@ -442,7 +442,7 @@ fn validate(
                     remove_component(&mut stack, &mut extra, key)?;
                     continue;
                 }
-                if !apply_component(&mut extra, &mut damage, key, json_to_tag(component)) {
+                if !apply_component(&mut extra, &mut damage, key, json_to_tag(component), ids) {
                     return Err(ModifierError::Message(format!(
                         "unsupported component {key}"
                     )));
@@ -916,6 +916,8 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         "map_id" => extra.map_id = None,
         "trim" => extra.trim = None,
         "instrument" => extra.instrument = None,
+        "charged_projectiles" => extra.charged.clear(),
+        "container" => extra.container.clear(),
         other => {
             return Err(ModifierError::Message(format!(
                 "unsupported component {other}"

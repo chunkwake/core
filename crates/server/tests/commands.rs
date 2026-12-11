@@ -3067,6 +3067,58 @@ fn item_modify_sets_stored_components() {
 }
 
 #[test]
+fn item_stores_charged_projectiles_and_container() {
+    let Some((plan, _dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    let ada = chunkwake_net::Uuid::from_u128(131);
+    plan.present_player(ada, "Ada");
+    let given = run(
+        &plan,
+        r#"give Ada minecraft:crossbow[charged_projectiles=[{id:"minecraft:arrow",count:2}]]"#,
+    );
+    assert!(given.contains("commands.give.success"), "{given}");
+    let inventory = run(&plan, "data get entity Ada Inventory");
+    assert!(inventory.contains("charged_projectiles"), "{inventory}");
+    assert!(inventory.contains("minecraft:arrow"), "{inventory}");
+
+    let bad = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_components",components:{"minecraft:charged_projectiles":[{"id":"minecraft:nope"}]}}"#,
+    );
+    assert!(bad.contains("unsupported component"), "{bad}");
+    let inventory = run(&plan, "data get entity Ada Inventory");
+    assert!(
+        inventory.contains("minecraft:arrow"),
+        "битый список не стирает заряд: {inventory}"
+    );
+
+    let loaded = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_components",components:{"minecraft:charged_projectiles":[{"id":"minecraft:spectral_arrow"}]}}"#,
+    );
+    assert!(
+        loaded.contains("commands.item.entity.modify.success.single"),
+        "{loaded}"
+    );
+    let inventory = run(&plan, "data get entity Ada Inventory");
+    assert!(
+        inventory.contains("minecraft:spectral_arrow"),
+        "{inventory}"
+    );
+
+    let box_item = run(
+        &plan,
+        r#"give Ada minecraft:shulker_box[container=[{slot:0,item:{id:"minecraft:diamond",count:4}}]]"#,
+    );
+    assert!(box_item.contains("commands.give.success"), "{box_item}");
+    let inventory = run(&plan, "data get entity Ada Inventory");
+    assert!(inventory.contains("minecraft:container"), "{inventory}");
+    assert!(inventory.contains("minecraft:diamond"), "{inventory}");
+}
+
+#[test]
 fn loot_command_context_gates_commands_and_item_functions() {
     let Some((plan, dir)) = world_at() else {
         eprintln!("нет данных мира: сквозные тесты команд пропущены");

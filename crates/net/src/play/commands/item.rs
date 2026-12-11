@@ -36,7 +36,7 @@ pub fn parse_item(token: &str, ids: &HashMap<String, i32>) -> Option<ParsedItem>
     let name = super::args::resource_name(name);
     let id = *ids.get(&name)?;
     let (extra, damage, potion) = if let Some(body) = body {
-        components_of(body)?
+        components_of(body, ids)?
     } else {
         (Extra::default(), None, None)
     };
@@ -63,7 +63,7 @@ fn split_item(token: &str) -> Option<(&str, Option<&str>)> {
 
 type Parsed = (Extra, Option<i32>, Option<String>);
 
-fn components_of(body: &str) -> Option<Parsed> {
+fn components_of(body: &str, ids: &HashMap<String, i32>) -> Option<Parsed> {
     let body = body.trim();
     if body.is_empty() {
         return Some((Extra::default(), None, None));
@@ -73,7 +73,7 @@ fn components_of(body: &str) -> Option<Parsed> {
         let Tag::Compound(map) = snbt::parse_value(body)? else {
             return None;
         };
-        return Some(apply_map(map.into_iter().collect()));
+        return Some(apply_map(map.into_iter().collect(), ids));
     }
     let mut pairs = Vec::new();
     for part in split_top(body, ',') {
@@ -86,10 +86,10 @@ fn components_of(body: &str) -> Option<Parsed> {
         let value = snbt::parse_value(part[eq + 1..].trim())?;
         pairs.push((key, value, part.to_owned()));
     }
-    Some(apply_pairs(pairs))
+    Some(apply_pairs(pairs, ids))
 }
 
-fn apply_map(pairs: Vec<(String, Tag)>) -> Parsed {
+fn apply_map(pairs: Vec<(String, Tag)>, ids: &HashMap<String, i32>) -> Parsed {
     apply_pairs(
         pairs
             .into_iter()
@@ -98,10 +98,11 @@ fn apply_map(pairs: Vec<(String, Tag)>) -> Parsed {
                 (k, v, shown)
             })
             .collect(),
+        ids,
     )
 }
 
-fn apply_pairs(pairs: Vec<(String, Tag, String)>) -> Parsed {
+fn apply_pairs(pairs: Vec<(String, Tag, String)>, ids: &HashMap<String, i32>) -> Parsed {
     let mut extra = Extra::default();
     let mut damage = None;
     let mut potion = None;
@@ -118,7 +119,7 @@ fn apply_pairs(pairs: Vec<(String, Tag, String)>) -> Parsed {
             };
             potion = name.map(|n| super::args::resource_name(&n));
         }
-        if !apply_one(&mut extra, &mut damage, &key, value) {
+        if !apply_one(&mut extra, &mut damage, &key, value, ids) {
             rest.push(shown);
         }
     }
@@ -135,15 +136,22 @@ pub(super) fn apply_component(
     damage: &mut Option<i32>,
     key: &str,
     value: Tag,
+    ids: &HashMap<String, i32>,
 ) -> bool {
     if bare(key) == "item_name" {
         extra.item_name = Some(text_of(&value));
         return true;
     }
-    apply_one(extra, damage, key, value)
+    apply_one(extra, damage, key, value, ids)
 }
 
-fn apply_one(extra: &mut Extra, damage: &mut Option<i32>, key: &str, value: Tag) -> bool {
+fn apply_one(
+    extra: &mut Extra,
+    damage: &mut Option<i32>,
+    key: &str,
+    value: Tag,
+    ids: &HashMap<String, i32>,
+) -> bool {
     match bare(key) {
         "damage" => {
             *damage = snbt::number(&value).map(|n| n.max(0.0) as i32);
@@ -449,6 +457,31 @@ fn apply_one(extra: &mut Extra, damage: &mut Option<i32>, key: &str, value: Tag)
             extra.trim = Some(ids);
             true
         }
+        "charged_projectiles" => {
+            let Some(list) = value.as_list() else {
+                return false;
+            };
+            let mut charged = Vec::new();
+            for entry in list {
+                let Some(map) = entry.as_compound() else {
+                    return false;
+                };
+                let Some(stack) = crate::stack_nbt::from_nbt(map, |name| item_id_of(ids, name))
+                else {
+                    return false;
+                };
+                charged.push(stack);
+            }
+            extra.charged = charged;
+            true
+        }
+        "container" => {
+            let Some(slots) = container_of(&value, ids) else {
+                return false;
+            };
+            extra.container = slots;
+            true
+        }
         _ => false,
     }
 }
@@ -459,6 +492,37 @@ fn bare(key: &str) -> &str {
 
 fn text_of(tag: &Tag) -> String {
     crate::stack_nbt::tag_to_json(tag).to_string()
+}
+
+fn item_id_of(ids: &HashMap<String, i32>, name: &str) -> Option<i32> {
+    ids.get(&super::args::resource_name(name)).copied()
+}
+
+/// `minecraft:container`: список `{slot, item}` как в NBT стопки.
+fn container_of(
+    tag: &Tag,
+    ids: &HashMap<String, i32>,
+) -> Option<Vec<Option<chunkwake_protocol::inventory::Stack>>> {
+    let list = tag.as_list()?;
+    if list.len() > 256 {
+        return None;
+    }
+    let mut slots = Vec::new();
+    for entry in list {
+        let map = entry.as_compound()?;
+        let index = map.get("slot").and_then(Tag::as_i64)?;
+        if !(0..=255).contains(&index) {
+            return None;
+        }
+        let item = map.get("item").and_then(Tag::as_compound)?;
+        let stack = crate::stack_nbt::from_nbt(item, |name| item_id_of(ids, name))?;
+        let index = index as usize;
+        if slots.len() <= index {
+            slots.resize(index + 1, None);
+        }
+        slots[index] = Some(stack);
+    }
+    Some(slots)
 }
 
 fn resource(name: &str) -> String {
@@ -767,5 +831,58 @@ mod tests {
         assert_eq!(fw.explosions[0].shape, 2);
         assert!(fw.explosions[0].trail);
         assert_eq!(parsed.potion, None);
+    }
+
+    #[test]
+    fn reads_nested_charged_projectiles_and_container() {
+        let ids = HashMap::from([
+            ("minecraft:crossbow".into(), 1),
+            ("minecraft:arrow".into(), 2),
+            ("minecraft:shulker_box".into(), 3),
+            ("minecraft:diamond".into(), 4),
+        ]);
+        let cross = parse_item(
+            r#"minecraft:crossbow[charged_projectiles=[{id:"minecraft:arrow",count:2}]]"#,
+            &ids,
+        )
+        .unwrap();
+        let extra = components::get(cross.extra);
+        assert_eq!(extra.charged.len(), 1);
+        assert_eq!(extra.charged[0].item, 2);
+        assert_eq!(extra.charged[0].count, 2);
+        assert!(extra.rest.is_none());
+
+        let empty = parse_item(r#"minecraft:crossbow[charged_projectiles=[]]"#, &ids).unwrap();
+        let extra = components::get(empty.extra);
+        assert!(extra.charged.is_empty());
+        assert!(extra.rest.is_none());
+
+        let bad = parse_item(
+            r#"minecraft:crossbow[charged_projectiles=[{id:"nope"}]]"#,
+            &ids,
+        )
+        .unwrap();
+        let extra = components::get(bad.extra);
+        assert!(extra.charged.is_empty());
+        assert!(
+            extra
+                .rest
+                .as_deref()
+                .unwrap()
+                .contains("charged_projectiles")
+        );
+
+        let box_item = parse_item(
+            r#"minecraft:shulker_box[container=[{slot:0,item:{id:"diamond",count:4}},{slot:2,item:{id:"minecraft:arrow"}}]]"#,
+            &ids,
+        )
+        .unwrap();
+        let extra = components::get(box_item.extra);
+        assert_eq!(extra.container.len(), 3);
+        assert_eq!(extra.container[0].unwrap().item, 4);
+        assert_eq!(extra.container[0].unwrap().count, 4);
+        assert!(extra.container[1].is_none());
+        assert_eq!(extra.container[2].unwrap().item, 2);
+        assert!(extra.rest.is_none());
     }
 }
