@@ -31567,6 +31567,9 @@ impl PlayPlan {
                 crate::stack_nbt::json_to_tag(&crate::stack_nbt::text_json(name)),
             );
         }
+        if let Some(profile) = &e.profile {
+            nbt.insert("profile".into(), crate::stack_nbt::profile_tag(profile));
+        }
         self.set_block_entity(
             pos,
             Some(BlockEntity {

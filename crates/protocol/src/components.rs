@@ -178,6 +178,29 @@ pub struct Extra {
     pub bundle_selected: i32,
     /// `minecraft:recipes`: id рецептов на книге знаний. Пустой список — компонента нет.
     pub recipes: Vec<String>,
+    /// `minecraft:profile`: чья голова. `None` — компонента нет.
+    pub profile: Option<ItemProfile>,
+}
+
+/// Свойство профиля (`textures` и подпись).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ProfileProperty {
+    pub name: String,
+    pub value: String,
+    pub signature: Option<String>,
+}
+
+/// `ResolvableProfile`: полное имя+uuid либо неполный профиль, плюс заплатка скина.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ItemProfile {
+    pub name: Option<String>,
+    pub id: Option<uuid::Uuid>,
+    pub properties: Vec<ProfileProperty>,
+    pub texture: Option<String>,
+    pub cape: Option<String>,
+    pub elytra: Option<String>,
+    /// `true` — slim, `false` — wide. `None` — модель не задана.
+    pub slim: Option<bool>,
 }
 
 /// Пчела внутри улья (`Bees.Bee`): данные сущности и сколько она уже сидит.
@@ -346,6 +369,7 @@ impl Extra {
             && self.sign_back.is_none()
             && self.bundle.is_empty()
             && self.recipes.is_empty()
+            && self.profile.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {
@@ -441,6 +465,8 @@ pub static SIGN_TEXT_BACK_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static BUNDLE_CONTENTS_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:recipes`: список рецептов на книге знаний.
 pub static RECIPES_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+/// `minecraft:profile`: профиль головы игрока.
+pub static PROFILE_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 
 /// Id рецепта с пространством имён. Без двоеточия — `minecraft:`.
 pub fn recipe_id(id: &str) -> String {

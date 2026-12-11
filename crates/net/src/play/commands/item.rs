@@ -590,6 +590,13 @@ fn apply_one(
             extra.recipes = recipes;
             true
         }
+        "profile" => {
+            let Some(profile) = crate::stack_nbt::profile_from_tag(&value) else {
+                return false;
+            };
+            extra.profile = Some(profile);
+            true
+        }
         "written_book_content" | "writable_book_content" => {
             let Some(map) = value.as_compound() else {
                 return false;
@@ -1095,6 +1102,34 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("recipes")
+        );
+    }
+
+    #[test]
+    fn head_profile_parse() {
+        let ids = HashMap::from([("minecraft:player_head".into(), 1)]);
+        let named = parse_item(r#"minecraft:player_head[profile="Ada"]"#, &ids).unwrap();
+        let profile = components::get(named.extra).profile.clone().unwrap();
+        assert_eq!(profile.name.as_deref(), Some("Ada"));
+        assert!(profile.id.is_none());
+        let full = parse_item(
+            r#"minecraft:player_head[profile={name:"Ada",id:[I;0,0,0,0],properties:[{name:"textures",value:"abc"}],model:"slim"}]"#,
+            &ids,
+        )
+        .unwrap();
+        let profile = components::get(full.extra).profile.clone().unwrap();
+        assert_eq!(profile.id, Some(uuid::Uuid::nil()));
+        assert_eq!(profile.properties[0].value, "abc");
+        assert_eq!(profile.slim, Some(true));
+        assert!(components::get(full.extra).rest.is_none());
+        let bad = parse_item(r#"minecraft:player_head[profile=1]"#, &ids).unwrap();
+        assert!(components::get(bad.extra).profile.is_none());
+        assert!(
+            components::get(bad.extra)
+                .rest
+                .as_deref()
+                .unwrap()
+                .contains("profile")
         );
     }
 

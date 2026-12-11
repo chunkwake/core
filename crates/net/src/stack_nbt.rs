@@ -351,6 +351,9 @@ pub fn named_nbt(
         let list = e.recipes.iter().map(|id| Tag::String(id.clone())).collect();
         comps.insert("minecraft:recipes".into(), Tag::List(list));
     }
+    if let Some(profile) = &e.profile {
+        comps.insert("minecraft:profile".into(), profile_tag(profile));
+    }
     if !e.container.is_empty() {
         let list = e
             .container
@@ -761,6 +764,11 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
                     .map(components::recipe_id)
                     .collect();
             }
+        }
+        if let Some(tag) = m.get("minecraft:profile")
+            && let Some(profile) = profile_from_tag(tag)
+        {
+            e.profile = Some(profile);
         }
         if let Some(list) = m.get("minecraft:container").and_then(Tag::as_list) {
             for entry in list.iter().take(256) {
@@ -1247,6 +1255,9 @@ pub fn to_line(s: Stack, name: &str) -> String {
             Value::Array(e.recipes.iter().cloned().map(Value::from).collect()),
         );
     }
+    if let Some(profile) = &e.profile {
+        j.insert("profile".into(), tag_to_json(&profile_tag(profile)));
+    }
     if let Some(raw) = &e.raw {
         j.insert(
             "raw".into(),
@@ -1562,6 +1573,11 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
                 .filter(|id| !id.is_empty())
                 .map(components::recipe_id)
                 .collect();
+        }
+        if let Some(value) = j.get("profile")
+            && let Some(profile) = profile_from_tag(&json_to_tag(value))
+        {
+            e.profile = Some(profile);
         }
         e.book = j.get("book").and_then(book_from_json);
         if let Some(book) = &e.book {
@@ -2087,6 +2103,199 @@ pub fn parse_custom_model_data(tag: &Tag) -> Result<Option<components::CustomMod
         colors,
     };
     Ok((!data.is_empty()).then_some(data))
+}
+
+/// `ResolvableProfile` из SNBT: строка — только имя, составной тег — имя, uuid и текстуры.
+pub fn profile_from_tag(tag: &Tag) -> Option<components::ItemProfile> {
+    match tag {
+        Tag::String(name) => {
+            let name = player_name(name)?;
+            Some(components::ItemProfile {
+                name: Some(name),
+                id: None,
+                properties: Vec::new(),
+                texture: None,
+                cape: None,
+                elytra: None,
+                slim: None,
+            })
+        }
+        Tag::Compound(map) => profile_from_compound(map),
+        _ => None,
+    }
+}
+
+/// Тот же составной тег, что ваниль пишет в `SkullBlockEntity` (`profile`).
+pub fn profile_tag(profile: &components::ItemProfile) -> Tag {
+    let mut map = Compound::new();
+    if let Some(name) = &profile.name {
+        map.insert("name".into(), Tag::String(name.clone()));
+    }
+    if let Some(id) = profile.id {
+        map.insert("id".into(), Tag::IntArray(uuid_ints(id)));
+    }
+    if !profile.properties.is_empty() {
+        let list = profile
+            .properties
+            .iter()
+            .map(|property| {
+                let mut compound = Compound::new();
+                compound.insert("name".into(), Tag::String(property.name.clone()));
+                compound.insert("value".into(), Tag::String(property.value.clone()));
+                if let Some(signature) = &property.signature {
+                    compound.insert("signature".into(), Tag::String(signature.clone()));
+                }
+                Tag::Compound(compound)
+            })
+            .collect();
+        map.insert("properties".into(), Tag::List(list));
+    }
+    if let Some(texture) = &profile.texture {
+        map.insert("texture".into(), Tag::String(texture.clone()));
+    }
+    if let Some(cape) = &profile.cape {
+        map.insert("cape".into(), Tag::String(cape.clone()));
+    }
+    if let Some(elytra) = &profile.elytra {
+        map.insert("elytra".into(), Tag::String(elytra.clone()));
+    }
+    if let Some(slim) = profile.slim {
+        map.insert(
+            "model".into(),
+            Tag::String(if slim { "slim" } else { "wide" }.into()),
+        );
+    }
+    Tag::Compound(map)
+}
+
+fn profile_from_compound(map: &Compound) -> Option<components::ItemProfile> {
+    let name = match map.get("name") {
+        None => None,
+        Some(tag) => Some(player_name(tag.as_str()?)?),
+    };
+    let id = match map.get("id") {
+        None => None,
+        Some(tag) => Some(uuid_from_tag(tag)?),
+    };
+    let properties = match map.get("properties") {
+        None => Vec::new(),
+        Some(Tag::List(list)) if list.len() <= 16 => {
+            list.iter().map(property_of).collect::<Option<_>>()?
+        }
+        Some(_) => return None,
+    };
+    let texture = optional_skin(map, "texture")?;
+    let cape = optional_skin(map, "cape")?;
+    let elytra = optional_skin(map, "elytra")?;
+    let slim = match map.get("model") {
+        None => None,
+        Some(tag) => match tag.as_str()? {
+            "slim" => Some(true),
+            "wide" | "default" => Some(false),
+            _ => return None,
+        },
+    };
+    let profile = components::ItemProfile {
+        name,
+        id,
+        properties,
+        texture,
+        cape,
+        elytra,
+        slim,
+    };
+    let set = profile.name.is_some()
+        || profile.id.is_some()
+        || !profile.properties.is_empty()
+        || profile.texture.is_some()
+        || profile.cape.is_some()
+        || profile.elytra.is_some()
+        || profile.slim.is_some();
+    set.then_some(profile)
+}
+
+fn player_name(name: &str) -> Option<String> {
+    (1..=16)
+        .contains(&name.chars().count())
+        .then(|| name.to_owned())
+}
+
+fn optional_skin(map: &Compound, key: &str) -> Option<Option<String>> {
+    match map.get(key) {
+        None => Some(None),
+        Some(tag) => {
+            let text = tag.as_str()?;
+            (!text.is_empty() && text.chars().count() <= 32767).then(|| Some(text.to_owned()))
+        }
+    }
+}
+
+fn property_of(tag: &Tag) -> Option<components::ProfileProperty> {
+    let map = tag.as_compound()?;
+    let name = map.get("name").and_then(Tag::as_str)?;
+    let value = map.get("value").and_then(Tag::as_str)?;
+    if name.is_empty()
+        || name.chars().count() > 64
+        || value.is_empty()
+        || value.chars().count() > 32767
+    {
+        return None;
+    }
+    let signature = match map.get("signature") {
+        None => None,
+        Some(tag) => {
+            let signature = tag.as_str()?;
+            if signature.is_empty() || signature.chars().count() > 1024 {
+                return None;
+            }
+            Some(signature.to_owned())
+        }
+    };
+    Some(components::ProfileProperty {
+        name: name.to_owned(),
+        value: value.to_owned(),
+        signature,
+    })
+}
+
+fn uuid_from_tag(tag: &Tag) -> Option<uuid::Uuid> {
+    match tag {
+        Tag::IntArray(ints) => uuid_from_ints(ints),
+        Tag::List(list) => {
+            let ints = list
+                .iter()
+                .map(|entry| entry.as_i64().and_then(|n| i32::try_from(n).ok()))
+                .collect::<Option<Vec<_>>>()?;
+            uuid_from_ints(&ints)
+        }
+        Tag::String(text) => uuid::Uuid::parse_str(text).ok(),
+        _ => None,
+    }
+}
+
+fn uuid_from_ints(ints: &[i32]) -> Option<uuid::Uuid> {
+    if ints.len() != 4 {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    for (index, value) in ints.iter().enumerate() {
+        bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    Some(uuid::Uuid::from_bytes(bytes))
+}
+
+fn uuid_ints(id: uuid::Uuid) -> Vec<i32> {
+    let bytes = id.as_bytes();
+    (0..4)
+        .map(|index| {
+            i32::from_be_bytes([
+                bytes[index * 4],
+                bytes[index * 4 + 1],
+                bytes[index * 4 + 2],
+                bytes[index * 4 + 3],
+            ])
+        })
+        .collect()
 }
 
 pub fn json_to_tag(v: &Value) -> Tag {
@@ -2700,6 +2909,40 @@ mod tests {
     }
 
     #[test]
+    fn head_profile_survive_nbt() {
+        let names = |id: i32| (id == 1).then(|| "minecraft:player_head".to_owned());
+        let ids = |name: &str| (name == "minecraft:player_head").then_some(1);
+        let stack = Stack {
+            extra: components::intern(Extra {
+                profile: Some(components::ItemProfile {
+                    name: Some("Ada".into()),
+                    id: Some(uuid::Uuid::nil()),
+                    properties: vec![components::ProfileProperty {
+                        name: "textures".into(),
+                        value: "abc".into(),
+                        signature: Some("sig".into()),
+                    }],
+                    texture: None,
+                    cape: None,
+                    elytra: None,
+                    slim: Some(false),
+                }),
+                ..Default::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let nbt = named_nbt(stack, "minecraft:player_head", &names).unwrap();
+        assert_eq!(from_nbt(&nbt, ids), Some(stack));
+        let line = to_line(stack, "minecraft:player_head");
+        assert_eq!(from_line(&line, ids).unwrap(), stack);
+        let tag = profile_tag(components::get(stack.extra).profile.as_ref().unwrap());
+        let Tag::Compound(map) = tag else {
+            panic!("profile")
+        };
+        assert!(matches!(map.get("id"), Some(Tag::IntArray(v)) if v == &vec![0, 0, 0, 0]));
+    }
+
+    #[test]
     fn round_trip_with_components() {
         components::set_enchantments(vec![
             "minecraft:efficiency".into(),
@@ -2765,6 +3008,7 @@ mod tests {
             bundle: Vec::new(),
             bundle_selected: 0,
             recipes: Vec::new(),
+            profile: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([

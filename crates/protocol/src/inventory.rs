@@ -481,6 +481,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.sign_back.is_some() && id_of(&crate::components::SIGN_TEXT_BACK_COMPONENT) >= 0,
         !e.bundle.is_empty() && id_of(&crate::components::BUNDLE_CONTENTS_COMPONENT) >= 0,
         !e.recipes.is_empty() && id_of(&crate::components::RECIPES_COMPONENT) >= 0,
+        e.profile.is_some() && id_of(&crate::components::PROFILE_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -648,6 +649,10 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     if parts[40] {
         w.var_int(id_of(&crate::components::RECIPES_COMPONENT));
         write_recipe_list(w, &e.recipes);
+    }
+    if let (true, Some(profile)) = (parts[41], &e.profile) {
+        w.var_int(id_of(&crate::components::PROFILE_COMPONENT));
+        write_profile(w, profile);
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
@@ -880,6 +885,112 @@ fn write_bundle_contents(w: &mut Writer, items: &[Stack]) {
 }
 
 /// `minecraft:recipes`: длина и идентификаторы рецептов.
+/// `ResolvableProfile`: полное имя+uuid (флаг 1) или неполный профиль (флаг 0), затем заплатка скина.
+fn write_profile(w: &mut Writer, profile: &crate::components::ItemProfile) {
+    if let (Some(name), Some(id)) = (&profile.name, profile.id) {
+        w.bool(true).uuid(id).string(name);
+    } else {
+        w.bool(false);
+        write_optional_string(w, profile.name.as_deref());
+        match profile.id {
+            Some(id) => {
+                w.bool(true).uuid(id);
+            }
+            None => {
+                w.bool(false);
+            }
+        }
+    }
+    write_profile_properties(w, &profile.properties);
+    write_optional_string(w, profile.texture.as_deref());
+    write_optional_string(w, profile.cape.as_deref());
+    write_optional_string(w, profile.elytra.as_deref());
+    match profile.slim {
+        Some(slim) => {
+            w.bool(true).bool(slim);
+        }
+        None => {
+            w.bool(false);
+        }
+    }
+}
+
+fn write_optional_string(w: &mut Writer, value: Option<&str>) {
+    match value {
+        Some(value) => {
+            w.bool(true).string(value);
+        }
+        None => {
+            w.bool(false);
+        }
+    }
+}
+
+fn write_profile_properties(w: &mut Writer, properties: &[crate::components::ProfileProperty]) {
+    let n = properties.len().min(16);
+    w.var_int(n as i32);
+    for property in properties.iter().take(n) {
+        w.string(&property.name).string(&property.value);
+        match &property.signature {
+            Some(signature) => {
+                w.bool(true).string(signature);
+            }
+            None => {
+                w.bool(false);
+            }
+        }
+    }
+}
+
+fn read_profile(r: &mut Reader) -> Result<crate::components::ItemProfile> {
+    let full = r.bool()?;
+    let (name, id) = if full {
+        let id = r.uuid()?;
+        let name = r.string(16)?.to_owned();
+        (Some(name), Some(id))
+    } else {
+        let name = read_optional_string(r, 16)?;
+        let id = if r.bool()? { Some(r.uuid()?) } else { None };
+        (name, id)
+    };
+    Ok(crate::components::ItemProfile {
+        name,
+        id,
+        properties: read_profile_properties(r)?,
+        texture: read_optional_string(r, 32767)?,
+        cape: read_optional_string(r, 32767)?,
+        elytra: read_optional_string(r, 32767)?,
+        slim: if r.bool()? { Some(r.bool()?) } else { None },
+    })
+}
+
+fn read_optional_string(r: &mut Reader, max: usize) -> Result<Option<String>> {
+    if r.bool()? {
+        Ok(Some(r.string(max)?.to_owned()))
+    } else {
+        Ok(None)
+    }
+}
+
+fn read_profile_properties(r: &mut Reader) -> Result<Vec<crate::components::ProfileProperty>> {
+    let n = r.var_int()?;
+    if !(0..=16).contains(&n) {
+        return Err(crate::ProtocolError::BadLength(n));
+    }
+    let mut properties = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let name = r.string(64)?.to_owned();
+        let value = r.string(32767)?.to_owned();
+        let signature = read_optional_string(r, 1024)?;
+        properties.push(crate::components::ProfileProperty {
+            name,
+            value,
+            signature,
+        });
+    }
+    Ok(properties)
+}
+
 fn write_recipe_list(w: &mut Writer, recipes: &[String]) {
     let n = recipes.len().min(256);
     w.var_int(n as i32);
@@ -1239,6 +1350,10 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             && t == id_of(&crate::components::RECIPES_COMPONENT)
         {
             e.recipes = read_recipe_list(r)?;
+        } else if id_of(&crate::components::PROFILE_COMPONENT) >= 0
+            && t == id_of(&crate::components::PROFILE_COMPONENT)
+        {
+            e.profile = Some(read_profile(r)?);
         } else if t == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
@@ -1659,6 +1774,10 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
         } else if kind == id_of(&crate::components::RECIPES_COMPONENT) {
             if let Ok(recipes) = read_recipe_list(&mut body) {
                 e.recipes = recipes;
+            }
+        } else if kind == id_of(&crate::components::PROFILE_COMPONENT) {
+            if let Ok(profile) = read_profile(&mut body) {
+                e.profile = Some(profile);
             }
         } else if kind == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             if let Ok(cmd) = read_custom_model_data(&mut body) {
@@ -2403,6 +2522,56 @@ mod tests {
             ]
         );
         assert_eq!(back, stack);
+    }
+
+    #[test]
+    fn head_profile_roundtrip() {
+        use std::sync::atomic::Ordering;
+        crate::components::PROFILE_COMPONENT.store(72, Ordering::Relaxed);
+        let profile = crate::components::ItemProfile {
+            name: Some("Ada".into()),
+            id: Some(uuid::Uuid::nil()),
+            properties: vec![crate::components::ProfileProperty {
+                name: "textures".into(),
+                value: "abc".into(),
+                signature: None,
+            }],
+            texture: None,
+            cape: None,
+            elytra: None,
+            slim: Some(true),
+        };
+        let mut body = Writer::new();
+        super::write_profile(&mut body, &profile);
+        assert_eq!(body.buf[0], 1);
+        assert_eq!(&body.buf[1..17], &[0; 16]);
+        assert_eq!(&body.buf[17..21], &[3, b'A', b'd', b'a']);
+        assert_eq!(
+            super::read_profile(&mut Reader::new(&body.buf)).unwrap(),
+            profile
+        );
+        let named = crate::components::ItemProfile {
+            name: Some("Ada".into()),
+            id: None,
+            properties: Vec::new(),
+            texture: None,
+            cape: None,
+            elytra: None,
+            slim: None,
+        };
+        let mut partial = Writer::new();
+        super::write_profile(&mut partial, &named);
+        assert_eq!(partial.buf, [0, 1, 3, b'A', b'd', b'a', 0, 0, 0, 0, 0, 0]);
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                profile: Some(profile),
+                ..Default::default()
+            }),
+            ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
     }
 
     #[test]
