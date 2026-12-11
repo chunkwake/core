@@ -716,9 +716,11 @@ fn roll(
     let label = table.to_owned();
     let tables = &*ctx.plan.survival.loot;
     let mut scene = Scene::command(ctx, source);
-    if let Some((pos, _)) = dress {
+    if let Some((pos, state)) = dress {
         scene.block_entity_param = true;
         scene.block_nbt = ctx.plan.block_entity(pos).map(|be| be.nbt);
+        scene.block_state_param = true;
+        scene.block_state = state;
     }
     match &tool {
         ToolPick::Empty => {

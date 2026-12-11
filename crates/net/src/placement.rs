@@ -374,6 +374,17 @@ impl Placement {
         Some(t.states[next as usize]).filter(|&s| s != u32::MAX)
     }
 
+    /// `BlockItem`: свойства компонента `block_state`, которые у блока есть.
+    /// Неизвестное имя или значение остаётся прежним.
+    pub fn with_item_state(&self, mut state: u32, pairs: &[(String, String)]) -> u32 {
+        for (key, value) in pairs {
+            if let Some(next) = self.with_prop(state, key, value) {
+                state = next;
+            }
+        }
+        state
+    }
+
     /// Состояние с другим значением свойства, если оно у блока есть.
     pub fn with_prop(&self, state: u32, key: &str, value: &str) -> Option<u32> {
         self.with(state, key, value)
@@ -784,6 +795,15 @@ mod tests {
         let mut sturdy = vec![0u8; states.len()];
         sturdy[ids["log_y"] as usize] = 63;
         (Placement::new(states, sturdy, walls), ids)
+    }
+
+    #[test]
+    fn item_state_sets_a_known_property() {
+        let (p, id) = table();
+        let bottom = p.with_item_state(id["stairs_east_top"], &[("half".into(), "bottom".into())]);
+        assert_eq!(bottom, id["stairs_east_bottom"]);
+        let same = p.with_item_state(id["stairs_east_top"], &[("missing".into(), "nope".into())]);
+        assert_eq!(same, id["stairs_east_top"]);
     }
 
     /// Арифметика таблицы совпадает с перебором состояний (и с неполными наборами, как у забора).

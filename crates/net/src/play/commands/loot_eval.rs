@@ -43,6 +43,10 @@ pub(super) struct Scene<'a> {
     pub block_entity_param: bool,
     /// NBT блок-сущности в этом параметре. `None` — блока-сущности нет.
     pub block_nbt: Option<chunkwake_world::nbt::Compound>,
+    /// В контексте есть параметр `block_state`. У `/item` его нет.
+    pub block_state_param: bool,
+    /// Состояние блока в этом параметре.
+    pub block_state: Option<u32>,
 }
 
 #[cfg(test)]
@@ -58,6 +62,8 @@ impl Scene<'static> {
             rng: JavaRandom::new(1),
             block_entity_param: false,
             block_nbt: None,
+            block_state_param: false,
+            block_state: None,
         }
     }
 }
@@ -107,6 +113,8 @@ impl<'a> Scene<'a> {
             rng: JavaRandom::new(seed),
             block_entity_param: false,
             block_nbt: None,
+            block_state_param: false,
+            block_state: None,
         }
     }
 }

@@ -73,6 +73,13 @@ pub fn named_nbt(
     if let Some(amp) = e.ominous_amplifier {
         comps.insert("minecraft:ominous_bottle_amplifier".into(), Tag::Int(amp));
     }
+    if let Some(pairs) = &e.block_state {
+        let mut state = Compound::new();
+        for (key, value) in pairs {
+            state.insert(key.clone(), Tag::String(value.clone()));
+        }
+        comps.insert("minecraft:block_state".into(), Tag::Compound(state));
+    }
     if let Some(id) = e.map_id {
         comps.insert("minecraft:map_id".into(), Tag::Int(id));
     }
@@ -391,6 +398,18 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
             .get("minecraft:ominous_bottle_amplifier")
             .and_then(Tag::as_i64)
             .map(|v| v.clamp(0, 4) as i32);
+        e.block_state = m
+            .get("minecraft:block_state")
+            .and_then(Tag::as_compound)
+            .map(|state| {
+                state
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        value.as_str().map(|text| (key.clone(), text.to_owned()))
+                    })
+                    .collect()
+            });
+        e.block_state = components::block_state_pairs(e.block_state.unwrap_or_default());
         e.map_id = m
             .get("minecraft:map_id")
             .and_then(Tag::as_i64)
@@ -894,6 +913,13 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if let Some(amp) = e.ominous_amplifier {
         j.insert("ominous_bottle_amplifier".into(), amp.into());
     }
+    if let Some(pairs) = &e.block_state {
+        let mut state = serde_json::Map::new();
+        for (key, value) in pairs {
+            state.insert(key.clone(), value.clone().into());
+        }
+        j.insert("block_state".into(), Value::Object(state));
+    }
     if let Some(id) = e.map_id {
         j.insert("map_id".into(), id.into());
     }
@@ -1110,6 +1136,15 @@ pub fn to_line(s: Stack, name: &str) -> String {
     out
 }
 
+fn block_state_from_json(value: Option<&Value>) -> Option<Vec<(String, String)>> {
+    let state = value?.as_object()?;
+    components::block_state_pairs(
+        state
+            .iter()
+            .filter_map(|(key, value)| value.as_str().map(|text| (key.clone(), text.to_owned()))),
+    )
+}
+
 /// Обратно из [`to_line`]; неизвестный предмет или пустая стопка — `None`.
 pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<Stack> {
     let mut it = line.trim().splitn(3, ' ');
@@ -1131,6 +1166,7 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
                 .get("ominous_bottle_amplifier")
                 .and_then(Value::as_i64)
                 .map(|v| v.clamp(0, 4) as i32),
+            block_state: block_state_from_json(j.get("block_state")),
             ..Extra::default()
         };
         e.map_id = j.get("map_id").and_then(Value::as_i64).map(|v| v as i32);
@@ -2176,6 +2212,7 @@ mod tests {
             custom_model_data: Some(9),
             unbreakable: true,
             ominous_amplifier: None,
+            block_state: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([

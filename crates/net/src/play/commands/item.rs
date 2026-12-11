@@ -361,6 +361,20 @@ fn apply_one(
             extra.ominous_amplifier = Some(n);
             true
         }
+        "block_state" => {
+            let Some(map) = value.as_compound() else {
+                return false;
+            };
+            let mut pairs = Vec::new();
+            for (key, entry) in map.iter() {
+                let Some(text) = entry.as_str() else {
+                    return false;
+                };
+                pairs.push((key.clone(), text.to_owned()));
+            }
+            extra.block_state = components::block_state_pairs(pairs);
+            true
+        }
         "item_model" | "tooltip_style" | "instrument" => {
             let Some(name) = value.as_str() else {
                 return false;

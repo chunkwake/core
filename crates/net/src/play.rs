@@ -23150,7 +23150,18 @@ impl PlayPlan {
                         let place = hand_slot
                             .and_then(|i| state.inv.slots[i])
                             .filter(|_| !state.vitals.dead)
-                            .and_then(|s| self.item_blocks.get(s.item as usize).copied().flatten());
+                            .and_then(|s| {
+                                let state = self
+                                    .item_blocks
+                                    .get(s.item as usize)
+                                    .copied()
+                                    .flatten()?;
+                                let pairs = chunkwake_protocol::components::get(s.extra)
+                                    .block_state
+                                    .clone()
+                                    .unwrap_or_default();
+                                Some(self.survival.placement.with_item_state(state, &pairs))
+                            });
                         if let (Some(mut place), Some(d)) = (place, play::direction_offset(u.face)) {
                             let mut target = [u.pos[0] + d[0], u.pos[1] + d[1], u.pos[2] + d[2]];
                             let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));

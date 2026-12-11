@@ -381,6 +381,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
             && id_of(&crate::components::CONTAINER_LOOT_COMPONENT) >= 0,
         e.ominous_amplifier.is_some()
             && id_of(&crate::components::OMINOUS_BOTTLE_AMPLIFIER_COMPONENT) >= 0,
+        e.block_state.is_some() && id_of(&crate::components::BLOCK_STATE_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -599,6 +600,14 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         ))
         .var_int(amp.clamp(0, 4));
     }
+    if let (true, Some(pairs)) = (parts[34], &e.block_state) {
+        // `BlockItemStateProperties`: число пар, затем имя и значение строками.
+        w.var_int(id_of(&crate::components::BLOCK_STATE_COMPONENT))
+            .var_int(pairs.len() as i32);
+        for (key, value) in pairs {
+            w.string(key).string(value);
+        }
+    }
     if let Some(tail) = &e.raw_tail {
         w.buf.extend_from_slice(&tail.bytes);
     }
@@ -768,6 +777,19 @@ fn read_custom_model_data(r: &mut Reader) -> Result<Option<i32>> {
     Ok(first.map(|v| v as i32))
 }
 
+/// `BlockItemStateProperties`: VarInt длины и пары строк.
+fn read_block_state_component(r: &mut Reader) -> Result<Option<Vec<(String, String)>>> {
+    let n = r.var_int()?;
+    if !(0..=256).contains(&n) {
+        return Err(crate::ProtocolError::BadLength(n));
+    }
+    let mut pairs = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        pairs.push((r.string(32767)?.to_owned(), r.string(32767)?.to_owned()));
+    }
+    Ok(crate::components::block_state_pairs(pairs))
+}
+
 fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<Slot> {
     use crate::components::{
         CHARGED_PROJECTILES_COMPONENT, CONTAINER_COMPONENT, CUSTOM_NAME_COMPONENT,
@@ -798,6 +820,8 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             e.repair_cost = r.var_int()?.max(0);
         } else if t == id_of(&crate::components::OMINOUS_BOTTLE_AMPLIFIER_COMPONENT) {
             e.ominous_amplifier = Some(r.var_int()?.clamp(0, 4));
+        } else if t == id_of(&crate::components::BLOCK_STATE_COMPONENT) {
+            e.block_state = read_block_state_component(r)?;
         } else if t == id_of(&crate::components::MAP_ID_COMPONENT) {
             e.map_id = Some(r.var_int()?);
         } else if t == id_of(&crate::components::MAP_POST_PROCESSING_COMPONENT) {
@@ -1178,6 +1202,10 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
             && let Ok(amp) = body.var_int()
         {
             e.ominous_amplifier = Some(amp.clamp(0, 4));
+        } else if kind == id_of(&crate::components::BLOCK_STATE_COMPONENT)
+            && let Ok(pairs) = read_block_state_component(&mut body)
+        {
+            e.block_state = pairs;
         } else if kind == id_of(&crate::components::MAP_ID_COMPONENT)
             && let Ok(id) = body.var_int()
         {
@@ -1857,6 +1885,25 @@ mod tests {
         let stack = Stack {
             extra: crate::components::intern(crate::components::Extra {
                 repair_cost: 7,
+                ..Default::default()
+            }),
+            ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+    }
+
+    #[test]
+    fn block_state_roundtrips_sorted_pairs() {
+        use std::sync::atomic::Ordering;
+        crate::components::BLOCK_STATE_COMPONENT.store(78, Ordering::Relaxed);
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                block_state: Some(vec![
+                    ("honey_level".into(), "5".into()),
+                    ("facing".into(), "north".into()),
+                ]),
                 ..Default::default()
             }),
             ..Stack::new(10, 1)

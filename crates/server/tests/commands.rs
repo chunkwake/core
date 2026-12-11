@@ -3711,6 +3711,48 @@ fn loot_mine_copies_a_chest_name() {
 }
 
 #[test]
+fn loot_mine_copies_beehive_honey() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    let ada = chunkwake_net::Uuid::from_u128(155);
+    plan.present_player(ada, "Ada");
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 14 {y} 14 minecraft:beehive[honey_level=5]"),
+        )
+        .contains("commands.setblock.success")
+    );
+    let mined = run(
+        &plan,
+        &format!(
+            "loot give Ada mine 14 {y} 14 minecraft:diamond_pickaxe[minecraft:enchantments={{\"minecraft:silk_touch\":1}}]"
+        ),
+    );
+    assert!(mined.contains("commands.loot.give.single"), "{mined}");
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("\"honey_level\":\"5\""), "{state}");
+    assert!(run(&plan, "give Ada minecraft:stone").contains("commands.give.success"));
+    let copied = run(
+        &plan,
+        r#"item modify entity Ada hotbar.1 {type:"minecraft:copy_state",block:"minecraft:beehive",properties:["honey_level"]}"#,
+    );
+    assert!(copied.contains("missing block state"), "{copied}");
+    let bea = chunkwake_net::Uuid::from_u128(156);
+    plan.present_player(bea, "Bea");
+    let given = run(
+        &plan,
+        r#"give Bea minecraft:beehive[block_state={honey_level:"5"}]"#,
+    );
+    assert!(given.contains("commands.give.success"), "{given}");
+    let given_state = plan.player_state(bea).expect("зеркало");
+    assert!(
+        given_state.contains("\"honey_level\":\"5\""),
+        "{given_state}"
+    );
+}
+
+#[test]
 fn loot_replace_entity_puts_the_roll_in_a_player_slot() {
     let plan = world!();
     let uuid = chunkwake_net::Uuid::from_u128(97);

@@ -204,6 +204,7 @@ fn apply_stack(
         "set_random_potion" => apply_random_potion(&mut stack, modifier, roots, scene)?,
         "set_ominous_bottle_amplifier" => apply_ominous_amplifier(&mut stack, modifier, scene)?,
         "copy_components" => apply_copy_components(&mut stack, modifier, scene)?,
+        "copy_state" => apply_copy_state(&mut stack, modifier, scene)?,
         "set_enchantments" => {
             let listed = enchantments(modifier)?;
             let mut extra = extra_of(stack);
@@ -498,6 +499,9 @@ fn validate(
             loot_eval::check_number(field(value, "amplifier")?).map_err(lift)?;
         }
         "copy_components" => check_copy_components(value)?,
+        "copy_state" => {
+            check_copy_state(value)?;
+        }
         "set_enchantments" => {
             enchantments(value)?;
         }
@@ -945,6 +949,7 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         "enchantment_glint_override" => extra.glint_override = None,
         "repair_cost" => extra.repair_cost = 0,
         "ominous_bottle_amplifier" => extra.ominous_amplifier = None,
+        "block_state" => extra.block_state = None,
         "rarity" => extra.rarity = None,
         "dyed_color" => extra.dyed_color = None,
         "item_model" => extra.item_model = None,
@@ -1870,6 +1875,60 @@ fn apply_copy_components(
     Ok(())
 }
 
+fn apply_copy_state(
+    stack: &mut Stack,
+    modifier: &Value,
+    scene: &mut Scene<'_>,
+) -> Result<(), ModifierError> {
+    let (block, properties) = check_copy_state(modifier)?;
+    if !scene.block_state_param {
+        return Err(ModifierError::Message("missing block state".into()));
+    }
+    let Some(plan) = scene.plan else {
+        return Ok(());
+    };
+    if plan.survival.placement.default_state(&block).is_none() {
+        return Err(ModifierError::Message(format!("unknown block {block}")));
+    }
+    let Some(state) = scene.block_state else {
+        return Ok(());
+    };
+    let Some(name) = plan.survival.placement.name(state) else {
+        return Ok(());
+    };
+    if args::resource_name(name) != block {
+        return Ok(());
+    }
+    let mut extra = extra_of(*stack);
+    let mut pairs = extra.block_state.clone().unwrap_or_default();
+    for key in properties {
+        if let Some(value) = plan.survival.placement.prop(state, &key) {
+            if let Some(slot) = pairs.iter_mut().find(|(name, _)| name == &key) {
+                slot.1 = value.to_owned();
+            } else {
+                pairs.push((key, value.to_owned()));
+            }
+        }
+    }
+    extra.block_state = components::block_state_pairs(pairs);
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_copy_state(value: &Value) -> Result<(String, Vec<String>), ModifierError> {
+    let block = field(value, "block")?
+        .as_str()
+        .ok_or(ModifierError::Syntax)?;
+    let listed = field(value, "properties")?
+        .as_array()
+        .ok_or(ModifierError::Syntax)?;
+    let mut properties = Vec::new();
+    for entry in listed {
+        properties.push(entry.as_str().ok_or(ModifierError::Syntax)?.to_owned());
+    }
+    Ok((args::resource_name(block), properties))
+}
+
 fn check_copy_components(value: &Value) -> Result<(), ModifierError> {
     let source = field(value, "source")?
         .as_str()
@@ -2162,6 +2221,29 @@ mod tests {
         );
         match missing {
             Err(ModifierError::Message(text)) => assert!(text.contains("missing"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn copy_state_needs_a_block_state_parameter() {
+        let modifier = json!({
+            "type": "minecraft:copy_state",
+            "block": "minecraft:beehive",
+            "properties": ["honey_level"]
+        });
+        let missing = apply(
+            Some(Stack::new(1, 1)),
+            &modifier,
+            &HashMap::new(),
+            &name,
+            &[],
+            &mut Scene::bare(),
+        );
+        match missing {
+            Err(ModifierError::Message(text)) => {
+                assert!(text.contains("missing block state"), "{text}")
+            }
             other => panic!("{other:?}"),
         }
     }

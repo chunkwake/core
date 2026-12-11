@@ -109,6 +109,9 @@ pub struct Extra {
     /// `minecraft:ominous_bottle_amplifier`: уровень Bad Omen, 0..=4.
     /// `None` — компонента нет; `Some(0)` — ванильный минимум.
     pub ominous_amplifier: Option<i32>,
+    /// `minecraft:block_state`: свойства блока на предмете (`honey_level` → `"5"`).
+    /// Ключи отсортированы. Пустой набор не хранится.
+    pub block_state: Option<Vec<(String, String)>>,
 }
 
 /// ID `minecraft:dyed_color` в реестре компонентов; -1 — неизвестен.
@@ -248,6 +251,7 @@ impl Extra {
             && self.custom_model_data.is_none()
             && !self.unbreakable
             && self.ominous_amplifier.is_none()
+            && self.block_state.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {
@@ -271,6 +275,7 @@ fn table() -> &'static RwLock<Table> {
 
 /// Номер набора компонентов (одинаковые наборы — один номер); пустой — 0.
 pub fn intern(mut e: Extra) -> u32 {
+    e.block_state = block_state_pairs(e.block_state.take().unwrap_or_default());
     if e.is_empty() {
         return 0;
     }
@@ -369,6 +374,25 @@ pub static ATTRIBUTE_MODIFIERS_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static CONTAINER_LOOT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:ominous_bottle_amplifier`: VarInt 0..=4.
 pub static OMINOUS_BOTTLE_AMPLIFIER_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+/// `minecraft:block_state`: карта имя свойства → строковое значение.
+pub static BLOCK_STATE_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+
+/// Свойства `block_state`. Повтор ключа оставляет последнее значение.
+/// Пустой набор — `None`, чтобы стопки без свойств складывались.
+pub fn block_state_pairs(
+    pairs: impl IntoIterator<Item = (String, String)>,
+) -> Option<Vec<(String, String)>> {
+    let mut map: Vec<(String, String)> = Vec::new();
+    for (key, value) in pairs {
+        if let Some(slot) = map.iter_mut().find(|(name, _)| name == &key) {
+            slot.1 = value;
+        } else {
+            map.push((key, value));
+        }
+    }
+    map.sort_by(|a, b| a.0.cmp(&b.0));
+    (!map.is_empty()).then_some(map)
+}
 static ATTRIBUTE_NAMES: OnceLock<Vec<String>> = OnceLock::new();
 
 /// Имена атрибутов по сетевому id. Повторный вызов после первого игнорируется.
