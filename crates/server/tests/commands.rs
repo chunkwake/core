@@ -4819,6 +4819,54 @@ fn team_collision_keeps_a_boat_from_pushing() {
 }
 
 #[test]
+fn death_chat_follows_the_team_visibility() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(71);
+    let bea = chunkwake_net::Uuid::from_u128(72);
+    let cy = chunkwake_net::Uuid::from_u128(73);
+    plan.present_player(ada, "Ada");
+    plan.present_player(bea, "Bea");
+    plan.present_player(cy, "Cy");
+    assert!(run(&plan, "team add red").contains("commands.team.add.success"));
+    assert!(run(&plan, "team join red Ada").contains("commands.team.join.success"));
+    assert!(run(&plan, "team join red Bea").contains("commands.team.join.success"));
+
+    let has = |id| {
+        plan.death_message_audience("Ada")
+            .into_iter()
+            .any(|uuid| uuid == id)
+    };
+    assert!(has(ada) && has(bea) && has(cy));
+
+    assert!(
+        run(&plan, "team modify red deathMessageVisibility never")
+            .contains("commands.team.option.deathMessageVisibility.success")
+    );
+    assert!(plan.death_message_audience("Ada").is_empty());
+
+    assert!(
+        run(
+            &plan,
+            "team modify red deathMessageVisibility hideForOtherTeams"
+        )
+        .contains("commands.team.option.deathMessageVisibility.success")
+    );
+    assert!(has(ada) && has(bea) && !has(cy));
+
+    assert!(
+        run(
+            &plan,
+            "team modify red deathMessageVisibility hideForOwnTeam"
+        )
+        .contains("commands.team.option.deathMessageVisibility.success")
+    );
+    assert!(!has(ada) && !has(bea) && has(cy));
+
+    let open = plan.death_message_audience("Cy");
+    assert!(open.len() == 3, "игрок без команды виден всем: {open:?}");
+}
+
+#[test]
 fn command_success_is_told_to_other_operators() {
     let plan = world!();
     let ada = chunkwake_net::Uuid::from_u128(11);

@@ -33895,7 +33895,10 @@ impl PlayPlan {
             if self.vars.flag("show_death_messages")
                 && let Some(m) = message
             {
-                self.broadcast_json(&m);
+                let packet = text::system_chat_json(self.ids.system_chat, &m, false);
+                for uuid in self.death_message_audience(&me.entry.name) {
+                    self.send_to(uuid, packet.clone());
+                }
             }
         }
         Ok(())

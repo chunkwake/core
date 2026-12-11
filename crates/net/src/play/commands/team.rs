@@ -179,6 +179,24 @@ impl Board {
         (!own || !same) && (!other || same)
     }
 
+    /// `Team.Visibility` для чата смерти: решает правило команды погибшего.
+    ///
+    /// `always` — всем, `never` — никому, `hideForOtherTeams` — только своим,
+    /// `hideForOwnTeam` — всем, кроме своих. Без команды видно всем.
+    pub(crate) fn hears_death(&self, victim: &str, viewer: &str) -> bool {
+        let visibility = self
+            .of_member(victim)
+            .map(|team| team.death_message.as_str())
+            .unwrap_or("always");
+        let same = self.allied(victim, viewer);
+        match visibility {
+            "never" => false,
+            "hideForOtherTeams" => same,
+            "hideForOwnTeam" => !same,
+            _ => true,
+        }
+    }
+
     /// `Entity.isAlliedTo`: одна команда (разящий удар союзников не задевает).
     pub(crate) fn allied(&self, a: &str, b: &str) -> bool {
         match (self.of_member(a), self.of_member(b)) {
@@ -247,6 +265,19 @@ impl PlayPlan {
     /// Снимок команд для тика толчков: лок не держится, пока толкаем сущности.
     pub(crate) fn team_board(&self) -> Board {
         self.teams.lock().unwrap().clone()
+    }
+
+    /// Кому уходит чат смерти (`ServerPlayer.die`): онлайн-игроки по правилу команды.
+    pub fn death_message_audience(&self, victim: &str) -> Vec<Uuid> {
+        let board = self.team_board();
+        self.hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|player| board.hears_death(victim, &player.entry.name))
+            .map(|player| player.entry.uuid)
+            .collect()
     }
 
     /// Мост Bukkit `Team` → Rust: `teamapi <create|remove|set|join|leave> …`.
