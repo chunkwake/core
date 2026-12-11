@@ -19,6 +19,7 @@ use chunkwake_protocol::{Reader, Writer};
 use chunkwake_world::light::{Engine, LightAccess, LightTable};
 use chunkwake_world::nbt::{Compound, Tag};
 use chunkwake_world::{BlockEntity, ChunkColumn};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -498,6 +499,8 @@ pub struct PlayPlan {
         Mutex<HashMap<Uuid, HashMap<String, crate::play::commands::attribute::AttrState>>>,
     /// Цвет и стиль `/waypoint` по UUID игрока.
     pub(crate) waypoints: Mutex<HashMap<Uuid, crate::play::commands::waypoint::WaypointIcon>>,
+    /// Серые строки `chat.type.admin`, только что отданные операторам и логу.
+    admin_notices: Mutex<Vec<(Uuid, String)>>,
     /// Протокольные id `particle_type` для `/particle`.
     particle_types: Mutex<HashMap<String, i32>>,
     /// `en_us.json` из ванильного jar: фразы команд в консоли.
@@ -4625,6 +4628,7 @@ impl PlayPlan {
             post_effects: Mutex::new(HashMap::new()),
             entity_attributes: Mutex::new(HashMap::new()),
             waypoints: Mutex::new(HashMap::new()),
+            admin_notices: Mutex::new(Vec::new()),
             particle_types: Mutex::new(HashMap::new()),
             command_lang: Mutex::new(HashMap::new()),
             links: Mutex::new(HashMap::new()),
@@ -7826,7 +7830,9 @@ impl PlayPlan {
         source: &crate::play::commands::dispatch::Source,
         line: &str,
     ) -> Option<crate::play::commands::dispatch::Outcome> {
-        crate::play::commands::execute(self, source, line)
+        self.command_outcome(source, || {
+            crate::play::commands::execute(self, source, line)
+        })
     }
 
     /// Команда из цепочки `/execute`: `~ ~ ~` считается от `pos`.
@@ -7838,7 +7844,77 @@ impl PlayPlan {
         yaw: f32,
         pitch: f32,
     ) -> Option<crate::play::commands::dispatch::Outcome> {
-        crate::play::commands::execute_with(self, source, line, Some((pos, yaw, pitch)))
+        self.command_outcome(source, || {
+            crate::play::commands::execute_with(self, source, line, Some((pos, yaw, pitch)))
+        })
+    }
+
+    /// Успех, который ещё не отдавали админам: вложенный `run` не дублирует ту же строку.
+    fn command_outcome(
+        &self,
+        source: &crate::play::commands::dispatch::Source,
+        run: impl FnOnce() -> Option<crate::play::commands::dispatch::Outcome>,
+    ) -> Option<crate::play::commands::dispatch::Outcome> {
+        thread_local! {
+            static LAST_ADMIN: RefCell<Option<String>> = const { RefCell::new(None) };
+        }
+        let saved = LAST_ADMIN.with(|slot| slot.borrow().clone());
+        LAST_ADMIN.with(|slot| slot.borrow_mut().take());
+        let outcome = run();
+        let child = LAST_ADMIN.with(|slot| slot.borrow().clone());
+        if let Some(crate::play::commands::dispatch::Outcome::Feedback(msg)) = &outcome
+            && !msg.is_null()
+            && !command_error(msg)
+        {
+            let rendered = msg.to_string();
+            if child.as_deref() != Some(rendered.as_str()) {
+                self.broadcast_admin_feedback(source, msg);
+                LAST_ADMIN.with(|slot| *slot.borrow_mut() = Some(rendered));
+                return outcome;
+            }
+        }
+        LAST_ADMIN.with(|slot| *slot.borrow_mut() = child.or(saved));
+        outcome
+    }
+
+    /// `CommandSourceStack.broadcastToAdmins`: серая курсивная строка другим операторам
+    /// и в лог сервера. Провал туда не попадает.
+    fn broadcast_admin_feedback(
+        &self,
+        source: &crate::play::commands::dispatch::Source,
+        message: &serde_json::Value,
+    ) {
+        let notice = serde_json::json!({
+            "translate": "chat.type.admin",
+            "with": [{"text": source.name}, message],
+            "color": "gray",
+            "italic": true,
+        });
+        let text = notice.to_string();
+        if self.vars.flag("send_command_feedback") {
+            let online: Vec<Uuid> = self.hub.players.lock().unwrap().keys().copied().collect();
+            let ops: Vec<Uuid> = online
+                .into_iter()
+                .filter(|id| source.uuid != Some(*id) && self.op_level(*id) > 0)
+                .collect();
+            let packet = text::system_chat_json(self.ids.system_chat, &text, false);
+            for uuid in ops {
+                self.send_to(uuid, packet.clone());
+                self.admin_notices
+                    .lock()
+                    .unwrap()
+                    .push((uuid, text.clone()));
+            }
+        }
+        if !source.is_console() && self.vars.flag("log_admin_commands") {
+            tracing::info!("{}", self.command_text(&notice));
+            self.admin_notices.lock().unwrap().push((Uuid::nil(), text));
+        }
+    }
+
+    /// Снимает строки `broadcastToAdmins`. `Uuid::nil` — запись в лог сервера.
+    pub fn take_admin_notices(&self) -> Vec<(Uuid, String)> {
+        std::mem::take(&mut *self.admin_notices.lock().unwrap())
     }
 
     fn difficulty(&self) -> Difficulty {

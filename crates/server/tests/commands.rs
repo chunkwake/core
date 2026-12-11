@@ -4456,6 +4456,88 @@ fn advance_time_freezes_the_day_but_not_the_game_clock() {
     assert!(moved.contains("2003"), "{moved}");
 }
 
+#[test]
+fn command_success_is_told_to_other_operators() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(11);
+    let bea = chunkwake_net::Uuid::from_u128(12);
+    plan.present_player(ada, "Ada");
+    plan.present_player(bea, "Bea");
+    let ops_path = std::env::temp_dir().join(format!(
+        "chunkwake-ops-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    plan.set_ops(chunkwake_net::ops::OpList::load(ops_path).expect("пустой список операторов"));
+    let op_ada = run(&plan, "op Ada");
+    assert!(op_ada.contains("commands.op.success"), "{op_ada}");
+    let op_bea = run(&plan, "op Bea");
+    assert!(op_bea.contains("commands.op.success"), "{op_bea}");
+    let ada_src = Source::player(ada, "Ada", 4);
+    let set = plan.run_command(&ada_src, "time set day");
+    assert!(
+        matches!(set, Some(Outcome::Feedback(_))),
+        "time set отвечает успехом"
+    );
+    let notices = plan.take_admin_notices();
+    let for_bea: Vec<_> = notices.iter().filter(|(id, _)| *id == bea).collect();
+    assert_eq!(for_bea.len(), 1, "{notices:?}");
+    assert!(
+        for_bea[0].1.contains("chat.type.admin") && for_bea[0].1.contains("Ada"),
+        "{}",
+        for_bea[0].1
+    );
+    assert!(notices.iter().all(|(id, _)| *id != ada));
+    assert!(
+        notices
+            .iter()
+            .any(|(id, _)| *id == chunkwake_net::Uuid::nil())
+    );
+
+    let again = plan.run_command(&ada_src, "execute run time set 1200");
+    assert!(matches!(again, Some(Outcome::Feedback(_))));
+    let nested = plan.take_admin_notices();
+    assert_eq!(
+        nested.iter().filter(|(id, _)| *id == bea).count(),
+        1,
+        "вложенный run не дублирует ту же строку: {nested:?}"
+    );
+
+    assert!(run(&plan, "gamerule send_command_feedback false").contains("commands.gamerule.set"));
+    plan.take_admin_notices();
+    plan.run_command(&ada_src, "time set night");
+    let quiet = plan.take_admin_notices();
+    assert!(
+        quiet
+            .iter()
+            .all(|(id, _)| *id == chunkwake_net::Uuid::nil()),
+        "выключенная рассылка оставляет только лог: {quiet:?}"
+    );
+    assert!(run(&plan, "gamerule log_admin_commands false").contains("commands.gamerule.set"));
+    plan.take_admin_notices();
+    plan.run_command(&ada_src, "time set 1000");
+    assert!(
+        plan.take_admin_notices().is_empty(),
+        "оба правила выключены — операторам и логу пусто"
+    );
+
+    assert!(run(&plan, "gamerule send_command_feedback true").contains("commands.gamerule.set"));
+    plan.take_admin_notices();
+    let server = Source::console();
+    plan.run_command(&server, "time set day");
+    let from_server = plan.take_admin_notices();
+    assert!(from_server.iter().any(|(id, _)| *id == ada));
+    assert!(from_server.iter().any(|(id, _)| *id == bea));
+    assert!(
+        from_server
+            .iter()
+            .all(|(id, _)| *id != chunkwake_net::Uuid::nil()),
+        "сервер сам себе в лог эту строку не пишет: {from_server:?}"
+    );
+}
+
 fn uuid_ints(uuid: chunkwake_net::Uuid) -> String {
     let value = uuid.as_u128();
     let parts: Vec<i32> = (0..4)
