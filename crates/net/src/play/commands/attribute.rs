@@ -489,21 +489,22 @@ fn visible_modifiers(plan: &PlayPlan, target: &Target, name: &str) -> Vec<(Strin
 }
 
 fn effect_modifiers(plan: &PlayPlan, uuid: Uuid, name: &str) -> Vec<(String, f64, i32)> {
+    let live = plan.live.lock().unwrap();
+    let player = live.get(&uuid);
     let amp = |effect: &str| {
         let id = *plan.survival.effects.get(effect)?;
-        plan.live
-            .lock()
-            .unwrap()
-            .get(&uuid)?
+        player?
             .effects
             .iter()
             .find(|active| active.id == id)
             .map(|active| active.amplifier)
     };
     match name {
-        "minecraft:movement_speed" => {
-            survival::speed_modifiers(false, amp("minecraft:speed"), amp("minecraft:slowness"))
-        }
+        "minecraft:movement_speed" => survival::speed_modifiers(
+            player.is_some_and(|entry| entry.sprinting),
+            amp("minecraft:speed"),
+            amp("minecraft:slowness"),
+        ),
         "minecraft:jump_strength" => Vec::new(),
         "minecraft:safe_fall_distance" => {
             survival::safe_fall_modifiers(amp("minecraft:jump_boost"))

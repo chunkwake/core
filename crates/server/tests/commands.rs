@@ -1577,6 +1577,10 @@ fn attribute_and_fillbiome() {
         "{speed}"
     );
     assert!(speed.contains("0.1"), "{speed}");
+    plan.set_sprinting(uuid, true);
+    let sprinting = run(&plan, "attribute Ada minecraft:movement_speed get");
+    assert!(sprinting.contains("0.13"), "{sprinting}");
+    plan.set_sprinting(uuid, false);
     let raised = run(&plan, "attribute Ada minecraft:movement_speed base set 0.2");
     assert!(
         raised.contains("commands.attribute.base_value.set.success"),

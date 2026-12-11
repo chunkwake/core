@@ -7666,7 +7666,7 @@ impl PlayPlan {
         }
     }
 
-    fn set_sprinting(&self, uuid: Uuid, sprinting: bool) {
+    pub fn set_sprinting(&self, uuid: Uuid, sprinting: bool) {
         if let Some(live) = self.live.lock().unwrap().get_mut(&uuid)
             && live.sprinting != sprinting
         {
@@ -32697,7 +32697,17 @@ impl PlayPlan {
         };
         match name {
             "minecraft:movement_speed" => {
-                survival::speed_modifiers(false, amp("minecraft:speed"), amp("minecraft:slowness"))
+                let sprinting = self
+                    .live
+                    .lock()
+                    .unwrap()
+                    .get(&uuid)
+                    .is_some_and(|player| player.sprinting);
+                survival::speed_modifiers(
+                    sprinting,
+                    amp("minecraft:speed"),
+                    amp("minecraft:slowness"),
+                )
             }
             "minecraft:jump_strength" => Vec::new(),
             "minecraft:safe_fall_distance" => {
