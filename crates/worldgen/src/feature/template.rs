@@ -669,6 +669,75 @@ pub(crate) fn place_public(
     out
 }
 
+/// `/place template`: та же геометрия угла, что у [`place_public`], но блок
+/// с NBT проходит [`place_template_nbt`].
+///
+/// `integrity` ниже 1 выкидывает блок (`nextFloat() > integrity`); 1 и выше
+/// не бросают кубик. `strict` — первый блок вне мира отменяет постановку,
+/// уже записанное в уровень вызывающий не сохраняет.
+pub(crate) fn place_into(
+    pal: &Palette,
+    template: &Template,
+    level: &mut dyn Level,
+    origin: [i32; 3],
+    rotation: crate::templates::Rotation,
+    mirror: crate::templates::Mirror,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> Result<i32, ()> {
+    use crate::templates::{Mirror, Rotation};
+    let rot = match rotation {
+        Rotation::None => Rot::None,
+        Rotation::Clockwise90 => Rot::Cw90,
+        Rotation::Clockwise180 => Rot::Cw180,
+        Rotation::CounterClockwise90 => Rot::Ccw90,
+    };
+    let mut rng = Worldgen::new(seed);
+    let mut placed = 0i32;
+    let y0 = level.min_y();
+    let y1 = y0 + level.height();
+    if let Some(pieces) = template.palettes.first() {
+        for piece in pieces {
+            let [x, y, z] = piece.pos;
+            let (x, z) = match mirror {
+                Mirror::None => (x, z),
+                Mirror::LeftRight => (x, -z),
+                Mirror::FrontBack => (-x, z),
+            };
+            let (x, z) = match rot {
+                Rot::None => (x, z),
+                Rot::Cw90 => (-z, x),
+                Rot::Cw180 => (-x, -z),
+                Rot::Ccw90 => (z, -x),
+            };
+            if skipped(pal, piece.state) {
+                continue;
+            }
+            // `BlockRotProcessor`: при integrity 1 процессор не ставится.
+            // 0 не пишет ничего — `nextFloat()` лежит в `[0, 1)`.
+            if integrity <= 0.0 || (integrity < 1.0 && rng.next_float() > integrity) {
+                continue;
+            }
+            let world = [origin[0] + x, origin[1] + y, origin[2] + z];
+            let inside = world[1] >= y0 && world[1] < y1 && level.can_write(world[0], world[2]);
+            if !inside {
+                if strict {
+                    return Err(());
+                }
+                continue;
+            }
+            let state = mirror_state(pal, piece.state, mirror, rot);
+            level.set(world[0], world[1], world[2], state);
+            if let Some(nbt) = &piece.nbt {
+                place_template_nbt(pal, level, world, state, nbt, &mut rng);
+            }
+            placed += 1;
+        }
+    }
+    Ok(placed)
+}
+
 /// `BlockState.mirror`, затем `BlockState.rotate`.
 fn mirror_state(pal: &Palette, state: u32, mirror: crate::templates::Mirror, rot: Rot) -> u32 {
     use crate::templates::Mirror;

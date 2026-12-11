@@ -2282,7 +2282,11 @@ impl PlayPlan {
         });
         self.hub.send(
             None,
-            play::system_chat(self.ids.system_chat, &message.to_string(), false),
+            chunkwake_protocol::text::system_chat_json(
+                self.ids.system_chat,
+                &message.to_string(),
+                false,
+            ),
         );
     }
 

@@ -43,21 +43,46 @@ pub struct ExplorationMapSpec {
     pub skip_existing: bool,
 }
 
-/// Выпавший предмет: имя, количество и (для `exploration_map`) параметры карты.
+/// Выпавший предмет: имя, количество, износ, компоненты и
+/// (для `exploration_map`) параметры карты.
+///
+/// `damage` и `extra` заполняет только необязательный вызов неизвестной
+/// функции. Без него оба нули, как у дропа блока и моба.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LootDrop {
     pub name: String,
     pub count: i32,
+    pub damage: i32,
+    pub extra: u32,
     pub exploration: Option<ExplorationMapSpec>,
 }
 
 /// Предметы из таблицы блока `block`.
+///
+/// Неизвестная функция (`set_damage`, чары, имя) оставляет стопку как есть.
 pub fn roll(loot: &BlockLoot, c: &Ctx, rng: &mut impl Rng) -> Vec<LootDrop> {
+    roll_with(loot, c, rng, &mut |_, name, count, damage, extra| {
+        (name.to_owned(), count, damage, extra)
+    })
+}
+
+/// Как [`roll`], но неизвестную функцию считает `item`.
+///
+/// Возвращает имя, количество, износ и компоненты. Количество 0 убирает стопку.
+/// Смерть моба и поломка блока этот вызов не задают.
+#[allow(clippy::type_complexity)]
+pub fn roll_with(
+    loot: &BlockLoot,
+    c: &Ctx,
+    rng: &mut impl Rng,
+    item: &mut dyn FnMut(&Value, &str, i32, i32, u32) -> (String, i32, i32, u32),
+) -> Vec<LootDrop> {
     let mut out = Vec::new();
-    roll_table(loot, c, c.table, rng, &mut out, 0);
+    roll_table(loot, c, c.table, rng, &mut out, 0, item);
     out
 }
 
+#[allow(clippy::type_complexity)]
 fn roll_table(
     loot: &BlockLoot,
     c: &Ctx,
@@ -65,6 +90,7 @@ fn roll_table(
     rng: &mut impl Rng,
     out: &mut Vec<LootDrop>,
     depth: u8,
+    item: &mut dyn FnMut(&Value, &str, i32, i32, u32) -> (String, i32, i32, u32),
 ) {
     let Some(table) = loot.table(name) else {
         return;
@@ -88,37 +114,50 @@ fn roll_table(
                 continue;
             }
             let mut pick = rng.gen_range(0..total);
-            let Some(item) = chosen.into_iter().find(|x| {
+            let Some(leaf) = chosen.into_iter().find(|x| {
                 pick -= weight(x);
                 pick < 0
             }) else {
                 continue;
             };
             // Вложенная таблица (шерсть овцы по цвету).
-            if kind(item) == "minecraft:loot_table" {
-                if let Some(sub) = item.get("value").and_then(Value::as_str)
+            if kind(leaf) == "minecraft:loot_table" {
+                if let Some(sub) = leaf.get("value").and_then(Value::as_str)
                     && depth < 4
                 {
-                    roll_table(loot, c, sub, rng, out, depth + 1);
+                    roll_table(loot, c, sub, rng, out, depth + 1, item);
                 }
                 continue;
             }
-            let Some(name) = item.get("name").and_then(Value::as_str) else {
+            let Some(name) = leaf.get("name").and_then(Value::as_str) else {
                 continue;
             };
             let mut name = name.to_owned();
             let mut count = 1;
+            let mut damage = 0;
+            let mut extra = 0;
             let mut exploration = None;
-            for f in list(item.get("modifier"))
+            for f in list(leaf.get("modifier"))
                 .chain(list(pool.get("modifier")))
                 .chain(list(table.get("modifier")))
             {
-                count = e.function(f, count, &mut name, &mut exploration, rng);
+                (count, damage, extra) = e.function(
+                    f,
+                    count,
+                    &mut name,
+                    &mut exploration,
+                    damage,
+                    extra,
+                    rng,
+                    item,
+                );
             }
             if count > 0 {
                 out.push(LootDrop {
                     name,
                     count,
+                    damage,
+                    extra,
                     exploration,
                 });
             }
@@ -372,18 +411,22 @@ impl Eval<'_> {
     }
 
     /// Функция предмета над количеством.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn function(
         &self,
         f: &Value,
         count: i32,
         name: &mut String,
         exploration: &mut Option<ExplorationMapSpec>,
+        damage: i32,
+        extra: u32,
         rng: &mut impl Rng,
-    ) -> i32 {
+        item: &mut dyn FnMut(&Value, &str, i32, i32, u32) -> (String, i32, i32, u32),
+    ) -> (i32, i32, u32) {
         if !self.conditions(f, rng) {
-            return count;
+            return (count, damage, extra);
         }
-        match kind(f) {
+        let count = match kind(f) {
             "minecraft:furnace_smelt" => {
                 if let Some(cooked) = (self.c.smelt)(name) {
                     *name = cooked;
@@ -394,7 +437,7 @@ impl Eval<'_> {
             "minecraft:enchanted_count_increase" => {
                 let lvl = self.enchant(f.get("enchantment"));
                 if lvl == 0 {
-                    return count;
+                    return (count, damage, extra);
                 }
                 let add = f.get("count").map_or(0.0, |v| self.number(v, rng)) * lvl as f64;
                 let n = count + add.round() as i32;
@@ -484,8 +527,13 @@ impl Eval<'_> {
                 });
                 count
             }
-            _ => count,
-        }
+            _ => {
+                let (next_name, count, damage, extra) = item(f, name, count, damage, extra);
+                *name = next_name;
+                return (count, damage, extra);
+            }
+        };
+        (count, damage, extra)
     }
 }
 
@@ -732,5 +780,48 @@ mod tests {
             "minecraft:wheat_seeds"
         );
         assert!(drops("minecraft:stone", 0, 0, "", &mut rng).is_empty());
+    }
+
+    #[test]
+    fn unknown_function_stays_until_a_hook_rewrites_the_stack() {
+        let mut l = BlockLoot::default();
+        l.tables.insert(
+            "minecraft:demo".into(),
+            json!({"pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:stick",
+                "modifier": [
+                    {"type": "minecraft:set_lore", "condition": {"type": "minecraft:killed_by_player"}},
+                    {"type": "minecraft:set_name"}
+                ]}]}]}),
+        );
+        let prop = |_: &str| None;
+        let level = |_: &str| 0;
+        let smelt = |_: &str| None;
+        let ctx = Ctx {
+            prop: &prop,
+            table: "minecraft:demo",
+            block: "",
+            tool: None,
+            level: &level,
+            entity: None,
+            killed_by_player: false,
+            smelt: &smelt,
+        };
+        let plain = roll(&l, &ctx, &mut rand::rngs::StdRng::seed_from_u64(1));
+        assert_eq!(plain[0].name, "minecraft:stick");
+        assert_eq!(plain[0].count, 1);
+        assert_eq!(plain[0].damage, 0);
+        assert_eq!(plain[0].extra, 0);
+        let hooked = roll_with(
+            &l,
+            &ctx,
+            &mut rand::rngs::StdRng::seed_from_u64(1),
+            &mut |_, name, count, damage, _| (format!("{name}_named"), count + 3, damage + 2, 9),
+        );
+        // Условие `killed_by_player` ложно: `set_lore` не доходит до вызова.
+        // `set_name` доходит один раз.
+        assert_eq!(hooked[0].name, "minecraft:stick_named");
+        assert_eq!(hooked[0].count, 4);
+        assert_eq!(hooked[0].damage, 2);
+        assert_eq!(hooked[0].extra, 9);
     }
 }

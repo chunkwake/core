@@ -359,6 +359,18 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                     Vec::new(),
                 )],
             ),
+            // Ванильный узел исполняемый и возвращает разбор в `execute`.
+            {
+                let mut node = Spec::arg_redirect(
+                    "predicate",
+                    GAMEMASTERS,
+                    chunkwake_protocol::text::Parser::LootPredicate,
+                    EXECUTE,
+                    Vec::new(),
+                );
+                node.exec = true;
+                literal_branch("predicate", vec![node])
+            },
             // `slots`: ровно один слот и его стопка, в отличие от `items`.
             literal_branch(
                 "slots",
@@ -797,9 +809,10 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str, budget: &mut usize) -> 
                     "items" => items_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
                     "slots" => slots_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
                     "function" => function_test(ctx, &exec, tail2),
+                    "predicate" => predicate_test(ctx, &exec, tail2),
                     _ => {
                         return Outcome::Feedback(error_component(
-                            "/execute if|unless <entity|block|score|biome|blocks|data|loaded|items|slots|function> …",
+                            "/execute if|unless <entity|block|score|biome|blocks|data|loaded|items|slots|function|predicate> …",
                         ));
                     }
                 };
@@ -836,6 +849,47 @@ fn conditional_outcome(pass: bool, count: Option<i64>) -> Outcome {
     };
     let with = count.map(|n| vec![json!(n)]).unwrap_or_default();
     Outcome::Feedback(translate(key, with))
+}
+
+/// `if|unless predicate <id|{snbt}>`: предикат лута на контексте команды.
+///
+/// Истина пишет 1, ложь — 0, поэтому `store result` получает это число.
+/// Нет файла и неизвестное условие — ошибка, а не «тест не прошёл».
+fn predicate_test<'a>(
+    ctx: &Context<'_>,
+    exec: &Exec,
+    text: &'a str,
+) -> Result<(bool, Option<i64>, &'a str), Outcome> {
+    let mut input = args::Input::new(text);
+    let Some(token) = input.balanced() else {
+        return Err(Outcome::Feedback(error_component(
+            "/execute if|unless predicate <predicate> …",
+        )));
+    };
+    let next = input.rest();
+    let roots = super::item_modifier::roots(ctx.plan);
+    let value = match super::loot_eval::load(token, &roots) {
+        Ok(value) => value,
+        Err(error) => return Err(predicate_error(error)),
+    };
+    let mut scene = super::loot_eval::Scene::at(ctx, &exec.source, exec.view_pos());
+    match super::loot_eval::test(&mut scene, &value, &roots) {
+        Ok(pass) => Ok((pass, Some(i64::from(pass)), next)),
+        Err(error) => Err(predicate_error(error)),
+    }
+}
+
+fn predicate_error(error: super::loot_eval::EvalError) -> Outcome {
+    use super::loot_eval::EvalError;
+    match error {
+        EvalError::Unknown(id) => {
+            Outcome::Feedback(translate("predicate.unknown", vec![json!({"text": id})]))
+        }
+        EvalError::Syntax => {
+            Outcome::Feedback(translate("argument.nbt.expected.value", Vec::new()))
+        }
+        EvalError::Message(text) => Outcome::Feedback(error_component(&text)),
+    }
 }
 
 /// `if|unless function <name>`: функция выполняется, условие смотрит на её число.

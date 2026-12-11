@@ -165,7 +165,7 @@ impl PlayPlan {
 
     /// `copy_components` из таблицы лута знамени: узоры и имя блок-сущности
     /// ложатся на выпавшее знамя.
-    pub(super) fn dress_banner_loot(
+    pub(crate) fn dress_banner_loot(
         &self,
         be: Option<&BlockEntity>,
         loot: Vec<Stack>,

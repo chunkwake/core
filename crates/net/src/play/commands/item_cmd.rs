@@ -1,10 +1,10 @@
-//! `/item replace|fill|override <block|entity> <slots> with|from …`.
+//! `/item replace|fill|override|modify <block|entity> …`.
 //!
 //! Слот игрока берётся из зеркала сессии, новая вещь уходит тем же
 //! `Control::Slot`, что и `/give`. `replace` копирует стопки по порядку и
 //! останавливается, когда источник кончился. `fill` повторяет их, пока не
-//! заполнит цель. `override` копирует и очищает хвост. У моба инвентаря нет.
-//! `modify` не объявлен.
+//! заполнит цель. `override` копирует и очищает хвост. `modify` применяет
+//! функцию лута к предмету, который уже лежит в слоте. У моба инвентаря нет.
 
 use super::Context;
 use super::dispatch::{Call, Outcome, translate};
@@ -22,6 +22,7 @@ const BLOCK_USAGE: &str =
     "/item replace block <pos> <slots> with <item> [count] | from <block|entity> <slots>";
 const FROM_USAGE: &str =
     "/item <replace|fill|override> <target> <slots> from <block <pos>|entity <targets>> <slots>";
+const MODIFY_USAGE: &str = "/item modify <block <pos>|entity <targets>> <slots> <modifier>";
 
 /// Как разложить стопки источника по слотам цели.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,6 +95,9 @@ fn container_slot(index: usize) -> usize {
 /// `/item …`
 pub(super) fn item(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let path: Vec<&str> = call.path.iter().map(String::as_str).collect();
+    if path.first().copied() == Some("modify") {
+        return modify(ctx, call);
+    }
     let spread = match path.first().copied() {
         Some("fill") => Spread::Fill,
         Some("override") => Spread::Override,
@@ -603,8 +607,12 @@ fn source_block(
         }
         Err(RangeError::Text(message)) => return Err(red(message)),
     };
-    reject_modifier(input)?;
-    Ok(indexes.into_iter().map(|index| slots[index]).collect())
+    apply_source_modifier(
+        ctx,
+        call,
+        input,
+        indexes.into_iter().map(|index| slots[index]).collect(),
+    )
 }
 
 fn source_entity(
@@ -636,9 +644,47 @@ fn source_entity(
         };
         out.extend(player_stacks(ctx, target.uuid, &indexes));
     }
-    reject_modifier(input)?;
+    let out = apply_source_modifier(ctx, call, input, out)?;
     if out.is_empty() {
         return Err(no_slot("commands.item.source.no_such_slot", slot_token));
+    }
+    Ok(out)
+}
+
+/// Необязательный модификатор на копиях источника. Источник сам не пишется.
+///
+/// Одна сцена на команду: случайные функции идут подряд по стопкам.
+/// Ошибка отменяет команду до записи в цель.
+fn apply_source_modifier(
+    ctx: &Context<'_>,
+    call: &Call<'_>,
+    input: &mut super::args::Input<'_>,
+    stacks: Vec<Slot>,
+) -> Result<Vec<Slot>, Outcome> {
+    if input.is_empty() {
+        return Ok(stacks);
+    }
+    let Some(prepared) = read_modifier(ctx, input) else {
+        return Err(usage(FROM_USAGE));
+    };
+    let modifier = match prepared {
+        Ok(modifier) => modifier,
+        Err(error) => return Err(modifier_error(error)),
+    };
+    let mut scene = super::loot_eval::Scene::command(ctx, call.source);
+    let mut out = Vec::with_capacity(stacks.len());
+    for slot in stacks {
+        match super::item_modifier::apply(
+            slot,
+            &modifier,
+            &ctx.plan.survival.item_ids,
+            &|id| ctx.plan.item_name_of(id).to_owned(),
+            &super::item_modifier::roots(ctx.plan),
+            &mut scene,
+        ) {
+            Ok(next) => out.push(next),
+            Err(error) => return Err(modifier_error(error)),
+        }
     }
     Ok(out)
 }
@@ -660,14 +706,6 @@ fn read_block_pos(
         call.position(ctx),
         super::args::Basis::from_rotation(0.0, 0.0),
     ))
-}
-
-fn reject_modifier(input: &super::args::Input<'_>) -> Result<(), Outcome> {
-    if input.is_empty() {
-        Ok(())
-    } else {
-        Err(red("item modifiers are not applied".into()))
-    }
 }
 
 enum RangeError {
@@ -832,6 +870,187 @@ fn from_node() -> super::dispatch::Spec {
     )
 }
 
+/// `/item modify <block|entity> <slots> <modifier>`.
+fn modify(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
+    let target = call.path.get(1).map(String::as_str);
+    let mut input = call.t();
+    match target {
+        Some("entity") => modify_entity(ctx, call, &mut input),
+        Some("block") => modify_block(ctx, call, &mut input),
+        _ => usage(MODIFY_USAGE),
+    }
+}
+
+fn modify_entity(
+    ctx: &Context<'_>,
+    call: &Call<'_>,
+    input: &mut super::args::Input<'_>,
+) -> Outcome {
+    let Some(targets_token) = input.word() else {
+        return usage(MODIFY_USAGE);
+    };
+    let targets = match ctx.select(call.source, targets_token, true) {
+        Ok(list) => list,
+        Err(error) => return Outcome::Feedback(error.component()),
+    };
+    let Some(slot_token) = input.balanced() else {
+        return usage(MODIFY_USAGE);
+    };
+    let Some(modifier) = read_modifier(ctx, input) else {
+        return usage(MODIFY_USAGE);
+    };
+    let modifier = match modifier {
+        Ok(modifier) => modifier,
+        Err(error) => return modifier_error(error),
+    };
+    let mut planned = Vec::new();
+    let mut changed_targets = 0i32;
+    let mut changed_slots = 0i32;
+    let mut last_error = None;
+    for target in &targets {
+        if target.game_mode.is_none() {
+            last_error = Some(no_slot("commands.item.target.no_such_slot", slot_token));
+            continue;
+        }
+        let windows = match player_range(selected_slot(ctx, target.uuid), slot_token) {
+            Ok(windows) => windows,
+            Err(message) => return red(message),
+        };
+        if windows.is_empty() {
+            last_error = Some(no_slot("commands.item.target.no_such_slot", slot_token));
+            continue;
+        }
+        let current = player_stacks(ctx, target.uuid, &windows);
+        let mut writes = Vec::new();
+        let mut changed = 0i32;
+        for (window, slot) in windows.iter().zip(current) {
+            let next = match apply_modifier(ctx, call.source, slot, &modifier) {
+                Ok(next) => next,
+                Err(error) => return modifier_error(error),
+            };
+            if next != slot {
+                changed += 1;
+                writes.push((*window, next));
+            }
+        }
+        if changed == 0 {
+            last_error = Some(no_slot("commands.item.target.no_changes", slot_token));
+            continue;
+        }
+        planned.push((target.uuid, writes));
+        changed_slots += changed;
+        changed_targets += 1;
+    }
+    if changed_targets == 0 {
+        return last_error
+            .unwrap_or_else(|| no_slot("commands.item.target.no_changes", slot_token));
+    }
+    for (uuid, writes) in planned {
+        for (window, slot) in writes {
+            ctx.plan.push_control(uuid, Control::Slot(window, slot));
+        }
+    }
+    if targets.len() == 1 {
+        Outcome::Feedback(translate(
+            "commands.item.entity.modify.success.single",
+            vec![json!(changed_slots), json!({"text": targets[0].name})],
+        ))
+    } else {
+        Outcome::Feedback(translate(
+            "commands.item.entity.modify.success.multiple",
+            vec![json!(changed_targets)],
+        ))
+    }
+}
+
+fn modify_block(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) -> Outcome {
+    let pos = match read_block_pos(ctx, call, input, MODIFY_USAGE) {
+        Ok(pos) => pos,
+        Err(outcome) => return outcome,
+    };
+    let Some(slot_token) = input.balanced() else {
+        return usage(MODIFY_USAGE);
+    };
+    let Some(modifier) = read_modifier(ctx, input) else {
+        return usage(MODIFY_USAGE);
+    };
+    let modifier = match modifier {
+        Ok(modifier) => modifier,
+        Err(error) => return modifier_error(error),
+    };
+    let Some(mut slots) = ctx.plan.container_slots(pos) else {
+        return not_container("commands.item.target.not_a_container", pos);
+    };
+    let indexes = match block_range(slots.len(), slot_token) {
+        Ok(indexes) => indexes,
+        Err(RangeError::Missing) => {
+            return no_slot("commands.item.target.no_such_slot", slot_token);
+        }
+        Err(RangeError::Text(message)) => return red(message),
+    };
+    let mut changed = 0i32;
+    for index in indexes {
+        let current = slots[index];
+        let next = match apply_modifier(ctx, call.source, current, &modifier) {
+            Ok(next) => next,
+            Err(error) => return modifier_error(error),
+        };
+        if next != current {
+            slots[index] = next;
+            changed += 1;
+        }
+    }
+    if changed == 0 {
+        return no_slot("commands.item.target.no_changes", slot_token);
+    }
+    ctx.plan.set_container_slots(pos, &slots);
+    Outcome::Feedback(translate(
+        "commands.item.block.modify.success",
+        vec![json!(changed), json!(pos[0]), json!(pos[1]), json!(pos[2])],
+    ))
+}
+
+fn read_modifier(
+    ctx: &Context<'_>,
+    input: &mut super::args::Input<'_>,
+) -> Option<Result<serde_json::Value, super::item_modifier::ModifierError>> {
+    let token = input.balanced()?;
+    if !input.is_empty() {
+        return None;
+    }
+    Some(super::item_modifier::prepare(
+        token,
+        &super::item_modifier::roots(ctx.plan),
+        &ctx.plan.survival.item_ids,
+    ))
+}
+
+fn apply_modifier(
+    ctx: &Context<'_>,
+    source: &super::dispatch::Source,
+    slot: Slot,
+    modifier: &serde_json::Value,
+) -> Result<Slot, super::item_modifier::ModifierError> {
+    let mut scene = super::loot_eval::Scene::command(ctx, source);
+    super::item_modifier::apply(
+        slot,
+        modifier,
+        &ctx.plan.survival.item_ids,
+        &|id| ctx.plan.item_name_of(id).to_owned(),
+        &super::item_modifier::roots(ctx.plan),
+        &mut scene,
+    )
+}
+
+fn modifier_error(error: super::item_modifier::ModifierError) -> Outcome {
+    use super::item_modifier::ModifierError;
+    match error {
+        ModifierError::Unknown(id) => failed("item_modifier.unknown", vec![json!({"text": id})]),
+        ModifierError::Syntax => failed("argument.nbt.expected.value", Vec::new()),
+        ModifierError::Message(text) => red(text),
+    }
+}
+
 pub(super) fn specs() -> Vec<super::dispatch::Spec> {
     use super::dispatch::Spec;
     use super::registry::GAMEMASTERS;
@@ -841,11 +1060,48 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
             GAMEMASTERS,
             vec![
                 Spec::group("fill", GAMEMASTERS, operation()),
+                Spec::group("modify", GAMEMASTERS, modify_tree()),
                 Spec::group("override", GAMEMASTERS, operation()),
                 Spec::group("replace", GAMEMASTERS, operation()),
             ],
         )
         .with_handler(item),
+    ]
+}
+
+fn modify_tree() -> Vec<super::dispatch::Spec> {
+    use super::dispatch::Spec;
+    use super::registry::{GAMEMASTERS, block_pos, ent};
+    use chunkwake_protocol::text::Parser;
+    let slots = || {
+        Spec::arg(
+            "slots",
+            GAMEMASTERS,
+            Parser::Raw("minecraft:slot_source"),
+            vec![Spec::arg_leaf(
+                "modifier",
+                GAMEMASTERS,
+                Parser::LootModifier,
+                item,
+            )],
+        )
+    };
+    vec![
+        Spec::group(
+            "block",
+            GAMEMASTERS,
+            vec![Spec::arg("target", GAMEMASTERS, block_pos(), vec![slots()])],
+        ),
+        Spec::group(
+            "entity",
+            GAMEMASTERS,
+            vec![Spec::arg(
+                "target",
+                GAMEMASTERS,
+                ent(false, false),
+                vec![slots()],
+            )],
+        ),
     ]
 }
 

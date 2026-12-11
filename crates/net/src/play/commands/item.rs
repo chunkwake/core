@@ -114,6 +114,21 @@ fn apply_pairs(pairs: Vec<(String, Tag, String)>) -> Parsed {
     (extra, damage, potion)
 }
 
+/// Один компонент `set_components`. `item_name` пишется в своё поле,
+/// а не в `custom_name`, как при разборе аргумента предмета.
+pub(super) fn apply_component(
+    extra: &mut Extra,
+    damage: &mut Option<i32>,
+    key: &str,
+    value: Tag,
+) -> bool {
+    if bare(key) == "item_name" {
+        extra.item_name = Some(text_of(&value));
+        return true;
+    }
+    apply_one(extra, damage, key, value)
+}
+
 fn apply_one(extra: &mut Extra, damage: &mut Option<i32>, key: &str, value: Tag) -> bool {
     match bare(key) {
         "damage" => {

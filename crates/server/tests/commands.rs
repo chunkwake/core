@@ -130,7 +130,9 @@ fn gamerules_read_and_write() {
     let all = run(&plan, "gamerule");
     assert!(all.contains("keep_inventory = false"), "{all}");
     assert!(all.contains("random_tick_speed = 3"));
-    assert!(run(&plan, "gamerule keep_inventory true").contains("true"));
+    let set = run(&plan, "gamerule keep_inventory true");
+    assert!(set.contains("commands.gamerule.set"), "{set}");
+    assert!(set.contains("true"), "{set}");
     assert!(run(&plan, "gamerule keep_inventory").contains("true"));
     // Неизвестное правило — ошибка, а не молчание.
     assert!(run(&plan, "gamerule nope true").contains("commands.gamerule") || true);
@@ -2084,7 +2086,7 @@ fn item_replace_from_copies_slots_in_order() {
         &plan,
         "item replace entity Ada hotbar.5 from entity Ada hotbar.1 minecraft:no_modifier",
     );
-    assert!(modifier.contains("not applied"), "{modifier}");
+    assert!(modifier.contains("item_modifier.unknown"), "{modifier}");
     assert!(
         run(
             &plan,
@@ -2274,13 +2276,511 @@ fn item_fill_cycles_and_override_clears_the_tail() {
         &plan,
         "item fill entity Ada hotbar.0 from entity Ada hotbar.0 minecraft:no_modifier",
     );
-    assert!(modifier.contains("not applied"), "{modifier}");
+    assert!(modifier.contains("item_modifier.unknown"), "{modifier}");
     assert!(run(&plan, "summon minecraft:cow").contains("commands.summon.success"));
     let cow = run(
         &plan,
         "item fill entity @e[type=minecraft:cow,limit=1] weapon with minecraft:stone",
     );
     assert!(cow.contains("commands.item.target.no_such_slot"), "{cow}");
+}
+
+#[test]
+fn item_from_applies_a_modifier_to_copies() {
+    let plan = world!();
+    let uuid = chunkwake_net::Uuid::from_u128(103);
+    plan.present_player(uuid, "Ada");
+    assert!(run(&plan, "give Ada minecraft:stone").contains("commands.give.success"));
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.1 with minecraft:emerald"
+        )
+        .contains("known_item")
+    );
+
+    let counted = run(
+        &plan,
+        r#"item replace entity Ada hotbar.1 from entity Ada hotbar.0 {type:"minecraft:set_count",count:3}"#,
+    );
+    assert!(
+        counted.contains("commands.item.entity.replace.success.single"),
+        "{counted}"
+    );
+    let state = plan.player_state(uuid).expect("зеркало");
+    assert!(state.contains("minecraft:stone 3"), "{state}");
+    assert!(
+        state.contains("minecraft:stone 1"),
+        "источник не должен меняться: {state}"
+    );
+
+    let cleared = run(
+        &plan,
+        r#"item replace entity Ada hotbar.1 from entity Ada hotbar.0 {type:"minecraft:set_count",count:0}"#,
+    );
+    assert!(
+        cleared.contains("commands.item.entity.replace.success.single"),
+        "{cleared}"
+    );
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.1 minecraft:stone run say yes"
+        )
+        .contains("commands.execute.conditional.fail"),
+        "нулевое количество очищает цель"
+    );
+    let state = plan.player_state(uuid).expect("зеркало");
+    assert!(state.contains("minecraft:stone 1"), "{state}");
+
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada inventory.0 with minecraft:torch"
+        )
+        .contains("known_item")
+    );
+    let filled = run(
+        &plan,
+        r#"item fill entity Ada hotbar.* from entity Ada inventory.0 {type:"minecraft:set_count",count:4}"#,
+    );
+    assert!(
+        filled.contains("commands.item.entity.replace.success.single"),
+        "{filled}"
+    );
+    let state = plan.player_state(uuid).expect("зеркало");
+    assert!(state.contains("minecraft:torch 4"), "{state}");
+    assert!(
+        state.contains("minecraft:torch 1"),
+        "источник факела остаётся: {state}"
+    );
+
+    let kept = run(
+        &plan,
+        r#"item replace entity Ada hotbar.0 from entity Ada inventory.0 {type:"minecraft:set_count",count:8,condition:{type:"minecraft:random_chance",chance:0}}"#,
+    );
+    assert!(
+        kept.contains("commands.item.entity.replace.success.single"),
+        "{kept}"
+    );
+    let state = plan.player_state(uuid).expect("зеркало");
+    assert!(
+        state.contains("minecraft:torch 1"),
+        "ложное условие не меняет копию: {state}"
+    );
+    assert!(
+        !state.contains("minecraft:torch 8"),
+        "ложное условие не ставит count 8: {state}"
+    );
+}
+
+#[test]
+fn item_modify_applies_a_loot_function_in_place() {
+    let Some((plan, dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    let ada = chunkwake_net::Uuid::from_u128(101);
+    let bea = chunkwake_net::Uuid::from_u128(102);
+    plan.present_player(ada, "Ada");
+    plan.present_player(bea, "Bea");
+    assert!(run(&plan, "give Ada minecraft:stone").contains("commands.give.success"));
+    assert!(run(&plan, "give Bea minecraft:stone").contains("commands.give.success"));
+
+    let counted = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_count",count:4}"#,
+    );
+    assert!(
+        counted.contains("commands.item.entity.modify.success.single"),
+        "{counted}"
+    );
+    assert!(counted.contains("success.single 1"), "{counted}");
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("minecraft:stone 4"), "{state}");
+
+    let named = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 [{type:"minecraft:set_name",name:"Ada"},{type:"minecraft:set_components",components:{"minecraft:damage":2}}]"#,
+    );
+    assert!(
+        named.contains("commands.item.entity.modify.success.single"),
+        "{named}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("Ada"), "{state}");
+    assert!(
+        state.contains("\"damage\":2") || state.contains("\"damage\": 2"),
+        "{state}"
+    );
+
+    let same = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_count",count:4}"#,
+    );
+    assert!(same.contains("commands.item.target.no_changes"), "{same}");
+
+    let cleared = run(
+        &plan,
+        r#"item modify entity Ada hotbar.1 {type:"minecraft:set_count",count:1}"#,
+    );
+    assert!(
+        cleared.contains("commands.item.target.no_changes"),
+        "{cleared}"
+    );
+
+    let unsupported = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:exploration_map"}"#,
+    );
+    assert!(unsupported.contains("exploration_map"), "{unsupported}");
+    assert!(
+        plan.player_state(ada)
+            .expect("зеркало")
+            .contains("minecraft:stone 4"),
+        "неподдержанная функция не меняет слот"
+    );
+
+    let conditioned = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_count",count:1,condition:{type:"minecraft:random_chance",chance:0}}"#,
+    );
+    assert!(
+        conditioned.contains("commands.item.target.no_changes"),
+        "{conditioned}"
+    );
+    assert!(
+        plan.player_state(ada)
+            .expect("зеркало")
+            .contains("minecraft:stone 4"),
+        "ложное условие не меняет слот"
+    );
+
+    let path = dir.join(".chunkwake-datapack-data/data/minecraft/item_modifier/cw/rename.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"type":"minecraft:set_lore","mode":"replace_all","lore":["Line"]}"#,
+    )
+    .unwrap();
+    let referenced = run(&plan, "item modify entity Ada hotbar.0 minecraft:cw/rename");
+    assert!(
+        referenced.contains("commands.item.entity.modify.success.single"),
+        "{referenced}"
+    );
+    assert!(
+        plan.player_state(ada).expect("зеркало").contains("Line"),
+        "{}",
+        plan.player_state(ada).unwrap()
+    );
+    let missing = run(
+        &plan,
+        "item modify entity Ada hotbar.0 minecraft:cw/missing",
+    );
+    assert!(missing.contains("item_modifier.unknown"), "{missing}");
+
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada weapon.mainhand with minecraft:book"
+        )
+        .contains("known_item")
+    );
+    let book = run(
+        &plan,
+        r#"item modify entity Ada weapon.mainhand {type:"minecraft:set_enchantments",enchantments:{"minecraft:sharpness":1}}"#,
+    );
+    assert!(
+        book.contains("commands.item.entity.modify.success.single"),
+        "{book}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("enchanted_book"), "{state}");
+    assert!(state.contains("sharpness"), "{state}");
+
+    let both = run(
+        &plan,
+        r#"item modify entity @a hotbar.0 {type:"minecraft:set_count",count:2}"#,
+    );
+    assert!(
+        both.contains("commands.item.entity.modify.success.multiple"),
+        "{both}"
+    );
+    assert!(
+        plan.player_state(bea)
+            .expect("зеркало")
+            .contains("minecraft:stone 2"),
+        "{}",
+        plan.player_state(bea).unwrap()
+    );
+
+    let y = plan.spawn_point()[1].floor() as i32;
+    assert!(
+        run(&plan, &format!("setblock 8 {y} 8 minecraft:chest"))
+            .contains("commands.setblock.success")
+    );
+    assert!(
+        run(
+            &plan,
+            &format!("item replace block 8 {y} 8 container.0 with minecraft:stone")
+        )
+        .contains("commands.item.block.set.success")
+    );
+    let chest = run(
+        &plan,
+        &format!("item modify block 8 {y} 8 container.0 {{type:\"minecraft:set_count\",count:3}}"),
+    );
+    assert!(
+        chest.contains("commands.item.block.modify.success"),
+        "{chest}"
+    );
+    assert!(chest.contains("modify.success 1 "), "{chest}");
+    let stone = run(
+        &plan,
+        &format!(
+            "item modify block 8 {y} 8 container.0 {{type:\"minecraft:set_item\",item:\"minecraft:nope\"}}"
+        ),
+    );
+    assert!(stone.contains("unsupported item"), "{stone}");
+    assert!(
+        run(
+            &plan,
+            &format!("execute if items block 8 {y} 8 container.0 minecraft:stone run say yes")
+        )
+        .contains("yes")
+    );
+    let wide = run(
+        &plan,
+        &format!("item modify block 8 {y} 8 container.30 {{type:\"minecraft:set_count\",count:1}}"),
+    );
+    assert!(wide.contains("commands.item.target.no_such_slot"), "{wide}");
+    assert!(
+        run(&plan, &format!("setblock 9 {y} 9 minecraft:stone"))
+            .contains("commands.setblock.success")
+    );
+    let solid = run(
+        &plan,
+        &format!("item modify block 9 {y} 9 container.0 {{type:\"minecraft:set_count\",count:1}}"),
+    );
+    assert!(
+        solid.contains("commands.item.target.not_a_container"),
+        "{solid}"
+    );
+    assert!(run(&plan, "summon minecraft:cow").contains("commands.summon.success"));
+    let cow = run(
+        &plan,
+        r#"item modify entity @e[type=minecraft:cow,limit=1] weapon.mainhand {type:"minecraft:set_count",count:1}"#,
+    );
+    assert!(cow.contains("commands.item.target.no_such_slot"), "{cow}");
+}
+
+#[test]
+fn loot_command_context_gates_commands_and_item_functions() {
+    let Some((plan, dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    let ada = chunkwake_net::Uuid::from_u128(111);
+    plan.present_player(ada, "Ada");
+
+    assert!(run(&plan, "time set 1000").contains("commands.time.set"));
+    let day = run(
+        &plan,
+        r#"execute if predicate {type:"minecraft:time_check",value:{min:0,max:2000}} run say day"#,
+    );
+    assert!(day.contains("[Server] day"), "{day}");
+    assert!(run(&plan, "time set 18000").contains("commands.time.set"));
+    let night = run(
+        &plan,
+        r#"execute if predicate {type:"minecraft:time_check",value:{min:0,max:2000}} run say day"#,
+    );
+    assert!(
+        night.contains("commands.execute.conditional.fail"),
+        "{night}"
+    );
+    assert!(!night.contains("[Server] day"), "{night}");
+
+    let blocked = run(
+        &plan,
+        r#"execute if predicate {type:"minecraft:random_chance",chance:0} run say nope"#,
+    );
+    assert!(
+        blocked.contains("commands.execute.conditional.fail"),
+        "{blocked}"
+    );
+    assert!(!blocked.contains("nope"), "{blocked}");
+
+    let path = dir.join(".chunkwake-datapack-data/data/minecraft/predicate/cw/raining.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"type":"minecraft:weather_check","raining":true}"#,
+    )
+    .unwrap();
+    run(&plan, "weather clear");
+    let dry = run(
+        &plan,
+        "execute if predicate minecraft:cw/raining run say wet",
+    );
+    assert!(dry.contains("commands.execute.conditional.fail"), "{dry}");
+    run(&plan, "weather rain");
+    let wet = run(
+        &plan,
+        "execute if predicate minecraft:cw/raining run say wet",
+    );
+    assert!(wet.contains("[Server] wet"), "{wet}");
+    let missing = run(&plan, "execute if predicate minecraft:cw/missing run say x");
+    assert!(missing.contains("predicate.unknown"), "{missing}");
+
+    assert!(run(&plan, "scoreboard objectives add loot dummy").contains("success"));
+    assert!(run(&plan, "scoreboard players set Ada loot 9").contains("success"));
+    run(
+        &plan,
+        r#"execute store result score Ada loot if predicate {type:"minecraft:random_chance",chance:0}"#,
+    );
+    assert_eq!(plan.score("Ada", "loot"), Some(0));
+    run(
+        &plan,
+        r#"execute store result score Ada loot if predicate {type:"minecraft:random_chance",chance:1}"#,
+    );
+    assert_eq!(plan.score("Ada", "loot"), Some(1));
+    let scored = run(
+        &plan,
+        r#"execute as Ada if predicate {type:"minecraft:entity_scores",entity:"this",scores:{loot:1}} run say scored"#,
+    );
+    assert!(
+        scored.contains("[Server] scored") || scored.contains("scored"),
+        "{scored}"
+    );
+
+    let y = plan.spawn_point()[1].floor() as i32;
+    assert!(
+        run(&plan, &format!("setblock 3 {y} 3 minecraft:stone"))
+            .contains("commands.setblock.success")
+    );
+    let rock = run(
+        &plan,
+        &format!(
+            "execute positioned 3 {y} 3 if predicate {{type:\"minecraft:match_block\",blocks:\"minecraft:stone\"}} run say rock"
+        ),
+    );
+    assert!(rock.contains("[Server] rock"), "{rock}");
+
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.0 with minecraft:stone 5"
+        )
+        .contains("success")
+    );
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.1 with minecraft:raw_iron"
+        )
+        .contains("success")
+    );
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.2 with minecraft:potion"
+        )
+        .contains("success")
+    );
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.3 with minecraft:diamond_pickaxe"
+        )
+        .contains("success")
+    );
+    assert!(
+        run(
+            &plan,
+            "item replace entity Ada hotbar.4 with minecraft:book"
+        )
+        .contains("success")
+    );
+
+    run(&plan, "weather clear");
+    let gated = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_count",count:1,condition:{type:"minecraft:weather_check",raining:true}}"#,
+    );
+    assert!(gated.contains("commands.item.target.no_changes"), "{gated}");
+    assert!(
+        plan.player_state(ada)
+            .expect("зеркало")
+            .contains("minecraft:stone 5"),
+        "{}",
+        plan.player_state(ada).unwrap()
+    );
+    run(&plan, "weather rain");
+    let opened = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_count",count:8,condition:{type:"minecraft:weather_check",raining:true}}"#,
+    );
+    assert!(
+        opened.contains("commands.item.entity.modify.success.single"),
+        "{opened}"
+    );
+    assert!(
+        plan.player_state(ada)
+            .expect("зеркало")
+            .contains("minecraft:stone 8"),
+        "{}",
+        plan.player_state(ada).unwrap()
+    );
+
+    let smelted = run(
+        &plan,
+        r#"item modify entity Ada hotbar.1 {type:"minecraft:furnace_smelt"}"#,
+    );
+    assert!(
+        smelted.contains("commands.item.entity.modify.success.single"),
+        "{smelted}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("minecraft:iron_ingot"), "{state}");
+    assert!(!state.contains("minecraft:raw_iron"), "{state}");
+
+    let potion = run(
+        &plan,
+        r#"item modify entity Ada hotbar.2 {type:"minecraft:set_potion",id:"minecraft:healing"}"#,
+    );
+    assert!(
+        potion.contains("commands.item.entity.modify.success.single"),
+        "{potion}"
+    );
+    assert!(
+        plan.player_state(ada).expect("зеркало").contains("healing"),
+        "{}",
+        plan.player_state(ada).unwrap()
+    );
+
+    let damaged = run(
+        &plan,
+        r#"item modify entity Ada hotbar.3 {type:"minecraft:set_damage",damage:0.5}"#,
+    );
+    assert!(
+        damaged.contains("commands.item.entity.modify.success.single"),
+        "{damaged}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("minecraft:diamond_pickaxe"), "{state}");
+    assert!(state.contains("damage"), "{state}");
+
+    let enchanted = run(
+        &plan,
+        r#"item modify entity Ada hotbar.4 {type:"minecraft:enchant_with_levels",levels:30}"#,
+    );
+    assert!(
+        enchanted.contains("commands.item.entity.modify.success.single"),
+        "{enchanted}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("minecraft:enchanted_book"), "{state}");
+    assert!(state.contains("stored"), "{state}");
 }
 
 #[test]
@@ -2357,7 +2857,118 @@ fn loot_rolls_block_entity_and_reports_unknown_tables() {
         "{not_container}"
     );
     let kill = run(&plan, "loot give Ada kill @e[type=minecraft:cow,limit=1]");
-    assert!(kill.contains("not supported"), "{kill}");
+    assert!(kill.contains("argument.entity.notfound.entity"), "{kill}");
+}
+
+#[test]
+fn loot_sources_cover_tables_kills_mining_and_fishing() {
+    let plan = world!();
+    let uuid = chunkwake_net::Uuid::from_u128(96);
+    plan.present_player(uuid, "Ada");
+    let y = plan.spawn_point()[1].floor() as i32;
+
+    let stone = run(&plan, "loot give Ada loot minecraft:blocks/stone");
+    assert!(stone.contains("commands.loot.give.single"), "{stone}");
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada hotbar.0 minecraft:cobblestone run say cobble"
+        )
+        .contains("cobble"),
+        "{stone}"
+    );
+
+    for _ in 0..20 {
+        let phantom = run(&plan, "loot give Ada loot minecraft:entities/phantom");
+        assert!(phantom.contains("commands.loot.failed"), "{phantom}");
+    }
+
+    assert!(
+        run(&plan, &format!("setblock 4 {y} 4 minecraft:stone"))
+            .contains("commands.setblock.success")
+    );
+    let silk = run(
+        &plan,
+        &format!(
+            "loot give Ada mine 4 {y} 4 minecraft:diamond_pickaxe[minecraft:enchantments={{\"minecraft:silk_touch\":1}}]"
+        ),
+    );
+    assert!(silk.contains("commands.loot.give.single"), "{silk}");
+    assert!(
+        run(
+            &plan,
+            "execute if items entity Ada contents minecraft:stone run say rock"
+        )
+        .contains("rock"),
+        "{silk}"
+    );
+    assert_eq!(
+        plan.block_name_at([4, y, 4]).as_deref(),
+        Some("minecraft:stone")
+    );
+
+    let before = plan.mob_count();
+    assert!(
+        run(&plan, &format!("summon minecraft:zombie 8 {y} 8")).contains("commands.summon.success")
+    );
+    assert_eq!(plan.mob_count(), before + 1);
+    let mut flesh = false;
+    for _ in 0..40 {
+        let reply = run(
+            &plan,
+            "loot give Ada kill @e[type=minecraft:zombie,limit=1]",
+        );
+        assert!(!reply.contains("not supported"), "{reply}");
+        if reply.contains("commands.loot.give.single") {
+            flesh = true;
+            break;
+        }
+    }
+    assert!(flesh, "убийство командой ни разу не выдало добычу");
+    assert_eq!(plan.mob_count(), before + 1, "моб не должен умереть");
+    let state = plan.player_state(uuid).expect("зеркало");
+    assert!(state.contains("minecraft:rotten_flesh"), "{state}");
+
+    let mut treasure = false;
+    for _ in 0..40 {
+        let reply = run(
+            &plan,
+            &format!("loot give Ada fish minecraft:gameplay/fishing/treasure 8 {y} 8"),
+        );
+        assert!(
+            reply.contains("commands.loot.give.single") || reply.contains("commands.loot.failed"),
+            "{reply}"
+        );
+        let state = plan.player_state(uuid).expect("зеркало");
+        if state.contains("damage") || state.contains("enchanted_book") {
+            treasure = true;
+            break;
+        }
+    }
+    assert!(treasure, "рыбацкий сундук не дал урон и не зачаровал книгу");
+
+    assert!(
+        run(&plan, &format!("setblock 6 {y} 6 minecraft:shulker_box"))
+            .contains("commands.setblock.success")
+    );
+    let filled = run(
+        &plan,
+        &format!("item replace block 6 {y} 6 container.0 with minecraft:diamond"),
+    );
+    assert!(
+        filled.contains("commands.item.block.set.success"),
+        "{filled}"
+    );
+    let mined = run(&plan, &format!("loot give Ada mine 6 {y} 6"));
+    assert!(mined.contains("commands.loot.give.single"), "{mined}");
+    assert_eq!(
+        plan.block_name_at([6, y, 6]).as_deref(),
+        Some("minecraft:shulker_box"),
+        "mine не должен ломать блок"
+    );
+    let inventory = run(&plan, "data get entity Ada Inventory");
+    assert!(inventory.contains("shulker_box"), "{inventory}");
+    assert!(inventory.contains("diamond"), "{inventory}");
 }
 
 #[test]
@@ -2484,7 +3095,7 @@ fn loot_replace_entity_puts_the_roll_in_a_player_slot() {
         &plan,
         "loot replace entity Ada hotbar.0 kill @e[type=minecraft:cow,limit=1]",
     );
-    assert!(kill.contains("not supported"), "{kill}");
+    assert!(kill.contains("argument.entity.notfound.entity"), "{kill}");
 
     assert!(run(&plan, "summon minecraft:cow").contains("commands.summon.success"));
     let cow = run(
@@ -2648,7 +3259,7 @@ fn place_template_builds_a_real_structure() {
     assert!(built, "колодец не появился рядом с 8 {y} 8");
 
     let missing = run(&plan, &format!("place template minecraft:no/such 8 {y} 8"));
-    assert!(missing.contains("no template"), "{missing}");
+    assert!(missing.contains("argument.resource.not_found"), "{missing}");
     let bad_rotation = run(
         &plan,
         &format!("place template minecraft:desert_well/well 8 {y} 8 sideways"),
@@ -2656,9 +3267,12 @@ fn place_template_builds_a_real_structure() {
     assert!(bad_rotation.contains("unknown rotation"), "{bad_rotation}");
     let integrity = run(
         &plan,
-        &format!("place template minecraft:desert_well/well 8 {y} 8 none none 0.5"),
+        &format!("place template minecraft:desert_well/well 8 {y} 8 none none 1 1"),
     );
-    assert!(integrity.contains("not supported"), "{integrity}");
+    assert!(
+        integrity.contains("commands.place.template.success"),
+        "{integrity}"
+    );
 }
 
 #[test]
@@ -2809,4 +3423,232 @@ fn compute_evaluates_providers_and_stores_the_integer() {
         "{custom}"
     );
     assert!(custom.contains("7"), "{custom}");
+}
+
+fn ground_y(plan: &PlayPlan, x: i32, z: i32) -> i32 {
+    let y = plan.spawn_point()[1].floor() as i32;
+    for dy in 0..24 {
+        let at = y - dy;
+        if plan
+            .block_name_at([x, at, z])
+            .is_some_and(|name| name != "minecraft:air")
+        {
+            return at;
+        }
+    }
+    y
+}
+
+fn any_block(
+    plan: &PlayPlan,
+    x0: i32,
+    x1: i32,
+    y0: i32,
+    y1: i32,
+    z0: i32,
+    z1: i32,
+    pred: impl Fn(&str) -> bool,
+) -> bool {
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                if plan
+                    .block_name_at([x, y, z])
+                    .is_some_and(|name| pred(&name))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn place_template_writes_loot_and_honors_integrity_and_strict() {
+    let plan = world!();
+    let y = ground_y(&plan, 40, 40);
+    let placed = run(
+        &plan,
+        &format!("place template minecraft:igloo/bottom 40 {y} 40"),
+    );
+    assert!(
+        placed.contains("commands.place.template.success"),
+        "{placed}"
+    );
+    assert!(!placed.contains("were not filled"), "{placed}");
+    let mut chest = None;
+    for dy in 0..12 {
+        for dx in 0..12 {
+            for dz in 0..12 {
+                let pos = [40 + dx, y + dy, 40 + dz];
+                if plan.block_name_at(pos).as_deref() == Some("minecraft:chest") {
+                    chest = Some(pos);
+                }
+            }
+        }
+    }
+    let chest = chest.expect("в шаблоне igloo/bottom нет сундука");
+    let data = run(
+        &plan,
+        &format!(
+            "data get block {} {} {} LootTable",
+            chest[0], chest[1], chest[2]
+        ),
+    );
+    assert!(data.contains("LootTable"), "{data}");
+
+    let gold_y = ground_y(&plan, 80, 80);
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 80 {gold_y} 80 minecraft:gold_block")
+        )
+        .contains("commands.setblock.success")
+    );
+    let skipped = run(
+        &plan,
+        &format!("place template minecraft:igloo/top 80 {gold_y} 80 none none 0"),
+    );
+    assert!(
+        skipped.contains("commands.place.template.failed"),
+        "{skipped}"
+    );
+    assert_eq!(
+        plan.block_name_at([80, gold_y, 80]).as_deref(),
+        Some("minecraft:gold_block")
+    );
+
+    let marker = ground_y(&plan, 0, 0);
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 0 {marker} 0 minecraft:gold_block")
+        )
+        .contains("commands.setblock.success")
+    );
+    let outside = run(
+        &plan,
+        "place template minecraft:igloo/top 0 10000 0 none none 1 1 strict",
+    );
+    assert!(
+        outside.contains("commands.place.template.failed"),
+        "{outside}"
+    );
+    assert_eq!(
+        plan.block_name_at([0, marker, 0]).as_deref(),
+        Some("minecraft:gold_block")
+    );
+    assert!(plan.block_name_at([0, 10000, 0]).is_none());
+}
+
+#[test]
+fn place_feature_jigsaw_and_structure() {
+    let plan = world!();
+    let y = ground_y(&plan, 8, 8);
+    let oak = run(&plan, &format!("place feature minecraft:oak 8 {} 8", y + 1));
+    assert!(oak.contains("commands.place.feature.success"), "{oak}");
+    assert!(
+        any_block(&plan, 0, 16, y, y + 16, 0, 16, |name| {
+            name.contains("log")
+        }),
+        "oak не поставил бревно"
+    );
+    assert!(run(&plan, &format!("setblock 2 {y} 2 minecraft:gold_block")).contains("success"));
+    let missing = run(&plan, "place feature minecraft:no_such_feature 2 100 2");
+    assert!(missing.contains("argument.resource.not_found"), "{missing}");
+    assert_eq!(
+        plan.block_name_at([2, y, 2]).as_deref(),
+        Some("minecraft:gold_block")
+    );
+
+    let jig = run(
+        &plan,
+        &format!(
+            "place jigsaw minecraft:ancient_city/city_center minecraft:city_anchor 1 64 {} 64",
+            y + 1
+        ),
+    );
+    assert!(jig.contains("commands.place.jigsaw.success"), "{jig}");
+    assert!(
+        any_block(&plan, 32, 96, y - 16, y + 48, 32, 96, |name| {
+            name.contains("deepslate") || name.contains("sculk")
+        }),
+        "jigsaw не поставил блок древнего города"
+    );
+    let bad_pool = run(
+        &plan,
+        "place jigsaw minecraft:no_such_pool minecraft:city_anchor 1",
+    );
+    assert!(
+        bad_pool.contains("argument.resource.not_found"),
+        "{bad_pool}"
+    );
+
+    let igloo = run(&plan, "place structure minecraft:igloo 128 80 128");
+    assert!(
+        igloo.contains("commands.place.structure.success"),
+        "{igloo}"
+    );
+    assert!(
+        any_block(&plan, 112, 160, -64, 120, 112, 160, |name| {
+            name.contains("snow")
+        }),
+        "igloo не поставил снег"
+    );
+    let unknown = run(&plan, "place structure minecraft:no_such_structure");
+    assert!(unknown.contains("argument.resource.not_found"), "{unknown}");
+}
+
+#[test]
+fn fetchprofile_resolves_a_player_and_rejects_a_mob() {
+    let plan = world!();
+    let uuid = chunkwake_net::Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+    plan.present_player(uuid, "Ada");
+
+    let entity = raw(&plan, "fetchprofile entity Ada");
+    assert!(
+        entity.contains("commands.fetchprofile.entity.success"),
+        "{entity}"
+    );
+    assert!(entity.contains("copy_to_clipboard"), "{entity}");
+    assert!(
+        entity.contains("minecraft:player_head[profile="),
+        "{entity}"
+    );
+    assert!(entity.contains("minecraft:mannequin"), "{entity}");
+    assert!(entity.contains("name:\\\"Ada\\\""), "{entity}");
+
+    let by_name = run(&plan, "fetchprofile name Ada");
+    assert!(
+        by_name.contains("commands.fetchprofile.name.success"),
+        "{by_name}"
+    );
+    let by_id = run(&plan, &format!("fetchprofile id {uuid}"));
+    assert!(
+        by_id.contains("commands.fetchprofile.id.success"),
+        "{by_id}"
+    );
+
+    let bad_id = run(&plan, "fetchprofile id not-a-uuid");
+    assert!(bad_id.contains("argument.uuid.invalid"), "{bad_id}");
+    let bad_name = run(&plan, "fetchprofile name not a name");
+    assert!(
+        bad_name.contains("commands.fetchprofile.name.failure"),
+        "{bad_name}"
+    );
+    let many = run(&plan, "fetchprofile entity @a");
+    assert!(many.contains("argument.entity.toomany"), "{many}");
+
+    assert!(run(&plan, "summon minecraft:cow 8 80 8").contains("commands.summon.success"));
+    let cow = run(&plan, "fetchprofile entity @e[type=minecraft:cow,limit=1]");
+    assert!(cow.contains("commands.fetchprofile.no_profile"), "{cow}");
+}
+
+fn raw(plan: &PlayPlan, line: &str) -> String {
+    let source = Source::console();
+    match commands::execute(plan, &source, line) {
+        Some(Outcome::Feedback(value)) | Some(Outcome::Broadcast(value)) => value.to_string(),
+        other => panic!("нет ответа: {other:?}"),
+    }
 }

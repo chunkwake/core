@@ -959,6 +959,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn system_chat_json_keeps_translate_as_compound() {
+        for json in [
+            r#"{"translate":"chat.type.advancement.task","with":[{"text":"qtless"},{"translate":"advancements.story.mine_stone.title"}]}"#,
+            r#"{"translate":"commands.gamerule.set","with":[{"text":"keepInventory"},{"text":"true"}]}"#,
+        ] {
+            let bytes = system_chat_json(1, json, false);
+            assert_eq!(bytes[1], TAG_COMPOUND, "{json}");
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains("translate"), "{text}");
+            assert!(!text.contains('{'), "{text}");
+        }
+    }
+
+    #[test]
     fn component_to_nbt() {
         let p = system_chat_json(
             7,

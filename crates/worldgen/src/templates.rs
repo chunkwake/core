@@ -5,7 +5,7 @@
 //! маркеров и водной логики — его и отдаёт этот модуль.
 
 use crate::feature::{self, Heightmap};
-use crate::feature::{load_public, place_public, size_public};
+use crate::feature::{load_public, place_into, place_public, size_public};
 use std::path::Path;
 
 pub use crate::feature::Palette;
@@ -99,6 +99,33 @@ pub fn template_size(
     id: &str,
 ) -> Result<[i32; 3], TemplateError> {
     size_public(data_dir, palette, id).map_err(TemplateError)
+}
+
+/// Шаблон не найден или `strict` упёрся в незагруженный блок.
+pub enum PlaceError {
+    Missing(String),
+    Strict,
+}
+
+/// Ставит шаблон в `level`: угол, поворот и зеркало как у `/place template`,
+/// блочные сущности — через `place_template_nbt`. Мобы из шаблона не появляются.
+pub fn place_template(
+    data_dir: &Path,
+    palette: &feature::Palette,
+    id: &str,
+    level: &mut dyn feature::Level,
+    origin: [i32; 3],
+    rotation: Rotation,
+    mirror: Mirror,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> Result<i32, PlaceError> {
+    let template = load_public(data_dir, palette, id).map_err(PlaceError::Missing)?;
+    place_into(
+        palette, &template, level, origin, rotation, mirror, integrity, seed, strict,
+    )
+    .map_err(|()| PlaceError::Strict)
 }
 
 /// Уровень поверхностей для адаптера: воздух наверху, без записи в мир.

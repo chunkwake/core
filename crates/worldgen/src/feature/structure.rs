@@ -62,6 +62,52 @@ pub(crate) enum Base {
     Fluid,
 }
 
+/// Столбцы уже загруженного мира для `/place structure` и `/place jigsaw`.
+/// Биом всегда «тот, что структура считает своим», поэтому проверка
+/// членства в наборе проходит, а сетка спавна сюда не заходит.
+pub(crate) struct CommandGround<'a> {
+    pub seed: i64,
+    pub min_y: i32,
+    pub max_y: i32,
+    pub sea_level: i32,
+    pub biome: u32,
+    pub surface: &'a dyn Fn(i32, i32) -> i32,
+}
+
+impl Columns for CommandGround<'_> {
+    fn seed(&self) -> i64 {
+        self.seed
+    }
+    fn base_height(&self, x: i32, z: i32) -> i32 {
+        (self.surface)(x, z)
+    }
+    fn ocean_floor(&self, x: i32, z: i32) -> i32 {
+        (self.surface)(x, z)
+    }
+    fn biome_at(&self, _x: i32, _y: i32, _z: i32) -> Option<u32> {
+        Some(self.biome)
+    }
+    fn column_has(&self, _x: i32, _z: i32, _biomes: &HashSet<u32>) -> bool {
+        true
+    }
+    fn base_block(&self, x: i32, y: i32, z: i32) -> Option<Base> {
+        if y >= (self.surface)(x, z) {
+            Some(Base::Air)
+        } else {
+            Some(Base::Solid)
+        }
+    }
+    fn min_y(&self) -> i32 {
+        self.min_y
+    }
+    fn max_y(&self) -> i32 {
+        self.max_y
+    }
+    fn sea_level(&self) -> i32 {
+        self.sea_level
+    }
+}
+
 /// Жёсткая коробка куска и её линия земли.
 #[derive(Clone, Debug)]
 struct BeardBox {
@@ -590,6 +636,227 @@ impl Structures {
     /// Наборы, которые не разобрались: имя и причина.
     pub(crate) fn failures(&self) -> &[(String, String)] {
         &self.failures
+    }
+
+    /// Наборы и пулы для команд. Кэш по каталогу и высоте мира: загрузка
+    /// читает все `structure_set`, а повтор `/place` в том же мире её не повторяет.
+    pub(crate) fn command_load(
+        data_dir: &Path,
+        palette: &mut Palette,
+        min_y: i32,
+        height: i32,
+    ) -> Result<Arc<Self>, String> {
+        static CACHE: Mutex<Option<(String, i32, i32, Arc<Structures>)>> = Mutex::new(None);
+        let key = data_dir.to_string_lossy().into_owned();
+        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((path, y, h, loaded)) = guard.as_ref()
+            && path == &key
+            && *y == min_y
+            && *h == height
+        {
+            return Ok(Arc::clone(loaded));
+        }
+        let biome_order = crate::json_names(data_dir, "worldgen/biome")?;
+        let biome_ids: HashMap<String, u32> = biome_order
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (name.clone(), i as u32))
+            .collect();
+        let read = |dir: &str, name: &str| -> Result<Value, String> {
+            let path = crate::worldgen_file(data_dir, dir, name);
+            let text =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let loaded = Arc::new(Self::load(
+            data_dir,
+            palette,
+            &biome_order,
+            &biome_ids,
+            &read,
+            min_y,
+            height,
+        )?);
+        *guard = Some((key, min_y, height, Arc::clone(&loaded)));
+        Ok(loaded)
+    }
+
+    fn locate(&self, name: &str) -> Option<(usize, usize)> {
+        let name = mc(name);
+        self.sets.iter().enumerate().find_map(|(si, set)| {
+            set.kinds
+                .iter()
+                .position(|kind| kind.name == name)
+                .map(|ki| (si, ki))
+        })
+    }
+
+    /// `/place structure`. Y команды не подменяет высоту: её берёт сама сборка
+    /// из `columns`. Чанк `(sx, sz)` — чанк старта, без `is_structure_chunk`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn command_structure(
+        &self,
+        name: &str,
+        sx: i32,
+        sz: i32,
+        level: &mut dyn Level,
+        palette: &Palette,
+        seed: i64,
+        min_y: i32,
+        height: i32,
+        sea_level: i32,
+        surface: &dyn Fn(i32, i32) -> i32,
+    ) -> super::StructurePlace {
+        let Some((si, ki)) = self.locate(name) else {
+            return super::StructurePlace::Missing;
+        };
+        let biome = self.sets[si].kinds[ki]
+            .biomes
+            .iter()
+            .next()
+            .copied()
+            .unwrap_or(0);
+        let ground = CommandGround {
+            seed,
+            min_y,
+            max_y: min_y + height,
+            sea_level,
+            biome,
+            surface,
+        };
+        let Some(layout) = self.assemble(si, ki, sx, sz, &ground) else {
+            return super::StructurePlace::Failed;
+        };
+        if layout.pieces.is_empty() {
+            return super::StructurePlace::Failed;
+        }
+        let features = command_features(palette, seed, min_y);
+        paint(&layout, &features, level, seed);
+        super::StructurePlace::Done
+    }
+
+    /// `/place jigsaw`. Нет пула или разъёма — `Missing`, мир не трогается:
+    /// запись начинается только в [`paint`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn command_jigsaw(
+        &self,
+        pool_name: &str,
+        target_name: &str,
+        depth: i32,
+        at: [i32; 3],
+        level: &mut dyn Level,
+        palette: &Palette,
+        seed: i64,
+        min_y: i32,
+        height: i32,
+        sea_level: i32,
+        surface: &dyn Fn(i32, i32) -> i32,
+    ) -> super::StructurePlace {
+        let pool_name = mc(pool_name);
+        let target_name = mc(target_name);
+        let Some(pool) = self.pools.get(&pool_name) else {
+            return super::StructurePlace::Missing;
+        };
+        let mut rng = Legacy::new(0);
+        rng.set_large_feature_seed(seed, at[0], at[2]);
+        let rot = ROTS[rng.next_int_bound(4) as usize];
+        let element = pick(&self.empty, pool, &mut rng).clone();
+        if element.is_empty() {
+            return super::StructurePlace::Missing;
+        }
+        let Some(found) = jigsaws(&element, at, rot, &mut rng)
+            .into_iter()
+            .find(|jig| jig.name.as_deref().is_some_and(|n| mc(n) == target_name))
+        else {
+            return super::StructurePlace::Missing;
+        };
+        let local = [
+            found.pos[0] - at[0],
+            found.pos[1] - at[1],
+            found.pos[2] - at[2],
+        ];
+        let pos = [at[0] - local[0], at[1] - local[1], at[2] - local[2]];
+        let Some((min, max)) = bounds(&element, pos, rot) else {
+            return super::StructurePlace::Failed;
+        };
+        let ground = CommandGround {
+            seed,
+            min_y,
+            max_y: min_y + height,
+            sea_level,
+            biome: 0,
+            surface,
+        };
+        let kind = command_kind(depth);
+        let rigid = element.rigid();
+        let mut pieces = vec![Piece {
+            element,
+            pos,
+            rot,
+            ground: 1,
+            min,
+            max,
+            rigid,
+            junctions: Vec::new(),
+        }];
+        if kind.size > 0 {
+            let allowed_min = [
+                at[0] - kind.horizontal,
+                (at[1] - kind.vertical).max(ground.min_y()),
+                at[2] - kind.horizontal,
+            ];
+            let allowed_max = [
+                at[0] + kind.horizontal,
+                (at[1] + kind.vertical).min(ground.max_y()),
+                at[2] + kind.horizontal,
+            ];
+            let space = Rc::new(RefCell::new(Space {
+                min: allowed_min,
+                max: allowed_max,
+                occupied: vec![(min, max)],
+            }));
+            let alias_map = HashMap::new();
+            let mut queue = Queue::default();
+            self.try_children(
+                &mut pieces,
+                &mut rng,
+                &ground,
+                &kind,
+                0,
+                0,
+                &space,
+                &mut queue,
+                &alias_map,
+            );
+            while let Some(job) = queue.pop() {
+                self.try_children(
+                    &mut pieces,
+                    &mut rng,
+                    &ground,
+                    &kind,
+                    job.index,
+                    job.depth,
+                    &job.space,
+                    &mut queue,
+                    &alias_map,
+                );
+            }
+        }
+        let layout = Layout {
+            pieces,
+            beard: false,
+            bury: false,
+            boxed: false,
+            mansion: false,
+            portal: false,
+            ruin: false,
+            encapsulate: false,
+            step: 0,
+            seed_index: 0,
+        };
+        let features = command_features(palette, seed, min_y);
+        paint(&layout, &features, level, seed);
+        super::StructurePlace::Done
     }
 
     #[cfg(test)]
@@ -4014,6 +4281,90 @@ fn expand_tag(
         } else {
             set.insert(mc(value));
         }
+    }
+}
+
+fn command_kind(depth: i32) -> Kind {
+    Kind {
+        name: "command_jigsaw".into(),
+        start_pool: String::new(),
+        boxed: false,
+        bury: false,
+        size: depth,
+        horizontal: 128,
+        vertical: 128,
+        expansion: false,
+        project: false,
+        biomes: HashSet::new(),
+        beard: false,
+        step: 0,
+        seed_index: 0,
+        scattered: None,
+        shore: None,
+        shaft: None,
+        monument: None,
+        stronghold: false,
+        fortress: false,
+        fossil: None,
+        treasure: false,
+        mansion: false,
+        end_city: false,
+        portal: None,
+        ruin: None,
+        start_height: None,
+        encapsulate: false,
+        aliases: Vec::new(),
+        padding: (0, 0),
+        start_jigsaw: None,
+    }
+}
+
+fn command_features(palette: &Palette, seed: i64, min_y: i32) -> Features {
+    Features {
+        steps: Vec::new(),
+        by_biome: HashMap::new(),
+        has: HashMap::new(),
+        names: Vec::new(),
+        failures: Vec::new(),
+        palette: palette.clone(),
+        seed,
+        min_y,
+        structures: None,
+    }
+}
+
+/// Все куски коробки, не окно одного чанка. По Y окно — весь мир: иглу
+/// сдвигает кусок вниз уже при постановке, и коробка до сдвига его не накрывает.
+fn paint(layout: &Layout, features: &Features, level: &mut dyn Level, seed: i64) {
+    let Some((lo, hi)) = union_bounds(layout.pieces.iter().map(|piece| (piece.min, piece.max)))
+    else {
+        return;
+    };
+    let y0 = level.min_y();
+    let y1 = y0 + level.height() - 1;
+    let window = template::Bounds {
+        min: [lo[0] - 8, y0, lo[2] - 8],
+        max: [hi[0] + 8, y1, hi[2] + 8],
+    };
+    let reference = layout.pieces.first().map_or([0; 3], |piece| {
+        let center = |axis: usize| piece.min[axis] + (piece.max[axis] - piece.min[axis] + 1) / 2;
+        [center(0), piece.min[1], center(2)]
+    });
+    let mut rng = Worldgen::new(seed);
+    for piece in &layout.pieces {
+        piece
+            .element
+            .place(features, level, piece, &mut rng, window, reference);
+    }
+    if layout.mansion
+        && let Some(&cobble) = features.palette.defaults.get("minecraft:cobblestone")
+    {
+        let boxes: Vec<([i32; 3], [i32; 3])> = layout
+            .pieces
+            .iter()
+            .map(|piece| (piece.min, piece.max))
+            .collect();
+        mansion::after_place(&features.palette, level, &boxes, window, cobble);
     }
 }
 

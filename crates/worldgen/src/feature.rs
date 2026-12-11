@@ -987,7 +987,7 @@ pub(crate) mod stronghold;
 pub(crate) mod structure;
 mod template;
 mod treasure;
-pub(crate) use template::{load_public, place_public, size_public};
+pub(crate) use template::{load_public, place_into, place_public, size_public};
 
 fn full_cube_shape(shape: &str) -> bool {
     if shape.is_empty() || shape.contains('|') {
@@ -1201,8 +1201,8 @@ pub struct Features {
     pub(crate) structures: Option<Arc<structure::Structures>>,
 }
 
-/// Configured tree features reused by sapling growth in an already loaded world.
-/// World decoration and live growth must place the same trunk, foliage and roots.
+/// Деревья из конфигурации для роста саженцев в уже загруженном мире.
+/// Декорация и живой рост должны ставить одинаковые ствол, листву и корни.
 pub struct RuntimeTrees {
     features: Features,
     trees: HashMap<String, Feature>,
@@ -3534,6 +3534,101 @@ pub fn sort_features<'a>(sources: impl Iterator<Item = &'a [Vec<String>]>) -> Ve
                 .collect()
         })
         .collect()
+}
+
+/// Чем кончилась постановка структуры или jigsaw из команды.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructurePlace {
+    /// Куски записаны в уровень.
+    Done,
+    /// Имя есть, но сборка не дала кусков.
+    Failed,
+    /// Нет такого пула, разъёма или структуры.
+    Missing,
+}
+
+/// Configured feature в точку, без модификаторов размещения.
+///
+/// Сид уже смешан с позицией: повтор в том же месте даёт то же дерево.
+/// `Ok(false)` — фича отказала (`TreeFeature` и `simple_block` так умеют).
+pub fn place_configured(
+    data_dir: &Path,
+    palette: &mut Palette,
+    id: &str,
+    level: &mut dyn Level,
+    origin: [i32; 3],
+    seed: i64,
+    min_y: i32,
+    height: i32,
+) -> Result<bool, String> {
+    let read = |dir: &str, name: &str| -> Result<Value, String> {
+        let path = crate::worldgen_file(data_dir, dir, name);
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let value = read("feature", id)?;
+    let feature = parse_feature(&value, &read, palette, min_y, height, data_dir)?;
+    let features = Features {
+        steps: Vec::new(),
+        by_biome: HashMap::new(),
+        has: HashMap::new(),
+        names: Vec::new(),
+        failures: Vec::new(),
+        palette: palette.clone(),
+        seed,
+        min_y,
+        structures: None,
+    };
+    let mut rng = Worldgen::new(seed);
+    Ok(features.feature(level, &feature, &mut rng, origin))
+}
+
+/// `/place structure`: чанк позиции — чанк старта, высота — поверхность
+/// уже загруженного мира, биом считается подходящим. Сетка спавна не
+/// проверяется. Пишутся все куски коробки, не один чанк.
+#[allow(clippy::too_many_arguments)]
+pub fn place_structure(
+    data_dir: &Path,
+    palette: &mut Palette,
+    name: &str,
+    level: &mut dyn Level,
+    chunk_x: i32,
+    chunk_z: i32,
+    seed: i64,
+    min_y: i32,
+    height: i32,
+    sea_level: i32,
+    surface: &dyn Fn(i32, i32) -> i32,
+) -> Result<StructurePlace, String> {
+    let loaded = structure::Structures::command_load(data_dir, palette, min_y, height)?;
+    Ok(loaded.command_structure(
+        name, chunk_x, chunk_z, level, palette, seed, min_y, height, sea_level, surface,
+    ))
+}
+
+/// `/place jigsaw`: случайный элемент пула сдвигается так, чтобы разъём
+/// `target` встал в точку. Дети — тот же обход, глубина аргумента, без
+/// проекции на рельеф и без алиасов, предел 128.
+#[allow(clippy::too_many_arguments)]
+pub fn place_jigsaw(
+    data_dir: &Path,
+    palette: &mut Palette,
+    pool: &str,
+    target: &str,
+    depth: i32,
+    at: [i32; 3],
+    level: &mut dyn Level,
+    seed: i64,
+    min_y: i32,
+    height: i32,
+    sea_level: i32,
+    surface: &dyn Fn(i32, i32) -> i32,
+) -> Result<StructurePlace, String> {
+    let loaded = structure::Structures::command_load(data_dir, palette, min_y, height)?;
+    Ok(loaded.command_jigsaw(
+        pool, target, depth, at, level, palette, seed, min_y, height, sea_level, surface,
+    ))
 }
 
 #[cfg(test)]

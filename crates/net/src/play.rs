@@ -19401,8 +19401,11 @@ impl PlayPlan {
                                         "with": [{"text": name}, {"text": shown}],
                                     })
                                     .to_string();
-                                    let packet =
-                                        play::system_chat(ids.system_chat, &message, false);
+                                    let packet = text::system_chat_json(
+                                        ids.system_chat,
+                                        &message,
+                                        false,
+                                    );
                                     let players: Vec<Uuid> = self
                                         .hub
                                         .players

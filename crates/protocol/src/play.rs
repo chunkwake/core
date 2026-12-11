@@ -1212,9 +1212,9 @@ mod move_tests {
     use super::*;
 
     #[test]
-    fn pose_metadata_uses_serializer_20() {
+    fn pose_metadata_uses_serializer_21() {
         let p = entity_meta(0x10, 7, &[(6, Meta::Pose(2))]);
-        assert_eq!(p, [0x10, 7, 6, 20, 2, 0xff]);
+        assert_eq!(p, [0x10, 7, 1, 6, 21, 2]);
     }
 
     #[test]
@@ -2012,21 +2012,30 @@ pub fn mob_data(
     wool: Option<u8>,
     name: Option<&serde_json::Value>,
 ) -> Vec<u8> {
+    let mut count = 1;
+    if baby.is_some() {
+        count += 1;
+    }
+    if wool.is_some() {
+        count += 1;
+    }
+    if name.is_some() {
+        count += 2;
+    }
     let mut w = Writer::new();
-    w.var_int(id).var_int(entity_id);
-    w.u8(9).var_int(3).f32(health);
+    w.var_int(id).var_int(entity_id).var_int(count);
+    w.var_int(9).var_int(3).f32(health);
     if let Some(baby) = baby {
-        w.u8(16).var_int(8).bool(baby);
+        w.var_int(16).var_int(10).bool(baby);
     }
     if let Some(wool) = wool {
-        w.u8(18).var_int(0).u8(wool);
+        w.var_int(18).var_int(0).u8(wool);
     }
     if let Some(name) = name {
-        w.u8(2).var_int(6).bool(true);
+        w.var_int(2).var_int(6).bool(true);
         crate::text::write_component(&mut w, name);
-        w.u8(3).var_int(8).bool(true);
+        w.var_int(3).var_int(10).bool(true);
     }
-    w.u8(0xff);
     w.buf
 }
 
@@ -2034,9 +2043,8 @@ pub fn mob_data(
 /// 4 — агрессивен (зомби поднимает руки).
 pub fn mob_flags(id: i32, entity_id: i32, flags: u8) -> Vec<u8> {
     let mut w = Writer::new();
-    w.var_int(id).var_int(entity_id);
-    w.u8(15).var_int(0).u8(flags);
-    w.u8(0xff);
+    w.var_int(id).var_int(entity_id).var_int(1);
+    w.var_int(15).var_int(0).u8(flags);
     w.buf
 }
 
@@ -2091,7 +2099,7 @@ pub enum Meta {
     OptBlockState(Option<i32>),
     /// `EntityDataSerializers.DIRECTION` (id 12): 3D data value как VarInt.
     Direction(u8),
-    /// `EntityDataSerializers.POSE` (id 20): `Pose` как VarInt.
+    /// `EntityDataSerializers.POSE` (id 21): `Pose` как VarInt.
     Pose(u8),
     /// `EntityDataSerializers.VECTOR3` (id 39): три `FLOAT`.
     Vector3([f32; 3]),
@@ -2109,84 +2117,88 @@ pub fn show_dialog(id: i32, dialog: i32) -> Vec<u8> {
 
 pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
     let mut w = Writer::new();
-    w.var_int(id).var_int(entity_id);
+    // Список со счётчиком: id поля — VarInt, хвоста `0xFF` нет.
+    w.var_int(id)
+        .var_int(entity_id)
+        .var_int(fields.len() as i32);
     for (i, v) in fields {
+        let index = i32::from(*i);
         match v {
             Meta::Byte(b) => {
-                w.u8(*i).var_int(0).u8(*b);
+                w.var_int(index).var_int(0).u8(*b);
             }
             Meta::Int(n) => {
-                w.u8(*i).var_int(1).var_int(*n);
+                w.var_int(index).var_int(1).var_int(*n);
             }
             Meta::Float(v) => {
-                w.u8(*i).var_int(3).f32(*v);
+                w.var_int(index).var_int(3).f32(*v);
             }
             Meta::Bool(b) => {
-                w.u8(*i).var_int(8).bool(*b);
+                w.var_int(index).var_int(10).bool(*b);
             }
             Meta::String(s) => {
-                w.u8(*i).var_int(4).string(s);
+                w.var_int(index).var_int(4).string(s);
             }
             Meta::Component(c) => {
-                w.u8(*i).var_int(5);
+                w.var_int(index).var_int(5);
                 crate::text::write_component(&mut w, c);
             }
             Meta::Slot(s) => {
-                w.u8(*i).var_int(7);
+                w.var_int(index).var_int(7);
                 crate::inventory::write_stack(&mut w, *s);
             }
             Meta::Rotations(r) => {
-                w.u8(*i).var_int(9);
+                w.var_int(index).var_int(9);
                 for v in r {
                     w.f32(*v);
                 }
             }
             Meta::Particles { particle, colors } => {
-                w.u8(*i).var_int(17).var_int(colors.len() as i32);
+                w.var_int(index).var_int(17).var_int(colors.len() as i32);
                 for color in colors {
                     w.var_int(*particle).i32(*color);
                 }
             }
             Meta::Particle(particle) => {
-                w.u8(*i).var_int(17).var_int(*particle);
+                w.var_int(index).var_int(17).var_int(*particle);
             }
             Meta::VillagerData {
                 kind,
                 profession,
                 level,
             } => {
-                w.u8(*i)
+                w.var_int(index)
                     .var_int(18)
                     .var_int(*kind)
                     .var_int(*profession)
                     .var_int(*level);
             }
             Meta::GolemState(v) => {
-                w.u8(*i).var_int(37).var_int(*v);
+                w.var_int(index).var_int(37).var_int(*v);
             }
             Meta::WeatheringState(v) => {
-                w.u8(*i).var_int(38).var_int(*v);
+                w.var_int(index).var_int(38).var_int(*v);
             }
             Meta::ArmadilloState(v) => {
-                w.u8(*i).var_int(36).var_int(i32::from(*v));
+                w.var_int(index).var_int(36).var_int(i32::from(*v));
             }
             Meta::FrogVariant(v) => {
-                w.u8(*i).var_int(28).var_int(i32::from(*v));
+                w.var_int(index).var_int(28).var_int(i32::from(*v));
             }
             Meta::SnifferState(v) => {
-                w.u8(*i).var_int(35).var_int(i32::from(*v));
+                w.var_int(index).var_int(35).var_int(i32::from(*v));
             }
             Meta::VarLong(v) => {
-                w.u8(*i).var_int(2).var_long(*v);
+                w.var_int(index).var_int(2).var_long(*v);
             }
             Meta::OptInt(v) => {
-                w.u8(*i).var_int(19).var_int(match v {
+                w.var_int(index).var_int(19).var_int(match v {
                     Some(n) => n + 1,
                     None => 0,
                 });
             }
             Meta::OptUuid(uuid) => {
-                w.u8(*i).var_int(13);
+                w.var_int(index).var_int(13);
                 match uuid {
                     Some(u) => {
                         w.bool(true).uuid(Uuid::from_u128(*u));
@@ -2197,7 +2209,7 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                 }
             }
             Meta::OptBlockPos(pos) => {
-                w.u8(*i).var_int(11);
+                w.var_int(index).var_int(11);
                 match pos {
                     Some(p) => {
                         w.bool(true).i64(pack_block_pos(*p));
@@ -2208,10 +2220,10 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                 }
             }
             Meta::Pose(pose) => {
-                w.u8(*i).var_int(20).var_int(i32::from(*pose));
+                w.var_int(index).var_int(21).var_int(i32::from(*pose));
             }
             Meta::OptBlockState(state) => {
-                w.u8(*i).var_int(15);
+                w.var_int(index).var_int(15);
                 match state {
                     Some(id) => {
                         w.bool(true).var_int(*id);
@@ -2222,23 +2234,22 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                 }
             }
             Meta::Direction(dir) => {
-                w.u8(*i).var_int(12).var_int(i32::from(*dir));
+                w.var_int(index).var_int(12).var_int(i32::from(*dir));
             }
             Meta::Vector3(v) => {
-                w.u8(*i).var_int(39);
+                w.var_int(index).var_int(39);
                 for n in v {
                     w.f32(*n);
                 }
             }
             Meta::Quaternion(q) => {
-                w.u8(*i).var_int(40);
+                w.var_int(index).var_int(40);
                 for n in q {
                     w.f32(*n);
                 }
             }
         };
     }
-    w.u8(0xff);
     w.buf
 }
 
@@ -2303,7 +2314,8 @@ mod lp_tests {
         let mut r = Reader::new(&p);
         assert_eq!(r.var_int().unwrap(), 1);
         assert_eq!(r.var_int().unwrap(), 2);
-        assert_eq!(r.u8().unwrap(), 10);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 10);
         assert_eq!(r.var_int().unwrap(), 17);
         assert_eq!(r.var_int().unwrap(), 1);
         assert_eq!(r.var_int().unwrap(), 33);
@@ -2311,7 +2323,6 @@ mod lp_tests {
             i32::from_be_bytes(r.bytes(4).unwrap().try_into().unwrap()),
             0x26FF_0000u32 as i32
         );
-        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 
@@ -2321,12 +2332,12 @@ mod lp_tests {
         let mut r = Reader::new(&p);
         assert_eq!(r.var_int().unwrap(), 1);
         assert_eq!(r.var_int().unwrap(), 2);
-        assert_eq!(r.u8().unwrap(), 16);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 16);
         assert_eq!(r.var_int().unwrap(), 9);
         assert_eq!(r.f32().unwrap(), 1.5);
         assert_eq!(r.f32().unwrap(), -2.0);
         assert_eq!(r.f32().unwrap(), 3.0);
-        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 
@@ -2336,10 +2347,10 @@ mod lp_tests {
         let mut r = Reader::new(&p);
         assert_eq!(r.var_int().unwrap(), 1);
         assert_eq!(r.var_int().unwrap(), 2);
-        assert_eq!(r.u8().unwrap(), 8);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 8);
         assert_eq!(r.var_int().unwrap(), 3);
         assert_eq!(r.f32().unwrap(), 2.5);
-        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 
@@ -2365,16 +2376,16 @@ mod lp_tests {
         let mut r = Reader::new(&p);
         assert_eq!(r.var_int().unwrap(), 1);
         assert_eq!(r.var_int().unwrap(), 2);
-        assert_eq!(r.u8().unwrap(), 13);
+        assert_eq!(r.var_int().unwrap(), 2);
+        assert_eq!(r.var_int().unwrap(), 13);
         assert_eq!(r.var_int().unwrap(), 4);
         assert_eq!(r.string(32767).unwrap(), "/say hi");
-        assert_eq!(r.u8().unwrap(), 14);
+        assert_eq!(r.var_int().unwrap(), 14);
         assert_eq!(r.var_int().unwrap(), 5);
         assert_eq!(
             crate::text::read_component(&mut r).unwrap(),
             serde_json::json!({"text": "ok"})
         );
-        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 }
@@ -2390,11 +2401,11 @@ mod copper_golem_meta_tests {
         let mut r = Reader::new(&packet);
         assert_eq!(r.var_int().unwrap(), 0);
         assert_eq!(r.var_int().unwrap(), 7);
-        assert_eq!(r.u8().unwrap(), 8);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 8);
         assert_eq!(r.var_int().unwrap(), 11);
         assert!(r.bool().unwrap());
         assert_eq!(r.i64().unwrap(), pack_block_pos([1, 2, 3]));
-        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 
@@ -2410,13 +2421,13 @@ mod copper_golem_meta_tests {
         let mut r = Reader::new(&packet);
         assert_eq!(r.var_int().unwrap(), 0);
         assert_eq!(r.var_int().unwrap(), 5);
-        assert_eq!(r.u8().unwrap(), 16);
+        assert_eq!(r.var_int().unwrap(), 2);
+        assert_eq!(r.var_int().unwrap(), 16);
         assert_eq!(r.var_int().unwrap(), 38);
         assert_eq!(r.var_int().unwrap(), 3);
-        assert_eq!(r.u8().unwrap(), 17);
+        assert_eq!(r.var_int().unwrap(), 17);
         assert_eq!(r.var_int().unwrap(), 37);
         assert_eq!(r.var_int().unwrap(), 1);
-        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 
@@ -2428,21 +2439,22 @@ mod copper_golem_meta_tests {
         let mut r = Reader::new(&packet);
         assert_eq!(r.var_int().unwrap(), 0);
         assert_eq!(r.var_int().unwrap(), 5);
-        assert_eq!(r.u8().unwrap(), 20);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 20);
         assert_eq!(r.var_int().unwrap(), 13);
         assert!(r.bool().unwrap());
         assert_eq!(r.uuid().unwrap(), uuid);
-        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
 
         let packet = entity_meta(0, 5, &[(21, Meta::OptUuid(None))]);
         let mut r = Reader::new(&packet);
         assert_eq!(r.var_int().unwrap(), 0);
         assert_eq!(r.var_int().unwrap(), 5);
-        assert_eq!(r.u8().unwrap(), 21);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 21);
         assert_eq!(r.var_int().unwrap(), 13);
         assert!(!r.bool().unwrap());
-        assert_eq!(r.u8().unwrap(), 0xff);
+        assert!(r.remaining().is_empty());
     }
 
     /// `Frog`: FROG_VARIANT (28) и OPTIONAL_UNSIGNED_INT (19).
@@ -2456,22 +2468,23 @@ mod copper_golem_meta_tests {
         let mut r = Reader::new(&packet);
         assert_eq!(r.var_int().unwrap(), 0);
         assert_eq!(r.var_int().unwrap(), 5);
-        assert_eq!(r.u8().unwrap(), 18);
+        assert_eq!(r.var_int().unwrap(), 2);
+        assert_eq!(r.var_int().unwrap(), 18);
         assert_eq!(r.var_int().unwrap(), 28);
         assert_eq!(r.var_int().unwrap(), 2);
-        assert_eq!(r.u8().unwrap(), 19);
+        assert_eq!(r.var_int().unwrap(), 19);
         assert_eq!(r.var_int().unwrap(), 19);
         assert_eq!(r.var_int().unwrap(), 8);
-        assert_eq!(r.u8().unwrap(), 0xff);
 
         let packet = entity_meta(0, 5, &[(19, Meta::OptInt(None))]);
         let mut r = Reader::new(&packet);
         assert_eq!(r.var_int().unwrap(), 0);
         assert_eq!(r.var_int().unwrap(), 5);
-        assert_eq!(r.u8().unwrap(), 19);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 19);
         assert_eq!(r.var_int().unwrap(), 19);
         assert_eq!(r.var_int().unwrap(), 0);
-        assert_eq!(r.u8().unwrap(), 0xff);
+        assert!(r.remaining().is_empty());
     }
 
     #[test]

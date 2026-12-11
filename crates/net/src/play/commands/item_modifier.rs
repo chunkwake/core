@@ -1,0 +1,1138 @@
+//! Функции лута для `/item modify`.
+//!
+//! Модификатор — один объект, список функций или id файла
+//! `data/<namespace>/item_modifier/<path>.json`. Условие (`condition` или
+//! `conditions`) считается предикатом лута: ложь оставляет стопку, неизвестное
+//! условие — отказ. Число — само число, `constant`, `uniform`, `binomial`,
+//! `linear` или `score`.
+
+use super::args;
+use super::item::apply_component;
+use super::loot_eval::{self, Scene};
+use super::snbt;
+use crate::play::PlayPlan;
+use crate::stack_nbt::{json_to_tag, tag_to_json};
+use chunkwake_protocol::components::{self, Extra};
+use chunkwake_protocol::inventory::{Slot, Stack};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+const MAX_DEPTH: u32 = 8;
+const MAX_COUNT: i32 = 99;
+
+/// Почему модификатор не применён.
+#[derive(Debug)]
+pub(super) enum ModifierError {
+    /// Нет такого файла.
+    Unknown(String),
+    /// Сломанный SNBT или не хватает поля.
+    Syntax,
+    /// Функция, провайдер или условие, которые команда не считает.
+    Message(String),
+}
+
+pub(super) fn roots(plan: &PlayPlan) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(dir) = plan.world_dir.as_deref() {
+        let merged = dir.join(".chunkwake-datapack-data");
+        if merged.is_dir() {
+            roots.push(merged);
+        }
+    }
+    roots.push(plan.survival.data_dir.clone());
+    roots
+}
+
+/// Читает модификатор и проверяет, что все функции известны.
+pub(super) fn prepare(
+    token: &str,
+    roots: &[PathBuf],
+    ids: &HashMap<String, i32>,
+) -> Result<Value, ModifierError> {
+    let value = load_token(token, roots)?;
+    validate(&value, ids, roots, 0)?;
+    Ok(value)
+}
+
+/// Применяет уже проверенный модификатор. Пустой слот остаётся пустым.
+pub(super) fn apply(
+    slot: Slot,
+    modifier: &Value,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+) -> Result<Slot, ModifierError> {
+    let Some(stack) = slot else {
+        return Ok(None);
+    };
+    apply_stack(stack, modifier, ids, item_name, roots, scene, 0)
+}
+
+fn apply_stack(
+    stack: Stack,
+    modifier: &Value,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> Result<Slot, ModifierError> {
+    if depth > MAX_DEPTH {
+        return Err(ModifierError::Message(
+            "item modifier is nested too deeply".into(),
+        ));
+    }
+    if let Some(list) = modifier.as_array() {
+        let mut current = Some(stack);
+        for function in list {
+            let Some(stack) = current else {
+                return Ok(None);
+            };
+            current = apply_stack(stack, function, ids, item_name, roots, scene, depth + 1)?;
+        }
+        return Ok(current);
+    }
+    if !conditions_pass(scene, modifier, roots)? {
+        return Ok(Some(stack));
+    }
+    let mut stack = stack;
+    match bare(type_name(modifier).as_str()) {
+        "set_count" => {
+            let count = number_int(scene, field(modifier, "count")?)?;
+            let count = if flag(modifier, "add") {
+                stack.count.saturating_add(count)
+            } else {
+                count
+            };
+            if count <= 0 {
+                return Ok(None);
+            }
+            stack.count = count.min(MAX_COUNT);
+        }
+        "limit_count" => {
+            let (min, max) = int_bounds(field(modifier, "limit")?)?;
+            let mut count = stack.count;
+            if let Some(min) = min {
+                count = count.max(min);
+            }
+            if let Some(max) = max {
+                count = count.min(max);
+            }
+            if count <= 0 {
+                return Ok(None);
+            }
+            stack.count = count.min(MAX_COUNT);
+        }
+        "set_damage" => {
+            let Some(max) = scene.plan.map(|plan| plan.item_max_damage(stack.item)) else {
+                return Err(ModifierError::Message("set_damage needs a world".into()));
+            };
+            if max > 0 {
+                let fraction = loot_eval::number(scene, field(modifier, "damage")?)
+                    .map_err(lift)?
+                    .clamp(0.0, 1.0);
+                let current = f64::from(stack.damage) / f64::from(max);
+                let next = if flag(modifier, "add") {
+                    current + fraction
+                } else {
+                    fraction
+                };
+                stack.damage = (next.clamp(0.0, 1.0) * f64::from(max)).floor() as i32;
+            }
+        }
+        "set_name" => {
+            let text = component_text(field(modifier, "name")?);
+            let mut extra = extra_of(stack);
+            match modifier
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("custom_name")
+            {
+                "custom_name" => extra.custom_name = Some(text),
+                "item_name" => extra.item_name = Some(text),
+                other => {
+                    return Err(ModifierError::Message(format!(
+                        "unsupported name target {other}"
+                    )));
+                }
+            }
+            stack.extra = components::intern(extra);
+        }
+        "set_components" => {
+            let components = field(modifier, "components")?
+                .as_object()
+                .ok_or(ModifierError::Syntax)?;
+            let mut extra = extra_of(stack);
+            let mut damage = None;
+            for (key, value) in components {
+                if let Some(key) = key.strip_prefix('!') {
+                    remove_component(&mut stack, &mut extra, key)?;
+                    continue;
+                }
+                let tag = json_to_tag(value);
+                if !apply_component(&mut extra, &mut damage, key, tag) {
+                    return Err(ModifierError::Message(format!(
+                        "unsupported component {key}"
+                    )));
+                }
+                if let Some(damage) = damage.take() {
+                    stack.damage = damage;
+                }
+            }
+            stack.extra = components::intern(extra);
+        }
+        "set_lore" => {
+            let lines = lore_lines(modifier)?;
+            let mut extra = extra_of(stack);
+            extra.lore = splice_lines(&extra.lore, modifier, lines)?;
+            stack.extra = components::intern(extra);
+        }
+        "set_enchantments" => {
+            let listed = enchantments(modifier)?;
+            let mut extra = extra_of(stack);
+            let name = item_name(stack.item);
+            let book = name == "minecraft:book" || name == "minecraft:enchanted_book";
+            let add = flag(modifier, "add");
+            {
+                let levels = if book {
+                    &mut extra.stored
+                } else {
+                    &mut extra.enchantments
+                };
+                for (id, level) in listed {
+                    let level = if add {
+                        level_of(levels, id).saturating_add(level)
+                    } else {
+                        level
+                    };
+                    set_level(levels, id, level);
+                }
+            }
+            if name == "minecraft:book"
+                && !extra.stored.is_empty()
+                && let Some(id) = ids.get("minecraft:enchanted_book").copied()
+            {
+                stack.item = id;
+            }
+            stack.extra = components::intern(extra);
+        }
+        "set_item" => {
+            stack.item = item_id(ids, field(modifier, "item")?)?;
+        }
+        "set_potion" => {
+            let Some(plan) = scene.plan else {
+                return Err(ModifierError::Message("set_potion needs a world".into()));
+            };
+            let id = field(modifier, "id")?
+                .as_str()
+                .ok_or(ModifierError::Syntax)?;
+            let id = args::resource_name(id);
+            let Some(index) = plan.survival.potions.iter().position(|name| name == &id) else {
+                return Err(ModifierError::Message(format!("unknown potion {id}")));
+            };
+            let Some(extra) = plan.with_potion(stack.item, stack.extra, &id) else {
+                return Err(ModifierError::Message(format!("unknown potion {id}")));
+            };
+            let mut extra = (*components::get(extra)).clone();
+            extra.potion = Some(index as i32);
+            stack.extra = components::intern(extra);
+        }
+        "furnace_smelt" => {
+            let Some(plan) = scene.plan else {
+                return Err(ModifierError::Message("furnace_smelt needs a world".into()));
+            };
+            if let Some(recipe) = plan.survival.recipes.cooking(0, stack.item) {
+                stack.item = recipe.result.0;
+                stack.damage = 0;
+                stack.extra = 0;
+            }
+        }
+        "enchant_with_levels" => {
+            let cost = number_int(scene, field(modifier, "levels")?)?.max(0);
+            let seed = scene.rng.next_int();
+            let name = item_name(stack.item);
+            let rolled = {
+                let Some(plan) = scene.plan else {
+                    return Err(ModifierError::Message(
+                        "enchant_with_levels needs a world".into(),
+                    ));
+                };
+                crate::enchanting::enchantments(&plan.survival.enchanting, &name, 0, cost, seed)
+            };
+            let rolled = filter_rolled(rolled, modifier.get("options"))?;
+            if !rolled.is_empty() {
+                stack = write_rolled(stack, ids, item_name, rolled);
+            }
+        }
+        "enchant_randomly" => {
+            let name = item_name(stack.item);
+            let pool = {
+                let Some(plan) = scene.plan else {
+                    return Err(ModifierError::Message(
+                        "enchant_randomly needs a world".into(),
+                    ));
+                };
+                random_pool(plan, &name, modifier.get("options"))?
+            };
+            if !pool.is_empty() {
+                let index = scene.rng.below(pool.len() as i32) as usize;
+                let (id, max_level) = pool[index];
+                let level = if max_level <= 1 {
+                    1
+                } else {
+                    1 + scene.rng.below(max_level)
+                };
+                stack = write_rolled(stack, ids, item_name, vec![(id, level)]);
+            }
+        }
+        "apply_bonus" => {
+            let enchantment = field(modifier, "enchantment")?
+                .as_str()
+                .ok_or(ModifierError::Syntax)?;
+            let level = loot_eval::tool_level(scene, enchantment).map_err(lift)?;
+            let formula = bare(
+                field(modifier, "formula")?
+                    .as_str()
+                    .ok_or(ModifierError::Syntax)?,
+            );
+            let count = match formula {
+                "ore_drops" => ore_drops(stack.count, level, &mut scene.rng),
+                "uniform_bonus_count" => {
+                    let bonus = modifier
+                        .get("parameters")
+                        .and_then(|params| params.get("bonusMultiplier"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(1);
+                    uniform_bonus(stack.count, level, bonus, &mut scene.rng)?
+                }
+                "binomial_with_bonus_count" => {
+                    let params = modifier.get("parameters").ok_or(ModifierError::Syntax)?;
+                    let extra = params
+                        .get("extra")
+                        .and_then(Value::as_i64)
+                        .ok_or(ModifierError::Syntax)?;
+                    let probability = params
+                        .get("probability")
+                        .and_then(Value::as_f64)
+                        .ok_or(ModifierError::Syntax)?;
+                    binomial_bonus(stack.count, level, extra, probability, &mut scene.rng)?
+                }
+                other => {
+                    return Err(ModifierError::Message(format!(
+                        "unsupported bonus formula {other}"
+                    )));
+                }
+            };
+            if count <= 0 {
+                return Ok(None);
+            }
+            stack.count = count.min(MAX_COUNT);
+        }
+        "enchanted_count_increase" => {
+            let enchantment = field(modifier, "enchantment")?
+                .as_str()
+                .ok_or(ModifierError::Syntax)?;
+            let level = loot_eval::tool_level(scene, enchantment).map_err(lift)?;
+            if level > 0 {
+                let rolled = loot_eval::number(scene, field(modifier, "count")?).map_err(lift)?;
+                let count = stack
+                    .count
+                    .saturating_add((rolled * f64::from(level)).round() as i32);
+                if count <= 0 {
+                    return Ok(None);
+                }
+                stack.count = count.min(MAX_COUNT);
+            }
+        }
+        "filtered" => {
+            let matches =
+                loot_eval::item_ok(scene, stack, field(modifier, "item_filter")?).map_err(lift)?;
+            let branch = if matches {
+                modifier.get("modifier")
+            } else {
+                modifier.get("on_fail")
+            };
+            if let Some(next) = branch {
+                return apply_stack(stack, next, ids, item_name, roots, scene, depth + 1);
+            }
+            return Ok(Some(stack));
+        }
+        "discard" => return Ok(None),
+        // Взрыва в командном контексте нет: количество остаётся.
+        "explosion_decay" => {}
+        "sequence" => {
+            return apply_stack(
+                stack,
+                field(modifier, "functions")?,
+                ids,
+                item_name,
+                roots,
+                scene,
+                depth + 1,
+            );
+        }
+        "reference" => {
+            let mut current = Some(stack);
+            for name in reference_names(modifier)? {
+                let loaded = load_id(name, roots)?;
+                let Some(stack) = current else {
+                    return Ok(None);
+                };
+                current = apply_stack(stack, &loaded, ids, item_name, roots, scene, depth + 1)?;
+            }
+            return Ok(current);
+        }
+        other => {
+            return Err(ModifierError::Message(unknown_function(other)));
+        }
+    }
+    Ok(Some(stack))
+}
+
+fn validate(
+    value: &Value,
+    ids: &HashMap<String, i32>,
+    roots: &[PathBuf],
+    depth: u32,
+) -> Result<(), ModifierError> {
+    if depth > MAX_DEPTH {
+        return Err(ModifierError::Message(
+            "item modifier is nested too deeply".into(),
+        ));
+    }
+    if let Some(list) = value.as_array() {
+        for function in list {
+            validate(function, ids, roots, depth + 1)?;
+        }
+        return Ok(());
+    }
+    check_conditions(value, roots)?;
+    match bare(type_name(value).as_str()) {
+        "set_count" => {
+            loot_eval::check_number(field(value, "count")?).map_err(lift)?;
+        }
+        "limit_count" => {
+            int_bounds(field(value, "limit")?)?;
+        }
+        "set_damage" => {
+            loot_eval::check_number(field(value, "damage")?).map_err(lift)?;
+        }
+        "set_name" => {
+            field(value, "name")?;
+            if let Some(target) = value.get("target").and_then(Value::as_str)
+                && target != "custom_name"
+                && target != "item_name"
+            {
+                return Err(ModifierError::Message(format!(
+                    "unsupported name target {target}"
+                )));
+            }
+        }
+        "set_components" => {
+            let components = field(value, "components")?
+                .as_object()
+                .ok_or(ModifierError::Syntax)?;
+            let mut stack = Stack::new(0, 1);
+            let mut extra = Extra::default();
+            let mut damage = None;
+            for (key, component) in components {
+                if let Some(key) = key.strip_prefix('!') {
+                    remove_component(&mut stack, &mut extra, key)?;
+                    continue;
+                }
+                if !apply_component(&mut extra, &mut damage, key, json_to_tag(component)) {
+                    return Err(ModifierError::Message(format!(
+                        "unsupported component {key}"
+                    )));
+                }
+            }
+        }
+        "set_lore" => {
+            let lines = lore_lines(value)?;
+            splice_lines(&[], value, lines)?;
+        }
+        "set_enchantments" => {
+            enchantments(value)?;
+        }
+        "set_item" => {
+            item_id(ids, field(value, "item")?)?;
+        }
+        "set_potion" => {
+            field(value, "id")?.as_str().ok_or(ModifierError::Syntax)?;
+        }
+        "furnace_smelt" | "discard" | "explosion_decay" => {}
+        "enchant_with_levels" => {
+            loot_eval::check_number(field(value, "levels")?).map_err(lift)?;
+            option_names(value.get("options"))?;
+        }
+        "enchant_randomly" => {
+            option_names(value.get("options"))?;
+        }
+        "apply_bonus" => {
+            field(value, "enchantment")?
+                .as_str()
+                .ok_or(ModifierError::Syntax)?;
+            let formula = bare(
+                field(value, "formula")?
+                    .as_str()
+                    .ok_or(ModifierError::Syntax)?,
+            );
+            match formula {
+                "ore_drops" | "uniform_bonus_count" => {}
+                "binomial_with_bonus_count" => {
+                    let params = field(value, "parameters")?;
+                    params
+                        .get("extra")
+                        .and_then(Value::as_i64)
+                        .ok_or(ModifierError::Syntax)?;
+                    params
+                        .get("probability")
+                        .and_then(Value::as_f64)
+                        .filter(|n| n.is_finite())
+                        .ok_or(ModifierError::Syntax)?;
+                }
+                other => {
+                    return Err(ModifierError::Message(format!(
+                        "unsupported bonus formula {other}"
+                    )));
+                }
+            }
+        }
+        "enchanted_count_increase" => {
+            field(value, "enchantment")?
+                .as_str()
+                .ok_or(ModifierError::Syntax)?;
+            loot_eval::check_number(field(value, "count")?).map_err(lift)?;
+        }
+        "filtered" => {
+            loot_eval::check_item(field(value, "item_filter")?).map_err(lift)?;
+            if let Some(next) = value.get("modifier") {
+                validate(next, ids, roots, depth + 1)?;
+            }
+            if let Some(next) = value.get("on_fail") {
+                validate(next, ids, roots, depth + 1)?;
+            }
+        }
+        "sequence" => validate(field(value, "functions")?, ids, roots, depth + 1)?,
+        "reference" => {
+            for name in reference_names(value)? {
+                let loaded = load_id(name, roots)?;
+                validate(&loaded, ids, roots, depth + 1)?;
+            }
+        }
+        other => return Err(ModifierError::Message(unknown_function(other))),
+    }
+    Ok(())
+}
+
+fn load_token(token: &str, roots: &[PathBuf]) -> Result<Value, ModifierError> {
+    let token = token.trim();
+    if token.starts_with('{') || token.starts_with('[') {
+        let tag = snbt::parse_value(token).ok_or(ModifierError::Syntax)?;
+        let value = tag_to_json(&tag);
+        if value.is_array() || value.is_object() {
+            Ok(value)
+        } else {
+            Err(ModifierError::Syntax)
+        }
+    } else {
+        load_id(token, roots)
+    }
+}
+
+fn load_id(raw_id: &str, roots: &[PathBuf]) -> Result<Value, ModifierError> {
+    let id = args::resource_name(raw_id);
+    let Some((namespace, path)) = id.split_once(':') else {
+        return Err(ModifierError::Message(format!("invalid id '{id}'")));
+    };
+    if !part_ok(namespace, false) || !part_ok(path, true) {
+        return Err(ModifierError::Message(format!("invalid id '{id}'")));
+    }
+    let relative = Path::new("data")
+        .join(namespace)
+        .join("item_modifier")
+        .join(format!("{path}.json"));
+    for root in roots {
+        let file = root.join(&relative);
+        if !file.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file)
+            .map_err(|_| ModifierError::Message(format!("could not read item modifier '{id}'")))?;
+        return serde_json::from_str(&text)
+            .map_err(|_| ModifierError::Message(format!("invalid item modifier '{id}'")));
+    }
+    Err(ModifierError::Unknown(id))
+}
+
+fn part_ok(part: &str, slash: bool) -> bool {
+    if part.is_empty()
+        || part
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return false;
+    }
+    part.chars().all(|c| {
+        c.is_ascii_lowercase()
+            || c.is_ascii_digit()
+            || c == '_'
+            || c == '-'
+            || c == '.'
+            || (slash && c == '/')
+    })
+}
+
+fn lift(error: loot_eval::EvalError) -> ModifierError {
+    match error {
+        loot_eval::EvalError::Unknown(id) => {
+            ModifierError::Message(format!("unknown predicate {id}"))
+        }
+        loot_eval::EvalError::Syntax => ModifierError::Syntax,
+        loot_eval::EvalError::Message(text) => ModifierError::Message(text),
+    }
+}
+
+fn check_conditions(value: &Value, roots: &[PathBuf]) -> Result<(), ModifierError> {
+    if let Some(condition) = value.get("condition") {
+        loot_eval::check(condition, roots).map_err(lift)?;
+    }
+    if let Some(conditions) = value.get("conditions") {
+        let list = conditions.as_array().ok_or(ModifierError::Syntax)?;
+        for condition in list {
+            loot_eval::check(condition, roots).map_err(lift)?;
+        }
+    }
+    Ok(())
+}
+
+fn conditions_pass(
+    scene: &mut Scene<'_>,
+    value: &Value,
+    roots: &[PathBuf],
+) -> Result<bool, ModifierError> {
+    if let Some(condition) = value.get("condition")
+        && !loot_eval::test(scene, condition, roots).map_err(lift)?
+    {
+        return Ok(false);
+    }
+    if let Some(conditions) = value.get("conditions") {
+        let list = conditions.as_array().ok_or(ModifierError::Syntax)?;
+        for condition in list {
+            if !loot_eval::test(scene, condition, roots).map_err(lift)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn number_int(scene: &mut Scene<'_>, value: &Value) -> Result<i32, ModifierError> {
+    let number = loot_eval::number(scene, value).map_err(lift)?;
+    if !number.is_finite() {
+        return Err(ModifierError::Syntax);
+    }
+    let number = number.floor();
+    if number < f64::from(i32::MIN) || number > f64::from(i32::MAX) {
+        return Err(ModifierError::Message("count is out of range".into()));
+    }
+    Ok(number as i32)
+}
+
+fn int_bounds(value: &Value) -> Result<(Option<i32>, Option<i32>), ModifierError> {
+    match value {
+        Value::Number(number) => {
+            let exact = number.as_i64().ok_or(ModifierError::Syntax)?;
+            let exact = i32::try_from(exact).map_err(|_| ModifierError::Syntax)?;
+            Ok((Some(exact), Some(exact)))
+        }
+        Value::Object(map) => {
+            if map.keys().any(|key| key != "min" && key != "max") {
+                return Err(ModifierError::Syntax);
+            }
+            let bound = |key: &str| -> Result<Option<i32>, ModifierError> {
+                match map.get(key) {
+                    None => Ok(None),
+                    Some(number) => {
+                        let exact = number.as_i64().ok_or(ModifierError::Syntax)?;
+                        i32::try_from(exact)
+                            .map(Some)
+                            .map_err(|_| ModifierError::Syntax)
+                    }
+                }
+            };
+            let min = bound("min")?;
+            let max = bound("max")?;
+            if min.is_none() && max.is_none() {
+                return Err(ModifierError::Syntax);
+            }
+            Ok((min, max))
+        }
+        _ => Err(ModifierError::Syntax),
+    }
+}
+
+fn write_rolled(
+    mut stack: Stack,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    pairs: Vec<(i32, i32)>,
+) -> Stack {
+    let mut extra = extra_of(stack);
+    let name = item_name(stack.item);
+    let book = name == "minecraft:book" || name == "minecraft:enchanted_book";
+    if book {
+        extra.stored = pairs;
+    } else {
+        extra.enchantments = pairs;
+    }
+    if name == "minecraft:book"
+        && !extra.stored.is_empty()
+        && let Some(id) = ids.get("minecraft:enchanted_book").copied()
+    {
+        stack.item = id;
+    }
+    stack.extra = components::intern(extra);
+    stack
+}
+
+fn filter_rolled(
+    rolled: Vec<(i32, i32)>,
+    options: Option<&Value>,
+) -> Result<Vec<(i32, i32)>, ModifierError> {
+    let Some(names) = option_names(options)? else {
+        return Ok(rolled);
+    };
+    if names.is_empty() {
+        return Ok(rolled);
+    }
+    Ok(rolled
+        .into_iter()
+        .filter(|(id, _)| {
+            names
+                .iter()
+                .any(|name| components::enchantment_id(name) == Some(*id))
+        })
+        .collect())
+}
+
+/// `None` — тег или поле опущено: берётся весь подходящий набор.
+fn option_names(options: Option<&Value>) -> Result<Option<Vec<String>>, ModifierError> {
+    match options {
+        None => Ok(None),
+        Some(Value::String(text)) if text.starts_with('#') => Ok(None),
+        Some(Value::String(text)) => Ok(Some(vec![args::resource_name(text)])),
+        Some(Value::Array(items)) => {
+            let mut names = Vec::new();
+            for item in items {
+                let Some(name) = item.as_str() else {
+                    return Err(ModifierError::Syntax);
+                };
+                if !name.starts_with('#') {
+                    names.push(args::resource_name(name));
+                }
+            }
+            Ok(Some(names))
+        }
+        Some(_) => Err(ModifierError::Syntax),
+    }
+}
+
+fn random_pool(
+    plan: &PlayPlan,
+    item: &str,
+    options: Option<&Value>,
+) -> Result<Vec<(i32, i32)>, ModifierError> {
+    let enchanting = &plan.survival.enchanting;
+    let tag = options
+        .and_then(Value::as_str)
+        .filter(|text| text.starts_with('#'));
+    let indexes: Vec<usize> = match tag.map(args::resource_name).as_deref() {
+        Some("minecraft:in_enchanting_table") => enchanting.table.clone(),
+        Some("minecraft:on_mob_spawn_equipment") => enchanting.mob_spawn.clone(),
+        _ => (0..enchanting.defs.len()).collect(),
+    };
+    let names = option_names(options)?;
+    let mut pool = Vec::new();
+    for index in indexes {
+        let Some(def) = enchanting.defs.get(index) else {
+            continue;
+        };
+        let book = item == "minecraft:book" || item == "minecraft:enchanted_book";
+        if !book && !def.supported.contains(item) && !def.primary.contains(item) {
+            continue;
+        }
+        if let Some(names) = &names
+            && !names.is_empty()
+            && !names.iter().any(|name| name == &def.name)
+        {
+            continue;
+        }
+        pool.push((def.id, def.max_level.max(1)));
+    }
+    Ok(pool)
+}
+
+fn ore_drops(count: i32, level: i32, rng: &mut crate::enchanting::JavaRandom) -> i32 {
+    if level <= 0 {
+        return count;
+    }
+    let mut bonus = rng.below(level + 2) - 1;
+    if bonus < 0 {
+        bonus = 0;
+    }
+    count.saturating_mul(bonus + 1)
+}
+
+fn uniform_bonus(
+    count: i32,
+    level: i32,
+    multiplier: i64,
+    rng: &mut crate::enchanting::JavaRandom,
+) -> Result<i32, ModifierError> {
+    if multiplier < 0 || multiplier > i64::from(i32::MAX) {
+        return Err(ModifierError::Message(
+            "bonus multiplier is out of range".into(),
+        ));
+    }
+    let span = (multiplier as i32).saturating_mul(level.max(0));
+    Ok(count.saturating_add(rng.below(span.saturating_add(1))))
+}
+
+fn binomial_bonus(
+    count: i32,
+    level: i32,
+    extra: i64,
+    probability: f64,
+    rng: &mut crate::enchanting::JavaRandom,
+) -> Result<i32, ModifierError> {
+    let rounds = extra.saturating_add(i64::from(level.max(0)));
+    if !(0..=4096).contains(&rounds) || !probability.is_finite() {
+        return Err(ModifierError::Message(
+            "bonus rounds are out of range".into(),
+        ));
+    }
+    let mut count = count;
+    for _ in 0..rounds {
+        if f64::from(rng.next_float()) < probability {
+            count = count.saturating_add(1);
+        }
+    }
+    Ok(count)
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> Result<&'a Value, ModifierError> {
+    value.get(key).ok_or(ModifierError::Syntax)
+}
+
+fn flag(value: &Value, key: &str) -> bool {
+    value.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn type_name(value: &Value) -> String {
+    value
+        .get("type")
+        .or_else(|| value.get("function"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn bare(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
+}
+
+fn unknown_function(name: &str) -> String {
+    if name.is_empty() {
+        "unsupported item function".into()
+    } else {
+        format!("unsupported item function {name}")
+    }
+}
+
+fn constant_int(value: &Value) -> Result<i32, ModifierError> {
+    match value {
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                i32::try_from(int).map_err(|_| ModifierError::Syntax)
+            } else if let Some(float) = number.as_f64().filter(|n| n.is_finite()) {
+                Ok(float.floor() as i32)
+            } else {
+                Err(ModifierError::Syntax)
+            }
+        }
+        Value::Object(_) => {
+            let raw = type_name(value);
+            if bare(&raw) == "constant" {
+                constant_int(field(value, "value")?)
+            } else if raw.is_empty() {
+                Err(ModifierError::Syntax)
+            } else {
+                Err(ModifierError::Message(format!(
+                    "unsupported number provider {raw}"
+                )))
+            }
+        }
+        _ => Err(ModifierError::Syntax),
+    }
+}
+
+fn component_text(value: &Value) -> String {
+    tag_to_json(&json_to_tag(value)).to_string()
+}
+
+fn extra_of(stack: Stack) -> Extra {
+    (*components::get(stack.extra)).clone()
+}
+
+fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(), ModifierError> {
+    match bare(key) {
+        "damage" => stack.damage = 0,
+        "custom_name" => extra.custom_name = None,
+        "item_name" => extra.item_name = None,
+        "lore" => extra.lore.clear(),
+        "enchantments" => extra.enchantments.clear(),
+        "stored_enchantments" => extra.stored.clear(),
+        "custom_data" => extra.custom_data = None,
+        "unbreakable" => extra.unbreakable = false,
+        "hide_tooltip" => extra.hide_tooltip = false,
+        "enchantment_glint_override" => extra.glint_override = None,
+        "repair_cost" => extra.repair_cost = 0,
+        "rarity" => extra.rarity = None,
+        "dyed_color" => extra.dyed_color = None,
+        "item_model" => extra.item_model = None,
+        "tooltip_style" => extra.tooltip_style = None,
+        "custom_model_data" => extra.custom_model_data = None,
+        other => {
+            return Err(ModifierError::Message(format!(
+                "unsupported component {other}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn lore_lines(value: &Value) -> Result<Vec<String>, ModifierError> {
+    let lines = field(value, "lore")?
+        .as_array()
+        .ok_or(ModifierError::Syntax)?;
+    Ok(lines.iter().map(component_text).collect())
+}
+
+fn splice_lines(
+    existing: &[String],
+    value: &Value,
+    lines: Vec<String>,
+) -> Result<Vec<String>, ModifierError> {
+    let mode = value.get("mode").and_then(Value::as_str).unwrap_or("");
+    let offset = value
+        .get("offset")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0) as usize;
+    let mut lore = existing.to_vec();
+    match mode {
+        "replace_all" => Ok(lines),
+        "append" => {
+            lore.extend(lines);
+            Ok(lore)
+        }
+        "insert" => {
+            let at = offset.min(lore.len());
+            for (index, line) in lines.into_iter().enumerate() {
+                lore.insert(at + index, line);
+            }
+            Ok(lore)
+        }
+        "replace_section" => {
+            let at = offset.min(lore.len());
+            let size = value
+                .get("size")
+                .and_then(Value::as_i64)
+                .map(|n| n.max(0) as usize)
+                .unwrap_or(lines.len());
+            let end = (at + size).min(lore.len());
+            lore.splice(at..end, lines);
+            Ok(lore)
+        }
+        _ => Err(ModifierError::Message(format!(
+            "unsupported lore mode {mode}"
+        ))),
+    }
+}
+
+fn enchantments(value: &Value) -> Result<Vec<(i32, i32)>, ModifierError> {
+    let map = field(value, "enchantments")?
+        .as_object()
+        .ok_or(ModifierError::Syntax)?;
+    let mut out = Vec::new();
+    for (name, level) in map {
+        let id = components::enchantment_id(&args::resource_name(name))
+            .ok_or_else(|| ModifierError::Message(format!("unsupported enchantment {name}")))?;
+        out.push((id, constant_int(level)?));
+    }
+    Ok(out)
+}
+
+fn level_of(levels: &[(i32, i32)], id: i32) -> i32 {
+    levels
+        .iter()
+        .find(|entry| entry.0 == id)
+        .map(|entry| entry.1)
+        .unwrap_or(0)
+}
+
+fn set_level(levels: &mut Vec<(i32, i32)>, id: i32, level: i32) {
+    if level < 1 {
+        levels.retain(|entry| entry.0 != id);
+        return;
+    }
+    let level = level.min(255);
+    if let Some(entry) = levels.iter_mut().find(|entry| entry.0 == id) {
+        entry.1 = level;
+    } else {
+        levels.push((id, level));
+    }
+}
+
+fn item_id(ids: &HashMap<String, i32>, value: &Value) -> Result<i32, ModifierError> {
+    let Some(name) = value.as_str() else {
+        return Err(ModifierError::Syntax);
+    };
+    let name = args::resource_name(name);
+    ids.get(&name)
+        .copied()
+        .ok_or(ModifierError::Message(format!("unsupported item {name}")))
+}
+
+fn reference_names(value: &Value) -> Result<Vec<&str>, ModifierError> {
+    match field(value, "name")? {
+        Value::String(name) => Ok(vec![name.as_str()]),
+        Value::Array(names) => {
+            let mut out = Vec::new();
+            for name in names {
+                let Some(name) = name.as_str() else {
+                    return Err(ModifierError::Syntax);
+                };
+                out.push(name);
+            }
+            Ok(out)
+        }
+        _ => Err(ModifierError::Syntax),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn name(_: i32) -> String {
+        "minecraft:stone".into()
+    }
+
+    fn run(stack: Slot, modifier: Value) -> Slot {
+        let mut scene = Scene::bare();
+        apply(stack, &modifier, &HashMap::new(), &name, &[], &mut scene)
+            .unwrap_or_else(|error| panic!("{error:?}"))
+    }
+
+    #[test]
+    fn set_count_replaces_adds_and_clears() {
+        let one = Some(Stack::new(1, 1));
+        let counted = run(one, json!({"type": "minecraft:set_count", "count": 4})).unwrap();
+        assert_eq!(counted.count, 4);
+        let added = run(
+            Some(counted),
+            json!({"type": "minecraft:set_count", "count": 2, "add": true}),
+        )
+        .unwrap();
+        assert_eq!(added.count, 6);
+        assert!(
+            run(
+                Some(added),
+                json!({"type": "minecraft:set_count", "count": 0})
+            )
+            .is_none()
+        );
+        assert!(run(None, json!({"type": "minecraft:set_count", "count": 4})).is_none());
+    }
+
+    #[test]
+    fn list_sets_count_and_name() {
+        let next = run(
+            Some(Stack::new(1, 1)),
+            json!([
+                {"type": "minecraft:set_count", "count": {"type": "minecraft:constant", "value": 3}},
+                {"type": "minecraft:set_name", "name": "Ada"}
+            ]),
+        )
+        .unwrap();
+        assert_eq!(next.count, 3);
+        let extra = components::get(next.extra);
+        assert!(extra.custom_name.as_deref().unwrap().contains("Ada"));
+    }
+
+    #[test]
+    fn unknown_function_is_rejected() {
+        let mut scene = Scene::bare();
+        let error = apply(
+            Some(Stack::new(1, 1)),
+            &json!({"type": "minecraft:exploration_map"}),
+            &HashMap::new(),
+            &name,
+            &[],
+            &mut scene,
+        )
+        .expect_err("карта");
+        let ModifierError::Message(text) = error else {
+            panic!("{error:?}");
+        };
+        assert!(text.contains("exploration_map"), "{text}");
+    }
+
+    #[test]
+    fn false_condition_keeps_the_stack_and_uniform_sets_count() {
+        let kept = run(
+            Some(Stack::new(1, 4)),
+            json!({
+                "type": "minecraft:set_count",
+                "count": 1,
+                "condition": {"type": "minecraft:random_chance", "chance": 0}
+            }),
+        )
+        .unwrap();
+        assert_eq!(kept.count, 4);
+        let counted = run(
+            Some(Stack::new(1, 1)),
+            json!({
+                "type": "minecraft:set_count",
+                "count": {"type": "minecraft:uniform", "min": 3, "max": 3}
+            }),
+        )
+        .unwrap();
+        assert_eq!(counted.count, 3);
+        let limited = run(
+            Some(counted),
+            json!({
+                "type": "minecraft:limit_count",
+                "limit": {"max": 2}
+            }),
+        )
+        .unwrap();
+        assert_eq!(limited.count, 2);
+        let filtered = run(
+            Some(limited),
+            json!({
+                "type": "minecraft:filtered",
+                "item_filter": {},
+                "on_fail": {"type": "minecraft:set_count", "count": 9},
+                "modifier": {"type": "minecraft:set_count", "count": 1}
+            }),
+        )
+        .unwrap();
+        assert_eq!(filtered.count, 1);
+    }
+}
