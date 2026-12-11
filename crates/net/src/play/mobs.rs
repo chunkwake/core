@@ -26,6 +26,20 @@ fn copy_conversion(old: &Mob, m: &mut Mob) {
     m.effects.clone_from(&old.effects);
 }
 
+/// `Mob.burnUndead`: шлем в слоте головы теряет `wear` прочности.
+/// `None` — шлема нет или он не дамагабельный; `Some(broken)` — износ прошёл.
+fn wear_sun_helmet(m: &mut Mob, wear: i32, max: i32) -> Option<bool> {
+    let helmet = m.equipment[5]?;
+    if max <= 0 || wear <= 0 {
+        return None;
+    }
+    let mut worn = helmet;
+    worn.damage += wear;
+    let broken = worn.damage >= max;
+    m.equipment[5] = (!broken).then_some(worn);
+    Some(broken)
+}
+
 /// `Bucketable`: ведро моба (`getBucketItemStack`) и звук поимки
 /// (`getPickupSound`). Головастик и серный куб в сервере ещё не заведены.
 fn bucket_of(species: Species) -> Option<(&'static str, &'static str)> {
@@ -2649,8 +2663,26 @@ impl PlayPlan {
                                 if species.burns_in_sun()
                                     && mb::sun_burn_tick(raw, darken, sees_sky, wet, rand())
                                 {
-                                    // `igniteForSeconds(8)`.
-                                    e.environment.burning = e.environment.burning.max(160);
+                                    // `Mob.burnUndead`: шлем в слоте головы
+                                    // защищает и теряет `nextInt(2)` прочности;
+                                    // без шлема — `igniteForSeconds(8)`.
+                                    if let Some(helmet) = e.mob.equipment[5] {
+                                        let max = self.item_max_damage(helmet.item);
+                                        if wear_sun_helmet(&mut e.mob, (rand() * 2.0) as i32, max)
+                                            .is_some()
+                                        {
+                                            packets.push((
+                                                id,
+                                                play::set_equipment(
+                                                    self.ids.set_equipment,
+                                                    id,
+                                                    &[(5, e.mob.equipment[5])],
+                                                ),
+                                            ));
+                                        }
+                                    } else {
+                                        e.environment.burning = e.environment.burning.max(160);
+                                    }
                                 }
                             }
                             let pulse = e.environment.step(view, server_ticks, false);
@@ -12543,6 +12575,18 @@ fn statue_facing(yaw: f32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sun_helmet_wears_and_breaks() {
+        let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+        assert_eq!(wear_sun_helmet(&mut m, 1, 10), None);
+        m.equipment[5] = Some(Stack::new(1, 1));
+        assert_eq!(wear_sun_helmet(&mut m, 0, 10), None);
+        assert_eq!(wear_sun_helmet(&mut m, 1, 2), Some(false));
+        assert_eq!(m.equipment[5].unwrap().damage, 1);
+        assert_eq!(wear_sun_helmet(&mut m, 1, 2), Some(true));
+        assert!(m.equipment[5].is_none());
+    }
 
     #[test]
     fn skeleton_stray_conversion_metadata_is_synced() {
