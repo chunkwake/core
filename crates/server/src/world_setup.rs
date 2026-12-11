@@ -1248,6 +1248,11 @@ fn survival_data(
         c::SUSPICIOUS_STEW_EFFECTS_COMPONENT
             .store(component("minecraft:suspicious_stew_effects")?, order);
         c::INSTRUMENT_COMPONENT.store(component("minecraft:instrument")?, order);
+        c::ATTRIBUTE_MODIFIERS_COMPONENT.store(component("minecraft:attribute_modifiers")?, order);
+        c::CONTAINER_LOOT_COMPONENT.store(component("minecraft:container_loot")?, order);
+        c::set_attribute_names(
+            chunkwake_data::registries::builtin_entries_of(builtin, "attribute").map_err(s)?,
+        );
         c::set_banner_pattern_names(
             registries
                 .synchronized

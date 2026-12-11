@@ -356,7 +356,8 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.tooltip_style.is_some() && id_of(&crate::components::TOOLTIP_STYLE_COMPONENT) >= 0,
         e.hide_tooltip && id_of(&crate::components::TOOLTIP_DISPLAY_COMPONENT) >= 0,
         e.glint_override.is_some() && id_of(&crate::components::GLINT_OVERRIDE_COMPONENT) >= 0,
-        e.potion.is_some() && id_of(&crate::components::POTION_CONTENTS_COMPONENT) >= 0,
+        (e.potion.is_some() || !e.potion_effects.is_empty() || e.potion_color.is_some())
+            && id_of(&crate::components::POTION_CONTENTS_COMPONENT) >= 0,
         e.fireworks.is_some() && id_of(&crate::components::FIREWORKS_COMPONENT) >= 0,
         e.instrument.is_some() && id_of(&crate::components::INSTRUMENT_COMPONENT) >= 0,
         e.custom_model_data.is_some()
@@ -370,6 +371,14 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.entity_data.is_some() && id_of(&crate::components::ENTITY_DATA_COMPONENT) >= 0,
         !e.suspicious.is_empty()
             && id_of(&crate::components::SUSPICIOUS_STEW_EFFECTS_COMPONENT) >= 0,
+        e.attribute_modifiers
+            .iter()
+            .any(|modifier| crate::components::attribute_id(&modifier.attribute).is_some())
+            && id_of(&crate::components::ATTRIBUTE_MODIFIERS_COMPONENT) >= 0,
+        e.container_loot
+            .as_deref()
+            .is_some_and(|loot| seeded_loot(loot).is_some())
+            && id_of(&crate::components::CONTAINER_LOOT_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -476,14 +485,36 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         w.var_int(id_of(&crate::components::GLINT_OVERRIDE_COMPONENT))
             .bool(v);
     }
-    if let (true, Some(potion)) = (parts[20], e.potion) {
-        // PotionContents: optional potion, optional color, effects, optional name.
-        w.var_int(id_of(&crate::components::POTION_CONTENTS_COMPONENT))
-            .bool(true)
-            .var_int(potion)
-            .bool(false)
-            .var_int(0)
-            .bool(false);
+    if parts[20] {
+        // PotionContents: зелье, свой цвет, свои эффекты, без своего имени.
+        w.var_int(id_of(&crate::components::POTION_CONTENTS_COMPONENT));
+        match e.potion {
+            Some(potion) => {
+                w.bool(true).var_int(potion);
+            }
+            None => {
+                w.bool(false);
+            }
+        }
+        match e.potion_color {
+            Some(color) => {
+                w.bool(true).i32(color);
+            }
+            None => {
+                w.bool(false);
+            }
+        }
+        w.var_int(e.potion_effects.len() as i32);
+        for effect in &e.potion_effects {
+            w.var_int(effect.effect)
+                .var_int(effect.amplifier)
+                .var_int(effect.duration)
+                .bool(effect.ambient)
+                .bool(effect.show_particles)
+                .bool(effect.show_icon)
+                .bool(false);
+        }
+        w.bool(false);
     }
     if let (true, Some(fw)) = (parts[21], &e.fireworks) {
         w.var_int(id_of(&crate::components::FIREWORKS_COMPONENT))
@@ -549,9 +580,93 @@ fn write_patch(w: &mut Writer, s: &Stack) {
             w.var_int(effect.effect).var_int(effect.duration);
         }
     }
+    if parts[31] {
+        write_attribute_modifiers(w, &e.attribute_modifiers);
+    }
+    if let (true, Some(loot)) = (parts[32], e.container_loot.as_deref()) {
+        if let Some((table, seed)) = seeded_loot(loot) {
+            w.var_int(id_of(&crate::components::CONTAINER_LOOT_COMPONENT))
+                .string(&table)
+                .i64(seed);
+        }
+    }
     if let Some(tail) = &e.raw_tail {
         w.buf.extend_from_slice(&tail.bytes);
     }
+}
+
+/// `ItemAttributeModifiers`: атрибут, модификатор, слот и показ по умолчанию.
+fn write_attribute_modifiers(w: &mut Writer, modifiers: &[crate::components::AttributeModifier]) {
+    let resolved: Vec<_> = modifiers
+        .iter()
+        .filter_map(|modifier| {
+            crate::components::attribute_id(&modifier.attribute)
+                .map(|attribute| (attribute, modifier))
+        })
+        .collect();
+    w.var_int(crate::components::id_of(
+        &crate::components::ATTRIBUTE_MODIFIERS_COMPONENT,
+    ))
+    .var_int(resolved.len() as i32);
+    for (attribute, modifier) in resolved {
+        w.var_int(attribute)
+            .string(&modifier.id)
+            .f64(f64::from_bits(modifier.amount_bits))
+            .var_int(attribute_operation(&modifier.operation))
+            .var_int(equipment_slot_group(modifier.slot.as_deref()))
+            .var_int(0);
+    }
+}
+
+fn attribute_operation(name: &str) -> i32 {
+    match name {
+        "add_multiplied_base" => 1,
+        "add_multiplied_total" => 2,
+        _ => 0,
+    }
+}
+
+/// `EquipmentSlotGroup`: `any` — 0, дальше руки, броня, тело и седло.
+fn equipment_slot_group(slot: Option<&str>) -> i32 {
+    match slot {
+        None | Some("any") => 0,
+        Some("mainhand") => 1,
+        Some("offhand") => 2,
+        Some("hand") => 3,
+        Some("feet") => 4,
+        Some("legs") => 5,
+        Some("chest") => 6,
+        Some("head") => 7,
+        Some("armor") => 8,
+        Some("body") => 9,
+        Some("saddle") => 10,
+        Some(_) => 0,
+    }
+}
+
+/// `{loot_table:"…",seed:N}` из командного SNBT.
+fn seeded_loot(snbt: &str) -> Option<(String, i64)> {
+    let rest = snbt.split_once("loot_table:")?.1.trim_start();
+    let table = if let Some(body) = rest.strip_prefix('"') {
+        body.split('"').next()?.to_owned()
+    } else {
+        rest.split([',', '}']).next()?.to_owned()
+    };
+    if table.is_empty() {
+        return None;
+    }
+    let seed = snbt
+        .split_once("seed:")
+        .map(|(_, tail)| {
+            tail.trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '-')
+                .collect::<String>()
+                .parse()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    Some((table, seed))
 }
 
 /// Номер компонента книги в реестре; -1 — нет книги или реестр не задан.
@@ -1478,6 +1593,72 @@ mod tests {
         assert_eq!(r.var_int().unwrap(), 14);
         assert_eq!(r.var_int().unwrap(), 11);
         assert!(!r.bool().unwrap());
+        assert!(r.remaining().is_empty());
+    }
+
+    #[test]
+    fn stored_components_reach_the_client_patch() {
+        use std::sync::atomic::Ordering;
+        crate::components::POTION_CONTENTS_COMPONENT.store(53, Ordering::Relaxed);
+        crate::components::ATTRIBUTE_MODIFIERS_COMPONENT.store(16, Ordering::Relaxed);
+        crate::components::CONTAINER_LOOT_COMPONENT.store(82, Ordering::Relaxed);
+        crate::components::set_attribute_names([("minecraft:attack_damage".into(), 4)]);
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                potion_color: Some(0x112233),
+                potion_effects: vec![crate::components::PotionEffect {
+                    effect: 2,
+                    amplifier: 1,
+                    duration: 40,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                }],
+                attribute_modifiers: vec![crate::components::AttributeModifier {
+                    attribute: "minecraft:attack_damage".into(),
+                    id: "minecraft:bonus".into(),
+                    amount_bits: 2.5f64.to_bits(),
+                    operation: "add_value".into(),
+                    slot: Some("mainhand".into()),
+                }],
+                container_loot: Some(
+                    "{loot_table:\"minecraft:chests/spawn_bonus_chest\",seed:7L}".into(),
+                ),
+                ..Default::default()
+            }),
+            ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        let mut r = Reader::new(&w.buf);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 10);
+        assert_eq!(r.var_int().unwrap(), 3);
+        assert_eq!(r.var_int().unwrap(), 0);
+        assert_eq!(r.var_int().unwrap(), 53);
+        assert!(!r.bool().unwrap());
+        assert!(r.bool().unwrap());
+        assert_eq!(r.i32().unwrap(), 0x112233);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 2);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 40);
+        assert!(!r.bool().unwrap());
+        assert!(r.bool().unwrap());
+        assert!(r.bool().unwrap());
+        assert!(!r.bool().unwrap());
+        assert!(!r.bool().unwrap());
+        assert_eq!(r.var_int().unwrap(), 16);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 4);
+        assert_eq!(r.string(64).unwrap(), "minecraft:bonus");
+        assert_eq!(r.f64().unwrap(), 2.5);
+        assert_eq!(r.var_int().unwrap(), 0);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 0);
+        assert_eq!(r.var_int().unwrap(), 82);
+        assert_eq!(r.string(128).unwrap(), "minecraft:chests/spawn_bonus_chest");
+        assert_eq!(r.i64().unwrap(), 7);
         assert!(r.remaining().is_empty());
     }
 

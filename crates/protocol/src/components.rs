@@ -359,6 +359,43 @@ pub static POTION_CONTENTS_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static SUSPICIOUS_STEW_EFFECTS_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:instrument` (MusicInstrumentMeta) и имена инструментов.
 pub static INSTRUMENT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+/// `minecraft:attribute_modifiers`.
+pub static ATTRIBUTE_MODIFIERS_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+/// `minecraft:container_loot`.
+pub static CONTAINER_LOOT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+static ATTRIBUTE_NAMES: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Имена атрибутов по сетевому id. Повторный вызов после первого игнорируется.
+pub fn set_attribute_names(entries: impl IntoIterator<Item = (String, i32)>) {
+    let mut names = Vec::new();
+    for (name, id) in entries {
+        if id < 0 {
+            continue;
+        }
+        let index = id as usize;
+        if names.len() <= index {
+            names.resize(index + 1, String::new());
+        }
+        names[index] = name;
+    }
+    let _ = ATTRIBUTE_NAMES.set(names);
+}
+
+/// Сетевой id атрибута. Имя без пространства дополняется до `minecraft:`.
+pub fn attribute_id(name: &str) -> Option<i32> {
+    let names = ATTRIBUTE_NAMES.get()?;
+    let prefixed;
+    let name = if name.contains(':') {
+        name
+    } else {
+        prefixed = format!("minecraft:{name}");
+        prefixed.as_str()
+    };
+    names
+        .iter()
+        .position(|entry| entry == name)
+        .map(|i| i as i32)
+}
 static INSTRUMENT_NAMES: OnceLock<Vec<String>> = OnceLock::new();
 
 pub fn set_instruments(names: Vec<String>) {
