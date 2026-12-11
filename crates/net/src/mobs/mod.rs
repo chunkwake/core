@@ -281,6 +281,18 @@ pub fn frog_variant_from_name(name: &str) -> u8 {
     }
 }
 
+/// `VariantUtils.selectVariantToSpawn` для лягушки: холодный биом
+/// (`#spawns_cold_variant_frogs`) важнее тёплого, иначе temperate.
+pub fn frog_variant_for_biome(cold: bool, warm: bool) -> u8 {
+    if cold {
+        FROG_COLD
+    } else if warm {
+        FROG_WARM
+    } else {
+        FROG_TEMPERATE
+    }
+}
+
 /// `Panda.Gene`: `normal`, `lazy`, `worried`, `playful`, `brown`, `weak`,
 /// `aggressive`.
 pub const PANDA_NORMAL: u8 = 0;

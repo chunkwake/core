@@ -8620,7 +8620,35 @@ impl PlayPlan {
                 Out::TadpoleGrow => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos {
-                        self.spawn_mob(Species::Frog, pos, 0.0, false, None);
+                        // `Frog.finalizeSpawn(CONVERSION)` ->
+                        // `VariantUtils.selectVariantToSpawn` по тегам биома.
+                        let variant = self.biome_name_at(pos.map(|v| v.floor() as i32)).map_or(
+                            crate::mobs::FROG_TEMPERATE,
+                            |name| {
+                                let cold = self
+                                    .survival
+                                    .biome_tags
+                                    .get("minecraft:spawns_cold_variant_frogs")
+                                    .is_some_and(|tag| tag.contains(&name));
+                                let warm = self
+                                    .survival
+                                    .biome_tags
+                                    .get("minecraft:spawns_warm_variant_frogs")
+                                    .is_some_and(|tag| tag.contains(&name));
+                                crate::mobs::frog_variant_for_biome(cold, warm)
+                            },
+                        );
+                        self.spawn_mob_with(
+                            Species::Frog,
+                            pos,
+                            0.0,
+                            false,
+                            Some("CONVERSION"),
+                            |m| {
+                                m.frog_variant = variant;
+                                m.persistent = true;
+                            },
+                        );
                         self.remove_entity(id);
                     }
                 }
@@ -13355,6 +13383,15 @@ mod tests {
                 (19, play::Meta::OptInt(Some(42))),
             ]
         );
+    }
+
+    /// `VariantUtils.selectVariantToSpawn`: холодный тег биома важнее тёплого.
+    #[test]
+    fn frog_variant_follows_biome_tags() {
+        use crate::mobs::{FROG_COLD, FROG_TEMPERATE, FROG_WARM, frog_variant_for_biome};
+        assert_eq!(frog_variant_for_biome(true, true), FROG_COLD);
+        assert_eq!(frog_variant_for_biome(false, true), FROG_WARM);
+        assert_eq!(frog_variant_for_biome(false, false), FROG_TEMPERATE);
     }
 
     #[test]
