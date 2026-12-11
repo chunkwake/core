@@ -482,6 +482,18 @@ fn apply_one(
             extra.container = slots;
             true
         }
+        "written_book_content" | "writable_book_content" => {
+            let Some(map) = value.as_compound() else {
+                return false;
+            };
+            let book = fit_book(crate::stack_nbt::book_from_component(
+                bare(key) == "written_book_content",
+                map,
+            ));
+            extra.book_pages = Some(book.page_count());
+            extra.book = Some(book);
+            true
+        }
         _ => false,
     }
 }
@@ -492,6 +504,37 @@ fn bare(key: &str) -> &str {
 
 fn text_of(tag: &Tag) -> String {
     crate::stack_nbt::tag_to_json(tag).to_string()
+}
+
+/// Название подписанной книги — 32 символа, страница черновика — 1024.
+pub(super) fn fit_book(mut book: components::Book) -> components::Book {
+    book.pages.truncate(100);
+    if book.written {
+        clip(&mut book.title.0, 32);
+        if let Some(filtered) = book.title.1.as_mut() {
+            clip(filtered, 32);
+        }
+    } else {
+        for page in &mut book.pages {
+            clip(&mut page.0, 1024);
+            if let Some(filtered) = page.1.as_mut() {
+                clip(filtered, 1024);
+            }
+        }
+    }
+    book
+}
+
+fn clip(text: &mut String, max: usize) {
+    if text.chars().count() <= max {
+        return;
+    }
+    let end = text
+        .char_indices()
+        .nth(max)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    text.truncate(end);
 }
 
 fn item_id_of(ids: &HashMap<String, i32>, name: &str) -> Option<i32> {
@@ -884,5 +927,39 @@ mod tests {
         assert!(extra.container[1].is_none());
         assert_eq!(extra.container[2].unwrap().item, 2);
         assert!(extra.rest.is_none());
+    }
+
+    #[test]
+    fn reads_book_contents() {
+        let ids = HashMap::from([
+            ("minecraft:written_book".into(), 1),
+            ("minecraft:writable_book".into(), 2),
+        ]);
+        let written = parse_item(
+            r#"minecraft:written_book[written_book_content={pages:['{"text":"Hi"}'],title:"Diary",author:"Ada",generation:1,resolved:1b}]"#,
+            &ids,
+        )
+        .unwrap();
+        let book = components::get(written.extra).book.clone().unwrap();
+        assert!(book.written);
+        assert_eq!(book.title.0, "Diary");
+        assert_eq!(book.author, "Ada");
+        assert_eq!(book.generation, 1);
+        assert!(book.resolved);
+        assert!(book.pages[0].0.contains("Hi"));
+        assert!(components::get(written.extra).rest.is_none());
+
+        let draft = parse_item(
+            r#"minecraft:writable_book[writable_book_content={pages:["Hello",{raw:"Hi",filtered:"H"}]}]"#,
+            &ids,
+        )
+        .unwrap();
+        let book = components::get(draft.extra).book.clone().unwrap();
+        assert!(!book.written);
+        assert_eq!(book.pages.len(), 2);
+        assert_eq!(book.pages[0].0, "Hello");
+        assert_eq!(book.pages[1].0, "Hi");
+        assert_eq!(book.pages[1].1.as_deref(), Some("H"));
+        assert!(components::get(draft.extra).rest.is_none());
     }
 }

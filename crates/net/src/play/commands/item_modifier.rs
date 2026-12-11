@@ -189,6 +189,9 @@ fn apply_stack(
             extra.lore = splice_lines(&extra.lore, modifier, lines)?;
             stack.extra = components::intern(extra);
         }
+        "set_writable_book_pages" => apply_book_pages(&mut stack, modifier, false)?,
+        "set_written_book_pages" => apply_book_pages(&mut stack, modifier, true)?,
+        "set_book_cover" => apply_book_cover(&mut stack, modifier)?,
         "set_enchantments" => {
             let listed = enchantments(modifier)?;
             let mut extra = extra_of(stack);
@@ -453,6 +456,15 @@ fn validate(
             let lines = lore_lines(value)?;
             splice_lines(&[], value, lines)?;
         }
+        "set_writable_book_pages" => {
+            let pages = book_pages_from_json(value, false)?;
+            splice_pages(&[], value, pages)?;
+        }
+        "set_written_book_pages" => {
+            let pages = book_pages_from_json(value, true)?;
+            splice_pages(&[], value, pages)?;
+        }
+        "set_book_cover" => check_book_cover(value)?,
         "set_enchantments" => {
             enchantments(value)?;
         }
@@ -918,6 +930,18 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         "instrument" => extra.instrument = None,
         "charged_projectiles" => extra.charged.clear(),
         "container" => extra.container.clear(),
+        "written_book_content" => {
+            if extra.book.as_ref().is_some_and(|book| book.written) {
+                extra.book = None;
+                extra.book_pages = None;
+            }
+        }
+        "writable_book_content" => {
+            if extra.book.as_ref().is_some_and(|book| !book.written) {
+                extra.book = None;
+                extra.book_pages = None;
+            }
+        }
         other => {
             return Err(ModifierError::Message(format!(
                 "unsupported component {other}"
@@ -925,6 +949,146 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         }
     }
     Ok(())
+}
+
+fn apply_book_pages(
+    stack: &mut Stack,
+    modifier: &Value,
+    written: bool,
+) -> Result<(), ModifierError> {
+    let pages = book_pages_from_json(modifier, written)?;
+    let mut extra = extra_of(*stack);
+    let mut book = match extra.book.clone() {
+        Some(book) if book.written == written => book,
+        _ if written => components::Book {
+            written: true,
+            ..components::Book::default()
+        },
+        _ => components::Book::writable(Vec::new()),
+    };
+    book.pages = splice_pages(&book.pages, modifier, pages)?;
+    book = super::item::fit_book(book);
+    extra.book_pages = Some(book.page_count());
+    extra.book = Some(book);
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn apply_book_cover(stack: &mut Stack, modifier: &Value) -> Result<(), ModifierError> {
+    let mut extra = extra_of(*stack);
+    let mut book = match extra.book.clone() {
+        Some(book) if book.written => book,
+        _ => components::Book {
+            written: true,
+            ..components::Book::default()
+        },
+    };
+    if let Some(title) = modifier.get("title") {
+        book.title = filterable_string(title)?;
+    }
+    if let Some(author) = modifier.get("author") {
+        book.author = author.as_str().ok_or(ModifierError::Syntax)?.to_owned();
+    }
+    if let Some(generation) = modifier.get("generation") {
+        book.generation = generation
+            .as_i64()
+            .ok_or(ModifierError::Syntax)?
+            .clamp(0, 3) as i32;
+    }
+    book = super::item::fit_book(book);
+    extra.book_pages = Some(book.page_count());
+    extra.book = Some(book);
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_book_cover(value: &Value) -> Result<(), ModifierError> {
+    if let Some(title) = value.get("title") {
+        filterable_string(title)?;
+    }
+    if let Some(author) = value.get("author") {
+        author.as_str().ok_or(ModifierError::Syntax)?;
+    }
+    if let Some(generation) = value.get("generation") {
+        generation.as_i64().ok_or(ModifierError::Syntax)?;
+    }
+    Ok(())
+}
+
+fn book_pages_from_json(
+    value: &Value,
+    written: bool,
+) -> Result<Vec<components::Filterable>, ModifierError> {
+    let list = field(value, "pages")?
+        .as_array()
+        .ok_or(ModifierError::Syntax)?;
+    let map = chunkwake_world::nbt::Compound::from([(
+        "pages".into(),
+        chunkwake_world::nbt::Tag::List(list.iter().take(100).map(json_to_tag).collect()),
+    )]);
+    Ok(crate::stack_nbt::book_from_component(written, &map).pages)
+}
+
+fn filterable_string(value: &Value) -> Result<components::Filterable, ModifierError> {
+    if let Some(text) = value.as_str() {
+        return Ok((text.to_owned(), None));
+    }
+    let obj = value.as_object().ok_or(ModifierError::Syntax)?;
+    let raw = obj
+        .get("raw")
+        .and_then(Value::as_str)
+        .ok_or(ModifierError::Syntax)?
+        .to_owned();
+    let filtered = obj
+        .get("filtered")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok((raw, filtered))
+}
+
+fn splice_pages(
+    existing: &[components::Filterable],
+    value: &Value,
+    pages: Vec<components::Filterable>,
+) -> Result<Vec<components::Filterable>, ModifierError> {
+    let mode = value
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("replace_all");
+    let offset = value
+        .get("offset")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0) as usize;
+    let mut book = existing.to_vec();
+    match mode {
+        "replace_all" => Ok(pages),
+        "append" => {
+            book.extend(pages);
+            Ok(book)
+        }
+        "insert" => {
+            let at = offset.min(book.len());
+            for (index, page) in pages.into_iter().enumerate() {
+                book.insert(at + index, page);
+            }
+            Ok(book)
+        }
+        "replace_section" => {
+            let at = offset.min(book.len());
+            let size = value
+                .get("size")
+                .and_then(Value::as_i64)
+                .map(|n| n.max(0) as usize)
+                .unwrap_or(pages.len());
+            let end = (at + size).min(book.len());
+            book.splice(at..end, pages);
+            Ok(book)
+        }
+        _ => Err(ModifierError::Message(format!(
+            "unsupported list mode {mode}"
+        ))),
+    }
 }
 
 fn lore_lines(value: &Value) -> Result<Vec<String>, ModifierError> {

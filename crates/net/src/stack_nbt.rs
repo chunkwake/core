@@ -737,6 +737,18 @@ fn book_to_tag(b: &components::Book) -> (&'static str, Tag) {
 
 /// Книга из `components`: подписанная важнее черновой.
 fn book_from_components(m: &Compound) -> Option<components::Book> {
+    if let Some(c) = m
+        .get("minecraft:written_book_content")
+        .and_then(Tag::as_compound)
+    {
+        return Some(book_from_component(true, c));
+    }
+    let c = m.get("minecraft:writable_book_content")?.as_compound()?;
+    Some(book_from_component(false, c))
+}
+
+/// Один компонент `written_book_content` или `writable_book_content`.
+pub fn book_from_component(written: bool, c: &Compound) -> components::Book {
     let string = |t: &Tag| t.as_str().map(str::to_owned);
     // Страница подписанной: JSON строкой или текстовым компонентом NBT.
     let text = |t: &Tag| match t {
@@ -747,7 +759,7 @@ fn book_from_components(m: &Compound) -> Option<components::Book> {
         ),
         other => Some(tag_to_json(other).to_string()),
     };
-    let pages = |c: &Compound, value: &dyn Fn(&Tag) -> Option<String>| {
+    let pages = |value: &dyn Fn(&Tag) -> Option<String>| {
         c.get("pages")
             .and_then(Tag::as_list)
             .map(|l| {
@@ -758,13 +770,10 @@ fn book_from_components(m: &Compound) -> Option<components::Book> {
             })
             .unwrap_or_default()
     };
-    if let Some(c) = m
-        .get("minecraft:written_book_content")
-        .and_then(Tag::as_compound)
-    {
-        return Some(components::Book {
+    if written {
+        components::Book {
             written: true,
-            pages: pages(c, &text),
+            pages: pages(&text),
             title: c
                 .get("title")
                 .and_then(|t| filterable_from(t, &string))
@@ -780,10 +789,10 @@ fn book_from_components(m: &Compound) -> Option<components::Book> {
                 .unwrap_or(0)
                 .clamp(0, 3) as i32,
             resolved: c.get("resolved").and_then(Tag::as_i64).unwrap_or(0) != 0,
-        });
+        }
+    } else {
+        components::Book::writable(pages(&string))
     }
-    let c = m.get("minecraft:writable_book_content")?.as_compound()?;
-    Some(components::Book::writable(pages(c, &string)))
 }
 
 /// Книга для моста: страницы черновой — строки, подписанной — JSON компонентов.

@@ -3119,6 +3119,59 @@ fn item_stores_charged_projectiles_and_container() {
 }
 
 #[test]
+fn item_fills_writable_and_written_books() {
+    let Some((plan, _dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    let ada = chunkwake_net::Uuid::from_u128(141);
+    plan.present_player(ada, "Ada");
+    assert!(run(&plan, "give Ada minecraft:writable_book").contains("commands.give.success"));
+    let draft = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 [{type:"minecraft:set_writable_book_pages",pages:["One"]},{type:"minecraft:set_writable_book_pages",pages:["Two"],mode:"append"}]"#,
+    );
+    assert!(
+        draft.contains("commands.item.entity.modify.success.single"),
+        "{draft}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("One"), "{state}");
+    assert!(state.contains("Two"), "{state}");
+    assert!(state.contains("\"written\":false"), "{state}");
+
+    let signed = run(
+        &plan,
+        r#"give Ada minecraft:written_book[written_book_content={pages:['{"text":"Body"}'],title:"Note",author:"Ada"}]"#,
+    );
+    assert!(signed.contains("commands.give.success"), "{signed}");
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("\"title\":\"Note\""), "{state}");
+    assert!(state.contains("Body"), "{state}");
+    assert!(state.contains("\"author\":\"Ada\""), "{state}");
+
+    let cover = run(
+        &plan,
+        r#"item modify entity Ada hotbar.1 {type:"minecraft:set_book_cover",title:"Diary",author:"Bea",generation:2}"#,
+    );
+    assert!(
+        cover.contains("commands.item.entity.modify.success.single"),
+        "{cover}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("\"title\":\"Diary\""), "{state}");
+    assert!(state.contains("\"author\":\"Bea\""), "{state}");
+    assert!(
+        state.contains("\"generation\":2") || state.contains("\"generation\": 2"),
+        "{state}"
+    );
+    assert!(
+        state.contains("Body"),
+        "обложка не стирает страницы: {state}"
+    );
+}
+
+#[test]
 fn loot_command_context_gates_commands_and_item_functions() {
     let Some((plan, dir)) = world_at() else {
         eprintln!("нет данных мира: сквозные тесты команд пропущены");
