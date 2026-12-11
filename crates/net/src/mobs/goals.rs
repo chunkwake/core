@@ -396,9 +396,20 @@ pub enum Goal {
     },
     /// `NearestAttackableTargetGoal` без обязательной видимости (оцелот:
     /// курица и детёныш черепахи).
-    NearestPrey { interval: i32, tg: TargetState },
+    NearestPrey {
+        interval: i32,
+        see: bool,
+        tg: TargetState,
+    },
     /// `Fox.DefendTrustedTargetGoal`: атакует обидчика доверенного игрока.
     DefendTrusted {
+        target: Option<u128>,
+        timestamp: i64,
+        tg: TargetState,
+    },
+    /// `TraderLlama.TraderLlamaDefendWanderingTraderGoal`: торговая лама на
+    /// поводке у торговца атакует того, кто ударил торговца.
+    TraderDefend {
         target: Option<u128>,
         timestamp: i64,
         tg: TargetState,
@@ -645,7 +656,8 @@ impl Goal {
             Goal::NearestPlayer { .. }
             | Goal::HurtBy { .. }
             | Goal::NearestPrey { .. }
-            | Goal::DefendTrusted { .. } => TARGET,
+            | Goal::DefendTrusted { .. }
+            | Goal::TraderDefend { .. } => TARGET,
             Goal::Swell { .. }
             | Goal::FleeSun { .. }
             | Goal::AvoidPlayer { .. }
@@ -1719,7 +1731,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             true
         }
         // `NearestAttackableTargetGoal` оцелота: `mustSee = false`.
-        Goal::NearestPrey { interval, tg } => {
+        Goal::NearestPrey { interval, see, tg } => {
             if *interval > 0 && c.next_int(*interval) != 0 {
                 return false;
             }
@@ -1728,7 +1740,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             tg.target_mob =
                 c.s.prey
                     .iter()
-                    .filter(|p| combat_ok(m, c, p, range, false))
+                    .filter(|p| combat_ok(m, c, p, range, *see))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
             tg.target_mob.is_some()
@@ -1747,6 +1759,33 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             let Some(h) = c.s.trusted_hurts.iter().find(|h| {
                 m.fox_trusts(h.trusted)
                     && !m.fox_trusts(h.attacker.uuid)
+                    && h.at != *timestamp
+                    && combat_ok(m, c, &h.attacker, range, false)
+            }) else {
+                return false;
+            };
+            *target = Some(h.attacker.uuid);
+            tg.target_mob = Some(h.attacker.uuid);
+            *timestamp = h.at;
+            true
+        }
+        // `TraderLlama.TraderLlamaDefendWanderingTraderGoal.canUse`: лама на
+        // поводке у торговца мстит тому, кто его ударил. Проверки раз в тик,
+        // как у `TargetGoal`, без случайного интервала.
+        Goal::TraderDefend {
+            target,
+            timestamp,
+            tg,
+        } => {
+            if m.species != Species::TraderLlama {
+                return false;
+            }
+            let Some(crate::leash::LeashHolder::Entity(holder)) = m.leash.map(|l| l.holder) else {
+                return false;
+            };
+            let range = m.species.follow_range();
+            let Some(h) = c.s.trusted_hurts.iter().find(|h| {
+                h.trusted == holder.as_u128()
                     && h.at != *timestamp
                     && combat_ok(m, c, &h.attacker, range, false)
             }) else {
@@ -2051,8 +2090,9 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
-        Goal::NearestPrey { tg, .. } => target_continue(tg, false, m, c),
+        Goal::NearestPrey { see, tg, .. } => target_continue(tg, *see, m, c),
         Goal::DefendTrusted { tg, .. } => target_continue(tg, false, m, c),
+        Goal::TraderDefend { tg, .. } => target_continue(tg, false, m, c),
         Goal::AvoidPlayer { .. } => {
             (m.species != Species::Ocelot || !m.ocelot_trusting) && !m.nav.is_done()
         }
@@ -2221,6 +2261,10 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.set_fox_flag(super::FOX_DEFENDING, true);
             m.set_fox_flag(super::FOX_SLEEPING, false);
             m.out.push(Out::FoxAggro);
+        }
+        Goal::TraderDefend { target, tg, .. } => {
+            m.target = *target;
+            tg.unseen = 0;
         }
         Goal::AvoidPlayer { walk, to, .. } => {
             let (walk, to) = (*walk, *to);
@@ -2426,6 +2470,10 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.target = None;
             tg.target_mob = None;
             m.set_fox_flag(super::FOX_DEFENDING, false);
+        }
+        Goal::TraderDefend { tg, .. } => {
+            m.target = None;
+            tg.target_mob = None;
         }
         Goal::OcelotAttack { target, .. } => {
             *target = None;
@@ -3045,6 +3093,7 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::HurtBy { .. }
         | Goal::NearestPrey { .. }
         | Goal::DefendTrusted { .. }
+        | Goal::TraderDefend { .. }
         | Goal::RestrictSun
         | Goal::FleeSun { .. }
         | Goal::PandaSneeze
@@ -3739,6 +3788,40 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         }
         // `Llama.registerGoals`: float/panic/breed/tempt/follow/stroll/look.
         Species::Llama | Species::TraderLlama => {
+            let mut target_goals = vec![(
+                1,
+                Goal::HurtBy {
+                    alert: false,
+                    timestamp: 0,
+                    tg: TargetState::default(),
+                },
+            )];
+            // `TraderLlama.registerGoals` добавляет защиту торговца тем же
+            // приоритетом 1 после унаследованного `HurtBy`.
+            if species == Species::TraderLlama {
+                target_goals.push((
+                    1,
+                    Goal::TraderDefend {
+                        target: None,
+                        timestamp: 0,
+                        tg: TargetState::default(),
+                    },
+                ));
+            }
+            // `LlamaAttackWolfGoal` (приоритет 2) наследуется торговой ламой;
+            // её дополнительные цели на зомби и разбойников идут тем же
+            // приоритетом через общий список добычи.
+            target_goals.push((
+                2,
+                Goal::NearestPrey {
+                    interval: 0,
+                    // Торговая лама ищет зомби и разбойников только в прямой
+                    // видимости (`mustSee = true`); унаследованный волк —
+                    // без неё, но список добычи общий на вид.
+                    see: species == Species::TraderLlama,
+                    tg: TargetState::default(),
+                },
+            ));
             return (
                 Selector::new(vec![
                     (0, Goal::Float),
@@ -3806,23 +3889,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         },
                     ),
                 ]),
-                Selector::new(vec![
-                    (
-                        1,
-                        Goal::HurtBy {
-                            alert: false,
-                            timestamp: 0,
-                            tg: TargetState::default(),
-                        },
-                    ),
-                    (
-                        2,
-                        Goal::NearestPrey {
-                            interval: 0,
-                            tg: TargetState::default(),
-                        },
-                    ),
-                ]),
+                Selector::new(target_goals),
             );
         }
         // `Giant` не имеет целей ИИ — только стоит.
@@ -4300,6 +4367,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     1,
                     Goal::NearestPrey {
                         interval: reduced(10),
+                        see: false,
                         tg: TargetState::default(),
                     },
                 )]),
@@ -4421,6 +4489,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         4,
                         Goal::NearestPrey {
                             interval: reduced(10),
+                            see: false,
                             tg: TargetState::default(),
                         },
                     ),
@@ -5099,6 +5168,7 @@ mod tests {
                             },
                             Goal::NearestPrey { .. } => "nearest_prey",
                             Goal::DefendTrusted { .. } => "defend_trusted",
+                            Goal::TraderDefend { .. } => "trader_defend",
                             Goal::OcelotAttack { .. } => "ocelot_attack",
                             Goal::GoatRam { .. } => "goat_ram",
                             Goal::GoatLongJump { .. } => "goat_long_jump",
@@ -5471,6 +5541,87 @@ mod tests {
                 assert!(m.fox_flag(crate::mobs::FOX_DEFENDING));
             }
         }
+    }
+
+    #[test]
+    fn trader_llama_defends_its_wandering_trader() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: path::Cell::AIR | path::Cell::LAND,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let trader = 7u128;
+        let attacker = 9u128;
+        let hurts = [crate::mobs::TrustedHurt {
+            trusted: trader,
+            attacker: Prey {
+                uuid: attacker,
+                pos: [2.5, 64.0, 0.5],
+                swimming: false,
+                gold: false,
+                sprinting: false,
+            },
+            at: 42,
+        }];
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut rnd = || 0.0;
+        let mut s = Senses {
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &hurts,
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let leashed = |species: Species| {
+            let mut m = Mob::new(species, [0.5, 64.0, 0.5], 1);
+            m.leash = Some(crate::leash::Leash::to(crate::leash::LeashHolder::Entity(
+                uuid::Uuid::from_u128(trader),
+            )));
+            m
+        };
+        let mut g = Goal::TraderDefend {
+            target: None,
+            timestamp: 0,
+            tg: TargetState::default(),
+        };
+        let mut m = leashed(Species::TraderLlama);
+        assert!(can_use(&mut g, &mut m, &mut c));
+        start(&mut g, &mut m, &mut c);
+        assert_eq!(m.target, Some(attacker));
+        // Тот же удар повторно цель не включает.
+        assert!(!can_use(&mut g, &mut m, &mut c));
+        // Без поводка или обычной ламе защита торговца недоступна.
+        let mut free = Goal::TraderDefend {
+            target: None,
+            timestamp: 0,
+            tg: TargetState::default(),
+        };
+        let mut m = Mob::new(Species::TraderLlama, [0.5, 64.0, 0.5], 1);
+        assert!(!can_use(&mut free, &mut m, &mut c));
+        let mut plain = Goal::TraderDefend {
+            target: None,
+            timestamp: 0,
+            tg: TargetState::default(),
+        };
+        let mut m = leashed(Species::Llama);
+        assert!(!can_use(&mut plain, &mut m, &mut c));
     }
 
     #[test]

@@ -8,6 +8,8 @@ use crate::mobs::{self as mb, Mob, Species};
 type SpawnEntry = (Option<Species>, u32, u32, u32);
 /// Игрок для тика мобов: ноги, имена предметов в руках (основная и вторая), UUID.
 type Hands<'a> = ([f64; 3], [Option<&'a str>; 2], u128, bool, f32, f32);
+/// Жители до тика мобов: точки и обидчики странствующих торговцев.
+type VillagerSnapshot = (Vec<(u128, [f64; 3])>, Vec<(u128, u128, i64)>);
 
 /// Предел детей одного деления. Плагин через `SlimeSplitEvent` не должен
 /// заставлять сервер крутить цикл на произвольное число сущностей.
@@ -1449,13 +1451,22 @@ impl PlayPlan {
         let border = self.border_at(now);
         // Снимок жителей берём до `sim.mobs`: канонический порядок —
         // `sim.villagers` -> `sim.mobs` (иначе deadlock в параллельном тике).
-        let villager_points: Vec<(u128, [f64; 3])> = {
+        let (villager_points, trader_hurts): VillagerSnapshot = {
             let villagers = self.sim().villagers.lock().unwrap();
-            villagers
-                .values()
-                .filter(|v| v.health > 0.0)
-                .map(|v| (v.uuid.as_u128(), v.pos))
-                .collect()
+            let mut points = Vec::new();
+            let mut hurts = Vec::new();
+            for v in villagers.values().filter(|v| v.health > 0.0) {
+                let uuid = v.uuid.as_u128();
+                points.push((uuid, v.pos));
+                // `TraderLlama.TraderLlamaDefendWanderingTraderGoal` смотрит
+                // на `getLastHurtByMob` и его метку времени у торговца.
+                if v.trader == super::villagers::TraderKind::Wandering
+                    && let (Some(attacker), Some(at)) = (v.last_hurt_entity, v.last_hurt_at)
+                {
+                    hurts.push((uuid, attacker, at));
+                }
+            }
+            (points, hurts)
         };
         // Вагонетки как транспорт для мобов (`Entity.startRiding`).
         let cart_vehicles: FastMap<i32, ([f64; 3], f32, f64)> = {
@@ -1530,11 +1541,12 @@ impl PlayPlan {
                 mut has_ocelot,
                 mut has_fox,
                 mut has_llama,
+                mut has_trader_llama,
                 mut has_goat,
                 mut has_panda,
                 mut has_frog,
             ) = (
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             );
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
@@ -1546,7 +1558,11 @@ impl PlayPlan {
                     Species::PiglinBrute => has_brute = true,
                     Species::Ocelot => has_ocelot = true,
                     Species::Fox => has_fox = true,
-                    Species::Llama | Species::TraderLlama => has_llama = true,
+                    Species::Llama => has_llama = true,
+                    Species::TraderLlama => {
+                        has_llama = true;
+                        has_trader_llama = true;
+                    }
                     Species::Goat => has_goat = true,
                     Species::Panda => has_panda = true,
                     Species::Frog => has_frog = true,
@@ -1639,6 +1655,29 @@ impl PlayPlan {
             } else {
                 Vec::new()
             };
+            // `TraderLlama.registerGoals`: кроме унаследованного волка,
+            // зомби (кроме зомбифицированного пиглина) и разбойники.
+            let trader_prey: Vec<mb::Prey> = if has_trader_llama {
+                let mut list = llama_prey.clone();
+                list.extend(targets(
+                    |s| {
+                        matches!(
+                            s,
+                            Species::Zombie
+                                | Species::ZombieVillager
+                                | Species::Husk
+                                | Species::Drowned
+                                | Species::Pillager
+                                | Species::Vindicator
+                                | Species::Evoker
+                        )
+                    },
+                    false,
+                ));
+                list
+            } else {
+                Vec::new()
+            };
             // `GoatAi.RAM_TARGET_CONDITIONS`: все живые, кроме коз.
             let goat_prey: Vec<mb::Prey> = if has_goat {
                 let mut list = prey.clone();
@@ -1693,38 +1732,46 @@ impl PlayPlan {
             } else {
                 Vec::new()
             };
-            let trusted_hurts: Vec<mb::TrustedHurt> = if player_hurts.is_empty() {
-                Vec::new()
-            } else {
-                let now = self.game_time.load(Ordering::Relaxed);
-                player_hurts
-                    .iter()
-                    .filter_map(|&(trusted, attacker, at)| {
-                        if now.saturating_sub(at) > 600 {
-                            return None;
-                        }
-                        let prey = if let Some(p) = watchers.iter().find(|p| p.uuid == attacker) {
-                            *p
-                        } else {
-                            let e = mobs
-                                .values()
-                                .find(|e| e.mob.uuid == attacker && e.mob.alive())?;
-                            mb::Prey {
-                                uuid: attacker,
-                                pos: e.mob.pos,
-                                swimming: false,
-                                gold: false,
-                                sprinting: false,
-                            }
-                        };
-                        Some(mb::TrustedHurt {
-                            trusted,
-                            attacker: prey,
-                            at,
-                        })
-                    })
-                    .collect()
+            let resolve_prey = |attacker: u128| -> Option<mb::Prey> {
+                if let Some(p) = watchers.iter().find(|p| p.uuid == attacker) {
+                    return Some(*p);
+                }
+                let e = mobs
+                    .values()
+                    .find(|e| e.mob.uuid == attacker && e.mob.alive())?;
+                Some(mb::Prey {
+                    uuid: attacker,
+                    pos: e.mob.pos,
+                    swimming: false,
+                    gold: false,
+                    sprinting: false,
+                })
             };
+            let mut trusted_hurts: Vec<mb::TrustedHurt> = Vec::new();
+            // `Fox.DefendTrustedTargetGoal`: кто недавно ударил игрока.
+            if !player_hurts.is_empty() {
+                let now = self.game_time.load(Ordering::Relaxed);
+                trusted_hurts.extend(player_hurts.iter().filter_map(|&(trusted, attacker, at)| {
+                    if now.saturating_sub(at) > 600 {
+                        return None;
+                    }
+                    Some(mb::TrustedHurt {
+                        trusted,
+                        attacker: resolve_prey(attacker)?,
+                        at,
+                    })
+                }));
+            }
+            // `TraderLlama.TraderLlamaDefendWanderingTraderGoal`: последний
+            // обидчик странствующего торговца, к поводку которого привязана
+            // лама. Срок давности не проверяется — как `lastHurtByMobTimestamp`.
+            trusted_hurts.extend(trader_hurts.iter().filter_map(|&(trusted, attacker, at)| {
+                Some(mb::TrustedHurt {
+                    trusted,
+                    attacker: resolve_prey(attacker)?,
+                    at,
+                })
+            }));
             if has_dragon {
                 for e in mobs.values_mut() {
                     if e.mob.species == Species::EnderDragon {
@@ -2217,7 +2264,9 @@ impl PlayPlan {
                                     &panda_prey[..]
                                 } else if species == Species::Frog {
                                     &frog_prey[..]
-                                } else if matches!(species, Species::Llama | Species::TraderLlama) {
+                                } else if species == Species::TraderLlama {
+                                    &trader_prey[..]
+                                } else if species == Species::Llama {
                                     &llama_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
