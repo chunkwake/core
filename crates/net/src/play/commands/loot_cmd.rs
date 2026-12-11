@@ -773,6 +773,13 @@ fn roll(
         killed_by_player,
         smelt: &smelt,
     };
+    if block == "minecraft:decorated_pot" && prop("cracked").as_deref() == Some("true") {
+        let nbt = dress.and_then(|(pos, _)| ctx.plan.block_entity(pos).map(|be| be.nbt));
+        return Ok(Rolled {
+            stacks: ctx.plan.pot_sherd_drops(nbt.as_ref()),
+            label,
+        });
+    }
     let mut rng = rand::thread_rng();
     let drops = crate::loot::roll_with(
         tables,

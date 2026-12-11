@@ -12051,6 +12051,12 @@ impl PlayPlan {
         }
         for (_, cell, owner) in fragile {
             if self.projectile_owner_may_break(owner) {
+                // `DecoratedPotBlock.onProjectileHit`: снаряд сначала трескает вазу.
+                if let Some(state) = self.block(cell)
+                    && self.state_name(state) == "minecraft:decorated_pot"
+                {
+                    self.set_block(cell, self.cracked_pot(state));
+                }
                 self.break_drops(cell);
                 self.set_block(cell, AIR);
             }
@@ -24541,6 +24547,15 @@ impl PlayPlan {
         let Some(old) = self.set_block(pos, AIR) else {
             return Ok(false);
         };
+        // `DecoratedPotBlock.playerWillDestroy`: инструмент из
+        // `breaks_decorated_pots` без шёлка трескает вазу до дропа.
+        let loot_state = if self.state_name(old) == "minecraft:decorated_pot"
+            && self.pot_tool_shatters(drops.flatten())
+        {
+            self.cracked_pot(old)
+        } else {
+            old
+        };
         let unstable_tnt = self.state_name(old) == "minecraft:tnt"
             && self.survival.placement.prop(old, "unstable") == Some("true")
             && drops.is_some();
@@ -24595,13 +24610,14 @@ impl PlayPlan {
             "minecraft:block_destroy",
         );
         // Частицы и звук ломки — остальным (ломающий проиграл их сам).
+        // Треснувшая ваза звучит как `decorated_pot_cracked`.
         self.hub.send(
             Some(uuid),
             play::level_event(
                 self.ids.level_event,
                 crate::sounds::DESTROY_BLOCK,
                 pos,
-                old as i32,
+                loot_state as i32,
                 false,
             ),
         );
@@ -24706,7 +24722,7 @@ impl PlayPlan {
             let loot = self.dress_container_loot(
                 be.as_ref(),
                 self.state_name(old),
-                self.block_loot(old, held, be.as_ref().map(|b| &b.nbt)),
+                self.block_loot(loot_state, held, be.as_ref().map(|b| &b.nbt)),
             );
             for s in self.dress_banner_loot(be.as_ref(), loot) {
                 let vel = items::pop_velocity(rand::random(), rand::random());
@@ -24895,6 +24911,13 @@ impl PlayPlan {
         let Some(block) = self.survival.placement.name(state) else {
             return Vec::new();
         };
+        // `minecraft:sherds`: треснувшая ваза роняет стороны, а не себя.
+        // Таблица зовёт `dynamic`, которого ролл не раскрывает.
+        if block == "minecraft:decorated_pot"
+            && self.survival.placement.prop(state, "cracked") == Some("true")
+        {
+            return self.pot_sherd_drops(be);
+        }
         let prop = |k: &str| self.survival.placement.prop(state, k).map(str::to_owned);
         let level = |n: &str| {
             held.map_or(0, |s| {
@@ -24943,6 +24966,49 @@ impl PlayPlan {
             Some(stack)
         })
         .collect()
+    }
+
+    /// Инструмент, который разбивает вазу на стороны (`BREAKS_DECORATED_POTS`),
+    /// если на нём нет шёлка (`PREVENTS_DECORATED_POT_SHATTERING`).
+    fn pot_tool_shatters(&self, held: Slot) -> bool {
+        let Some(stack) = held else {
+            return false;
+        };
+        let name = self.item_name(stack.item);
+        let breaks = self
+            .survival
+            .item_tags
+            .get("minecraft:breaks_decorated_pots")
+            .is_some_and(|set| set.contains(name));
+        breaks
+            && chunkwake_protocol::components::stack_level(stack.extra, "minecraft:silk_touch") == 0
+    }
+
+    fn cracked_pot(&self, state: u32) -> u32 {
+        self.survival
+            .placement
+            .with_prop(state, "cracked", "true")
+            .unwrap_or(state)
+    }
+
+    /// Стороны треснувшей вазы: left, back, front, right. Пустая не падает.
+    fn pot_sherd_drops(&self, be: Option<&Compound>) -> Vec<Stack> {
+        let Some(tag) = be.and_then(|nbt| nbt.get("sherds")) else {
+            return Vec::new();
+        };
+        let Some(sides) = crate::stack_nbt::sherds_from_tag(tag, |name| self.item_id(name)) else {
+            return Vec::new();
+        };
+        Self::sherd_stacks(sides)
+    }
+
+    /// `DecoratedPotBlock.getDrops`: left, back, front, right.
+    fn sherd_stacks(sides: [Option<i32>; 4]) -> Vec<Stack> {
+        [sides[1], sides[0], sides[3], sides[2]]
+            .into_iter()
+            .flatten()
+            .map(|item| Stack::new(item, 1))
+            .collect()
     }
 
     /// `minecraft:pot_decorations`: back, left, right, front.
@@ -35898,6 +35964,15 @@ mod tests {
         );
         assert_eq!(container_size("minecraft:decorated_pot"), 1);
         assert_eq!(container_size("minecraft:chest"), 27);
+    }
+
+    #[test]
+    fn shattered_pot_drops_sides_in_vanilla_order() {
+        let stacks = super::PlayPlan::sherd_stacks([Some(1), Some(2), None, Some(4)]);
+        let items: Vec<i32> = stacks.iter().map(|s| s.item).collect();
+        assert_eq!(items, vec![2, 1, 4]);
+        assert!(stacks.iter().all(|s| s.count == 1));
+        assert!(super::PlayPlan::sherd_stacks([None, None, None, None]).is_empty());
     }
 
     #[test]
