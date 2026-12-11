@@ -417,25 +417,34 @@ fn apply_one(
             let Some(map) = value.as_compound() else {
                 return false;
             };
-            if map
-                .get("hidden_components")
-                .and_then(Tag::as_list)
-                .is_some_and(|list| !list.is_empty())
-            {
-                return false;
-            }
-            if map.get("hidden_components").is_some()
-                && map
-                    .get("hidden_components")
-                    .and_then(Tag::as_list)
-                    .is_none()
-            {
-                return false;
-            }
+            let hidden = match map.get("hidden_components") {
+                None => Vec::new(),
+                Some(tag) => {
+                    let Some(list) = tag.as_list() else {
+                        return false;
+                    };
+                    if list.len() > 256 {
+                        return false;
+                    }
+                    let mut ids = Vec::with_capacity(list.len());
+                    for entry in list {
+                        let Some(name) = entry.as_str() else {
+                            return false;
+                        };
+                        let name = super::args::resource_name(name);
+                        let Some(id) = components::component_type_id(&name) else {
+                            return false;
+                        };
+                        ids.push(id);
+                    }
+                    components::hidden_component_ids(ids)
+                }
+            };
             extra.hide_tooltip = map
                 .get("hide_tooltip")
                 .and_then(snbt::number)
                 .is_some_and(|n| n != 0.0);
+            extra.hidden_components = hidden;
             true
         }
         "custom_model_data" => match &value {
@@ -887,6 +896,7 @@ mod tests {
         assert_eq!(extra.glint_override, Some(true));
         assert_eq!(extra.repair_cost, 4);
         assert!(extra.hide_tooltip);
+        assert!(extra.hidden_components.is_empty());
         assert_eq!(extra.custom_model_data, Some(7));
         assert_eq!(extra.map_id, Some(3));
         assert_eq!(extra.attribute_modifiers.len(), 1);
@@ -993,5 +1003,31 @@ mod tests {
         assert_eq!(book.pages[1].0, "Hi");
         assert_eq!(book.pages[1].1.as_deref(), Some("H"));
         assert!(components::get(draft.extra).rest.is_none());
+    }
+
+    #[test]
+    fn tooltip_display_keeps_hidden_component_ids() {
+        components::install_component_types(&HashMap::from([
+            ("minecraft:enchantments".into(), 12),
+            ("minecraft:lore".into(), 3),
+        ]));
+        let ids = HashMap::from([("minecraft:stone".into(), 1)]);
+        let parsed = parse_item(
+            r#"minecraft:stone[tooltip_display={hide_tooltip:0b,hidden_components:["lore","minecraft:enchantments"]}]"#,
+            &ids,
+        )
+        .unwrap();
+        let extra = components::get(parsed.extra);
+        assert!(!extra.hide_tooltip);
+        assert_eq!(extra.hidden_components, vec![3, 12]);
+        assert!(extra.rest.is_none());
+
+        let unknown = parse_item(
+            r#"minecraft:stone[tooltip_display={hidden_components:["minecraft:nope"]}]"#,
+            &ids,
+        )
+        .unwrap();
+        assert!(components::get(unknown.extra).hidden_components.is_empty());
+        assert!(components::get(unknown.extra).rest.is_some());
     }
 }

@@ -955,7 +955,10 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         "dyed_color" => extra.dyed_color = None,
         "item_model" => extra.item_model = None,
         "tooltip_style" => extra.tooltip_style = None,
-        "tooltip_display" | "hide_tooltip" => extra.hide_tooltip = false,
+        "tooltip_display" | "hide_tooltip" => {
+            extra.hide_tooltip = false;
+            extra.hidden_components.clear();
+        }
         "custom_model_data" => extra.custom_model_data = None,
         "attribute_modifiers" => extra.attribute_modifiers.clear(),
         "potion_contents" => {

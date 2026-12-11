@@ -172,10 +172,16 @@ pub fn named_nbt(
     if let Some(t) = &e.tooltip_style {
         comps.insert("minecraft:tooltip_style".into(), Tag::String(t.clone()));
     }
-    if e.hide_tooltip {
+    if e.hide_tooltip || !e.hidden_components.is_empty() {
         let mut display = Compound::new();
-        display.insert("hide_tooltip".into(), Tag::Byte(1));
-        display.insert("hidden_components".into(), Tag::List(Vec::new()));
+        display.insert("hide_tooltip".into(), Tag::Byte(i8::from(e.hide_tooltip)));
+        let hidden = e
+            .hidden_components
+            .iter()
+            .filter_map(|id| components::component_type_name(*id).map(str::to_owned))
+            .map(Tag::String)
+            .collect();
+        display.insert("hidden_components".into(), Tag::List(hidden));
         comps.insert("minecraft:tooltip_display".into(), Tag::Compound(display));
     }
     if let Some(v) = e.glint_override {
@@ -518,12 +524,25 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
             .get("minecraft:tooltip_style")
             .and_then(Tag::as_str)
             .map(str::to_owned);
-        e.hide_tooltip = m
+        if let Some(display) = m
             .get("minecraft:tooltip_display")
             .and_then(Tag::as_compound)
-            .and_then(|c| c.get("hide_tooltip"))
-            .and_then(Tag::as_i64)
-            .is_some_and(|v| v != 0);
+        {
+            e.hide_tooltip = display
+                .get("hide_tooltip")
+                .and_then(Tag::as_i64)
+                .is_some_and(|v| v != 0);
+            e.hidden_components = display
+                .get("hidden_components")
+                .and_then(Tag::as_list)
+                .map(|list| {
+                    components::hidden_component_ids(list.iter().filter_map(|tag| {
+                        let name = tag.as_str()?;
+                        components::component_type_id(name)
+                    }))
+                })
+                .unwrap_or_default();
+        }
         e.glint_override = m
             .get("minecraft:enchantment_glint_override")
             .and_then(Tag::as_i64)
@@ -1020,6 +1039,16 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if e.hide_tooltip {
         j.insert("hide_tooltip".into(), Value::Bool(true));
     }
+    if !e.hidden_components.is_empty() {
+        let names: Vec<Value> = e
+            .hidden_components
+            .iter()
+            .filter_map(|id| components::component_type_name(*id).map(Value::from))
+            .collect();
+        if !names.is_empty() {
+            j.insert("hidden_components".into(), Value::Array(names));
+        }
+    }
     if let Some(v) = e.glint_override {
         j.insert("glint_override".into(), Value::Bool(v));
     }
@@ -1269,6 +1298,16 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
             .get("hide_tooltip")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        e.hidden_components = j
+            .get("hidden_components")
+            .and_then(Value::as_array)
+            .map(|list| {
+                components::hidden_component_ids(
+                    list.iter()
+                        .filter_map(|name| components::component_type_id(name.as_str()?)),
+                )
+            })
+            .unwrap_or_default();
         e.glint_override = j.get("glint_override").and_then(Value::as_bool);
         e.attribute_modifiers = j
             .get("attribute_modifiers")
@@ -2257,6 +2296,7 @@ mod tests {
             block_entity_data: None,
             entity_data: None,
             hide_tooltip: true,
+            hidden_components: Vec::new(),
             glint_override: Some(false),
             potion: Some(0),
             attribute_modifiers: Vec::new(),
@@ -2334,6 +2374,34 @@ mod tests {
             Some("minecraft:ponder_goat_horn")
         );
         assert_eq!(back, s);
+        components::install_component_types(&std::collections::HashMap::from([
+            ("minecraft:enchantments".into(), 12),
+            ("minecraft:lore".into(), 3),
+        ]));
+        let hidden = Stack {
+            item: 1,
+            count: 1,
+            damage: 0,
+            extra: components::intern(Extra {
+                hidden_components: vec![3, 12],
+                ..Extra::default()
+            }),
+        };
+        let tagged = to_nbt(hidden, "minecraft:stone").unwrap();
+        let names = tagged["components"].as_compound().unwrap()["minecraft:tooltip_display"]
+            .as_compound()
+            .unwrap()["hidden_components"]
+            .as_list()
+            .unwrap();
+        assert_eq!(
+            names,
+            &[
+                Tag::String("minecraft:lore".into()),
+                Tag::String("minecraft:enchantments".into())
+            ]
+        );
+        let restored = from_nbt(&tagged, |n| (n == "minecraft:stone").then_some(1)).unwrap();
+        assert_eq!(restored, hidden);
         let line = to_line(s, "minecraft:diamond_pickaxe");
         assert_eq!(
             from_line(&line, |n| (n == "minecraft:diamond_pickaxe").then_some(7)),

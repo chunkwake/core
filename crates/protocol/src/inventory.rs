@@ -354,7 +354,8 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.item_name.is_some() && id_of(&crate::components::ITEM_NAME_COMPONENT) >= 0,
         e.item_model.is_some() && id_of(&crate::components::ITEM_MODEL_COMPONENT) >= 0,
         e.tooltip_style.is_some() && id_of(&crate::components::TOOLTIP_STYLE_COMPONENT) >= 0,
-        e.hide_tooltip && id_of(&crate::components::TOOLTIP_DISPLAY_COMPONENT) >= 0,
+        (e.hide_tooltip || !e.hidden_components.is_empty())
+            && id_of(&crate::components::TOOLTIP_DISPLAY_COMPONENT) >= 0,
         e.glint_override.is_some() && id_of(&crate::components::GLINT_OVERRIDE_COMPONENT) >= 0,
         (e.potion.is_some() || !e.potion_effects.is_empty() || e.potion_color.is_some())
             && id_of(&crate::components::POTION_CONTENTS_COMPONENT) >= 0,
@@ -480,10 +481,13 @@ fn write_patch(w: &mut Writer, s: &Stack) {
             .string(t);
     }
     if parts[18] {
-        // `minecraft:tooltip_display`: {hide_tooltip: true, hidden_components: []}.
+        // `TooltipDisplay`: флаг и id типов, которые подсказка не показывает.
         w.var_int(id_of(&crate::components::TOOLTIP_DISPLAY_COMPONENT))
-            .bool(true)
-            .var_int(0);
+            .bool(e.hide_tooltip)
+            .var_int(e.hidden_components.len() as i32);
+        for id in &e.hidden_components {
+            w.var_int(*id);
+        }
     }
     if let (true, Some(v)) = (parts[19], e.glint_override) {
         w.var_int(id_of(&crate::components::GLINT_OVERRIDE_COMPONENT))
@@ -801,6 +805,19 @@ fn read_block_state_component(r: &mut Reader) -> Result<Option<Vec<(String, Stri
 }
 
 /// `Bees`: число жильцов, затем у каждого сетевой compound и два VarInt.
+fn read_tooltip_display(r: &mut Reader) -> Result<(bool, Vec<i32>)> {
+    let hide = r.bool()?;
+    let n = r.var_int()?;
+    if !(0..=256).contains(&n) {
+        return Err(crate::ProtocolError::BadLength(n));
+    }
+    let mut ids = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        ids.push(r.var_int()?);
+    }
+    Ok((hide, crate::components::hidden_component_ids(ids)))
+}
+
 fn read_bees_component(r: &mut Reader) -> Result<Vec<crate::components::HiveBee>> {
     let n = r.var_int()?;
     if !(0..=256).contains(&n) {
@@ -954,6 +971,10 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             e.block_state = read_block_state_component(r)?;
         } else if t == id_of(&crate::components::BEES_COMPONENT) {
             e.bees = read_bees_component(r)?;
+        } else if t == id_of(&crate::components::TOOLTIP_DISPLAY_COMPONENT) {
+            let (hide, hidden) = read_tooltip_display(r)?;
+            e.hide_tooltip = hide;
+            e.hidden_components = hidden;
         } else if t == id_of(&crate::components::MAP_ID_COMPONENT) {
             e.map_id = Some(r.var_int()?);
         } else if t == id_of(&crate::components::MAP_POST_PROCESSING_COMPONENT) {
@@ -2047,6 +2068,23 @@ mod tests {
         let mut w = Writer::new();
         write_stack(&mut w, Some(stack));
         assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+    }
+
+    #[test]
+    fn tooltip_display_roundtrips_hidden_components() {
+        use std::sync::atomic::Ordering;
+        crate::components::TOOLTIP_DISPLAY_COMPONENT.store(18, Ordering::Relaxed);
+        let hidden = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                hide_tooltip: false,
+                hidden_components: vec![4, 9],
+                ..Default::default()
+            }),
+            ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(hidden));
+        assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(hidden));
     }
 
     #[test]

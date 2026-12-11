@@ -86,6 +86,9 @@ pub struct Extra {
     pub entity_data: Option<BlockEntityData>,
     /// `minecraft:hide_tooltip`: skryt podskazku.
     pub hide_tooltip: bool,
+    /// `minecraft:tooltip_display.hidden_components`: id типов компонентов,
+    /// которые клиент не показывает. Пустой список — прятать нечего.
+    pub hidden_components: Vec<i32>,
     /// `minecraft:enchantment_glint_override`: prinuditelnyy blesk.
     pub glint_override: Option<bool>,
     /// `minecraft:attribute_modifiers`: модификаторы атрибутов предмета.
@@ -251,6 +254,7 @@ impl Extra {
             && self.block_entity_data.is_none()
             && self.entity_data.is_none()
             && !self.hide_tooltip
+            && self.hidden_components.is_empty()
             && self.glint_override.is_none()
             && self.attribute_modifiers.is_empty()
             && self.potion.is_none()
@@ -369,6 +373,37 @@ pub static ENTITY_DATA_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// Имена `Rarity` по id (0 common … 3 epic).
 pub const RARITY_NAMES: [&str; 4] = ["common", "uncommon", "rare", "epic"];
 pub static TOOLTIP_DISPLAY_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+
+static COMPONENT_BY_NAME: OnceLock<HashMap<String, i32>> = OnceLock::new();
+static COMPONENT_BY_ID: OnceLock<HashMap<i32, String>> = OnceLock::new();
+
+/// Реестр `data_component_type`: имя → протокол id. Повторный вызов не затирает.
+pub fn install_component_types(entries: &HashMap<String, i32>) {
+    let mut by_id = HashMap::new();
+    for (name, id) in entries {
+        by_id.insert(*id, name.clone());
+    }
+    let _ = COMPONENT_BY_NAME.set(entries.clone());
+    let _ = COMPONENT_BY_ID.set(by_id);
+}
+
+/// Протокол id типа компонента (`minecraft:enchantments`).
+pub fn component_type_id(name: &str) -> Option<i32> {
+    COMPONENT_BY_NAME.get()?.get(name).copied()
+}
+
+/// Имя типа компонента по протокол id.
+pub fn component_type_name(id: i32) -> Option<&'static str> {
+    COMPONENT_BY_ID.get()?.get(&id).map(String::as_str)
+}
+
+/// Множество `hidden_components`: отрицательные отбрасываются, порядок не важен.
+pub fn hidden_component_ids(ids: impl IntoIterator<Item = i32>) -> Vec<i32> {
+    let mut ids: Vec<i32> = ids.into_iter().filter(|id| *id >= 0).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
 pub static GLINT_OVERRIDE_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:custom_model_data`: целочисленный legacy-CMD (floats[0]).
 pub static CUSTOM_MODEL_DATA_COMPONENT: AtomicI32 = AtomicI32::new(-1);

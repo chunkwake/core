@@ -1405,6 +1405,7 @@ fn survival_data(
     let data_components =
         chunkwake_data::registries::builtin_entries_of(builtin, "data_component_type")
             .map_err(s)?;
+    chunkwake_protocol::components::install_component_types(&data_components);
     let recipe_book = chunkwake_net::play::load_recipe_book(
         data_dir,
         items,

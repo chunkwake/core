@@ -3064,6 +3064,19 @@ fn item_modify_sets_stored_components() {
     let state = plan.player_state(ada).expect("зеркало");
     assert!(state.contains("minecraft:water"), "{state}");
     assert!(state.contains("\"potion_color\":1234"), "{state}");
+
+    let hidden = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_components",components:{"minecraft:tooltip_display":{"hide_tooltip":false,"hidden_components":["minecraft:enchantments","minecraft:lore"]}}}"#,
+    );
+    assert!(
+        hidden.contains("commands.item.entity.modify.success.single"),
+        "{hidden}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("minecraft:enchantments"), "{state}");
+    assert!(state.contains("minecraft:lore"), "{state}");
+    assert!(state.contains("hidden_components"), "{state}");
 }
 
 #[test]
