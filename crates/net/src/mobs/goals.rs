@@ -276,7 +276,11 @@ pub fn look_tick(m: &mut Mob) {
 /// Кого обходит `AvoidKin` (`AvoidEntityGoal` лисы и крипера).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AvoidKind {
+    /// Дикий волк (прирученных лиса и оцелот не боятся).
     Wolf,
+    /// Все волки: `AbstractSkeleton.registerGoals` берёт `Wolf.class` без
+    /// фильтра приручения.
+    WolfAll,
     PolarBear,
     /// `Creeper.registerGoals`: `AvoidEntityGoal<Cat>`.
     Cat,
@@ -1686,7 +1690,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 return false;
             }
             let species = match kind {
-                AvoidKind::Wolf => Species::Wolf,
+                AvoidKind::Wolf | AvoidKind::WolfAll => Species::Wolf,
                 AvoidKind::PolarBear => Species::PolarBear,
                 AvoidKind::Cat => Species::Cat,
                 AvoidKind::Ocelot => Species::Ocelot,
@@ -4173,6 +4177,19 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
+                    // `AbstractSkeleton.registerGoals`: `AvoidEntityGoal<Wolf>`
+                    // в 6 блоках, шаг 1.0, спринт 1.2 (все волки).
+                    (
+                        3,
+                        Goal::AvoidKin {
+                            walk: 1.0,
+                            sprint: 1.2,
+                            range: 6.0,
+                            kind: AvoidKind::WolfAll,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
                     (4, Goal::RangedBow(Box::new(RangedBow::new(1.0)))),
                     stroll_at(5, 1.0),
                     look(6, 8.0),
@@ -5313,7 +5330,7 @@ mod tests {
                             Goal::FleeSun { .. } => "flee_sun",
                             Goal::AvoidPlayer { .. } => "avoid_player",
                             Goal::AvoidKin { kind, .. } => match kind {
-                                AvoidKind::Wolf => "avoid_wolf",
+                                AvoidKind::Wolf | AvoidKind::WolfAll => "avoid_wolf",
                                 AvoidKind::PolarBear => "avoid_polar_bear",
                                 AvoidKind::Cat => "avoid_cat",
                                 AvoidKind::Ocelot => "avoid_ocelot",
@@ -5604,6 +5621,7 @@ mod tests {
             [
                 (2, "restrict_sun"),
                 (3, "flee_sun"),
+                (3, "avoid_wolf"),
                 (4, "bow"),
                 (5, "stroll"),
                 (6, "look"),
@@ -6540,6 +6558,74 @@ mod tests {
                 to: [0.0; 3],
             };
             assert_eq!(can_use(&mut g, &mut m, &mut c), !tamed);
+        }
+    }
+
+    #[test]
+    fn skeleton_avoids_all_wolves() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: 0,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        for tamed in [false, true] {
+            let mut m = Mob::new(Species::Skeleton, [0.5, 64.0, 0.5], 1);
+            let kin = [Kin {
+                id: 2,
+                species: Species::Wolf,
+                pos: [3.5, 64.0, 0.5],
+                age: 0,
+                in_love: false,
+                panicking: false,
+                tamed,
+                leashed: false,
+                caravan_head: None,
+                caravan_tail: false,
+            }];
+            let mut rnd = || 0.25;
+            let mut s = Senses {
+                players: &[],
+                rand: &mut rnd,
+                prey: &[],
+                tempters: &[],
+                kin: &kin,
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+                items: &[],
+                trusted_hurts: &[],
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            let mut all = Goal::AvoidKin {
+                walk: 1.0,
+                sprint: 1.2,
+                range: 6.0,
+                kind: AvoidKind::WolfAll,
+                from: [0.0; 3],
+                to: [0.0; 3],
+            };
+            assert!(can_use(&mut all, &mut m, &mut c));
+            let mut wild = Goal::AvoidKin {
+                walk: 1.0,
+                sprint: 1.2,
+                range: 6.0,
+                kind: AvoidKind::Wolf,
+                from: [0.0; 3],
+                to: [0.0; 3],
+            };
+            assert_eq!(can_use(&mut wild, &mut m, &mut c), !tamed);
         }
     }
 

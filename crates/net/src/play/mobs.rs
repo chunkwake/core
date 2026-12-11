@@ -2282,9 +2282,18 @@ impl PlayPlan {
                                 } else if monster
                                     && species != Species::Hoglin
                                     && species != Species::Creeper
+                                    && !matches!(
+                                        species,
+                                        Species::Skeleton
+                                            | Species::Stray
+                                            | Species::Bogged
+                                            | Species::Parched
+                                    )
                                 {
                                     &[]
                                 } else {
+                                    // Скелетам нужен список животных: среди них
+                                    // волки для `AvoidEntityGoal<Wolf>`.
                                     &kin[..]
                                 },
                                 items: &items,
