@@ -1490,14 +1490,39 @@ fn dialog_clear_and_simple_particles() {
     assert!(flame.contains("commands.particle.success"), "{flame}");
     assert!(flame.contains("minecraft:flame"), "{flame}");
     let dust = run(&plan, "particle minecraft:dust");
-    assert!(
-        dust.contains("particle.invalidOptions") || dust.contains("/particle"),
-        "{dust}"
-    );
-    let colored = run(&plan, "particle minecraft:dust 1 0 0 1");
+    assert!(dust.contains("particle.invalidOptions"), "{dust}");
+    let colored = run(&plan, "particle minecraft:dust{color:[1,0,0],scale:1}");
     assert!(colored.contains("commands.particle.success"), "{colored}");
-    let bad = run(&plan, "particle minecraft:dust 2 0 0 1");
-    assert!(bad.contains("argument.float.range"), "{bad}");
+    let spaced = run(
+        &plan,
+        "particle minecraft:dust{color:[0, 1, 0], scale:2} ~ ~ ~",
+    );
+    assert!(spaced.contains("commands.particle.success"), "{spaced}");
+    let bad = run(&plan, "particle minecraft:dust{color:[2,0,0],scale:1}");
+    assert!(bad.contains("particle.invalidOptions"), "{bad}");
+    let block = run(
+        &plan,
+        "particle minecraft:block{block_state:minecraft:stone}",
+    );
+    assert!(block.contains("commands.particle.success"), "{block}");
+    let stairs = run(
+        &plan,
+        "particle minecraft:falling_dust{block_state:{id:\"minecraft:oak_stairs\",properties:{facing:east}}}",
+    );
+    assert!(stairs.contains("commands.particle.success"), "{stairs}");
+    let item = run(&plan, "particle minecraft:item{item:minecraft:diamond}");
+    assert!(item.contains("commands.particle.success"), "{item}");
+    let vibe = run(
+        &plan,
+        "particle minecraft:vibration{destination:{type:block,pos:[0,64,0]},arrival_in_ticks:20}",
+    );
+    assert!(vibe.contains("commands.particle.success"), "{vibe}");
+    let breath = run(&plan, "particle minecraft:dragon_breath");
+    assert!(breath.contains("commands.particle.success"), "{breath}");
+    let geyser = run(&plan, "particle minecraft:geyser{water_blocks:2}");
+    assert!(geyser.contains("commands.particle.success"), "{geyser}");
+    let junk = run(&plan, "particle flame{foo:1}");
+    assert!(junk.contains("particle.invalidOptions"), "{junk}");
     let missing = run(&plan, "particle minecraft:not_a_particle");
     assert!(missing.contains("particle.notFound"), "{missing}");
 }

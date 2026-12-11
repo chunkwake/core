@@ -1,7 +1,8 @@
-//! `/particle`: простые частицы (`SimpleParticleType`) пакетом `level_particles`.
+//! `/particle`: пакет `level_particles`.
 //!
-//! У `dust`, `block`, `item` и остальных типов с телом пакета данные не читаются:
-//! команда отвечает `particle.invalidOptions` и пакет не шлёт.
+//! Настройки сложных частиц — SNBT сразу после имени (`dust{color,scale}`),
+//! как аргумент `minecraft:particle` в 26.3. У простой частицы лишний `{…}`
+//! и битые поля отвечают `particle.invalidOptions`.
 
 use super::Context;
 use super::args::{self, Basis};
@@ -9,34 +10,10 @@ use super::dispatch::{Call, Outcome, translate};
 use super::entity::usage;
 use super::selector::Target;
 use crate::play::PlayPlan;
+use chunkwake_protocol::Writer;
+use chunkwake_protocol::inventory::{self, Stack};
+use chunkwake_world::nbt::{Compound, Tag};
 use serde_json::{Value, json};
-
-/// Типы, у которых после id в пакете есть свои поля.
-///
-/// `dust` поддержан отдельно: у него три канала цвета и масштаб.
-const COMPLEX: &[&str] = &[
-    "minecraft:block",
-    "minecraft:block_crumble",
-    "minecraft:block_marker",
-    "minecraft:dragon_breath",
-    "minecraft:dust_color_transition",
-    "minecraft:dust_pillar",
-    "minecraft:effect",
-    "minecraft:entity_effect",
-    "minecraft:falling_dust",
-    "minecraft:flash",
-    "minecraft:geyser",
-    "minecraft:geyser_base",
-    "minecraft:geyser_plume",
-    "minecraft:geyser_poof",
-    "minecraft:instant_effect",
-    "minecraft:item",
-    "minecraft:sculk_charge",
-    "minecraft:shriek",
-    "minecraft:tinted_leaves",
-    "minecraft:trail",
-    "minecraft:vibration",
-];
 
 /// Ближе 32 блоков частица видна всегда, с `force` — до 512.
 const NEAR: f64 = 32.0 * 32.0;
@@ -51,24 +28,22 @@ impl PlayPlan {
 /// `/particle <name> [pos] [delta speed count] [force|normal] [viewers]`.
 pub(super) fn particle(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let mut input = call.t();
-    let Some(token) = input.word() else {
+    let Some(token) = input.balanced() else {
         return usage("/particle <name>");
     };
-    let name = args::resource_name(token);
+    let Some((raw_name, options)) = split_particle(token) else {
+        return failed(
+            "particle.invalidOptions",
+            vec![Value::String(token.to_owned())],
+        );
+    };
+    let name = args::resource_name(raw_name);
     let Some(id) = ctx.plan.particle_id(&name) else {
         return failed("particle.notFound", vec![Value::String(name)]);
     };
-    // Тело частицы: у `dust` это цвет и масштаб, остальные с телом пока не читаются.
-    let body = match name.as_str() {
-        "minecraft:dust" => match dust_options(&mut input) {
-            Ok(Some(body)) => Some(body),
-            Ok(None) => return usage("/particle minecraft:dust <r> <g> <b> <scale> [pos] …"),
-            Err(outcome) => return outcome,
-        },
-        other if COMPLEX.contains(&other) => {
-            return failed("particle.invalidOptions", vec![Value::String(name)]);
-        }
-        _ => None,
+    let body = match particle_options(ctx, &name, options) {
+        Ok(body) => body,
+        Err(outcome) => return outcome,
     };
     let (origin, yaw, pitch) = look(ctx, call);
     let basis = Basis::from_rotation(yaw, pitch);
@@ -169,48 +144,392 @@ pub(super) fn particle(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     ))
 }
 
-/// Тело `dust`: три канала 0..1 и масштаб.
-///
-/// `Ok(None)` — числа не прочитались (это уже позиция), `Err` — вне диапазона.
-fn dust_options(input: &mut args::Input<'_>) -> Result<Option<Vec<u8>>, Outcome> {
-    let mut channels = [0u8; 3];
-    for (index, channel) in channels.iter_mut().enumerate() {
-        let Some(token) = input.peek_word() else {
-            return Ok(None);
-        };
-        let Ok(value) = token.parse::<f32>() else {
-            return Ok(None);
-        };
-        if !(0.0..=1.0).contains(&value) || !value.is_finite() {
-            return Err(failed(
-                "argument.float.range",
-                vec![json!(0.0), json!(1.0), json!({"text": token}), json!(index)],
-            ));
+/// Имя и `{snbt}`, если он приклеен к аргументу частицы.
+fn split_particle(token: &str) -> Option<(&str, Option<&str>)> {
+    let token = token.trim();
+    if let Some(start) = token.find('{') {
+        if token[..start].is_empty() || !token.ends_with('}') {
+            return None;
         }
-        input.word();
-        *channel = (value * 255.0).round() as u8;
+        return Some((&token[..start], Some(&token[start..])));
     }
-    let Some(scale_token) = input.word() else {
-        return Ok(None);
+    (!token.is_empty()).then_some((token, None))
+}
+
+/// Тело пакета по кодеку варианта. `None` — у простой частицы тела нет.
+fn particle_options(
+    ctx: &Context<'_>,
+    name: &str,
+    options: Option<&str>,
+) -> Result<Option<Vec<u8>>, Outcome> {
+    let config = match options {
+        None => None,
+        Some(text) => match super::snbt::parse_value(text) {
+            Some(Tag::Compound(map)) => Some(map),
+            _ => return Err(invalid(name)),
+        },
     };
-    let Ok(scale) = scale_token.parse::<f32>() else {
-        return Ok(None);
+    let body = match name {
+        "minecraft:dust" => dust_body(name, config.as_ref())?,
+        "minecraft:dust_color_transition" => transition_body(name, config.as_ref())?,
+        "minecraft:block"
+        | "minecraft:block_crumble"
+        | "minecraft:block_marker"
+        | "minecraft:dust_pillar"
+        | "minecraft:falling_dust" => block_body(ctx, name, config.as_ref())?,
+        "minecraft:item" => item_body(ctx, name, config.as_ref())?,
+        "minecraft:vibration" => vibration_body(name, config.as_ref())?,
+        "minecraft:trail" => trail_option(name, config.as_ref())?,
+        "minecraft:sculk_charge" => float_body(name, config.as_ref(), "roll")?,
+        "minecraft:shriek" => {
+            let delay = int_field(name, config.as_ref(), "delay", 0, i32::MAX)?;
+            var_int_body(delay)
+        }
+        "minecraft:flash" | "minecraft:tinted_leaves" | "minecraft:entity_effect" => {
+            let color = argb_field(name, config.as_ref(), "color")?;
+            i32_body(color)
+        }
+        "minecraft:effect" | "minecraft:instant_effect" => spell_body(name, config.as_ref())?,
+        "minecraft:dragon_breath" => {
+            let power = optional_float(name, config.as_ref(), "power", 1.0)?;
+            f32_body(power)
+        }
+        "minecraft:geyser" | "minecraft:geyser_plume" => geyser_body(name, config.as_ref(), false)?,
+        "minecraft:geyser_base" | "minecraft:geyser_poof" => {
+            geyser_body(name, config.as_ref(), true)?
+        }
+        _ => {
+            if config.is_some() {
+                return Err(invalid(name));
+            }
+            return Ok(None);
+        }
     };
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(failed(
-            "argument.float.low",
-            vec![json!(0), json!({"text": scale_token})],
-        ));
+    Ok(Some(body))
+}
+
+fn dust_body(name: &str, config: Option<&Compound>) -> Result<Vec<u8>, Outcome> {
+    let color = rgb_field(name, config, "color")?;
+    let scale = scale_field(name, config)?;
+    Ok(chunkwake_protocol::play::dust_body(color, scale))
+}
+
+fn transition_body(name: &str, config: Option<&Compound>) -> Result<Vec<u8>, Outcome> {
+    let from = rgb_field(name, config, "from_color")?;
+    let to = rgb_field(name, config, "to_color")?;
+    let scale = scale_field(name, config)?;
+    let mut w = Writer::new();
+    w.i32(from).i32(to).f32(scale);
+    Ok(w.buf)
+}
+
+fn block_body(
+    ctx: &Context<'_>,
+    name: &str,
+    config: Option<&Compound>,
+) -> Result<Vec<u8>, Outcome> {
+    let Some(tag) = config.and_then(|c| c.get("block_state")) else {
+        return Err(invalid(name));
+    };
+    let Some(state) = block_state(ctx, tag) else {
+        return Err(invalid(name));
+    };
+    Ok(var_int_body(state))
+}
+
+fn item_body(ctx: &Context<'_>, name: &str, config: Option<&Compound>) -> Result<Vec<u8>, Outcome> {
+    let Some(tag) = config.and_then(|c| c.get("item")) else {
+        return Err(invalid(name));
+    };
+    let Some(stack) = item_stack(ctx, tag) else {
+        return Err(invalid(name));
+    };
+    let mut w = Writer::new();
+    inventory::write_stack_template(&mut w, &stack);
+    Ok(w.buf)
+}
+
+fn vibration_body(name: &str, config: Option<&Compound>) -> Result<Vec<u8>, Outcome> {
+    let Some(config) = config else {
+        return Err(invalid(name));
+    };
+    let Some(dest) = config.get("destination").and_then(Tag::as_compound) else {
+        return Err(invalid(name));
+    };
+    let kind = dest.get("type").and_then(Tag::as_str).unwrap_or("");
+    if kind != "block" && kind != "minecraft:block" {
+        return Err(invalid(name));
     }
-    // `ARGB.color`: непрозрачный цвет из трёх каналов.
-    let argb = 0xFF00_0000u32
-        | (u32::from(channels[0]) << 16)
-        | (u32::from(channels[1]) << 8)
-        | u32::from(channels[2]);
-    Ok(Some(chunkwake_protocol::play::dust_body(
-        argb as i32,
-        scale,
-    )))
+    let Some(pos) = dest.get("pos").and_then(int3) else {
+        return Err(invalid(name));
+    };
+    let ticks = match config.get("arrival_in_ticks").and_then(Tag::as_i64) {
+        Some(n) if (0..=i32::MAX as i64).contains(&n) => n as i32,
+        _ => return Err(invalid(name)),
+    };
+    let mut w = Writer::new();
+    w.var_int(0).i64(pack_block(pos)).var_int(ticks);
+    Ok(w.buf)
+}
+
+fn trail_option(name: &str, config: Option<&Compound>) -> Result<Vec<u8>, Outcome> {
+    let Some(config) = config else {
+        return Err(invalid(name));
+    };
+    let Some(target) = config.get("target").and_then(float3) else {
+        return Err(invalid(name));
+    };
+    let Some(color) = config.get("color").and_then(rgb) else {
+        return Err(invalid(name));
+    };
+    let duration = match config.get("duration").and_then(Tag::as_i64) {
+        Some(n) if (0..=i32::MAX as i64).contains(&n) => n as i32,
+        _ => return Err(invalid(name)),
+    };
+    Ok(chunkwake_protocol::play::trail_body(
+        target, color, duration,
+    ))
+}
+
+fn spell_body(name: &str, config: Option<&Compound>) -> Result<Vec<u8>, Outcome> {
+    let color = match config.and_then(|c| c.get("color")) {
+        Some(tag) => rgb(tag).ok_or_else(|| invalid(name))?,
+        None => 0x00FF_FFFF,
+    };
+    let power = optional_float(name, config, "power", 1.0)?;
+    let mut w = Writer::new();
+    w.i32(color).f32(power);
+    Ok(w.buf)
+}
+
+fn geyser_body(name: &str, config: Option<&Compound>, impulse: bool) -> Result<Vec<u8>, Outcome> {
+    let water = int_field(name, config, "water_blocks", 1, i32::MAX)?;
+    let mut w = Writer::new();
+    w.i32(water);
+    if impulse {
+        let burst = finite_field(config, "burst_impulse_base").ok_or_else(|| invalid(name))?;
+        w.f32(burst);
+    }
+    Ok(w.buf)
+}
+
+fn float_body(name: &str, config: Option<&Compound>, key: &str) -> Result<Vec<u8>, Outcome> {
+    let value = finite_field(config, key).ok_or_else(|| invalid(name))?;
+    Ok(f32_body(value))
+}
+
+fn block_state(ctx: &Context<'_>, tag: &Tag) -> Option<i32> {
+    let spec = match tag {
+        Tag::String(text) => text.clone(),
+        Tag::Compound(map) => {
+            let id = map
+                .get("id")
+                .or_else(|| map.get("Name"))
+                .and_then(Tag::as_str)?;
+            let props = map
+                .get("properties")
+                .or_else(|| map.get("Properties"))
+                .and_then(Tag::as_compound);
+            match props.filter(|p| !p.is_empty()) {
+                None => id.to_owned(),
+                Some(props) => {
+                    let mut spec = format!("{id}[");
+                    for (index, (key, value)) in props.iter().enumerate() {
+                        if index > 0 {
+                            spec.push(',');
+                        }
+                        let text = value
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| value.as_i64().map(|n| n.to_string()))?;
+                        spec.push_str(key);
+                        spec.push('=');
+                        spec.push_str(&text);
+                    }
+                    spec.push(']');
+                    spec
+                }
+            }
+        }
+        _ => return None,
+    };
+    ctx.plan.parse_block_state(&spec).map(|state| state as i32)
+}
+
+fn item_stack(ctx: &Context<'_>, tag: &Tag) -> Option<Stack> {
+    match tag {
+        Tag::String(text) => {
+            let parsed = super::item::parse_item(text, &ctx.plan.survival.item_ids)?;
+            let mut stack = Stack::new(parsed.id, 1);
+            stack.damage = parsed.damage.unwrap_or(0);
+            stack.extra = parsed.extra;
+            Some(stack)
+        }
+        Tag::Compound(map) => crate::stack_nbt::from_nbt(map, |name| ctx.plan.item_id_named(name)),
+        _ => None,
+    }
+}
+
+fn rgb_field(name: &str, config: Option<&Compound>, key: &str) -> Result<i32, Outcome> {
+    config
+        .and_then(|c| c.get(key))
+        .and_then(rgb)
+        .ok_or_else(|| invalid(name))
+}
+
+fn argb_field(name: &str, config: Option<&Compound>, key: &str) -> Result<i32, Outcome> {
+    config
+        .and_then(|c| c.get(key))
+        .and_then(argb)
+        .ok_or_else(|| invalid(name))
+}
+
+fn scale_field(name: &str, config: Option<&Compound>) -> Result<f32, Outcome> {
+    let scale = finite_field(config, "scale").ok_or_else(|| invalid(name))?;
+    if (0.01..=4.0).contains(&scale) {
+        Ok(scale)
+    } else {
+        Err(invalid(name))
+    }
+}
+
+/// Цвет `0xRRGGBB`: упакованное целое или три канала 0..1.
+fn rgb(tag: &Tag) -> Option<i32> {
+    if let Some(packed) = packed_int(tag) {
+        return Some(packed);
+    }
+    let [r, g, b] = channels(tag, 3)?;
+    Some(pack_channels(r, g, b, 1.0))
+}
+
+/// Цвет `0xAARRGGBB`: упакованное целое или четыре канала 0..1 (R, G, B, A).
+fn argb(tag: &Tag) -> Option<i32> {
+    if let Some(packed) = packed_int(tag) {
+        return Some(packed);
+    }
+    let [r, g, b, a] = channels(tag, 4)?;
+    Some(pack_channels(r, g, b, a))
+}
+
+fn channels<const N: usize>(tag: &Tag, len: usize) -> Option<[f64; N]> {
+    let list = tag.as_list()?;
+    if list.len() != len || N != len {
+        return None;
+    }
+    let mut out = [0.0; N];
+    for (slot, part) in out.iter_mut().zip(list) {
+        let value = super::snbt::number(part)?;
+        if !(0.0..=1.0).contains(&value) {
+            return None;
+        }
+        *slot = value;
+    }
+    Some(out)
+}
+
+fn pack_channels(r: f64, g: f64, b: f64, a: f64) -> i32 {
+    let byte = |v: f64| (v * 255.0).round() as i32;
+    (byte(a) << 24) | (byte(r) << 16) | (byte(g) << 8) | byte(b)
+}
+
+fn packed_int(tag: &Tag) -> Option<i32> {
+    match tag {
+        Tag::Byte(v) => Some(i32::from(*v)),
+        Tag::Short(v) => Some(i32::from(*v)),
+        Tag::Int(v) => Some(*v),
+        Tag::Long(v) => i32::try_from(*v).ok(),
+        _ => None,
+    }
+}
+
+fn int_field(
+    name: &str,
+    config: Option<&Compound>,
+    key: &str,
+    min: i32,
+    max: i32,
+) -> Result<i32, Outcome> {
+    let Some(n) = config.and_then(|c| c.get(key)).and_then(Tag::as_i64) else {
+        return Err(invalid(name));
+    };
+    if (i64::from(min)..=i64::from(max)).contains(&n) {
+        Ok(n as i32)
+    } else {
+        Err(invalid(name))
+    }
+}
+
+fn optional_float(
+    name: &str,
+    config: Option<&Compound>,
+    key: &str,
+    default: f32,
+) -> Result<f32, Outcome> {
+    match config.and_then(|c| c.get(key)) {
+        None => Ok(default),
+        Some(_) => finite_field(config, key)
+            .filter(|v| *v >= 0.0)
+            .ok_or_else(|| invalid(name)),
+    }
+}
+
+fn finite_field(config: Option<&Compound>, key: &str) -> Option<f32> {
+    let value = super::snbt::number(config?.get(key)?)? as f32;
+    value.is_finite().then_some(value)
+}
+
+fn int3(tag: &Tag) -> Option<[i32; 3]> {
+    let list = tag.as_list()?;
+    if list.len() != 3 {
+        return None;
+    }
+    Some([
+        i32::try_from(list[0].as_i64()?).ok()?,
+        i32::try_from(list[1].as_i64()?).ok()?,
+        i32::try_from(list[2].as_i64()?).ok()?,
+    ])
+}
+
+fn float3(tag: &Tag) -> Option<[f64; 3]> {
+    let list = tag.as_list()?;
+    if list.len() != 3 {
+        return None;
+    }
+    Some([
+        super::snbt::number(&list[0])?,
+        super::snbt::number(&list[1])?,
+        super::snbt::number(&list[2])?,
+    ])
+}
+
+/// `BlockPos` пакета: 26 бит X, 26 бит Z со смещения 12, 12 бит Y.
+fn pack_block([x, y, z]: [i32; 3]) -> i64 {
+    ((x as i64 & 0x3ff_ffff) << 38) | ((z as i64 & 0x3ff_ffff) << 12) | (y as i64 & 0xfff)
+}
+
+fn var_int_body(value: i32) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(value);
+    w.buf
+}
+
+fn i32_body(value: i32) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.i32(value);
+    w.buf
+}
+
+fn f32_body(value: f32) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.f32(value);
+    w.buf
+}
+
+fn invalid(name: &str) -> Outcome {
+    failed(
+        "particle.invalidOptions",
+        vec![Value::String(name.to_owned())],
+    )
 }
 
 fn peek_coord(input: &args::Input<'_>) -> bool {
