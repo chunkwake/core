@@ -4085,6 +4085,50 @@ fn command_limits_follow_the_gamerules() {
     assert_eq!(plan.score("B", "obj"), Some(2));
 }
 
+#[test]
+fn tnt_without_drop_decay_always_drops_the_block() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    let hi = y + 4;
+    let lo = y - 4;
+    // Пустой карман больше радиуса взрыва: дроп может быть только у этой земли.
+    let cleared = run(
+        &plan,
+        &format!("fill -10 {lo} -10 10 {hi} 10 minecraft:air"),
+    );
+    assert!(
+        cleared.contains("commands.fill.success") || cleared.contains("commands.fill.failed"),
+        "{cleared}"
+    );
+    assert!(
+        run(&plan, &format!("setblock 0 {y} 0 minecraft:dirt"))
+            .contains("commands.setblock.success")
+    );
+    assert!(
+        run(&plan, "gamerule tnt_explosion_drop_decay false").contains("commands.gamerule.set")
+    );
+    assert!(run(&plan, "scoreboard objectives add drops dummy").contains("success"));
+    // Фитиль в 1 тик: сущность взрывается в блоке, не улетев с него.
+    let summoned = run(
+        &plan,
+        &format!("summon minecraft:tnt 0.5 {y}.5 0.5 {{fuse:1}}"),
+    );
+    assert!(summoned.contains("commands.summon.success"), "{summoned}");
+    for _ in 0..3 {
+        plan.tick_once();
+    }
+    assert_eq!(
+        plan.block_name_at([0, y, 0]).as_deref(),
+        Some("minecraft:air"),
+        "взрыв должен снять землю"
+    );
+    let counted = run(
+        &plan,
+        "execute as @e[type=minecraft:item] run scoreboard players add total drops 1",
+    );
+    assert_eq!(plan.score("total", "drops"), Some(1), "{counted}");
+}
+
 fn uuid_ints(uuid: chunkwake_net::Uuid) -> String {
     let value = uuid.as_u128();
     let parts: Vec<i32> = (0..4)

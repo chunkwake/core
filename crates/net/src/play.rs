@@ -3630,6 +3630,29 @@ fn shelf_slot(face: &str, facing: &str, cursor: [f32; 3]) -> Option<usize> {
     selectable_slot(face, facing, cursor, 1, 3)
 }
 
+/// `1 / radius`, когда правило decay включено. Выключенное правило и нулевая
+/// мощность оставляют лут целиком (`yield` 1).
+fn blast_drop_chance(decay: bool, power: f32) -> f32 {
+    if decay && power > 0.0 {
+        1.0 / power
+    } else {
+        1.0
+    }
+}
+
+#[cfg(test)]
+mod blast_drop_tests {
+    use super::blast_drop_chance;
+
+    #[test]
+    fn decay_uses_inverse_power_and_off_keeps_the_loot() {
+        assert!((blast_drop_chance(true, 4.0) - 0.25).abs() < 1e-6);
+        assert!((blast_drop_chance(true, 5.0) - 0.2).abs() < 1e-6);
+        assert_eq!(blast_drop_chance(false, 4.0), 1.0);
+        assert_eq!(blast_drop_chance(true, 0.0), 1.0);
+    }
+}
+
 /// `CommandBlock.getAnalogOutputSignal`: `SuccessCount` (0..15).
 fn command_block_signal(success: i64) -> i32 {
     success.clamp(0, 15) as i32
@@ -16204,8 +16227,18 @@ impl PlayPlan {
         drop: Option<f32>,
     ) {
         let keep_blocks = !break_blocks || (mob.is_some() && !self.vars.flag("mob_griefing"));
-        let drop_chance = drop.unwrap_or_else(|| if mob.is_some() { 1.0 / power } else { 0.25 });
         let cause = cause.unwrap_or_else(|| mob.map_or(Cause::Explosion, Cause::MobExplosion));
+        // `ServerExplosion`: шанс дропа `1 / мощность`, если включено правило
+        // этого вида взрыва, иначе блок роняет лут всегда. Явный `yield`
+        // (событие плагина) важнее правила.
+        let drop_chance = drop.unwrap_or_else(|| {
+            let rule = match &cause {
+                Cause::MobExplosion(_) => "mob_explosion_drop_decay",
+                Cause::BadRespawnPoint => "block_explosion_drop_decay",
+                _ => "tnt_explosion_drop_decay",
+            };
+            blast_drop_chance(self.vars.flag(rule), power)
+        });
         let mut touched = Vec::new();
         let mut chain = Vec::new();
         let mut blocks = match selected {
