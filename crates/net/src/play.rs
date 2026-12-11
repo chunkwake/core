@@ -24871,6 +24871,60 @@ impl PlayPlan {
     /// Результат крафта для сетки `size × size`.
     ///
     /// `player` — игрок у верстака. `None` у крафтера: `limited_crafting` его не касается.
+    /// Количество, урон, узоры, поколение и проклятия одной клетки сетки.
+    fn craft_facts(&self, stack: Stack) -> recipe_book::CraftFacts {
+        let extra = chunkwake_protocol::components::get(stack.extra);
+        let generation = extra
+            .book
+            .as_ref()
+            .filter(|book| book.written)
+            .map(|book| book.generation);
+        let map_scale = extra
+            .map_id
+            .and_then(|id| self.map_info(id).map(|(scale, _)| scale));
+        let curses = extra
+            .enchantments
+            .iter()
+            .copied()
+            .filter(|(id, _)| {
+                chunkwake_protocol::components::enchantment_name(*id)
+                    .is_some_and(|name| name.ends_with("_curse"))
+            })
+            .collect();
+        recipe_book::CraftFacts {
+            count: stack.count,
+            damage: stack.damage,
+            max_damage: self.item_max_damage(stack.item),
+            patterns: extra.banner_patterns.len(),
+            generation,
+            map_scale,
+            curses,
+        }
+    }
+
+    /// Слот знамени или книги, который этот особый рецепт не тратит.
+    fn craft_keep_slot(&self, grid: &[Slot], size: usize) -> Option<usize> {
+        let ids: Vec<Option<i32>> = grid.iter().map(|s| s.map(|s| s.item)).collect();
+        let explosions: Vec<Option<chunkwake_protocol::components::Explosion>> = grid
+            .iter()
+            .map(|slot| {
+                slot.and_then(|stack| {
+                    chunkwake_protocol::components::get(stack.extra)
+                        .explosion
+                        .clone()
+                })
+            })
+            .collect();
+        let facts: Vec<Option<recipe_book::CraftFacts>> = grid
+            .iter()
+            .map(|slot| slot.map(|stack| self.craft_facts(stack)))
+            .collect();
+        self.survival
+            .recipe_book
+            .special_craft(&ids, size, &explosions, &facts)
+            .and_then(|(_, result)| result.keep_slot)
+    }
+
     fn craft_result(&self, grid: &[Slot], size: usize, player: Option<Uuid>) -> Slot {
         let ids: Vec<Option<i32>> = grid.iter().map(|s| s.map(|s| s.item)).collect();
         if let Some((recipe, (item, count))) = self.survival.recipes.find_recipe(&ids, size) {
@@ -24905,10 +24959,14 @@ impl PlayPlan {
                 })
             })
             .collect();
+        let facts: Vec<Option<recipe_book::CraftFacts>> = grid
+            .iter()
+            .map(|slot| slot.map(|stack| self.craft_facts(stack)))
+            .collect();
         let (recipe_id, special) =
             self.survival
                 .recipe_book
-                .special_craft(&ids, size, &explosions)?;
+                .special_craft(&ids, size, &explosions, &facts)?;
         if !self.craft_allowed(player, recipe_id) {
             return None;
         }
@@ -24960,10 +25018,32 @@ impl PlayPlan {
             }
             extra = chunkwake_protocol::components::intern(e);
         }
+        if special.book_copy {
+            let mut e = (*chunkwake_protocol::components::get(extra)).clone();
+            if let Some(book) = e.book.as_mut() {
+                book.generation = book.generation.saturating_add(1);
+                book.resolved = true;
+            }
+            extra = chunkwake_protocol::components::intern(e);
+        }
+        if special.map_scale {
+            let mut e = (*chunkwake_protocol::components::get(extra)).clone();
+            e.map_post_processing = Some(1);
+            extra = chunkwake_protocol::components::intern(e);
+        }
+        let mut damage = base.map_or(0, |b| b.damage);
+        if let Some(repair) = special.repair {
+            let e = chunkwake_protocol::components::Extra {
+                enchantments: repair.curses,
+                ..chunkwake_protocol::components::Extra::default()
+            };
+            extra = chunkwake_protocol::components::intern(e);
+            damage = repair.damage;
+        }
         Some(Stack {
             item: special.item,
             count: special.count,
-            damage: base.map_or(0, |b| b.damage),
+            damage,
             extra,
         })
     }
@@ -25242,7 +25322,15 @@ impl PlayPlan {
                 fill(slots);
                 return;
             }
-            for s in &mut slots[1..=size * size] {
+            let keep = if size > 0 {
+                self.craft_keep_slot(&slots[1..=size * size], size)
+            } else {
+                None
+            };
+            for (i, s) in slots[1..=size * size].iter_mut().enumerate() {
+                if keep == Some(i) {
+                    continue;
+                }
                 if let Some(x) = s {
                     let rest = self.craft_remainder(x.item);
                     x.count -= 1;
@@ -25407,6 +25495,27 @@ impl PlayPlan {
             self.advancement_recipe_crafted(me, &recipe, &used);
         }
         if matches!(kind, Kind::Player | Kind::Crafting) && !crafted_taken.is_empty() {
+            // `MapItem.onCraftedBy`: увеличение карты из верстака снимает пометку.
+            let pending: Vec<u32> = crafted_taken
+                .iter()
+                .map(|s| s.extra)
+                .filter(|extra| {
+                    chunkwake_protocol::components::get(*extra)
+                        .map_post_processing
+                        .is_some()
+                })
+                .collect();
+            if !pending.is_empty() {
+                for stack in view
+                    .iter_mut()
+                    .chain(std::iter::once(&mut inv.carried))
+                    .flatten()
+                {
+                    if pending.contains(&stack.extra) {
+                        self.finish_map_processing(stack);
+                    }
+                }
+            }
             // `RecipeCraftingHolder.awardUsedRecipes`: id рецепта и состав
             // сетки до расхода (сетка 2×2 в инвентаре, 3×3 у верстака).
             let size = if kind == Kind::Crafting { 3 } else { 2 };

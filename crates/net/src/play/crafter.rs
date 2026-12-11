@@ -203,17 +203,28 @@ impl PlayPlan {
             .prop(s, "orientation")
             .and_then(crafter_front)
             .unwrap_or(2);
+        let mut result = result;
+        self.finish_map_processing(&mut result);
         self.crafter_dispense(pos, f, result, recipe.as_deref());
+        let keep = self.craft_keep_slot(&me.slots[..9], 3);
         let rests: Vec<Stack> = me
             .slots
             .iter()
-            .flatten()
-            .filter_map(|x| self.craft_remainder(x.item))
+            .enumerate()
+            .filter_map(|(i, x)| {
+                if keep == Some(i) {
+                    return None;
+                }
+                x.and_then(|x| self.craft_remainder(x.item))
+            })
             .collect();
         for r in rests {
             self.crafter_dispense(pos, f, r, recipe.as_deref());
         }
-        for slot in me.slots.iter_mut() {
+        for (i, slot) in me.slots.iter_mut().enumerate() {
+            if keep == Some(i) {
+                continue;
+            }
             if let Some(x) = slot {
                 x.count -= 1;
                 if x.count <= 0 {

@@ -171,6 +171,18 @@ pub enum SpecialCraft {
         result: i32,
         count: i32,
     },
+    /// `crafting_special_bannerduplicate`: пустое знамя копирует узор.
+    BannerDuplicate { banner: Vec<i32>, result: i32 },
+    /// `crafting_special_bookcloning`: книга и перо копирует письменную книгу.
+    BookClone {
+        source: Vec<i32>,
+        material: Vec<i32>,
+        result: i32,
+    },
+    /// `crafting_special_mapextending`: бумага вокруг заполненной карты.
+    MapExtend { map: Vec<i32>, paper: Vec<i32> },
+    /// `crafting_special_repairitem`: два повреждённых предмета одного вида.
+    Repair,
 }
 
 /// Результат особого крафта: предмет, количество и слот-источник
@@ -188,6 +200,35 @@ pub struct SpecialResult {
     pub banner_slot: Option<usize>,
     /// Скрафченная звезда или ракета. `None` у остальных особых рецептов.
     pub firework: Option<FireworkProduct>,
+    /// Слот, который не расходуется: узорное знамя или исходная книга.
+    pub keep_slot: Option<usize>,
+    /// Копия письменной книги: поколение +1, страницы уже разрешены.
+    pub book_copy: bool,
+    /// Карта из верстака: `map_post_processing` = увеличить.
+    pub map_scale: bool,
+    /// Починка двух повреждённых предметов. Чары результата — только проклятия.
+    pub repair: Option<RepairOutcome>,
+}
+
+/// Что остаётся от двух чинимых предметов.
+#[derive(Clone, Debug)]
+pub struct RepairOutcome {
+    pub damage: i32,
+    pub curses: Vec<(i32, i32)>,
+}
+
+/// Свойства клетки, которых нет в id предмета.
+///
+/// `curses` — уже отфильтрованные проклятия (`#minecraft:curse`).
+#[derive(Clone, Debug)]
+pub struct CraftFacts {
+    pub count: i32,
+    pub damage: i32,
+    pub max_damage: i32,
+    pub patterns: usize,
+    pub generation: Option<i32>,
+    pub map_scale: Option<u8>,
+    pub curses: Vec<(i32, i32)>,
 }
 
 /// Что кладётся на результат крафта фейерверка.
@@ -251,11 +292,13 @@ impl RecipeBookData {
     ///
     /// `explosions[i]` — `firework_explosion` стопки в этой клетке. Крафт
     /// затухания и ракеты читает его, остальные рецепты — нет.
+    /// `facts[i]` — количество, урон, узоры, поколение книги и проклятия.
     pub fn special_craft<'a>(
         &'a self,
         grid: &[Option<i32>],
         size: usize,
         explosions: &[Option<components::Explosion>],
+        facts: &[Option<CraftFacts>],
     ) -> Option<(&'a str, SpecialResult)> {
         let filled: Vec<(usize, i32)> = grid
             .iter()
@@ -316,6 +359,10 @@ impl RecipeBookData {
                             potion_slot: None,
                             banner_slot: None,
                             firework: None,
+                            keep_slot: None,
+                            book_copy: false,
+                            map_scale: false,
+                            repair: None,
                         },
                     ));
                 }
@@ -349,6 +396,10 @@ impl RecipeBookData {
                             potion_slot: None,
                             banner_slot: None,
                             firework: None,
+                            keep_slot: None,
+                            book_copy: false,
+                            map_scale: false,
+                            repair: None,
                         },
                     ));
                 }
@@ -380,6 +431,10 @@ impl RecipeBookData {
                                 potion_slot: Some(4),
                                 banner_slot: None,
                                 firework: None,
+                                keep_slot: None,
+                                book_copy: false,
+                                map_scale: false,
+                                repair: None,
                             },
                         ));
                     }
@@ -420,6 +475,10 @@ impl RecipeBookData {
                             potion_slot: None,
                             banner_slot: Some(banner_slot),
                             firework: None,
+                            keep_slot: None,
+                            book_copy: false,
+                            map_scale: false,
+                            repair: None,
                         },
                     ));
                 }
@@ -447,6 +506,10 @@ impl RecipeBookData {
                             potion_slot: None,
                             banner_slot: None,
                             firework: Some(FireworkProduct::Star(made)),
+                            keep_slot: None,
+                            book_copy: false,
+                            map_scale: false,
+                            repair: None,
                         },
                     ));
                 }
@@ -471,6 +534,10 @@ impl RecipeBookData {
                             potion_slot: None,
                             banner_slot: None,
                             firework: Some(FireworkProduct::Star(made)),
+                            keep_slot: None,
+                            book_copy: false,
+                            map_scale: false,
+                            repair: None,
                         },
                     ));
                 }
@@ -494,6 +561,101 @@ impl RecipeBookData {
                             potion_slot: None,
                             banner_slot: None,
                             firework: Some(FireworkProduct::Rocket(made)),
+                            keep_slot: None,
+                            book_copy: false,
+                            map_scale: false,
+                            repair: None,
+                        },
+                    ));
+                }
+                SpecialCraft::BannerDuplicate { banner, result } => {
+                    let Some(slot) = banner_duplicate(&filled, facts, banner) else {
+                        continue;
+                    };
+                    return Some((
+                        e.id.as_str(),
+                        SpecialResult {
+                            item: *result,
+                            count: 1,
+                            copy_from: Some(slot),
+                            dye_slot: None,
+                            potion_slot: None,
+                            banner_slot: None,
+                            firework: None,
+                            keep_slot: Some(slot),
+                            book_copy: false,
+                            map_scale: false,
+                            repair: None,
+                        },
+                    ));
+                }
+                SpecialCraft::BookClone {
+                    source,
+                    material,
+                    result,
+                } => {
+                    let Some((slot, count)) = book_clone(&filled, facts, source, material) else {
+                        continue;
+                    };
+                    return Some((
+                        e.id.as_str(),
+                        SpecialResult {
+                            item: *result,
+                            count,
+                            copy_from: Some(slot),
+                            dye_slot: None,
+                            potion_slot: None,
+                            banner_slot: None,
+                            firework: None,
+                            keep_slot: Some(slot),
+                            book_copy: true,
+                            map_scale: false,
+                            repair: None,
+                        },
+                    ));
+                }
+                SpecialCraft::MapExtend { map, paper } => {
+                    let Some(slot) = map_extend(grid, size, facts, map, paper) else {
+                        continue;
+                    };
+                    let Some(item) = grid.get(slot).copied().flatten() else {
+                        continue;
+                    };
+                    return Some((
+                        e.id.as_str(),
+                        SpecialResult {
+                            item,
+                            count: 1,
+                            copy_from: Some(slot),
+                            dye_slot: None,
+                            potion_slot: None,
+                            banner_slot: None,
+                            firework: None,
+                            keep_slot: None,
+                            book_copy: false,
+                            map_scale: true,
+                            repair: None,
+                        },
+                    ));
+                }
+                SpecialCraft::Repair => {
+                    let Some((item, outcome)) = repair_items(&filled, facts) else {
+                        continue;
+                    };
+                    return Some((
+                        e.id.as_str(),
+                        SpecialResult {
+                            item,
+                            count: 1,
+                            copy_from: None,
+                            dye_slot: None,
+                            potion_slot: None,
+                            banner_slot: None,
+                            firework: None,
+                            keep_slot: None,
+                            book_copy: false,
+                            map_scale: false,
+                            repair: Some(outcome),
                         },
                     ));
                 }
@@ -730,6 +892,148 @@ fn firework_rocket(
         flight: powder,
         explosions: bursts,
     })
+}
+
+fn fact_at(facts: &[Option<CraftFacts>], slot: usize) -> Option<&CraftFacts> {
+    facts.get(slot)?.as_ref()
+}
+
+/// `BannerDuplicateRecipe`: ровно два знамени одного цвета, одно с 1…6 слоями.
+fn banner_duplicate(
+    filled: &[(usize, i32)],
+    facts: &[Option<CraftFacts>],
+    banner: &[i32],
+) -> Option<usize> {
+    if filled.len() != 2 {
+        return None;
+    }
+    let mut blank = false;
+    let mut patterned = None;
+    for (slot, item) in filled {
+        if !banner.contains(item) {
+            return None;
+        }
+        let patterns = fact_at(facts, *slot)?.patterns;
+        if patterns > 6 {
+            return None;
+        }
+        if patterns == 0 {
+            if blank {
+                return None;
+            }
+            blank = true;
+        } else if patterned.is_some() {
+            return None;
+        } else {
+            patterned = Some(*slot);
+        }
+    }
+    if !blank {
+        return None;
+    }
+    patterned
+}
+
+/// `BookCloningRecipe`: одно поколение 0 или 1 и хотя бы одна пустая книга.
+/// Число копий равно числу книг.
+fn book_clone(
+    filled: &[(usize, i32)],
+    facts: &[Option<CraftFacts>],
+    source: &[i32],
+    material: &[i32],
+) -> Option<(usize, i32)> {
+    if filled.len() < 2 {
+        return None;
+    }
+    let mut book = None;
+    let mut materials = 0i32;
+    for (slot, item) in filled {
+        if source.contains(item) {
+            if book.is_some() {
+                return None;
+            }
+            let generation = fact_at(facts, *slot)?.generation?;
+            if !(0..=1).contains(&generation) {
+                return None;
+            }
+            book = Some(*slot);
+        } else if material.contains(item) {
+            materials += 1;
+        } else {
+            return None;
+        }
+    }
+    let slot = book?;
+    if materials < 1 {
+        return None;
+    }
+    Some((slot, materials))
+}
+
+/// `MapExtendingRecipe`: `### / #x# / ###`, масштаб карты меньше 4.
+fn map_extend(
+    grid: &[Option<i32>],
+    size: usize,
+    facts: &[Option<CraftFacts>],
+    map: &[i32],
+    paper: &[i32],
+) -> Option<usize> {
+    if size != 3 || grid.len() < 9 {
+        return None;
+    }
+    for i in 0..9 {
+        let item = grid.get(i).copied().flatten()?;
+        if i == 4 {
+            if !map.contains(&item) {
+                return None;
+            }
+            let scale = fact_at(facts, i)?.map_scale?;
+            if scale >= 4 {
+                return None;
+            }
+        } else if !paper.contains(&item) {
+            return None;
+        }
+    }
+    Some(4)
+}
+
+/// `RepairItemRecipe`: оба по одному, оба повреждены, один и тот же предмет.
+/// Прочность складывается плюс 5% от максимума. Из чар остаются проклятия.
+fn repair_items(
+    filled: &[(usize, i32)],
+    facts: &[Option<CraftFacts>],
+) -> Option<(i32, RepairOutcome)> {
+    if filled.len() != 2 {
+        return None;
+    }
+    let (a_slot, a_item) = filled[0];
+    let (b_slot, b_item) = filled[1];
+    if a_item != b_item {
+        return None;
+    }
+    let a = fact_at(facts, a_slot)?;
+    let b = fact_at(facts, b_slot)?;
+    if a.count != 1 || b.count != 1 || a.damage <= 0 || b.damage <= 0 {
+        return None;
+    }
+    if a.max_damage <= 0 || b.max_damage <= 0 {
+        return None;
+    }
+    let max_damage = a.max_damage.max(b.max_damage);
+    let left = a.max_damage.saturating_sub(a.damage)
+        + b.max_damage.saturating_sub(b.damage)
+        + max_damage * 5 / 100;
+    let damage = (max_damage - left).max(0);
+    let mut curses = a.curses.clone();
+    for (id, level) in &b.curses {
+        if let Some(found) = curses.iter_mut().find(|(e, _)| e == id) {
+            found.1 = found.1.max(*level);
+        } else {
+            curses.push((*id, *level));
+        }
+    }
+    Some((a_item, RepairOutcome { damage, curses }))
 }
 
 fn item_of(name: &str, items: &HashMap<String, i32>) -> Option<i32> {
@@ -1403,6 +1707,157 @@ pub fn load(
                     result,
                 )
             }
+            "crafting_special_bannerduplicate" => {
+                if special_of(type_name, &json, items, tags).is_none() {
+                    continue;
+                }
+                let banner = json
+                    .get("banner")
+                    .map(|v| ingredient(v, items, tags))
+                    .unwrap_or_default();
+                let Some(result) = json.get("result").and_then(|r| result_of(r, items)) else {
+                    continue;
+                };
+                if banner.is_empty() {
+                    continue;
+                }
+                let shown = SlotDisp::items(&banner);
+                let display = Display::Shapeless {
+                    ingredients: vec![shown.clone(), shown],
+                    result: SlotDisp::Stack {
+                        item: result.0,
+                        count: result.1,
+                    },
+                    station: station("crafting"),
+                };
+                (
+                    vec![display],
+                    Placement::Crafting {
+                        width: 1,
+                        height: 2,
+                        cells: vec![banner.clone(), banner.clone()],
+                        shapeless: true,
+                    },
+                    vec![banner],
+                    result,
+                )
+            }
+            "crafting_special_bookcloning" => {
+                if special_of(type_name, &json, items, tags).is_none() {
+                    continue;
+                }
+                let source = json
+                    .get("source")
+                    .map(|v| ingredient(v, items, tags))
+                    .unwrap_or_default();
+                let material = json
+                    .get("material")
+                    .map(|v| ingredient(v, items, tags))
+                    .unwrap_or_default();
+                let Some(result) = json.get("result").and_then(|r| result_of(r, items)) else {
+                    continue;
+                };
+                if source.is_empty() || material.is_empty() {
+                    continue;
+                }
+                let display = Display::Shapeless {
+                    ingredients: vec![SlotDisp::items(&source), SlotDisp::items(&material)],
+                    result: SlotDisp::Stack {
+                        item: result.0,
+                        count: result.1,
+                    },
+                    station: station("crafting"),
+                };
+                (
+                    vec![display],
+                    Placement::Crafting {
+                        width: 1,
+                        height: 2,
+                        cells: vec![source.clone(), material.clone()],
+                        shapeless: true,
+                    },
+                    vec![source, material],
+                    result,
+                )
+            }
+            "crafting_special_mapextending" => {
+                if special_of(type_name, &json, items, tags).is_none() {
+                    continue;
+                }
+                let map = json
+                    .get("map")
+                    .map(|v| ingredient(v, items, tags))
+                    .unwrap_or_default();
+                let paper = json
+                    .get("material")
+                    .map(|v| ingredient(v, items, tags))
+                    .unwrap_or_default();
+                if map.is_empty() || paper.is_empty() {
+                    continue;
+                }
+                let map_disp = SlotDisp::items(&map);
+                let paper_disp = SlotDisp::items(&paper);
+                let ingredients = vec![
+                    paper_disp.clone(),
+                    paper_disp.clone(),
+                    paper_disp.clone(),
+                    paper_disp.clone(),
+                    map_disp.clone(),
+                    paper_disp.clone(),
+                    paper_disp.clone(),
+                    paper_disp.clone(),
+                    paper_disp,
+                ];
+                let cells = vec![
+                    paper.clone(),
+                    paper.clone(),
+                    paper.clone(),
+                    paper.clone(),
+                    map.clone(),
+                    paper.clone(),
+                    paper.clone(),
+                    paper.clone(),
+                    paper.clone(),
+                ];
+                (
+                    vec![Display::Shaped {
+                        width: 3,
+                        height: 3,
+                        ingredients,
+                        result: map_disp,
+                        station: station("crafting"),
+                    }],
+                    Placement::Crafting {
+                        width: 3,
+                        height: 3,
+                        cells,
+                        shapeless: false,
+                    },
+                    vec![map.clone(), paper.clone()],
+                    (map[0], 1),
+                )
+            }
+            "crafting_special_repairitem" => {
+                if special_of(type_name, &json, items, tags).is_none() {
+                    continue;
+                }
+                let display = Display::Shapeless {
+                    ingredients: vec![SlotDisp::Empty, SlotDisp::Empty],
+                    result: SlotDisp::Empty,
+                    station: station("crafting"),
+                };
+                (
+                    vec![display],
+                    Placement::Crafting {
+                        width: 1,
+                        height: 2,
+                        cells: vec![Vec::new(), Vec::new()],
+                        shapeless: true,
+                    },
+                    Vec::new(),
+                    (0, 1),
+                )
+            }
             _ => continue,
         };
         let category = match type_name {
@@ -1585,6 +2040,36 @@ fn special_of(
                 count,
             })
         }
+        "crafting_special_bannerduplicate" => {
+            let banner = json.get("banner").map(|v| ingredient(v, items, tags))?;
+            let result = json.get("result").and_then(|r| result_of(r, items))?.0;
+            if banner.is_empty() {
+                return None;
+            }
+            Some(SpecialCraft::BannerDuplicate { banner, result })
+        }
+        "crafting_special_bookcloning" => {
+            let source = json.get("source").map(|v| ingredient(v, items, tags))?;
+            let material = json.get("material").map(|v| ingredient(v, items, tags))?;
+            let result = json.get("result").and_then(|r| result_of(r, items))?.0;
+            if source.is_empty() || material.is_empty() {
+                return None;
+            }
+            Some(SpecialCraft::BookClone {
+                source,
+                material,
+                result,
+            })
+        }
+        "crafting_special_mapextending" => {
+            let map = json.get("map").map(|v| ingredient(v, items, tags))?;
+            let paper = json.get("material").map(|v| ingredient(v, items, tags))?;
+            if map.is_empty() || paper.is_empty() {
+                return None;
+            }
+            Some(SpecialCraft::MapExtend { map, paper })
+        }
+        "crafting_special_repairitem" => Some(SpecialCraft::Repair),
         _ => None,
     }
 }
@@ -2246,7 +2731,7 @@ mod tests {
         );
         let book = book(vec![star, fade, rocket]);
         let (_, made) = book
-            .special_craft(&[Some(1), Some(2), Some(5), Some(6)], 2, &[])
+            .special_craft(&[Some(1), Some(2), Some(5), Some(6)], 2, &[], &[])
             .expect("звезда");
         let FireworkProduct::Star(explosion) = made.firework.expect("взрыв") else {
             panic!("не звезда");
@@ -2257,7 +2742,7 @@ mod tests {
         assert!(explosion.trail);
         assert!(!explosion.twinkle);
         assert!(
-            book.special_craft(&[Some(1), Some(5), Some(5)], 2, &[])
+            book.special_craft(&[Some(1), Some(5), Some(5)], 2, &[], &[])
                 .is_none()
         );
 
@@ -2270,7 +2755,9 @@ mod tests {
         };
         let grid = [Some(4), Some(2), None, None];
         let bursts = [Some(prior.clone()), None, None, None];
-        let (_, faded) = book.special_craft(&grid, 2, &bursts).expect("затухание");
+        let (_, faded) = book
+            .special_craft(&grid, 2, &bursts, &[])
+            .expect("затухание");
         assert_eq!(faded.copy_from, Some(0));
         let FireworkProduct::Star(explosion) = faded.firework.expect("взрыв") else {
             panic!("не звезда");
@@ -2290,7 +2777,7 @@ mod tests {
         let rocket_grid = [Some(3), Some(1), Some(1), Some(4)];
         let rocket_bursts = [None, None, None, Some(plain.clone())];
         let (_, launched) = book
-            .special_craft(&rocket_grid, 2, &rocket_bursts)
+            .special_craft(&rocket_grid, 2, &rocket_bursts, &[])
             .expect("ракета");
         assert_eq!(launched.item, 7);
         assert_eq!(launched.count, 3);
@@ -2300,8 +2787,174 @@ mod tests {
         assert_eq!(fireworks.flight, 2);
         assert_eq!(fireworks.explosions, vec![plain]);
         assert!(
-            book.special_craft(&[Some(3), Some(1), Some(1), Some(1), Some(1)], 3, &[])
+            book.special_craft(&[Some(3), Some(1), Some(1), Some(1), Some(1)], 3, &[], &[])
                 .is_none()
+        );
+    }
+
+    fn cell(
+        count: i32,
+        damage: i32,
+        max_damage: i32,
+        patterns: usize,
+        generation: Option<i32>,
+        map_scale: Option<u8>,
+        curses: Vec<(i32, i32)>,
+    ) -> CraftFacts {
+        CraftFacts {
+            count,
+            damage,
+            max_damage,
+            patterns,
+            generation,
+            map_scale,
+            curses,
+        }
+    }
+
+    #[test]
+    fn banner_book_map_and_repair_follow_vanilla() {
+        let banner = bare(
+            "minecraft:white_banner_duplicate",
+            SpecialCraft::BannerDuplicate {
+                banner: vec![1],
+                result: 1,
+            },
+        );
+        let book_recipe = bare(
+            "minecraft:book_cloning",
+            SpecialCraft::BookClone {
+                source: vec![10],
+                material: vec![11],
+                result: 10,
+            },
+        );
+        let map = bare(
+            "minecraft:map_extending",
+            SpecialCraft::MapExtend {
+                map: vec![31],
+                paper: vec![30],
+            },
+        );
+        let repair = bare("minecraft:repair_item", SpecialCraft::Repair);
+        let book = book(vec![banner, book_recipe, map, repair]);
+
+        let copied = cell(1, 0, 0, 2, None, None, Vec::new());
+        let blank = cell(1, 0, 0, 0, None, None, Vec::new());
+        let (_, made) = book
+            .special_craft(
+                &[Some(1), Some(1)],
+                2,
+                &[],
+                &[Some(copied), Some(blank.clone())],
+            )
+            .expect("копия знамени");
+        assert_eq!(made.item, 1);
+        assert_eq!(made.copy_from, Some(0));
+        assert_eq!(made.keep_slot, Some(0));
+        assert!(
+            book.special_craft(
+                &[Some(1), Some(1)],
+                2,
+                &[],
+                &[
+                    Some(cell(1, 0, 0, 2, None, None, Vec::new())),
+                    Some(cell(1, 0, 0, 1, None, None, Vec::new())),
+                ],
+            )
+            .is_none(),
+            "два узорных"
+        );
+        assert!(
+            book.special_craft(
+                &[Some(1), Some(1)],
+                2,
+                &[],
+                &[
+                    Some(cell(1, 0, 0, 7, None, None, Vec::new())),
+                    Some(blank.clone()),
+                ],
+            )
+            .is_none(),
+            "больше шести слоёв"
+        );
+
+        let (_, clones) = book
+            .special_craft(
+                &[Some(10), Some(11), Some(11)],
+                2,
+                &[],
+                &[
+                    Some(cell(1, 0, 0, 0, Some(0), None, Vec::new())),
+                    Some(blank.clone()),
+                    Some(blank.clone()),
+                ],
+            )
+            .expect("две копии книги");
+        assert_eq!(clones.count, 2);
+        assert!(clones.book_copy);
+        assert_eq!(clones.keep_slot, Some(0));
+        assert!(
+            book.special_craft(
+                &[Some(10), Some(11)],
+                2,
+                &[],
+                &[
+                    Some(cell(1, 0, 0, 0, Some(2), None, Vec::new())),
+                    Some(blank.clone()),
+                ],
+            )
+            .is_none(),
+            "копия копии не копируется"
+        );
+
+        let mut grid = vec![Some(30); 9];
+        grid[4] = Some(31);
+        let mut facts = vec![Some(blank.clone()); 9];
+        facts[4] = Some(cell(1, 0, 0, 0, None, Some(1), Vec::new()));
+        let (_, extended) = book
+            .special_craft(&grid, 3, &[], &facts)
+            .expect("увеличение карты");
+        assert_eq!(extended.item, 31);
+        assert_eq!(extended.copy_from, Some(4));
+        assert!(extended.map_scale);
+        assert!(extended.keep_slot.is_none());
+        facts[4] = Some(cell(1, 0, 0, 0, None, Some(4), Vec::new()));
+        assert!(book.special_craft(&grid, 3, &[], &facts).is_none());
+
+        let left = cell(1, 200, 250, 0, None, None, vec![(7, 1)]);
+        let right = cell(1, 200, 250, 0, None, None, vec![(7, 2), (8, 1)]);
+        let (_, fixed) = book
+            .special_craft(&[Some(20), Some(20)], 2, &[], &[Some(left), Some(right)])
+            .expect("починка");
+        assert_eq!(fixed.item, 20);
+        assert_eq!(fixed.count, 1);
+        let outcome = fixed.repair.expect("урон");
+        assert_eq!(outcome.damage, 138);
+        assert_eq!(outcome.curses, vec![(7, 2), (8, 1)]);
+        assert!(
+            book.special_craft(
+                &[Some(20), Some(21)],
+                2,
+                &[],
+                &[
+                    Some(cell(1, 200, 250, 0, None, None, Vec::new())),
+                    Some(cell(1, 200, 250, 0, None, None, Vec::new())),
+                ],
+            )
+            .is_none()
+        );
+        assert!(
+            book.special_craft(
+                &[Some(20), Some(20)],
+                2,
+                &[],
+                &[
+                    Some(cell(2, 200, 250, 0, None, None, Vec::new())),
+                    Some(cell(1, 200, 250, 0, None, None, Vec::new())),
+                ],
+            )
+            .is_none()
         );
     }
 }
