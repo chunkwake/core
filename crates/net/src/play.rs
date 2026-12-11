@@ -249,6 +249,9 @@ struct Ids {
 /// `World.save()` / `/save-all flush`: блокирующий сейв, который ставит сервер.
 pub type SaveHook = dyn Fn(&PlayPlan) -> Result<usize, String> + Send + Sync;
 
+/// `globalLevelEvent`: получатель, id, позиция звука, флаг global.
+type GlobalSound = (Uuid, i32, [i32; 3], bool);
+
 /// `/schedule function`: имя, тик срабатывания и источник выполнения.
 pub(crate) struct ScheduledFunction {
     pub at: i64,
@@ -504,7 +507,7 @@ pub struct PlayPlan {
     /// Объявления достижений в чат (`chat.type.advancement.*`).
     advancement_chat: Mutex<Vec<String>>,
     /// Пакеты `globalLevelEvent`: кому, id, позиция звука, флаг global.
-    global_sounds: Mutex<Vec<(Uuid, i32, [i32; 3], bool)>>,
+    global_sounds: Mutex<Vec<GlobalSound>>,
     /// Тела частиц `/particle` (`level_particles`), без заголовка пакета.
     particle_bodies: Mutex<Vec<Vec<u8>>>,
     /// Протокольные id `particle_type` для `/particle`.
