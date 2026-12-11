@@ -1740,6 +1740,81 @@ fn waypoint_lists_players_and_paints_their_icon() {
 }
 
 #[test]
+fn locator_bar_tracks_players_in_the_same_dimension() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(201);
+    let bea = chunkwake_net::Uuid::from_u128(202);
+    plan.present_player(ada, "Ada");
+    plan.present_player(bea, "Bea");
+    let announced = plan.take_locator_packets();
+    let subjects: Vec<_> = announced
+        .iter()
+        .map(|packet| locator_packet(packet).1)
+        .collect();
+    assert!(
+        subjects.contains(&ada) && subjects.contains(&bea),
+        "{subjects:?}"
+    );
+    assert!(
+        announced.iter().all(|packet| locator_packet(packet).0 == 0),
+        "{announced:?}"
+    );
+
+    let view = plan.locator_for(ada);
+    let seen: Vec<_> = view.iter().map(|packet| locator_packet(packet).1).collect();
+    assert_eq!(seen, vec![bea]);
+    plan.take_locator_packets();
+
+    let spawn = plan.spawn_point();
+    let moved = run(
+        &plan,
+        &format!(
+            "tp Bea {} {} {}",
+            spawn[0] + 20.0,
+            spawn[1],
+            spawn[2] + 20.0
+        ),
+    );
+    let updates = plan.take_locator_packets();
+    let bea_ops: Vec<_> = updates
+        .iter()
+        .map(|packet| locator_packet(packet))
+        .filter(|(_, id)| *id == bea)
+        .map(|(op, _)| op)
+        .collect();
+    assert!(bea_ops.contains(&2), "{moved} {bea_ops:?}");
+
+    let off = run(&plan, "gamerule locator_bar false");
+    assert!(off.contains("false"), "{off}");
+    let gone = plan.take_locator_packets();
+    assert!(gone.iter().any(|packet| locator_packet(packet) == (1, ada)));
+    assert!(gone.iter().any(|packet| locator_packet(packet) == (1, bea)));
+    assert!(plan.locator_for(ada).is_empty());
+
+    let cy = chunkwake_net::Uuid::from_u128(203);
+    plan.present_player(cy, "Cy");
+    assert!(plan.take_locator_packets().is_empty());
+
+    let on = run(&plan, "gamerule locator_bar true");
+    assert!(on.contains("true"), "{on}");
+    let back = plan.take_locator_packets();
+    let back_ids: Vec<_> = back.iter().map(|packet| locator_packet(packet).1).collect();
+    assert!(
+        back_ids.contains(&ada) && back_ids.contains(&bea) && back_ids.contains(&cy),
+        "{back_ids:?}"
+    );
+}
+
+fn locator_packet(packet: &[u8]) -> (i32, chunkwake_net::Uuid) {
+    let mut reader = chunkwake_protocol::Reader::new(packet);
+    let _id = reader.var_int().expect("packet id");
+    let op = reader.var_int().expect("operation");
+    let _azimuth = reader.bool().expect("azimuth");
+    let uuid = reader.uuid().expect("uuid");
+    (op, uuid)
+}
+
+#[test]
 fn dialog_clear_and_simple_particles() {
     let plan = world!();
     let uuid = chunkwake_net::Uuid::from_u128(93);

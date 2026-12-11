@@ -502,6 +502,8 @@ pub struct PlayPlan {
         Mutex<HashMap<Uuid, HashMap<String, crate::play::commands::attribute::AttrState>>>,
     /// Цвет и стиль `/waypoint` по UUID игрока.
     pub(crate) waypoints: Mutex<HashMap<Uuid, crate::play::commands::waypoint::WaypointIcon>>,
+    /// Пакеты шкалы локатора, ушедшие другим игрокам и вошедшему.
+    locator_packets: Mutex<Vec<Vec<u8>>>,
     /// Серые строки `chat.type.admin`, только что отданные операторам и логу.
     admin_notices: Mutex<Vec<(Uuid, String)>>,
     /// Объявления достижений в чат (`chat.type.advancement.*`).
@@ -1781,8 +1783,13 @@ impl Hub {
     }
 
     fn send_in(&self, dim: Dimension, packet: Vec<u8>) {
+        self.send_dim_except(dim, None, packet);
+    }
+
+    /// Пакет одному измерению, кроме `skip` (шкала локатора не показывает себя).
+    fn send_dim_except(&self, dim: Dimension, skip: Option<Uuid>, packet: Vec<u8>) {
         let _ = self.tx.send(Broadcast {
-            skip: None,
+            skip,
             dim: Some(dim),
             only: None,
             packet: Arc::new(self.frame(&packet)),
@@ -4678,6 +4685,7 @@ impl PlayPlan {
             post_effects: Mutex::new(HashMap::new()),
             entity_attributes: Mutex::new(HashMap::new()),
             waypoints: Mutex::new(HashMap::new()),
+            locator_packets: Mutex::new(Vec::new()),
             admin_notices: Mutex::new(Vec::new()),
             advancement_chat: Mutex::new(Vec::new()),
             global_sounds: Mutex::new(Vec::new()),
@@ -6559,6 +6567,7 @@ impl PlayPlan {
         };
         self.hub.players.lock().unwrap().insert(uuid, me);
         self.mark_work();
+        self.announce_locator(uuid);
         self.live.lock().unwrap().insert(
             uuid,
             Live {
@@ -10100,6 +10109,7 @@ impl PlayPlan {
             players.insert(uuid, me.clone());
             others
         };
+        self.announce_locator(uuid);
         // Игрок — работа для тика: без этого мир без плагинов и сущностей
         // оставался в простое, и не тикали ни порталы, ни огонь, ни мобы.
         self.mark_work();
@@ -10198,6 +10208,16 @@ impl PlayPlan {
                 self.leave_boat(uuid, 0.0);
                 self.leave_minecart(uuid);
             });
+        }
+        if let Some(dim) = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .map(|player| player.dimension)
+        {
+            self.silence_locator(uuid, dim);
         }
         self.hub.players.lock().unwrap().remove(&uuid);
         self.clear_trading_player(uuid);
@@ -13850,6 +13870,12 @@ impl PlayPlan {
             p.pos = pos;
             from = p.dimension;
             p.dimension = to;
+        }
+        if from != to {
+            self.silence_locator(uuid, from);
+            self.announce_locator(uuid);
+        } else {
+            self.move_locator(uuid);
         }
         // Активное измерение переключается только потому, что вся работа с
         // блоками идёт через него: `set_block`, генерация и поток чанков.
@@ -18323,10 +18349,12 @@ impl PlayPlan {
         // Раньше `hub.frame` (полный zlib) шёл под `players`, и каждая сессия,
         // зовущая `moved()`, ждала чужое сжатие.
         let mut raw = Vec::new();
+        let mut moved = Vec::new();
         {
             let mut players = self.hub.players.lock().unwrap();
             for p in players.values_mut().filter(|p| p.dirty) {
                 p.dirty = false;
+                moved.push(p.entry.uuid);
                 let q = play::quantize(p.pos);
                 p.moves = p.moves.wrapping_add(1);
                 let delta = play::delta(p.base, q).filter(|_| p.moves % SYNC_EVERY != 0);
@@ -18354,6 +18382,9 @@ impl PlayPlan {
                     .then(|| play::rotate_head(ids.rotate_head, e.entity_id, e.yaw));
                 raw.push((e, packet, head));
             }
+        }
+        for uuid in moved {
+            self.move_locator(uuid);
         }
         for (e, packet, head) in raw {
             let mut frame = self.hub.frame(&packet);

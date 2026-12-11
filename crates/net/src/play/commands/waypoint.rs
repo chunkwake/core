@@ -13,11 +13,13 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// Иконка точки. `sent` — клиентам уже ушёл `TRACK`, дальше шлём `UPDATE`.
+/// `block` — последняя клетка, которая ушла в пакете.
 #[derive(Clone, Debug)]
 pub struct WaypointIcon {
     pub color: Option<i32>,
     pub style: String,
     pub sent: bool,
+    pub block: Option<[i32; 3]>,
 }
 
 impl Default for WaypointIcon {
@@ -26,6 +28,7 @@ impl Default for WaypointIcon {
             color: None,
             style: DEFAULT_STYLE.into(),
             sent: false,
+            block: None,
         }
     }
 }
@@ -53,33 +56,156 @@ const TEAM_COLORS: &[(&str, i32)] = &[
 
 impl PlayPlan {
     /// Точки, которые видит игрок, только что вошедший в мир.
-    pub(crate) fn waypoint_join_packets(&self) -> Vec<Vec<u8>> {
+    ///
+    /// Каждый другой игрок того же измерения — `TRACK`. Себя клиент не получает.
+    pub(crate) fn waypoint_join_packets(&self, viewer: Uuid) -> Vec<Vec<u8>> {
+        self.locator_for(viewer)
+    }
+
+    /// Те же пакеты, что уйдут вошедшему: чужие игроки своего измерения.
+    pub fn locator_for(&self, viewer: Uuid) -> Vec<Vec<u8>> {
         if !self.vars.flag("locator_bar") {
             return Vec::new();
         }
-        let icons = self.waypoints.lock().unwrap().clone();
+        let players = self.locator_players();
+        let Some(dim) = players
+            .iter()
+            .find(|(id, _, _)| *id == viewer)
+            .map(|(_, dim, _)| *dim)
+        else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
-        for (uuid, icon) in icons {
-            let Some(pos) = self.player_block(uuid) else {
+        for (uuid, player_dim, pos) in players {
+            if uuid == viewer || player_dim != dim {
                 continue;
-            };
-            out.push(waypoint_packet(self.ids.waypoint, 0, uuid, &icon, pos));
+            }
+            let icon = self.remember_locator(uuid, pos, true);
+            out.push(self.store_locator(0, uuid, &icon, pos));
         }
         out
     }
 
-    fn player_block(&self, uuid: Uuid) -> Option<[i32; 3]> {
+    /// Снимает пакеты шкалы, ушедшие остальным игрокам.
+    pub fn take_locator_packets(&self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut *self.locator_packets.lock().unwrap())
+    }
+
+    /// Новый игрок: остальным в его измерении уходит `TRACK`.
+    pub(crate) fn announce_locator(&self, uuid: Uuid) {
+        if !self.vars.flag("locator_bar") {
+            return;
+        }
+        let Some((dim, pos)) = self.locator_place(uuid) else {
+            return;
+        };
+        let icon = self.remember_locator(uuid, pos, true);
+        self.emit_locator(dim, uuid, 0, uuid, &icon, pos);
+    }
+
+    /// Выход или смена измерения: `UNTRACK` в прежнем мире.
+    pub(crate) fn silence_locator(&self, uuid: Uuid, dim: crate::play::Dimension) {
+        let icon = {
+            let mut map = self.waypoints.lock().unwrap();
+            let Some(icon) = map.get_mut(&uuid) else {
+                return;
+            };
+            if !icon.sent {
+                return;
+            }
+            icon.sent = false;
+            icon.clone()
+        };
+        let pos = icon.block.unwrap_or([0, 0, 0]);
+        self.emit_locator(dim, uuid, 1, uuid, &icon, pos);
+    }
+
+    /// Смена клетки: `UPDATE`, если точка уже была на шкале, иначе `TRACK`.
+    pub(crate) fn move_locator(&self, uuid: Uuid) {
+        if !self.vars.flag("locator_bar") {
+            return;
+        }
+        let Some((dim, pos)) = self.locator_place(uuid) else {
+            return;
+        };
+        let current = self
+            .waypoints
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .cloned()
+            .unwrap_or_default();
+        if current.sent && current.block == Some(pos) {
+            return;
+        }
+        let operation = i32::from(current.sent) * 2;
+        let icon = self.remember_locator(uuid, pos, true);
+        self.emit_locator(dim, uuid, operation, uuid, &icon, pos);
+    }
+
+    fn locator_players(&self) -> Vec<(Uuid, crate::play::Dimension, [i32; 3])> {
+        self.hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .map(|player| (player.entry.uuid, player.dimension, block_of(player.pos)))
+            .collect()
+    }
+
+    fn locator_place(&self, uuid: Uuid) -> Option<(crate::play::Dimension, [i32; 3])> {
         let players = self.hub.players.lock().unwrap();
         let player = players.get(&uuid)?;
-        Some(block_of(player.pos))
+        Some((player.dimension, block_of(player.pos)))
+    }
+
+    fn remember_locator(&self, uuid: Uuid, pos: [i32; 3], sent: bool) -> WaypointIcon {
+        let mut map = self.waypoints.lock().unwrap();
+        let icon = map.entry(uuid).or_default();
+        icon.block = Some(pos);
+        icon.sent = sent;
+        icon.clone()
+    }
+
+    fn store_locator(
+        &self,
+        operation: i32,
+        uuid: Uuid,
+        icon: &WaypointIcon,
+        pos: [i32; 3],
+    ) -> Vec<u8> {
+        let packet = waypoint_packet(self.ids.waypoint, operation, uuid, icon, pos);
+        let mut log = self.locator_packets.lock().unwrap();
+        if log.len() >= 64 {
+            log.remove(0);
+        }
+        log.push(packet.clone());
+        packet
+    }
+
+    fn emit_locator(
+        &self,
+        dim: crate::play::Dimension,
+        skip: Uuid,
+        operation: i32,
+        uuid: Uuid,
+        icon: &WaypointIcon,
+        pos: [i32; 3],
+    ) {
+        let packet = self.store_locator(operation, uuid, icon, pos);
+        self.hub.send_dim_except(dim, Some(skip), packet);
     }
 
     fn paint(&self, target: &Target, edit: impl FnOnce(&mut WaypointIcon)) {
         let enabled = self.vars.flag("locator_bar");
+        let Some((dim, pos)) = self.locator_place(target.uuid) else {
+            return;
+        };
         let (icon, operation) = {
             let mut map = self.waypoints.lock().unwrap();
             let icon = map.entry(target.uuid).or_default();
             edit(icon);
+            icon.block = Some(pos);
             if !enabled {
                 let was_sent = icon.sent;
                 icon.sent = false;
@@ -93,49 +219,31 @@ impl PlayPlan {
                 (icon.clone(), operation)
             }
         };
-        self.broadcast_packet(waypoint_packet(
-            self.ids.waypoint,
-            operation,
-            target.uuid,
-            &icon,
-            block_of(target.pos),
-        ));
+        self.emit_locator(dim, target.uuid, operation, target.uuid, &icon, pos);
     }
 
-    /// `locator_bar`: включить — снова `TRACK`, выключить — `UNTRACK` уже посланных.
+    /// `locator_bar`: включить — `TRACK` каждого игрока, выключить — `UNTRACK`.
     pub(crate) fn sync_locator_bar(&self, on: bool) {
-        let snapshot: Vec<(Uuid, WaypointIcon, bool)> = {
-            let mut map = self.waypoints.lock().unwrap();
-            let snapshot = map
-                .iter()
-                .map(|(id, icon)| (*id, icon.clone(), icon.sent))
-                .collect();
-            for icon in map.values_mut() {
-                icon.sent = on;
+        let players = self.locator_players();
+        if on {
+            for (uuid, dim, pos) in players {
+                let icon = self.remember_locator(uuid, pos, true);
+                self.emit_locator(dim, uuid, 0, uuid, &icon, pos);
             }
-            snapshot
-        };
-        for (uuid, icon, was_sent) in snapshot {
-            let operation = if on {
-                0
-            } else if was_sent {
-                1
-            } else {
+            return;
+        }
+        for (uuid, dim, pos) in players {
+            let sent = self
+                .waypoints
+                .lock()
+                .unwrap()
+                .get(&uuid)
+                .is_some_and(|icon| icon.sent);
+            if !sent {
                 continue;
-            };
-            let Some(pos) = self.player_block(uuid) else {
-                if let Some(stored) = self.waypoints.lock().unwrap().get_mut(&uuid) {
-                    stored.sent = false;
-                }
-                continue;
-            };
-            self.broadcast_packet(waypoint_packet(
-                self.ids.waypoint,
-                operation,
-                uuid,
-                &icon,
-                pos,
-            ));
+            }
+            let icon = self.remember_locator(uuid, pos, false);
+            self.emit_locator(dim, uuid, 1, uuid, &icon, pos);
         }
     }
 }

@@ -54,7 +54,7 @@ impl PlayPlan {
                 effects,
             ));
         }
-        out.extend(self.waypoint_join_packets());
+        out.extend(self.waypoint_join_packets(uuid));
         out
     }
 
@@ -203,12 +203,18 @@ impl PlayPlan {
                 .unwrap()
                 .get(&target.uuid)
                 .map(|p| p.dimension);
-            if here == Some(self.active_dim())
-                && let Some(player) = self.hub.players.lock().unwrap().get_mut(&target.uuid)
-            {
-                player.pos = pos;
-                player.yaw = yaw;
-                player.pitch = pitch;
+            let wrote = here == Some(self.active_dim()) && {
+                if let Some(player) = self.hub.players.lock().unwrap().get_mut(&target.uuid) {
+                    player.pos = pos;
+                    player.yaw = yaw;
+                    player.pitch = pitch;
+                    true
+                } else {
+                    false
+                }
+            };
+            if wrote {
+                self.move_locator(target.uuid);
             }
             return self.teleport_to(target.uuid, pos, yaw, pitch);
         }
