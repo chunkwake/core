@@ -505,6 +505,8 @@ pub struct PlayPlan {
     advancement_chat: Mutex<Vec<String>>,
     /// Пакеты `globalLevelEvent`: кому, id, позиция звука, флаг global.
     global_sounds: Mutex<Vec<(Uuid, i32, [i32; 3], bool)>>,
+    /// Тела частиц `/particle` (`level_particles`), без заголовка пакета.
+    particle_bodies: Mutex<Vec<Vec<u8>>>,
     /// Протокольные id `particle_type` для `/particle`.
     particle_types: Mutex<HashMap<String, i32>>,
     /// `en_us.json` из ванильного jar: фразы команд в консоли.
@@ -4676,6 +4678,7 @@ impl PlayPlan {
             admin_notices: Mutex::new(Vec::new()),
             advancement_chat: Mutex::new(Vec::new()),
             global_sounds: Mutex::new(Vec::new()),
+            particle_bodies: Mutex::new(Vec::new()),
             particle_types: Mutex::new(HashMap::new()),
             command_lang: Mutex::new(HashMap::new()),
             links: Mutex::new(HashMap::new()),
@@ -7972,6 +7975,16 @@ impl PlayPlan {
     /// Снимает пакеты `globalLevelEvent`, только что отправленные игрокам.
     pub fn take_global_sounds(&self) -> Vec<(Uuid, i32, [i32; 3], bool)> {
         std::mem::take(&mut *self.global_sounds.lock().unwrap())
+    }
+
+    /// Запоминает тело частицы, которое ушло в `level_particles`.
+    pub(crate) fn note_particle_body(&self, body: Vec<u8>) {
+        self.particle_bodies.lock().unwrap().push(body);
+    }
+
+    /// Снимает тела частиц, собранные с прошлого раза.
+    pub fn take_particle_bodies(&self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut *self.particle_bodies.lock().unwrap())
     }
 
     fn difficulty(&self) -> Difficulty {

@@ -118,6 +118,8 @@ pub(super) fn particle(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             Err(outcome) => return outcome,
         }
     };
+    ctx.plan
+        .note_particle_body(body.clone().unwrap_or_default());
     let packet = chunkwake_protocol::play::level_particles_with(
         ctx.plan.ids.level_particles,
         id,
@@ -178,7 +180,7 @@ fn particle_options(
         | "minecraft:dust_pillar"
         | "minecraft:falling_dust" => block_body(ctx, name, config.as_ref())?,
         "minecraft:item" => item_body(ctx, name, config.as_ref())?,
-        "minecraft:vibration" => vibration_body(name, config.as_ref())?,
+        "minecraft:vibration" => vibration_body(ctx, name, config.as_ref())?,
         "minecraft:trail" => trail_option(name, config.as_ref())?,
         "minecraft:sculk_charge" => float_body(name, config.as_ref(), "roll")?,
         "minecraft:shriek" => {
@@ -249,27 +251,59 @@ fn item_body(ctx: &Context<'_>, name: &str, config: Option<&Compound>) -> Result
     Ok(w.buf)
 }
 
-fn vibration_body(name: &str, config: Option<&Compound>) -> Result<Vec<u8>, Outcome> {
+fn vibration_body(
+    ctx: &Context<'_>,
+    name: &str,
+    config: Option<&Compound>,
+) -> Result<Vec<u8>, Outcome> {
     let Some(config) = config else {
         return Err(invalid(name));
     };
     let Some(dest) = config.get("destination").and_then(Tag::as_compound) else {
         return Err(invalid(name));
     };
-    let kind = dest.get("type").and_then(Tag::as_str).unwrap_or("");
-    if kind != "block" && kind != "minecraft:block" {
-        return Err(invalid(name));
-    }
-    let Some(pos) = dest.get("pos").and_then(int3) else {
-        return Err(invalid(name));
-    };
     let ticks = match config.get("arrival_in_ticks").and_then(Tag::as_i64) {
         Some(n) if (0..=i32::MAX as i64).contains(&n) => n as i32,
         _ => return Err(invalid(name)),
     };
+    let kind = dest.get("type").and_then(Tag::as_str).unwrap_or("");
     let mut w = Writer::new();
-    w.var_int(0).i64(pack_block(pos)).var_int(ticks);
+    match kind {
+        "block" | "minecraft:block" => {
+            let Some(pos) = dest.get("pos").and_then(int3) else {
+                return Err(invalid(name));
+            };
+            w.var_int(0).i64(pack_block(pos));
+        }
+        "entity" | "minecraft:entity" => {
+            let Some(uuid) = dest.get("source_entity").and_then(entity_uuid) else {
+                return Err(invalid(name));
+            };
+            let Some(offset) = finite_field(Some(dest), "y_offset") else {
+                return Err(invalid(name));
+            };
+            // Нет сущности в мире — ваниль всё равно шлёт пакет, id 0.
+            let id = ctx.plan.entity_network_id(uuid).unwrap_or(0);
+            w.var_int(1).var_int(id).f32(offset);
+        }
+        _ => return Err(invalid(name)),
+    }
+    w.var_int(ticks);
     Ok(w.buf)
+}
+
+/// `UUIDUtil`: строка или четыре int `[I; a, b, c, d]`.
+fn entity_uuid(tag: &Tag) -> Option<uuid::Uuid> {
+    match tag {
+        Tag::String(text) => uuid::Uuid::parse_str(text).ok(),
+        Tag::IntArray(parts) if parts.len() == 4 => {
+            let half = |hi: i32, lo: i32| ((hi as u64) << 32) | u64::from(lo as u32);
+            let bits =
+                (u128::from(half(parts[0], parts[1])) << 64) | u128::from(half(parts[2], parts[3]));
+            Some(uuid::Uuid::from_u128(bits))
+        }
+        _ => None,
+    }
 }
 
 fn trail_option(name: &str, config: Option<&Compound>) -> Result<Vec<u8>, Outcome> {

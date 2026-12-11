@@ -1764,6 +1764,32 @@ impl PlayPlan {
         read(&mobs.get(&id)?.mob)
     }
 
+    /// Сетевой id сущности по UUID игрока, селектора или сохранённому UUID моба.
+    ///
+    /// Нет такой сущности — `None`. Пакет вибрации тогда пишет 0.
+    pub fn entity_network_id(&self, uuid: Uuid) -> Option<i32> {
+        if let Some(id) = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .map(|player| player.entity_id)
+        {
+            return Some(id);
+        }
+        if let Some(id) = self.entity_id_of(uuid) {
+            return Some(id);
+        }
+        self.sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, entry)| entry.mob.uuid == uuid.as_u128())
+            .map(|(id, _)| *id)
+    }
+
     fn entity_id_of(&self, uuid: Uuid) -> Option<i32> {
         {
             let mobs = self.sim().mobs.lock().unwrap();

@@ -1813,6 +1813,63 @@ fn dialog_clear_and_simple_particles() {
 }
 
 #[test]
+fn vibration_entity_uses_the_network_id() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(41);
+    plan.present_player(ada, "Ada");
+    let _ = plan.take_particle_bodies();
+    let by_string = run(
+        &plan,
+        &format!(
+            "particle minecraft:vibration{{destination:{{type:entity,source_entity:\"{ada}\",y_offset:0.5}},arrival_in_ticks:20}}"
+        ),
+    );
+    assert!(
+        by_string.contains("commands.particle.success"),
+        "{by_string}"
+    );
+    let want = plan.entity_network_id(ada).expect("игрок онлайн");
+    let body = plan.take_particle_bodies();
+    assert_eq!(body.len(), 1, "{body:?}");
+    assert_eq!(read_vibration(&body[0]), (1, want, 0.5, 20));
+
+    let ints = uuid_ints(ada);
+    let by_array = run(
+        &plan,
+        &format!(
+            "particle minecraft:vibration{{destination:{{type:\"minecraft:entity\",source_entity:{ints},y_offset:1.25}},arrival_in_ticks:7}}"
+        ),
+    );
+    assert!(by_array.contains("commands.particle.success"), "{by_array}");
+    let body = plan.take_particle_bodies();
+    assert_eq!(read_vibration(&body[0]), (1, want, 1.25, 7));
+
+    let missing = run(
+        &plan,
+        "particle minecraft:vibration{destination:{type:entity,source_entity:\"00000000-0000-0000-0000-000000000099\",y_offset:0},arrival_in_ticks:4}",
+    );
+    assert!(missing.contains("commands.particle.success"), "{missing}");
+    let body = plan.take_particle_bodies();
+    assert_eq!(read_vibration(&body[0]), (1, 0, 0.0, 4));
+
+    let broken = run(
+        &plan,
+        "particle minecraft:vibration{destination:{type:entity,source_entity:\"00000000-0000-0000-0000-000000000099\"},arrival_in_ticks:4}",
+    );
+    assert!(broken.contains("particle.invalidOptions"), "{broken}");
+}
+
+fn read_vibration(body: &[u8]) -> (i32, i32, f32, i32) {
+    let mut reader = chunkwake_protocol::Reader::new(body);
+    (
+        reader.var_int().unwrap(),
+        reader.var_int().unwrap(),
+        reader.f32().unwrap(),
+        reader.var_int().unwrap(),
+    )
+}
+
+#[test]
 fn return_outside_a_function_says_why() {
     let plan = world!();
     for line in ["return 1", "return fail", "return run say hi"] {
