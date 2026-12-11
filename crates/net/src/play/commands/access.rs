@@ -2409,6 +2409,38 @@ impl PlayPlan {
         true
     }
 
+    /// Подпись одного счёта. `None` сбрасывает. Если значения ещё нет, ставится 0.
+    pub(crate) fn set_score_name(
+        &self,
+        holder: &str,
+        objective: &str,
+        name: Option<serde_json::Value>,
+    ) -> bool {
+        let packet = {
+            let mut board = self.scoreboard.lock().unwrap();
+            if !board.set_score_name(holder, objective, name) {
+                return false;
+            }
+            board
+                .get(holder, objective)
+                .map(|value| board.value_packet(self.ids.set_score, holder, objective, value))
+        };
+        if let Some(packet) = packet {
+            self.hub.send(None, packet);
+        }
+        true
+    }
+
+    /// Подпись счёта для тестов.
+    pub fn score_display_name(&self, holder: &str, objective: &str) -> Option<serde_json::Value> {
+        self.scoreboard
+            .lock()
+            .unwrap()
+            .custom_names
+            .get(&(holder.to_owned(), objective.to_owned()))
+            .cloned()
+    }
+
     /// Формат цели для тестов.
     pub fn objective_format(&self, name: &str) -> Option<chunkwake_protocol::play::NumberFormat> {
         self.scoreboard

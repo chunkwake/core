@@ -1076,6 +1076,55 @@ fn execute_conditions_height_and_numberformat() {
     );
 }
 
+#[test]
+fn score_display_name_follows_the_score() {
+    let plan = world!();
+    assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
+    let named = run(
+        &plan,
+        r#"scoreboard players display name Ada obj {"text":"Miner"}"#,
+    );
+    assert!(
+        named.contains("commands.scoreboard.players.display.name.set.success.single"),
+        "{named}"
+    );
+    assert_eq!(plan.score("Ada", "obj"), Some(0));
+    assert_eq!(
+        plan.score_display_name("Ada", "obj"),
+        Some(serde_json::json!({"text": "Miner"}))
+    );
+    assert!(run(&plan, "scoreboard players set Ada obj 4").contains("success"));
+    assert_eq!(plan.score("Ada", "obj"), Some(4));
+    assert_eq!(
+        plan.score_display_name("Ada", "obj"),
+        Some(serde_json::json!({"text": "Miner"}))
+    );
+    let cleared = run(&plan, "scoreboard players display name Ada obj");
+    assert!(
+        cleared.contains("commands.scoreboard.players.display.name.clear.success.single"),
+        "{cleared}"
+    );
+    assert_eq!(plan.score("Ada", "obj"), Some(4));
+    assert_eq!(plan.score_display_name("Ada", "obj"), None);
+    let missing = run(
+        &plan,
+        r#"scoreboard players display name Ada nope {"text":"x"}"#,
+    );
+    assert!(
+        missing.contains("arguments.objective.notFound"),
+        "{missing}"
+    );
+    assert!(
+        run(
+            &plan,
+            r#"scoreboard players display name Ada obj {"text":"Miner"}"#
+        )
+        .contains("success")
+    );
+    assert!(run(&plan, "scoreboard players reset Ada obj").contains("success"));
+    assert_eq!(plan.score_display_name("Ada", "obj"), None);
+}
+
 fn run_as(plan: &PlayPlan, source: &Source, line: &str) -> String {
     match commands::execute(plan, source, line) {
         Some(Outcome::Feedback(value)) | Some(Outcome::Broadcast(value)) => plain(&value),

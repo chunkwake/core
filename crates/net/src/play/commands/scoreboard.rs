@@ -249,8 +249,9 @@ impl Scoreboard {
                 true
             }
             None => {
-                self.primed
-                    .remove(&(holder.to_owned(), objective.to_owned()));
+                let key = (holder.to_owned(), objective.to_owned());
+                self.primed.remove(&key);
+                self.custom_names.remove(&key);
                 entry.remove(holder).is_some()
             }
         }
@@ -381,11 +382,35 @@ impl Scoreboard {
         true
     }
 
+    /// Подпись одного счёта. `None` сбрасывает её. Цели нет — `false`.
+    ///
+    /// Счёта ещё нет — ваниль заводит его нулём, иначе подпись некуда показать.
+    pub fn set_score_name(&mut self, holder: &str, objective: &str, name: Option<Value>) -> bool {
+        if !self.objectives.contains_key(objective) {
+            return false;
+        }
+        let key = (holder.to_owned(), objective.to_owned());
+        match name {
+            Some(name) => {
+                self.custom_names.insert(key, name);
+            }
+            None => {
+                self.custom_names.remove(&key);
+            }
+        }
+        if self.get(holder, objective).is_none() {
+            self.set(holder, objective, Some(0));
+        }
+        true
+    }
+
     /// Убирает цель вместе со значениями; `false` — такой не было.
     pub fn remove_objective(&mut self, name: &str) -> bool {
         self.scores.remove(name);
         self.display.retain(|_, value| value != name);
         self.score_formats
+            .retain(|(_, objective), _| objective != name);
+        self.custom_names
             .retain(|(_, objective), _| objective != name);
         self.primed.retain(|(_, objective)| objective != name);
         self.objectives.remove(name).is_some()
@@ -719,11 +744,72 @@ fn enable_scores(ctx: &Context<'_>, holders: &[String], objective: &str) -> Outc
     ))
 }
 
-/// `/scoreboard players display numberformat <targets> <objective> […]`.
+/// `/scoreboard players display <name|numberformat> …`.
 fn display_score(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
-    if call.path.get(2).map(String::as_str) != Some("numberformat") {
-        return usage("/scoreboard players display numberformat <targets> <objective>");
+    match call.path.get(2).map(String::as_str) {
+        Some("numberformat") => display_number_format(ctx, call),
+        Some("name") => display_name(ctx, call),
+        _ => usage("/scoreboard players display <name|numberformat> <targets> <objective>"),
     }
+}
+
+/// `/scoreboard players display name <targets> <objective> [<name>]`.
+fn display_name(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
+    let mut input = call.t();
+    let (Some(holder), Some(objective)) = (input.word(), input.word()) else {
+        return usage("/scoreboard players display name <targets> <objective> [<name>]");
+    };
+    let raw = input.rest().trim();
+    let name = if raw.is_empty() {
+        None
+    } else {
+        Some(component_value(raw))
+    };
+    let holders = ctx.plan.score_holders(holder);
+    let mut changed = 0;
+    for holder in &holders {
+        if ctx.plan.set_score_name(holder, objective, name.clone()) {
+            changed += 1;
+        }
+    }
+    if changed == 0 {
+        return Outcome::Feedback(translate(
+            "arguments.objective.notFound",
+            vec![json!({"text": objective})],
+        ));
+    }
+    let single = holders.len() == 1;
+    let (key, with) = match &name {
+        Some(name) if single => (
+            "commands.scoreboard.players.display.name.set.success.single",
+            vec![
+                name.clone(),
+                json!({"text": &holders[0]}),
+                json!({"text": objective}),
+            ],
+        ),
+        Some(name) => (
+            "commands.scoreboard.players.display.name.set.success.multiple",
+            vec![
+                name.clone(),
+                Value::from(changed),
+                json!({"text": objective}),
+            ],
+        ),
+        None if single => (
+            "commands.scoreboard.players.display.name.clear.success.single",
+            vec![json!({"text": &holders[0]}), json!({"text": objective})],
+        ),
+        None => (
+            "commands.scoreboard.players.display.name.clear.success.multiple",
+            vec![Value::from(changed), json!({"text": objective})],
+        ),
+    };
+    Outcome::Feedback(translate(key, with))
+}
+
+/// `/scoreboard players display numberformat <targets> <objective> […]`.
+fn display_number_format(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let mut input = call.t();
     let (Some(holder), Some(objective)) = (input.word(), input.word()) else {
         return usage("/scoreboard players display numberformat <targets> <objective>");
@@ -990,20 +1076,52 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                     Spec::group(
                         "display",
                         GAMEMASTERS,
-                        vec![Spec::exec(
-                            "numberformat",
-                            GAMEMASTERS,
-                            players,
-                            vec![Spec::arg(
-                                "targets",
+                        vec![
+                            Spec::group(
+                                "name",
                                 GAMEMASTERS,
-                                score_holder(true),
-                                vec![
-                                    Spec::arg_leaf("objective", GAMEMASTERS, objective(), players)
+                                vec![Spec::arg(
+                                    "targets",
+                                    GAMEMASTERS,
+                                    score_holder(true),
+                                    vec![
+                                        Spec::arg_leaf(
+                                            "objective",
+                                            GAMEMASTERS,
+                                            objective(),
+                                            players,
+                                        )
+                                        .with_children(
+                                            vec![Spec::arg_leaf(
+                                                "name",
+                                                GAMEMASTERS,
+                                                super::registry::component_parser(),
+                                                players,
+                                            )],
+                                        ),
+                                    ],
+                                )],
+                            ),
+                            Spec::exec(
+                                "numberformat",
+                                GAMEMASTERS,
+                                players,
+                                vec![Spec::arg(
+                                    "targets",
+                                    GAMEMASTERS,
+                                    score_holder(true),
+                                    vec![
+                                        Spec::arg_leaf(
+                                            "objective",
+                                            GAMEMASTERS,
+                                            objective(),
+                                            players,
+                                        )
                                         .with_children(format_choices(players)),
-                                ],
-                            )],
-                        )],
+                                    ],
+                                )],
+                            ),
+                        ],
                     ),
                 ],
             ),
@@ -1093,6 +1211,24 @@ mod tests {
         assert!(reader.bool().unwrap());
         assert_eq!(reader.var_int().unwrap(), 0);
         assert_eq!(reader.string(64).unwrap(), "kills");
+    }
+
+    #[test]
+    fn value_packet_includes_the_display_name() {
+        let mut board = board();
+        board.set("Ada", "kills", Some(3));
+        assert!(board.set_score_name("Ada", "kills", Some(json!({"text": "Miner"}))));
+        let packet = board.value_packet(7, "Ada", "kills", 3);
+        let mut reader = chunkwake_protocol::Reader::new(&packet);
+        assert_eq!(reader.var_int().unwrap(), 7);
+        assert_eq!(reader.string(64).unwrap(), "Ada");
+        assert_eq!(reader.var_int().unwrap(), 3);
+        assert!(reader.bool().unwrap());
+        let name = chunkwake_protocol::text::read_component(&mut reader).unwrap();
+        assert_eq!(name, json!({"text": "Miner"}));
+        assert!(board.set("Ada", "kills", None));
+        assert!(board.custom_names.is_empty());
+        assert!(!board.set_score_name("Ada", "missing", Some(json!({"text": "x"}))));
     }
 
     #[test]
