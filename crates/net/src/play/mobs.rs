@@ -2132,12 +2132,15 @@ impl PlayPlan {
                             if e.mob.enderman_teleport {
                                 e.mob.enderman_teleport = false;
                                 let from = e.mob.pos;
+                                let attempts =
+                                    16 * u32::from(e.mob.enderman_teleport_attempts.max(1));
+                                e.mob.enderman_teleport_attempts = 0;
                                 let forbidden = self
                                     .survival
                                     .block_tags
                                     .get("minecraft:enderman_does_not_teleport_to");
                                 let mut spot = None;
-                                for _ in 0..16 {
+                                for _ in 0..attempts {
                                     let x = e.mob.pos[0] + (rand::random::<f64>() - 0.5) * 64.0;
                                     let y = e.mob.pos[1]
                                         + f64::from((rand::random::<u32>() % 64) as i32 - 32);

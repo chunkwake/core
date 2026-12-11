@@ -2544,6 +2544,8 @@ pub struct Mob {
     pub blaze_charged: bool,
     /// `Enderman`: после урона нужно телепортироваться.
     pub enderman_teleport: bool,
+    /// Сколько раз пытаться (`repeatedlyTryToTeleport` для снаряда — 64).
+    pub enderman_teleport_attempts: u8,
     /// `Enderman.DATA_CARRY_STATE`: ID состояния несомого блока.
     pub carried_block: Option<i32>,
     /// `Ghast.GhastShootFireballGoal.chargeTime`: −40 после выстрела,
@@ -2903,6 +2905,7 @@ impl Mob {
             blaze_last_seen: 0,
             blaze_charged: false,
             enderman_teleport: false,
+            enderman_teleport_attempts: 0,
             carried_block: None,
             ghast_charge: 0,
             ghast_charging: false,
@@ -5597,6 +5600,7 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     });
     if enderman == Some(EndermanHit::Deflect) {
         m.enderman_teleport = true;
+        m.enderman_teleport_attempts = 64; // `repeatedlyTryToTeleport`
         return None;
     }
     // `Armadillo.hurtServer`: в шаре урон `(amount − 1) / 2`.
@@ -5648,6 +5652,7 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     m.health = (m.health - dealt).max(0.0);
     if enderman == Some(EndermanHit::Teleport) && dealt > 0.0 {
         m.enderman_teleport = true;
+        m.enderman_teleport_attempts = 1;
     }
     // `Shulker.hurtServer`: ниже половины здоровья 1/4 ударов переносит моба.
     if m.species == Species::Shulker
@@ -6594,14 +6599,17 @@ mod tests {
         );
         assert_eq!(m.health, health);
         assert!(m.enderman_teleport);
+        assert_eq!(m.enderman_teleport_attempts, 64);
 
         m.enderman_teleport = false;
+        m.enderman_teleport_attempts = 0;
         assert_eq!(
             hurt(&mut m, 5.0, Source::at([0.0; 3], Some(7)), 0.0),
             Some(false)
         );
         assert_eq!(m.health, health - 5.0);
         assert!(!m.enderman_teleport);
+        assert_eq!(m.enderman_teleport_attempts, 0);
     }
 
     #[test]
