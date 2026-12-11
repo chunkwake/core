@@ -211,7 +211,11 @@ impl RecipeBookData {
     }
 
     /// Подобрать особый рецепт (transmute/dye/imbue) под сетку.
-    pub fn special_craft(&self, grid: &[Option<i32>], size: usize) -> Option<SpecialResult> {
+    pub fn special_craft<'a>(
+        &'a self,
+        grid: &[Option<i32>],
+        size: usize,
+    ) -> Option<(&'a str, SpecialResult)> {
         let filled: Vec<(usize, i32)> = grid
             .iter()
             .enumerate()
@@ -261,14 +265,17 @@ impl RecipeBookData {
                         Some(item) => (*item, None),
                         None => (filled.iter().find(|(s, _)| *s == slot)?.1, Some(slot)),
                     };
-                    return Some(SpecialResult {
-                        item,
-                        count: total,
-                        copy_from,
-                        dye_slot: None,
-                        potion_slot: None,
-                        banner_slot: None,
-                    });
+                    return Some((
+                        e.id.as_str(),
+                        SpecialResult {
+                            item,
+                            count: total,
+                            copy_from,
+                            dye_slot: None,
+                            potion_slot: None,
+                            banner_slot: None,
+                        },
+                    ));
                 }
                 SpecialCraft::Dye {
                     target,
@@ -290,14 +297,17 @@ impl RecipeBookData {
                     if !ok {
                         continue;
                     }
-                    return Some(SpecialResult {
-                        item: *result,
-                        count: *count,
-                        copy_from: Some(slot),
-                        dye_slot: Some(dye_slot),
-                        potion_slot: None,
-                        banner_slot: None,
-                    });
+                    return Some((
+                        e.id.as_str(),
+                        SpecialResult {
+                            item: *result,
+                            count: *count,
+                            copy_from: Some(slot),
+                            dye_slot: Some(dye_slot),
+                            potion_slot: None,
+                            banner_slot: None,
+                        },
+                    ));
                 }
                 SpecialCraft::Imbue {
                     material,
@@ -317,14 +327,17 @@ impl RecipeBookData {
                         .enumerate()
                         .all(|(i, s)| i == 4 || s.is_some_and(|item| material.contains(&item)))
                     {
-                        return Some(SpecialResult {
-                            item: *result,
-                            count: *count,
-                            copy_from: None,
-                            dye_slot: None,
-                            potion_slot: Some(4),
-                            banner_slot: None,
-                        });
+                        return Some((
+                            e.id.as_str(),
+                            SpecialResult {
+                                item: *result,
+                                count: *count,
+                                copy_from: None,
+                                dye_slot: None,
+                                potion_slot: Some(4),
+                                banner_slot: None,
+                            },
+                        ));
                     }
                 }
                 SpecialCraft::ShieldDecoration {
@@ -353,14 +366,17 @@ impl RecipeBookData {
                             .find(|(s, _)| *s == target_slot)
                             .map_or(0, |(_, i)| *i)
                     });
-                    return Some(SpecialResult {
-                        item,
-                        count: 1,
-                        copy_from: Some(target_slot),
-                        dye_slot: None,
-                        potion_slot: None,
-                        banner_slot: Some(banner_slot),
-                    });
+                    return Some((
+                        e.id.as_str(),
+                        SpecialResult {
+                            item,
+                            count: 1,
+                            copy_from: Some(target_slot),
+                            dye_slot: None,
+                            potion_slot: None,
+                            banner_slot: Some(banner_slot),
+                        },
+                    ));
                 }
             }
         }
@@ -1537,7 +1553,7 @@ impl PlayPlan {
             let ok = self.fill_grid(inv, &mut grid, 2, entry, use_max);
             inv.slots[1..5].copy_from_slice(&grid);
             inv.slots[0] = if ok {
-                self.craft_result(&inv.slots[1..5], 2)
+                self.craft_result(&inv.slots[1..5], 2, None)
             } else {
                 None
             };
@@ -1548,7 +1564,7 @@ impl PlayPlan {
             Kind::Crafting => {
                 let ok = self.fill_grid(inv, &mut window.slots[1..10], 3, entry, use_max);
                 window.slots[0] = if ok {
-                    self.craft_result(&window.slots[1..10], 3)
+                    self.craft_result(&window.slots[1..10], 3, None)
                 } else {
                     None
                 };

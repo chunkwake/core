@@ -3,6 +3,18 @@
 
 use super::{AIR, Dimension, DynamicEnvironment, PlayPlan, SpawnPoint, with_dim};
 use crate::Uuid;
+use std::sync::atomic::Ordering;
+
+/// Смещение внутри `respawnRadius`, урезанное расстоянием до границы.
+/// `roll.rem_euclid(2 * radius + 1) - radius`.
+pub(super) fn spawn_square(radius: i32, border: i32, roll: i32) -> i32 {
+    let radius = radius.max(0).min(border.max(0));
+    if radius == 0 {
+        0
+    } else {
+        roll.rem_euclid(radius * 2 + 1) - radius
+    }
+}
 
 const ANCHOR: &str = "minecraft:respawn_anchor";
 
@@ -245,15 +257,66 @@ impl PlayPlan {
         })
     }
 
+    /// Спавн мира с `respawn_radius`: случайная клетка в квадрате, если там
+    /// можно встать. Радиус 0 и неудачный поиск оставляют точную точку.
+    fn spread_world_spawn(&self, pos: [f64; 3]) -> [f64; 3] {
+        let radius = self.vars.number("respawn_radius").clamp(0, 128) as i32;
+        if radius == 0 {
+            return pos;
+        }
+        let now = self.game_time.load(Ordering::Relaxed);
+        let room = self
+            .border_at(now)
+            .distance_to(now, pos[0], pos[2])
+            .floor()
+            .max(0.0) as i32;
+        let radius = radius.min(room);
+        if radius == 0 {
+            return pos;
+        }
+        let y = pos[1].floor() as i32;
+        for _ in 0..16 {
+            let dx = spawn_square(radius, i32::MAX, rand::random());
+            let dz = spawn_square(radius, i32::MAX, rand::random());
+            let x = pos[0].floor() as i32 + dx;
+            let z = pos[2].floor() as i32 + dz;
+            if let Some(at) = self.respawn_column(x, y, z) {
+                return at;
+            }
+        }
+        pos
+    }
+
+    /// Колонка, где можно встать: пол и два свободных блока.
+    fn respawn_column(&self, x: i32, y: i32, z: i32) -> Option<[f64; 3]> {
+        with_dim(Dimension::Overworld, || {
+            for dy in -8..=8 {
+                let yy = y + dy;
+                let feet = [x, yy, z];
+                let below = [x, yy - 1, z];
+                if self.can_respawn_in(feet)
+                    && self.can_respawn_in([x, yy + 1, z])
+                    && self
+                        .block(below)
+                        .is_some_and(|s| self.survival.placement.sturdy(s, 1))
+                {
+                    return Some([x as f64 + 0.5, yy as f64, z as f64 + 0.5]);
+                }
+            }
+            None
+        })
+    }
+
     /// Место возрождения. `use_block` — после смерти (якорь тратит заряд),
     /// при выходе из Края — нет.
     pub(super) fn respawn_target(&self, uuid: Uuid, use_block: bool) -> RespawnAt {
+        let exact = self
+            .vars
+            .world_spawn(Dimension::Overworld.key())
+            .unwrap_or(self.spawn);
         let world = RespawnAt {
             dim: Dimension::Overworld,
-            pos: self
-                .vars
-                .world_spawn(Dimension::Overworld.key())
-                .unwrap_or(self.spawn),
+            pos: self.spread_world_spawn(exact),
             look: (0.0, 0.0),
             missing: false,
             bed: false,
@@ -429,6 +492,16 @@ mod tests {
         assert_eq!(all[8], [0, -1, -1]);
         assert_eq!(all[16], [0, 1, -1]);
         assert_eq!(all[24], [0, 1, 0]);
+    }
+
+    #[test]
+    fn spawn_square_stays_inside_the_radius() {
+        assert_eq!(spawn_square(0, 10, 4), 0);
+        assert_eq!(spawn_square(10, 3, 100), spawn_square(3, 3, 100));
+        assert_eq!(spawn_square(10, 100, 0), -10);
+        assert_eq!(spawn_square(10, 100, 10), 0);
+        assert_eq!(spawn_square(10, 100, 20), 10);
+        assert_eq!(spawn_square(10, 100, -1), 10);
     }
 
     #[test]

@@ -12704,6 +12704,11 @@ impl PlayPlan {
                 return;
             }
         }
+        if name == "minecraft:nether_portal"
+            && !self.vars.flag("allow_entering_nether_using_portals")
+        {
+            return;
+        }
         let delay = match name {
             "minecraft:nether_portal" => {
                 let rule = if matches!(mode, 1 | 3) {
@@ -23800,10 +23805,23 @@ impl PlayPlan {
             .map_or(64, |i| i.max_stack as i32)
     }
 
+    /// `limited_crafting`: игрок крафтит только открытый рецепт. Крафтер — всегда.
+    fn craft_allowed(&self, player: Option<Uuid>, id: &str) -> bool {
+        let Some(uuid) = player else {
+            return true;
+        };
+        !self.vars.flag("limited_crafting") || self.recipe_known(uuid, id)
+    }
+
     /// Результат крафта для сетки `size × size`.
-    fn craft_result(&self, grid: &[Slot], size: usize) -> Slot {
+    ///
+    /// `player` — игрок у верстака. `None` у крафтера: `limited_crafting` его не касается.
+    fn craft_result(&self, grid: &[Slot], size: usize, player: Option<Uuid>) -> Slot {
         let ids: Vec<Option<i32>> = grid.iter().map(|s| s.map(|s| s.item)).collect();
         if let Some((recipe, (item, count))) = self.survival.recipes.find_recipe(&ids, size) {
+            if !self.craft_allowed(player, recipe.id()) {
+                return None;
+            }
             // `DecoratedPotRecipe.assemble`: компонент `pot_decorations` со
             // четырьмя сторонами (back, left, right, front).
             let extra = if matches!(recipe, chunkwake_data::recipes::Recipe::DecoratedPot { .. })
@@ -23822,7 +23840,10 @@ impl PlayPlan {
                 extra,
             });
         }
-        let special = self.survival.recipe_book.special_craft(&ids, size)?;
+        let (recipe_id, special) = self.survival.recipe_book.special_craft(&ids, size)?;
+        if !self.craft_allowed(player, recipe_id) {
+            return None;
+        }
         let base = special
             .copy_from
             .and_then(|i| grid.get(i).copied().flatten());
@@ -24025,7 +24046,7 @@ impl PlayPlan {
             } else if matches!(kind, Kind::Crafter(_)) {
                 slots[45] = self.crafter_result(&slots[..9]);
             } else if size > 0 {
-                slots[0] = self.craft_result(&slots[1..=size * size], size);
+                slots[0] = self.craft_result(&slots[1..=size * size], size, Some(me));
             }
         };
         // `ResultSlot.onTake`: остаток (ведро, бутылка) — в опустевшую ячейку, иначе в инвентарь.

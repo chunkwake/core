@@ -158,7 +158,7 @@ impl PlayPlan {
 
     /// Результат рецепта в сетке крафтера (для меню и выдачи).
     pub(super) fn crafter_result(&self, grid: &[Slot]) -> Slot {
-        self.craft_result(&grid[..9], 3)
+        self.craft_result(&grid[..9], 3, None)
     }
 
     /// `CrafterBlock.dispenseFrom`: рецепт → `crafting` на 6 тиков, результат
