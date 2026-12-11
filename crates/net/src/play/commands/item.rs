@@ -375,6 +375,13 @@ fn apply_one(
             extra.block_state = components::block_state_pairs(pairs);
             true
         }
+        "bees" => {
+            if value.as_list().is_none() {
+                return false;
+            }
+            extra.bees = crate::stack_nbt::hive_bees_from_tag(&value);
+            true
+        }
         "item_model" | "tooltip_style" | "instrument" => {
             let Some(name) = value.as_str() else {
                 return false;

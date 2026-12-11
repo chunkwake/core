@@ -112,6 +112,17 @@ pub struct Extra {
     /// `minecraft:block_state`: свойства блока на предмете (`honey_level` → `"5"`).
     /// Ключи отсортированы. Пустой набор не хранится.
     pub block_state: Option<Vec<(String, String)>>,
+    /// `minecraft:bees`: жильцы улья на предмете. Пустой список — компонента нет.
+    pub bees: Vec<HiveBee>,
+}
+
+/// Пчела внутри улья (`Bees.Bee`): данные сущности и сколько она уже сидит.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct HiveBee {
+    /// Сетевой NBT `entity_data`: байт типа `10` и тело compound.
+    pub entity: Vec<u8>,
+    pub ticks_in_hive: i32,
+    pub min_ticks_in_hive: i32,
 }
 
 /// ID `minecraft:dyed_color` в реестре компонентов; -1 — неизвестен.
@@ -252,6 +263,7 @@ impl Extra {
             && !self.unbreakable
             && self.ominous_amplifier.is_none()
             && self.block_state.is_none()
+            && self.bees.is_empty()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {
@@ -376,6 +388,8 @@ pub static CONTAINER_LOOT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static OMINOUS_BOTTLE_AMPLIFIER_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:block_state`: карта имя свойства → строковое значение.
 pub static BLOCK_STATE_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+/// `minecraft:bees`: список жильцов улья.
+pub static BEES_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 
 /// Свойства `block_state`. Повтор ключа оставляет последнее значение.
 /// Пустой набор — `None`, чтобы стопки без свойств складывались.

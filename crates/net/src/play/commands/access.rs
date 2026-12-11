@@ -1454,10 +1454,15 @@ impl PlayPlan {
         true
     }
 
-    /// Пустая блок-сущность контейнера, если блок её ещё не имеет.
+    /// Пустая блок-сущность, если блок её ещё не имеет.
+    /// Улей не контейнер, но `/data` пишет в него список `bees`.
     fn ensure_container(&self, pos: [i32; 3]) -> Option<BlockEntity> {
         let name = self.block_name_at(pos)?;
-        let id = super::super::container_entity(&name)?;
+        let id = super::super::container_entity(&name).or(match name.as_str() {
+            "minecraft:beehive" => Some("minecraft:beehive"),
+            "minecraft:bee_nest" => Some("minecraft:bee_nest"),
+            _ => None,
+        })?;
         let be = BlockEntity {
             id: id.into(),
             nbt: Compound::new(),

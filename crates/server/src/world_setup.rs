@@ -1253,6 +1253,7 @@ fn survival_data(
         c::OMINOUS_BOTTLE_AMPLIFIER_COMPONENT
             .store(component("minecraft:ominous_bottle_amplifier")?, order);
         c::BLOCK_STATE_COMPONENT.store(component("minecraft:block_state")?, order);
+        c::BEES_COMPONENT.store(component("minecraft:bees")?, order);
         c::set_attribute_names(
             chunkwake_data::registries::builtin_entries_of(builtin, "attribute").map_err(s)?,
         );

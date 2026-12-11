@@ -382,6 +382,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.ominous_amplifier.is_some()
             && id_of(&crate::components::OMINOUS_BOTTLE_AMPLIFIER_COMPONENT) >= 0,
         e.block_state.is_some() && id_of(&crate::components::BLOCK_STATE_COMPONENT) >= 0,
+        !e.bees.is_empty() && id_of(&crate::components::BEES_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -608,6 +609,15 @@ fn write_patch(w: &mut Writer, s: &Stack) {
             w.string(key).string(value);
         }
     }
+    if parts[35] {
+        // `Bees`: число жильцов, у каждого compound `entity_data` и два VarInt.
+        w.var_int(id_of(&crate::components::BEES_COMPONENT))
+            .var_int(e.bees.len() as i32);
+        for bee in &e.bees {
+            w.buf.extend_from_slice(&bee.entity);
+            w.var_int(bee.ticks_in_hive).var_int(bee.min_ticks_in_hive);
+        }
+    }
     if let Some(tail) = &e.raw_tail {
         w.buf.extend_from_slice(&tail.bytes);
     }
@@ -790,6 +800,126 @@ fn read_block_state_component(r: &mut Reader) -> Result<Option<Vec<(String, Stri
     Ok(crate::components::block_state_pairs(pairs))
 }
 
+/// `Bees`: число жильцов, затем у каждого сетевой compound и два VarInt.
+fn read_bees_component(r: &mut Reader) -> Result<Vec<crate::components::HiveBee>> {
+    let n = r.var_int()?;
+    if !(0..=256).contains(&n) {
+        return Err(crate::ProtocolError::BadLength(n));
+    }
+    let mut bees = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        bees.push(crate::components::HiveBee {
+            entity: read_network_compound(r)?,
+            ticks_in_hive: r.var_int()?,
+            min_ticks_in_hive: r.var_int()?,
+        });
+    }
+    Ok(bees)
+}
+
+/// Сетевой NBT без имени корня: байт `10` и тело compound. Возвращает эти байты.
+fn read_network_compound(r: &mut Reader) -> Result<Vec<u8>> {
+    let all = r.remaining();
+    let mut rest = all;
+    skip_network_compound(&mut rest)?;
+    let used = all.len() - rest.len();
+    Ok(r.bytes(used)?.to_vec())
+}
+
+fn skip_network_compound(r: &mut &[u8]) -> Result<()> {
+    if take_u8(r)? != 10 {
+        return Err(crate::ProtocolError::BadLength(10));
+    }
+    skip_compound_body(r, 0)
+}
+
+fn skip_compound_body(r: &mut &[u8], depth: u8) -> Result<()> {
+    if depth > 32 {
+        return Err(crate::ProtocolError::BadLength(i32::from(depth)));
+    }
+    loop {
+        let id = take_u8(r)?;
+        if id == 0 {
+            return Ok(());
+        }
+        skip_nbt_string(r)?;
+        skip_nbt_payload(r, id, depth)?;
+    }
+}
+
+fn skip_nbt_payload(r: &mut &[u8], id: u8, depth: u8) -> Result<()> {
+    match id {
+        1 => {
+            take_bytes(r, 1)?;
+        }
+        2 => {
+            take_bytes(r, 2)?;
+        }
+        3 | 5 => {
+            take_bytes(r, 4)?;
+        }
+        4 | 6 => {
+            take_bytes(r, 8)?;
+        }
+        7 => {
+            let n = nbt_len(r)?;
+            take_bytes(r, n)?;
+        }
+        8 => skip_nbt_string(r)?,
+        9 => {
+            let elem = take_u8(r)?;
+            let n = nbt_len(r)?;
+            if elem == 0 {
+                if n != 0 {
+                    return Err(crate::ProtocolError::BadLength(n as i32));
+                }
+            } else {
+                for _ in 0..n {
+                    skip_nbt_payload(r, elem, depth + 1)?;
+                }
+            }
+        }
+        10 => skip_compound_body(r, depth + 1)?,
+        11 => {
+            let n = nbt_len(r)?;
+            take_bytes(r, n.saturating_mul(4))?;
+        }
+        12 => {
+            let n = nbt_len(r)?;
+            take_bytes(r, n.saturating_mul(8))?;
+        }
+        _ => return Err(crate::ProtocolError::BadLength(i32::from(id))),
+    }
+    Ok(())
+}
+
+fn nbt_len(r: &mut &[u8]) -> Result<usize> {
+    let n = i32::from_be_bytes(take_bytes(r, 4)?.try_into().expect("4"));
+    if !(0..=1_000_000).contains(&n) {
+        return Err(crate::ProtocolError::BadLength(n));
+    }
+    Ok(n as usize)
+}
+
+fn skip_nbt_string(r: &mut &[u8]) -> Result<()> {
+    let n = u16::from_be_bytes(take_bytes(r, 2)?.try_into().expect("2"));
+    take_bytes(r, usize::from(n))?;
+    Ok(())
+}
+
+fn take_u8(r: &mut &[u8]) -> Result<u8> {
+    Ok(take_bytes(r, 1)?[0])
+}
+
+fn take_bytes<'a>(r: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
+    if r.len() < n {
+        return Err(crate::ProtocolError::Eof);
+    }
+    let (head, tail) = r.split_at(n);
+    *r = tail;
+    Ok(head)
+}
+
 fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<Slot> {
     use crate::components::{
         CHARGED_PROJECTILES_COMPONENT, CONTAINER_COMPONENT, CUSTOM_NAME_COMPONENT,
@@ -822,6 +952,8 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             e.ominous_amplifier = Some(r.var_int()?.clamp(0, 4));
         } else if t == id_of(&crate::components::BLOCK_STATE_COMPONENT) {
             e.block_state = read_block_state_component(r)?;
+        } else if t == id_of(&crate::components::BEES_COMPONENT) {
+            e.bees = read_bees_component(r)?;
         } else if t == id_of(&crate::components::MAP_ID_COMPONENT) {
             e.map_id = Some(r.var_int()?);
         } else if t == id_of(&crate::components::MAP_POST_PROCESSING_COMPONENT) {
@@ -1206,6 +1338,10 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
             && let Ok(pairs) = read_block_state_component(&mut body)
         {
             e.block_state = pairs;
+        } else if kind == id_of(&crate::components::BEES_COMPONENT)
+            && let Ok(bees) = read_bees_component(&mut body)
+        {
+            e.bees = bees;
         } else if kind == id_of(&crate::components::MAP_ID_COMPONENT)
             && let Ok(id) = body.var_int()
         {
@@ -1904,6 +2040,26 @@ mod tests {
                     ("honey_level".into(), "5".into()),
                     ("facing".into(), "north".into()),
                 ]),
+                ..Default::default()
+            }),
+            ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+    }
+
+    #[test]
+    fn bees_component_roundtrips() {
+        use std::sync::atomic::Ordering;
+        crate::components::BEES_COMPONENT.store(79, Ordering::Relaxed);
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                bees: vec![crate::components::HiveBee {
+                    entity: vec![10, 0],
+                    ticks_in_hive: 4,
+                    min_ticks_in_hive: 0,
+                }],
                 ..Default::default()
             }),
             ..Stack::new(10, 1)

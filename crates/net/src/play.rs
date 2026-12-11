@@ -23305,6 +23305,23 @@ impl PlayPlan {
                                         self.set_container_slots(target, &contents);
                                     }
                                 }
+                                // `BeehiveBlockEntity`: пчёлы с предмета возвращаются в улей.
+                                if matches!(name.as_str(), "minecraft:beehive" | "minecraft:bee_nest")
+                                    && let Some(extra) = hand_slot
+                                        .and_then(|i| state.inv.slots[i])
+                                        .map(|s| s.extra)
+                                {
+                                    let bees = chunkwake_protocol::components::get(extra).bees.clone();
+                                    if !bees.is_empty() {
+                                        self.set_block_entity(
+                                            target,
+                                            Some(BlockEntity {
+                                                id: name.clone(),
+                                                nbt: crate::stack_nbt::hive_block_nbt(&bees),
+                                            }),
+                                        );
+                                    }
+                                }
                                 // `JukeboxBlock.setPlacedBy`: `block_entity_data`
                                 // с `RecordItem` включает `has_record`, а тики
                                 // продолжают сохранённую песню без события 1010.
@@ -24433,8 +24450,16 @@ impl PlayPlan {
         let be = self.block_entity(pos);
         if be.is_some() {
             // `BeehiveBlock.playerDestroy`: жильцы вылетают и злятся (кроме
-            // дыма костра под ульем), затем блок-сущность удаляется.
-            self.release_hive_bees(pos, old, Some(uuid));
+            // дыма костра под ульем). Шёлковое касание оставляет их на предмете.
+            let keeps_bees = drops.is_some_and(|held| {
+                held.is_some_and(|stack| {
+                    chunkwake_protocol::components::stack_level(stack.extra, "minecraft:silk_touch")
+                        > 0
+                })
+            });
+            if !keeps_bees {
+                self.release_hive_bees(pos, old, Some(uuid));
+            }
             let center = [
                 pos[0] as f64 + 0.5,
                 pos[1] as f64 + 0.5,

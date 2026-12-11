@@ -80,6 +80,9 @@ pub fn named_nbt(
         }
         comps.insert("minecraft:block_state".into(), Tag::Compound(state));
     }
+    if !e.bees.is_empty() {
+        comps.insert("minecraft:bees".into(), Tag::List(bees_to_tags(&e.bees)));
+    }
     if let Some(id) = e.map_id {
         comps.insert("minecraft:map_id".into(), Tag::Int(id));
     }
@@ -410,6 +413,9 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
                     .collect()
             });
         e.block_state = components::block_state_pairs(e.block_state.unwrap_or_default());
+        if let Some(tag) = m.get("minecraft:bees") {
+            e.bees = hive_bees_from_tag(tag);
+        }
         e.map_id = m
             .get("minecraft:map_id")
             .and_then(Tag::as_i64)
@@ -920,6 +926,9 @@ pub fn to_line(s: Stack, name: &str) -> String {
         }
         j.insert("block_state".into(), Value::Object(state));
     }
+    if !e.bees.is_empty() {
+        j.insert("bees".into(), Value::from(e.bees.len() as i64));
+    }
     if let Some(id) = e.map_id {
         j.insert("map_id".into(), id.into());
     }
@@ -1427,6 +1436,64 @@ pub fn compound_to_net(c: &Compound) -> Vec<u8> {
     let mut out = vec![10];
     out.extend_from_slice(&named[3..]);
     out
+}
+
+/// Список жильцов из NBT улья (`bees` или старый `Bees`) или из компонента.
+pub fn hive_bees_in(nbt: &Compound) -> Vec<components::HiveBee> {
+    nbt.get("bees")
+        .or_else(|| nbt.get("Bees"))
+        .map(hive_bees_from_tag)
+        .unwrap_or_default()
+}
+
+/// Жильцы из списка compound: `entity_data`, `ticks_in_hive`, `min_ticks_in_hive`.
+pub fn hive_bees_from_tag(tag: &Tag) -> Vec<components::HiveBee> {
+    let Some(list) = tag.as_list() else {
+        return Vec::new();
+    };
+    list.iter()
+        .take(16)
+        .filter_map(|entry| {
+            let c = entry.as_compound()?;
+            let entity = c
+                .get("entity_data")
+                .or_else(|| c.get("EntityData"))
+                .and_then(Tag::as_compound)?;
+            let ticks = c
+                .get("ticks_in_hive")
+                .or_else(|| c.get("TicksInHive"))
+                .and_then(Tag::as_i64)
+                .unwrap_or(0);
+            let min = c
+                .get("min_ticks_in_hive")
+                .or_else(|| c.get("MinOccupationTicks"))
+                .and_then(Tag::as_i64)
+                .unwrap_or(0);
+            Some(components::HiveBee {
+                entity: compound_to_net(entity),
+                ticks_in_hive: ticks.clamp(0, i32::MAX as i64) as i32,
+                min_ticks_in_hive: min.clamp(0, i32::MAX as i64) as i32,
+            })
+        })
+        .collect()
+}
+
+fn bees_to_tags(bees: &[components::HiveBee]) -> Vec<Tag> {
+    bees.iter()
+        .filter_map(|bee| {
+            let entity = net_to_compound(&bee.entity)?;
+            let mut c = Compound::new();
+            c.insert("entity_data".into(), Tag::Compound(entity));
+            c.insert("ticks_in_hive".into(), Tag::Int(bee.ticks_in_hive));
+            c.insert("min_ticks_in_hive".into(), Tag::Int(bee.min_ticks_in_hive));
+            Some(Tag::Compound(c))
+        })
+        .collect()
+}
+
+/// NBT блок-сущности улья из компонента `bees`.
+pub fn hive_block_nbt(bees: &[components::HiveBee]) -> Compound {
+    Compound::from([("bees".into(), Tag::List(bees_to_tags(bees)))])
 }
 
 /// NBT для моста с типами: `{"b":1}`, `{"s":..}`, `{"i":..}`, `{"l":"..."}`,
@@ -2213,6 +2280,7 @@ mod tests {
             unbreakable: true,
             ominous_amplifier: None,
             block_state: None,
+            bees: Vec::new(),
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([

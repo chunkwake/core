@@ -3753,6 +3753,37 @@ fn loot_mine_copies_beehive_honey() {
 }
 
 #[test]
+fn loot_mine_copies_hive_bees() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    let ada = chunkwake_net::Uuid::from_u128(157);
+    plan.present_player(ada, "Ada");
+    assert!(
+        run(&plan, &format!("setblock 18 {y} 18 minecraft:beehive"))
+            .contains("commands.setblock.success")
+    );
+    let merged = run(
+        &plan,
+        &format!(
+            r#"data merge block 18 {y} 18 {{bees:[{{entity_data:{{id:"minecraft:bee"}},ticks_in_hive:4,min_ticks_in_hive:0}}]}}"#
+        ),
+    );
+    assert!(merged.contains("commands.data.block.modified"), "{merged}");
+    let mined = run(
+        &plan,
+        &format!(
+            "loot give Ada mine 18 {y} 18 minecraft:diamond_pickaxe[minecraft:enchantments={{\"minecraft:silk_touch\":1}}]"
+        ),
+    );
+    assert!(mined.contains("commands.loot.give.single"), "{mined}");
+    let inventory = run(&plan, "data get entity Ada Inventory");
+    assert!(inventory.contains("minecraft:bee"), "{inventory}");
+    assert!(inventory.contains("ticks_in_hive"), "{inventory}");
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("\"bees\":1"), "{state}");
+}
+
+#[test]
 fn breaking_a_named_chest_keeps_the_name() {
     let plan = world!();
     let y = plan.spawn_point()[1].floor() as i32;

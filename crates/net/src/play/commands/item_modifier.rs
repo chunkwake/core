@@ -950,6 +950,7 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         "repair_cost" => extra.repair_cost = 0,
         "ominous_bottle_amplifier" => extra.ominous_amplifier = None,
         "block_state" => extra.block_state = None,
+        "bees" => extra.bees.clear(),
         "rarity" => extra.rarity = None,
         "dyed_color" => extra.dyed_color = None,
         "item_model" => extra.item_model = None,
@@ -1871,6 +1872,9 @@ fn apply_copy_components(
         }
         extra.container_loot = Some(snbt::format_tag(&Tag::Compound(loot)));
     }
+    if want("minecraft:bees") && (nbt.get("bees").is_some() || nbt.get("Bees").is_some()) {
+        extra.bees = crate::stack_nbt::hive_bees_in(nbt);
+    }
     stack.extra = components::intern(extra);
     Ok(())
 }
@@ -2223,6 +2227,54 @@ mod tests {
             Err(ModifierError::Message(text)) => assert!(text.contains("missing"), "{text}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn copy_components_keeps_hive_bees() {
+        use chunkwake_world::nbt::{Compound, Tag};
+        let entity = Compound::from([("id".into(), Tag::String("minecraft:bee".into()))]);
+        let occupant = Compound::from([
+            ("entity_data".into(), Tag::Compound(entity)),
+            ("ticks_in_hive".into(), Tag::Int(4)),
+            ("min_ticks_in_hive".into(), Tag::Int(0)),
+        ]);
+        let nbt = Compound::from([("bees".into(), Tag::List(vec![Tag::Compound(occupant)]))]);
+        let mut scene = Scene::bare();
+        scene.block_entity_param = true;
+        scene.block_nbt = Some(nbt);
+        let modifier = json!({
+            "type": "minecraft:copy_components",
+            "source": "block_entity",
+            "include": ["minecraft:bees"]
+        });
+        let hive = apply(
+            Some(Stack::new(1, 1)),
+            &modifier,
+            &HashMap::new(),
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        let bees = components::get(hive.extra).bees.clone();
+        assert_eq!(bees.len(), 1);
+        assert_eq!(bees[0].ticks_in_hive, 4);
+        let back = crate::stack_nbt::hive_block_nbt(&bees);
+        let stored = back
+            .get("bees")
+            .and_then(Tag::as_list)
+            .and_then(|list| list.first())
+            .and_then(Tag::as_compound)
+            .expect("пчела");
+        assert_eq!(
+            stored
+                .get("entity_data")
+                .and_then(Tag::as_compound)
+                .and_then(|c| c.get("id"))
+                .and_then(Tag::as_str),
+            Some("minecraft:bee")
+        );
     }
 
     #[test]
