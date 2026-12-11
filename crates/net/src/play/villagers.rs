@@ -11,6 +11,82 @@ use super::*;
 use rand::Rng;
 use std::collections::BTreeMap;
 
+/// `WanderingTraderData`: задержка и шанс следующего спавна торговца.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+struct WanderSave {
+    #[serde(default)]
+    spawn_delay: i64,
+    #[serde(default = "wander_default_chance")]
+    spawn_chance: i32,
+}
+
+fn wander_default_chance() -> i32 {
+    25
+}
+
+/// Состояние `WanderingTraderSpawner` (в ванили — `WanderingTraderData`).
+struct WanderState {
+    loaded: bool,
+    world: Option<std::path::PathBuf>,
+    /// `WanderingTraderSpawner.tickDelay`: 1200-тиковый счётчик проверок.
+    tick_delay: i32,
+    /// `WanderingTraderData.spawnDelay`: тики до следующей попытки.
+    spawn_delay: i64,
+    /// `WanderingTraderData.spawnChance`: порог броска 0..99.
+    spawn_chance: i32,
+}
+
+impl WanderState {
+    const fn new() -> Self {
+        Self {
+            loaded: false,
+            world: None,
+            tick_delay: 1200,
+            spawn_delay: 24000,
+            spawn_chance: 25,
+        }
+    }
+}
+
+static WANDER_SPAWN: std::sync::Mutex<WanderState> = std::sync::Mutex::new(WanderState::new());
+
+/// `WanderingTraderSpawner.tick`: раз в 1200 тиков уменьшает `spawnDelay`;
+/// при нуле возвращает старый `spawnChance` (порог броска) и увеличивает
+/// сохранённый шанс на 25 до 75.
+fn wander_check(st: &mut WanderState) -> Option<i32> {
+    if st.tick_delay > 0 {
+        st.tick_delay -= 1;
+    }
+    if st.tick_delay > 0 {
+        return None;
+    }
+    st.tick_delay = 1200;
+    st.spawn_delay -= 1200;
+    if st.spawn_delay > 0 {
+        return None;
+    }
+    st.spawn_delay = 24000;
+    let old = st.spawn_chance;
+    st.spawn_chance = (st.spawn_chance + 25).clamp(25, 75);
+    Some(old)
+}
+
+fn save_wander(path: Option<&std::path::PathBuf>, delay: i64, chance: i32) {
+    let Some(path) = path else {
+        return;
+    };
+    let data = WanderSave {
+        spawn_delay: delay,
+        spawn_chance: chance,
+    };
+    if let Ok(json) = serde_json::to_vec(&data) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, json);
+    }
+}
+
 /// `EnchantRandomlyFunction.enchantItem`: `2 + nextInt(5 + level*10) + 3*level`.
 fn random_enchant_cost(level: i32, roll: i32) -> i32 {
     2 + roll + 3 * level
@@ -7299,7 +7375,157 @@ impl PlayPlan {
 
     /// Тик загруженных жителей: спавн, исчезновение торговца и пополнение
     /// запасов у рабочего блока (`WorkAtPoi` + `Villager.shouldRestock`).
+    /// `WanderingTraderSpawner.tick`: раз в 1200 тиков уменьшает задержку,
+    /// затем с шансом `spawnChance` пытается поставить торговца и двух лам.
+    /// Работает только в Верхнем мире и при включённом
+    /// `spawn_wandering_traders`.
+    fn tick_wandering_trader_spawner(&self) {
+        if self.active_dim() != Dimension::Overworld || !self.vars.flag("spawn_wandering_traders") {
+            return;
+        }
+        let path = self
+            .world_dir
+            .as_ref()
+            .map(|d| d.join("data").join("wandering_trader.json"));
+        let chance = {
+            let mut st = WANDER_SPAWN.lock().unwrap();
+            if !st.loaded || st.world != path {
+                let saved = path
+                    .as_ref()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .and_then(|s| serde_json::from_str::<WanderSave>(&s).ok())
+                    .unwrap_or(WanderSave {
+                        spawn_delay: 24000,
+                        spawn_chance: 25,
+                    });
+                st.loaded = true;
+                st.world.clone_from(&path);
+                st.tick_delay = 1200;
+                st.spawn_delay = if saved.spawn_delay > 0 {
+                    saved.spawn_delay
+                } else {
+                    24000
+                };
+                st.spawn_chance = if (25..=75).contains(&saved.spawn_chance) {
+                    saved.spawn_chance
+                } else {
+                    25
+                };
+            }
+            let Some(chance) = wander_check(&mut st) else {
+                return;
+            };
+            save_wander(path.as_ref(), st.spawn_delay, st.spawn_chance);
+            chance
+        };
+        if rand::random::<u32>() % 100 > chance as u32 {
+            return;
+        }
+        if self.spawn_wandering_trader_caravan() {
+            let mut st = WANDER_SPAWN.lock().unwrap();
+            st.spawn_chance = 25;
+            save_wander(path.as_ref(), st.spawn_delay, st.spawn_chance);
+        }
+    }
+
+    /// `WanderingTraderSpawner.spawn`: случайный игрок, бросок 1/10, точка
+    /// встречи в 48 блоках (иначе позиция игрока), торговец и две ламы на
+    /// поводке. `true` — попытка удалась (в том числе без игроков).
+    fn spawn_wandering_trader_caravan(&self) -> bool {
+        let player = {
+            let players = self.hub.players.lock().unwrap();
+            if players.is_empty() {
+                return true;
+            }
+            let values: Vec<[f64; 3]> = players.values().map(|p| p.pos).collect();
+            values[rand::random::<usize>() % values.len()]
+        };
+        if !rand::random::<u32>().is_multiple_of(10) {
+            return false;
+        }
+        let player_block = [
+            player[0].floor() as i32,
+            player[1].floor() as i32,
+            player[2].floor() as i32,
+        ];
+        let base = self.meeting_point_near(player).unwrap_or(player_block);
+        let Some(pos) = self.find_wandering_spawn_near(base, 48) else {
+            return false;
+        };
+        let Some(id) = self.summon_wandering_trader(pos, None) else {
+            return false;
+        };
+        let uuid = {
+            let mut villagers = self.sim().villagers.lock().unwrap();
+            let Some(v) = villagers.get_mut(&id) else {
+                return false;
+            };
+            v.despawn_delay = 48000;
+            v.wander_target = Some(base);
+            v.uuid
+        };
+        let base = [
+            pos[0].floor() as i32,
+            pos[1].floor() as i32,
+            pos[2].floor() as i32,
+        ];
+        for _ in 0..2 {
+            let Some(llama_pos) = self.find_wandering_spawn_near(base, 4) else {
+                continue;
+            };
+            let _ = self.spawn_mob_with(
+                crate::mobs::Species::TraderLlama,
+                llama_pos,
+                0.0,
+                false,
+                Some("EVENT"),
+                |m| {
+                    m.leash = Some(crate::leash::Leash::to(crate::leash::LeashHolder::Entity(
+                        uuid,
+                    )));
+                },
+            );
+        }
+        true
+    }
+
+    /// `WanderingTraderSpawner.findSpawnPositionNear`: до 10 попыток в
+    /// радиусе `radius` по heightmap, проверка опоры, места и биома.
+    fn find_wandering_spawn_near(&self, base: [i32; 3], radius: i32) -> Option<[f64; 3]> {
+        for _ in 0..10 {
+            let x = base[0] + rand::random::<i32>().rem_euclid(radius * 2) - radius;
+            let z = base[2] + rand::random::<i32>().rem_euclid(radius * 2) - radius;
+            let y = self.heightmap_top(x, z);
+            if !self.wandering_spawn_ok([x, y, z]) {
+                continue;
+            }
+            return Some([f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5]);
+        }
+        None
+    }
+
+    /// `SpawnPlacementTypes.ON_GROUND` + `hasEnoughSpace` + тег биома
+    /// `#minecraft:without_wandering_trader_spawns`.
+    fn wandering_spawn_ok(&self, p: [i32; 3]) -> bool {
+        let solid = self
+            .block([p[0], p[1] - 1, p[2]])
+            .is_some_and(|s| chunkwake_world::has_flag(s, chunkwake_world::flags::SOLID));
+        if !solid || self.motion_blocking(p) || self.motion_blocking([p[0], p[1] + 1, p[2]]) {
+            return false;
+        }
+        if let Some(names) = self
+            .survival
+            .biome_tags
+            .get("minecraft:without_wandering_trader_spawns")
+            && self.biome_name_at(p).is_some_and(|b| names.contains(&b))
+        {
+            return false;
+        }
+        true
+    }
+
     pub(super) fn tick_villagers(&self) {
+        self.tick_wandering_trader_spawner();
         let loaded = std::mem::take(&mut *self.sim().villagers_loaded.lock().unwrap());
         for v in loaded {
             let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
@@ -9006,6 +9232,37 @@ fn apply_villager_nbt(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wandering_trader_spawner_waits_twenty_four_thousand_ticks() {
+        let mut st = WanderState::new();
+        let mut attempts = Vec::new();
+        for tick in 1..=120_000 {
+            if let Some(chance) = wander_check(&mut st) {
+                attempts.push((tick, chance));
+            }
+        }
+        assert_eq!(
+            attempts,
+            [
+                (24000, 25),
+                (48000, 50),
+                (72000, 75),
+                (96000, 75),
+                (120000, 75)
+            ]
+        );
+        // Успешный спавн сбрасывает шанс, как `setSpawnChance(25)`.
+        st.spawn_chance = 25;
+        let mut next = None;
+        for tick in 1..=24000 {
+            if let Some(chance) = wander_check(&mut st) {
+                next = Some((tick, chance));
+                break;
+            }
+        }
+        assert_eq!(next, Some((24000, 25)));
+    }
+
     #[test]
     fn hero_discount_matches_vanilla() {
         let mut offer = Offer {
