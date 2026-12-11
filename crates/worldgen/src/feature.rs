@@ -3551,6 +3551,9 @@ pub enum StructurePlace {
 ///
 /// Сид уже смешан с позицией: повтор в том же месте даёт то же дерево.
 /// `Ok(false)` — фича отказала (`TreeFeature` и `simple_block` так умеют).
+// Аргументы — контекст `WorldGenLevel` и границы измерения; сигнатура общая
+// для всех вызовов размещения фич.
+#[allow(clippy::too_many_arguments)]
 pub fn place_configured(
     data_dir: &Path,
     palette: &mut Palette,

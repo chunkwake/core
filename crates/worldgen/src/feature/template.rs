@@ -675,6 +675,9 @@ pub(crate) fn place_public(
 /// `integrity` ниже 1 выкидывает блок (`nextFloat() > integrity`); 1 и выше
 /// не бросают кубик. `strict` — первый блок вне мира отменяет постановку,
 /// уже записанное в уровень вызывающий не сохраняет.
+// Параметры повторяют `StructurePlaceSettings` и `/place template`; общая
+// структура не сократила бы вызовы и разошлась бы с сигнатурой ванильного API.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn place_into(
     pal: &Palette,
     template: &Template,

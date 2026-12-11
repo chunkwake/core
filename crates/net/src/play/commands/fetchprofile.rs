@@ -104,9 +104,7 @@ fn account_name(name: &str) -> bool {
 }
 
 fn player_profile(plan: &PlayPlan, target: &Target) -> Option<GameProfile> {
-    if target.game_mode.is_none() {
-        return None;
-    }
+    target.game_mode?;
     Some(local_by_id(plan, target.uuid).unwrap_or(GameProfile {
         uuid: target.uuid,
         name: target.name.clone(),

@@ -646,7 +646,8 @@ impl Structures {
         min_y: i32,
         height: i32,
     ) -> Result<Arc<Self>, String> {
-        static CACHE: Mutex<Option<(String, i32, i32, Arc<Structures>)>> = Mutex::new(None);
+        type Cache = Mutex<Option<(String, i32, i32, Arc<Structures>)>>;
+        static CACHE: Cache = Mutex::new(None);
         let key = data_dir.to_string_lossy().into_owned();
         let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((path, y, h, loaded)) = guard.as_ref()

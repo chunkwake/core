@@ -214,10 +214,9 @@ fn reset(ctx: &Context<'_>, call: &Call<'_>, area: Area) -> Outcome {
     for marker in &hits {
         if let Some(def) = defs.iter().find(|d| d.id == marker.test)
             && let Some(structure) = &def.structure
+            && let Err(error) = place_structure(ctx, structure, marker.pos, def.rotation)
         {
-            if let Err(error) = place_structure(ctx, structure, marker.pos, def.rotation) {
-                return error;
-            }
+            return error;
         }
     }
     counted("commands.test.reset.success", hits.len() as i32)

@@ -125,9 +125,8 @@ pub async fn profile_by_name(http: &reqwest::Client, name: &str) -> Result<GameP
 async fn lookup_name(http: &reqwest::Client, name: &str) -> Result<(Uuid, String), AuthError> {
     let services =
         format!("https://api.minecraftservices.com/minecraft/profile/lookup/name/{name}");
-    match name_hit(http, &services).await {
-        Ok(Some(hit)) => return Ok(hit),
-        Ok(None) | Err(_) => {}
+    if let Ok(Some(hit)) = name_hit(http, &services).await {
+        return Ok(hit);
     }
     let legacy = format!("https://api.mojang.com/users/profiles/minecraft/{name}");
     name_hit(http, &legacy)

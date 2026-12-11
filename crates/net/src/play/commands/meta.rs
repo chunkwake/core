@@ -53,7 +53,7 @@ pub(super) fn help(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         if index > 0 {
             extra.push(serde_json::json!({"text": "\n"}));
         }
-        extra.push(usage_link(line, &note));
+        extra.push(usage_link(line, note));
     }
     extra.push(serde_json::json!({"text": format!("\n{note}"), "color": "yellow"}));
     Outcome::Feedback(serde_json::json!({
@@ -104,9 +104,7 @@ fn suggest_of(line: &str) -> String {
         .or_else(|| line.find("->"))
         .unwrap_or(line.len());
     let prefix = line[..cut].trim_end();
-    if prefix.is_empty() || prefix == "/" {
-        line.to_owned()
-    } else if cut == line.len() {
+    if prefix.is_empty() || prefix == "/" || cut == line.len() {
         line.to_owned()
     } else {
         format!("{prefix} ")
@@ -166,10 +164,10 @@ fn smart_usage(
     } else if children.len() > 1 {
         let mut unique = Vec::new();
         for child in &children {
-            if let Some(usage) = smart_usage(child, level, child_optional, true) {
-                if !unique.iter().any(|seen: &String| seen == &usage) {
-                    unique.push(usage);
-                }
+            if let Some(usage) = smart_usage(child, level, child_optional, true)
+                && !unique.iter().any(|seen: &String| seen == &usage)
+            {
+                unique.push(usage);
             }
         }
         if unique.len() == 1 {

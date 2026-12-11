@@ -325,46 +325,45 @@ impl PlayPlan {
 
     /// Лодка, вагонетка, снаряд и поплавок: селектор знает их по id сущности.
     fn command_target_vehicle(&self, uuid: Uuid) -> Option<Target> {
-        let found = {
-            let boats = self.sim().boats.lock().unwrap();
-            boats.iter().find_map(|(&id, boat)| {
+        let boats = self.sim().boats.lock().unwrap();
+        boats
+            .iter()
+            .find_map(|(&id, boat)| {
                 (entity_uuid(id) == uuid || boat.uuid == uuid).then(|| {
                     let mut target = entity_ref(id, boat.pos, &boat.kind);
                     target.yaw = boat.yaw;
                     target
                 })
             })
-        }
-        .or_else(|| {
-            let carts = self.sim().minecarts.lock().unwrap();
-            carts.iter().find_map(|(&id, entry)| {
-                (entity_uuid(id) == uuid || entry.saved_uuid() == uuid).then(|| {
-                    let mut target = entity_ref(id, entry.cart.pos, entry.variant_name());
-                    target.yaw = entry.cart.yaw;
-                    target
+            .or_else(|| {
+                let carts = self.sim().minecarts.lock().unwrap();
+                carts.iter().find_map(|(&id, entry)| {
+                    (entity_uuid(id) == uuid || entry.saved_uuid() == uuid).then(|| {
+                        let mut target = entity_ref(id, entry.cart.pos, entry.variant_name());
+                        target.yaw = entry.cart.yaw;
+                        target
+                    })
                 })
             })
-        })
-        .or_else(|| {
-            let arrows = self.sim().arrows.lock().unwrap();
-            arrows.iter().find_map(|(&id, arrow)| {
-                (entity_uuid(id) == uuid).then(|| {
-                    let (yaw, pitch) = crate::arrows::rotation(arrow.vel);
-                    let mut target = entity_ref(id, arrow.pos, arrow.entity_name());
-                    target.yaw = yaw;
-                    target.pitch = pitch;
-                    target
+            .or_else(|| {
+                let arrows = self.sim().arrows.lock().unwrap();
+                arrows.iter().find_map(|(&id, arrow)| {
+                    (entity_uuid(id) == uuid).then(|| {
+                        let (yaw, pitch) = crate::arrows::rotation(arrow.vel);
+                        let mut target = entity_ref(id, arrow.pos, arrow.entity_name());
+                        target.yaw = yaw;
+                        target.pitch = pitch;
+                        target
+                    })
                 })
             })
-        })
-        .or_else(|| {
-            let fish = self.sim().fish.lock().unwrap();
-            fish.iter().find_map(|(&id, bobber)| {
-                (entity_uuid(id) == uuid || bobber.uuid == uuid)
-                    .then(|| entity_ref(id, bobber.pos, "minecraft:fishing_bobber"))
+            .or_else(|| {
+                let fish = self.sim().fish.lock().unwrap();
+                fish.iter().find_map(|(&id, bobber)| {
+                    (entity_uuid(id) == uuid || bobber.uuid == uuid)
+                        .then(|| entity_ref(id, bobber.pos, "minecraft:fishing_bobber"))
+                })
             })
-        });
-        found
     }
 
     /// UUID игрока по имени без сборки снимка мира.
@@ -1642,14 +1641,13 @@ impl PlayPlan {
     /// Ключи связей: селекторный UUID и сохранённый UUID лодки или вагонетки.
     fn link_subjects(&self, uuid: Uuid) -> Vec<Uuid> {
         let mut keys = vec![uuid];
-        if let Some(id) = self.entity_id_of(uuid) {
-            if let Some(native) = self
+        if let Some(id) = self.entity_id_of(uuid)
+            && let Some(native) = self
                 .boat_native_uuid(id)
                 .or_else(|| self.cart_native_uuid(id))
-                && native != uuid
-            {
-                keys.push(native);
-            }
+            && native != uuid
+        {
+            keys.push(native);
         }
         keys
     }

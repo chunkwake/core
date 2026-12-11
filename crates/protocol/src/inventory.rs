@@ -583,12 +583,13 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     if parts[31] {
         write_attribute_modifiers(w, &e.attribute_modifiers);
     }
-    if let (true, Some(loot)) = (parts[32], e.container_loot.as_deref()) {
-        if let Some((table, seed)) = seeded_loot(loot) {
-            w.var_int(id_of(&crate::components::CONTAINER_LOOT_COMPONENT))
-                .string(&table)
-                .i64(seed);
-        }
+    if parts[32]
+        && let Some(loot) = e.container_loot.as_deref()
+        && let Some((table, seed)) = seeded_loot(loot)
+    {
+        w.var_int(id_of(&crate::components::CONTAINER_LOOT_COMPONENT))
+            .string(&table)
+            .i64(seed);
     }
     if let Some(tail) = &e.raw_tail {
         w.buf.extend_from_slice(&tail.bytes);

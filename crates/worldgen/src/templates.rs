@@ -109,6 +109,8 @@ pub enum PlaceError {
 
 /// Ставит шаблон в `level`: угол, поворот и зеркало как у `/place template`,
 /// блочные сущности — через `place_template_nbt`. Мобы из шаблона не появляются.
+// Параметры — публичный API `/place template` (`StructurePlaceSettings`).
+#[allow(clippy::too_many_arguments)]
 pub fn place_template(
     data_dir: &Path,
     palette: &feature::Palette,
