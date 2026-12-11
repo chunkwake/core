@@ -16554,6 +16554,7 @@ impl PlayPlan {
             fire,
             water_shield,
             None,
+            None,
             true,
             None,
             None,
@@ -16578,6 +16579,7 @@ impl PlayPlan {
             fire,
             water_shield,
             None,
+            None,
             true,
             Some(Cause::BadRespawnPoint),
             None,
@@ -16595,6 +16597,25 @@ impl PlayPlan {
             false,
             None,
             Some(species),
+            None,
+            true,
+            None,
+            None,
+            None,
+        );
+    }
+
+    /// `Creeper.explodeCreeper`: взрыв приписан криперу (UUID в источнике
+    /// урона); `powered` разрешает головы из `charged_creeper/*`.
+    pub(super) fn explode_creeper(&self, center: [f64; 3], power: f32, uuid: u128, powered: bool) {
+        self.explode_full(
+            center,
+            power,
+            false,
+            false,
+            None,
+            Some("minecraft:creeper"),
+            Some((uuid, powered)),
             true,
             None,
             None,
@@ -16612,6 +16633,7 @@ impl PlayPlan {
             true,
             None,
             Some("minecraft:fireball"),
+            None,
             true,
             None,
             None,
@@ -16703,6 +16725,9 @@ impl PlayPlan {
         fire: bool,
         water_shield: Option<[i32; 3]>,
         mob: Option<&'static str>,
+        // Заряженный крипер-источник: UUID для зачёта убийства и признак
+        // `powered` для голов и облака эффектов.
+        creeper: Option<(u128, bool)>,
         break_blocks: bool,
         cause: Option<Cause>,
         selected: Option<&[[i32; 3]]>,
@@ -16730,7 +16755,7 @@ impl PlayPlan {
         if keep_blocks {
             blocks.clear();
         }
-        self.damage_tnt_targets(center, power, cause);
+        self.damage_tnt_targets(center, power, cause, creeper);
         let fire_at: Vec<[i32; 3]> = if fire { blocks.clone() } else { Vec::new() };
         for block in blocks {
             let Some(state) = self.block(block) else {
@@ -16846,9 +16871,16 @@ impl PlayPlan {
 
     /// Урон взрыва. Тип `explosion` и `player_explosion` масштабируется
     /// сложностью всегда (`scaling: always`); `mob` — вид-источник.
-    fn damage_tnt_targets(&self, center: [f64; 3], power: f32, cause: Cause) {
+    fn damage_tnt_targets(
+        &self,
+        center: [f64; 3],
+        power: f32,
+        cause: Cause,
+        creeper: Option<(u128, bool)>,
+    ) {
         let difficulty = self.difficulty();
         let reach = power as f64 * 2.0;
+        let attacker = creeper.map(|(uuid, _)| uuid);
         // Взрыв задевает только игроков своего измерения.
         let dim = self.active_dim();
         let players: Vec<_> = self
@@ -16884,6 +16916,9 @@ impl PlayPlan {
         }
         let mut mobs = self.sim().mobs.lock().unwrap();
         let mut damaged = Vec::new();
+        // `Creeper.droppedSkulls`: за один взрыв голова достаётся только
+        // первому убитому виду из `charged_creeper/*`.
+        let mut skull_dropped = false;
         for (&id, entry) in mobs.iter_mut() {
             let mpos = entry.mob.pos;
             let dist = center
@@ -16896,15 +16931,24 @@ impl PlayPlan {
                 continue;
             }
             let damage = crate::tnt::damage(dist, self.explosion_exposure(center, mpos), power);
-            if damage > 0.0
-                && crate::mobs::hurt(
-                    &mut entry.mob,
-                    damage,
-                    crate::mobs::Source::at(center, None),
-                    0.4,
-                )
-                .is_some()
-            {
+            if damage <= 0.0 {
+                continue;
+            }
+            let hit = crate::mobs::hurt(
+                &mut entry.mob,
+                damage,
+                crate::mobs::Source::at(center, attacker),
+                0.4,
+            );
+            if let Some(died) = hit {
+                if died
+                    && creeper.is_some_and(|(_, powered)| powered)
+                    && !skull_dropped
+                    && crate::mobs::charged_creeper_head(entry.mob.species).is_some()
+                {
+                    entry.charged_creeper_kill = true;
+                    skull_dropped = true;
+                }
                 damaged.push(mpos);
                 self.hub
                     .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));

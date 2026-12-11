@@ -5429,6 +5429,28 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     false
 }
 
+/// `Creeper.causeFallDamage`: падение набухает крипера на `(int)(fall * 1.5)`
+/// тиков, но не выше `maxSwell - 5`.
+pub fn creeper_fall_swell(m: &mut Mob, fall: f64) {
+    if m.species != Species::Creeper || fall <= 0.0 {
+        return;
+    }
+    m.swell = (m.swell + (fall * 1.5) as i32).min(m.max_swell - 5);
+}
+
+/// `charged_creeper/*` loot table: голова, которую выбивает заряженный
+/// крипер из убитой сущности (только первый труп на взрыв).
+pub fn charged_creeper_head(species: Species) -> Option<&'static str> {
+    match species {
+        Species::Creeper => Some("minecraft:creeper_head"),
+        Species::Zombie => Some("minecraft:zombie_head"),
+        Species::Skeleton => Some("minecraft:skeleton_skull"),
+        Species::WitherSkeleton => Some("minecraft:wither_skeleton_skull"),
+        Species::Piglin => Some("minecraft:piglin_head"),
+        _ => None,
+    }
+}
+
 /// `Creeper.tick` до `super.tick`: набухание и взрыв. `true` — взорвался.
 fn creeper_tick(m: &mut Mob) -> bool {
     if m.ignited {
@@ -9106,6 +9128,49 @@ mod tests {
         c.swell = 29;
         assert!(creeper_tick(&mut c));
         assert_eq!(c.out, vec![Out::Explode(6.0)]);
+    }
+
+    /// `Creeper.causeFallDamage`: `swell += (int)(fall * 1.5)`, но не выше
+    /// `maxSwell - 5`; не-криперы от падения не набухают.
+    #[test]
+    fn creeper_swells_from_fall_damage() {
+        let mut c = Mob::new(Species::Creeper, [0.5, 64.0, 0.5], 1);
+        creeper_fall_swell(&mut c, 10.0);
+        assert_eq!(c.swell, 15);
+        creeper_fall_swell(&mut c, 20.0);
+        assert_eq!(c.swell, 25, "cap is maxSwell - 5");
+        creeper_fall_swell(&mut c, 0.0);
+        assert_eq!(c.swell, 25);
+        let mut z = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+        creeper_fall_swell(&mut z, 10.0);
+        assert_eq!(z.swell, 0);
+    }
+
+    /// `charged_creeper/*`: головы только у этих пяти видов.
+    #[test]
+    fn charged_creeper_heads_match_loot_tables() {
+        assert_eq!(
+            charged_creeper_head(Species::Creeper),
+            Some("minecraft:creeper_head")
+        );
+        assert_eq!(
+            charged_creeper_head(Species::Zombie),
+            Some("minecraft:zombie_head")
+        );
+        assert_eq!(
+            charged_creeper_head(Species::Skeleton),
+            Some("minecraft:skeleton_skull")
+        );
+        assert_eq!(
+            charged_creeper_head(Species::WitherSkeleton),
+            Some("minecraft:wither_skeleton_skull")
+        );
+        assert_eq!(
+            charged_creeper_head(Species::Piglin),
+            Some("minecraft:piglin_head")
+        );
+        assert_eq!(charged_creeper_head(Species::Husk), None);
+        assert_eq!(charged_creeper_head(Species::Cow), None);
     }
 
     /// `RangedBowAttackGoal`: натяжение 20 тиков, затем пауза 40 (20 на сложной).

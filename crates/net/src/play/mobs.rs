@@ -161,6 +161,9 @@ pub(super) struct MobEntry {
     /// Тип урона добивающего удара (`minecraft:arrow`, `minecraft:trident`, ...).
     killer_damage: Option<&'static str>,
     killer: Option<(Uuid, i32)>,
+    /// Убит взрывом заряженного крипера: при дропе `charged_creeper/*`
+    /// выдаётся голова вида.
+    pub(super) charged_creeper_kill: bool,
     pub(super) environment: crate::environment::State,
     /// Транспорт моба (лодка): позицию и поворот задаёт он (`rideTick`).
     pub(super) vehicle: Option<i32>,
@@ -721,6 +724,7 @@ impl MobEntry {
             ambient: 80 + rand::random::<i32>().rem_euclid(120),
             killer: None,
             killer_damage: None,
+            charged_creeper_kill: false,
             environment: Default::default(),
             vehicle: None,
             fall: 0.0,
@@ -2682,7 +2686,15 @@ impl PlayPlan {
                                     _ => None,
                                 });
                                 if let Some(power) = blast {
-                                    blasts.push((id, e.mob.pos, power, species.name()));
+                                    blasts.push((
+                                        id,
+                                        e.mob.uuid,
+                                        e.mob.powered,
+                                        e.mob.effects.clone(),
+                                        e.mob.pos,
+                                        power,
+                                        species.name(),
+                                    ));
                                     e.mob.out.clear();
                                     continue;
                                 }
@@ -2735,6 +2747,7 @@ impl PlayPlan {
                             if view.water || view.lava {
                                 e.fall = 0.0;
                             } else if let Some(fall) = landed_fall {
+                                mb::creeper_fall_swell(&mut e.mob, fall);
                                 let damage = mb::fall_damage(
                                     fall,
                                     mb::safe_fall_distance(species.safe_fall(), jump_boost),
@@ -3449,8 +3462,13 @@ impl PlayPlan {
                 }
             }
             self.hub.remove_tracked(&ids);
-            for (_, pos, power, kind) in blasts {
-                self.explode_mob(pos, power, kind);
+            for (_, uuid, powered, effects, pos, power, kind) in blasts {
+                if kind == "minecraft:creeper" {
+                    self.explode_creeper(pos, power, uuid, powered);
+                } else {
+                    self.explode_mob(pos, power, kind);
+                }
+                self.spawn_creeper_cloud(pos, effects);
             }
         }
         self.apply_mob_outs(outs);
@@ -4773,6 +4791,15 @@ impl PlayPlan {
             && let Some(armor) = m.body_armor
         {
             drops.push(armor);
+        }
+        // `Creeper.killedEntity`: заряженный крипер выбивает голову первого
+        // убитого вида из `charged_creeper/*`, если включён `mob_drops`.
+        if e.charged_creeper_kill
+            && self.vars.flag("mob_drops")
+            && let Some(head) = mb::charged_creeper_head(m.species)
+            && let Some(item) = self.item_id(head)
+        {
+            drops.push(Stack::new(item, 1));
         }
         // `EntityDeathEvent`: плагин меняет дроп и опыт.
         if let Some(reply) = self.sync_event(Event::MobDeath, || {

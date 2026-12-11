@@ -35,6 +35,12 @@ const META_PARTICLE: u8 = 10;
 const DRAGON_RADIUS: f32 = 5.0;
 const DRAGON_DURATION: i32 = 200;
 const DRAGON_WAIT: i32 = 10;
+/// `Creeper.spawnLingeringCloud`: радиус 2.5, `radiusOnUse` -0.5,
+/// `waitTime` 10, `duration` 300, `potionDurationScale` 0.25.
+const CREEPER_RADIUS: f32 = 2.5;
+const CREEPER_DURATION: i32 = 300;
+const CREEPER_WAIT: i32 = 10;
+const CREEPER_DURATION_SCALE: f32 = 0.25;
 
 #[derive(Clone, Debug)]
 pub(super) struct Cloud {
@@ -121,6 +127,31 @@ impl Cloud {
         }
     }
 
+    /// `Creeper.spawnLingeringCloud`: облако из активных эффектов крипера.
+    fn creeper(pos: [f64; 3], effects: Vec<survival::Effect>) -> Self {
+        Self {
+            pos,
+            effects: effects
+                .into_iter()
+                .map(|mut effect| {
+                    effect.duration = scaled_duration(effect.duration, CREEPER_DURATION_SCALE);
+                    effect
+                })
+                .collect(),
+            radius: CREEPER_RADIUS,
+            radius_per_tick: -CREEPER_RADIUS / CREEPER_DURATION as f32,
+            duration: CREEPER_DURATION,
+            wait: CREEPER_WAIT,
+            reapply: REAPPLY,
+            radius_on_use: RADIUS_ON_USE,
+            duration_on_use: 0,
+            age: 0,
+            victims: HashMap::new(),
+            owner_dragon: false,
+            particle: None,
+        }
+    }
+
     /// `AreaEffectCloud.isAlive`/`isWaiting` для флакона.
     fn alive(&self) -> bool {
         self.duration == -1 || self.age < self.wait.saturating_add(self.duration)
@@ -159,6 +190,16 @@ impl PlayPlan {
         }
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         self.spawn_cloud(id, Cloud::lingering(pos, effects));
+    }
+
+    /// `Creeper.spawnLingeringCloud`: при наличии активных эффектов крипер
+    /// оставляет в точке взрыва облако с их копиями.
+    pub(super) fn spawn_creeper_cloud(&self, pos: [f64; 3], effects: Vec<survival::Effect>) {
+        if effects.is_empty() {
+            return;
+        }
+        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        self.spawn_cloud(id, Cloud::creeper(pos, effects));
     }
 
     /// `DragonSittingFlamingPhase`: облако дыхания дракона на земле.
@@ -584,5 +625,23 @@ mod tests {
         assert_eq!(scaled_duration(1, 0.5), 1);
         assert_eq!(scaled_duration(-1, 0.5), -1);
         assert_eq!(scaled_duration(600, 1.0), 600);
+    }
+
+    /// `Creeper.spawnLingeringCloud`: 2.5/300/10, радиус убывает на -0.5 за
+    /// использование, длительности эффектов урезаны вчетверо.
+    #[test]
+    fn creeper_cloud_matches_vanilla() {
+        let mut effect = survival::Effect::plain(7, 1, 200);
+        effect.ambient = true;
+        let cloud = Cloud::creeper([0.0, 64.0, 0.0], vec![effect]);
+        assert_eq!((cloud.radius, cloud.duration, cloud.wait), (2.5, 300, 10));
+        assert!((cloud.radius_per_tick + 2.5 / 300.0).abs() < 1e-6);
+        assert_eq!(cloud.radius_on_use, -0.5);
+        assert_eq!(cloud.reapply, REAPPLY);
+        assert_eq!(cloud.effects.len(), 1);
+        assert_eq!(cloud.effects[0].duration, 50);
+        assert_eq!(cloud.effects[0].amplifier, 1);
+        assert!(cloud.effects[0].ambient);
+        assert!(cloud.alive());
     }
 }
