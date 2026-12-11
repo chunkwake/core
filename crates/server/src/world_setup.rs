@@ -1250,6 +1250,8 @@ fn survival_data(
         c::INSTRUMENT_COMPONENT.store(component("minecraft:instrument")?, order);
         c::ATTRIBUTE_MODIFIERS_COMPONENT.store(component("minecraft:attribute_modifiers")?, order);
         c::CONTAINER_LOOT_COMPONENT.store(component("minecraft:container_loot")?, order);
+        c::OMINOUS_BOTTLE_AMPLIFIER_COMPONENT
+            .store(component("minecraft:ominous_bottle_amplifier")?, order);
         c::set_attribute_names(
             chunkwake_data::registries::builtin_entries_of(builtin, "attribute").map_err(s)?,
         );

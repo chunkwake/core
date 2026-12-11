@@ -106,6 +106,9 @@ pub struct Extra {
     pub custom_model_data: Option<i32>,
     /// `minecraft:unbreakable`: unit-компонент, важно только присутствие.
     pub unbreakable: bool,
+    /// `minecraft:ominous_bottle_amplifier`: уровень Bad Omen, 0..=4.
+    /// `None` — компонента нет; `Some(0)` — ванильный минимум.
+    pub ominous_amplifier: Option<i32>,
 }
 
 /// ID `minecraft:dyed_color` в реестре компонентов; -1 — неизвестен.
@@ -244,6 +247,7 @@ impl Extra {
             && self.instrument.is_none()
             && self.custom_model_data.is_none()
             && !self.unbreakable
+            && self.ominous_amplifier.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {
@@ -363,6 +367,8 @@ pub static INSTRUMENT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static ATTRIBUTE_MODIFIERS_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:container_loot`.
 pub static CONTAINER_LOOT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+/// `minecraft:ominous_bottle_amplifier`: VarInt 0..=4.
+pub static OMINOUS_BOTTLE_AMPLIFIER_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 static ATTRIBUTE_NAMES: OnceLock<Vec<String>> = OnceLock::new();
 
 /// Имена атрибутов по сетевому id. Повторный вызов после первого игнорируется.

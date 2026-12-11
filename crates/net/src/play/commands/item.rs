@@ -350,6 +350,17 @@ fn apply_one(
             extra.repair_cost = n.max(0.0) as i32;
             true
         }
+        "ominous_bottle_amplifier" => {
+            let Some(n) = snbt::number(&value) else {
+                return false;
+            };
+            let n = n as i32;
+            if !(0..=4).contains(&n) {
+                return false;
+            }
+            extra.ominous_amplifier = Some(n);
+            true
+        }
         "item_model" | "tooltip_style" | "instrument" => {
             let Some(name) = value.as_str() else {
                 return false;

@@ -202,6 +202,7 @@ fn apply_stack(
         "set_loot_table" => apply_loot_table(&mut stack, modifier)?,
         "set_random_dyes" => apply_random_dyes(&mut stack, modifier, scene)?,
         "set_random_potion" => apply_random_potion(&mut stack, modifier, roots, scene)?,
+        "set_ominous_bottle_amplifier" => apply_ominous_amplifier(&mut stack, modifier, scene)?,
         "set_enchantments" => {
             let listed = enchantments(modifier)?;
             let mut extra = extra_of(stack);
@@ -491,6 +492,9 @@ fn validate(
         }
         "set_random_potion" => {
             potion_options(field(value, "options")?, roots)?;
+        }
+        "set_ominous_bottle_amplifier" => {
+            loot_eval::check_number(field(value, "amplifier")?).map_err(lift)?;
         }
         "set_enchantments" => {
             enchantments(value)?;
@@ -938,6 +942,7 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         "unbreakable" => extra.unbreakable = false,
         "enchantment_glint_override" => extra.glint_override = None,
         "repair_cost" => extra.repair_cost = 0,
+        "ominous_bottle_amplifier" => extra.ominous_amplifier = None,
         "rarity" => extra.rarity = None,
         "dyed_color" => extra.dyed_color = None,
         "item_model" => extra.item_model = None,
@@ -1778,6 +1783,18 @@ fn potion_tag(
     Ok(values)
 }
 
+fn apply_ominous_amplifier(
+    stack: &mut Stack,
+    modifier: &Value,
+    scene: &mut Scene<'_>,
+) -> Result<(), ModifierError> {
+    let amp = number_int(scene, field(modifier, "amplifier")?)?.clamp(0, 4);
+    let mut extra = extra_of(*stack);
+    extra.ominous_amplifier = Some(amp);
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
 fn lore_lines(value: &Value) -> Result<Vec<String>, ModifierError> {
     let lines = field(value, "lore")?
         .as_array()
@@ -1949,6 +1966,28 @@ mod tests {
         )
         .unwrap();
         assert!(components::get(again.extra).dyed_color.is_some());
+    }
+
+    #[test]
+    fn ominous_amplifier_clamps_to_the_bottle_range() {
+        let zero = run(
+            Some(Stack::new(1, 1)),
+            json!({"type": "minecraft:set_ominous_bottle_amplifier", "amplifier": 0}),
+        )
+        .unwrap();
+        assert_eq!(components::get(zero.extra).ominous_amplifier, Some(0));
+        let high = run(
+            Some(Stack::new(1, 1)),
+            json!({"type": "minecraft:set_ominous_bottle_amplifier", "amplifier": 9}),
+        )
+        .unwrap();
+        assert_eq!(components::get(high.extra).ominous_amplifier, Some(4));
+        let low = run(
+            Some(Stack::new(1, 1)),
+            json!({"type": "minecraft:set_ominous_bottle_amplifier", "amplifier": -3}),
+        )
+        .unwrap();
+        assert_eq!(components::get(low.extra).ominous_amplifier, Some(0));
     }
 
     #[test]

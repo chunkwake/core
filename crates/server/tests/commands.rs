@@ -3250,6 +3250,41 @@ fn item_modifier_dyes_leather_and_picks_a_potion() {
 }
 
 #[test]
+fn item_modifier_sets_ominous_amplifier() {
+    let Some((plan, _dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    let ada = chunkwake_net::Uuid::from_u128(153);
+    plan.present_player(ada, "Ada");
+    let given = run(
+        &plan,
+        "give Ada minecraft:ominous_bottle[ominous_bottle_amplifier=2]",
+    );
+    assert!(given.contains("commands.give.success"), "{given}");
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(
+        state.contains("\"ominous_bottle_amplifier\":2")
+            || state.contains("\"ominous_bottle_amplifier\": 2"),
+        "{state}"
+    );
+    let raised = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_ominous_bottle_amplifier",amplifier:3}"#,
+    );
+    assert!(
+        raised.contains("commands.item.entity.modify.success.single"),
+        "{raised}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(
+        state.contains("\"ominous_bottle_amplifier\":3")
+            || state.contains("\"ominous_bottle_amplifier\": 3"),
+        "{state}"
+    );
+}
+
+#[test]
 fn loot_command_context_gates_commands_and_item_functions() {
     let Some((plan, dir)) = world_at() else {
         eprintln!("нет данных мира: сквозные тесты команд пропущены");

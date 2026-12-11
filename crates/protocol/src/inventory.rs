@@ -379,6 +379,8 @@ fn write_patch(w: &mut Writer, s: &Stack) {
             .as_deref()
             .is_some_and(|loot| seeded_loot(loot).is_some())
             && id_of(&crate::components::CONTAINER_LOOT_COMPONENT) >= 0,
+        e.ominous_amplifier.is_some()
+            && id_of(&crate::components::OMINOUS_BOTTLE_AMPLIFIER_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -591,6 +593,12 @@ fn write_patch(w: &mut Writer, s: &Stack) {
             .string(&table)
             .i64(seed);
     }
+    if let (true, Some(amp)) = (parts[33], e.ominous_amplifier) {
+        w.var_int(id_of(
+            &crate::components::OMINOUS_BOTTLE_AMPLIFIER_COMPONENT,
+        ))
+        .var_int(amp.clamp(0, 4));
+    }
     if let Some(tail) = &e.raw_tail {
         w.buf.extend_from_slice(&tail.bytes);
     }
@@ -788,6 +796,8 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             e.custom_name = Some(crate::text::read_component(r)?.to_string());
         } else if t == id_of(&crate::components::REPAIR_COST_COMPONENT) {
             e.repair_cost = r.var_int()?.max(0);
+        } else if t == id_of(&crate::components::OMINOUS_BOTTLE_AMPLIFIER_COMPONENT) {
+            e.ominous_amplifier = Some(r.var_int()?.clamp(0, 4));
         } else if t == id_of(&crate::components::MAP_ID_COMPONENT) {
             e.map_id = Some(r.var_int()?);
         } else if t == id_of(&crate::components::MAP_POST_PROCESSING_COMPONENT) {
@@ -1164,6 +1174,10 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
             && let Ok(cost) = body.var_int()
         {
             e.repair_cost = cost.max(0);
+        } else if kind == id_of(&crate::components::OMINOUS_BOTTLE_AMPLIFIER_COMPONENT)
+            && let Ok(amp) = body.var_int()
+        {
+            e.ominous_amplifier = Some(amp.clamp(0, 4));
         } else if kind == id_of(&crate::components::MAP_ID_COMPONENT)
             && let Ok(id) = body.var_int()
         {
@@ -1843,6 +1857,22 @@ mod tests {
         let stack = Stack {
             extra: crate::components::intern(crate::components::Extra {
                 repair_cost: 7,
+                ..Default::default()
+            }),
+            ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+    }
+
+    #[test]
+    fn ominous_amplifier_roundtrips_including_zero() {
+        use std::sync::atomic::Ordering;
+        crate::components::OMINOUS_BOTTLE_AMPLIFIER_COMPONENT.store(140, Ordering::Relaxed);
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                ominous_amplifier: Some(0),
                 ..Default::default()
             }),
             ..Stack::new(10, 1)
