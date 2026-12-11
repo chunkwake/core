@@ -203,6 +203,7 @@ fn apply_stack(
         "set_random_dyes" => apply_random_dyes(&mut stack, modifier, scene)?,
         "set_random_potion" => apply_random_potion(&mut stack, modifier, roots, scene)?,
         "set_ominous_bottle_amplifier" => apply_ominous_amplifier(&mut stack, modifier, scene)?,
+        "copy_components" => apply_copy_components(&mut stack, modifier, scene)?,
         "set_enchantments" => {
             let listed = enchantments(modifier)?;
             let mut extra = extra_of(stack);
@@ -496,6 +497,7 @@ fn validate(
         "set_ominous_bottle_amplifier" => {
             loot_eval::check_number(field(value, "amplifier")?).map_err(lift)?;
         }
+        "copy_components" => check_copy_components(value)?,
         "set_enchantments" => {
             enchantments(value)?;
         }
@@ -1783,6 +1785,138 @@ fn potion_tag(
     Ok(values)
 }
 
+fn apply_copy_components(
+    stack: &mut Stack,
+    modifier: &Value,
+    scene: &mut Scene<'_>,
+) -> Result<(), ModifierError> {
+    check_copy_components(modifier)?;
+    if !scene.block_entity_param {
+        return Err(ModifierError::Message("missing block entity".into()));
+    }
+    let Some(nbt) = scene.block_nbt.as_ref() else {
+        return Ok(());
+    };
+    let include = component_list(modifier.get("include"))?;
+    let exclude = component_list(modifier.get("exclude"))?.unwrap_or_default();
+    let want = |key: &str| {
+        if exclude.iter().any(|name| name == key) {
+            return false;
+        }
+        include
+            .as_ref()
+            .is_none_or(|list| list.iter().any(|name| name == key))
+    };
+    let mut extra = extra_of(*stack);
+    if want("minecraft:custom_name")
+        && let Some(tag) = nbt.get("CustomName")
+    {
+        extra.custom_name = Some(tag_to_json(tag).to_string());
+    }
+    let stored = nbt.get("components").and_then(Tag::as_compound);
+    if want("minecraft:item_name")
+        && let Some(tag) = stored.and_then(|c| c.get("minecraft:item_name"))
+    {
+        extra.item_name = Some(tag_to_json(tag).to_string());
+    }
+    if want("minecraft:tooltip_display")
+        && let Some(display) = stored
+            .and_then(|c| c.get("minecraft:tooltip_display"))
+            .and_then(Tag::as_compound)
+    {
+        extra.hide_tooltip = display
+            .get("hide_tooltip")
+            .and_then(Tag::as_i64)
+            .is_some_and(|v| v != 0);
+    }
+    if want("minecraft:rarity")
+        && let Some(name) = stored
+            .and_then(|c| c.get("minecraft:rarity"))
+            .and_then(Tag::as_str)
+    {
+        extra.rarity = components::RARITY_NAMES
+            .iter()
+            .position(|&n| n == name)
+            .map(|i| i as u8);
+    }
+    if want("minecraft:banner_patterns")
+        && let Some(tag) = nbt.get("patterns")
+    {
+        extra.banner_patterns = crate::stack_nbt::banner_layers_from_tag(tag);
+    }
+    if want("minecraft:container") && nbt.get("Items").is_some() {
+        extra.container = container_from_block(nbt, scene);
+    }
+    if want("minecraft:lock")
+        && let Some(tag) = nbt.get("lock")
+    {
+        extra.lock = Some(snbt::format_tag(tag));
+    }
+    if want("minecraft:container_loot")
+        && let Some(table) = nbt.get("LootTable").and_then(Tag::as_str)
+    {
+        let mut loot = chunkwake_world::nbt::Compound::from([(
+            "loot_table".into(),
+            Tag::String(table.to_owned()),
+        )]);
+        if let Some(seed) = nbt.get("LootTableSeed").and_then(Tag::as_i64)
+            && seed != 0
+        {
+            loot.insert("seed".into(), Tag::Long(seed));
+        }
+        extra.container_loot = Some(snbt::format_tag(&Tag::Compound(loot)));
+    }
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_copy_components(value: &Value) -> Result<(), ModifierError> {
+    let source = field(value, "source")?
+        .as_str()
+        .ok_or(ModifierError::Syntax)?;
+    let source = source.strip_prefix("minecraft:").unwrap_or(source);
+    if source != "block_entity" {
+        return Err(ModifierError::Message(format!(
+            "unsupported copy source {source}"
+        )));
+    }
+    component_list(value.get("include"))?;
+    component_list(value.get("exclude"))?;
+    Ok(())
+}
+
+fn component_list(value: Option<&Value>) -> Result<Option<Vec<String>>, ModifierError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let list = value.as_array().ok_or(ModifierError::Syntax)?;
+    let mut names = Vec::new();
+    for entry in list {
+        let name = entry.as_str().ok_or(ModifierError::Syntax)?;
+        names.push(args::resource_name(name));
+    }
+    Ok(Some(names))
+}
+
+fn container_from_block(nbt: &chunkwake_world::nbt::Compound, scene: &Scene<'_>) -> Vec<Slot> {
+    let mut slots = vec![None; 27];
+    let Some(list) = nbt.get("Items").and_then(Tag::as_list) else {
+        return slots;
+    };
+    let item_id = |name: &str| scene.plan.and_then(|plan| plan.item_id(name));
+    for entry in list {
+        let Some(item) = entry.as_compound() else {
+            continue;
+        };
+        let slot = item.get("Slot").and_then(Tag::as_i64).unwrap_or(-1);
+        if !(0..27).contains(&slot) {
+            continue;
+        }
+        slots[slot as usize] = crate::stack_nbt::from_nbt(item, item_id);
+    }
+    slots
+}
+
 fn apply_ominous_amplifier(
     stack: &mut Stack,
     modifier: &Value,
@@ -1988,6 +2122,48 @@ mod tests {
         )
         .unwrap();
         assert_eq!(components::get(low.extra).ominous_amplifier, Some(0));
+    }
+
+    #[test]
+    fn copy_components_takes_the_block_name() {
+        use chunkwake_world::nbt::{Compound, Tag};
+        let mut nbt = Compound::new();
+        nbt.insert("CustomName".into(), Tag::String("Bin".into()));
+        let mut scene = Scene::bare();
+        scene.block_entity_param = true;
+        scene.block_nbt = Some(nbt);
+        let modifier = json!({
+            "type": "minecraft:copy_components",
+            "source": "block_entity",
+            "include": ["minecraft:custom_name"]
+        });
+        let named = apply(
+            Some(Stack::new(1, 1)),
+            &modifier,
+            &HashMap::new(),
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        let text = components::get(named.extra)
+            .custom_name
+            .clone()
+            .expect("имя");
+        assert!(text.contains("Bin"), "{text}");
+        let missing = apply(
+            Some(Stack::new(1, 1)),
+            &modifier,
+            &HashMap::new(),
+            &name,
+            &[],
+            &mut Scene::bare(),
+        );
+        match missing {
+            Err(ModifierError::Message(text)) => assert!(text.contains("missing"), "{text}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

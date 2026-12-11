@@ -3682,6 +3682,35 @@ fn loot_sources_cover_tables_kills_mining_and_fishing() {
 }
 
 #[test]
+fn loot_mine_copies_a_chest_name() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    let ada = chunkwake_net::Uuid::from_u128(154);
+    plan.present_player(ada, "Ada");
+    assert!(
+        run(&plan, &format!("setblock 12 {y} 12 minecraft:chest"))
+            .contains("commands.setblock.success")
+    );
+    assert!(
+        run(
+            &plan,
+            &format!(r#"data merge block 12 {y} 12 {{CustomName:"Bin"}}"#),
+        )
+        .contains("commands.data.block.modified")
+    );
+    let mined = run(&plan, &format!("loot give Ada mine 12 {y} 12"));
+    assert!(mined.contains("commands.loot.give.single"), "{mined}");
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("Bin"), "{state}");
+    assert!(run(&plan, "give Ada minecraft:stone").contains("commands.give.success"));
+    let copied = run(
+        &plan,
+        r#"item modify entity Ada hotbar.1 {type:"minecraft:copy_components",source:"block_entity",include:["minecraft:custom_name"]}"#,
+    );
+    assert!(copied.contains("missing block entity"), "{copied}");
+}
+
+#[test]
 fn loot_replace_entity_puts_the_roll_in_a_player_slot() {
     let plan = world!();
     let uuid = chunkwake_net::Uuid::from_u128(97);
