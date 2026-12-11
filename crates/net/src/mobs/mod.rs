@@ -371,6 +371,37 @@ pub fn goat_inherit_screaming(
     parent || next_double() < 0.02
 }
 
+/// `Llama.getBreedOffspring`: сила — `nextInt(max(сил родителей)) + 1`,
+/// плюс единица с шансом 3 %; вариант — случайно от одного из родителей.
+pub fn llama_inherit_with(
+    child: &mut Mob,
+    mother: (u8, u8),
+    father: (u8, u8),
+    mut next_int: impl FnMut(u32) -> u32,
+    mut next_float: impl FnMut() -> f32,
+    mut next_bool: impl FnMut() -> bool,
+) {
+    let max = u32::from(mother.0.max(father.0)).max(1);
+    let mut strength = next_int(max) as i32 + 1;
+    if next_float() < 0.03 {
+        strength += 1;
+    }
+    child.llama_strength = strength.clamp(1, 5) as u8;
+    child.llama_variant = if next_bool() { mother.1 } else { father.1 }.min(3);
+}
+
+/// [`llama_inherit_with`] на `rand::random`.
+pub fn llama_inherit(child: &mut Mob, mother: (u8, u8), father: (u8, u8)) {
+    llama_inherit_with(
+        child,
+        mother,
+        father,
+        |n| rand::random::<u32>() % n,
+        rand::random::<f32>,
+        rand::random::<bool>,
+    );
+}
+
 /// `Panda.setGeneFromParents`: 50/50 от каждого родителя, затем 1/32 на
 /// случайную замену главного и скрытого гена. `next_int` — `RandomSource`.
 pub fn panda_inherit_genes_with(
@@ -6291,6 +6322,23 @@ mod tests {
         assert!(goat_inherit_screaming(true, false, || true, || 0.5));
         assert!(!goat_inherit_screaming(false, false, || true, || 0.5));
         assert!(goat_inherit_screaming(false, false, || true, || 0.01));
+    }
+
+    /// `Llama.getBreedOffspring`: `nextInt(max(сил)) + 1`, +1 с шансом 3 %,
+    /// вариант от случайного родителя (не выше 3).
+    #[test]
+    fn llama_breed_offspring_inherits_strength_and_variant() {
+        let mut child = Mob::new(Species::Llama, [0.5, 64.0, 0.5], 1);
+        llama_inherit_with(&mut child, (2, 1), (4, 2), |_| 0, || 0.5, || true);
+        assert_eq!((child.llama_strength, child.llama_variant), (1, 1));
+
+        llama_inherit_with(&mut child, (2, 1), (4, 2), |_| 3, || 0.01, || false);
+        assert_eq!((child.llama_strength, child.llama_variant), (5, 2));
+
+        // `setStrength` зажимает силу в 1..=5.
+        llama_inherit_with(&mut child, (5, 0), (5, 4), |_| 4, || 0.0, || false);
+        assert_eq!(child.llama_strength, 5);
+        assert_eq!(child.llama_variant, 3);
     }
 
     #[test]

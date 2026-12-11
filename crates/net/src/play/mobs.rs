@@ -9159,6 +9159,17 @@ impl PlayPlan {
             } else {
                 None
             };
+            // `Llama.getBreedOffspring`: сила/вариант от родителей.
+            let llama_genes = if matches!(species, Species::Llama | Species::TraderLlama) {
+                let mobs = self.sim().mobs.lock().unwrap();
+                let get = |id: i32| {
+                    mobs.get(&id)
+                        .map(|e| (e.mob.llama_strength, e.mob.llama_variant))
+                };
+                Some((get(mother), get(father)))
+            } else {
+                None
+            };
             let Some(child) = self.spawn_mob(species, pos, 0.0, true, Some("BREEDING")) else {
                 continue;
             };
@@ -9173,6 +9184,11 @@ impl PlayPlan {
                 if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
                     e.mob.goat_screaming = scream;
                 }
+            }
+            if let Some((Some(m), Some(f))) = llama_genes
+                && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child)
+            {
+                mb::llama_inherit(&mut e.mob, m, f);
             }
             let mut xp = 1 + (rand::random::<u32>() % 7) as i32;
             let reply = self.sync_event(Event::Breed, || format!("{child} {mother} {father} {xp}"));
