@@ -438,6 +438,11 @@ pub enum Goal {
     TurtleLayEgg { time: i32, cooldown: i32 },
     /// `Turtle.TurtleGoToWaterGoal`: детёныш/не несущая яйцо черепаха идёт к воде.
     TurtleGoWater { target: Option<[i32; 3]> },
+    /// `Turtle.TurtleGoHomeGoal`: возвращение к `home_pos`.
+    TurtleGoHome {
+        target: Option<[i32; 3]>,
+        tries: i32,
+    },
     /// `LeapAtTargetGoal`.
     Leap { y: f64, target: Option<u128> },
     /// `CubeMobFloatGoal`: всплывать прыжками.
@@ -649,7 +654,8 @@ impl Goal {
             | Goal::FrogTongue { .. }
             | Goal::SnifferDig { .. }
             | Goal::TurtleLayEgg { .. }
-            | Goal::TurtleGoWater { .. } => MOVE | LOOK,
+            | Goal::TurtleGoWater { .. }
+            | Goal::TurtleGoHome { .. } => MOVE | LOOK,
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) | Goal::LlamaSpit { .. } => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
             Goal::RestrictSun | Goal::PandaSneeze => 0,
@@ -1871,6 +1877,30 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *target = Some(p);
             true
         }
+        // `Turtle.TurtleGoHomeGoal`: взрослая черепаха возвращается к дому.
+        Goal::TurtleGoHome { target, tries } => {
+            if m.species != Species::Turtle || m.is_baby() {
+                return false;
+            }
+            let Some(home) = m.turtle_home else {
+                return false;
+            };
+            let to = [
+                f64::from(home[0]) + 0.5,
+                f64::from(home[1]),
+                f64::from(home[2]) + 0.5,
+            ];
+            let d2 = dist2(m.pos, to);
+            if d2 <= 49.0 {
+                return false;
+            }
+            if !m.turtle_has_egg && (d2 <= 64.0 * 64.0 || c.next_int(700) != 0) {
+                return false;
+            }
+            *target = Some(home);
+            *tries = 0;
+            true
+        }
         // `Turtle.TurtleLayEggGoal`: взрослая самка с яйцом.
         Goal::TurtleLayEgg { cooldown, .. } => {
             if *cooldown > 0 {
@@ -1969,6 +1999,18 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::TurtleGoWater { target } => {
             !super::in_water(m, c.w)
                 && target.is_some_and(|p| path::cell(c.w, p).kind == path::PathType::Water)
+        }
+        Goal::TurtleGoHome { target, tries } => {
+            target.is_some_and(|h| {
+                dist2(
+                    m.pos,
+                    [
+                        f64::from(h[0]) + 0.5,
+                        f64::from(h[1]),
+                        f64::from(h[2]) + 0.5,
+                    ],
+                ) > 49.0
+            }) && *tries <= 600
         }
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
@@ -2177,6 +2219,17 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 move_to(m, c, to, 1, 1.0);
             }
         }
+        Goal::TurtleGoHome { target, tries } => {
+            *tries = 0;
+            if let Some(p) = *target {
+                let to = [
+                    f64::from(p[0]) + 0.5,
+                    f64::from(p[1]),
+                    f64::from(p[2]) + 0.5,
+                ];
+                move_to(m, c, to, 1, 1.0);
+            }
+        }
         Goal::PandaIdle { action, .. } => {
             m.nav.stop();
             match *action {
@@ -2354,6 +2407,10 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             }
         }
         Goal::TurtleGoWater { target } => {
+            *target = None;
+            m.nav.stop();
+        }
+        Goal::TurtleGoHome { target, .. } => {
             *target = None;
             m.nav.stop();
         }
@@ -2706,6 +2763,17 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.strike = Some(p.uuid);
         }
         Goal::TurtleGoWater { target } => {
+            if let Some(p) = *target {
+                let to = [
+                    f64::from(p[0]) + 0.5,
+                    f64::from(p[1]),
+                    f64::from(p[2]) + 0.5,
+                ];
+                move_to(m, c, to, 1, 1.0);
+            }
+        }
+        Goal::TurtleGoHome { target, tries } => {
+            *tries += 1;
             if let Some(p) = *target {
                 let to = [
                     f64::from(p[0]) + 0.5,
@@ -4677,6 +4745,13 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     ),
                     (3, Goal::TurtleGoWater { target: None }),
                     (
+                        4,
+                        Goal::TurtleGoHome {
+                            target: None,
+                            tries: 0,
+                        },
+                    ),
+                    (
                         5,
                         Goal::FollowParent {
                             speed: info.follow_parent_speed,
@@ -4951,6 +5026,7 @@ mod tests {
                             Goal::SnifferDig { .. } => "sniffer_dig",
                             Goal::TurtleLayEgg { .. } => "turtle_lay_egg",
                             Goal::TurtleGoWater { .. } => "turtle_go_water",
+                            Goal::TurtleGoHome { .. } => "turtle_go_home",
                             Goal::AllayPickup { .. } => "allay_pickup",
                             Goal::StriderLava { .. } => "strider_lava",
                             Goal::LlamaSpit { .. } => "llama_spit",
@@ -5116,6 +5192,7 @@ mod tests {
                 (1, "turtle_lay_egg"),
                 (2, "tempt"),
                 (3, "turtle_go_water"),
+                (4, "turtle_go_home"),
                 (5, "follow"),
                 (8, "look"),
                 (9, "stroll")
@@ -5735,6 +5812,59 @@ mod tests {
                 target: Some([3, 64, 0])
             }
         );
+    }
+
+    #[test]
+    fn turtle_goes_home_with_egg() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: path::Cell::AIR | path::Cell::LAND,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::Turtle, [0.5, 64.0, 0.5], 1);
+        m.on_ground = true;
+        m.turtle_home = Some([10, 64, 0]);
+        m.turtle_has_egg = true;
+        let mut rnd = || 0.5;
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut s = Senses {
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut g = Goal::TurtleGoHome {
+            target: None,
+            tries: 0,
+        };
+        assert!(can_use(&mut g, &mut m, &mut c));
+        assert_eq!(
+            g,
+            Goal::TurtleGoHome {
+                target: Some([10, 64, 0]),
+                tries: 0
+            }
+        );
+        m.pos = [10.5, 64.0, 0.5];
+        assert!(!can_use(&mut g, &mut m, &mut c));
     }
 
     #[test]
