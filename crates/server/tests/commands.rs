@@ -399,9 +399,18 @@ fn top_and_tick_report_load() {
 #[test]
 fn help_lists_commands_by_level() {
     let plan = world!();
-    let console = run(&plan, "help");
-    assert!(console.contains("give"));
-    assert!(console.contains("stop"));
+    let console = Source::console();
+    let Some(Outcome::Feedback(listed)) = commands::execute(&plan, &console, "help") else {
+        panic!("help без аргументов");
+    };
+    let console_text = plain(&listed);
+    assert!(console_text.contains("give"));
+    assert!(console_text.contains("stop"));
+    let dumped = listed.to_string();
+    assert!(dumped.contains("suggest_command"), "{dumped}");
+    assert!(dumped.contains("\"/give \""), "{dumped}");
+    assert!(dumped.contains("show_text"), "{dumped}");
+    assert!(dumped.contains("<targets>"), "{dumped}");
     let guest = Source::player(chunkwake_net::Uuid::nil(), "Guest", 0);
     let Some(Outcome::Feedback(value)) = commands::execute(&plan, &guest, "help") else {
         panic!("help без аргументов");
@@ -409,6 +418,15 @@ fn help_lists_commands_by_level() {
     let text = plain(&value);
     assert!(text.contains("list"));
     assert!(!text.contains("give"), "{text}");
+    let Some(Outcome::Feedback(give)) = commands::execute(&plan, &console, "help give") else {
+        panic!("help give");
+    };
+    let give_text = plain(&give);
+    assert!(
+        give_text.contains("/give <targets> <item> [<count>]"),
+        "{give_text}"
+    );
+    assert!(give.to_string().contains("\"/give \""), "{give}");
 }
 
 #[test]

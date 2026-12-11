@@ -7,28 +7,33 @@ use super::dispatch::{Call, Outcome, translate};
 use serde_json::Value;
 
 /// `/help [команда]`: список доступных команд или её использование.
+///
+/// Имя в списке и строка использования предлагают команду в чат. Наведение
+/// показывает использование (`CommandDispatcher.getSmartUsage`).
 pub(super) fn help(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
+    let _ = ctx;
     let mut input = call.t();
-    let Some(name) = input.word() else {
-        let tree = super::registry::tree();
-        let mut names: Vec<&str> = tree
-            .names()
-            .filter(|n| tree.level_of(n).is_some_and(|l| call.source.level >= l))
-            .collect();
-        names.sort_unstable();
-        let list = names.join(", ");
-        let _ = ctx;
-        return Outcome::Feedback(serde_json::json!({
-            "text": "",
-            "extra": [
-                {"text": "Available commands (", "color": "gray"},
-                {"text": names.len().to_string(), "color": "white"},
-                {"text": "):\n", "color": "gray"},
-                {"text": list, "color": "white"},
-            ],
-        }));
-    };
     let tree = super::registry::tree();
+    let Some(name) = input.word() else {
+        let mut specs: Vec<&super::dispatch::Spec> = tree
+            .specs()
+            .iter()
+            .filter(|spec| call.source.level >= spec.level)
+            .collect();
+        specs.sort_by_key(|spec| spec.name.as_str());
+        let mut extra = vec![
+            serde_json::json!({"text": "Available commands (", "color": "gray"}),
+            serde_json::json!({"text": specs.len().to_string(), "color": "white"}),
+            serde_json::json!({"text": "):\n", "color": "gray"}),
+        ];
+        for (index, spec) in specs.iter().enumerate() {
+            if index > 0 {
+                extra.push(serde_json::json!({"text": ", ", "color": "gray"}));
+            }
+            extra.push(name_link(spec, call.source.level));
+        }
+        return Outcome::Feedback(serde_json::json!({"text": "", "extra": extra}));
+    };
     let Some(spec) = tree.spec(name) else {
         return Outcome::Feedback(translate(
             "commands.help.failed",
@@ -41,27 +46,161 @@ pub(super) fn help(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             vec![Value::String(name.to_owned())],
         ));
     }
-    let mut usage = format!("/{name}");
-    for child in &spec.children {
-        if child.parser.is_some() {
-            usage += &format!(" <{}>", child.name);
-        } else {
-            usage += &format!(" {}", child.name);
+    let lines = help_lines(spec, call.source.level);
+    let note = permission_note(spec.level);
+    let mut extra = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            extra.push(serde_json::json!({"text": "\n"}));
+        }
+        extra.push(usage_link(line, &note));
+    }
+    extra.push(serde_json::json!({"text": format!("\n{note}"), "color": "yellow"}));
+    Outcome::Feedback(serde_json::json!({
+        "text": "",
+        "extra": extra,
+    }))
+}
+
+fn permission_note(level: i32) -> &'static str {
+    match level {
+        0 => "Available to everyone",
+        1..=2 => "Requires gamemaster permissions",
+        3 => "Requires admin permissions",
+        _ => "Requires server owner permissions",
+    }
+}
+
+fn name_link(spec: &super::dispatch::Spec, level: i32) -> Value {
+    let usage = smart_usage(spec, level, false, false).unwrap_or_else(|| spec.name.clone());
+    let line = format!("/{usage}");
+    serde_json::json!({
+        "text": spec.name,
+        "color": "white",
+        "click_event": {"action": "suggest_command", "command": suggest_of(&line)},
+        "hover_event": {
+            "action": "show_text",
+            "value": {"text": line, "color": "gray"}
+        }
+    })
+}
+
+fn usage_link(line: &str, note: &str) -> Value {
+    serde_json::json!({
+        "text": line,
+        "color": "gray",
+        "click_event": {"action": "suggest_command", "command": suggest_of(line)},
+        "hover_event": {
+            "action": "show_text",
+            "value": {"text": note, "color": "yellow"}
+        }
+    })
+}
+
+/// Клик подставляет команду до первого аргумента: `/give `, а не `<targets>`.
+fn suggest_of(line: &str) -> String {
+    let cut = line
+        .find(['<', '(', '['])
+        .or_else(|| line.find("->"))
+        .unwrap_or(line.len());
+    let prefix = line[..cut].trim_end();
+    if prefix.is_empty() || prefix == "/" {
+        line.to_owned()
+    } else if cut == line.len() {
+        line.to_owned()
+    } else {
+        format!("{prefix} ")
+    }
+}
+
+/// Строки `/help <команда>`: по одной на ребёнка, как `getSmartUsage`.
+fn help_lines(spec: &super::dispatch::Spec, level: i32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for child in spec.children.iter().filter(|child| level >= child.level) {
+        if let Some(usage) = smart_usage(child, level, spec.exec, false) {
+            lines.push(format!("/{} {usage}", spec.name));
         }
     }
-    Outcome::Feedback(serde_json::json!({
-        "text": format!("{usage}\n"),
-        "color": "gray",
-        "extra": [{
-            "text": match spec.level {
-                0 => "Available to everyone",
-                1..=2 => "Requires gamemaster permissions",
-                3 => "Requires admin permissions",
-                _ => "Requires server owner permissions",
-            },
-            "color": "yellow",
-        }],
-    }))
+    if lines.is_empty() {
+        lines.push(format!("/{}", spec.name));
+    }
+    lines
+}
+
+/// `CommandDispatcher.getSmartUsage`: `deep` не раскрывает детей дальше.
+fn smart_usage(
+    spec: &super::dispatch::Spec,
+    level: i32,
+    optional: bool,
+    deep: bool,
+) -> Option<String> {
+    if level < spec.level {
+        return None;
+    }
+    let token = if spec.parser.is_some() {
+        format!("<{}>", spec.name)
+    } else {
+        spec.name.clone()
+    };
+    let self_text = if optional {
+        format!("[{token}]")
+    } else {
+        token
+    };
+    if deep {
+        return Some(self_text);
+    }
+    if let Some(target) = &spec.redirect {
+        return Some(format!("{self_text} -> {target}"));
+    }
+    let children: Vec<&super::dispatch::Spec> = spec
+        .children
+        .iter()
+        .filter(|child| level >= child.level)
+        .collect();
+    let child_optional = spec.exec;
+    if children.len() == 1 {
+        if let Some(usage) = smart_usage(children[0], level, child_optional, child_optional) {
+            return Some(format!("{self_text} {usage}"));
+        }
+    } else if children.len() > 1 {
+        let mut unique = Vec::new();
+        for child in &children {
+            if let Some(usage) = smart_usage(child, level, child_optional, true) {
+                if !unique.iter().any(|seen: &String| seen == &usage) {
+                    unique.push(usage);
+                }
+            }
+        }
+        if unique.len() == 1 {
+            let usage = if child_optional {
+                format!("[{}]", unique[0])
+            } else {
+                unique[0].clone()
+            };
+            return Some(format!("{self_text} {usage}"));
+        }
+        if unique.len() > 1 {
+            let (open, close) = if child_optional {
+                ("[", "]")
+            } else {
+                ("(", ")")
+            };
+            let body = children
+                .iter()
+                .map(|child| {
+                    if child.parser.is_some() {
+                        format!("<{}>", child.name)
+                    } else {
+                        child.name.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("|");
+            return Some(format!("{self_text} {open}{body}{close}"));
+        }
+    }
+    Some(self_text)
 }
 
 /// `/list [uuids]`: сколько игроков онлайн и кто они.
