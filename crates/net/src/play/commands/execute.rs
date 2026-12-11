@@ -1211,6 +1211,11 @@ pub(super) fn command_result(outcome: &Outcome) -> i32 {
                 | "commands.execute.conditional.fail_count"
                 | "commands.test.clear.success"
                 | "commands.test.reset.success"
+                | "commands.forceload.added.multiple"
+                | "commands.forceload.removed.multiple"
+                | "commands.forceload.removed.all"
+                | "commands.forceload.list.single"
+                | "commands.forceload.list.multiple"
         )
     {
         return value

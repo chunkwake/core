@@ -1434,8 +1434,11 @@ fn locate(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     ))
 }
 
+/// Прямоугольник `/forceload` не больше этого числа чанков.
+const FORCELOAD_LIMIT: i64 = 256;
+
 /// `/forceload add|remove|query`: подкоманда — литерал дерева, поэтому
-/// берётся из [`Call::path`].
+/// берётся из [`Call::path`]. Координаты — `column_pos` (блок X Z → чанк).
 fn forceload(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let mut input = call.t();
     let sub = call
@@ -1444,26 +1447,196 @@ fn forceload(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         .map(String::as_str)
         .or_else(|| input.word());
     match sub {
-        Some("add") => {
-            let count = ctx.plan.force_load_here(call.position(ctx), true);
-            Outcome::Feedback(translate(
-                "commands.forceload.added",
-                vec![Value::from(count)],
-            ))
-        }
+        Some("add") => forceload_rect(ctx, call, &mut input, true),
         Some("remove") => {
-            let count = ctx.plan.force_load_here(call.position(ctx), false);
+            if call.path.iter().any(|p| p == "all") || input.peek_word() == Some("all") {
+                let _ = input.word();
+                if input.word().is_some() {
+                    return usage("/forceload remove all");
+                }
+                let count = ctx.plan.clear_force_loads();
+                if count == 0 {
+                    return failed("commands.forceload.removed.failure", Vec::new());
+                }
+                let dim = Value::from(ctx.plan.active_dimension().key());
+                return Outcome::Feedback(translate(
+                    "commands.forceload.removed.all",
+                    vec![Value::from(count as i32), dim],
+                ));
+            }
+            forceload_rect(ctx, call, &mut input, false)
+        }
+        Some("query") => forceload_query(ctx, call, &mut input),
+        _ => usage("/forceload add|remove|query"),
+    }
+}
+
+fn forceload_rect(
+    ctx: &Context<'_>,
+    call: &Call<'_>,
+    input: &mut args::Input<'_>,
+    add: bool,
+) -> Outcome {
+    let (from, to) = match forceload_area(call, ctx, input) {
+        Ok(Some(area)) => area,
+        Ok(None) => {
+            return usage(if add {
+                "/forceload add <from> [<to>]"
+            } else {
+                "/forceload remove <from> [<to>]"
+            });
+        }
+        Err(outcome) => return outcome,
+    };
+    if input.word().is_some() {
+        return usage(if add {
+            "/forceload add <from> [<to>]"
+        } else {
+            "/forceload remove <from> [<to>]"
+        });
+    }
+    let area = rect_count(from, to);
+    if area > FORCELOAD_LIMIT {
+        return failed(
+            "commands.forceload.toobig",
+            vec![
+                Value::from(FORCELOAD_LIMIT),
+                Value::from(area.min(i32::MAX as i64) as i32),
+            ],
+        );
+    }
+    let chunks = chunk_rect(from, to);
+    let count = ctx.plan.force_load_chunks(&chunks, add);
+    let dim = Value::from(ctx.plan.active_dimension().key());
+    if count == 0 {
+        let key = if add {
+            "commands.forceload.added.failure"
+        } else {
+            "commands.forceload.removed.failure"
+        };
+        return failed(key, Vec::new());
+    }
+    let single = from == to;
+    if add {
+        if single {
             Outcome::Feedback(translate(
-                "commands.forceload.removed",
-                vec![Value::from(count)],
+                "commands.forceload.added.single",
+                vec![chunk_label(from), dim],
+            ))
+        } else {
+            Outcome::Feedback(translate(
+                "commands.forceload.added.multiple",
+                vec![
+                    Value::from(count as i32),
+                    dim,
+                    chunk_label(from),
+                    chunk_label(to),
+                ],
             ))
         }
-        _ => {
-            let count = ctx.plan.forced_chunks();
-            Outcome::Feedback(translate(
-                "commands.forceload.query",
-                vec![Value::from(count)],
-            ))
+    } else if single {
+        Outcome::Feedback(translate(
+            "commands.forceload.removed.single",
+            vec![chunk_label(from), dim],
+        ))
+    } else {
+        Outcome::Feedback(translate(
+            "commands.forceload.removed.multiple",
+            vec![
+                Value::from(count as i32),
+                dim,
+                chunk_label(from),
+                chunk_label(to),
+            ],
+        ))
+    }
+}
+
+fn forceload_query(ctx: &Context<'_>, call: &Call<'_>, input: &mut args::Input<'_>) -> Outcome {
+    let dim = Value::from(ctx.plan.active_dimension().key());
+    if input.peek_word().is_none() {
+        let count = ctx.plan.forced_chunks();
+        if count == 0 {
+            return failed("commands.forceload.list.failure", Vec::new());
+        }
+        let key = if count == 1 {
+            "commands.forceload.list.single"
+        } else {
+            "commands.forceload.list.multiple"
+        };
+        return Outcome::Feedback(translate(key, vec![Value::from(count as i32), dim]));
+    }
+    let pos = match forceload_area(call, ctx, input) {
+        Ok(Some((pos, _))) => pos,
+        Ok(None) => return usage("/forceload query [<pos>]"),
+        Err(outcome) => return outcome,
+    };
+    if input.word().is_some() {
+        return usage("/forceload query [<pos>]");
+    }
+    if ctx.plan.chunk_forced(pos) {
+        Outcome::Feedback(translate(
+            "commands.forceload.query.success",
+            vec![chunk_label(pos), dim],
+        ))
+    } else {
+        failed(
+            "commands.forceload.query.failure",
+            vec![chunk_label(pos), dim],
+        )
+    }
+}
+
+/// `Some(None)` — координат нет. `Err` — они битые.
+fn forceload_area(
+    call: &Call<'_>,
+    ctx: &Context<'_>,
+    input: &mut args::Input<'_>,
+) -> Result<Option<((i32, i32), (i32, i32))>, Outcome> {
+    let (Some(x), Some(z)) = (input.word(), input.word()) else {
+        return Ok(None);
+    };
+    let Some((x, z)) = column_xz(x, z, call, ctx) else {
+        return Err(Outcome::Feedback(translate(
+            "argument.pos2d.invalid",
+            Vec::new(),
+        )));
+    };
+    let from = (x.floor() as i32 >> 4, z.floor() as i32 >> 4);
+    if input.peek_word().is_none() {
+        return Ok(Some((from, from)));
+    }
+    let (Some(x2), Some(z2)) = (input.word(), input.word()) else {
+        return Err(usage("/forceload <from> [<to>]"));
+    };
+    let Some((x2, z2)) = column_xz(x2, z2, call, ctx) else {
+        return Err(Outcome::Feedback(translate(
+            "argument.pos2d.invalid",
+            Vec::new(),
+        )));
+    };
+    let to = (x2.floor() as i32 >> 4, z2.floor() as i32 >> 4);
+    Ok(Some((from, to)))
+}
+
+fn rect_count(from: (i32, i32), to: (i32, i32)) -> i64 {
+    let dx = i64::from(from.0.max(to.0)) - i64::from(from.0.min(to.0)) + 1;
+    let dz = i64::from(from.1.max(to.1)) - i64::from(from.1.min(to.1)) + 1;
+    dx.saturating_mul(dz)
+}
+
+fn chunk_rect(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
+    let (x0, x1) = (from.0.min(to.0), from.0.max(to.0));
+    let (z0, z1) = (from.1.min(to.1), from.1.max(to.1));
+    let mut out = Vec::new();
+    for x in x0..=x1 {
+        for z in z0..=z1 {
+            out.push((x, z));
         }
     }
+    out
+}
+
+fn chunk_label(chunk: (i32, i32)) -> Value {
+    json!({"text": format!("[{}, {}]", chunk.0, chunk.1)})
 }

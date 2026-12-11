@@ -573,12 +573,23 @@ fn data_and_forceload_read_their_subcommand() {
         "{text}"
     );
     assert!(run(&plan, "forceload query").contains("commands.forceload"));
-    assert!(run(&plan, "forceload add").contains("commands.forceload"));
+    let added = run(&plan, "forceload add 10000 10000 10144 10000");
+    assert!(
+        added.contains("commands.forceload.added.multiple"),
+        "{added}"
+    );
+    // 10000..10144 → чанки 625..=634, десять штук. Команда их не читает с диска.
+    assert_eq!(plan.pending_force_loads(), 10);
+    assert_eq!(plan.forced_chunks(), 10);
     plan.tick_once();
+    assert_eq!(plan.pending_force_loads(), 0, "тик забирает пачку с диска");
     assert!(
         plan.simulated_chunks() > 0,
         "forceload должен оставить чанк в симуляции"
     );
+    assert!(run(&plan, "forceload add 0 0 4096 0").contains("commands.forceload.toobig"));
+    assert!(run(&plan, "forceload remove all").contains("commands.forceload.removed.all"));
+    assert_eq!(plan.forced_chunks(), 0);
 }
 
 /// Ванильные алиасы: `/tell`, `/w`, `/tm`, `/tp`, `/xp` уходят в цель.

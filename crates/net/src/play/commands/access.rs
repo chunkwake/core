@@ -1191,30 +1191,80 @@ impl PlayPlan {
     }
 
     /// Сколько чанков держит `/forceload`.
-    pub(crate) fn forced_chunks(&self) -> usize {
+    pub fn forced_chunks(&self) -> usize {
         self.sim().forced.lock().unwrap().len()
     }
 
-    /// Ставит или снимает `forceload` на чанк под точкой; возвращает число чанков.
+    /// Сколько чанков ещё ждут чтения с диска.
+    pub fn pending_force_loads(&self) -> usize {
+        self.sim().force_queue.lock().unwrap().len()
+    }
+
+    /// Чанк отмечен `/forceload`.
+    pub(crate) fn chunk_forced(&self, chunk: (i32, i32)) -> bool {
+        self.sim().forced.lock().unwrap().contains(&chunk)
+    }
+
+    /// Ставит или снимает `forceload` на чанк под точкой.
+    ///
+    /// Возвращает, сколько чанков сейчас в наборе (для моста плагинов).
     pub(crate) fn force_load_here(&self, pos: [f64; 3], add: bool) -> usize {
         let chunk = (pos[0].floor() as i32 >> 4, pos[2].floor() as i32 >> 4);
-        let mut forced = self.sim().forced.lock().unwrap();
+        self.force_load_chunks(&[chunk], add);
+        self.forced_chunks()
+    }
+
+    /// Прямоугольник `/forceload`. Возвращает, сколько чанков изменилось.
+    ///
+    /// Новые чанки, которых ещё нет в памяти, встают в очередь: тик читает
+    /// их с диска пачкой, а не команда.
+    pub(crate) fn force_load_chunks(&self, chunks: &[(i32, i32)], add: bool) -> usize {
+        let mut changed = Vec::new();
+        {
+            let mut forced = self.sim().forced.lock().unwrap();
+            if add {
+                for &chunk in chunks {
+                    if forced.insert(chunk) {
+                        changed.push(chunk);
+                    }
+                }
+            } else {
+                for &chunk in chunks {
+                    if forced.remove(&chunk) {
+                        changed.push(chunk);
+                    }
+                }
+            }
+        }
+        let mut queue = self.sim().force_queue.lock().unwrap();
         if add {
-            forced.insert(chunk);
+            let edited = self.dim_state().edited.read().unwrap();
+            for chunk in &changed {
+                if !edited.contains_key(chunk) {
+                    queue.push_back(*chunk);
+                }
+            }
         } else {
-            forced.remove(&chunk);
+            queue.retain(|chunk| !changed.contains(chunk));
         }
-        let len = forced.len();
-        drop(forced);
-        // `/forceload add` грузит чанк сразу, даже без игроков (vanilla
-        // `ServerChunkCache.addRegionTicket`), иначе он не тикает.
-        if add {
-            self.load_chunk(chunk.0, chunk.1, true);
-        }
+        drop(queue);
         // Чанк под forceload — это работа и без игроков рядом: иначе тик
         // остался бы «простаивающим» и не пересчитал бы набор симуляции.
         self.mark_work();
-        len
+        changed.len()
+    }
+
+    /// Снимает `/forceload` со всех чанков измерения. Возвращает, сколько снято.
+    pub(crate) fn clear_force_loads(&self) -> usize {
+        let n = {
+            let mut forced = self.sim().forced.lock().unwrap();
+            let n = forced.len();
+            forced.clear();
+            n
+        };
+        self.sim().force_queue.lock().unwrap().clear();
+        self.mark_work();
+        n
     }
 
     /// Сложность мира (`/difficulty`).

@@ -2782,6 +2782,9 @@ pub(crate) struct DimSim {
     simulated_key: Mutex<Option<SimulatedKey>>,
     /// Чанки, которые тикают всегда (`/forceload`).
     forced: Mutex<FastSet<(i32, i32)>>,
+    /// Очередь подгрузки с диска: команда только ставит тикет, тик забирает
+    /// пачку (`ServerChunkCache` не читает регион внутри команды).
+    force_queue: Mutex<std::collections::VecDeque<(i32, i32)>>,
 }
 
 /// Состояние одного измерения: всё, что раньше было общим на мир.
@@ -17470,6 +17473,21 @@ impl PlayPlan {
         dims
     }
 
+    /// Пачка `/forceload` за тик: команда только ставит чанк в очередь.
+    fn drain_force_queue(&self) {
+        const BUDGET: usize = 16;
+        let batch: Vec<(i32, i32)> = {
+            let mut queue = self.sim().force_queue.lock().unwrap();
+            let n = queue.len().min(BUDGET);
+            queue.drain(..n).collect()
+        };
+        for (x, z) in batch {
+            if self.chunk_forced((x, z)) {
+                self.load_chunk(x, z, true);
+            }
+        }
+    }
+
     /// Фазы тика одного мира.
     fn run_dim_phases(&self, watch: &mut Option<&mut chunkwake_metrics::profile::Stopwatch>) {
         use chunkwake_metrics::profile::*;
@@ -17479,6 +17497,7 @@ impl PlayPlan {
             }
         };
         self.refresh_simulated();
+        self.drain_force_queue();
         lap(PH_REFRESH, watch);
         self.tick_items();
         lap(PH_ITEMS, watch);
