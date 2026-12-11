@@ -148,6 +148,8 @@ struct MobMeta {
     creaking_active: bool,
     /// `Bogged.DATA_SHEARED`.
     sheared: bool,
+    /// `Skeleton.DATA_STRAY_CONVERSION_ID` (16): идёт превращение в зимогора.
+    stray_converting: bool,
     /// `Entity.DATA_POSE` (Breeze).
     pose: u8,
     /// `PolarBear.DATA_STANDING_ID`: встаёт на задние лапы с целью.
@@ -230,6 +232,7 @@ impl Default for MobMeta {
             creaking_can_move: true,
             creaking_active: false,
             sheared: false,
+            stray_converting: false,
             pose: 0,
             polar_bear_standing: false,
             armadillo_state: crate::mobs::ARMADILLO_IDLE,
@@ -296,6 +299,7 @@ impl MobMeta {
             creaking_can_move: !m.creaking_observed,
             creaking_active: m.target.is_some(),
             sheared: m.sheared,
+            stray_converting: m.husk_conversion_time >= 0,
             pose: m.pose,
             polar_bear_standing: m.target.is_some(),
             armadillo_state: m.armadillo_state,
@@ -368,9 +372,15 @@ impl MobMeta {
             {
                 out.push((18, Meta::Int(self.cube_size)));
             }
-            // `LivingEntity.DATA_LIVING_ENTITY_FLAGS`: 1 — тянет предмет основной рукой.
-            Species::Skeleton if changed(|m| m.using_item) => {
-                out.push((8, Meta::Byte(u8::from(self.using_item))));
+            // `Skeleton.DATA_STRAY_CONVERSION_ID` (16) и
+            // `LivingEntity.DATA_LIVING_ENTITY_FLAGS`: 1 — тянет предмет.
+            Species::Skeleton => {
+                if changed(|m| m.using_item) {
+                    out.push((8, Meta::Byte(u8::from(self.using_item))));
+                }
+                if old.is_none_or(|m| m.stray_converting != self.stray_converting) {
+                    out.push((16, Meta::Bool(self.stray_converting)));
+                }
             }
             // `CopperGolem.DATA_WEATHER_STATE`/`DATA_COPPER_GOLEM_STATE`.
             Species::CopperGolem => {
@@ -12533,6 +12543,27 @@ fn statue_facing(yaw: f32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skeleton_stray_conversion_metadata_is_synced() {
+        let mut m = Mob::new(Species::Skeleton, [0.5, 64.0, 0.5], 1);
+        let idle = MobMeta::of(&m);
+        assert!(!idle.stray_converting);
+        m.husk_conversion_time = 300;
+        let converting = MobMeta::of(&m);
+        assert!(converting.stray_converting);
+        assert!(
+            converting
+                .fields(Species::Skeleton, Some(idle))
+                .contains(&(16, play::Meta::Bool(true)))
+        );
+        m.husk_conversion_time = -1;
+        let done = MobMeta::of(&m);
+        assert!(
+            done.fields(Species::Skeleton, Some(converting))
+                .contains(&(16, play::Meta::Bool(false)))
+        );
+    }
 
     #[test]
     fn sniffer_diggable_tag_contains_dirt() {
