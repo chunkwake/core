@@ -4856,6 +4856,107 @@ fn command_block_cart_tells_admins_only_when_the_rule_allows_it() {
 }
 
 #[test]
+fn entity_cramming_hurts_a_crowd() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(301);
+    let bea = chunkwake_net::Uuid::from_u128(302);
+    plan.present_player(ada, "Ada");
+    assert!(run(&plan, "gamerule max_entity_cramming 1").contains("max_entity_cramming"));
+    for _ in 0..8 {
+        plan.tick_once();
+    }
+    assert_eq!(mirror_health(&plan, ada), 20.0);
+
+    plan.present_player(bea, "Bea");
+    let spawn = plan.spawn_point();
+    for _ in 0..2 {
+        let summoned = run(
+            &plan,
+            &format!(
+                "summon minecraft:cow {} {} {} {{NoAI:1b}}",
+                spawn[0], spawn[1], spawn[2]
+            ),
+        );
+        assert!(summoned.contains("commands.summon.success"), "{summoned}");
+    }
+    for _ in 0..30 {
+        plan.tick_once();
+    }
+    assert!(
+        mirror_health(&plan, ada) < 20.0,
+        "{}",
+        plan.player_state(ada).unwrap_or_default()
+    );
+    assert!(mirror_health(&plan, bea) < 20.0);
+    let cow = run(
+        &plan,
+        "data get entity @e[type=minecraft:cow,limit=1] Health",
+    );
+    let numbers: Vec<f32> = cow
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .filter_map(|token| token.parse().ok())
+        .collect();
+    assert!(
+        numbers.iter().any(|value| *value < 10.0),
+        "{cow} {numbers:?}"
+    );
+
+    let held = mirror_health(&plan, ada);
+    assert!(run(&plan, "gamerule max_entity_cramming 0").contains('0'));
+    for _ in 0..12 {
+        plan.tick_once();
+    }
+    assert_eq!(mirror_health(&plan, ada), held);
+
+    let _ = run(
+        &plan,
+        &format!("tp @a {} {} {}", spawn[0] + 40.0, spawn[1], spawn[2] + 40.0),
+    );
+    let moved = plan.player_state(ada).unwrap_or_default();
+    let coords: Vec<f64> = moved
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .filter_map(|token| token.parse().ok())
+        .collect();
+    assert!(
+        coords.len() > 6 && (coords[6] - (spawn[0] + 40.0)).abs() < 1.0,
+        "{moved}"
+    );
+    assert!(run(&plan, "gamerule max_entity_cramming 1").contains('1'));
+    let cy = chunkwake_net::Uuid::from_u128(303);
+    let dee = chunkwake_net::Uuid::from_u128(304);
+    plan.present_player(cy, "Cy");
+    plan.present_player(dee, "Dee");
+    assert!(run(&plan, "team add quiet").contains("commands.team.add.success"));
+    assert!(run(&plan, "team join quiet Cy").contains("commands.team.join.success"));
+    assert!(run(&plan, "team join quiet Dee").contains("commands.team.join.success"));
+    assert!(
+        run(&plan, "team modify quiet collisionRule never")
+            .contains("commands.team.option.collisionRule.success")
+    );
+    for _ in 0..30 {
+        plan.tick_once();
+    }
+    assert_eq!(mirror_health(&plan, cy), 20.0);
+    assert_eq!(mirror_health(&plan, dee), 20.0);
+}
+
+fn mirror_health(plan: &PlayPlan, uuid: chunkwake_net::Uuid) -> f32 {
+    plan.player_state(uuid)
+        .unwrap_or_default()
+        .lines()
+        .next()
+        .unwrap_or("0")
+        .split_whitespace()
+        .next()
+        .unwrap_or("0")
+        .parse()
+        .unwrap_or(0.0)
+}
+
+#[test]
 fn team_collision_keeps_a_boat_from_pushing() {
     let plan = world!();
     let ada = chunkwake_net::Uuid::from_u128(61);

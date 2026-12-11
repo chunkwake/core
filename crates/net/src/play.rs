@@ -2580,6 +2580,116 @@ impl Dimension {
 const PLAYER_WIDTH: f64 = 0.6;
 const PLAYER_HEIGHT: f64 = 1.8;
 
+/// Кто участвует в давке. Лодка и вагонетка только занимают место.
+#[derive(Clone, Copy)]
+enum CramId {
+    Player(Uuid),
+    Mob(i32),
+    Other,
+}
+
+struct CramBody {
+    id: CramId,
+    pos: [f64; 3],
+    size: (f64, f64),
+    team: Option<String>,
+    passenger: bool,
+    pushable: bool,
+}
+
+/// Хитбоксы пересекаются: касание гранью не считается.
+fn boxes_overlap(a: [f64; 3], aw: f64, ah: f64, b: [f64; 3], bw: f64, bh: f64) -> bool {
+    let apart = |a0: f64, a1: f64, b0: f64, b1: f64| a1 <= b0 || b1 <= a0;
+    let (ax0, ax1) = (a[0] - aw * 0.5, a[0] + aw * 0.5);
+    let (bx0, bx1) = (b[0] - bw * 0.5, b[0] + bw * 0.5);
+    let (az0, az1) = (a[2] - aw * 0.5, a[2] + aw * 0.5);
+    let (bz0, bz1) = (b[2] - bw * 0.5, b[2] + bw * 0.5);
+    !apart(ax0, ax1, bx0, bx1)
+        && !apart(a[1], a[1] + ah, b[1], b[1] + bh)
+        && !apart(az0, az1, bz0, bz1)
+}
+
+/// `list.size() > max - 1` и столько же не-пассажиров, и `nextInt(4) == 0`.
+fn cramming_hurts(overlapping: usize, free: usize, max: i64, roll: u32) -> bool {
+    if max <= 0 {
+        return false;
+    }
+    let limit = max as usize;
+    overlapping >= limit && free >= limit && roll.is_multiple_of(4)
+}
+
+fn cram_hits(
+    bodies: &[CramBody],
+    board: &crate::play::commands::team::Board,
+    max: i64,
+) -> Vec<CramId> {
+    let mut hits = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        if body.passenger || !body.pushable || matches!(body.id, CramId::Other) {
+            continue;
+        }
+        let mut overlapping = 0usize;
+        let mut free = 0usize;
+        for (other_index, other) in bodies.iter().enumerate() {
+            if index == other_index || !other.pushable {
+                continue;
+            }
+            if !board.can_push(body.team.as_deref(), other.team.as_deref()) {
+                continue;
+            }
+            if !boxes_overlap(
+                body.pos,
+                body.size.0,
+                body.size.1,
+                other.pos,
+                other.size.0,
+                other.size.1,
+            ) {
+                continue;
+            }
+            overlapping += 1;
+            if !other.passenger {
+                free += 1;
+            }
+        }
+        if cramming_hurts(overlapping, free, max, rand::random()) {
+            hits.push(body.id);
+        }
+    }
+    hits
+}
+
+#[cfg(test)]
+mod cramming_tests {
+    use super::{boxes_overlap, cramming_hurts};
+
+    #[test]
+    fn cramming_needs_a_full_crowd_and_the_quarter_roll() {
+        assert!(!cramming_hurts(23, 23, 24, 0));
+        assert!(cramming_hurts(24, 24, 24, 0));
+        assert!(!cramming_hurts(24, 24, 24, 1));
+        assert!(!cramming_hurts(24, 24, 0, 0));
+        assert!(cramming_hurts(1, 1, 1, 0));
+        assert!(!cramming_hurts(1, 0, 1, 0));
+        assert!(boxes_overlap(
+            [0.0, 0.0, 0.0],
+            0.6,
+            1.8,
+            [0.2, 0.0, 0.0],
+            0.6,
+            1.8
+        ));
+        assert!(!boxes_overlap(
+            [0.0, 0.0, 0.0],
+            0.6,
+            1.8,
+            [2.0, 0.0, 0.0],
+            0.6,
+            1.8
+        ));
+    }
+}
+
 /// `BlockPos.spiralAround(center, radius, EAST, SOUTH)` по x/z: центр, затем
 /// витки квадратной спирали; порядок важен — при равных расстояниях
 /// `createPortal` берёт первое найденное место.
@@ -18044,6 +18154,7 @@ impl PlayPlan {
         lap(PH_BLOCKS, &mut watch);
         self.flush_moves();
         self.tick_player_triggers();
+        self.tick_entity_cramming();
         lap(PH_MOVES, &mut watch);
         if let Some(h) = self.hooks() {
             h.tick(tick_started.elapsed().as_secs_f64() * 1000.0);
@@ -23595,6 +23706,170 @@ impl PlayPlan {
             .filter_map(|e| self.effect_name(e.id).map(|n| (n, i32::from(e.amplifier))))
             .collect();
         self.advancement_effects_changed(uuid, &active, source);
+    }
+
+    /// `LivingEntity.pushEntities`: давка, когда в хитбоксе слишком много
+    /// толкаемых сущностей. Пассажир сам проверку не делает. `0` правило выключает.
+    fn tick_entity_cramming(&self) {
+        let max = self.vars.number("max_entity_cramming");
+        if max <= 0 {
+            return;
+        }
+        let board = self.team_board();
+        let riding: std::collections::HashSet<Uuid> = self
+            .links
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, link)| link.vehicle.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        let modes: std::collections::HashMap<Uuid, (i32, f32)> = self
+            .live
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, live)| (*id, (i32::from(live.game_mode), live.health)))
+            .collect();
+        let players: Vec<(Uuid, String, [f64; 3], Dimension, i32)> = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .map(|player| {
+                (
+                    player.entry.uuid,
+                    player.entry.name.clone(),
+                    player.pos,
+                    player.dimension,
+                    player.entry.game_mode,
+                )
+            })
+            .collect();
+        let mut dims: Vec<Dimension> = self.dims.keys().copied().collect();
+        dims.sort();
+        for dim in dims {
+            let bodies = self.cram_bodies(dim, &players, &modes, &riding);
+            let hits = cram_hits(&bodies, &board, max);
+            self.apply_cram_hits(dim, &hits);
+        }
+    }
+
+    fn cram_bodies(
+        &self,
+        dim: Dimension,
+        players: &[(Uuid, String, [f64; 3], Dimension, i32)],
+        modes: &std::collections::HashMap<Uuid, (i32, f32)>,
+        riding: &std::collections::HashSet<Uuid>,
+    ) -> Vec<CramBody> {
+        let mut bodies = Vec::new();
+        for (uuid, name, pos, player_dim, tab_mode) in players {
+            if *player_dim != dim {
+                continue;
+            }
+            let (mode, health) = modes
+                .get(uuid)
+                .copied()
+                .unwrap_or((*tab_mode, survival::MAX_HEALTH));
+            bodies.push(CramBody {
+                id: CramId::Player(*uuid),
+                pos: *pos,
+                size: (PLAYER_WIDTH, PLAYER_HEIGHT),
+                team: Some(name.clone()),
+                passenger: riding.contains(uuid),
+                pushable: mode != 3 && health > 0.0,
+            });
+        }
+        with_dim(dim, || {
+            {
+                let mobs = self.sim().mobs.lock().unwrap();
+                for (id, entry) in mobs.iter() {
+                    let mob = &entry.mob;
+                    let alive = mob.health > 0.0 && mob.death_time == 0;
+                    let (mut width, mut height) = mob.species.size();
+                    if mob.age < 0 {
+                        width *= 0.5;
+                        height *= 0.5;
+                    }
+                    let uuid = Uuid::from_u128(mob.uuid);
+                    bodies.push(CramBody {
+                        id: CramId::Mob(*id),
+                        pos: mob.pos,
+                        size: (width, height),
+                        team: Some(mob.species.name().to_owned()),
+                        passenger: riding.contains(&uuid),
+                        pushable: alive,
+                    });
+                }
+            }
+            {
+                let boats = self.sim().boats.lock().unwrap();
+                for boat in boats.values() {
+                    bodies.push(CramBody {
+                        id: CramId::Other,
+                        pos: boat.pos,
+                        size: (crate::play::boats::WIDTH, crate::play::boats::HEIGHT),
+                        team: Some(boat.kind.clone()),
+                        passenger: riding.contains(&boat.uuid),
+                        pushable: true,
+                    });
+                }
+            }
+            {
+                let carts = self.sim().minecarts.lock().unwrap();
+                for cart in carts.values() {
+                    bodies.push(CramBody {
+                        id: CramId::Other,
+                        pos: cart.cart.pos,
+                        size: (crate::minecart::WIDTH, crate::minecart::HEIGHT),
+                        team: Some(cart.variant_name().to_owned()),
+                        passenger: riding.contains(&cart.uuid()),
+                        pushable: true,
+                    });
+                }
+            }
+        });
+        bodies
+    }
+
+    fn apply_cram_hits(&self, dim: Dimension, hits: &[CramId]) {
+        let mut mobs_hit = Vec::new();
+        for hit in hits {
+            match *hit {
+                CramId::Player(uuid) => self.cram_player(uuid),
+                CramId::Mob(id) => mobs_hit.push(id),
+                CramId::Other => {}
+            }
+        }
+        if mobs_hit.is_empty() {
+            return;
+        }
+        with_dim(dim, || {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            for id in mobs_hit {
+                if let Some(entry) = mobs.get_mut(&id) {
+                    let _ =
+                        crate::mobs::hurt(&mut entry.mob, 6.0, crate::mobs::Source::default(), 0.0);
+                }
+            }
+        });
+    }
+
+    fn cram_player(&self, uuid: Uuid) {
+        let mode = self
+            .live
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .map(|live| i32::from(live.game_mode));
+        if !matches!(mode, Some(0 | 2)) {
+            return;
+        }
+        let sent = self.push_control(uuid, Control::Hurt(6.0, Cause::Cramming, None, 0.0, 0));
+        if !sent && let Some(live) = self.live.lock().unwrap().get_mut(&uuid) {
+            live.health = (live.health - 6.0).max(0.0);
+        }
     }
 
     /// `ServerPlayer.tick` → `CriteriaTriggers.LOCATION`: раз в тик по позиции.
@@ -33784,7 +34059,7 @@ impl PlayPlan {
             Cause::Fireworks(_) => Some(self.survival.damage_explosion),
             Cause::Fireball => Some(self.survival.damage_fire),
             Cause::WindCharge(_) => Some(self.survival.damage_explosion),
-            Cause::Generic => None,
+            Cause::Cramming | Cause::Generic => None,
         };
         if let Some(t) = damage_type {
             self.hub.send(

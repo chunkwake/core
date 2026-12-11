@@ -336,6 +336,8 @@ pub enum Cause {
     Fireball,
     /// Ветряной заряд (`minecraft:wind_charge`): имя владельца, если был.
     WindCharge(Option<&'static str>),
+    /// Давка (`minecraft:cramming`): слишком много толкаемых сущностей в хитбоксе.
+    Cramming,
 }
 
 /// Имя игрока для `death.attack.player`: одна аллокация на имя.
@@ -373,6 +375,7 @@ impl Cause {
             "hot_floor" => Cause::Magma,
             "outside_border" => Cause::OutsideBorder,
             "player_attack" => Cause::Player("Player"),
+            "cramming" => Cause::Cramming,
             _ => Cause::Generic,
         }
     }
@@ -407,6 +410,7 @@ impl Cause {
             Cause::Fireball => "death.attack.onFire",
             Cause::WindCharge(Some(_)) => "death.attack.mob",
             Cause::WindCharge(None) => "death.attack.generic",
+            Cause::Cramming => "death.attack.cramming",
         }
     }
 
@@ -438,6 +442,7 @@ impl Cause {
             Cause::Fireworks(_) => "ENTITY_EXPLOSION",
             Cause::Fireball => "PROJECTILE",
             Cause::WindCharge(_) => "MAGIC",
+            Cause::Cramming => "CRAMMING",
         }
     }
 
@@ -469,6 +474,7 @@ impl Cause {
             Cause::Fireworks(_) => "minecraft:fireworks",
             Cause::Fireball => "minecraft:unattributed_fireball",
             Cause::WindCharge(_) => "minecraft:wind_charge",
+            Cause::Cramming => "minecraft:cramming",
         }
     }
 
