@@ -428,6 +428,8 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         ctx.plan.summon_arrow(coords, vel)
     } else if name == "minecraft:trident" {
         ctx.plan.summon_trident(coords, nbt.as_ref())
+    } else if name == "minecraft:ender_pearl" {
+        ctx.plan.summon_pearl(coords, nbt.as_ref())
     } else if name == "minecraft:tnt" {
         let fuse = nbt
             .as_ref()
@@ -1587,12 +1589,15 @@ fn forceload_query(ctx: &Context<'_>, call: &Call<'_>, input: &mut args::Input<'
     }
 }
 
+/// Пара чанковых координат `(from, to)` для `/forceload`.
+type ForceloadArea = ((i32, i32), (i32, i32));
+
 /// `Some(None)` — координат нет. `Err` — они битые.
 fn forceload_area(
     call: &Call<'_>,
     ctx: &Context<'_>,
     input: &mut args::Input<'_>,
-) -> Result<Option<((i32, i32), (i32, i32))>, Outcome> {
+) -> Result<Option<ForceloadArea>, Outcome> {
     let (Some(x), Some(z)) = (input.word(), input.word()) else {
         return Ok(None);
     };

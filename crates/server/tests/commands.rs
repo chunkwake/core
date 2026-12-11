@@ -4211,6 +4211,81 @@ fn fire_ticks_only_near_a_living_player() {
     );
 }
 
+#[test]
+fn ender_pearl_vanishes_when_its_owner_dies() {
+    let plan = world!();
+    let uuid = chunkwake_net::Uuid::from_u128(11);
+    plan.present_player(uuid, "Ada");
+    let head = plan.player_state(uuid).expect("игрок");
+    let nums: Vec<f64> = head
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    let (x, y, z) = (nums[6] as i32, nums[7] as i32, nums[8] as i32);
+    let py = y + 6;
+    let _ = run(
+        &plan,
+        &format!("fill {x} {py} {z} {x} {} {z} minecraft:air", py + 3),
+    );
+    let owner = uuid_ints(uuid);
+    let summoned = run(
+        &plan,
+        &format!("summon minecraft:ender_pearl {x}.5 {py}.5 {z}.5 {{Owner:{owner}}}"),
+    );
+    assert!(summoned.contains("commands.summon.success"), "{summoned}");
+    plan.tick_once();
+    let flying = run(&plan, "execute if entity @e[type=minecraft:ender_pearl]");
+    assert!(
+        flying.contains("commands.execute.conditional.pass_count"),
+        "{flying}"
+    );
+
+    let _ = plan.player_control(uuid, "health 0");
+    plan.tick_once();
+    let vanished = run(&plan, "execute if entity @e[type=minecraft:ender_pearl]");
+    assert!(
+        vanished.contains("commands.execute.conditional.fail"),
+        "{vanished}"
+    );
+
+    // Выключенное правило и жемчуг без владельца остаются в полёте.
+    assert!(
+        run(&plan, "gamerule ender_pearls_vanish_on_death false").contains("commands.gamerule.set")
+    );
+    let kept = run(
+        &plan,
+        &format!("summon minecraft:ender_pearl {x}.5 {py}.5 {z}.5 {{Owner:{owner}}}"),
+    );
+    assert!(kept.contains("commands.summon.success"), "{kept}");
+    let loose = run(
+        &plan,
+        &format!("summon minecraft:ender_pearl {x}.5 {py}.5 {z}.5"),
+    );
+    assert!(loose.contains("commands.summon.success"), "{loose}");
+    plan.tick_once();
+    let both = run(&plan, "execute if entity @e[type=minecraft:ender_pearl]");
+    assert!(
+        both.contains("commands.execute.conditional.pass_count"),
+        "{both}"
+    );
+    assert!(both.contains('2'), "{both}");
+
+    assert!(
+        run(&plan, "gamerule ender_pearls_vanish_on_death true").contains("commands.gamerule.set")
+    );
+    plan.tick_once();
+    let only_loose = run(&plan, "execute if entity @e[type=minecraft:ender_pearl]");
+    assert!(
+        only_loose.contains("commands.execute.conditional.pass_count"),
+        "{only_loose}"
+    );
+    assert!(only_loose.contains('1'), "{only_loose}");
+    assert!(!only_loose.contains('2'), "{only_loose}");
+}
+
 fn uuid_ints(uuid: chunkwake_net::Uuid) -> String {
     let value = uuid.as_u128();
     let parts: Vec<i32> = (0..4)

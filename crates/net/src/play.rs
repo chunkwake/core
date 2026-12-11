@@ -11008,6 +11008,28 @@ impl PlayPlan {
             players.iter().filter(|p| p.2).map(|p| (p.0, p.1)).collect();
         let alive_ids: Vec<(Uuid, i32)> =
             players.iter().filter(|p| p.2).map(|p| (p.0, p.3)).collect();
+        // `ThrownEnderpearl.tick`: мёртвый владелец (не после титров) теряет
+        // жемчуг, если правило включено. Офлайн-игрок в списке не числится.
+        let dead_owners: FastSet<Uuid> = if self.vars.flag("ender_pearls_vanish_on_death") {
+            let dead: Vec<Uuid> = self
+                .live
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, live)| live.health <= 0.0)
+                .map(|(id, _)| *id)
+                .collect();
+            let online: Vec<Uuid> = {
+                let players = self.hub.players.lock().unwrap();
+                dead.into_iter()
+                    .filter(|id| players.contains_key(id))
+                    .collect()
+            };
+            let won = self.won_game.lock().unwrap();
+            online.into_iter().filter(|id| !won.contains(id)).collect()
+        } else {
+            FastSet::default()
+        };
         let mob_targets: Vec<_> = self
             .sim()
             .mobs
@@ -11095,6 +11117,12 @@ impl PlayPlan {
                 for (&id, a) in arrows.iter_mut() {
                     // Стрела в нетикающем чанке висит в воздухе, как и в ванили.
                     if !simulated.is_empty() && !simulated.contains(&chunk_of(a.pos)) {
+                        continue;
+                    }
+                    if a.thrown_kind == Some(ar::ThrownKind::Pearl)
+                        && a.owner.is_some_and(|owner| dead_owners.contains(&owner))
+                    {
+                        gone.push(id);
                         continue;
                     }
                     let punch = a.punch;
@@ -12555,6 +12583,36 @@ impl PlayPlan {
             shot.potion_extra = extra;
         }
         Some(self.launch(ty, shot))
+    }
+
+    /// `/summon minecraft:ender_pearl`: `Owner` — UUID `[I;…]`, как в NBT снаряда.
+    pub(super) fn summon_pearl(&self, pos: [f64; 3], nbt: Option<&Compound>) -> Option<i32> {
+        let vel = nbt
+            .and_then(|n| n.get("Motion").and_then(Tag::as_list))
+            .map(|list| {
+                list.iter()
+                    .filter_map(|t| match t {
+                        Tag::Double(v) => Some(*v),
+                        Tag::Float(v) => Some(*v as f64),
+                        Tag::Int(v) => Some(*v as f64),
+                        Tag::Long(v) => Some(*v as f64),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| v.len() >= 3)
+            .map_or([0.0; 3], |v| [v[0], v[1], v[2]]);
+        let mut shot = crate::arrows::Arrow::flight(pos, vel, true);
+        shot.thrown_kind = Some(crate::arrows::ThrownKind::Pearl);
+        if let Some(Tag::IntArray(parts)) = nbt.and_then(|n| n.get("Owner"))
+            && parts.len() == 4
+        {
+            let bits = parts
+                .iter()
+                .fold(0u128, |acc, &v| (acc << 32) | (v as u32 as u128));
+            shot.owner = Some(Uuid::from_u128(bits));
+        }
+        Some(self.launch(self.survival.pearl_entity_type, shot))
     }
 
     fn collect_fires(&self, (cx, cz): (i32, i32), column: &ChunkColumn) -> Vec<[i32; 3]> {
@@ -33258,6 +33316,11 @@ impl PlayPlan {
         xp: &mut crate::xp::Experience,
         cause: Cause,
     ) -> Result<(), NetError> {
+        // Зеркало видит смерть до тика жемчуга: `ThrownEnderpearl` смотрит
+        // `isAlive`, а не только пакет респауна.
+        if let Some(live) = self.live.lock().unwrap().get_mut(&me.entry.uuid) {
+            live.health = 0.0;
+        }
         self.wake_player(me.entry.uuid);
         // `markClientUnloadedAfterDeath`: неуязвим до респауна.
         self.award_stat(me.entry.uuid, "minecraft:custom", "minecraft:deaths", 1);
@@ -33496,6 +33559,9 @@ impl PlayPlan {
         }
         v.respawn();
         let uuid = me.entry.uuid;
+        if let Some(live) = self.live.lock().unwrap().get_mut(&uuid) {
+            live.health = v.health;
+        }
         // `restartClientLoadTimerAfterRespawn`.
         self.set_client_loading(uuid, Some(CLIENT_LOADED_TIMEOUT));
         // `PlayerList.respawn`: точка игрока (кровать, якорь в Аду, команда)
