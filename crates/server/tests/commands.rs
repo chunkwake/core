@@ -1278,6 +1278,46 @@ fn bossbar_enchant_spread_stopwatch_and_posteffect() {
 }
 
 #[test]
+fn spreadplayers_under_finds_a_cave() {
+    let plan = world!();
+    let uuid = chunkwake_net::Uuid::from_u128(0x5ead);
+    plan.present_player(uuid, "Ada");
+    let filled = run(&plan, "fill 6 30 6 10 45 10 minecraft:stone");
+    assert!(filled.contains("commands.fill.success"), "{filled}");
+    let carved = run(&plan, "fill 6 41 6 10 42 10 minecraft:air");
+    assert!(carved.contains("commands.fill.success"), "{carved}");
+    let spread = run(&plan, "spreadplayers 8 8 0 1 under 42 false Ada");
+    assert!(
+        spread.contains("commands.spreadplayers.success.entities"),
+        "{spread}"
+    );
+    let line = plan.player_state(uuid).unwrap_or_default();
+    let numbers: Vec<f64> = line
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .filter_map(|token| token.parse().ok())
+        .collect();
+    assert!(numbers.len() > 8, "{line}");
+    assert!(
+        (numbers[7] - 41.0).abs() < 0.01,
+        "feet should stand on the carved floor: {line}"
+    );
+    let drowned = run(&plan, "setblock 8 40 8 minecraft:water");
+    assert!(drowned.contains("commands.setblock.success"), "{drowned}");
+    // Соседние столбцы всё ещё камень: вода только в одном, разброс может
+    // встать рядом. Закрываем всю площадку водой и ждём отказ.
+    let flooded = run(&plan, "fill 6 40 6 10 40 10 minecraft:water");
+    assert!(flooded.contains("commands.fill.success"), "{flooded}");
+    let refused = run(&plan, "spreadplayers 8 8 0 1 under 42 false Ada");
+    assert!(
+        refused.contains("commands.spreadplayers.failed.entities"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn attribute_and_fillbiome() {
     let plan = world!();
     let y = plan.spawn_point()[1].floor() as i32;

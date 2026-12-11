@@ -2,7 +2,8 @@
 //!
 //! Полоска и эффекты экрана уходят тем же пакетам, что ждёт клиент.
 //! Секундомер считает реальное время. Зачарование пишет чары в предмет
-//! основной руки. Разброс ставит сущности на карту высот `motion_blocking`.
+//! основной руки. Разброс ставит сущности на карту высот `motion_blocking`,
+//! а `under` — на первую опору под потолком с двумя блоками воздуха над ней.
 
 use super::Context;
 use super::access::ColumnHeight;
@@ -1176,11 +1177,62 @@ fn feet_y(plan: &PlayPlan, x: f64, z: f64, under: Option<i32>) -> Option<f64> {
         ColumnHeight::Y(y) => y,
         ColumnHeight::Missing | ColumnHeight::Unknown => return None,
     };
-    match under {
-        None => Some(surface),
-        Some(limit) if surface <= f64::from(limit) => Some(surface),
-        Some(_) => None,
+    let Some(limit) = under else {
+        return Some(surface);
+    };
+    // `Position.getSpawnY`: от потолка вниз, первая не-воздушная опора,
+    // над которой два блока воздуха. Жидкость и огонь столбец бракуют.
+    let (ix, iz) = (x.floor() as i32, z.floor() as i32);
+    let mut y = limit + 1;
+    let mut air_above_2 = column_air(plan, ix, y, iz)?;
+    let mut air_above_1 = column_air(plan, ix, y - 1, iz)?;
+    let mut spawn_y = limit + 1;
+    y -= 1;
+    while y > plan.min_y() {
+        y -= 1;
+        let current = column_air(plan, ix, y, iz)?;
+        if !current && air_above_1 && air_above_2 {
+            spawn_y = y + 1;
+            break;
+        }
+        air_above_2 = air_above_1;
+        air_above_1 = current;
     }
+    let ground = spawn_y - 1;
+    if ground >= limit || bad_floor(plan, ix, ground, iz) {
+        return None;
+    }
+    Some(f64::from(spawn_y))
+}
+
+fn column_air(plan: &PlayPlan, x: i32, y: i32, z: i32) -> Option<bool> {
+    let top = plan.min_y() + plan.template().height() as i32;
+    if y >= top {
+        return Some(true);
+    }
+    if y < plan.min_y() {
+        return Some(false);
+    }
+    let name = plan.block_name_at([x, y, z])?;
+    Some(matches!(
+        name.as_str(),
+        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+    ))
+}
+
+fn bad_floor(plan: &PlayPlan, x: i32, y: i32, z: i32) -> bool {
+    let Some(state) = plan.block([x, y, z]) else {
+        return true;
+    };
+    let name = plan.block_name_at([x, y, z]).unwrap_or_default();
+    matches!(
+        name.as_str(),
+        "minecraft:fire"
+            | "minecraft:soul_fire"
+            | "minecraft:water"
+            | "minecraft:lava"
+            | "minecraft:bubble_column"
+    ) || plan.survival.placement.prop(state, "waterlogged") == Some("true")
 }
 
 fn group_targets(ctx: &Context<'_>, targets: &[Target], respect: bool) -> Vec<Vec<Target>> {
