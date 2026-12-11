@@ -16,7 +16,7 @@ use chunkwake_protocol::components::{self, Extra};
 use chunkwake_protocol::inventory::{Slot, Stack};
 use chunkwake_world::nbt::Tag;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const MAX_DEPTH: u32 = 8;
@@ -200,6 +200,8 @@ fn apply_stack(
         "set_attributes" => apply_attributes(&mut stack, modifier, scene)?,
         "set_custom_data" => apply_custom_data(&mut stack, modifier)?,
         "set_loot_table" => apply_loot_table(&mut stack, modifier)?,
+        "set_random_dyes" => apply_random_dyes(&mut stack, modifier, scene)?,
+        "set_random_potion" => apply_random_potion(&mut stack, modifier, roots, scene)?,
         "set_enchantments" => {
             let listed = enchantments(modifier)?;
             let mut extra = extra_of(stack);
@@ -484,6 +486,12 @@ fn validate(
                 .ok_or(ModifierError::Syntax)?;
         }
         "set_loot_table" => check_loot_table(value)?,
+        "set_random_dyes" => {
+            loot_eval::check_number(field(value, "number_of_dyes")?).map_err(lift)?;
+        }
+        "set_random_potion" => {
+            potion_options(field(value, "options")?, roots)?;
+        }
         "set_enchantments" => {
             enchantments(value)?;
         }
@@ -1576,6 +1584,200 @@ fn loot_table_of(value: &Value) -> Result<(String, i64), ModifierError> {
     Ok((args::resource_name(name), seed))
 }
 
+/// `DyeColor.textureDiffuseColor`: кожа красится этими RGB, не цветом фейерверка.
+const DYE_TEXTURE: [i32; 16] = [
+    16_383_998, 16_351_261, 13_061_821, 3_847_130, 16_701_501, 8_439_583, 15_961_002, 4_673_362,
+    10_329_495, 1_481_884, 8_991_416, 3_949_738, 8_606_770, 6_192_150, 11_546_150, 1_908_001,
+];
+
+fn apply_random_dyes(
+    stack: &mut Stack,
+    modifier: &Value,
+    scene: &mut Scene<'_>,
+) -> Result<(), ModifierError> {
+    let count = number_int(scene, field(modifier, "number_of_dyes")?)?.clamp(0, 64);
+    if count == 0 {
+        return Ok(());
+    }
+    let mut picks = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let index = scene.rng.below(DYE_TEXTURE.len() as i32) as usize;
+        picks.push(DYE_TEXTURE[index]);
+    }
+    let mut extra = extra_of(*stack);
+    extra.dyed_color = mix_dyes(extra.dyed_color, &picks);
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+/// Смешивание как в `DyedItemColor.applyDyes`: уже лежащий цвет — сырые байты,
+/// новый краситель — `textureDiffuseColor / 255` и обратно в байт.
+fn mix_dyes(existing: Option<i32>, picks: &[i32]) -> Option<i32> {
+    let mut sum = [0i32; 3];
+    let mut max_sum = 0i32;
+    let mut n = 0i32;
+    let mut push = |rgb: [i32; 3]| {
+        max_sum += rgb.into_iter().max().unwrap_or(0);
+        sum[0] += rgb[0];
+        sum[1] += rgb[1];
+        sum[2] += rgb[2];
+        n += 1;
+    };
+    if let Some(color) = existing {
+        push([(color >> 16) & 255, (color >> 8) & 255, color & 255]);
+    }
+    for color in picks {
+        push([
+            dye_channel(*color, 16),
+            dye_channel(*color, 8),
+            dye_channel(*color, 0),
+        ]);
+    }
+    if n == 0 {
+        return existing;
+    }
+    let mut rgb = [sum[0] / n, sum[1] / n, sum[2] / n];
+    let avg_max = max_sum as f32 / n as f32;
+    let max = rgb.into_iter().max().unwrap_or(0);
+    if max > 0 {
+        for channel in &mut rgb {
+            *channel = (*channel as f32 * avg_max / max as f32) as i32;
+        }
+    }
+    Some((rgb[0] << 16) | (rgb[1] << 8) | rgb[2])
+}
+
+fn dye_channel(color: i32, shift: u32) -> i32 {
+    let byte = ((color >> shift) & 255) as f32 / 255.0;
+    (byte * 255.0) as i32
+}
+
+fn apply_random_potion(
+    stack: &mut Stack,
+    modifier: &Value,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+) -> Result<(), ModifierError> {
+    let names = potion_options(field(modifier, "options")?, roots)?;
+    let index = if names.len() == 1 {
+        0
+    } else {
+        scene.rng.below(names.len() as i32) as usize
+    };
+    let id = components::potion_id(&names[index])
+        .ok_or_else(|| ModifierError::Message(format!("unsupported potion {}", names[index])))?;
+    let mut extra = extra_of(*stack);
+    extra.potion = Some(id);
+    extra.potion_color = None;
+    extra.potion_effects.clear();
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn potion_options(options: &Value, roots: &[PathBuf]) -> Result<Vec<String>, ModifierError> {
+    let listed = match options {
+        Value::String(name) => vec![name.clone()],
+        Value::Array(list) => {
+            let mut names = Vec::new();
+            for name in list {
+                names.push(name.as_str().ok_or(ModifierError::Syntax)?.to_owned());
+            }
+            names
+        }
+        _ => return Err(ModifierError::Syntax),
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for name in listed {
+        if let Some(tag) = name.strip_prefix('#') {
+            out.extend(potion_tag(roots, tag, &mut seen)?);
+        } else {
+            out.push(args::resource_name(&name));
+        }
+    }
+    let mut unique = Vec::new();
+    let mut have = HashSet::new();
+    for name in out {
+        if components::potion_id(&name).is_none() {
+            return Err(ModifierError::Message(format!("unsupported potion {name}")));
+        }
+        if have.insert(name.clone()) {
+            unique.push(name);
+        }
+    }
+    if unique.is_empty() {
+        return Err(ModifierError::Message("unsupported potion".into()));
+    }
+    Ok(unique)
+}
+
+fn potion_tag(
+    roots: &[PathBuf],
+    id: &str,
+    seen: &mut HashSet<String>,
+) -> Result<Vec<String>, ModifierError> {
+    let id = args::resource_name(id);
+    if !seen.insert(id.clone()) {
+        return Ok(Vec::new());
+    }
+    let Some((namespace, path)) = id.split_once(':') else {
+        return Err(ModifierError::Message(format!(
+            "unsupported potion tag {id}"
+        )));
+    };
+    if !part_ok(namespace, false) || !part_ok(path, true) {
+        return Err(ModifierError::Message(format!(
+            "unsupported potion tag {id}"
+        )));
+    }
+    let relative = Path::new("data")
+        .join(namespace)
+        .join("tags")
+        .join("potion")
+        .join(format!("{path}.json"));
+    let mut values = Vec::new();
+    let mut found = false;
+    for root in roots.iter().rev() {
+        let file = root.join(&relative);
+        if !file.is_file() {
+            continue;
+        }
+        found = true;
+        let text = std::fs::read_to_string(&file)
+            .map_err(|_| ModifierError::Message(format!("could not read potion tag '{id}'")))?;
+        let json: Value = serde_json::from_str(&text)
+            .map_err(|_| ModifierError::Message(format!("invalid potion tag '{id}'")))?;
+        if json
+            .get("replace")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            values.clear();
+        }
+        let list = json
+            .get("values")
+            .and_then(Value::as_array)
+            .ok_or(ModifierError::Syntax)?;
+        for entry in list {
+            let name = entry
+                .as_str()
+                .or_else(|| entry.get("id").and_then(Value::as_str))
+                .ok_or(ModifierError::Syntax)?;
+            if let Some(tag) = name.strip_prefix('#') {
+                values.extend(potion_tag(roots, tag, seen)?);
+            } else {
+                values.push(args::resource_name(name));
+            }
+        }
+    }
+    if !found {
+        return Err(ModifierError::Message(format!(
+            "unsupported potion tag {id}"
+        )));
+    }
+    Ok(values)
+}
+
 fn lore_lines(value: &Value) -> Result<Vec<String>, ModifierError> {
     let lines = field(value, "lore")?
         .as_array()
@@ -1720,6 +1922,33 @@ mod tests {
             .is_none()
         );
         assert!(run(None, json!({"type": "minecraft:set_count", "count": 4})).is_none());
+    }
+
+    #[test]
+    fn random_dyes_picks_a_leather_color() {
+        let plain = run(
+            Some(Stack::new(1, 1)),
+            json!({"type": "minecraft:set_random_dyes", "number_of_dyes": 0}),
+        )
+        .unwrap();
+        assert!(components::get(plain.extra).dyed_color.is_none());
+        let dyed = run(
+            Some(Stack::new(1, 1)),
+            json!({"type": "minecraft:set_random_dyes", "number_of_dyes": 1}),
+        )
+        .unwrap();
+        let color = components::get(dyed.extra).dyed_color.expect("цвет");
+        let palette: Vec<i32> = DYE_TEXTURE
+            .iter()
+            .map(|dye| mix_dyes(None, &[*dye]).unwrap())
+            .collect();
+        assert!(palette.contains(&color), "{color} {palette:?}");
+        let again = run(
+            Some(dyed),
+            json!({"type": "minecraft:set_random_dyes", "number_of_dyes": 1}),
+        )
+        .unwrap();
+        assert!(components::get(again.extra).dyed_color.is_some());
     }
 
     #[test]

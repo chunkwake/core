@@ -3219,6 +3219,37 @@ fn item_modifier_sets_stew_horn_and_banner() {
 }
 
 #[test]
+fn item_modifier_dyes_leather_and_picks_a_potion() {
+    let Some((plan, _dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    let ada = chunkwake_net::Uuid::from_u128(152);
+    plan.present_player(ada, "Ada");
+    assert!(run(&plan, "give Ada minecraft:tipped_arrow").contains("commands.give.success"));
+    assert!(run(&plan, "give Ada minecraft:leather_helmet").contains("commands.give.success"));
+    let potion = run(
+        &plan,
+        r##"item modify entity Ada hotbar.0 {type:"minecraft:set_random_potion",options:"#minecraft:tradeable"}"##,
+    );
+    assert!(
+        potion.contains("commands.item.entity.modify.success.single"),
+        "{potion}"
+    );
+    let dye = run(
+        &plan,
+        r#"item modify entity Ada hotbar.1 {type:"minecraft:set_random_dyes",number_of_dyes:1}"#,
+    );
+    assert!(
+        dye.contains("commands.item.entity.modify.success.single"),
+        "{dye}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("\"potion\":\"minecraft:"), "{state}");
+    assert!(state.contains("dyed_color"), "{state}");
+}
+
+#[test]
 fn loot_command_context_gates_commands_and_item_functions() {
     let Some((plan, dir)) = world_at() else {
         eprintln!("нет данных мира: сквозные тесты команд пропущены");
