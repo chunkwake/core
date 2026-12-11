@@ -31,6 +31,11 @@ fn spider_jockey(roll: u32) -> bool {
     roll.is_multiple_of(100)
 }
 
+/// `Zombie.registerGoals`: дополнительные цели-мобы.
+fn zombie_prey_target(species: Species) -> bool {
+    matches!(species, Species::IronGolem | Species::Turtle)
+}
+
 /// `Spider.SpiderEffectsGroupData.setRandomEffect`: `nextInt(5)`, 0–1 speed.
 fn spider_effect(roll: u32) -> &'static str {
     match roll % 5 {
@@ -1634,8 +1639,9 @@ impl PlayPlan {
                 mut has_goat,
                 mut has_panda,
                 mut has_frog,
+                mut has_zombie,
             ) = (
-                false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false, false,
             );
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
@@ -1655,6 +1661,12 @@ impl PlayPlan {
                     Species::Goat => has_goat = true,
                     Species::Panda => has_panda = true,
                     Species::Frog => has_frog = true,
+                    Species::Zombie
+                    | Species::Husk
+                    | Species::Drowned
+                    | Species::ZombieVillager => {
+                        has_zombie = true;
+                    }
                     _ => {}
                 }
                 if !e.mob.alive() {
@@ -1763,6 +1775,22 @@ impl PlayPlan {
                     },
                     false,
                 ));
+                list
+            } else {
+                Vec::new()
+            };
+            // `Zombie.registerGoals`: игроки, жители, железные големы и
+            // черепахи (голем/черепаха — мобы, жители лежат отдельно).
+            let zombie_prey: Vec<mb::Prey> = if has_zombie {
+                let mut list = prey.clone();
+                list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
+                    uuid,
+                    pos,
+                    swimming: false,
+                    gold: false,
+                    sprinting: false,
+                }));
+                list.extend(targets(zombie_prey_target, false));
                 list
             } else {
                 Vec::new()
@@ -2357,6 +2385,14 @@ impl PlayPlan {
                                     &trader_prey[..]
                                 } else if species == Species::Llama {
                                     &llama_prey[..]
+                                } else if matches!(
+                                    species,
+                                    Species::Zombie
+                                        | Species::Husk
+                                        | Species::Drowned
+                                        | Species::ZombieVillager
+                                ) {
+                                    &zombie_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
@@ -12703,6 +12739,14 @@ fn statue_facing(yaw: f32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zombie_prey_includes_golems_and_turtles() {
+        assert!(zombie_prey_target(Species::IronGolem));
+        assert!(zombie_prey_target(Species::Turtle));
+        assert!(!zombie_prey_target(Species::Cow));
+        assert!(!zombie_prey_target(Species::Zombie));
+    }
 
     #[test]
     fn spider_effects_follow_next_int_five() {
