@@ -128,6 +128,7 @@ fn function(ctx: &super::Context<'_>, call: &Call<'_>) -> Outcome {
         Err(outcome) => return outcome,
     };
     match run_with(ctx.plan, call.source, name, args.as_ref()) {
+        Ok(_) if super::execute::take_refused() => Outcome::Silent,
         Ok(done) if done.failed => failed_function(name),
         Ok(done) => {
             // Сначала число, потом ответ: `command_result` читает ячейку по ключу.
@@ -160,6 +161,16 @@ fn run_with(
     name: &str,
     args: Option<&Compound>,
 ) -> Result<Ran, String> {
+    // Планировщик зовёт функцию мимо диспетчера: у неё свой бюджет. Из
+    // `/function` бюджет уже открыт, и эта плата — `CallFunction`.
+    let _limits = super::execute::LimitsGuard::open(plan);
+    if !super::execute::spend_sequence() {
+        return Ok(Ran {
+            lines: 0,
+            value: 0,
+            failed: false,
+        });
+    }
     let _guard = DepthGuard::enter()?;
     if let Some(tag) = name.strip_prefix('#') {
         if args.is_some() {
@@ -208,6 +219,9 @@ fn run_file(
             line
         };
         let outcome = plan.run_command(source, line);
+        if super::execute::take_refused() || super::execute::sequence_exhausted() {
+            break;
+        }
         lines += 1;
         // `/return` ставит флаг текущего кадра и не должен считаться «последней строкой».
         if let Some(stop) = pending_return() {

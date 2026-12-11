@@ -68,14 +68,164 @@ impl Exec {
     }
 }
 
-/// Предел раскрытия цепочек: защита от `/execute as @e[type=...] as @e …`,
-/// которая иначе размножает работу экспоненциально.
-const MAX_FORKS: usize = 256;
-
 /// Предел вложенности `/execute run execute run …`. Без него цепочка
 /// в 32 КБ команды рекурсивно вызывает диспетчер тысячи раз и переполняет
-/// стек процесса (`panic = "abort"`).
+/// стек процесса (`panic = "abort"`). Число команд и веток задают правила
+/// `max_command_sequence_length` и `max_command_forks`, не эта глубина.
 const MAX_EXECUTE_DEPTH: usize = 32;
+
+/// Бюджет одной внешней команды (`ExecutionContext`): правила читаются один
+/// раз, вложенные `/function` и `/execute` тратят тот же остаток.
+struct CommandLimits {
+    quota: i32,
+    sequence_limit: i32,
+    fork_limit: usize,
+    /// Сколько контекстов вошло в текущую стадию. Снаружи это 1.
+    wave: usize,
+    logged: bool,
+    /// Вход в команду не состоялся: бюджет кончился до обработчика.
+    refused: bool,
+}
+
+thread_local! {
+    static LIMITS: std::cell::RefCell<Option<CommandLimits>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Снимает бюджет, который открыла самая внешняя команда.
+pub(super) struct LimitsGuard;
+
+impl LimitsGuard {
+    /// `None`, если бюджет уже открыт: вложенный запуск его не заменяет.
+    pub(super) fn open(plan: &crate::play::PlayPlan) -> Option<Self> {
+        let open = LIMITS.with(|cell| cell.borrow().is_some());
+        if open {
+            return None;
+        }
+        let sequence = plan
+            .vars
+            .number("max_command_sequence_length")
+            .clamp(0, i64::from(i32::MAX)) as i32;
+        let forks = plan
+            .vars
+            .number("max_command_forks")
+            .clamp(1, i64::from(i32::MAX)) as usize;
+        LIMITS.with(|cell| {
+            *cell.borrow_mut() = Some(CommandLimits {
+                quota: sequence,
+                sequence_limit: sequence,
+                fork_limit: forks,
+                wave: 1,
+                logged: false,
+                refused: false,
+            });
+        });
+        Some(Self)
+    }
+}
+
+impl Drop for LimitsGuard {
+    fn drop(&mut self) {
+        LIMITS.with(|cell| *cell.borrow_mut() = None);
+    }
+}
+
+/// Одна операция цепочки. `false` — квота кончилась, команду выполнять нельзя.
+pub(super) fn spend_sequence() -> bool {
+    LIMITS.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let Some(limits) = slot.as_mut() else {
+            return true;
+        };
+        if limits.quota <= 0 {
+            if !limits.logged {
+                limits.logged = true;
+                tracing::info!(
+                    "Command execution stopped due to limit (executed {} commands)",
+                    limits.sequence_limit
+                );
+            }
+            limits.refused = true;
+            return false;
+        }
+        limits.quota -= 1;
+        true
+    })
+}
+
+/// Квота уже отказала хотя бы одному входу. Флаг живёт до конца внешней команды.
+pub(super) fn sequence_exhausted() -> bool {
+    LIMITS.with(|cell| cell.borrow().as_ref().is_some_and(|limits| limits.logged))
+}
+
+/// Забрать отказ входа. Повторный вызов снова `false`.
+pub(super) fn take_refused() -> bool {
+    LIMITS.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let Some(limits) = slot.as_mut() else {
+            return false;
+        };
+        let refused = limits.refused;
+        limits.refused = false;
+        refused
+    })
+}
+
+fn wave() -> usize {
+    LIMITS.with(|cell| cell.borrow().as_ref().map(|l| l.wave).unwrap_or(1))
+}
+
+fn set_wave(wave: usize) {
+    LIMITS.with(|cell| {
+        if let Some(limits) = cell.borrow_mut().as_mut() {
+            limits.wave = wave;
+        }
+    });
+}
+
+/// Восстанавливает размер волны, даже если стадия вышла ошибкой.
+struct WaveGuard(usize);
+
+impl WaveGuard {
+    fn set(next: usize) -> Self {
+        let old = wave();
+        set_wave(next);
+        Self(old)
+    }
+}
+
+impl Drop for WaveGuard {
+    fn drop(&mut self) {
+        set_wave(self.0);
+    }
+}
+
+/// `BuildContexts`: стадия, которая породила бы не меньше `forkLimit`
+/// контекстов, не запускает ни один из них.
+fn begin_fork(count: usize) -> Result<WaveGuard, Outcome> {
+    let limit = LIMITS.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|l| l.fork_limit)
+            .unwrap_or(65_536)
+    });
+    let total = wave().saturating_mul(count);
+    if total >= limit {
+        return Err(fork_limit_error(limit));
+    }
+    Ok(WaveGuard::set(total))
+}
+
+fn fork_limit_error(limit: usize) -> Outcome {
+    let shown = i32::try_from(limit).unwrap_or(i32::MAX);
+    super::world::failed("command.forkLimit", vec![json!(shown)])
+}
+
+fn is_fork_limit(outcome: &Outcome) -> bool {
+    let Outcome::Feedback(value) = outcome else {
+        return false;
+    };
+    value.get("translate").and_then(|k| k.as_str()) == Some("command.forkLimit")
+}
 
 thread_local! {
     static EXECUTE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -532,17 +682,16 @@ pub(super) fn execute(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return Outcome::Feedback(error_component("/execute: maximum nesting depth exceeded"));
     };
     let exec = Exec::of(call, ctx);
-    let mut budget = MAX_FORKS;
     // `execute in <измерение>` переключает активное измерение; после цепочки
     // его надо вернуть, иначе следующие команды уйдут не туда.
     let before = ctx.plan.dimension_override();
-    let outcome = run_chain(ctx, &exec, call.rest.trim(), &mut budget);
+    let outcome = run_chain(ctx, &exec, call.rest.trim());
     ctx.plan.restore_dimension_override(before);
     outcome
 }
 
 /// Выполняет цепочку подкоманд до `run`.
-fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str, budget: &mut usize) -> Outcome {
+fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
     let mut exec = exec.clone();
     let mut rest = rest.trim().to_owned();
     // Последнее успешно проверенное условие: Some(count) для условий с
@@ -559,6 +708,11 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str, budget: &mut usize) -> 
             ));
         }
         let (word, tail) = split(&rest);
+        // Стадия `execute` (кроме `run`) — одна операция квоты, сколько бы
+        // контекстов она ни породила. `run` платит сама вложенная команда.
+        if word != "run" && !spend_sequence() {
+            return Outcome::Silent;
+        }
         match word {
             "run" => {
                 let line = tail.trim();
@@ -593,12 +747,12 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str, budget: &mut usize) -> 
                 if targets.is_empty() {
                     return Outcome::Silent;
                 }
+                let _wave = match begin_fork(targets.len()) {
+                    Ok(guard) => guard,
+                    Err(error) => return error,
+                };
                 let mut outcomes = Vec::new();
                 for target in targets {
-                    if *budget == 0 {
-                        break;
-                    }
-                    *budget -= 1;
                     let mut branch = exec.clone();
                     if word == "as" {
                         branch.source =
@@ -606,7 +760,11 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str, budget: &mut usize) -> 
                         (branch.yaw, branch.pitch) = (target.yaw, target.pitch);
                     }
                     branch.pos = target.pos;
-                    outcomes.push(run_chain(ctx, &branch, next, budget));
+                    let outcome = run_chain(ctx, &branch, next);
+                    if is_fork_limit(&outcome) {
+                        return outcome;
+                    }
+                    outcomes.push(outcome);
                 }
                 return combine(outcomes);
             }
@@ -694,17 +852,12 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str, budget: &mut usize) -> 
             }
             "on" => {
                 let (relation, next) = split(tail);
-                return follow_relation(ctx, &exec, relation, next, budget);
+                return follow_relation(ctx, &exec, relation, next);
             }
             "store" => {
-                return store_value(ctx, &exec, tail, budget);
+                return store_value(ctx, &exec, tail);
             }
-            "summon" => {
-                let mut budget_now = *budget;
-                let outcome = summon_then(ctx, &exec, tail, &mut budget_now);
-                *budget = budget_now;
-                return outcome;
-            }
+            "summon" => return summon_then(ctx, &exec, tail),
             "rotated" => {
                 let (yaw, tail2) = split(tail);
                 let (pitch, next) = split(tail2);
@@ -917,7 +1070,7 @@ fn function_test<'a>(
 }
 
 /// `execute summon <entity> …`: ставит сущность и выполняет хвост от её имени.
-fn summon_then(ctx: &Context<'_>, exec: &Exec, tail: &str, budget: &mut usize) -> Outcome {
+fn summon_then(ctx: &Context<'_>, exec: &Exec, tail: &str) -> Outcome {
     let (token, next) = split(tail);
     let name = super::args::resource_name(token);
     let Some(species) = crate::mobs::Species::from_name(&name) else {
@@ -925,6 +1078,10 @@ fn summon_then(ctx: &Context<'_>, exec: &Exec, tail: &str, budget: &mut usize) -
             "argument.entity.id.invalid",
             vec![serde_json::json!(name)],
         ));
+    };
+    let _wave = match begin_fork(1) {
+        Ok(guard) => guard,
+        Err(error) => return error,
     };
     let Some(entity_id) = ctx.plan.summon_mob(species, exec.pos) else {
         return Outcome::Feedback(translate("commands.summon.failed", Vec::new()));
@@ -938,7 +1095,7 @@ fn summon_then(ctx: &Context<'_>, exec: &Exec, tail: &str, budget: &mut usize) -
     branch.pos = target.pos;
     (branch.yaw, branch.pitch) = (target.yaw, target.pitch);
     branch.eyes = false;
-    run_chain(ctx, &branch, next, budget)
+    run_chain(ctx, &branch, next)
 }
 
 /// UUID моба выводится из `entity_id` (та же схема, что у целей селектора).
@@ -947,13 +1104,7 @@ fn entity_uuid(entity_id: i32) -> Uuid {
 }
 
 /// `execute on <relation>`: живая связь сущности, иначе «сущность не найдена».
-fn follow_relation(
-    ctx: &Context<'_>,
-    exec: &Exec,
-    relation: &str,
-    next: &str,
-    budget: &mut usize,
-) -> Outcome {
+fn follow_relation(ctx: &Context<'_>, exec: &Exec, relation: &str, next: &str) -> Outcome {
     let Some(uuid) = exec.source.uuid else {
         return Outcome::Feedback(translate("argument.entity.notfound.entity", Vec::new()));
     };
@@ -965,23 +1116,27 @@ fn follow_relation(
     if found.is_empty() {
         return Outcome::Feedback(translate("argument.entity.notfound.entity", Vec::new()));
     }
+    let _wave = match begin_fork(found.len()) {
+        Ok(guard) => guard,
+        Err(error) => return error,
+    };
     let mut outcomes = Vec::new();
     for target in &found {
-        if *budget == 0 {
-            break;
-        }
-        *budget -= 1;
         let mut branch = exec.clone();
         branch.source = Source::player(target.uuid, target.name.clone(), exec.source.level);
         branch.pos = target.pos;
         (branch.yaw, branch.pitch) = (target.yaw, target.pitch);
-        outcomes.push(run_chain(ctx, &branch, next, budget));
+        let outcome = run_chain(ctx, &branch, next);
+        if is_fork_limit(&outcome) {
+            return outcome;
+        }
+        outcomes.push(outcome);
     }
     combine(outcomes)
 }
 
 /// `store result|success` в счёт или в NBT блока и сущности.
-fn store_value(ctx: &Context<'_>, exec: &Exec, tail: &str, budget: &mut usize) -> Outcome {
+fn store_value(ctx: &Context<'_>, exec: &Exec, tail: &str) -> Outcome {
     let (mode, tail) = split(tail);
     let (kind, tail) = split(tail);
     if !matches!(mode, "result" | "success") {
@@ -990,9 +1145,9 @@ fn store_value(ctx: &Context<'_>, exec: &Exec, tail: &str, budget: &mut usize) -
         ));
     }
     match kind {
-        "score" => store_score(ctx, exec, mode, tail, budget),
-        "block" => store_block(ctx, exec, mode, tail, budget),
-        "entity" => store_entity(ctx, exec, mode, tail, budget),
+        "score" => store_score(ctx, exec, mode, tail),
+        "block" => store_block(ctx, exec, mode, tail),
+        "entity" => store_entity(ctx, exec, mode, tail),
         _ => Outcome::Feedback(error_component(
             "/execute store <result|success> <score|block|entity> …",
         )),
@@ -1000,13 +1155,7 @@ fn store_value(ctx: &Context<'_>, exec: &Exec, tail: &str, budget: &mut usize) -
 }
 
 /// `store result|success score <name> <objective>` — только в уже существующую цель.
-fn store_score(
-    ctx: &Context<'_>,
-    exec: &Exec,
-    mode: &str,
-    tail: &str,
-    budget: &mut usize,
-) -> Outcome {
+fn store_score(ctx: &Context<'_>, exec: &Exec, mode: &str, tail: &str) -> Outcome {
     let (holder, tail) = split(tail);
     let (objective, next) = split(tail);
     if holder.is_empty() || objective.is_empty() {
@@ -1020,19 +1169,13 @@ fn store_score(
             vec![json!({"text": objective})],
         ));
     }
-    let outcome = run_chain(ctx, exec, next, budget);
+    let outcome = run_chain(ctx, exec, next);
     let stored = stored_amount(&outcome, mode);
     ctx.plan.set_score(holder, objective, Some(stored));
     outcome
 }
 
-fn store_block(
-    ctx: &Context<'_>,
-    exec: &Exec,
-    mode: &str,
-    tail: &str,
-    budget: &mut usize,
-) -> Outcome {
+fn store_block(ctx: &Context<'_>, exec: &Exec, mode: &str, tail: &str) -> Outcome {
     let (x, tail) = split(tail);
     let (y, tail) = split(tail);
     let (z, tail) = split(tail);
@@ -1056,7 +1199,7 @@ fn store_block(
             vec![json!(pos[0]), json!(pos[1]), json!(pos[2])],
         ));
     }
-    let outcome = run_chain(ctx, exec, next, budget);
+    let outcome = run_chain(ctx, exec, next);
     let _ = write_stored(ctx, mode, path, kind, scale, &outcome, |tag| {
         let mut root = Tag::Compound(ctx.plan.block_nbt(pos)?);
         let steps = snbt::parse_path(path)?;
@@ -1069,13 +1212,7 @@ fn store_block(
     outcome
 }
 
-fn store_entity(
-    ctx: &Context<'_>,
-    exec: &Exec,
-    mode: &str,
-    tail: &str,
-    budget: &mut usize,
-) -> Outcome {
+fn store_entity(ctx: &Context<'_>, exec: &Exec, mode: &str, tail: &str) -> Outcome {
     let (token, tail) = split(tail);
     let (path, tail) = split(tail);
     let (kind, tail) = split(tail);
@@ -1086,7 +1223,7 @@ fn store_entity(
     if targets.is_empty() {
         return Outcome::Feedback(translate("argument.entity.notfound.entity", Vec::new()));
     }
-    let outcome = run_chain(ctx, exec, next, budget);
+    let outcome = run_chain(ctx, exec, next);
     for target in &targets {
         let _ = write_stored(ctx, mode, path, kind, scale, &outcome, |tag| {
             let mut root = Tag::Compound(ctx.plan.entity_nbt(target));

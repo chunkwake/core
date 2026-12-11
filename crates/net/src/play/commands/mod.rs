@@ -339,6 +339,14 @@ pub fn execute_with(
             "Incorrect argument for command at position 0: <--[HERE]",
         ));
     };
+    // Бюджет читается один раз. `/execute` платит за каждую стадию, `/function`
+    // — за вызов внутри `run`, остальные команды — здесь.
+    let _limits = execute::LimitsGuard::open(plan);
+    // `path` — литералы после имени, самого имени там нет.
+    let head = line.split_whitespace().next();
+    if head != Some("execute") && head != Some("function") && !execute::spend_sequence() {
+        return Some(Outcome::Silent);
+    }
     let ctx = match origin {
         Some((pos, yaw, pitch)) => Context::at(plan, pos, yaw, pitch),
         None => Context::new(plan),

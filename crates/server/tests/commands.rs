@@ -4035,6 +4035,56 @@ fn game_test_ticks_until_accept_fail_or_timeout() {
     assert!(empty.contains("commands.test.no_tests"), "{empty}");
 }
 
+#[test]
+fn command_limits_follow_the_gamerules() {
+    let Some((plan, dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    write_function(
+        &dir,
+        "cw_two",
+        "scoreboard players set A obj 1\nscoreboard players set B obj 2\n",
+    );
+    assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
+    let y = plan.spawn_point()[1].floor() as i32;
+    assert!(
+        run(&plan, &format!("summon minecraft:cow 8 {y} 8")).contains("commands.summon.success")
+    );
+
+    assert!(run(&plan, "gamerule max_command_forks 1").contains("commands.gamerule.set"));
+    let blocked = run(
+        &plan,
+        "execute as @e[type=minecraft:cow,limit=1] run say hi",
+    );
+    assert!(blocked.contains("command.forkLimit"), "{blocked}");
+    assert!(!blocked.contains("hi"), "{blocked}");
+
+    assert!(run(&plan, "gamerule max_command_forks 2").contains("commands.gamerule.set"));
+    let said = run(
+        &plan,
+        "execute as @e[type=minecraft:cow,limit=1] run say hi",
+    );
+    assert!(said.contains("hi"), "{said}");
+
+    // Вызов функции съедает одну операцию, каждая строка — ещё одну.
+    assert!(run(&plan, "gamerule max_command_sequence_length 1").contains("commands.gamerule.set"));
+    run(&plan, "function minecraft:cw_two");
+    assert_eq!(plan.score("A", "obj"), None);
+    assert_eq!(plan.score("B", "obj"), None);
+
+    run(&plan, "gamerule max_command_sequence_length 2");
+    let ran = run(&plan, "function minecraft:cw_two");
+    assert!(ran.contains("commands.function.success"), "{ran}");
+    assert_eq!(plan.score("A", "obj"), Some(1));
+    assert_eq!(plan.score("B", "obj"), None);
+
+    run(&plan, "gamerule max_command_sequence_length 3");
+    run(&plan, "function minecraft:cw_two");
+    assert_eq!(plan.score("A", "obj"), Some(1));
+    assert_eq!(plan.score("B", "obj"), Some(2));
+}
+
 fn uuid_ints(uuid: chunkwake_net::Uuid) -> String {
     let value = uuid.as_u128();
     let parts: Vec<i32> = (0..4)
