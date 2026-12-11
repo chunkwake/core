@@ -117,6 +117,27 @@ impl<'a> Scene<'a> {
             block_state: None,
         }
     }
+
+    /// Слом блока: параметры `block_state` и `block_entity` есть всегда.
+    /// Нет блок-сущности — `nbt` пустой, и копирование имени ничего не делает.
+    pub(super) fn for_block(
+        plan: &'a PlayPlan,
+        state: Option<u32>,
+        nbt: Option<chunkwake_world::nbt::Compound>,
+    ) -> Self {
+        Self {
+            plan: Some(plan),
+            pos: [0.0; 3],
+            name: None,
+            tool: None,
+            offhand: None,
+            rng: JavaRandom::new(plan.game_time()),
+            block_entity_param: true,
+            block_nbt: nbt,
+            block_state_param: true,
+            block_state: state,
+        }
+    }
 }
 
 fn stack_in(plan: &PlayPlan, uuid: uuid::Uuid, window: usize) -> Option<Stack> {

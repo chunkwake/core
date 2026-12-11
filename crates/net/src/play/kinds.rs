@@ -173,7 +173,7 @@ impl PlayPlan {
             pos[2] as f64 + 0.5,
         ];
         self.set_block(pos, 0);
-        for st in self.block_loot(state, None) {
+        for st in self.block_loot(state, None, None) {
             let vel = crate::items::pop_velocity(rand::random(), rand::random());
             self.drop_item(at, vel, st, crate::items::BLOCK_DELAY);
         }

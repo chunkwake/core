@@ -16957,7 +16957,7 @@ impl PlayPlan {
                 let loot = self.dress_container_loot(
                     be.as_ref(),
                     self.state_name(state),
-                    self.block_loot(state, None),
+                    self.block_loot(state, None, be.as_ref().map(|b| &b.nbt)),
                 );
                 for stack in self.dress_banner_loot(be.as_ref(), loot) {
                     self.drop_item(
@@ -24468,7 +24468,7 @@ impl PlayPlan {
             let loot = self.dress_container_loot(
                 be.as_ref(),
                 self.state_name(old),
-                self.block_loot(old, held),
+                self.block_loot(old, held, be.as_ref().map(|b| &b.nbt)),
             );
             for s in self.dress_banner_loot(be.as_ref(), loot) {
                 let vel = items::pop_velocity(rand::random(), rand::random());
@@ -24514,7 +24514,7 @@ impl PlayPlan {
         let loot = self.dress_container_loot(
             be.as_ref(),
             self.state_name(old),
-            self.block_loot(old, None),
+            self.block_loot(old, None, be.as_ref().map(|b| &b.nbt)),
         );
         for stack in self.dress_banner_loot(be.as_ref(), loot) {
             let vel = items::pop_velocity(rand::random(), rand::random());
@@ -24649,7 +24649,8 @@ impl PlayPlan {
     }
 
     /// Дроп блока `state`, сломанного предметом `held`, по таблице лута.
-    fn block_loot(&self, state: u32, held: Slot) -> Vec<Stack> {
+    /// `be` — NBT блок-сущности до удаления: `copy_components` читает имя.
+    fn block_loot(&self, state: u32, held: Slot, be: Option<&Compound>) -> Vec<Stack> {
         if !self.vars.flag("block_drops") {
             return Vec::new();
         }
@@ -24676,16 +24677,34 @@ impl PlayPlan {
             killed_by_player: true,
             smelt: &|_| None,
         };
-        crate::loot::roll(&self.survival.loot, &ctx, &mut rand::thread_rng())
-            .into_iter()
-            .filter_map(|drop| {
-                let item = self.item_id(&drop.name)?;
-                let extra = self.loot_extra(&drop, None)?;
-                let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
-                stack.extra = extra;
-                Some(stack)
-            })
-            .collect()
+        let tables = std::sync::Arc::clone(&self.survival.loot);
+        crate::loot::roll_with(
+            &tables,
+            &ctx,
+            &mut rand::thread_rng(),
+            &mut |function, name, count, damage, extra| {
+                commands::loot_cmd::apply_block_drop(
+                    self,
+                    function,
+                    name,
+                    count,
+                    damage,
+                    extra,
+                    Some(state),
+                    be,
+                )
+            },
+        )
+        .into_iter()
+        .filter_map(|drop| {
+            let item = self.item_id(&drop.name)?;
+            let map = self.loot_extra(&drop, None)?;
+            let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
+            stack.damage = drop.damage;
+            stack.extra = commands::loot_cmd::combine_extra(drop.extra, map);
+            Some(stack)
+        })
+        .collect()
     }
 
     /// Сырой патч компонента `minecraft:pot_decorations` (4 необязательных
@@ -29622,6 +29641,7 @@ impl PlayPlan {
 
     /// Компонент без опоры выпадает предметом (`canSurvive` → `destroyBlock`).
     fn pop_block(&self, p: [i32; 3], s: u32) {
+        let be = self.block_entity(p);
         self.set_block(p, AIR);
         self.hub.send(
             None,
@@ -29634,7 +29654,7 @@ impl PlayPlan {
             ),
         );
         let center = [p[0] as f64 + 0.5, p[1] as f64 + 0.25, p[2] as f64 + 0.5];
-        for st in self.block_loot(s, None) {
+        for st in self.block_loot(s, None, be.as_ref().map(|b| &b.nbt)) {
             let vel = items::pop_velocity(rand::random(), rand::random());
             self.drop_item(center, vel, st, items::BLOCK_DELAY);
         }

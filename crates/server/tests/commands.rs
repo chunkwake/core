@@ -3753,6 +3753,45 @@ fn loot_mine_copies_beehive_honey() {
 }
 
 #[test]
+fn breaking_a_named_chest_keeps_the_name() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    assert!(
+        run(&plan, &format!("setblock 16 {y} 16 minecraft:chest"))
+            .contains("commands.setblock.success")
+    );
+    assert!(
+        run(
+            &plan,
+            &format!(r#"data merge block 16 {y} 16 {{CustomName:"Bin"}}"#),
+        )
+        .contains("commands.data.block.modified")
+    );
+    let broken = run(&plan, &format!("setblock 16 {y} 16 minecraft:air destroy"));
+    assert!(broken.contains("commands.setblock.success"), "{broken}");
+    let named = run(&plan, "data get entity @e[type=minecraft:item,limit=1]");
+    assert!(named.contains("Bin"), "{named}");
+    assert!(named.contains("chest"), "{named}");
+}
+
+#[test]
+fn breaking_a_statue_keeps_its_pose() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 18 {y} 18 minecraft:copper_golem_statue[copper_golem_pose=star]"),
+        )
+        .contains("commands.setblock.success")
+    );
+    let broken = run(&plan, &format!("setblock 18 {y} 18 minecraft:air destroy"));
+    assert!(broken.contains("commands.setblock.success"), "{broken}");
+    let posed = run(&plan, "data get entity @e[type=minecraft:item,limit=1]");
+    assert!(posed.contains("star"), "{posed}");
+}
+
+#[test]
 fn loot_replace_entity_puts_the_roll_in_a_player_slot() {
     let plan = world!();
     let uuid = chunkwake_net::Uuid::from_u128(97);

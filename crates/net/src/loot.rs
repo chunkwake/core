@@ -69,7 +69,7 @@ pub fn roll(loot: &BlockLoot, c: &Ctx, rng: &mut impl Rng) -> Vec<LootDrop> {
 /// Как [`roll`], но неизвестную функцию считает `item`.
 ///
 /// Возвращает имя, количество, износ и компоненты. Количество 0 убирает стопку.
-/// Смерть моба и поломка блока этот вызов не задают.
+/// Смерть моба этот вызов не задаёт. Поломка блока задаёт его из `block_loot`.
 #[allow(clippy::type_complexity)]
 pub fn roll_with(
     loot: &BlockLoot,

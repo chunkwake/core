@@ -792,6 +792,51 @@ fn roll(
     Ok(Rolled { stacks, label })
 }
 
+/// Слом блока: та же неизвестная функция, что у `/loot mine`, но контекст — сам блок.
+pub(crate) fn apply_block_drop(
+    plan: &PlayPlan,
+    function: &Value,
+    name: &str,
+    count: i32,
+    damage: i32,
+    extra: u32,
+    state: Option<u32>,
+    nbt: Option<&chunkwake_world::nbt::Compound>,
+) -> (String, i32, i32, u32) {
+    let keep = (name.to_owned(), count, damage, extra);
+    let Some(id) = plan.item_id_named(name) else {
+        return keep;
+    };
+    let mut stack = Stack::new(id, count.max(0));
+    stack.damage = damage;
+    stack.extra = extra;
+    let mut function = function.clone();
+    if let Some(object) = function.as_object_mut() {
+        object.remove("condition");
+        object.remove("conditions");
+    }
+    let mut scene = Scene::for_block(plan, state, nbt.cloned());
+    let roots = super::item_modifier::roots(plan);
+    let item_name = |id: i32| plan.item_name(id).to_owned();
+    match super::item_modifier::apply(
+        Some(stack),
+        &function,
+        &plan.survival.item_ids,
+        &item_name,
+        &roots,
+        &mut scene,
+    ) {
+        Ok(Some(stack)) => (
+            plan.item_name(stack.item).to_owned(),
+            stack.count,
+            stack.damage,
+            stack.extra,
+        ),
+        Ok(None) => (name.to_owned(), 0, damage, extra),
+        Err(_) => keep,
+    }
+}
+
 /// Функция, которую `loot.rs` не знает. Ошибка оставляет стопку: `copy_components`
 /// у `loot` / `kill` / `fish` копировать нечего, а у `mine` это делают `dress_*`.
 fn apply_unknown(
@@ -851,7 +896,7 @@ fn stacks_of(ctx: &Context<'_>, drops: Vec<crate::loot::LootDrop>, origin: [i32;
 }
 
 /// Компоненты функции и карта сокровищ на одной стопке.
-fn combine_extra(base: u32, map: u32) -> u32 {
+pub(crate) fn combine_extra(base: u32, map: u32) -> u32 {
     if base == 0 {
         return map;
     }
