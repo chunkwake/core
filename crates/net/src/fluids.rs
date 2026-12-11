@@ -125,6 +125,22 @@ pub enum Change {
 pub struct Ctx<'a> {
     pub pl: &'a Placement,
     pub at: &'a dyn Fn([i32; 3]) -> u32,
+    /// `waterSourceConversion`: два источника воды образуют третий.
+    pub water_sources: bool,
+    /// `lavaSourceConversion` и только в ультратёплом измерении.
+    pub lava_sources: bool,
+}
+
+impl<'a> Ctx<'a> {
+    /// Верхний мир: вода собирается в источник, лава — нет.
+    pub fn playing(pl: &'a Placement, at: &'a dyn Fn([i32; 3]) -> u32) -> Self {
+        Self {
+            pl,
+            at,
+            water_sources: true,
+            lava_sources: false,
+        }
+    }
 }
 
 const SIDES: [usize; 4] = [2, 3, 4, 5];
@@ -268,8 +284,14 @@ impl Ctx<'_> {
                 max = max.max(f.amount);
             }
         }
-        // Вода: два источника рядом над твёрдым или над источником — новый источник.
-        if kind == Kind::Water && sources >= 2 {
+        // Два источника рядом над твёрдым или над источником — новый источник,
+        // если правило это разрешает (лава — только когда вызывающий уже
+        // проверил ультратёплое измерение).
+        let sources_allowed = match kind {
+            Kind::Water => self.water_sources,
+            Kind::Lava => self.lava_sources,
+        };
+        if sources_allowed && sources >= 2 {
             let below = add(p, 0);
             let bs = (self.at)(below);
             // Верхняя грань блока снизу (`isFaceSturdy` вверх) или источник под клеткой.
@@ -577,7 +599,7 @@ mod tests {
         }
         w.insert([0, 0, 0], id["water0"]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let c = Ctx { pl: &pl, at: &at };
+        let c = Ctx::playing(&pl, &at);
         let ch = c.tick([0, 0, 0]);
         // Ровный пол: во все четыре стороны уровнем 7.
         assert_eq!(ch.len(), 4);
@@ -600,7 +622,7 @@ mod tests {
         w.remove(&[2, -1, 0]);
         w.insert([0, 0, 0], id["water0"]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let c = Ctx { pl: &pl, at: &at };
+        let c = Ctx::playing(&pl, &at);
         let ch = c.tick([0, 0, 0]);
         assert_eq!(
             ch,
@@ -613,7 +635,7 @@ mod tests {
         // Над пустотой — падает.
         let w2 = HashMap::from([([0, 5, 0], id["water0"])]);
         let at2 = |p: [i32; 3]| w2.get(&p).copied().unwrap_or(0);
-        let c2 = Ctx { pl: &pl, at: &at2 };
+        let c2 = Ctx::playing(&pl, &at2);
         assert_eq!(
             c2.tick([0, 5, 0]),
             vec![Change::Set {
@@ -639,7 +661,7 @@ mod tests {
             let mut all = Vec::new();
             for p in std::mem::take(&mut due) {
                 let at = |q: [i32; 3]| w.get(&q).copied().unwrap_or(0);
-                all.extend(Ctx { pl: &pl, at: &at }.tick(p));
+                all.extend(Ctx::playing(&pl, &at).tick(p));
             }
             for c in all {
                 if let Change::Set { pos, fluid, .. } = c {
@@ -672,7 +694,7 @@ mod tests {
         let (pl, id) = table();
         let w = HashMap::from([([0, 0, 0], id["back"])]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let ch = Ctx { pl: &pl, at: &at }.tick([0, 0, 0]);
+        let ch = Ctx::playing(&pl, &at).tick([0, 0, 0]);
         let to: Vec<[i32; 3]> = ch
             .iter()
             .filter_map(|c| match c {
@@ -698,7 +720,7 @@ mod tests {
             ([1, 0, 0], id["high"]),
         ]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let ctx = Ctx { pl: &pl, at: &at };
+        let ctx = Ctx::playing(&pl, &at);
         assert!(!ctx.wall_open([0, 0, 0], 5));
         assert!(ctx.wall_open([0, 0, 0], 4));
     }
@@ -712,7 +734,7 @@ mod tests {
             ([0, 0, 0], id["logged"]),
         ]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let ch = Ctx { pl: &pl, at: &at }.tick([0, 0, 0]);
+        let ch = Ctx::playing(&pl, &at).tick([0, 0, 0]);
         assert!(
             ch.contains(&Change::Set {
                 pos: [0, 0, 1],
@@ -747,7 +769,7 @@ mod tests {
             ([5, 0, 4], id["water0"]),
         ]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let c = Ctx { pl: &pl, at: &at };
+        let c = Ctx::playing(&pl, &at);
         assert_eq!(
             c.new_liquid([0, 0, 0], Kind::Water),
             Some(Fluid::source(Kind::Water))
@@ -770,7 +792,7 @@ mod tests {
             ([3, 0, -1], id["stone"]),
         ]);
         let at = |p: [i32; 3]| into.get(&p).copied().unwrap_or(0);
-        let c = Ctx { pl: &pl, at: &at };
+        let c = Ctx::playing(&pl, &at);
         let spread = c.tick([0, 0, 0]);
         assert!(spread.iter().any(|c| matches!(
             c,
@@ -794,10 +816,41 @@ mod tests {
             ([1, 0, 0], id["water0"]),
         ]);
         let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
-        let c = Ctx { pl: &pl, at: &at };
+        let c = Ctx::playing(&pl, &at);
         assert_eq!(
             c.new_liquid([0, 0, 0], Kind::Water),
             Some(Fluid::source(Kind::Water))
+        );
+    }
+
+    #[test]
+    fn source_conversion_follows_the_rules() {
+        let (pl, id) = table();
+        let w = HashMap::from([
+            ([0, -1, 0], id["stone"]),
+            ([-1, 0, 0], id["water0"]),
+            ([1, 0, 0], id["water0"]),
+            ([0, -1, 4], id["stone"]),
+            ([-1, 0, 4], id["lava0"]),
+            ([1, 0, 4], id["lava0"]),
+        ]);
+        let at = |p: [i32; 3]| w.get(&p).copied().unwrap_or(0);
+        let mut off = Ctx::playing(&pl, &at);
+        off.water_sources = false;
+        assert_eq!(
+            off.new_liquid([0, 0, 0], Kind::Water),
+            Some(Fluid::flowing(Kind::Water, 7, false))
+        );
+        let mut lava = Ctx::playing(&pl, &at);
+        // Без правила два источника лавы дают поток, не новый источник.
+        assert_eq!(
+            lava.new_liquid([0, 0, 4], Kind::Lava),
+            Some(Fluid::flowing(Kind::Lava, 6, false))
+        );
+        lava.lava_sources = true;
+        assert_eq!(
+            lava.new_liquid([0, 0, 4], Kind::Lava),
+            Some(Fluid::source(Kind::Lava))
         );
     }
 }

@@ -11515,7 +11515,12 @@ impl PlayPlan {
                             }
                             self.emit_vibration(feet, "minecraft:teleport");
                             self.push_control(uuid, Control::Teleport(feet, yaw, pitch));
-                            self.push_control(uuid, Control::Hurt(5.0, Cause::Fall, None, 0.0, 0));
+                            if self.vars.flag("fall_damage") {
+                                self.push_control(
+                                    uuid,
+                                    Control::Hurt(5.0, Cause::Fall, None, 0.0, 0),
+                                );
+                            }
                         }
                     }
                 }
@@ -13577,7 +13582,7 @@ impl PlayPlan {
                 continue;
             };
             self.wake_bed(target);
-            if self.block_entity(target).is_some() {
+            if self.block_entity(target).is_some() && self.vars.flag("block_drops") {
                 let from = target.map(|v| v as f64 + 0.5);
                 for stack in self.container_items(target).into_iter().flatten() {
                     self.drop_item(
@@ -15511,6 +15516,9 @@ impl PlayPlan {
     /// Снимает блок ТНТ и создаёт сущность с фитилём. Вызывающий пересчитывает
     /// соседние сигналы после правки мира.
     fn prime_tnt(&self, pos: [i32; 3], fuse: i32) -> bool {
+        if !self.vars.flag("tnt_explodes") {
+            return false;
+        }
         let Some(state) = self.block(pos) else {
             return false;
         };
@@ -15638,8 +15646,11 @@ impl PlayPlan {
         );
         self.hub
             .remove_tracked(&due.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        let explodes = self.vars.flag("tnt_explodes");
         for (_, pos) in due {
-            self.explode_tnt(pos);
+            if explodes {
+                self.explode_tnt(pos);
+            }
         }
     }
 
@@ -16215,7 +16226,8 @@ impl PlayPlan {
                     block[1] as f64 + 0.5,
                     block[2] as f64 + 0.5,
                 ];
-                if !self.state_name(state).ends_with("shulker_box") {
+                if self.vars.flag("block_drops") && !self.state_name(state).ends_with("shulker_box")
+                {
                     for stack in self.container_items(block).into_iter().flatten() {
                         self.drop_item(
                             from,
@@ -19286,7 +19298,7 @@ impl PlayPlan {
                             } else {
                                 feet.map_or(1.0, |p| self.fall_scale(p))
                             };
-                            if scale > 0.0 {
+                            if scale > 0.0 && self.vars.flag("fall_damage") {
                                 self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d * scale, Cause::Fall, feet, 0.0, 0).await?;
                             }
                         }
@@ -23508,13 +23520,14 @@ impl PlayPlan {
                 pos[2] as f64 + 0.5,
             ];
             self.jukebox_removed(pos, old);
-            if crate::redstone::is_lectern(self.state_name(old))
+            if self.vars.flag("block_drops")
+                && crate::redstone::is_lectern(self.state_name(old))
                 && let Some(book) = self.lectern_book(pos)
             {
                 let vel = items::pop_velocity(rand::random(), rand::random());
                 self.drop_item(center, vel, book, items::BLOCK_DELAY);
             }
-            if !self.state_name(old).ends_with("shulker_box") {
+            if self.vars.flag("block_drops") && !self.state_name(old).ends_with("shulker_box") {
                 for s in self.container_items(pos).into_iter().flatten() {
                     let vel = items::pop_velocity(rand::random(), rand::random());
                     self.drop_item(center, vel, s, items::BLOCK_DELAY);
@@ -23568,7 +23581,7 @@ impl PlayPlan {
         let be = self.block_entity(pos);
         if be.is_some() {
             self.jukebox_removed(pos, old);
-            if !self.state_name(old).ends_with("shulker_box") {
+            if self.vars.flag("block_drops") && !self.state_name(old).ends_with("shulker_box") {
                 for stack in self.container_items(pos).into_iter().flatten() {
                     let vel = items::pop_velocity(rand::random(), rand::random());
                     self.drop_item(center, vel, stack, items::BLOCK_DELAY);
@@ -23716,6 +23729,9 @@ impl PlayPlan {
 
     /// Дроп блока `state`, сломанного предметом `held`, по таблице лута.
     fn block_loot(&self, state: u32, held: Slot) -> Vec<Stack> {
+        if !self.vars.flag("block_drops") {
+            return Vec::new();
+        }
         let Some(block) = self.survival.placement.name(state) else {
             return Vec::new();
         };
@@ -28287,7 +28303,12 @@ impl PlayPlan {
             };
             if f.kind == fl::Kind::Lava {
                 let at = |q: [i32; 3]| self.block(q).unwrap_or(AIR);
-                let c = fl::Ctx { pl, at: &at };
+                let c = fl::Ctx {
+                    pl,
+                    at: &at,
+                    water_sources: self.vars.flag("water_source_conversion"),
+                    lava_sources: self.lava_sources_form(),
+                };
                 if let Some(b) = c.lava_meets(n) {
                     if let Some(&id) = self.survival.block_defaults.get(b) {
                         self.set_block(n, id);
@@ -28604,6 +28625,12 @@ impl PlayPlan {
     }
 
     /// Наступившие тики жидкостей: растекание, высыхание, смыв, застывание.
+    /// Лава собирается в источник только в ультратёплом измерении и при правиле.
+    fn lava_sources_form(&self) -> bool {
+        self.vars.flag("lava_source_conversion")
+            && self.active_dimension().environment() == DynamicEnvironment::Nether
+    }
+
     fn tick_fluids(&self, now: u64) {
         // Очередь жидкостей своя у каждого измерения; тикаем все, а не только
         // то, в котором стоит игрок (`ServerLevel` тикает независимо).
@@ -28627,6 +28654,8 @@ impl PlayPlan {
                 fl::Ctx {
                     pl: &self.survival.placement,
                     at: &at,
+                    water_sources: self.vars.flag("water_source_conversion"),
+                    lava_sources: self.lava_sources_form(),
                 }
                 .tick(p)
             };
@@ -33188,13 +33217,17 @@ impl PlayPlan {
                     chunkwake_protocol::inventory::ENTITY_EVENT_DEATH,
                 ),
             );
-            let mut drops: Vec<Stack> = inv
-                .slots
-                .iter()
-                .chain(std::iter::once(&inv.carried))
-                .flatten()
-                .copied()
-                .collect();
+            let keep_rule = self.vars.flag("keep_inventory");
+            let mut drops: Vec<Stack> = if keep_rule {
+                Vec::new()
+            } else {
+                inv.slots
+                    .iter()
+                    .chain(std::iter::once(&inv.carried))
+                    .flatten()
+                    .copied()
+                    .collect()
+            };
             let msg = match cause {
                 Cause::Arrow => {
                     serde_json::json!({"translate": cause.death_key(), "with": [me.entry.name, {"translate": "entity.minecraft.arrow"}]})
@@ -33223,10 +33256,14 @@ impl PlayPlan {
                 _ => serde_json::json!({"translate": cause.death_key(), "with": [me.entry.name]}),
             };
             let mut message = Some(msg.to_string());
-            let mut keep = false;
+            let mut keep = keep_rule;
             // `getBaseExperienceReward`: уровень × 7, не больше 100 (keepInventory — 0).
-            let mut dropped_xp = (xp.level * 7).min(100);
-            let mut keep_level = false;
+            let mut dropped_xp = if keep_rule {
+                0
+            } else {
+                (xp.level * 7).min(100)
+            };
+            let mut keep_level = keep_rule;
             let mut new = (0, 0, 0);
             let reply = self
                 .plugin_event(Event::Death, me.entry.uuid, || {
@@ -33292,7 +33329,9 @@ impl PlayPlan {
                 *xp = next;
             }
             tracing::info!("{} died ({})", me.entry.name, cause.death_key());
-            if let Some(m) = message {
+            if self.vars.flag("show_death_messages")
+                && let Some(m) = message
+            {
                 self.broadcast_json(&m);
             }
         }
