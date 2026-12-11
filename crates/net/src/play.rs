@@ -11038,6 +11038,79 @@ impl PlayPlan {
         vetoed
     }
 
+    /// `#minecraft:impact_projectiles`: эти снаряды ломают хрупкие блоки.
+    fn is_impact_projectile(arrow: &crate::arrows::Arrow) -> bool {
+        if arrow.trident || arrow.firework {
+            return true;
+        }
+        match arrow.thrown_kind {
+            Some(
+                crate::arrows::ThrownKind::Snowball
+                | crate::arrows::ThrownKind::Egg
+                | crate::arrows::ThrownKind::WindCharge
+                | crate::arrows::ThrownKind::SmallFireball
+                | crate::arrows::ThrownKind::LargeFireball,
+            ) => true,
+            Some(_) => false,
+            None => !arrow.thrown,
+        }
+    }
+
+    /// `Projectile.mayInteract`: игрок в выживании или креативе, иначе
+    /// `mob_griefing` (моб, раздатчик, снаряд без владельца).
+    fn projectile_owner_may_break(&self, owner: Option<Uuid>) -> bool {
+        let Some(owner) = owner else {
+            return self.vars.flag("mob_griefing");
+        };
+        let live = self
+            .live
+            .lock()
+            .unwrap()
+            .get(&owner)
+            .map(|l| i32::from(l.game_mode));
+        if let Some(mode) = live {
+            return matches!(mode, 0 | 1);
+        }
+        let mode = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get(&owner)
+            .map(|p| p.entry.game_mode);
+        match mode {
+            Some(mode) => matches!(mode, 0 | 1),
+            None => self.vars.flag("mob_griefing"),
+        }
+    }
+
+    /// `ChorusFlower` / `DecoratedPot` / `PointedDripstone.onProjectileHit`.
+    fn note_projectile_break(
+        &self,
+        fragile: &mut Vec<(i32, [i32; 3], Option<Uuid>)>,
+        arrow: &crate::arrows::Arrow,
+        world: &WorldView<'_>,
+        cell: Option<[i32; 3]>,
+        speed: f64,
+        id: i32,
+    ) {
+        if !self.vars.flag("projectiles_can_break_blocks") || !Self::is_impact_projectile(arrow) {
+            return;
+        }
+        let Some(cell) = cell else { return };
+        let Some(name) = world
+            .block(cell)
+            .and_then(|state| self.survival.placement.name(state))
+        else {
+            return;
+        };
+        let breaks = matches!(name, "minecraft:chorus_flower" | "minecraft:decorated_pot")
+            || (name == "minecraft:pointed_dripstone" && arrow.trident && speed > 0.6);
+        if breaks {
+            fragile.push((id, cell, arrow.owner));
+        }
+    }
+
     fn tick_arrows(&self) {
         use crate::arrows as ar;
         if self.sim().arrows.lock().unwrap().is_empty() {
@@ -11146,6 +11219,8 @@ impl PlayPlan {
         // Попадания в мишень: `set_block` нельзя звать под `with_world`
         // (там уже держится чтение `edited`, а запись ждёт его же).
         let mut target_hits: Vec<TargetHit> = Vec::new();
+        // `onProjectileHit`: горшок, цветок хоруса, сталактит.
+        let mut fragile: Vec<(i32, [i32; 3], Option<Uuid>)> = Vec::new();
         // Рамки, с которых сняли предмет (`ItemFrame.hurtServer`).
         let mut frame_hits: Vec<i32> = Vec::new();
         let mut hurt = Vec::new();
@@ -11242,9 +11317,9 @@ impl PlayPlan {
                     ) {
                         if hit_events && let Some(owner) = a.owner {
                             let target = match hit {
-                                ar::Hit::Block => {
-                                    Some(ProjectileTarget::Block(a.pos.map(|v| v.floor() as i32)))
-                                }
+                                ar::Hit::Block(cell, _) => Some(ProjectileTarget::Block(
+                                    cell.unwrap_or(a.pos.map(|v| v.floor() as i32)),
+                                )),
                                 ar::Hit::Player(k, ..) => {
                                     Some(ProjectileTarget::Player(alive_ids[k].0))
                                 }
@@ -11259,7 +11334,7 @@ impl PlayPlan {
                                     matches!(hit, ar::Hit::Player(..) | ar::Hit::Mob(..));
                                 // Отменить можно попадание в блок или сущность
                                 // (не хлопок ракеты): первое за шаг откатывает весь шаг.
-                                let undo = (entity_hit || matches!(hit, ar::Hit::Block))
+                                let undo = (entity_hit || matches!(hit, ar::Hit::Block(..)))
                                     .then_some((id, before))
                                     .filter(|_| !undo_taken);
                                 undo_taken |= undo.is_some();
@@ -11340,7 +11415,8 @@ impl PlayPlan {
                                 }
                                 gone.push(id);
                             }
-                            ar::Hit::Block if a.thrown => {
+                            ar::Hit::Block(cell, speed) if a.thrown => {
+                                self.note_projectile_break(&mut fragile, a, w, cell, speed, id);
                                 landed.push(a.pos);
                                 broken.push((id, false, a.pos));
                                 if let Some(kind) = a.thrown_kind {
@@ -11348,7 +11424,8 @@ impl PlayPlan {
                                 }
                                 gone.push(id);
                             }
-                            ar::Hit::Block => {
+                            ar::Hit::Block(cell, speed) => {
+                                self.note_projectile_break(&mut fragile, a, w, cell, speed, id);
                                 if matches!(
                                     a.thrown_kind,
                                     Some(
@@ -11514,6 +11591,7 @@ impl PlayPlan {
                 special_hits.retain(|s| !ids.contains(&s.4));
                 special_blocks.retain(|s| !ids.contains(&s.3));
                 target_hits.retain(|t| !ids.contains(&t.arrow));
+                fragile.retain(|hit| !ids.contains(&hit.0));
                 let mut arrows = self.sim().arrows.lock().unwrap();
                 for (id, mut a) in vetoed {
                     a.pos = [
@@ -11530,6 +11608,12 @@ impl PlayPlan {
                     a.age += 1;
                     arrows.insert(id, a);
                 }
+            }
+        }
+        for (_, cell, owner) in fragile {
+            if self.projectile_owner_may_break(owner) {
+                self.break_drops(cell);
+                self.set_block(cell, AIR);
             }
         }
         for pos in landed {

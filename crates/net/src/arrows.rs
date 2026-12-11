@@ -219,8 +219,9 @@ pub const EVENT_LAUNCH: i32 = 1002;
 /// Что случилось за тик. За один тик пронзающая стрела может задеть нескольких.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
-    /// Воткнулась в блок.
-    Block,
+    /// Воткнулась в блок. Клетка — твёрдый блок шага (`None` — вода или край
+    /// мира). Второе число — длина скорости в момент удара.
+    Block(Option<[i32; 3]>, f64),
     /// Отскочила от границы мира.
     Border,
     /// Ракета кончилась или брошенный снаряд разбился.
@@ -479,7 +480,7 @@ pub fn step_frames(
             if a.firework {
                 hits.push(Hit::Pop);
             } else if a.thrown {
-                hits.push(Hit::Block);
+                hits.push(Hit::Block(None, len(a.vel)));
             } else {
                 // `ProjectileDeflection.REVERSE`: -0.5 × border power 0.2.
                 a.vel = a.vel.map(|v| v * -0.1);
@@ -575,15 +576,17 @@ pub fn step_frames(
             return hits;
         }
         if a.thrown_kind != Some(ThrownKind::ShulkerBullet) && solid(p.map(|c| c.floor() as i32)) {
+            let cell = p.map(|c| c.floor() as i32);
+            let speed = len(a.vel);
             a.pos = prev;
             if a.firework {
                 hits.push(Hit::Pop);
             } else if a.thrown {
-                hits.push(Hit::Block);
+                hits.push(Hit::Block(Some(cell), speed));
             } else {
                 a.vel = [0.0; 3];
                 a.stuck = true;
-                hits.push(Hit::Block);
+                hits.push(Hit::Block(Some(cell), speed));
             }
             return hits;
         }
@@ -637,7 +640,7 @@ pub fn step_frames(
     if a.thrown_kind == Some(ThrownKind::LlamaSpit) {
         // `LlamaSpit`: гравитация 0.06, трение 0.99, в воде исчезает.
         if liquid {
-            hits.push(Hit::Block);
+            hits.push(Hit::Block(None, len(a.vel)));
             return hits;
         }
         a.vel = a.vel.map(|v| v * DRAG);
@@ -723,7 +726,7 @@ mod tests {
                 |_| true,
                 |_, to| to
             ),
-            vec![Hit::Block]
+            vec![Hit::Block(None, 3.0)]
         );
     }
 
@@ -820,7 +823,7 @@ mod tests {
                 |_| false,
                 clip
             ),
-            vec![Hit::Block]
+            vec![Hit::Block(None, 3.0)]
         );
         assert_eq!(snowball.pos, [edge, 64.0, 0.0]);
     }
@@ -846,7 +849,7 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(hit, vec![Hit::Block]);
+        assert!(matches!(hit.as_slice(), [Hit::Block(Some(p), _)] if p[0] >= 5));
         assert!(a.stuck && a.pos[0] < 5.0 && a.pos[0] > 4.8);
         let mut b = Arrow::flight([0.5, 1.5, 0.5], [1.1, 0.0, 0.0], false);
         assert_eq!(

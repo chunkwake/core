@@ -4362,6 +4362,66 @@ fn spectator_does_not_generate_chunks_when_the_rule_is_off() {
     assert!(plan.block_name_at(at(a.0, a.1)).is_some());
 }
 
+#[test]
+fn projectiles_break_pots_only_when_the_rule_allows_it() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32 + 16;
+    let cleared = run(
+        &plan,
+        &format!("fill -2 {y} -1 8 {} 1 minecraft:air", y + 1),
+    );
+    assert!(
+        cleared.contains("commands.fill.success") || cleared.contains("commands.fill.failed"),
+        "{cleared}"
+    );
+    let ay = y as f64 + 0.5;
+    let pot = [0, y, 0];
+    assert!(
+        run(&plan, &format!("setblock 0 {y} 0 minecraft:decorated_pot"))
+            .contains("commands.setblock.success")
+    );
+    let queried = run(&plan, "gamerule projectiles_can_break_blocks");
+    assert!(queried.contains("false"), "{queried}");
+    let shot = run(
+        &plan,
+        &format!("summon minecraft:arrow -1.2 {ay} 0.5 {{Motion:[2.0d,0.0d,0.0d]}}"),
+    );
+    assert!(shot.contains("commands.summon.success"), "{shot}");
+    for _ in 0..4 {
+        plan.tick_once();
+    }
+    assert_eq!(
+        plan.block_name_at(pot).as_deref(),
+        Some("minecraft:decorated_pot"),
+        "выключенное правило не ломает горшок"
+    );
+
+    assert!(
+        run(&plan, "gamerule projectiles_can_break_blocks true").contains("commands.gamerule.set")
+    );
+    assert!(
+        run(&plan, &format!("setblock 4 {y} 0 minecraft:decorated_pot"))
+            .contains("commands.setblock.success")
+    );
+    let again = run(
+        &plan,
+        &format!("summon minecraft:arrow 2.2 {ay} 0.5 {{Motion:[2.0d,0.0d,0.0d]}}"),
+    );
+    assert!(again.contains("commands.summon.success"), "{again}");
+    for _ in 0..4 {
+        plan.tick_once();
+    }
+    assert_eq!(
+        plan.block_name_at([4, y, 0]).as_deref(),
+        Some("minecraft:air"),
+        "ударная стрела ломает горшок"
+    );
+    assert_eq!(
+        plan.block_name_at(pot).as_deref(),
+        Some("minecraft:decorated_pot")
+    );
+}
+
 fn uuid_ints(uuid: chunkwake_net::Uuid) -> String {
     let value = uuid.as_u128();
     let parts: Vec<i32> = (0..4)
