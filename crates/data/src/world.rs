@@ -251,6 +251,14 @@ pub struct Drink {
     pub remainder: i32,
 }
 
+/// `minecraft:use_cooldown`: секунды и необязательная группа.
+/// Без группы сервер и клиент берут id предмета.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UseCooldown {
+    pub seconds: f32,
+    pub group: Option<&'static str>,
+}
+
 /// Свойства предмета, нужные выживанию.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ItemInfo {
@@ -288,6 +296,8 @@ pub struct ItemInfo {
     pub death_protection: Option<DeathProtectionInfo>,
     /// `minecraft:weapon`: износ за удар и отключение щита.
     pub weapon: Option<WeaponInfo>,
+    /// `minecraft:use_cooldown`. `None` — перезарядки нет.
+    pub use_cooldown: Option<UseCooldown>,
 }
 
 impl Default for ItemInfo {
@@ -311,6 +321,7 @@ impl Default for ItemInfo {
             blocks: None,
             death_protection: None,
             weapon: None,
+            use_cooldown: None,
         }
     }
 }
@@ -613,6 +624,7 @@ pub fn load_items(root: &Path, items: &HashMap<String, i32>) -> Result<Vec<ItemI
             || text.contains("\"minecraft:blocks_attacks\"")
             || text.contains("\"minecraft:death_protection\"")
             || text.contains("\"minecraft:weapon\"")
+            || text.contains("\"minecraft:use_cooldown\"")
         {
             let json: serde_json::Value =
                 serde_json::from_str(&text).map_err(|e| DataError::Format {
@@ -638,6 +650,7 @@ pub fn load_items(root: &Path, items: &HashMap<String, i32>) -> Result<Vec<ItemI
             out[id as usize].blocks = parse_blocks(c);
             out[id as usize].death_protection = parse_death_protection(c);
             out[id as usize].weapon = parse_weapon(c);
+            out[id as usize].use_cooldown = parse_use_cooldown(c);
         }
     }
     Ok(out)
@@ -831,6 +844,17 @@ fn parse_death_protection(c: &serde_json::Value) -> Option<DeathProtectionInfo> 
         clear_all,
         effects: Box::leak(effects.into_boxed_slice()),
     })
+}
+
+/// `UseCooldown`: `seconds` обязательны, `cooldown_group` — нет.
+fn parse_use_cooldown(c: &serde_json::Value) -> Option<UseCooldown> {
+    let v = c.get("minecraft:use_cooldown")?;
+    let seconds = v.get("seconds").and_then(|n| n.as_f64())? as f32;
+    let group = v
+        .get("cooldown_group")
+        .and_then(|s| s.as_str())
+        .map(|s| leak_str(s.to_owned()));
+    Some(UseCooldown { seconds, group })
 }
 
 fn parse_weapon(c: &serde_json::Value) -> Option<WeaponInfo> {
@@ -1492,12 +1516,12 @@ impl Drop for MarkReady {
     }
 }
 
-/// `load_items` через сводку `items.v8.tsv`: имя, стопка, питьё, броня, урон, копья, щит, тотем, оружие, эффекты поедания и для еды — сытость.
+/// `load_items` через сводку `items.v9.tsv`: имя, стопка, питьё, броня, урон, копья, щит, тотем, оружие, эффекты поедания, перезарядка и для еды — сытость.
 pub fn load_items_cached(
     root: &Path,
     items: &HashMap<String, i32>,
 ) -> Result<Vec<ItemInfo>, DataError> {
-    let path = derived(root, "items.v8.tsv");
+    let path = derived(root, "items.v9.tsv");
     let len = items.values().max().map_or(0, |&m| m as usize + 1);
     if let Ok(text) = std::fs::read_to_string(&path) {
         let mut out = vec![ItemInfo::default(); len];
@@ -1633,6 +1657,10 @@ fn item_line(name: &str, i: &ItemInfo) -> String {
             w.item_damage_per_attack, w.disable_blocking_for_seconds
         )
     });
+    let cooldown = i.use_cooldown.map_or("-".to_owned(), |c| match c.group {
+        None => c.seconds.to_string(),
+        Some(group) => format!("{},{group}", c.seconds),
+    });
     let head = format!(
         "{name}\t{}\t{}\t{}\t{fuel}\t{drink}\t{}\t{}\t{}\t{}\t{},{}",
         i.max_stack,
@@ -1646,7 +1674,7 @@ fn item_line(name: &str, i: &ItemInfo) -> String {
         i.swing.1
     );
     let head = format!(
-        "{head}\t{range}\t{kinetic}\t{piercing}\t{blocks}\t{death}\t{weapon}\t{}",
+        "{head}\t{range}\t{kinetic}\t{piercing}\t{blocks}\t{death}\t{weapon}\t{}\t{cooldown}",
         consume_line(i.consume)
     );
     match i.food {
@@ -1957,6 +1985,19 @@ fn parse_item_line(line: &str, items: &HashMap<String, i32>) -> Option<(usize, I
         }
     };
     let consume = parse_consume_line(f.next()?)?;
+    let use_cooldown = match f.next()? {
+        "-" => None,
+        s => {
+            let (seconds, group) = match s.split_once(',') {
+                Some((seconds, group)) => (seconds, Some(leak_str(group.to_owned()))),
+                None => (s, None),
+            };
+            Some(UseCooldown {
+                seconds: seconds.parse().ok()?,
+                group,
+            })
+        }
+    };
     let food = match (f.next(), f.next(), f.next(), f.next(), f.next()) {
         (Some(n), Some(s), Some(a), Some(sec), Some(rest)) => Some(Food {
             nutrition: n.parse().ok()?,
@@ -1988,6 +2029,7 @@ fn parse_item_line(line: &str, items: &HashMap<String, i32>) -> Option<(usize, I
             blocks,
             death_protection,
             weapon,
+            use_cooldown,
         },
     ))
 }
@@ -2147,6 +2189,8 @@ mod loot_tests {
             ("minecraft:bucket".to_owned(), 6),
             ("minecraft:chicken".to_owned(), 7),
             ("minecraft:chorus_fruit".to_owned(), 8),
+            ("minecraft:ender_pearl".to_owned(), 9),
+            ("minecraft:wind_charge".to_owned(), 10),
         ]);
         let loaded = load_items(&root, &named).expect("предметы");
         let bottle = loaded[1].drink.expect("зловещая бутылка пьётся");
@@ -2164,6 +2208,34 @@ mod loot_tests {
         assert!((loaded[7].consume[0].probability - 0.3).abs() < 0.001);
         assert_eq!(loaded[8].consume[0].kind, ConsumeKind::Teleport);
         assert_eq!(loaded[8].consume[0].diameter, 16.0);
+        let chorus = loaded[8].use_cooldown.expect("хорус");
+        assert!(chorus.group.is_none());
+        assert!((chorus.seconds - 1.0).abs() < 0.001);
+        let pearl = loaded[9].use_cooldown.expect("жемчуг");
+        assert!(pearl.group.is_none());
+        assert!((pearl.seconds - 1.0).abs() < 0.001);
+        let wind = loaded[10].use_cooldown.expect("заряд ветра");
+        assert!(wind.group.is_none());
+        assert!((wind.seconds - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn use_cooldown_group_is_optional() {
+        let plain = serde_json::json!({"minecraft:use_cooldown": {"seconds": 0.5}});
+        let cool = parse_use_cooldown(&plain).unwrap();
+        assert_eq!(cool.seconds, 0.5);
+        assert!(cool.group.is_none());
+        let grouped = serde_json::json!({
+            "minecraft:use_cooldown": {
+                "seconds": 1.0,
+                "cooldown_group": "minecraft:ender_pearl"
+            }
+        });
+        assert_eq!(
+            parse_use_cooldown(&grouped).unwrap().group,
+            Some("minecraft:ender_pearl")
+        );
+        assert!(parse_use_cooldown(&serde_json::json!({})).is_none());
     }
 
     #[test]
@@ -2222,6 +2294,10 @@ mod loot_tests {
                 blocks: None,
                 death_protection: None,
                 weapon: None,
+                use_cooldown: Some(UseCooldown {
+                    seconds: 1.0,
+                    group: Some("minecraft:ender_pearl"),
+                }),
             },
             ItemInfo {
                 max_stack: 16,

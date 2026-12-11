@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Версия формата. Меняется вместе с любым полем образа.
-const SCHEMA: u32 = 13;
+const SCHEMA: u32 = 14;
 const MAGIC: u32 = 0x434B_424F; // "CKBO"
 const FILE: &str = "boot.v11.bin";
 
@@ -515,6 +515,10 @@ fn w_items(w: &mut W, items: &[ItemInfo]) {
             w.opt(effect.sound, |w, s| w.str(s));
             w.f32(effect.diameter);
         }
+        w.opt(i.use_cooldown, |w, c| {
+            w.f32(c.seconds);
+            w.opt(c.group, |w, s| w.str(s));
+        });
     }
 }
 
@@ -1170,6 +1174,12 @@ fn r_items(r: &mut R<'_>) -> Result<Vec<ItemInfo>, DataError> {
                 }
                 Box::leak(effects.into_boxed_slice())
             },
+            use_cooldown: r.opt(|r| {
+                Ok(crate::world::UseCooldown {
+                    seconds: r.f32()?,
+                    group: r.opt(|r| Ok(crate::world::leak_str(r.str()?)))?,
+                })
+            })?,
         });
     }
     Ok(out)
@@ -1572,6 +1582,10 @@ mod tests {
                     disable_blocking_for_seconds: 5.0,
                 }),
                 consume: &[],
+                use_cooldown: Some(crate::world::UseCooldown {
+                    seconds: 0.5,
+                    group: Some("minecraft:wind_charge"),
+                }),
             },
         ];
         let tools = vec![

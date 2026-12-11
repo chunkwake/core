@@ -1777,6 +1777,13 @@ pub fn block_changed_ack(id: i32, sequence: i32) -> Vec<u8> {
     w.buf
 }
 
+/// `minecraft:cooldown`: группа `use_cooldown` и длительность в тиках.
+pub fn cooldown(id: i32, group: &str, ticks: i32) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).string(group).var_int(ticks);
+    w.buf
+}
+
 /// `Direction.get3DDataValue` → смещение соседнего блока.
 pub fn direction_offset(d: i32) -> Option<[i32; 3]> {
     Some(match d {
@@ -1947,6 +1954,13 @@ mod block_tests {
         assert_eq!(r.var_int().unwrap(), 1000);
         assert_eq!(r.f32().unwrap(), 0.0);
         assert_eq!(r.f32().unwrap(), 1.0);
+        assert!(r.remaining().is_empty());
+
+        let cool = cooldown(22, "minecraft:ender_pearl", 20);
+        let mut r = crate::Reader::new(&cool);
+        assert_eq!(r.var_int().unwrap(), 22);
+        assert_eq!(r.string(32767).unwrap(), "minecraft:ender_pearl");
+        assert_eq!(r.var_int().unwrap(), 20);
         assert!(r.remaining().is_empty());
 
         let paused = set_time(9, 10, 1000, false);

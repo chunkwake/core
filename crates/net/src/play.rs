@@ -236,6 +236,7 @@ struct Ids {
     set_action_bar_text: i32,
     set_titles_animation: i32,
     clear_titles: i32,
+    cooldown: i32,
     stop_sound: i32,
     set_objective: i32,
     set_score: i32,
@@ -341,6 +342,8 @@ pub struct PlayPlan {
     /// До какого тика игроку нельзя входить в портал снова
     /// (`Entity.PortalCooldown`, 300 тиков).
     portal_cooldown: Mutex<FastMap<Uuid, u64>>,
+    /// Группа `use_cooldown` → тик `game_time`, с которого предмет снова можно использовать.
+    item_use_cooldown: Mutex<FastMap<Uuid, FastMap<String, i64>>>,
     /// `PortalProcessor.portalTime` игроков, стоящих в портале.
     portal_time: Mutex<FastMap<Uuid, u32>>,
     /// Позиция входа в Нижний мир (`ServerPlayer.enteredNetherPosition`).
@@ -4647,6 +4650,7 @@ impl PlayPlan {
                 set_action_bar_text: cb("set_action_bar_text")?,
                 set_titles_animation: cb("set_titles_animation")?,
                 clear_titles: cb("clear_titles")?,
+                cooldown: cb("cooldown")?,
                 stop_sound: cb("stop_sound")?,
                 set_objective: cb("set_objective")?,
                 set_score: cb("set_score")?,
@@ -4729,6 +4733,7 @@ impl PlayPlan {
             next_plugin_inv: std::sync::atomic::AtomicI32::new(1),
             server_ticks: std::sync::atomic::AtomicU64::new(0),
             portal_cooldown: Mutex::new(FastMap::default()),
+            item_use_cooldown: Mutex::new(FastMap::default()),
             portal_time: Mutex::new(FastMap::default()),
             nether_entry: Mutex::new(FastMap::default()),
             love_cause: Mutex::new(FastMap::default()),
@@ -6625,6 +6630,56 @@ impl PlayPlan {
             .get(id as usize)
             .filter(|n| !n.is_empty())
             .map_or("minecraft:air", String::as_str)
+    }
+
+    /// Группа и тики `use_cooldown`. Без группы имя группы — id предмета.
+    fn item_cooldown(&self, item: i32) -> Option<(String, i32)> {
+        let cool = self.survival.items.get(item as usize)?.use_cooldown?;
+        let ticks = (cool.seconds * 20.0) as i32;
+        if ticks <= 0 {
+            return None;
+        }
+        let group = cool
+            .group
+            .unwrap_or_else(|| self.item_name(item))
+            .to_owned();
+        Some((group, ticks))
+    }
+
+    /// `ItemCooldowns.isOnCooldown`.
+    fn item_use_blocked(&self, uuid: Uuid, item: i32) -> bool {
+        let Some((group, _)) = self.item_cooldown(item) else {
+            return false;
+        };
+        let now = self.game_time.load(Ordering::Relaxed);
+        self.item_use_cooldown
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .and_then(|groups| groups.get(&group))
+            .is_some_and(|until| now < *until)
+    }
+
+    /// Успешное использование запускает перезарядку и серый предмет у клиента.
+    async fn arm_item_cooldown(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        item: i32,
+    ) -> Result<(), NetError> {
+        let Some((group, ticks)) = self.item_cooldown(item) else {
+            return Ok(());
+        };
+        let now = self.game_time.load(Ordering::Relaxed);
+        self.item_use_cooldown
+            .lock()
+            .unwrap()
+            .entry(uuid)
+            .or_default()
+            .insert(group.clone(), now.saturating_add(i64::from(ticks)));
+        conn.send(&play::cooldown(self.ids.cooldown, &group, ticks))
+            .await?;
+        Ok(())
     }
 
     /// Имя предмета для сообщений команды (`/item`).
@@ -10280,6 +10335,7 @@ impl PlayPlan {
         // Срок кулдауна портала без игрока никого не ограничивает (в ванили
         // `portalCooldown` живёт в сущности игрока и не сохраняется).
         self.portal_cooldown.lock().unwrap().remove(&uuid);
+        self.item_use_cooldown.lock().unwrap().remove(&uuid);
         // `PlayerList.remove`: лодка или вагонетка, где игрок единственный пассажир, уходит
         // с ним в `RootVehicle` и вернётся при входе.
         let quit_dim = self
@@ -19659,6 +19715,7 @@ impl PlayPlan {
                                 }
                             }
                             self.apply_consume(conn, me, state, stack.item, true).await?;
+                            self.arm_item_cooldown(conn, uuid, stack.item).await?;
                             if remainder >= 0 {
                                 self.send_inventory(conn, &mut state.inv).await?;
                             } else {
@@ -21523,6 +21580,12 @@ impl PlayPlan {
                             && let Some(stack) = state.inv.slots[slot]
                         {
                             let item = self.item_name(stack.item);
+                            // Пока группа остывает, правый клик ничего не делает.
+                            if self.item_use_blocked(uuid, stack.item) {
+                                conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence))
+                                    .await?;
+                                continue;
+                            }
                             if item == "minecraft:ender_eye" {
                                 // Взгляд на рамку портала — это `useOn`, не бросок.
                                 let at_frame = self.looked_block(uuid, 4.5).and_then(|p| self.block(p))
@@ -21584,6 +21647,18 @@ impl PlayPlan {
                                             "minecraft:entity.experience_bottle.throw",
                                         )
                                     }),
+                                "minecraft:wind_charge" => self
+                                    .survival
+                                    .entity_types
+                                    .get("minecraft:wind_charge")
+                                    .copied()
+                                    .map(|ty| {
+                                        (
+                                            ty,
+                                            crate::arrows::ThrownKind::WindCharge,
+                                            "minecraft:entity.wind_charge.throw",
+                                        )
+                                    }),
                                 _ => None,
                             };
                             if let Some((ty, kind, sound)) = thrown
@@ -21621,6 +21696,7 @@ impl PlayPlan {
                                     state.inv.consume_at(slot);
                                     self.send_slots(conn, &mut state.inv, &[slot]).await?;
                                 }
+                                self.arm_item_cooldown(conn, uuid, stack.item).await?;
                                 self.reset_after_use(me.entity_id, uuid, hand, state, &mut swing);
                                 conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence)).await?;
                                 continue;
@@ -23509,6 +23585,7 @@ impl PlayPlan {
                                 state.vitals.dead,
                                 login.spawn.game_mode,
                             )
+                            && !self.item_use_blocked(uuid, item)
                         {
                             eating = None;
                             drinking = Some((
@@ -33237,6 +33314,8 @@ impl PlayPlan {
             .await?;
         }
         self.apply_consume(conn, me, state, stack.item, takes_damage)
+            .await?;
+        self.arm_item_cooldown(conn, me.entry.uuid, stack.item)
             .await?;
         conn.send(&chunkwake_protocol::inventory::entity_event(
             self.ids.entity_event,
