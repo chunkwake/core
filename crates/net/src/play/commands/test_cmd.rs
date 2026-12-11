@@ -3,8 +3,9 @@
 //! `create` ставит `test_instance_block` у ног исполнителя. `clear*` и
 //! `reset*` работают по уже поставленным блокам. `run` и `verify` берут
 //! экземпляры из `test_instance/` датапака: шаблон ставится, функция
-//! запускается от угла площадки. Пошаговый тик block-based теста, у которого
-//! нет функции и нет блока `accept`/`fail`, здесь не крутится.
+//! запускается от угла площадки. Block-based тест без функции отвечает
+//! `running` и дальше каждый тик мира смотрит площадку, пока не появятся
+//! `accept`/`fail` или не кончится `max_ticks`.
 
 use super::Context;
 use super::args::{self, resource_name};
@@ -46,8 +47,7 @@ pub(super) fn gametest(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Some("runmultiple") => run_selector(ctx, call, true),
         Some("runthat") => run_area(ctx, call, Area::That),
         Some("runthese") => run_area(ctx, call, Area::These),
-        // Запуск синхронный: к ответу команды крутящегося теста уже нет.
-        Some("stop") => failed("commands.test.no_tests", Vec::new()),
+        Some("stop") => stop_tests(ctx),
         Some("verify") => run_selector(ctx, call, false),
         _ => usage(USAGE),
     }
@@ -75,6 +75,10 @@ struct TestDef {
     required: bool,
     manual_only: bool,
     rotation: Rotation,
+    /// Сколько тиков после `setup_ticks` площадка ещё может оставаться
+    /// без `accept`/`fail`. В датапаке 26.3 поле `max_ticks`, иначе 100.
+    max_ticks: i32,
+    setup_ticks: i32,
 }
 
 fn create(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
@@ -527,8 +531,24 @@ fn catalog_required(plan: &PlayPlan, id: &str) -> bool {
 enum Step {
     Pass,
     Fail,
-    /// В площадке только `start` (или маркеров нет): тик harness ещё не идёт.
+    /// В площадке только `start` (или маркеров нет): ждём следующий тик.
     Running,
+}
+
+fn stop_tests(ctx: &Context<'_>) -> Outcome {
+    let stopped = {
+        let mut queued = ctx.plan.sim().game_tests.lock().unwrap();
+        let stopped = queued.len() as i32;
+        queued.clear();
+        stopped
+    };
+    if stopped == 0 {
+        // В 26.3 отдельного ключа для `stop` нет: пустая очередь — та же
+        // ошибка, что «нечего запускать», а снятые площадки считаются
+        // законченным прогоном.
+        return failed("commands.test.no_tests", Vec::new());
+    }
+    counted("commands.test.summary", stopped)
 }
 
 fn run_one(
@@ -545,8 +565,12 @@ fn run_one(
         return Step::Fail;
     }
     let Some(function) = &test.function else {
-        let step = block_markers(ctx, at);
+        let step = block_markers(ctx.plan, at);
         mark_failed(ctx.plan, at, matches!(step, Step::Fail));
+        if matches!(step, Step::Running) {
+            ctx.plan
+                .enqueue_game_test(at, test.max_ticks, test.setup_ticks);
+        }
         return step;
     };
     let line = format!(
@@ -562,13 +586,9 @@ fn run_one(
 }
 
 /// `accept` без `fail` — успех. Один `fail` — провал. Только `start` ждёт тиков.
-fn block_markers(ctx: &Context<'_>, origin: [i32; 3]) -> Step {
-    let fail_state = ctx
-        .plan
-        .parse_block_state("minecraft:test_block[mode=fail]");
-    let accept_state = ctx
-        .plan
-        .parse_block_state("minecraft:test_block[mode=accept]");
+fn block_markers(plan: &PlayPlan, origin: [i32; 3]) -> Step {
+    let fail_state = plan.parse_block_state("minecraft:test_block[mode=fail]");
+    let accept_state = plan.parse_block_state("minecraft:test_block[mode=accept]");
     let mut saw_accept = false;
     for dy in 0..MAX_AXIS {
         for dz in 0..MAX_AXIS {
@@ -578,7 +598,7 @@ fn block_markers(ctx: &Context<'_>, origin: [i32; 3]) -> Step {
                     origin[1].saturating_add(dy),
                     origin[2].saturating_add(dz),
                 ];
-                let Some(state) = ctx.plan.block(pos) else {
+                let Some(state) = plan.block(pos) else {
                     continue;
                 };
                 if Some(state) == fail_state {
@@ -594,6 +614,76 @@ fn block_markers(ctx: &Context<'_>, origin: [i32; 3]) -> Step {
         Step::Pass
     } else {
         Step::Running
+    }
+}
+
+impl PlayPlan {
+    /// Площадка без `accept`/`fail` доживёт до тика мира.
+    fn enqueue_game_test(&self, origin: [i32; 3], max_ticks: i32, setup_ticks: i32) {
+        self.sim().game_test_report.lock().unwrap().take();
+        self.sim()
+            .game_tests
+            .lock()
+            .unwrap()
+            .push((origin, max_ticks.max(0), setup_ticks.max(0)));
+        self.mark_work();
+    }
+
+    /// Ключ последнего итога harness (`commands.test.summary` или `.failed`).
+    pub fn game_test_report(&self) -> Option<String> {
+        self.sim().game_test_report.lock().unwrap().clone()
+    }
+
+    /// Один тик ожидающих площадок этого измерения.
+    pub(crate) fn tick_game_tests(&self) {
+        let pending = {
+            let mut queued = self.sim().game_tests.lock().unwrap();
+            std::mem::take(&mut *queued)
+        };
+        if pending.is_empty() {
+            return;
+        }
+        let mut keep = Vec::new();
+        for (origin, mut ticks_left, mut setup_left) in pending {
+            if setup_left > 0 {
+                setup_left -= 1;
+                keep.push((origin, ticks_left, setup_left));
+                continue;
+            }
+            match block_markers(self, origin) {
+                Step::Pass => self.finish_game_test(true),
+                Step::Fail => {
+                    mark_failed(self, origin, true);
+                    self.finish_game_test(false);
+                }
+                Step::Running => {
+                    ticks_left -= 1;
+                    if ticks_left <= 0 {
+                        mark_failed(self, origin, true);
+                        self.finish_game_test(false);
+                    } else {
+                        keep.push((origin, ticks_left, setup_left));
+                    }
+                }
+            }
+        }
+        if !keep.is_empty() {
+            self.sim().game_tests.lock().unwrap().extend(keep);
+            self.mark_work();
+        }
+    }
+
+    fn finish_game_test(&self, passed: bool) {
+        let key = if passed {
+            "commands.test.summary"
+        } else {
+            "commands.test.summary.failed"
+        };
+        *self.sim().game_test_report.lock().unwrap() = Some(key.to_owned());
+        let value = translate(key, vec![json!(1)]);
+        if let Ok(text) = serde_json::to_string(&value) {
+            self.broadcast_json(&text);
+        }
     }
 }
 
@@ -890,6 +980,16 @@ fn walk_instances(dir: &Path, ns: &str, prefix: &str, out: &mut Vec<TestDef>) {
                 .and_then(Value::as_str)
                 .and_then(Rotation::parse)
                 .unwrap_or(Rotation::None),
+            max_ticks: value
+                .get("max_ticks")
+                .and_then(Value::as_i64)
+                .unwrap_or(100)
+                .clamp(0, i32::MAX as i64) as i32,
+            setup_ticks: value
+                .get("setup_ticks")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .clamp(0, i32::MAX as i64) as i32,
         });
     }
 }

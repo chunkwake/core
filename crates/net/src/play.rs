@@ -2785,6 +2785,11 @@ pub(crate) struct DimSim {
     /// Очередь подгрузки с диска: команда только ставит тикет, тик забирает
     /// пачку (`ServerChunkCache` не читает регион внутри команды).
     force_queue: Mutex<std::collections::VecDeque<(i32, i32)>>,
+    /// Площадки `/test` без функции: угол, оставшиеся тики, тики подготовки.
+    /// Команда отвечает сразу, итог смотрит [`PlayPlan::tick_game_tests`].
+    game_tests: Mutex<Vec<([i32; 3], i32, i32)>>,
+    /// Ключ последнего итога (`commands.test.summary` или `.failed`).
+    game_test_report: Mutex<Option<String>>,
 }
 
 /// Состояние одного измерения: всё, что раньше было общим на мир.
@@ -17515,6 +17520,7 @@ impl PlayPlan {
         };
         self.refresh_simulated();
         self.drain_force_queue();
+        self.tick_game_tests();
         lap(PH_REFRESH, watch);
         self.tick_items();
         lap(PH_ITEMS, watch);
@@ -17648,6 +17654,7 @@ impl DimSim {
             || !self.piston_moves.lock().unwrap().is_empty()
             || !self.plates.lock().unwrap().is_empty()
             || !self.torch_toggles.lock().unwrap().is_empty()
+            || !self.game_tests.lock().unwrap().is_empty()
     }
 }
 

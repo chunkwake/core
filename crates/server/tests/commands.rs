@@ -3944,6 +3944,97 @@ fn execute_on_owner_leash_and_driver() {
     assert!(passenger.contains("aboard"), "{passenger}");
 }
 
+#[test]
+fn game_test_ticks_until_accept_fail_or_timeout() {
+    let Some((plan, dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    let root = dir
+        .join(".chunkwake-datapack-data")
+        .join("data")
+        .join("cw")
+        .join("test_instance");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("wait.json"),
+        r#"{"type":"minecraft:block_based","max_ticks":20,"setup_ticks":1,"required":true}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("soon.json"),
+        r#"{"type":"minecraft:block_based","max_ticks":1,"required":true}"#,
+    )
+    .unwrap();
+
+    let y = plan.spawn_point()[1].floor() as i32;
+    let started = run(
+        &plan,
+        &format!("execute positioned 8 {y} 8 run test run cw:wait"),
+    );
+    assert!(started.contains("commands.test.run.running"), "{started}");
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 8 {y} 8 minecraft:test_block[mode=accept]")
+        )
+        .contains("commands.setblock.success")
+    );
+    // `setup_ticks` ещё не смотрит площадку.
+    plan.tick_once();
+    assert_eq!(plan.game_test_report(), None);
+    plan.tick_once();
+    assert_eq!(
+        plan.game_test_report().as_deref(),
+        Some("commands.test.summary")
+    );
+
+    let soon = run(
+        &plan,
+        &format!("execute positioned 80 {y} 80 run test run cw:soon"),
+    );
+    assert!(soon.contains("commands.test.run.running"), "{soon}");
+    plan.tick_once();
+    assert_eq!(
+        plan.game_test_report().as_deref(),
+        Some("commands.test.summary.failed")
+    );
+
+    let again = run(
+        &plan,
+        &format!("execute positioned 160 {y} 160 run test run cw:wait"),
+    );
+    assert!(again.contains("commands.test.run.running"), "{again}");
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 160 {y} 160 minecraft:test_block[mode=fail]")
+        )
+        .contains("commands.setblock.success")
+    );
+    // Один тик съедает setup, второй видит `fail`.
+    plan.tick_once();
+    plan.tick_once();
+    assert_eq!(
+        plan.game_test_report().as_deref(),
+        Some("commands.test.summary.failed")
+    );
+
+    let queued = run(
+        &plan,
+        &format!("execute positioned 240 {y} 240 run test run cw:wait"),
+    );
+    assert!(queued.contains("commands.test.run.running"), "{queued}");
+    let stopped = run(&plan, "test stop");
+    assert!(stopped.contains("commands.test.summary"), "{stopped}");
+    assert!(!stopped.contains("failed"), "{stopped}");
+    plan.tick_once();
+    plan.tick_once();
+    assert_eq!(plan.game_test_report(), None);
+    let empty = run(&plan, "test stop");
+    assert!(empty.contains("commands.test.no_tests"), "{empty}");
+}
+
 fn uuid_ints(uuid: chunkwake_net::Uuid) -> String {
     let value = uuid.as_u128();
     let parts: Vec<i32> = (0..4)
