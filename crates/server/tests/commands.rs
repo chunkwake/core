@@ -3490,6 +3490,59 @@ fn compute_evaluates_providers_and_stores_the_integer() {
     assert!(custom.contains("7"), "{custom}");
 }
 
+#[test]
+fn environment_attribute_follows_the_day() {
+    let Some((plan, _dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
+    assert!(run(&plan, "time set 6000").contains("commands.time.set"));
+    run(
+        &plan,
+        r#"execute store result score Sky obj run compute default float {type:"environment_attribute",attribute:"minecraft:gameplay/sky_light_level"}"#,
+    );
+    assert_eq!(plan.score("Sky", "obj"), Some(15));
+    let clouds = run(
+        &plan,
+        r#"compute default float {type:"environment_attribute",attribute:"minecraft:visual/cloud_height"}"#,
+    );
+    assert!(
+        clouds.contains("192.33") || clouds.contains("192"),
+        "{clouds}"
+    );
+
+    assert!(run(&plan, "time set 18000").contains("commands.time.set"));
+    run(
+        &plan,
+        r#"execute store result score Night obj run compute default float {type:"environment_attribute",attribute:"minecraft:gameplay/sky_light_level"}"#,
+    );
+    assert_eq!(plan.score("Night", "obj"), Some(4));
+
+    let eggs = run(
+        &plan,
+        r#"compute default float {type:"environment_attribute",attribute:"minecraft:gameplay/turtle_egg_hatch_chance"}"#,
+    );
+    assert!(eggs.contains("0.002"), "{eggs}");
+
+    let flag = run(
+        &plan,
+        r#"compute default float {type:"environment_attribute",attribute:"minecraft:gameplay/piglins_zombify"}"#,
+    );
+    assert!(
+        flag.contains("command.compute.result.unnamed.invalid"),
+        "{flag}"
+    );
+    let level = run(
+        &plan,
+        r#"compute default float {type:"enchantment_level",amount:{type:"linear",base:1,per_level_above_first:1}}"#,
+    );
+    assert!(
+        level.contains("missing parameter enchantment_level"),
+        "{level}"
+    );
+}
+
 fn ground_y(plan: &PlayPlan, x: i32, z: i32) -> i32 {
     let y = plan.spawn_point()[1].floor() as i32;
     for dy in 0..24 {

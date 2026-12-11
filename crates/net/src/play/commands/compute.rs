@@ -80,6 +80,7 @@ pub(super) fn compute(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         plan: ctx.plan,
         roots,
         block,
+        origin: call.position(ctx),
         this_name: call.source.uuid.as_ref().map(|_| call.source.name.clone()),
         target_name,
     };
@@ -310,6 +311,8 @@ struct Eval<'a> {
     roots: Vec<PathBuf>,
     /// Имя блока и id состояния. Пусто вне `compute block`.
     block: Option<(String, u32)>,
+    /// Точка выполнения: от неё берётся биом атрибута окружения.
+    origin: [f64; 3],
     this_name: Option<String>,
     target_name: Option<String>,
 }
@@ -394,10 +397,433 @@ fn eval_object(
         "binomial" => binomial(eval, object, float_mode, next),
         "score" => score(eval, object, float_mode, next),
         "storage" => storage(eval, object, float_mode, next),
-        "environment_attribute" | "enchantment_level" => {
-            Err(format!("unsupported provider minecraft:{kind}"))
+        "environment_attribute" => environment_attribute(eval, object, float_mode),
+        "enchantment_level" => {
+            if float_mode {
+                enchantment_level(object)
+            } else {
+                Err("unknown provider type 'enchantment_level'".into())
+            }
         }
         other => Err(format!("unknown provider type '{other}'")),
+    }
+}
+
+/// `minecraft:environment_attribute`: число атрибута в точке выполнения.
+///
+/// Слои, как у ванили, от слабого к сильному: значение по умолчанию, измерение,
+/// биом, таймлайны по времени суток. Погода затемняет только
+/// `gameplay/sky_light_level` в обычном мире.
+fn environment_attribute(
+    eval: &Eval<'_>,
+    object: &Map<String, Value>,
+    float_mode: bool,
+) -> Result<Num, String> {
+    let raw = object
+        .get("attribute")
+        .and_then(Value::as_str)
+        .ok_or("missing attribute")?;
+    let value = resolve_environment(eval, raw)?;
+    if float_mode {
+        finite(value)
+    } else {
+        Ok(Num::Int(mth_floor(value)))
+    }
+}
+
+/// `minecraft:enchantment_level`: `amount` — величина от уровня чар.
+///
+/// Уровень берётся из параметра контекста лута `enchantment_level`. Команда
+/// `/compute` этот параметр не задаёт, поэтому провайдер недействителен.
+fn enchantment_level(object: &Map<String, Value>) -> Result<Num, String> {
+    let amount = object.get("amount").ok_or("missing amount")?;
+    level_amount(amount, 0)?;
+    Err("missing parameter enchantment_level".into())
+}
+
+fn resolve_environment(eval: &Eval<'_>, raw: &str) -> Result<f32, String> {
+    let mut value = float_default(bare(raw));
+    let dim = eval.plan.active_dimension().key();
+    let mut timelines = None;
+    if let Ok(dimension) = load_json(&eval.roots, "dimension_type", dim) {
+        if let Some(layer) = dimension.get("attributes").and_then(Value::as_object) {
+            value = fold_attribute(layer, raw, value)?;
+        }
+        timelines = dimension.get("timelines").cloned();
+    }
+    let block = [
+        eval.origin[0].floor() as i32,
+        eval.origin[1].floor() as i32,
+        eval.origin[2].floor() as i32,
+    ];
+    if let Some(biome) = eval.plan.biome_name_at(block)
+        && let Ok(biome) = load_json(&eval.roots, "worldgen/biome", &biome)
+        && let Some(layer) = biome.get("attributes").and_then(Value::as_object)
+    {
+        value = fold_attribute(layer, raw, value)?;
+    }
+    if let Some(listed) = timelines {
+        let ticks = eval.plan.day_time() as f64;
+        for id in timeline_ids(&eval.roots, &listed) {
+            let Ok(timeline) = load_json(&eval.roots, "timeline", &id) else {
+                continue;
+            };
+            value = fold_timeline(&timeline, raw, value, ticks)?;
+        }
+    }
+    if bare(raw) == "gameplay/sky_light_level" && dim == "minecraft:overworld" {
+        let (rain, thunder) = *eval.plan.weather_levels.lock().unwrap();
+        value = value.map(|level| weather_sky_light(level, rain, thunder));
+    }
+    value.ok_or_else(|| format!("attribute '{raw}' is not numeric"))
+}
+
+/// Числовые атрибуты окружения и их значения по умолчанию (26.3).
+fn float_default(name: &str) -> Option<f32> {
+    Some(match name {
+        "audio/music_volume" => 1.0,
+        "gameplay/cat_waking_up_gift_chance" => 0.0,
+        "gameplay/sky_light_level" => 15.0,
+        "gameplay/surface_slime_spawn_chance" => 0.0,
+        "gameplay/turtle_egg_hatch_chance" => 0.002,
+        "visual/cloud_fog_end_distance" => 2048.0,
+        "visual/cloud_height" => 192.33,
+        "visual/fog_end_distance" => 1024.0,
+        "visual/fog_start_distance" => 0.0,
+        "visual/moon_angle" => 0.0,
+        "visual/sky_fog_end_distance" => 512.0,
+        "visual/sky_light_factor" => 1.0,
+        "visual/star_angle" => 0.0,
+        "visual/star_brightness" => 0.0,
+        "visual/sun_angle" => 0.0,
+        "visual/water_fog_end_distance" => 96.0,
+        "visual/water_fog_start_distance" => -8.0,
+        _ => return None,
+    })
+}
+
+fn fold_attribute(
+    layer: &Map<String, Value>,
+    raw: &str,
+    current: Option<f32>,
+) -> Result<Option<f32>, String> {
+    let Some(entry) = attribute_entry(layer, raw) else {
+        return Ok(current);
+    };
+    read_attribute(entry, current).map(Some)
+}
+
+fn fold_timeline(
+    timeline: &Value,
+    raw: &str,
+    current: Option<f32>,
+    ticks: f64,
+) -> Result<Option<f32>, String> {
+    let Some(tracks) = timeline.get("tracks").and_then(Value::as_object) else {
+        return Ok(current);
+    };
+    let Some(track) = attribute_entry(tracks, raw) else {
+        return Ok(current);
+    };
+    let Some(sample) = sample_track(track, ticks, timeline.get("period_ticks")) else {
+        return Ok(current);
+    };
+    let modifier = track
+        .get("modifier")
+        .and_then(Value::as_str)
+        .unwrap_or("override");
+    let base = current.ok_or_else(|| "attribute has no numeric base".to_owned())?;
+    apply_modifier(modifier, base, sample).map(Some)
+}
+
+fn attribute_entry<'a>(layer: &'a Map<String, Value>, raw: &str) -> Option<&'a Value> {
+    let prefixed;
+    let key = if raw.contains(':') {
+        raw
+    } else {
+        prefixed = format!("minecraft:{raw}");
+        prefixed.as_str()
+    };
+    layer.get(key).or_else(|| layer.get(bare(raw)))
+}
+
+fn read_attribute(entry: &Value, current: Option<f32>) -> Result<f32, String> {
+    if let Some(number) = entry.as_f64() {
+        return Ok(number as f32);
+    }
+    let object = entry
+        .as_object()
+        .ok_or_else(|| "attribute is not numeric".to_owned())?;
+    if let Some(modifier) = object.get("modifier").and_then(Value::as_str) {
+        let argument = object
+            .get("argument")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| "attribute is not numeric".to_owned())? as f32;
+        let base = current.ok_or_else(|| "attribute has no numeric base".to_owned())?;
+        return apply_modifier(modifier, base, argument);
+    }
+    Err("attribute is not numeric".into())
+}
+
+fn apply_modifier(name: &str, current: f32, argument: f32) -> Result<f32, String> {
+    Ok(match bare(name) {
+        "add" => current + argument,
+        "subtract" => current - argument,
+        "multiply" => current * argument,
+        "minimum" => current.min(argument),
+        "maximum" => current.max(argument),
+        "override" => argument,
+        other => return Err(format!("unsupported modifier '{other}'")),
+    })
+}
+
+/// Дождь и гроза тянут `gameplay/sky_light_level` к 4, как `WeatherAttributes`.
+fn weather_sky_light(mut level: f32, rain: f32, thunder: f32) -> f32 {
+    let lerp = |share: f32, from: f32, to: f32| from + share * (to - from);
+    let rain_only = (rain - thunder).max(0.0);
+    if rain_only > 0.0 {
+        level = lerp(rain_only, level, lerp(0.3125, level, 4.0));
+    }
+    if thunder > 0.0 {
+        level = lerp(thunder, level, lerp(0.52734375, level, 4.0));
+    }
+    level
+}
+
+fn timeline_ids(roots: &[PathBuf], value: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    collect_timelines(roots, value, &mut out, &mut seen);
+    out
+}
+
+fn collect_timelines(
+    roots: &[PathBuf],
+    value: &Value,
+    out: &mut Vec<String>,
+    seen: &mut Vec<String>,
+) {
+    match value {
+        Value::String(id) if id.starts_with('#') => {
+            if seen.iter().any(|item| item == id) {
+                return;
+            }
+            seen.push(id.clone());
+            let Ok(tag) = load_json(roots, "tags/timeline", id) else {
+                return;
+            };
+            if let Some(values) = tag.get("values").and_then(Value::as_array) {
+                for item in values {
+                    collect_timelines(roots, item, out, seen);
+                }
+            }
+        }
+        Value::String(id) => out.push(id.clone()),
+        Value::Array(items) => {
+            for item in items {
+                collect_timelines(roots, item, out, seen);
+            }
+        }
+        Value::Object(object) => {
+            if let Some(id) = object.get("id") {
+                collect_timelines(roots, id, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Кадр таймлайна. `period == 0` — без повтора. Сглаживание `linear`, `constant`
+/// или `cubic_bezier` из четырёх чисел.
+fn sample_track(track: &Value, ticks: f64, period: Option<&Value>) -> Option<f32> {
+    let listed = track.get("keyframes")?.as_array()?;
+    let frames: Vec<(f64, f64)> = listed
+        .iter()
+        .filter_map(|frame| {
+            let tick = frame.get("ticks")?.as_f64()?;
+            let value = frame.get("value")?.as_f64()?;
+            Some((tick, value))
+        })
+        .collect();
+    if frames.is_empty() || frames.len() != listed.len() {
+        return None;
+    }
+    if frames.len() == 1 {
+        return Some(frames[0].1 as f32);
+    }
+    let period = period.and_then(Value::as_f64).unwrap_or(0.0);
+    let (from_tick, from, to_tick, to) = if period > 0.0 {
+        track_segment(&frames, ticks.rem_euclid(period), period)
+    } else {
+        open_segment(&frames, ticks)
+    };
+    let span = to_tick - from_tick;
+    if span <= 0.0 || ease_name(track.get("ease")) == "constant" {
+        return Some(from as f32);
+    }
+    let local = if period > 0.0 {
+        ticks.rem_euclid(period)
+    } else {
+        ticks
+    };
+    let x = ((local - from_tick) / span).clamp(0.0, 1.0);
+    let eased = ease_progress(track.get("ease"), x);
+    Some((from + (to - from) * eased) as f32)
+}
+
+/// Отрезок зацикленного трека: предыдущий кадр и следующий, через границу периода.
+fn track_segment(frames: &[(f64, f64)], ticks: f64, period: f64) -> (f64, f64, f64, f64) {
+    let mut prev = None;
+    for (index, frame) in frames.iter().enumerate() {
+        if frame.0 <= ticks {
+            prev = Some(index);
+        }
+    }
+    match prev {
+        Some(index) => {
+            let (from_tick, from) = frames[index];
+            let (to_tick, to) = if index + 1 < frames.len() {
+                frames[index + 1]
+            } else {
+                (frames[0].0 + period, frames[0].1)
+            };
+            (from_tick, from, to_tick, to)
+        }
+        None => {
+            let (tick, value) = frames[frames.len() - 1];
+            (tick - period, value, frames[0].0, frames[0].1)
+        }
+    }
+}
+
+/// Трек без периода: до первого кадра — он сам, после последнего — он сам.
+fn open_segment(frames: &[(f64, f64)], ticks: f64) -> (f64, f64, f64, f64) {
+    if ticks <= frames[0].0 {
+        let (tick, value) = frames[0];
+        return (tick, value, tick, value);
+    }
+    let last = frames.len() - 1;
+    if ticks >= frames[last].0 {
+        let (tick, value) = frames[last];
+        return (tick, value, tick, value);
+    }
+    let mut index = 0;
+    for (i, frame) in frames.iter().enumerate() {
+        if frame.0 <= ticks {
+            index = i;
+        }
+    }
+    let (from_tick, from) = frames[index];
+    let (to_tick, to) = frames[index + 1];
+    (from_tick, from, to_tick, to)
+}
+
+fn ease_name(ease: Option<&Value>) -> &str {
+    match ease {
+        Some(Value::String(name)) => bare(name),
+        _ => "linear",
+    }
+}
+
+fn ease_progress(ease: Option<&Value>, x: f64) -> f64 {
+    match ease {
+        Some(Value::String(name)) if bare(name) == "constant" => 0.0,
+        Some(Value::Object(object)) => object
+            .get("cubic_bezier")
+            .and_then(Value::as_array)
+            .and_then(|points| cubic_bezier_y(points))
+            .map(|points| bezier_y(points, x))
+            .unwrap_or(x),
+        _ => x,
+    }
+}
+
+fn cubic_bezier_y(points: &[Value]) -> Option<[f64; 4]> {
+    if points.len() != 4 {
+        return None;
+    }
+    Some([
+        points[0].as_f64()?,
+        points[1].as_f64()?,
+        points[2].as_f64()?,
+        points[3].as_f64()?,
+    ])
+}
+
+/// `cubic-bezier(x1, y1, x2, y2)`: доля времени `x` → доля значения.
+fn bezier_y(points: [f64; 4], x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    let mut t = x;
+    for _ in 0..8 {
+        let slope = bezier_slope(t, points[0], points[2]);
+        if slope.abs() < 1.0e-6 {
+            break;
+        }
+        let error = bezier_component(t, points[0], points[2]) - x;
+        t = (t - error / slope).clamp(0.0, 1.0);
+    }
+    bezier_component(t, points[1], points[3])
+}
+
+fn bezier_component(t: f64, p1: f64, p2: f64) -> f64 {
+    let u = 1.0 - t;
+    3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t
+}
+
+fn bezier_slope(t: f64, p1: f64, p2: f64) -> f64 {
+    let u = 1.0 - t;
+    3.0 * u * u * p1 + 6.0 * u * t * (p2 - p1) + 3.0 * t * t * (1.0 - p2)
+}
+
+/// `LevelBasedValue`: число, `linear`, `levels_squared`, `fraction`, `clamped`, `lookup`.
+fn level_amount(value: &Value, level: i32) -> Result<f32, String> {
+    if let Some(number) = value.as_f64() {
+        return Ok(number as f32);
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| "invalid level based value".to_owned())?;
+    let kind = object
+        .get("type")
+        .and_then(Value::as_str)
+        .map(bare)
+        .ok_or_else(|| "invalid level based value".to_owned())?;
+    let field = |name: &str| object.get(name).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    match kind {
+        "linear" => Ok(field("base") + field("per_level_above_first") * (level - 1) as f32),
+        "levels_squared" => Ok((level * level) as f32 + field("added")),
+        "fraction" => {
+            let numerator =
+                level_amount(object.get("numerator").ok_or("missing numerator")?, level)?;
+            let denominator = level_amount(
+                object.get("denominator").ok_or("missing denominator")?,
+                level,
+            )?;
+            if denominator == 0.0 {
+                Ok(0.0)
+            } else {
+                Ok(numerator / denominator)
+            }
+        }
+        "clamped" => {
+            let inner = level_amount(object.get("value").ok_or("missing value")?, level)?;
+            Ok(inner.clamp(field("min"), field("max")))
+        }
+        "lookup" => {
+            let values = object
+                .get("values")
+                .and_then(Value::as_array)
+                .ok_or("missing values")?;
+            let index = level - 1;
+            if (0..values.len() as i32).contains(&index) {
+                level_amount(&values[index as usize], level)
+            } else if let Some(fallback) = object.get("fallback") {
+                level_amount(fallback, level)
+            } else {
+                Ok(0.0)
+            }
+        }
+        _ => Err("invalid level based value".into()),
     }
 }
 
@@ -1310,7 +1736,11 @@ fn value_nodes() -> Vec<super::dispatch::Spec> {
 
 #[cfg(test)]
 mod tests {
-    use super::{float_is_exact, floor_div, floor_mod, ipow, mth_floor, trunc_div};
+    use super::{
+        float_is_exact, floor_div, floor_mod, ipow, level_amount, mth_floor, sample_track,
+        trunc_div, weather_sky_light,
+    };
+    use serde_json::json;
 
     #[test]
     fn floor_matches_java() {
@@ -1325,6 +1755,35 @@ mod tests {
         assert!(float_is_exact(2, 2.0));
         assert!(!float_is_exact(1, 2.0));
         assert!(!float_is_exact(5, 2.5));
+    }
+
+    #[test]
+    fn environment_track_samples_the_day() {
+        let sky = json!({
+            "keyframes": [
+                {"ticks": 133, "value": 1.0},
+                {"ticks": 11867, "value": 1.0},
+                {"ticks": 13670, "value": 0.26666668},
+                {"ticks": 22330, "value": 0.26666668}
+            ]
+        });
+        let period = json!(24000);
+        let noon = sample_track(&sky, 6000.0, Some(&period)).unwrap();
+        assert!((noon - 1.0).abs() < 1.0e-5, "{noon}");
+        let night = sample_track(&sky, 18000.0, Some(&period)).unwrap();
+        assert!((night - 0.26666668).abs() < 1.0e-5, "{night}");
+        let darkened = weather_sky_light(15.0, 1.0, 0.0);
+        assert!((darkened - 11.5625).abs() < 1.0e-4, "{darkened}");
+    }
+
+    #[test]
+    fn level_amount_scales_with_the_enchantment() {
+        let linear = json!({"type": "linear", "base": 1.0, "per_level_above_first": 0.5});
+        assert_eq!(level_amount(&linear, 1).unwrap(), 1.0);
+        assert_eq!(level_amount(&linear, 3).unwrap(), 2.0);
+        let lookup = json!({"type": "lookup", "values": [1.0, 4.0], "fallback": 9.0});
+        assert_eq!(level_amount(&lookup, 2).unwrap(), 4.0);
+        assert_eq!(level_amount(&lookup, 0).unwrap(), 9.0);
     }
 
     #[test]
