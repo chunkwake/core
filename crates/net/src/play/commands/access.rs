@@ -1801,24 +1801,15 @@ impl PlayPlan {
 
     /// Открывает trigger-счёт и рассылает ноль.
     pub(crate) fn enable_trigger(&self, holder: &str, objective: &str) -> Result<bool, bool> {
-        let opened = self
-            .scoreboard
-            .lock()
-            .unwrap()
-            .enable_trigger(holder, objective)?;
-        if opened {
-            self.hub.send(
-                None,
-                chunkwake_protocol::play::set_score(
-                    self.ids.set_score,
-                    holder,
-                    objective,
-                    0,
-                    None,
-                    None,
-                ),
-            );
-        }
+        let opened = {
+            let mut board = self.scoreboard.lock().unwrap();
+            let opened = board.enable_trigger(holder, objective)?;
+            if opened {
+                let packet = board.value_packet(self.ids.set_score, holder, objective, 0);
+                self.hub.send(None, packet);
+            }
+            opened
+        };
         Ok(opened)
     }
 
@@ -1830,22 +1821,13 @@ impl PlayPlan {
         value: i32,
         add: bool,
     ) -> Result<i32, bool> {
-        let next = self
-            .scoreboard
-            .lock()
-            .unwrap()
-            .pull_trigger(holder, objective, value, add)?;
-        self.hub.send(
-            None,
-            chunkwake_protocol::play::set_score(
-                self.ids.set_score,
-                holder,
-                objective,
-                next,
-                None,
-                None,
-            ),
-        );
+        let (next, packet) = {
+            let mut board = self.scoreboard.lock().unwrap();
+            let next = board.pull_trigger(holder, objective, value, add)?;
+            let packet = board.value_packet(self.ids.set_score, holder, objective, next);
+            (next, packet)
+        };
+        self.hub.send(None, packet);
         Ok(next)
     }
 
@@ -2360,17 +2342,26 @@ impl PlayPlan {
         true
     }
 
-    /// Формат одного счёта. В пакет значения не пишется.
+    /// Формат одного счёта. Если значение уже есть, оно уходит заново с форматом.
     pub(crate) fn set_score_format(
         &self,
         holder: &str,
         objective: &str,
         format: Option<chunkwake_protocol::play::NumberFormat>,
     ) -> bool {
-        self.scoreboard
-            .lock()
-            .unwrap()
-            .set_score_format(holder, objective, format)
+        let packet = {
+            let mut board = self.scoreboard.lock().unwrap();
+            if !board.set_score_format(holder, objective, format) {
+                return false;
+            }
+            board
+                .get(holder, objective)
+                .map(|value| board.value_packet(self.ids.set_score, holder, objective, value))
+        };
+        if let Some(packet) = packet {
+            self.hub.send(None, packet);
+        }
+        true
     }
 
     /// Формат цели для тестов.
@@ -3031,25 +3022,18 @@ impl PlayPlan {
 
     /// Ставит или снимает счёт; пакет уходит всем.
     pub(crate) fn set_score(&self, holder: &str, objective: &str, value: Option<i32>) -> bool {
-        if !self
-            .scoreboard
-            .lock()
-            .unwrap()
-            .set(holder, objective, value)
-        {
-            return false;
-        }
-        let packet = match value {
-            Some(value) => chunkwake_protocol::play::set_score(
-                self.ids.set_score,
-                holder,
-                objective,
-                value,
-                None,
-                None,
-            ),
-            None => {
-                chunkwake_protocol::play::reset_score(self.ids.reset_score, holder, Some(objective))
+        let packet = {
+            let mut board = self.scoreboard.lock().unwrap();
+            if !board.set(holder, objective, value) {
+                return false;
+            }
+            match value {
+                Some(value) => board.value_packet(self.ids.set_score, holder, objective, value),
+                None => chunkwake_protocol::play::reset_score(
+                    self.ids.reset_score,
+                    holder,
+                    Some(objective),
+                ),
             }
         };
         self.hub.send(None, packet);

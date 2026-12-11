@@ -64,7 +64,7 @@ pub struct Scoreboard {
     pub scores: BTreeMap<String, BTreeMap<String, i32>>,
     /// Слот отображения (`sidebar`, `list`, `below_name`) → цель.
     pub display: BTreeMap<String, String>,
-    /// Формат отдельного счёта. В пакет значения не пишется.
+    /// Формат отдельного счёта. Пишется в `set_score`, иначе клиент его забывает.
     pub score_formats: BTreeMap<(String, String), chunkwake_protocol::play::NumberFormat>,
     /// Своё имя отдельного счёта (`Score.customName`).
     pub custom_names: BTreeMap<(String, String), Value>,
@@ -344,6 +344,19 @@ impl Scoreboard {
         };
         objective.number_format = format;
         true
+    }
+
+    /// `set_score` со своим именем и форматом числа, если они заданы.
+    pub fn value_packet(&self, id: i32, holder: &str, objective: &str, value: i32) -> Vec<u8> {
+        let key = (holder.to_owned(), objective.to_owned());
+        chunkwake_protocol::play::set_score(
+            id,
+            holder,
+            objective,
+            value,
+            self.custom_names.get(&key),
+            self.score_formats.get(&key),
+        )
     }
 
     /// Формат одного держателя. Цели нет — `false`.
@@ -1052,6 +1065,34 @@ mod tests {
             back.objectives["kills"].number_format,
             Some(chunkwake_protocol::play::NumberFormat::Blank)
         );
+    }
+
+    #[test]
+    fn value_packet_includes_the_score_format() {
+        let mut board = board();
+        board.set("Ada", "kills", Some(3));
+        let plain = board.value_packet(7, "Ada", "kills", 3);
+        let mut reader = chunkwake_protocol::Reader::new(&plain);
+        assert_eq!(reader.var_int().unwrap(), 7);
+        assert_eq!(reader.string(64).unwrap(), "Ada");
+        assert_eq!(reader.var_int().unwrap(), 3);
+        assert!(!reader.bool().unwrap());
+        assert!(!reader.bool().unwrap());
+        assert_eq!(reader.string(64).unwrap(), "kills");
+
+        board.score_formats.insert(
+            ("Ada".into(), "kills".into()),
+            chunkwake_protocol::play::NumberFormat::Blank,
+        );
+        let formatted = board.value_packet(7, "Ada", "kills", 3);
+        let mut reader = chunkwake_protocol::Reader::new(&formatted);
+        assert_eq!(reader.var_int().unwrap(), 7);
+        assert_eq!(reader.string(64).unwrap(), "Ada");
+        assert_eq!(reader.var_int().unwrap(), 3);
+        assert!(!reader.bool().unwrap());
+        assert!(reader.bool().unwrap());
+        assert_eq!(reader.var_int().unwrap(), 0);
+        assert_eq!(reader.string(64).unwrap(), "kills");
     }
 
     #[test]
