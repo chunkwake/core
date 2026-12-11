@@ -16,6 +16,54 @@ pub struct RawTail {
     pub added: i32,
 }
 
+/// `minecraft:custom_model_data`: четыре списка. `floats` хранит биты `f32`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CustomModelData {
+    pub floats: Vec<u32>,
+    pub flags: Vec<bool>,
+    pub strings: Vec<String>,
+    pub colors: Vec<i32>,
+}
+
+impl CustomModelData {
+    pub const MAX: usize = 256;
+
+    /// Старый целочисленный `ItemMeta`: один float.
+    pub fn from_legacy(n: i32) -> Self {
+        Self {
+            floats: vec![(n as f32).to_bits()],
+            flags: Vec::new(),
+            strings: Vec::new(),
+            colors: Vec::new(),
+        }
+    }
+
+    /// `floats[0]`, усечённый до целого, как раньше читал `ItemMeta`.
+    pub fn legacy_int(&self) -> Option<i32> {
+        let bits = *self.floats.first()?;
+        let value = f32::from_bits(bits);
+        value.is_finite().then_some(value as i32)
+    }
+
+    /// Один целый float и пустые остальные списки — прежняя строка состояния.
+    pub fn is_legacy_int(&self) -> bool {
+        self.flags.is_empty()
+            && self.strings.is_empty()
+            && self.colors.is_empty()
+            && self.floats.len() == 1
+            && self
+                .legacy_int()
+                .is_some_and(|n| (n as f32).to_bits() == self.floats[0])
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.floats.is_empty()
+            && self.flags.is_empty()
+            && self.strings.is_empty()
+            && self.colors.is_empty()
+    }
+}
+
 /// Компоненты одной стопки. Имя и строки описания — текст в JSON (Adventure).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Extra {
@@ -105,8 +153,8 @@ pub struct Extra {
     pub fireworks: Option<Fireworks>,
     /// `minecraft:instrument`: id инструмента (MusicInstrumentMeta).
     pub instrument: Option<i32>,
-    /// `minecraft:custom_model_data.floats[0]`: legacy `ItemMeta` int.
-    pub custom_model_data: Option<i32>,
+    /// `minecraft:custom_model_data`. Пустые списки не хранятся.
+    pub custom_model_data: Option<CustomModelData>,
     /// `minecraft:unbreakable`: unit-компонент, важно только присутствие.
     pub unbreakable: bool,
     /// `minecraft:ominous_bottle_amplifier`: уровень Bad Omen, 0..=4.

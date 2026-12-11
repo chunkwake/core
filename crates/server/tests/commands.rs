@@ -3077,6 +3077,18 @@ fn item_modify_sets_stored_components() {
     assert!(state.contains("minecraft:enchantments"), "{state}");
     assert!(state.contains("minecraft:lore"), "{state}");
     assert!(state.contains("hidden_components"), "{state}");
+
+    let model = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_components",components:{"minecraft:custom_model_data":{"floats":[1.5],"flags":[true],"strings":["trim"],"colors":[16711680]}}}"#,
+    );
+    assert!(
+        model.contains("commands.item.entity.modify.success.single"),
+        "{model}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("trim"), "{state}");
+    assert!(state.contains("16711680"), "{state}");
 }
 
 #[test]

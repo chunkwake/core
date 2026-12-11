@@ -290,11 +290,11 @@ pub fn named_nbt(
     if let Some(name) = e.instrument.and_then(components::instrument_name) {
         comps.insert("minecraft:instrument".into(), Tag::String(name.to_owned()));
     }
-    if let Some(value) = e.custom_model_data {
-        // Legacy int хранится первым float компонента (`CustomModelData.CODEC`).
-        let mut cmd = Compound::new();
-        cmd.insert("floats".into(), Tag::List(vec![Tag::Float(value as f32)]));
-        comps.insert("minecraft:custom_model_data".into(), Tag::Compound(cmd));
+    if let Some(value) = &e.custom_model_data {
+        comps.insert(
+            "minecraft:custom_model_data".into(),
+            Tag::Compound(custom_model_data_tag(value)),
+        );
     }
     if e.unbreakable {
         // `minecraft:unbreakable` — unit-компонент: пустой compound.
@@ -680,15 +680,8 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
             .and_then(components::instrument_id);
         e.custom_model_data = m
             .get("minecraft:custom_model_data")
-            .and_then(Tag::as_compound)
-            .and_then(|c| c.get("floats"))
-            .and_then(Tag::as_list)
-            .and_then(|floats| floats.first())
-            .and_then(|t| match t {
-                Tag::Float(v) => Some(*v as i32),
-                Tag::Double(v) => Some(*v as i32),
-                other => other.as_i64().map(|v| v as i32),
-            });
+            .and_then(|tag| parse_custom_model_data(tag).ok())
+            .flatten();
         e.unbreakable = m.contains_key("minecraft:unbreakable");
         if let Some(lines) = m.get("minecraft:lore").and_then(Tag::as_list) {
             e.lore = lines.iter().map(|t| tag_to_json(t).to_string()).collect();
@@ -1128,8 +1121,8 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if let Some(name) = e.instrument.and_then(components::instrument_name) {
         j.insert("instrument".into(), Value::from(name));
     }
-    if let Some(value) = e.custom_model_data {
-        j.insert("custom_model_data".into(), Value::from(value));
+    if let Some(value) = &e.custom_model_data {
+        j.insert("custom_model_data".into(), custom_model_data_json(value));
     }
     if e.unbreakable {
         j.insert("unbreakable".into(), Value::Bool(true));
@@ -1419,8 +1412,8 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
             .and_then(components::instrument_id);
         e.custom_model_data = j
             .get("custom_model_data")
-            .and_then(Value::as_i64)
-            .map(|v| v as i32);
+            .and_then(|v| parse_custom_model_data(&json_to_tag(v)).ok())
+            .flatten();
         e.unbreakable = j
             .get("unbreakable")
             .and_then(Value::as_bool)
@@ -1713,6 +1706,124 @@ fn parse(text: &str) -> Value {
 }
 
 /// Текстовый компонент JSON → NBT (строки, числа, флаги-байты, списки, словари).
+fn custom_model_data_tag(data: &components::CustomModelData) -> Compound {
+    let floats = data
+        .floats
+        .iter()
+        .map(|bits| Tag::Float(f32::from_bits(*bits)))
+        .collect();
+    let flags = data
+        .flags
+        .iter()
+        .map(|flag| Tag::Byte(i8::from(*flag)))
+        .collect();
+    let strings = data.strings.iter().cloned().map(Tag::String).collect();
+    let colors = data.colors.iter().copied().map(Tag::Int).collect();
+    Compound::from([
+        ("floats".into(), Tag::List(floats)),
+        ("flags".into(), Tag::List(flags)),
+        ("strings".into(), Tag::List(strings)),
+        ("colors".into(), Tag::List(colors)),
+    ])
+}
+
+fn custom_model_data_json(data: &components::CustomModelData) -> Value {
+    if let Some(n) = data.legacy_int().filter(|_| data.is_legacy_int()) {
+        return Value::from(n);
+    }
+    let floats: Vec<f64> = data
+        .floats
+        .iter()
+        .map(|bits| f64::from(f32::from_bits(*bits)))
+        .collect();
+    serde_json::json!({
+        "floats": floats,
+        "flags": data.flags,
+        "strings": data.strings,
+        "colors": data.colors,
+    })
+}
+
+fn model_list<'a>(map: &'a Compound, key: &str) -> Result<Option<&'a [Tag]>, ()> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(tag) => tag.as_list().map(Some).ok_or(()),
+    }
+}
+
+/// `custom_model_data`: число — старый целый float, compound — четыре списка.
+/// `Ok(None)` — списки пустые. `Err` — форма списка битая или их больше 256.
+pub fn parse_custom_model_data(tag: &Tag) -> Result<Option<components::CustomModelData>, ()> {
+    if tag.as_compound().is_none() {
+        let n = tag_f64(tag).filter(|n| n.is_finite()).ok_or(())?;
+        return Ok(Some(components::CustomModelData::from_legacy(n as i32)));
+    }
+    let map = tag.as_compound().unwrap();
+    let known = ["floats", "flags", "strings", "colors"];
+    if !map.keys().any(|key| known.contains(&key.as_str())) {
+        return Err(());
+    }
+    let floats = match model_list(map, "floats")? {
+        None => Vec::new(),
+        Some(list) => {
+            if list.len() > components::CustomModelData::MAX {
+                return Err(());
+            }
+            list.iter()
+                .map(|tag| {
+                    tag_f64(tag)
+                        .filter(|n| n.is_finite())
+                        .map(|n| (n as f32).to_bits())
+                        .ok_or(())
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        }
+    };
+    let flags = match model_list(map, "flags")? {
+        None => Vec::new(),
+        Some(list) => {
+            if list.len() > components::CustomModelData::MAX {
+                return Err(());
+            }
+            list.iter()
+                .map(|tag| tag_f64(tag).map(|n| n != 0.0).ok_or(()))
+                .collect::<Result<Vec<_>, _>>()?
+        }
+    };
+    let strings = match model_list(map, "strings")? {
+        None => Vec::new(),
+        Some(list) => {
+            if list.len() > components::CustomModelData::MAX {
+                return Err(());
+            }
+            list.iter()
+                .map(|tag| tag.as_str().map(str::to_owned).ok_or(()))
+                .collect::<Result<Vec<_>, _>>()?
+        }
+    };
+    let colors = match model_list(map, "colors")? {
+        None => Vec::new(),
+        Some(list) => {
+            if list.len() > components::CustomModelData::MAX {
+                return Err(());
+            }
+            list.iter()
+                .map(|tag| {
+                    let n = tag_f64(tag).ok_or(())?;
+                    i32::try_from(n as i64).map_err(|_| ())
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        }
+    };
+    let data = components::CustomModelData {
+        floats,
+        flags,
+        strings,
+        colors,
+    };
+    Ok((!data.is_empty()).then_some(data))
+}
+
 pub fn json_to_tag(v: &Value) -> Tag {
     match v {
         Value::Null => Tag::String(String::new()),
@@ -1924,7 +2035,7 @@ mod tests {
     fn legacy_custom_model_data_and_unbreakable_round_trip() {
         let stack = Stack {
             extra: components::intern(Extra {
-                custom_model_data: Some(42),
+                custom_model_data: Some(components::CustomModelData::from_legacy(42)),
                 unbreakable: true,
                 ..Default::default()
             }),
@@ -1982,8 +2093,22 @@ mod tests {
         ]);
         let stack = from_nbt(&nbt, |n| (n == "minecraft:paper").then_some(3)).unwrap();
         let e = components::get(stack.extra);
-        assert_eq!(e.custom_model_data, Some(17));
+        assert_eq!(
+            e.custom_model_data,
+            Some(components::CustomModelData {
+                floats: vec![17.0f32.to_bits(), 99.0f32.to_bits()],
+                flags: vec![true],
+                strings: vec!["x".into()],
+                colors: vec![0xff0000],
+            })
+        );
         assert!(e.unbreakable);
+        let line = to_line(stack, "minecraft:paper");
+        assert!(line.contains("\"strings\":[\"x\"]"), "{line}");
+        assert_eq!(
+            from_line(&line, |n| (n == "minecraft:paper").then_some(3)),
+            Some(stack)
+        );
     }
 
     #[test]
@@ -2316,7 +2441,7 @@ mod tests {
             }),
             charged: Vec::new(),
             container: Vec::new(),
-            custom_model_data: Some(9),
+            custom_model_data: Some(components::CustomModelData::from_legacy(9)),
             unbreakable: true,
             ominous_amplifier: None,
             block_state: None,

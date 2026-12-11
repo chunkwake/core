@@ -545,14 +545,25 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
             .var_int(instrument);
     }
-    if let (true, Some(cmd)) = (parts[23], e.custom_model_data) {
+    if let (true, Some(cmd)) = (parts[23], &e.custom_model_data) {
         // CustomModelData: floats, flags, strings, colors (каждый список с длиной).
         w.var_int(id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT))
-            .var_int(1)
-            .f32(cmd as f32)
-            .var_int(0)
-            .var_int(0)
-            .var_int(0);
+            .var_int(cmd.floats.len() as i32);
+        for bits in &cmd.floats {
+            w.f32(f32::from_bits(*bits));
+        }
+        w.var_int(cmd.flags.len() as i32);
+        for flag in &cmd.flags {
+            w.bool(*flag);
+        }
+        w.var_int(cmd.strings.len() as i32);
+        for text in &cmd.strings {
+            w.string(text);
+        }
+        w.var_int(cmd.colors.len() as i32);
+        for color in &cmd.colors {
+            w.i32(*color);
+        }
     }
     if parts[24] {
         // Unbreakable — unit-компонент: только тип, без данных.
@@ -768,27 +779,40 @@ pub fn read_container_value(r: &mut Reader, depth: u8) -> Result<Vec<Slot>> {
     Ok(out)
 }
 
+fn model_list_len(r: &mut Reader) -> Result<i32> {
+    let n = r.var_int()?;
+    if !(0..=256).contains(&n) {
+        return Err(crate::ProtocolError::BadLength(n));
+    }
+    Ok(n)
+}
+
 /// `minecraft:custom_model_data`: floats, flags, strings, colors.
-/// Legacy `ItemMeta.setCustomModelData(int)` хранит число в `floats[0]`.
-fn read_custom_model_data(r: &mut Reader) -> Result<Option<i32>> {
-    let floats = r.var_int()?.clamp(0, 256);
-    let mut first = None;
-    for i in 0..floats {
-        let value = r.f32()?;
-        if i == 0 {
-            first = Some(value);
-        }
+/// Пустые списки — компонента нет. Целый `floats[0]` — старый `ItemMeta`.
+fn read_custom_model_data(r: &mut Reader) -> Result<Option<crate::components::CustomModelData>> {
+    let mut floats = Vec::new();
+    for _ in 0..model_list_len(r)? {
+        floats.push(r.f32()?.to_bits());
     }
-    for _ in 0..r.var_int()?.clamp(0, 256) {
-        r.bool()?;
+    let mut flags = Vec::new();
+    for _ in 0..model_list_len(r)? {
+        flags.push(r.bool()?);
     }
-    for _ in 0..r.var_int()?.clamp(0, 256) {
-        r.string(32767)?;
+    let mut strings = Vec::new();
+    for _ in 0..model_list_len(r)? {
+        strings.push(r.string(32767)?.to_owned());
     }
-    for _ in 0..r.var_int()?.clamp(0, 256) {
-        r.i32()?;
+    let mut colors = Vec::new();
+    for _ in 0..model_list_len(r)? {
+        colors.push(r.i32()?);
     }
-    Ok(first.map(|v| v as i32))
+    let data = crate::components::CustomModelData {
+        floats,
+        flags,
+        strings,
+        colors,
+    };
+    Ok((!data.is_empty()).then_some(data))
 }
 
 /// `BlockItemStateProperties`: VarInt длины и пары строк.
@@ -2008,7 +2032,7 @@ mod tests {
         crate::components::UNBREAKABLE_COMPONENT.store(301, Ordering::Relaxed);
         let stack = Stack {
             extra: crate::components::intern(crate::components::Extra {
-                custom_model_data: Some(42),
+                custom_model_data: Some(crate::components::CustomModelData::from_legacy(42)),
                 unbreakable: true,
                 ..Default::default()
             }),
@@ -2017,6 +2041,22 @@ mod tests {
         let mut w = Writer::new();
         write_stack(&mut w, Some(stack));
         assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+
+        let rich = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                custom_model_data: Some(crate::components::CustomModelData {
+                    floats: vec![1.5f32.to_bits(), 2.0f32.to_bits()],
+                    flags: vec![true, false],
+                    strings: vec!["trim".into()],
+                    colors: vec![0xff0000],
+                }),
+                ..Default::default()
+            }),
+            ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(rich));
+        assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(rich));
     }
 
     #[test]

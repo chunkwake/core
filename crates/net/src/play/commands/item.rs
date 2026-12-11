@@ -447,21 +447,12 @@ fn apply_one(
             extra.hidden_components = hidden;
             true
         }
-        "custom_model_data" => match &value {
-            Tag::Compound(map) => {
-                let Some(floats) = map.get("floats").and_then(Tag::as_list) else {
-                    return false;
-                };
-                extra.custom_model_data = floats.first().and_then(snbt::number).map(|n| n as i32);
+        "custom_model_data" => match crate::stack_nbt::parse_custom_model_data(&value) {
+            Ok(data) => {
+                extra.custom_model_data = data;
                 true
             }
-            other => {
-                let Some(n) = snbt::number(other) else {
-                    return false;
-                };
-                extra.custom_model_data = Some(n as i32);
-                true
-            }
+            Err(()) => false,
         },
         "attribute_modifiers" => {
             let Some(mods) = modifiers_of(&value) else {
@@ -897,7 +888,13 @@ mod tests {
         assert_eq!(extra.repair_cost, 4);
         assert!(extra.hide_tooltip);
         assert!(extra.hidden_components.is_empty());
-        assert_eq!(extra.custom_model_data, Some(7));
+        assert_eq!(
+            extra
+                .custom_model_data
+                .as_ref()
+                .and_then(|data| data.legacy_int()),
+            Some(7)
+        );
         assert_eq!(extra.map_id, Some(3));
         assert_eq!(extra.attribute_modifiers.len(), 1);
         assert_eq!(
@@ -1003,6 +1000,30 @@ mod tests {
         assert_eq!(book.pages[1].0, "Hi");
         assert_eq!(book.pages[1].1.as_deref(), Some("H"));
         assert!(components::get(draft.extra).rest.is_none());
+    }
+
+    #[test]
+    fn custom_model_data_keeps_every_list() {
+        let ids = HashMap::from([("minecraft:paper".into(), 1)]);
+        let parsed = parse_item(
+            r#"minecraft:paper[custom_model_data={floats:[1.5f,2f],flags:[1b,0b],strings:["trim"],colors:[16711680]}]"#,
+            &ids,
+        )
+        .unwrap();
+        let data = components::get(parsed.extra)
+            .custom_model_data
+            .clone()
+            .expect("модель");
+        assert_eq!(data.floats, vec![1.5f32.to_bits(), 2.0f32.to_bits()]);
+        assert_eq!(data.flags, vec![true, false]);
+        assert_eq!(data.strings, ["trim"]);
+        assert_eq!(data.colors, vec![16_711_680]);
+        assert!(components::get(parsed.extra).rest.is_none());
+
+        let broken =
+            parse_item(r#"minecraft:paper[custom_model_data={floats:"no"}]"#, &ids).unwrap();
+        assert!(components::get(broken.extra).custom_model_data.is_none());
+        assert!(components::get(broken.extra).rest.is_some());
     }
 
     #[test]
