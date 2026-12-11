@@ -8,6 +8,7 @@
 //! ближние первыми, со светом, когда построены их соседи.
 
 use super::*;
+use uuid::Uuid;
 
 /// Сколько задач держать в пуле на одного игрока: пул не простаивает, но и
 /// не забивается полосой, которая через секунду уже не нужна.
@@ -83,8 +84,8 @@ impl ChunkSender {
 }
 
 pub(super) struct ChunkStream {
-    tx: tokio::sync::mpsc::UnboundedSender<(i32, i32)>,
-    pub(super) ready: tokio::sync::mpsc::UnboundedReceiver<(i32, i32)>,
+    tx: tokio::sync::mpsc::UnboundedSender<(i32, i32, bool)>,
+    pub(super) ready: tokio::sync::mpsc::UnboundedReceiver<(i32, i32, bool)>,
     center: (i32, i32),
     radius: i32,
     /// Ещё не отданы клиенту.
@@ -108,6 +109,8 @@ pub(super) struct ChunkStream {
     sent: FastSet<(i32, i32)>,
     /// Позиция игрока для дальности слежения: обновляет сессия.
     pub(super) pos: [f64; 3],
+    /// Чей это обзор: от него зависит, создавать ли новый рельеф.
+    pub(super) viewer: Uuid,
 }
 
 impl ChunkStream {
@@ -130,6 +133,7 @@ impl ChunkStream {
             sender: ChunkSender::default(),
             sent: FastSet::default(),
             pos: [0.0; 3],
+            viewer: Uuid::nil(),
         }
     }
 
@@ -138,10 +142,12 @@ impl ChunkStream {
     pub(super) fn restart(&mut self, center: (i32, i32)) {
         let mut sender = std::mem::take(&mut self.sender);
         let pos = self.pos;
+        let viewer = self.viewer;
         sender.pending.clear();
         *self = Self::new(center, self.radius);
         self.sender = sender;
         self.pos = pos;
+        self.viewer = viewer;
     }
 
     pub(super) fn center(&self) -> (i32, i32) {
@@ -285,8 +291,11 @@ impl PlayPlan {
         let Some(pool) = self.gen_pool.get().cloned() else {
             // Без пула (тесты): прямо здесь.
             while let Some((x, z)) = s.queue.pop() {
-                self.generate_chunk(x, z);
-                let _ = s.tx.send((x, z));
+                if self.load_view_chunk(s.viewer, x, z) {
+                    let _ = s.tx.send((x, z, true));
+                } else {
+                    s.waiting.remove(&(x, z));
+                }
             }
             return;
         };
@@ -295,22 +304,28 @@ impl PlayPlan {
         };
         let limit = crate::chunkgen::workers() * IN_FLIGHT_PER_WORKER;
         let dim = self.active_dim();
+        let viewer = s.viewer;
         while s.in_flight < limit {
             let Some((x, z)) = s.queue.pop() else { break };
             let (plan, task_pool, tx) = (plan.clone(), pool.clone(), s.tx.clone());
             pool.submit(Box::new(move || {
-                super::with_dim(dim, || plan.generate_chunk(x, z));
+                let present = super::with_dim(dim, || plan.load_view_chunk(viewer, x, z));
                 task_pool.done();
-                let _ = tx.send((x, z));
+                let _ = tx.send((x, z, present));
             }));
             s.in_flight += 1;
         }
     }
 
-    /// Чанк из пула готов.
-    pub(super) fn stream_ready(&self, s: &mut ChunkStream, pos: (i32, i32)) {
+    /// Чанк из пула готов. `present` — колонка есть (была или создана).
+    /// Нет её только у наблюдателя без права генерации: соседей это больше не держит.
+    pub(super) fn stream_ready(&self, s: &mut ChunkStream, pos: (i32, i32), present: bool) {
         s.in_flight = s.in_flight.saturating_sub(1);
-        s.built.insert(pos);
+        if present {
+            s.built.insert(pos);
+        } else {
+            s.waiting.remove(&pos);
+        }
         self.stream_pump(s);
         let mut near = Vec::with_capacity(9);
         for dx in -1..=1 {

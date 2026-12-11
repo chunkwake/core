@@ -24,6 +24,38 @@ fn world() -> Option<Arc<PlayPlan>> {
     Some(world_at()?.0)
 }
 
+/// Шумовой оверворлд: плоский шаблон отвечает блоком в любой точке и не
+/// отличает «чанк не создан» от воздуха.
+fn noise_world() -> Option<Arc<PlayPlan>> {
+    let data = data_dir()?;
+    let props = Properties::parse("level-type=minecraft:normal\nlevel-seed=42\n").ok()?;
+    let dir = std::env::temp_dir().join(format!(
+        "chunkwake-noise-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).ok()?;
+    let boot = chunkwake_data::boot::load_or_build(&data).ok()?;
+    let (mut plan, _storage) = build_play_plan(&data, boot, &props, &dir).ok()?;
+    plan.configure(
+        &chunkwake_net::play::commands::PlanConfig {
+            level_name: "world",
+            motd: "Test",
+            seed: 42,
+            version_name: "26.3",
+            version_protocol: 777,
+            server_dir: &dir,
+            whitelist: false,
+            pvp: true,
+            allow_flight: false,
+        },
+        &dir,
+    );
+    Some(Arc::new(plan))
+}
+
 /// Тот же мир и каталог, куда пишутся `.mcfunction`.
 fn world_at() -> Option<(Arc<PlayPlan>, PathBuf)> {
     let data = data_dir()?;
@@ -4284,6 +4316,50 @@ fn ender_pearl_vanishes_when_its_owner_dies() {
     );
     assert!(only_loose.contains('1'), "{only_loose}");
     assert!(!only_loose.contains('2'), "{only_loose}");
+}
+
+#[test]
+fn spectator_does_not_generate_chunks_when_the_rule_is_off() {
+    let Some(plan) = noise_world() else {
+        eprintln!("нет данных мира: проверка генерации пропущена");
+        return;
+    };
+    let queried = run(&plan, "gamerule spectators_generate_chunks");
+    assert!(queried.contains("true"), "{queried}");
+
+    let y = plan.spawn_point()[1].floor() as i32;
+    let at = |cx: i32, cz: i32| [cx * 16 + 8, y, cz * 16 + 8];
+    let a = (1800, 1800);
+    let b = (1801, 1800);
+    assert!(plan.block_name_at(at(a.0, a.1)).is_none());
+    assert!(plan.block_name_at(at(b.0, b.1)).is_none());
+
+    let watch = chunkwake_net::Uuid::from_u128(11);
+    let live = chunkwake_net::Uuid::from_u128(12);
+    plan.present_player(watch, "Ada");
+    plan.present_player(live, "Bea");
+    let _ = plan.player_control(watch, "mode 3");
+    assert!(
+        run(&plan, "gamerule spectators_generate_chunks false").contains("commands.gamerule.set")
+    );
+
+    assert!(!plan.load_view_chunk(watch, a.0, a.1));
+    assert!(
+        plan.block_name_at(at(a.0, a.1)).is_none(),
+        "наблюдатель создал рельеф"
+    );
+
+    assert!(plan.load_view_chunk(live, b.0, b.1));
+    assert!(plan.block_name_at(at(b.0, b.1)).is_some());
+    // Уже лежащий в памяти чанк наблюдатель получает, не создавая его.
+    assert!(plan.load_view_chunk(watch, b.0, b.1));
+    assert!(plan.block_name_at(at(a.0, a.1)).is_none());
+
+    assert!(
+        run(&plan, "gamerule spectators_generate_chunks true").contains("commands.gamerule.set")
+    );
+    assert!(plan.load_view_chunk(watch, a.0, a.1));
+    assert!(plan.block_name_at(at(a.0, a.1)).is_some());
 }
 
 fn uuid_ints(uuid: chunkwake_net::Uuid) -> String {

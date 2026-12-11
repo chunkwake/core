@@ -8457,6 +8457,53 @@ impl PlayPlan {
         }
     }
 
+    /// `ChunkMap.skipPlayer`: наблюдатель не ставит тикет, пока
+    /// `spectators_generate_chunks` выключено. Остальные игроки — ставят.
+    fn viewer_may_generate(&self, viewer: Uuid) -> bool {
+        if self.vars.flag("spectators_generate_chunks") {
+            return true;
+        }
+        let live = self
+            .live
+            .lock()
+            .unwrap()
+            .get(&viewer)
+            .map(|l| i32::from(l.game_mode));
+        let mode = match live {
+            Some(mode) => mode,
+            None => self
+                .hub
+                .players
+                .lock()
+                .unwrap()
+                .get(&viewer)
+                .map(|p| p.entry.game_mode)
+                .unwrap_or(0),
+        };
+        mode != 3
+    }
+
+    /// Колонка в обзоре игрока. Новый рельеф — только если игрок ставит тикет
+    /// генерации. Чанк уже в памяти или на диске поднимается и без тикета.
+    pub fn load_view_chunk(&self, viewer: Uuid, x: i32, z: i32) -> bool {
+        if self.viewer_may_generate(viewer) {
+            self.generate_chunk(x, z);
+        } else if !self
+            .dim_state()
+            .edited
+            .read()
+            .unwrap()
+            .contains_key(&(x, z))
+        {
+            self.ensure_region(x, z);
+        }
+        self.dim_state()
+            .edited
+            .read()
+            .unwrap()
+            .contains_key(&(x, z))
+    }
+
     /// Блоки чанка, если его ещё нет. `true` — столбец только что вставлен.
     /// Диск не затирается. Свет ставит [`Self::spread_commit`], не этот вызов.
     fn generate_chunk(&self, x: i32, z: i32) -> bool {
@@ -18122,6 +18169,7 @@ impl PlayPlan {
         self.view_radius.fetch_max(r_view, Ordering::Relaxed);
         let mut center = (cx, cz);
         let mut stream = stream::ChunkStream::new(center, r_view);
+        stream.viewer = uuid;
         stream.pos = me.pos;
         self.stream_start(conn, &mut stream).await?;
         conn.send(&play::player_position(
@@ -18291,8 +18339,8 @@ impl PlayPlan {
             // выбирает ветки случайно, поэтому пакет здесь ждёт явно.
             let control_first = !controls.is_empty();
             tokio::select! {
-                Some(pos) = stream.ready.recv() => {
-                    self.stream_ready(&mut stream, pos);
+                Some((x, z, present)) = stream.ready.recv() => {
+                    self.stream_ready(&mut stream, (x, z), present);
                 }
                 Some(lit) = stream.lit.recv() => {
                     self.stream_lit(&mut stream, lit);
