@@ -1827,9 +1827,25 @@ fn apply_copy_components(
     };
     let mut extra = extra_of(*stack);
     if want("minecraft:custom_name")
-        && let Some(tag) = nbt.get("CustomName")
+        && let Some(tag) = nbt.get("custom_name").or_else(|| nbt.get("CustomName"))
     {
         extra.custom_name = Some(tag_to_json(tag).to_string());
+    }
+    if want("minecraft:note_block_sound")
+        && let Some(sound) = nbt.get("note_block_sound").and_then(Tag::as_str)
+        && !sound.is_empty()
+    {
+        extra.note_block_sound = Some(if sound.contains(':') {
+            sound.to_owned()
+        } else {
+            format!("minecraft:{sound}")
+        });
+    }
+    if want("minecraft:profile")
+        && let Some(tag) = nbt.get("profile")
+        && let Some(profile) = crate::stack_nbt::profile_from_tag(tag)
+    {
+        extra.profile = Some(profile);
     }
     let stored = nbt.get("components").and_then(Tag::as_compound);
     if want("minecraft:item_name")
@@ -2239,6 +2255,68 @@ mod tests {
             Err(ModifierError::Message(text)) => assert!(text.contains("missing"), "{text}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn head_profile_returns_from_the_skull() {
+        use chunkwake_world::nbt::{Compound, Tag};
+        let profile = components::ItemProfile {
+            name: Some("Ada".into()),
+            id: Some(uuid::Uuid::nil()),
+            properties: vec![components::ProfileProperty {
+                name: "textures".into(),
+                value: "abc".into(),
+                signature: None,
+            }],
+            texture: None,
+            cape: None,
+            elytra: None,
+            slim: Some(true),
+        };
+        let nbt = Compound::from([
+            ("profile".into(), crate::stack_nbt::profile_tag(&profile)),
+            (
+                "note_block_sound".into(),
+                Tag::String("block.note_block.harp".into()),
+            ),
+            (
+                "custom_name".into(),
+                crate::stack_nbt::json_to_tag(&serde_json::json!({"text": "Ada"})),
+            ),
+        ]);
+        let mut scene = Scene::bare();
+        scene.block_entity_param = true;
+        scene.block_nbt = Some(nbt);
+        let modifier = json!({
+            "type": "minecraft:copy_components",
+            "source": "block_entity",
+            "include": ["minecraft:profile", "minecraft:note_block_sound", "minecraft:custom_name"]
+        });
+        let head = apply(
+            Some(Stack::new(1, 1)),
+            &modifier,
+            &HashMap::new(),
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        let extra = components::get(head.extra);
+        assert_eq!(
+            extra.profile.as_ref().map(|p| p.name.clone()),
+            Some(Some("Ada".into()))
+        );
+        assert_eq!(
+            extra.profile.as_ref().and_then(|p| p.id),
+            Some(uuid::Uuid::nil())
+        );
+        assert_eq!(extra.profile.as_ref().and_then(|p| p.slim), Some(true));
+        assert_eq!(
+            extra.note_block_sound.as_deref(),
+            Some("minecraft:block.note_block.harp")
+        );
+        assert!(extra.custom_name.as_deref().unwrap().contains("Ada"));
     }
 
     #[test]
