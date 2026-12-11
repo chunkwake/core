@@ -19620,12 +19620,25 @@ impl PlayPlan {
                             // Paper: отмена — `stopUsingItem` и пересылка предмета и сытости.
                             self.send_slots(conn, &mut state.inv, &[slot]).await?;
                             self.send_health(conn, &state.vitals).await?;
-                        } else if same && in_hand && state.inv.consume_at(slot) {
+                        } else if same && in_hand && let Some(stack) = state.inv.slots[slot] {
                             // `FoodData.eat` в Paper: `FoodLevelChangeEvent` с едой; отмена —
                             // ни еды, ни насыщения, иначе прибавка до выбранного уровня.
                             let old = state.vitals.food;
                             if let Some(level) = self.food_event(uuid, old + food.nutrition, eaten.as_deref()).await {
                                 state.vitals.eat(level - old, food.saturation);
+                            }
+                            let remainder = food.remainder;
+                            if stack.count <= 1 {
+                                state.inv.slots[slot] =
+                                    (remainder >= 0).then(|| Stack::new(remainder, 1));
+                            } else {
+                                state.inv.slots[slot] = Some(Stack {
+                                    count: stack.count - 1,
+                                    ..stack
+                                });
+                                if remainder >= 0 {
+                                    let _ = state.inv.add_stack(Stack::new(remainder, 1), 64);
+                                }
                             }
                             for e in suspicious {
                                 let effect = survival::Effect::plain(
@@ -19645,7 +19658,12 @@ impl PlayPlan {
                                     .await?;
                                 }
                             }
-                            self.send_slots(conn, &mut state.inv, &[slot]).await?;
+                            self.apply_consume(conn, me, state, stack.item, true).await?;
+                            if remainder >= 0 {
+                                self.send_inventory(conn, &mut state.inv).await?;
+                            } else {
+                                self.send_slots(conn, &mut state.inv, &[slot]).await?;
+                            }
                             self.send_health(conn, &state.vitals).await?;
                             conn.send(&chunkwake_protocol::inventory::entity_event(ids.entity_event, me.entity_id, chunkwake_protocol::inventory::ENTITY_EVENT_USE_ITEM_COMPLETE)).await?;
                             self.player_sound(uuid, "minecraft:entity.player.burp", 0.5, crate::sounds::pitch_09());
@@ -33184,12 +33202,6 @@ impl PlayPlan {
                 .ominous_amplifier
                 .unwrap_or(0);
             list.push(survival::Effect::ominous_bottle(id, amp));
-            self.player_sound(
-                me.entry.uuid,
-                "minecraft:item.ominous_bottle.dispose",
-                1.0,
-                1.0,
-            );
         }
         for e in list {
             if !survival::will_apply(&state.vitals.effects, e, false) {
@@ -33224,6 +33236,8 @@ impl PlayPlan {
             )
             .await?;
         }
+        self.apply_consume(conn, me, state, stack.item, takes_damage)
+            .await?;
         conn.send(&chunkwake_protocol::inventory::entity_event(
             self.ids.entity_event,
             me.entity_id,
@@ -33231,6 +33245,144 @@ impl PlayPlan {
         ))
         .await?;
         Ok(())
+    }
+
+    /// `Consumable.onConsume`: эффекты еды и питья из данных предмета.
+    async fn apply_consume(
+        &self,
+        conn: &mut Connection,
+        me: &Online,
+        state: &mut PlayerState,
+        item: i32,
+        takes_damage: bool,
+    ) -> Result<(), NetError> {
+        let effects = self
+            .survival
+            .items
+            .get(item as usize)
+            .map(|info| info.consume)
+            .unwrap_or(&[]);
+        for effect in effects {
+            if effect.probability < 1.0 && rand::random::<f32>() >= effect.probability {
+                continue;
+            }
+            match effect.kind {
+                chunkwake_data::world::ConsumeKind::Apply => {
+                    for spec in effect.effects {
+                        let Some(&id) = self.survival.effects.get(spec.id) else {
+                            continue;
+                        };
+                        self.grant_effect(
+                            conn,
+                            me,
+                            &mut state.vitals,
+                            &mut state.inv,
+                            &mut state.xp,
+                            takes_damage,
+                            survival::Effect::plain(id, spec.amplifier, spec.duration),
+                            false,
+                            false,
+                        )
+                        .await?;
+                    }
+                }
+                chunkwake_data::world::ConsumeKind::Clear => {
+                    self.revoke_effects(conn, me, &mut state.vitals, None, false)
+                        .await?;
+                }
+                chunkwake_data::world::ConsumeKind::Remove => {
+                    for name in effect.remove {
+                        let Some(id) = self.survival.effects.get(*name).copied() else {
+                            continue;
+                        };
+                        self.revoke_effects(conn, me, &mut state.vitals, Some(id), false)
+                            .await?;
+                    }
+                }
+                chunkwake_data::world::ConsumeKind::Sound => {
+                    if let Some(sound) = effect.sound {
+                        self.player_sound(me.entry.uuid, sound, 1.0, 1.0);
+                    }
+                }
+                chunkwake_data::world::ConsumeKind::Teleport => {
+                    if self.chorus_teleport(me.entry.uuid, effect.diameter) {
+                        state.vitals.clear_fall();
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `TeleportRandomlyConsumeEffect`: 16 попыток встать на твёрдый блок.
+    fn chorus_teleport(&self, uuid: Uuid, diameter: f32) -> bool {
+        let Some((feet, yaw, pitch)) = self.player_at(uuid) else {
+            return false;
+        };
+        let diameter = if diameter > 0.0 {
+            f64::from(diameter)
+        } else {
+            16.0
+        };
+        let min_y = self.min_y();
+        for _ in 0..16 {
+            let x = feet[0] + (rand::random::<f64>() - 0.5) * diameter;
+            let z = feet[2] + (rand::random::<f64>() - 0.5) * diameter;
+            let mut gy = feet[1] + f64::from(rand::random::<u32>() % 16) - 8.0;
+            let mut cursor = gy.floor() as i32;
+            let mut ground = false;
+            while cursor > min_y {
+                let below = [x.floor() as i32, cursor - 1, z.floor() as i32];
+                if self
+                    .block(below)
+                    .is_some_and(|state| self.survival.placement.sturdy(state, 1))
+                {
+                    ground = true;
+                    break;
+                }
+                gy -= 1.0;
+                cursor -= 1;
+            }
+            if !ground {
+                continue;
+            }
+            let dest = [x, gy, z];
+            if self.player_space_free(dest) && self.teleport_player(uuid, dest, yaw, pitch) {
+                self.player_sound(uuid, "minecraft:item.chorus_fruit.teleport", 1.0, 1.0);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Хитбокс игрока не пересекает полный блок и жидкость.
+    fn player_space_free(&self, feet: [f64; 3]) -> bool {
+        let min_x = (feet[0] - 0.3).floor() as i32;
+        let max_x = (feet[0] + 0.3 - 1e-6).floor() as i32;
+        let min_y = feet[1].floor() as i32;
+        let max_y = (feet[1] + PLAYER_HEIGHT - 1e-6).floor() as i32;
+        let min_z = (feet[2] - 0.3).floor() as i32;
+        let max_z = (feet[2] + 0.3 - 1e-6).floor() as i32;
+        for x in min_x..=max_x {
+            for y in min_y..=max_y {
+                for z in min_z..=max_z {
+                    let Some(state) = self.block([x, y, z]) else {
+                        return false;
+                    };
+                    let name = self.state_name(state);
+                    if name == "minecraft:air" || name.ends_with("_air") {
+                        continue;
+                    }
+                    if crate::fluids::state_fluid(&self.survival.placement, state).is_some() {
+                        return false;
+                    }
+                    if (0..6).all(|face| self.survival.placement.sturdy(state, face)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// `EntityPotionEffectEvent` с сервера. `true` — отменено.

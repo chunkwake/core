@@ -215,6 +215,32 @@ pub struct Food {
     pub saturation: f32,
     pub can_always_eat: bool,
     pub seconds: f32,
+    /// ID `minecraft:use_remainder`; `-1` — миска или бутылка не остаётся.
+    pub remainder: i32,
+}
+
+/// Что делает `minecraft:consumable.on_consume_effects`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsumeKind {
+    Apply,
+    Clear,
+    Remove,
+    Sound,
+    Teleport,
+}
+
+/// Один эффект поедания или питья.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConsumeEffect {
+    pub kind: ConsumeKind,
+    /// `apply_effects`: шанс на весь список. `1` — всегда.
+    pub probability: f32,
+    pub effects: &'static [DeathEffectInfo],
+    /// `remove_effects`: id или тег `#…`.
+    pub remove: &'static [&'static str],
+    pub sound: Option<&'static str>,
+    /// `teleport_randomly`, по умолчанию 16.
+    pub diameter: f32,
 }
 
 /// Питьё без сытости (`minecraft:potion`): секунды и ID остатка (`-1` — ничего).
@@ -230,8 +256,10 @@ pub struct Drink {
 pub struct ItemInfo {
     pub max_stack: u8,
     pub food: Option<Food>,
-    /// Питьё без `food`: зелье (`potion_contents`) или зловещая бутылка.
+    /// Питьё без `food`: зелье, зловещая бутылка или молоко.
     pub drink: Option<Drink>,
+    /// `on_consume_effects` еды и питья. Пустой срез — эффектов нет.
+    pub consume: &'static [ConsumeEffect],
     /// Слот `minecraft:equippable`: `head`, `chest`, `legs`, `feet`, `offhand`…
     pub equip: Option<&'static str>,
     /// `minecraft:max_damage` (0 — предмет не изнашивается).
@@ -268,6 +296,7 @@ impl Default for ItemInfo {
             max_stack: 64,
             food: None,
             drink: None,
+            consume: &[],
             equip: None,
             max_damage: 0,
             fuel: None,
@@ -574,6 +603,7 @@ pub fn load_items(root: &Path, items: &HashMap<String, i32>) -> Result<Vec<ItemI
         if text.contains("\"minecraft:food\"")
             || text.contains("\"minecraft:potion_contents\"")
             || text.contains("\"minecraft:ominous_bottle_amplifier\"")
+            || text.contains("\"on_consume_effects\"")
             || text.contains("\"minecraft:equippable\"")
             || text.contains("\"minecraft:cooking_fuel\"")
             || text.contains("attack_damage")
@@ -590,8 +620,9 @@ pub fn load_items(root: &Path, items: &HashMap<String, i32>) -> Result<Vec<ItemI
                     msg: e.to_string(),
                 })?;
             let c = &json["components"];
-            out[id as usize].food = parse_food(c);
+            out[id as usize].food = parse_food(c, items);
             out[id as usize].drink = parse_drink(c, items);
+            out[id as usize].consume = parse_consume(c);
             out[id as usize].fuel = parse_fuel(root, c);
             out[id as usize].equip = c["minecraft:equippable"]["slot"]
                 .as_str()
@@ -817,12 +848,17 @@ fn parse_weapon(c: &serde_json::Value) -> Option<WeaponInfo> {
     })
 }
 
-/// Питьё: `consumable` без `food`. Зелье несёт `potion_contents`, зловещая
-/// бутылка — `ominous_bottle_amplifier`. Молоко сюда не входит.
+/// Питьё: `consumable` без `food`. Зелье, зловещая бутылка или молоко
+/// (`on_consume_effects`). Еда идёт своим путём.
 fn parse_drink(c: &serde_json::Value, items: &HashMap<String, i32>) -> Option<Drink> {
+    let effects = c
+        .pointer("/minecraft:consumable/on_consume_effects")
+        .and_then(|v| v.as_array())
+        .is_some_and(|list| !list.is_empty());
     if c.get("minecraft:food").is_some()
         || (c.get("minecraft:potion_contents").is_none()
-            && c.get("minecraft:ominous_bottle_amplifier").is_none())
+            && c.get("minecraft:ominous_bottle_amplifier").is_none()
+            && !effects)
     {
         return None;
     }
@@ -899,7 +935,7 @@ fn parse_armor(c: &serde_json::Value) -> (f32, f32) {
     (armor, toughness)
 }
 
-fn parse_food(c: &serde_json::Value) -> Option<Food> {
+fn parse_food(c: &serde_json::Value, items: &HashMap<String, i32>) -> Option<Food> {
     let f = c.get("minecraft:food")?;
     Some(Food {
         nutrition: f.get("nutrition")?.as_i64()? as i32,
@@ -912,7 +948,138 @@ fn parse_food(c: &serde_json::Value) -> Option<Food> {
             .pointer("/minecraft:consumable/consume_seconds")
             .and_then(|v| v.as_f64())
             .map_or(DEFAULT_CONSUME_SECONDS, |s| s as f32),
+        remainder: remainder_id(c, items),
     })
+}
+
+fn remainder_id(c: &serde_json::Value, items: &HashMap<String, i32>) -> i32 {
+    c.pointer("/minecraft:use_remainder/id")
+        .and_then(|v| v.as_str())
+        .and_then(|n| items.get(n).copied())
+        .unwrap_or(-1)
+}
+
+fn parse_consume(c: &serde_json::Value) -> &'static [ConsumeEffect] {
+    let Some(list) = c
+        .pointer("/minecraft:consumable/on_consume_effects")
+        .and_then(|v| v.as_array())
+    else {
+        return &[];
+    };
+    let mut out = Vec::new();
+    for entry in list {
+        let kind_name = entry.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        let bare = kind_name.strip_prefix("minecraft:").unwrap_or(kind_name);
+        let probability = entry
+            .get("probability")
+            .and_then(|n| n.as_f64())
+            .map_or(1.0, |n| n as f32);
+        match bare {
+            "apply_effects" => {
+                let mut effects = Vec::new();
+                for effect in entry
+                    .get("effects")
+                    .and_then(|e| e.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(id) = effect.get("id").and_then(|s| s.as_str()) else {
+                        continue;
+                    };
+                    effects.push(DeathEffectInfo {
+                        id: leak_str(id.to_owned()),
+                        amplifier: effect
+                            .get("amplifier")
+                            .and_then(|n| n.as_i64())
+                            .unwrap_or(0)
+                            .clamp(0, 255) as u8,
+                        duration: effect.get("duration").and_then(|n| n.as_i64()).unwrap_or(0)
+                            as i32,
+                    });
+                }
+                out.push(ConsumeEffect {
+                    kind: ConsumeKind::Apply,
+                    probability,
+                    effects: leak_effects(&effects),
+                    remove: &[],
+                    sound: None,
+                    diameter: 16.0,
+                });
+            }
+            "clear_all_effects" => out.push(ConsumeEffect {
+                kind: ConsumeKind::Clear,
+                probability,
+                effects: &[],
+                remove: &[],
+                sound: None,
+                diameter: 16.0,
+            }),
+            "remove_effects" => out.push(ConsumeEffect {
+                kind: ConsumeKind::Remove,
+                probability,
+                effects: &[],
+                remove: leak_name_list(entry.get("effects")),
+                sound: None,
+                diameter: 16.0,
+            }),
+            "play_sound" => out.push(ConsumeEffect {
+                kind: ConsumeKind::Sound,
+                probability,
+                effects: &[],
+                remove: &[],
+                sound: entry.get("sound").and_then(parse_sound),
+                diameter: 16.0,
+            }),
+            "teleport_randomly" => out.push(ConsumeEffect {
+                kind: ConsumeKind::Teleport,
+                probability,
+                effects: &[],
+                remove: &[],
+                sound: None,
+                diameter: entry
+                    .get("diameter")
+                    .and_then(|n| n.as_f64())
+                    .map_or(16.0, |n| n as f32),
+            }),
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        &[]
+    } else {
+        Box::leak(out.into_boxed_slice())
+    }
+}
+
+fn leak_effects(effects: &[DeathEffectInfo]) -> &'static [DeathEffectInfo] {
+    if effects.is_empty() {
+        &[]
+    } else {
+        Box::leak(effects.to_vec().into_boxed_slice())
+    }
+}
+
+fn leak_name_list(value: Option<&serde_json::Value>) -> &'static [&'static str] {
+    let Some(value) = value else {
+        return &[];
+    };
+    let mut names = Vec::new();
+    match value {
+        serde_json::Value::String(text) => names.push(leak_str(text.clone())),
+        serde_json::Value::Array(list) => {
+            for entry in list {
+                if let Some(text) = entry.as_str() {
+                    names.push(leak_str(text.to_owned()));
+                }
+            }
+        }
+        _ => {}
+    }
+    if names.is_empty() {
+        &[]
+    } else {
+        Box::leak(names.into_boxed_slice())
+    }
 }
 
 pub fn read_json(path: &Path) -> Result<serde_json::Value, DataError> {
@@ -1325,12 +1492,12 @@ impl Drop for MarkReady {
     }
 }
 
-/// `load_items` через сводку `items.v7.tsv`: имя, стопка, питьё, броня, урон, копья, щит, тотем, оружие и для еды — сытость.
+/// `load_items` через сводку `items.v8.tsv`: имя, стопка, питьё, броня, урон, копья, щит, тотем, оружие, эффекты поедания и для еды — сытость.
 pub fn load_items_cached(
     root: &Path,
     items: &HashMap<String, i32>,
 ) -> Result<Vec<ItemInfo>, DataError> {
-    let path = derived(root, "items.v7.tsv");
+    let path = derived(root, "items.v8.tsv");
     let len = items.values().max().map_or(0, |&m| m as usize + 1);
     if let Ok(text) = std::fs::read_to_string(&path) {
         let mut out = vec![ItemInfo::default(); len];
@@ -1478,14 +1645,119 @@ fn item_line(name: &str, i: &ItemInfo) -> String {
         i.swing.0,
         i.swing.1
     );
-    let head = format!("{head}\t{range}\t{kinetic}\t{piercing}\t{blocks}\t{death}\t{weapon}");
+    let head = format!(
+        "{head}\t{range}\t{kinetic}\t{piercing}\t{blocks}\t{death}\t{weapon}\t{}",
+        consume_line(i.consume)
+    );
     match i.food {
         Some(f) => format!(
-            "{head}\t{}\t{}\t{}\t{}",
-            f.nutrition, f.saturation, f.can_always_eat, f.seconds
+            "{head}\t{}\t{}\t{}\t{}\t{}",
+            f.nutrition, f.saturation, f.can_always_eat, f.seconds, f.remainder
         ),
         None => head,
     }
+}
+
+fn consume_line(effects: &[ConsumeEffect]) -> String {
+    if effects.is_empty() {
+        return "-".to_owned();
+    }
+    effects
+        .iter()
+        .map(|effect| match effect.kind {
+            ConsumeKind::Clear => "clear".to_owned(),
+            ConsumeKind::Teleport => format!("teleport,{}", effect.diameter),
+            ConsumeKind::Sound => format!("sound,{}", effect.sound.unwrap_or("")),
+            ConsumeKind::Remove => format!("remove,{}", effect.remove.join(">")),
+            ConsumeKind::Apply => {
+                let body = effect
+                    .effects
+                    .iter()
+                    .map(|e| format!("{},{},{}", e.id, e.amplifier, e.duration))
+                    .collect::<Vec<_>>()
+                    .join(">");
+                format!("apply,{},{body}", effect.probability)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn parse_consume_line(text: &str) -> Option<&'static [ConsumeEffect]> {
+    if text == "-" {
+        return Some(&[]);
+    }
+    let mut out = Vec::new();
+    for part in text.split(';') {
+        let mut bits = part.split(',');
+        match bits.next()? {
+            "clear" => out.push(ConsumeEffect {
+                kind: ConsumeKind::Clear,
+                probability: 1.0,
+                effects: &[],
+                remove: &[],
+                sound: None,
+                diameter: 16.0,
+            }),
+            "teleport" => out.push(ConsumeEffect {
+                kind: ConsumeKind::Teleport,
+                probability: 1.0,
+                effects: &[],
+                remove: &[],
+                sound: None,
+                diameter: bits.next()?.parse().ok()?,
+            }),
+            "sound" => out.push(ConsumeEffect {
+                kind: ConsumeKind::Sound,
+                probability: 1.0,
+                effects: &[],
+                remove: &[],
+                sound: Some(leak_str(bits.next()?.to_owned())),
+                diameter: 16.0,
+            }),
+            "remove" => {
+                let names = bits
+                    .next()?
+                    .split('>')
+                    .filter(|n| !n.is_empty())
+                    .map(|n| leak_str(n.to_owned()))
+                    .collect::<Vec<_>>();
+                out.push(ConsumeEffect {
+                    kind: ConsumeKind::Remove,
+                    probability: 1.0,
+                    effects: &[],
+                    remove: Box::leak(names.into_boxed_slice()),
+                    sound: None,
+                    diameter: 16.0,
+                });
+            }
+            "apply" => {
+                let probability = bits.next()?.parse().ok()?;
+                let rest = bits.collect::<Vec<_>>().join(",");
+                let mut effects = Vec::new();
+                if !rest.is_empty() {
+                    for one in rest.split('>') {
+                        let mut f = one.split(',');
+                        effects.push(DeathEffectInfo {
+                            id: leak_str(f.next()?.to_owned()),
+                            amplifier: f.next()?.parse().ok()?,
+                            duration: f.next()?.parse().ok()?,
+                        });
+                    }
+                }
+                out.push(ConsumeEffect {
+                    kind: ConsumeKind::Apply,
+                    probability,
+                    effects: leak_effects(&effects),
+                    remove: &[],
+                    sound: None,
+                    diameter: 16.0,
+                });
+            }
+            _ => return None,
+        }
+    }
+    Some(Box::leak(out.into_boxed_slice()))
 }
 
 fn parse_item_line(line: &str, items: &HashMap<String, i32>) -> Option<(usize, ItemInfo)> {
@@ -1684,12 +1956,14 @@ fn parse_item_line(line: &str, items: &HashMap<String, i32>) -> Option<(usize, I
             })
         }
     };
-    let food = match (f.next(), f.next(), f.next(), f.next()) {
-        (Some(n), Some(s), Some(a), Some(sec)) => Some(Food {
+    let consume = parse_consume_line(f.next()?)?;
+    let food = match (f.next(), f.next(), f.next(), f.next(), f.next()) {
+        (Some(n), Some(s), Some(a), Some(sec), Some(rest)) => Some(Food {
             nutrition: n.parse().ok()?,
             saturation: s.parse().ok()?,
             can_always_eat: a.parse().ok()?,
             seconds: sec.parse().ok()?,
+            remainder: rest.parse().ok()?,
         }),
         _ => None,
     };
@@ -1699,6 +1973,7 @@ fn parse_item_line(line: &str, items: &HashMap<String, i32>) -> Option<(usize, I
             max_stack,
             food,
             drink,
+            consume,
             equip,
             max_damage,
             fuel,
@@ -1801,17 +2076,24 @@ mod loot_tests {
     #[test]
     fn food_component() {
         let c = serde_json::json!({"minecraft:food": {"nutrition": 5, "saturation": 6.0}, "minecraft:consumable": {}});
-        let f = parse_food(&c).unwrap();
+        let items = HashMap::new();
+        let f = parse_food(&c, &items).unwrap();
         assert_eq!(
-            (f.nutrition, f.saturation, f.can_always_eat, f.seconds),
-            (5, 6.0, false, 1.6)
+            (
+                f.nutrition,
+                f.saturation,
+                f.can_always_eat,
+                f.seconds,
+                f.remainder
+            ),
+            (5, 6.0, false, 1.6, -1)
         );
         let c = serde_json::json!({"minecraft:food": {"nutrition": 6, "saturation": 1.2, "can_always_eat": true},
             "minecraft:consumable": {"consume_seconds": 2.0}});
-        let f = parse_food(&c).unwrap();
+        let f = parse_food(&c, &items).unwrap();
         assert!(f.can_always_eat);
         assert_eq!(f.seconds, 2.0);
-        assert_eq!(parse_food(&serde_json::json!({})), None);
+        assert_eq!(parse_food(&serde_json::json!({}), &items), None);
     }
 
     #[test]
@@ -1833,7 +2115,7 @@ mod loot_tests {
 
     #[test]
     fn ominous_bottle_is_a_drink_and_milk_is_not() {
-        let items = HashMap::new();
+        let items = HashMap::from([("minecraft:bucket".to_owned(), 9)]);
         let bottle = serde_json::json!({
             "minecraft:consumable": {"animation": "drink"},
             "minecraft:ominous_bottle_amplifier": 0
@@ -1847,7 +2129,9 @@ mod loot_tests {
             },
             "minecraft:use_remainder": {"id": "minecraft:bucket"}
         });
-        assert!(parse_drink(&milk, &items).is_none());
+        let milk_drink = parse_drink(&milk, &items).unwrap();
+        assert_eq!(milk_drink.remainder, 9);
+        assert_eq!(parse_consume(&milk)[0].kind, ConsumeKind::Clear);
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/release/generated/26.3");
         let file = root.join("reports/minecraft/components/item/ominous_bottle.json");
@@ -1860,14 +2144,26 @@ mod loot_tests {
             ("minecraft:milk_bucket".to_owned(), 3),
             ("minecraft:honey_bottle".to_owned(), 4),
             ("minecraft:glass_bottle".to_owned(), 5),
+            ("minecraft:bucket".to_owned(), 6),
+            ("minecraft:chicken".to_owned(), 7),
+            ("minecraft:chorus_fruit".to_owned(), 8),
         ]);
         let loaded = load_items(&root, &named).expect("предметы");
         let bottle = loaded[1].drink.expect("зловещая бутылка пьётся");
         assert_eq!((bottle.seconds, bottle.remainder), (1.6, -1));
+        assert_eq!(loaded[1].consume[0].kind, ConsumeKind::Sound);
         assert_eq!(loaded[2].drink.expect("зелье").remainder, 5);
-        assert!(loaded[3].drink.is_none(), "молоко не зелье");
+        let milk = loaded[3].drink.expect("молоко пьётся");
+        assert_eq!(milk.remainder, 6);
+        assert_eq!(loaded[3].consume[0].kind, ConsumeKind::Clear);
+        let honey = loaded[4].food.expect("мёд — еда");
         assert!(loaded[4].drink.is_none());
-        assert!(loaded[4].food.is_some());
+        assert_eq!((honey.seconds, honey.remainder), (2.0, 5));
+        assert_eq!(loaded[4].consume[0].kind, ConsumeKind::Remove);
+        assert_eq!(loaded[4].consume[0].remove, ["minecraft:poison"]);
+        assert!((loaded[7].consume[0].probability - 0.3).abs() < 0.001);
+        assert_eq!(loaded[8].consume[0].kind, ConsumeKind::Teleport);
+        assert_eq!(loaded[8].consume[0].diameter, 16.0);
     }
 
     #[test]
@@ -1898,6 +2194,7 @@ mod loot_tests {
             saturation: 6.0,
             can_always_eat: false,
             seconds: 1.6,
+            remainder: -1,
         };
         for info in [
             ItemInfo {
@@ -1907,6 +2204,7 @@ mod loot_tests {
                     seconds: 1.6,
                     remainder: 12,
                 }),
+                consume: &[],
                 equip: Some("head"),
                 max_damage: 165,
                 fuel: Some(Fuel {

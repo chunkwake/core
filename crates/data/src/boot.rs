@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Версия формата. Меняется вместе с любым полем образа.
-const SCHEMA: u32 = 12;
+const SCHEMA: u32 = 13;
 const MAGIC: u32 = 0x434B_424F; // "CKBO"
 const FILE: &str = "boot.v11.bin";
 
@@ -409,6 +409,7 @@ fn w_items(w: &mut W, items: &[ItemInfo]) {
             w.f32(f.saturation);
             w.bool(f.can_always_eat);
             w.f32(f.seconds);
+            w.i32(f.remainder);
         });
         w.opt(i.drink, |w, d: Drink| {
             w.f32(d.seconds);
@@ -491,6 +492,29 @@ fn w_items(w: &mut W, items: &[ItemInfo]) {
             w.i32(x.item_damage_per_attack);
             w.f32(x.disable_blocking_for_seconds);
         });
+        w.u32(i.consume.len() as u32);
+        for effect in i.consume {
+            w.u8(match effect.kind {
+                crate::world::ConsumeKind::Apply => 0,
+                crate::world::ConsumeKind::Clear => 1,
+                crate::world::ConsumeKind::Remove => 2,
+                crate::world::ConsumeKind::Sound => 3,
+                crate::world::ConsumeKind::Teleport => 4,
+            });
+            w.f32(effect.probability);
+            w.u32(effect.effects.len() as u32);
+            for e in effect.effects {
+                w.str(e.id);
+                w.u8(e.amplifier);
+                w.i32(e.duration);
+            }
+            w.u32(effect.remove.len() as u32);
+            for name in effect.remove {
+                w.str(name);
+            }
+            w.opt(effect.sound, |w, s| w.str(s));
+            w.f32(effect.diameter);
+        }
     }
 }
 
@@ -981,6 +1005,7 @@ fn r_items(r: &mut R<'_>) -> Result<Vec<ItemInfo>, DataError> {
                 saturation: r.f32()?,
                 can_always_eat: r.bool()?,
                 seconds: r.f32()?,
+                remainder: r.i32()?,
             })
         })?;
         let drink = r.opt(|r| {
@@ -1104,6 +1129,47 @@ fn r_items(r: &mut R<'_>) -> Result<Vec<ItemInfo>, DataError> {
                     disable_blocking_for_seconds: r.f32()?,
                 })
             })?,
+            consume: {
+                let n = r.count()?;
+                let mut effects = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let kind = match r.u8()? {
+                        0 => crate::world::ConsumeKind::Apply,
+                        1 => crate::world::ConsumeKind::Clear,
+                        2 => crate::world::ConsumeKind::Remove,
+                        3 => crate::world::ConsumeKind::Sound,
+                        4 => crate::world::ConsumeKind::Teleport,
+                        _ => {
+                            return Err(DataError::Format {
+                                file: "boot".into(),
+                                msg: "consume kind".into(),
+                            });
+                        }
+                    };
+                    let probability = r.f32()?;
+                    let mut listed = Vec::new();
+                    for _ in 0..r.count()? {
+                        listed.push(crate::world::DeathEffectInfo {
+                            id: crate::world::leak_str(r.str()?),
+                            amplifier: r.u8()?,
+                            duration: r.i32()?,
+                        });
+                    }
+                    let mut remove = Vec::new();
+                    for _ in 0..r.count()? {
+                        remove.push(crate::world::leak_str(r.str()?));
+                    }
+                    effects.push(crate::world::ConsumeEffect {
+                        kind,
+                        probability,
+                        effects: Box::leak(listed.into_boxed_slice()),
+                        remove: Box::leak(remove.into_boxed_slice()),
+                        sound: r.opt(|r| Ok(crate::world::leak_str(r.str()?)))?,
+                        diameter: r.f32()?,
+                    });
+                }
+                Box::leak(effects.into_boxed_slice())
+            },
         });
     }
     Ok(out)
@@ -1431,6 +1497,7 @@ mod tests {
                     saturation: 6.0,
                     can_always_eat: false,
                     seconds: 1.6,
+                    remainder: -1,
                 }),
                 drink: None,
                 equip: Some("head"),
@@ -1504,6 +1571,7 @@ mod tests {
                     item_damage_per_attack: 2,
                     disable_blocking_for_seconds: 5.0,
                 }),
+                consume: &[],
             },
         ];
         let tools = vec![
