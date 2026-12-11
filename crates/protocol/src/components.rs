@@ -171,6 +171,11 @@ pub struct Extra {
     pub sign_front: Option<SignText>,
     /// `minecraft:sign_text_back`: оборотная сторона таблички на предмете.
     pub sign_back: Option<SignText>,
+    /// `minecraft:bundle_contents`: стопки в мешке, с начала — самые новые.
+    /// Пустой список — компонента нет. Выбранный индекс только на сервере
+    /// (`-1` — ничего): в сеть и в JSON он не пишется.
+    pub bundle: Vec<Stack>,
+    pub bundle_selected: i32,
 }
 
 /// Пчела внутри улья (`Bees.Bee`): данные сущности и сколько она уже сидит.
@@ -337,6 +342,7 @@ impl Extra {
             && self.bees.is_empty()
             && self.sign_front.is_none()
             && self.sign_back.is_none()
+            && self.bundle.is_empty()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {
@@ -428,6 +434,8 @@ pub static FIREWORK_EXPLOSION_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:sign_text_front` / `sign_text_back`.
 pub static SIGN_TEXT_FRONT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static SIGN_TEXT_BACK_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+/// `minecraft:bundle_contents`.
+pub static BUNDLE_CONTENTS_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static MAP_ID_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static MAP_POST_PROCESSING_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:item_name`, `item_model`, `tooltip_style`, `hide_tooltip`,

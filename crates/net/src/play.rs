@@ -151,6 +151,7 @@ struct Ids {
     sb_use_item_on: i32,
     sb_set_command_minecart: i32,
     sb_custom_click_action: i32,
+    sb_bundle_item_selected: i32,
     show_dialog: i32,
     sb_set_creative_mode_slot: i32,
     sb_pick_item_from_block: i32,
@@ -3829,6 +3830,7 @@ mod beacons;
 mod block_items;
 mod boats;
 mod books;
+mod bundles;
 mod client_info;
 mod command_storage;
 /// Ванильные команды: дерево, права, селекторы и обработчики.
@@ -4567,6 +4569,7 @@ impl PlayPlan {
                 sb_use_item_on: sb("use_item_on")?,
                 sb_set_command_minecart: sb("set_command_minecart")?,
                 sb_custom_click_action: sb("custom_click_action")?,
+                sb_bundle_item_selected: sb("bundle_item_selected")?,
                 sb_set_creative_mode_slot: sb("set_creative_mode_slot")?,
                 sb_pick_item_from_block: sb("pick_item_from_block")?,
                 sb_pick_item_from_entity: sb("pick_item_from_entity")?,
@@ -11232,6 +11235,7 @@ impl PlayPlan {
         syncs.clear();
         gone.clear();
         merging.clear();
+        let mut bundle_spill: Vec<([f64; 3], Vec<Stack>)> = Vec::new();
         // Пересборка индекса - O(предметов). Делаем её только когда состав
         // чанков реально изменился, а не каждый тик на покоящихся предметах.
         let mut index_stale = self.sim().drops_dirty.swap(false, Ordering::Relaxed);
@@ -11251,6 +11255,10 @@ impl PlayPlan {
                     let below = [d.pos[0], d.pos[1] - 0.01, d.pos[2]].map(|c| c.floor() as i32);
                     if !d.age.is_multiple_of(4) || solid(w, below) {
                         if d.expired() {
+                            let items = bundles::contents(&d.stack);
+                            if !items.is_empty() {
+                                bundle_spill.push((d.pos, items));
+                            }
                             gone.push(id);
                         }
                         continue;
@@ -11274,6 +11282,10 @@ impl PlayPlan {
                     syncs.push((id, d.pos, d.vel, d.on_ground));
                 }
                 if d.pos[1] < min_y as f64 - items::VOID_DEPTH || d.expired() {
+                    let items = bundles::contents(&d.stack);
+                    if !items.is_empty() {
+                        bundle_spill.push((d.pos, items));
+                    }
                     gone.push(id);
                 } else if d.age.is_multiple_of(2) {
                     merging.push(id);
@@ -11330,6 +11342,14 @@ impl PlayPlan {
             gone.push(absorbed);
         }
         drop(dropped);
+        if !bundle_spill.is_empty() {
+            index_stale = true;
+            for (pos, items) in bundle_spill {
+                for stack in items {
+                    self.drop_item(pos, [0.0, 0.05, 0.0], stack, Duration::from_millis(10));
+                }
+            }
+        }
         // Индекс пересобираем только когда поменялся состав чанков: предметы
         // обычно покоятся, и полная перестройка O(предметов) каждый тик -
         // чистая трата. Появление/изъятие предмета или переход в другой чанк
@@ -18857,6 +18877,8 @@ impl PlayPlan {
         let mut brush_use: Option<BrushUse> = None;
         // Питьё зелья: слот, предмет, компоненты и момент окончания.
         let mut drinking: Option<(usize, i32, u32, Instant)> = None;
+        // `BundleItem`: удержание выбрасывает стопки из мешка.
+        let mut bundle_use: Option<bundles::Hold> = None;
         // Копьё в режиме удержания (`KineticWeapon`).
         let mut spear_use: Option<SpearUse> = None;
         // Трезубец: заряд броска (`TridentItem.releaseUsing`, порог 10 тиков).
@@ -19308,6 +19330,14 @@ impl PlayPlan {
                 _ = food_ticker.tick() => {
                     game_ticks += 1;
                     chat_spam = (chat_spam - 1).max(0);
+                    if let Some(mut hold) = bundle_use.take() {
+                        let dead = state.vitals.dead || login.spawn.game_mode == 3;
+                        self.bundle_tick(conn, uuid, &mut state.inv, &mut hold, dead)
+                            .await?;
+                        if hold.remaining > 0 {
+                            bundle_use = Some(hold);
+                        }
+                    }
                     // Затухание `deltaMovement` (трение воздуха 0.91 по горизонтали).
                     impulse2 *= 0.91 * 0.91;
                     // `ServerPlayer.tick`: `containerMenu.stillValid(player)` каждый
@@ -21284,6 +21314,12 @@ impl PlayPlan {
                         self.custom_click_action(uuid, &action);
                         continue;
                     }
+                    if id == ids.sb_bundle_item_selected {
+                        let slot = r.var_int()?;
+                        let index = r.var_int()?;
+                        self.select_bundle_item(&mut state.inv, &mut window, slot, index);
+                        continue;
+                    }
                     if id == ids.sb_use_item {
                         let hand = r.var_int()?;
                         let sequence = r.var_int()?;
@@ -21721,6 +21757,38 @@ impl PlayPlan {
                             }
                             RangedUse::Ignore => {}
                         }
+                        if !state.vitals.dead
+                            && login.spawn.game_mode != 3
+                            && let Some(slot) = Self::hand_index(&state.inv, hand)
+                            && let Some(held) = state.inv.slots[slot]
+                            && self.bundle_item(held.item)
+                        {
+                            eating = None;
+                            drinking = None;
+                            drawing = None;
+                            bundle_use = Some(bundles::Hold {
+                                slot,
+                                item: held.item,
+                                remaining: bundles::USE_TICKS,
+                                main_hand: hand == 0,
+                            });
+                            if let Some(hold) = bundle_use.as_mut() {
+                                self.bundle_tick(
+                                    conn,
+                                    uuid,
+                                    &mut state.inv,
+                                    hold,
+                                    false,
+                                )
+                                .await?;
+                            }
+                            if bundle_use.is_some_and(|hold| hold.remaining <= 0) {
+                                bundle_use = None;
+                            }
+                            conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence))
+                                .await?;
+                            continue;
+                        }
                         let food_slot = Self::hand_index(&state.inv, hand)
                             .filter(|_| survival && !state.vitals.dead);
                         let food = food_slot
@@ -21981,6 +22049,7 @@ impl PlayPlan {
                                         state.vitals.reset_attack();
                                         eating = None;
                                         drinking = None;
+                                        bundle_use = None;
                                     }
                                 }
                                 self.send_slots(conn, &mut state.inv, &[held]).await?;
@@ -22026,6 +22095,7 @@ impl PlayPlan {
                                 }
                                 eating = None;
                                 drinking = None;
+                                bundle_use = None;
                             }
                             // `handlePlayerAction`: не у наблюдателя; `PlayerSwapHandItemsEvent`
                             // (плагин меняет обе руки или отменяет), затем `stopUsingItem` —
@@ -22041,6 +22111,7 @@ impl PlayPlan {
                                         | drawing.take().is_some()
                                         | trident_use.take().is_some()
                                         | spear_use.take().is_some()
+                                        | bundle_use.take().is_some()
                                         | state.vitals.stop_blocking();
                                     spyglass = None;
                                     brush_use = None;
@@ -25098,6 +25169,109 @@ impl PlayPlan {
         )
     }
 
+    fn bundle_item(&self, item: i32) -> bool {
+        let name = self.item_name(item);
+        name == "minecraft:bundle" || name.ends_with("_bundle")
+    }
+
+    /// Слоты, куда ваниль пускает любой предмет: мешок не обходит `mayPlace` брони,
+    /// топлива и результата.
+    fn bundle_slot_ok(kind: Kind, index: usize) -> bool {
+        match kind {
+            Kind::Lectern => false,
+            Kind::Player => (1..=4).contains(&index) || (9..=45).contains(&index),
+            Kind::Chest(_) | Kind::EnderChest => true,
+            Kind::Mount(_) => index >= 2,
+            Kind::Crafter(_) => index != 45,
+            Kind::Crafting => index != 0,
+            other => index >= other.inventory_start(),
+        }
+    }
+
+    fn bundle_click(&self, slot: &mut Slot, carried: &mut Slot, left: bool, me: Uuid) -> bool {
+        let max = |item| self.max_stack(item);
+        let is_bundle = |item| self.bundle_item(item);
+        let can_fit = |stack: &Stack| !self.item_name(stack.item).ends_with("shulker_box");
+        match bundles::on_click(slot, carried, left, max, is_bundle, can_fit) {
+            bundles::ClickOutcome::Pass => false,
+            bundles::ClickOutcome::Done(sound) => {
+                if let Some(name) = sound
+                    && let Some((feet, _, _)) = self.player_at(me)
+                {
+                    let pitch = 0.8 + rand::random::<f32>() * 0.4;
+                    self.play_sound(None, name, crate::sounds::PLAYERS, feet, 0.8, pitch);
+                }
+                true
+            }
+        }
+    }
+
+    /// Один тик `BundleItem.onUseTick`: выбросить выбранную стопку и сократить удержание.
+    async fn bundle_tick(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        inv: &mut Inventory,
+        hold: &mut bundles::Hold,
+        stop: bool,
+    ) -> Result<(), NetError> {
+        let held = inv.held_slot();
+        let dropped = bundles::pulse(&mut inv.slots, hold, held, stop);
+        let Some(stack) = dropped else {
+            return Ok(());
+        };
+        let slot = hold.slot;
+        if let Some((feet, yaw, pitch)) = self.player_at(uuid) {
+            let vel = items::throw_velocity(yaw, pitch, rand::random());
+            self.drop_item(items::throw_origin(feet), vel, stack, items::THROW_DELAY);
+            let pitch = 0.8 + rand::random::<f32>() * 0.4;
+            self.play_sound(
+                None,
+                bundles::DROP,
+                crate::sounds::PLAYERS,
+                feet,
+                0.8,
+                pitch,
+            );
+        } else if let Some(bundle) = inv.slots.get_mut(slot).and_then(|s| s.as_mut()) {
+            let mut extra = (*chunkwake_protocol::components::get(bundle.extra)).clone();
+            extra.bundle.insert(0, stack);
+            bundle.extra = chunkwake_protocol::components::intern(extra);
+        }
+        self.send_slots(conn, inv, &[slot]).await
+    }
+
+    /// `ServerboundSelectBundleItemPacket`: слот открытого окна и индекс в мешке.
+    fn select_bundle_item(
+        &self,
+        inv: &mut Inventory,
+        window: &mut Option<Window>,
+        slot: i32,
+        index: i32,
+    ) {
+        if slot < 0 {
+            return;
+        }
+        let slot = slot as usize;
+        let apply = |stack: &mut Stack| {
+            if self.bundle_item(stack.item) {
+                bundles::select(stack, index);
+            }
+        };
+        if let Some(w) = window.as_mut() {
+            let n = w.slots.len();
+            if slot < n {
+                if let Some(stack) = w.slots.get_mut(slot).and_then(|s| s.as_mut()) {
+                    apply(stack);
+                }
+            } else if let Some(stack) = inv.slots.get_mut(9 + slot - n).and_then(|s| s.as_mut()) {
+                apply(stack);
+            }
+        } else if let Some(stack) = inv.slots.get_mut(slot).and_then(|s| s.as_mut()) {
+            apply(stack);
+        }
+    }
+
     /// Клик в окне: итог считает сервер (`AbstractContainerMenu.doClick`).
     /// Возвращает выброшенное и нужна ли клиенту полная пересылка окна.
     #[allow(clippy::too_many_arguments)]
@@ -25449,7 +25623,17 @@ impl PlayPlan {
             } else {
                 None
             };
-        let (mut thrown, mut crafted_taken) = {
+        let mut bundle_sync = false;
+        let (mut thrown, mut crafted_taken) = if c.mode == click::PICKUP
+            && matches!(c.button, 0 | 1)
+            && usize::try_from(c.slot).ok().is_some_and(|index| {
+                index < view.len()
+                    && Self::bundle_slot_ok(kind, index)
+                    && self.bundle_click(&mut view[index], &mut inv.carried, c.button == 0, me)
+            }) {
+            bundle_sync = true;
+            (Vec::new(), Vec::new())
+        } else {
             let mut menu = click::Menu {
                 kind,
                 slots: &mut view,
@@ -25599,7 +25783,8 @@ impl PlayPlan {
         let same =
             |a: &Slot, b: &Slot| a.map(|s| (s.item, s.count)) == b.map(|s| (s.item, s.count));
         // Точило меняет чары и износ: сравнение смотрит только предмет и число.
-        let resync = shulker_reject
+        let resync = bundle_sync
+            || shulker_reject
             || matches!(
                 kind,
                 Kind::Grindstone

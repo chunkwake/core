@@ -976,6 +976,10 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         "instrument" => extra.instrument = None,
         "charged_projectiles" => extra.charged.clear(),
         "container" => extra.container.clear(),
+        "bundle_contents" => {
+            extra.bundle.clear();
+            extra.bundle_selected = -1;
+        }
         "written_book_content" => {
             if extra.book.as_ref().is_some_and(|book| book.written) {
                 extra.book = None;

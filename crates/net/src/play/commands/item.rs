@@ -551,6 +551,28 @@ fn apply_one(
             extra.container = slots;
             true
         }
+        "bundle_contents" => {
+            let Some(list) = value.as_list() else {
+                return false;
+            };
+            if list.len() > 256 {
+                return false;
+            }
+            let mut items = Vec::new();
+            for entry in list {
+                let Some(map) = entry.as_compound() else {
+                    return false;
+                };
+                let Some(stack) = crate::stack_nbt::from_nbt(map, |name| item_id_of(ids, name))
+                else {
+                    return false;
+                };
+                items.push(stack);
+            }
+            extra.bundle = items;
+            extra.bundle_selected = -1;
+            true
+        }
         "written_book_content" | "writable_book_content" => {
             let Some(map) = value.as_compound() else {
                 return false;
@@ -959,6 +981,7 @@ mod tests {
             ("minecraft:arrow".into(), 2),
             ("minecraft:shulker_box".into(), 3),
             ("minecraft:diamond".into(), 4),
+            ("minecraft:bundle".into(), 5),
         ]);
         let cross = parse_item(
             r#"minecraft:crossbow[charged_projectiles=[{id:"minecraft:arrow",count:2}]]"#,
@@ -1003,6 +1026,31 @@ mod tests {
         assert!(extra.container[1].is_none());
         assert_eq!(extra.container[2].unwrap().item, 2);
         assert!(extra.rest.is_none());
+
+        let sack = parse_item(
+            r#"minecraft:bundle[bundle_contents=[{id:"minecraft:diamond",count:4},{id:"minecraft:arrow"}]]"#,
+            &ids,
+        )
+        .unwrap();
+        let extra = components::get(sack.extra);
+        assert_eq!(extra.bundle.len(), 2);
+        assert_eq!(extra.bundle[0].item, 4);
+        assert_eq!(extra.bundle[0].count, 4);
+        assert_eq!(extra.bundle[1].item, 2);
+        assert_eq!(extra.bundle[1].count, 1);
+        assert_eq!(extra.bundle_selected, -1);
+        assert!(extra.rest.is_none());
+        let empty = parse_item(r#"minecraft:bundle[bundle_contents=[]]"#, &ids).unwrap();
+        assert!(components::get(empty.extra).bundle.is_empty());
+        let bad = parse_item(r#"minecraft:bundle[bundle_contents=[{id:"nope"}]]"#, &ids).unwrap();
+        assert!(components::get(bad.extra).bundle.is_empty());
+        assert!(
+            components::get(bad.extra)
+                .rest
+                .as_deref()
+                .unwrap()
+                .contains("bundle_contents")
+        );
     }
 
     #[test]

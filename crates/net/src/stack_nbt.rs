@@ -336,6 +336,17 @@ pub fn named_nbt(
             .collect();
         comps.insert("minecraft:charged_projectiles".into(), Tag::List(list));
     }
+    if !e.bundle.is_empty() {
+        let list = e
+            .bundle
+            .iter()
+            .filter_map(|st| {
+                let name = item_name(st.item)?;
+                named_nbt(*st, &name, item_name).map(Tag::Compound)
+            })
+            .collect();
+        comps.insert("minecraft:bundle_contents".into(), Tag::List(list));
+    }
     if !e.container.is_empty() {
         let list = e
             .container
@@ -713,6 +724,26 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
                 .iter()
                 .filter_map(|t| from_nbt_ref(t.as_compound()?, item_id, depth + 1))
                 .collect();
+        }
+        if let Some(list) = m.get("minecraft:bundle_contents").and_then(Tag::as_list) {
+            let mut items = Vec::new();
+            let mut ok = true;
+            for entry in list.iter().take(256) {
+                match entry
+                    .as_compound()
+                    .and_then(|item| from_nbt_ref(item, item_id, depth + 1))
+                {
+                    Some(stack) => items.push(stack),
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                e.bundle = items;
+                e.bundle_selected = -1;
+            }
         }
         if let Some(list) = m.get("minecraft:container").and_then(Tag::as_list) {
             for entry in list.iter().take(256) {
@@ -1176,6 +1207,23 @@ pub fn to_line(s: Stack, name: &str) -> String {
                 .collect(),
         );
     }
+    if !e.bundle.is_empty() {
+        j.insert(
+            "bundle".into(),
+            e.bundle
+                .iter()
+                .map(|st| {
+                    serde_json::json!({
+                        "item": st.item,
+                        "count": st.count,
+                        "damage": st.damage,
+                        "extra": st.extra,
+                    })
+                })
+                .collect(),
+        );
+        j.insert("bundle_selected".into(), Value::from(e.bundle_selected));
+    }
     if let Some(raw) = &e.raw {
         j.insert(
             "raw".into(),
@@ -1465,6 +1513,24 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
                 })
                 .filter(|st| st.count > 0)
                 .collect();
+        }
+        if let Some(Value::Array(list)) = j.get("bundle") {
+            e.bundle = list
+                .iter()
+                .filter_map(|v| {
+                    Some(Stack {
+                        item: v.get("item")?.as_i64()? as i32,
+                        count: v.get("count").and_then(Value::as_i64).unwrap_or(1) as i32,
+                        damage: v.get("damage").and_then(Value::as_i64).unwrap_or(0).max(0) as i32,
+                        extra: v.get("extra").and_then(Value::as_i64).unwrap_or(0) as u32,
+                    })
+                })
+                .filter(|st| st.count > 0)
+                .collect();
+            e.bundle_selected = j
+                .get("bundle_selected")
+                .and_then(Value::as_i64)
+                .unwrap_or(-1) as i32;
         }
         e.book = j.get("book").and_then(book_from_json);
         if let Some(book) = &e.book {
@@ -2555,6 +2621,37 @@ mod tests {
     }
 
     #[test]
+    fn bundle_contents_survive_nbt() {
+        let names = |id: i32| {
+            Some(
+                match id {
+                    1 => "minecraft:bundle",
+                    10 => "minecraft:dirt",
+                    _ => return None,
+                }
+                .to_owned(),
+            )
+        };
+        let ids = |name: &str| match name {
+            "minecraft:bundle" => Some(1),
+            "minecraft:dirt" => Some(10),
+            _ => None,
+        };
+        let stack = Stack {
+            extra: components::intern(Extra {
+                bundle: vec![Stack::new(10, 3)],
+                bundle_selected: -1,
+                ..Default::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let nbt = named_nbt(stack, "minecraft:bundle", &names).unwrap();
+        assert_eq!(from_nbt(&nbt, ids), Some(stack));
+        let line = to_line(stack, "minecraft:bundle");
+        assert_eq!(from_line(&line, ids).unwrap(), stack);
+    }
+
+    #[test]
     fn round_trip_with_components() {
         components::set_enchantments(vec![
             "minecraft:efficiency".into(),
@@ -2617,6 +2714,8 @@ mod tests {
             bees: Vec::new(),
             sign_front: None,
             sign_back: None,
+            bundle: Vec::new(),
+            bundle_selected: 0,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([
