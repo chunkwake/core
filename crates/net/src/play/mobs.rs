@@ -31,6 +31,32 @@ fn spider_jockey(roll: u32) -> bool {
     roll.is_multiple_of(100)
 }
 
+/// `Mob.getEquipmentSlotForItem`: слот для поднятого предмета.
+fn pickup_slot(equip: Option<&str>, attack: f32) -> Option<usize> {
+    match equip {
+        Some("head") => Some(4),
+        Some("chest") => Some(3),
+        Some("legs") => Some(2),
+        Some("feet") => Some(1),
+        Some("offhand") => Some(5),
+        Some("mainhand") => Some(0),
+        _ if attack > 1.0 => Some(0),
+        _ => None,
+    }
+}
+
+/// `Mob.isBetterEquipment`: броня по armor/toughness, оружие по урону.
+fn pickup_better(slot: usize, new: (f32, f32, f32), old: Option<(f32, f32, f32)>) -> bool {
+    let Some(old) = old else {
+        return true;
+    };
+    if slot == 0 {
+        new.0 > old.0
+    } else {
+        (new.1, new.2) > (old.1, old.2)
+    }
+}
+
 /// `Zombie.registerGoals`: дополнительные цели-мобы.
 fn zombie_prey_target(species: Species) -> bool {
     matches!(species, Species::IronGolem | Species::Turtle)
@@ -8303,6 +8329,7 @@ impl PlayPlan {
                 Out::Reinforce { attacker } => {
                     self.zombie_reinforcements(id, Uuid::from_u128(attacker))
                 }
+                Out::Pickup { item } => self.mob_pickup(id, item),
                 // `LongDistancePatrolGoal.tick`: спутники лидера в 16 блоках
                 // (`getBoundingBox().inflate(16)`) получают его точку пути.
                 Out::PatrolTarget(to) => self.share_patrol_target(id, to),
@@ -9353,6 +9380,10 @@ pub(super) fn mob_to_nbt(
                 Tag::Byte(i8::from(m.can_break_doors)),
             );
             c.insert(
+                "CanPickUpLoot".into(),
+                Tag::Byte(i8::from(m.can_pick_up_loot)),
+            );
+            c.insert(
                 "VillagerData".into(),
                 Tag::Compound(Compound::from([
                     ("type".into(), Tag::String(m.villager_kind.clone())),
@@ -9390,6 +9421,10 @@ pub(super) fn mob_to_nbt(
             c.insert(
                 "CanBreakDoors".into(),
                 Tag::Byte(i8::from(m.can_break_doors)),
+            );
+            c.insert(
+                "CanPickUpLoot".into(),
+                Tag::Byte(i8::from(m.can_pick_up_loot)),
             );
             c.insert("InWaterTime".into(), Tag::Int(m.husk_water_time));
             c.insert(
@@ -9979,6 +10014,9 @@ pub(super) fn mob_from_nbt(
         };
         m.love = 0;
         m.can_break_doors = byte("CanBreakDoors").is_some_and(|b| b != 0);
+        if let Some(b) = byte("CanPickUpLoot") {
+            m.can_pick_up_loot = b != 0;
+        }
     }
     if species == Species::ZombieVillager {
         if let Some(Tag::Compound(data)) = c.get("VillagerData") {
@@ -11488,6 +11526,64 @@ impl PlayPlan {
         }
     }
 
+    /// `Mob.aiStep` → `pickUpItem`: взять предмет из рамки и надеть, если он
+    /// лучше текущего. Стек из нескольких предметов не трогаем.
+    fn mob_pickup(&self, id: i32, item_id: i32) {
+        let Some((stack, delay)) = self
+            .sim()
+            .dropped
+            .lock()
+            .unwrap()
+            .get(&item_id)
+            .map(|d| (d.stack, d.pickup_delay))
+        else {
+            return;
+        };
+        if delay > 0 || stack.count != 1 {
+            return;
+        }
+        let Some(info) = self.survival.items.get(stack.item as usize) else {
+            return;
+        };
+        let Some(slot) = pickup_slot(info.equip, info.attack) else {
+            return;
+        };
+        let current = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|e| e.mob.equipment[slot])
+            .and_then(|s| self.survival.items.get(s.item as usize))
+            .map(|i| (i.attack, i.armor, i.toughness));
+        if !pickup_better(slot, (info.attack, info.armor, info.toughness), current) {
+            return;
+        }
+        if self
+            .sim()
+            .dropped
+            .lock()
+            .unwrap()
+            .remove(&item_id)
+            .is_none()
+        {
+            return;
+        }
+        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+            e.mob.equipment[slot] = Some(stack);
+            e.mob.drop_chances[slot] = mb::DEFAULT_DROP_CHANCE;
+        }
+        let network = mb::EQUIPMENT_SLOTS[slot].1;
+        self.hub.send_about(
+            id,
+            play::set_equipment(self.ids.set_equipment, id, &[(network, Some(stack))]),
+        );
+        self.hub.remove_tracked(&[item_id]);
+        self.mark_drops_dirty();
+        self.mark_work();
+    }
+
     /// `Zombie.hurtServer`: на сложной сложности зовёт одно подкрепление
     /// в 7..40 блоках, не ближе 7 блоков к игроку.
     fn zombie_reinforcements(&self, id: i32, attacker: Uuid) {
@@ -12739,6 +12835,19 @@ fn statue_facing(yaw: f32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zombie_pickup_slots_and_comparison() {
+        assert_eq!(pickup_slot(Some("head"), 0.0), Some(4));
+        assert_eq!(pickup_slot(Some("feet"), 0.0), Some(1));
+        assert_eq!(pickup_slot(Some("mainhand"), 0.0), Some(0));
+        assert_eq!(pickup_slot(None, 4.0), Some(0));
+        assert_eq!(pickup_slot(None, 1.0), None);
+        assert!(!pickup_better(0, (4.0, 0.0, 0.0), Some((5.0, 0.0, 0.0))));
+        assert!(pickup_better(0, (6.0, 0.0, 0.0), Some((5.0, 0.0, 0.0))));
+        assert!(pickup_better(4, (0.0, 2.0, 0.0), Some((0.0, 1.0, 0.0))));
+        assert!(!pickup_better(4, (0.0, 1.0, 0.0), Some((0.0, 2.0, 0.0))));
+    }
 
     #[test]
     fn zombie_prey_includes_golems_and_turtles() {

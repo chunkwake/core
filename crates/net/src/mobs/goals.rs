@@ -62,6 +62,8 @@ pub enum Out {
     LlamaLeaveCaravan { head: i32 },
     /// `Zombie.hurtServer`: зомби зовёт подкрепление на сложной сложности.
     Reinforce { attacker: u128 },
+    /// `Mob.aiStep`: подобрать предмет-сущность (`item` — id сущности).
+    Pickup { item: i32 },
     /// `LongDistancePatrolGoal.tick`: лидер передал спутникам точку пути.
     PatrolTarget([i32; 3]),
     /// `BlazeAttackGoal`: малый огненный шар в цель.

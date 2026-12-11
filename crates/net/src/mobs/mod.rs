@@ -2434,6 +2434,10 @@ pub struct Mob {
     pub persistent: bool,
     /// `Zombie.canBreakDoors`: ломает деревянные двери (`BreakDoorGoal`).
     pub can_break_doors: bool,
+    /// `Mob.canPickUpLoot`: зомби подбирает и надевает снаряжение.
+    pub can_pick_up_loot: bool,
+    /// Пауза между проверками подбора предметов.
+    pub pickup_cooldown: u8,
     /// `Mob.isNoAi`: без целей, навигации и управления движением, но с
     /// физикой, гравитацией и получением урона.
     pub no_ai: bool,
@@ -2844,6 +2848,11 @@ impl Mob {
             no_action: 0,
             persistent: false,
             can_break_doors: false,
+            can_pick_up_loot: matches!(
+                species,
+                Species::Zombie | Species::Husk | Species::Drowned | Species::ZombieVillager
+            ),
+            pickup_cooldown: 0,
             no_ai: false,
             leash: None,
             caravan_head: None,
@@ -5161,6 +5170,23 @@ pub fn axolotl_hunt_target(species: Species) -> bool {
     )
 }
 
+/// `Mob.aiStep`: ближайший предмет в рамке, раздутой на 1 блок по XZ.
+fn pickup_near(m: &Mob, items: &[GroundItem]) -> Option<GroundItem> {
+    let (w, h) = m.size();
+    let range = 1.0 + w / 2.0;
+    items
+        .iter()
+        .filter(|i| {
+            i.pickup_delay == 0
+                && (i.pos[0] - m.pos[0]).abs() <= range
+                && (i.pos[2] - m.pos[2]).abs() <= range
+                && i.pos[1] >= m.pos[1] - 0.1
+                && i.pos[1] <= m.pos[1] + h + 0.1
+        })
+        .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+        .copied()
+}
+
 pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     if m.death_time > 0 {
         m.death_time += 1;
@@ -5364,6 +5390,17 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     // `Spider.tick`: лезет, пока упёрся.
     if matches!(m.species, Species::Spider | Species::CaveSpider) {
         m.climbing = blocked;
+    }
+    // `Mob.aiStep` → `maybePickUpLoot`: зомби подбирает снаряжение,
+    // задевающее его рамку, раздутую на 1 блок.
+    if m.can_pick_up_loot && m.alive() {
+        m.pickup_cooldown = m.pickup_cooldown.saturating_sub(1);
+        if m.pickup_cooldown == 0
+            && let Some(item) = pickup_near(m, s.items)
+        {
+            m.out.push(Out::Pickup { item: item.id });
+            m.pickup_cooldown = 10;
+        }
     }
     if m.species.is_cube() {
         cube::after_tick(m);
