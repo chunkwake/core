@@ -3719,6 +3719,71 @@ fn gametest_creates_and_clears_a_marker() {
     );
 }
 
+#[test]
+fn execute_on_owner_leash_and_driver() {
+    let plan = world!();
+    let uuid = chunkwake_net::Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+    plan.present_player(uuid, "Ada");
+    let owner = uuid_ints(uuid);
+
+    let wolf = run(
+        &plan,
+        &format!("summon minecraft:wolf ~ ~ ~ {{Owner:{owner},Tame:1b}}"),
+    );
+    assert!(wolf.contains("commands.summon.success"), "{wolf}");
+    let owned = run(
+        &plan,
+        "execute as @e[type=minecraft:wolf,limit=1] on owner run say owned",
+    );
+    assert!(owned.contains("owned"), "{owned}");
+    let no_target = run(
+        &plan,
+        "execute as @e[type=minecraft:wolf,limit=1] on target run say nope",
+    );
+    assert!(
+        no_target.contains("argument.entity.notfound"),
+        "{no_target}"
+    );
+
+    let cow = run(
+        &plan,
+        &format!("summon minecraft:cow ~ ~ ~ {{leash:{{UUID:{owner}}}}}"),
+    );
+    assert!(cow.contains("commands.summon.success"), "{cow}");
+    let held = run(
+        &plan,
+        "execute as @e[type=minecraft:cow,limit=1] on leasher run say held",
+    );
+    assert!(held.contains("held"), "{held}");
+
+    let horse = run(
+        &plan,
+        "summon minecraft:horse ~ ~ ~ {equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+    );
+    assert!(horse.contains("commands.summon.success"), "{horse}");
+    let mounted = run(&plan, "ride Ada mount @e[type=minecraft:horse,limit=1]");
+    assert!(mounted.contains("commands.ride.mount.success"), "{mounted}");
+    let driving = run(
+        &plan,
+        "execute as @e[type=minecraft:horse,limit=1] on controller run say drive",
+    );
+    assert!(driving.contains("drive"), "{driving}");
+    let passenger = run(
+        &plan,
+        "execute as @e[type=minecraft:horse,limit=1] on passengers run say aboard",
+    );
+    assert!(passenger.contains("aboard"), "{passenger}");
+}
+
+fn uuid_ints(uuid: chunkwake_net::Uuid) -> String {
+    let value = uuid.as_u128();
+    let parts: Vec<i32> = (0..4)
+        .rev()
+        .map(|i| (value >> (32 * i)) as u32 as i32)
+        .collect();
+    format!("[I;{},{},{},{}]", parts[0], parts[1], parts[2], parts[3])
+}
+
 fn raw(plan: &PlayPlan, line: &str) -> String {
     let source = Source::console();
     match commands::execute(plan, &source, line) {

@@ -314,14 +314,60 @@ impl PlayPlan {
                 .find(|(_, v)| v.uuid == uuid)
                 .map(|(&id, v)| (id, v.pos, "minecraft:villager", v.yaw, 0.0))
         });
-        let (entity_id, pos, name, yaw, pitch) = mob?;
-        let mut target = entity_ref(entity_id, pos, name);
-        target.yaw = yaw;
-        target.pitch = pitch;
-        if let Some(held) = self.entity_tags.lock().unwrap().get(&uuid) {
-            target.tags.clone_from(held);
+        if let Some((entity_id, pos, name, yaw, pitch)) = mob {
+            let mut target = entity_ref(entity_id, pos, name);
+            target.yaw = yaw;
+            target.pitch = pitch;
+            if let Some(held) = self.entity_tags.lock().unwrap().get(&uuid) {
+                target.tags.clone_from(held);
+            }
+            return Some(target);
         }
-        Some(target)
+        self.command_target_vehicle(uuid)
+    }
+
+    /// Лодка, вагонетка, снаряд и поплавок: селектор знает их по id сущности.
+    fn command_target_vehicle(&self, uuid: Uuid) -> Option<Target> {
+        let found = {
+            let boats = self.sim().boats.lock().unwrap();
+            boats.iter().find_map(|(&id, boat)| {
+                (entity_uuid(id) == uuid || boat.uuid == uuid).then(|| {
+                    let mut target = entity_ref(id, boat.pos, &boat.kind);
+                    target.yaw = boat.yaw;
+                    target
+                })
+            })
+        }
+        .or_else(|| {
+            let carts = self.sim().minecarts.lock().unwrap();
+            carts.iter().find_map(|(&id, entry)| {
+                (entity_uuid(id) == uuid || entry.saved_uuid() == uuid).then(|| {
+                    let mut target = entity_ref(id, entry.cart.pos, entry.variant_name());
+                    target.yaw = entry.cart.yaw;
+                    target
+                })
+            })
+        })
+        .or_else(|| {
+            let arrows = self.sim().arrows.lock().unwrap();
+            arrows.iter().find_map(|(&id, arrow)| {
+                (entity_uuid(id) == uuid).then(|| {
+                    let (yaw, pitch) = crate::arrows::rotation(arrow.vel);
+                    let mut target = entity_ref(id, arrow.pos, arrow.entity_name());
+                    target.yaw = yaw;
+                    target.pitch = pitch;
+                    target
+                })
+            })
+        })
+        .or_else(|| {
+            let fish = self.sim().fish.lock().unwrap();
+            fish.iter().find_map(|(&id, bobber)| {
+                (entity_uuid(id) == uuid || bobber.uuid == uuid)
+                    .then(|| entity_ref(id, bobber.pos, "minecraft:fishing_bobber"))
+            })
+        });
+        found
     }
 
     /// UUID игрока по имени без сборки снимка мира.
@@ -1515,6 +1561,242 @@ impl PlayPlan {
             .get(&vehicle)
             .map(|link| link.passengers.clone())
             .unwrap_or_default()
+    }
+
+    /// Живые связи `execute on`.
+    ///
+    /// `vehicle` и `passengers` берутся из `/ride` и посадки в лодку или
+    /// вагонетку. Остальные читаются с сущности: владелец, поводок, последний
+    /// обидчик (100 тиков), цель, стрелок снаряда и водитель.
+    pub(crate) fn relations(&self, uuid: Uuid, kind: &str) -> Vec<Uuid> {
+        let raw = match kind {
+            "vehicle" => self.linked_ids(uuid, true),
+            "passengers" => self.linked_ids(uuid, false),
+            "controller" => self.controller_of(uuid),
+            "owner" => self.ownable(uuid, false),
+            "origin" => self.ownable(uuid, true),
+            "leasher" => self.leasher_of(uuid),
+            "attacker" => self.attacker_of(uuid).into_iter().collect(),
+            "target" => self.target_of(uuid).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        let mut out = Vec::new();
+        for id in raw {
+            let Some(id) = self.command_identity(id) else {
+                continue;
+            };
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// Ключи связей: селекторный UUID и сохранённый UUID лодки или вагонетки.
+    fn link_subjects(&self, uuid: Uuid) -> Vec<Uuid> {
+        let mut keys = vec![uuid];
+        if let Some(id) = self.entity_id_of(uuid) {
+            if let Some(native) = self
+                .boat_native_uuid(id)
+                .or_else(|| self.cart_native_uuid(id))
+                && native != uuid
+            {
+                keys.push(native);
+            }
+        }
+        keys
+    }
+
+    fn linked_ids(&self, uuid: Uuid, vehicle: bool) -> Vec<Uuid> {
+        let keys = self.link_subjects(uuid);
+        let links = self.links.lock().unwrap();
+        let mut out = Vec::new();
+        for key in keys {
+            let Some(link) = links.get(&key) else {
+                continue;
+            };
+            if vehicle {
+                out.extend(link.vehicle);
+            } else {
+                out.extend(link.passengers.iter().copied());
+            }
+        }
+        out
+    }
+
+    fn controller_of(&self, uuid: Uuid) -> Vec<Uuid> {
+        let Some(id) = self.entity_id_of(uuid) else {
+            return Vec::new();
+        };
+        if let Some(driver) = self.boat_driver(id).or_else(|| self.plain_cart_driver(id)) {
+            return vec![driver];
+        }
+        let saddled = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|e| e.mob.horse_saddle);
+        if !saddled {
+            return Vec::new();
+        }
+        self.linked_ids(uuid, false).into_iter().take(1).collect()
+    }
+
+    /// `owner` — владелец. `origin` — только стрелок снаряда, не приручённый моб.
+    fn ownable(&self, uuid: Uuid, origin: bool) -> Vec<Uuid> {
+        if !origin && let Some(owner) = self.mob_field(uuid, |m| m.owner) {
+            return vec![Uuid::from_u128(owner)];
+        }
+        if let Some(owner) = self.projectile_owner(uuid) {
+            return vec![owner];
+        }
+        Vec::new()
+    }
+
+    fn leasher_of(&self, uuid: Uuid) -> Vec<Uuid> {
+        if let Some(id) = self.entity_id_of(uuid)
+            && let Some(holder) = self.boat_leasher(id)
+        {
+            return vec![holder];
+        }
+        let Some(holder) = self.mob_field(uuid, |m| {
+            m.leash.and_then(|l| match l.holder {
+                crate::leash::LeashHolder::Entity(uuid) => Some(uuid),
+                crate::leash::LeashHolder::Knot(_) => None,
+            })
+        }) else {
+            return Vec::new();
+        };
+        vec![holder]
+    }
+
+    /// `lastHurtByMob` живёт 100 тиков.
+    fn attacker_of(&self, uuid: Uuid) -> Option<Uuid> {
+        let who = self.mob_field(uuid, |m| {
+            let (who, stamp) = m.last_hurt_by?;
+            (m.tick_count.wrapping_sub(stamp) <= 100).then_some(who)
+        })?;
+        Some(Uuid::from_u128(who))
+    }
+
+    fn target_of(&self, uuid: Uuid) -> Option<Uuid> {
+        if let Some(target) = self.mob_field(uuid, |m| m.target) {
+            return Some(Uuid::from_u128(target));
+        }
+        let id = self.entity_id_of(uuid)?;
+        self.sim()
+            .arrows
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|a| a.homing)
+    }
+
+    fn projectile_owner(&self, uuid: Uuid) -> Option<Uuid> {
+        let id = self.entity_id_of(uuid)?;
+        if let Some(owner) = self
+            .sim()
+            .arrows
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|a| a.owner)
+        {
+            return Some(owner);
+        }
+        self.sim().fish.lock().unwrap().get(&id).map(|b| b.owner)
+    }
+
+    fn mob_field<T>(
+        &self,
+        uuid: Uuid,
+        read: impl FnOnce(&crate::mobs::Mob) -> Option<T>,
+    ) -> Option<T> {
+        let id = self.entity_id_of(uuid)?;
+        let mobs = self.sim().mobs.lock().unwrap();
+        read(&mobs.get(&id)?.mob)
+    }
+
+    fn entity_id_of(&self, uuid: Uuid) -> Option<i32> {
+        {
+            let mobs = self.sim().mobs.lock().unwrap();
+            if let Some((&id, _)) = mobs.iter().find(|(id, _)| entity_uuid(**id) == uuid) {
+                return Some(id);
+            }
+        }
+        {
+            let boats = self.sim().boats.lock().unwrap();
+            if let Some((&id, _)) = boats.iter().find(|(id, _)| entity_uuid(**id) == uuid) {
+                return Some(id);
+            }
+        }
+        {
+            let carts = self.sim().minecarts.lock().unwrap();
+            if let Some((&id, _)) = carts.iter().find(|(id, _)| entity_uuid(**id) == uuid) {
+                return Some(id);
+            }
+        }
+        {
+            let arrows = self.sim().arrows.lock().unwrap();
+            if let Some((&id, _)) = arrows.iter().find(|(id, _)| entity_uuid(**id) == uuid) {
+                return Some(id);
+            }
+        }
+        {
+            let fish = self.sim().fish.lock().unwrap();
+            if let Some((&id, _)) = fish.iter().find(|(id, _)| entity_uuid(**id) == uuid) {
+                return Some(id);
+            }
+        }
+        self.boat_id_by_native(uuid)
+            .or_else(|| self.cart_id_by_native(uuid))
+    }
+
+    /// Селекторный UUID, который потом находит `command_target`.
+    fn command_identity(&self, uuid: Uuid) -> Option<Uuid> {
+        if self.hub.players.lock().unwrap().contains_key(&uuid) || self.mob_command_exists(uuid) {
+            return Some(uuid);
+        }
+        if let Some(id) = self.mob_by_saved_uuid(uuid) {
+            return Some(id);
+        }
+        if self
+            .sim()
+            .villagers
+            .lock()
+            .unwrap()
+            .values()
+            .any(|v| v.uuid == uuid)
+        {
+            return Some(uuid);
+        }
+        let id = self.entity_id_of(uuid)?;
+        let known = self.boat_native_uuid(id).is_some()
+            || self.cart_native_uuid(id).is_some()
+            || self.sim().arrows.lock().unwrap().contains_key(&id)
+            || self.sim().fish.lock().unwrap().contains_key(&id);
+        known.then(|| entity_uuid(id))
+    }
+
+    fn mob_command_exists(&self, uuid: Uuid) -> bool {
+        self.sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, _)| entity_uuid(*id) == uuid)
+    }
+
+    fn mob_by_saved_uuid(&self, uuid: Uuid) -> Option<Uuid> {
+        self.sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, e)| e.mob.uuid == uuid.as_u128())
+            .map(|(id, _)| entity_uuid(*id))
     }
 
     /// Открывает trigger-счёт и рассылает ноль.

@@ -362,6 +362,10 @@ pub(crate) struct MinecartEntry {
 }
 
 impl MinecartEntry {
+    pub(crate) fn saved_uuid(&self) -> Uuid {
+        self.uuid
+    }
+
     pub(super) fn variant_name(&self) -> &'static str {
         self.variant.name()
     }
@@ -878,6 +882,37 @@ impl PlayPlan {
             .iter()
             .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))
             .map(|(&id, e)| (id, e.cart.pos))
+    }
+
+    /// Водитель обычной вагонетки: первый седок.
+    pub(crate) fn plain_cart_driver(&self, entity_id: i32) -> Option<Uuid> {
+        let carts = self.sim().minecarts.lock().unwrap();
+        let entry = carts.get(&entity_id)?;
+        if entry.variant != Variant::Plain {
+            return None;
+        }
+        entry.rider.map(|r| r.0)
+    }
+
+    /// UUID, под которым вагонетка записана в связи `/ride`.
+    pub(crate) fn cart_native_uuid(&self, entity_id: i32) -> Option<Uuid> {
+        self.sim()
+            .minecarts
+            .lock()
+            .unwrap()
+            .get(&entity_id)
+            .map(|e| e.uuid)
+    }
+
+    /// id вагонетки по её сохранённому UUID.
+    pub(crate) fn cart_id_by_native(&self, uuid: Uuid) -> Option<i32> {
+        self.sim()
+            .minecarts
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, e)| e.uuid == uuid)
+            .map(|(&id, _)| id)
     }
 
     pub(super) fn mount_minecart(&self, uuid: Uuid, entity_id: i32, cart: i32) -> bool {

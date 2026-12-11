@@ -946,7 +946,7 @@ fn entity_uuid(entity_id: i32) -> Uuid {
     Uuid::from_u128(u128::from(entity_id as u32).rotate_left(32))
 }
 
-/// `execute on <relation>`: пассажир и транспорт, если связь уже записана.
+/// `execute on <relation>`: живая связь сущности, иначе «сущность не найдена».
 fn follow_relation(
     ctx: &Context<'_>,
     exec: &Exec,
@@ -957,13 +957,7 @@ fn follow_relation(
     let Some(uuid) = exec.source.uuid else {
         return Outcome::Feedback(translate("argument.entity.notfound.entity", Vec::new()));
     };
-    let ids = {
-        let links = ctx.plan.links.lock().unwrap();
-        links
-            .get(&uuid)
-            .map(|links| related(links, relation))
-            .unwrap_or_default()
-    };
+    let ids = ctx.plan.relations(uuid, relation);
     let found: Vec<Target> = ids
         .iter()
         .filter_map(|id| ctx.plan.command_target(*id))
@@ -984,20 +978,6 @@ fn follow_relation(
         outcomes.push(run_chain(ctx, &branch, next, budget));
     }
     combine(outcomes)
-}
-
-fn related(links: &Links, kind: &str) -> Vec<Uuid> {
-    match kind {
-        "vehicle" => links.vehicle.into_iter().collect(),
-        "passengers" => links.passengers.clone(),
-        "owner" => links.owner.into_iter().collect(),
-        "leasher" => links.leasher.into_iter().collect(),
-        "attacker" => links.attacker.into_iter().collect(),
-        "controller" => links.controller.into_iter().collect(),
-        "origin" => links.origin.into_iter().collect(),
-        "target" => links.target.into_iter().collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// `store result|success` в счёт или в NBT блока и сущности.

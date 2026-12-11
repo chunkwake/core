@@ -532,6 +532,53 @@ impl PlayPlan {
             .map(|(&id, b)| (b.kind.clone(), id, b.pos))
     }
 
+    /// Первый пассажир лодки (`AbstractBoat.getControllingPassenger`).
+    pub(crate) fn boat_driver(&self, entity_id: i32) -> Option<Uuid> {
+        self.sim()
+            .boats
+            .lock()
+            .unwrap()
+            .get(&entity_id)
+            .and_then(|b| b.riders.first().map(|r| r.0))
+    }
+
+    /// UUID, под которым `/ride` записал лодку в связи.
+    pub(crate) fn boat_native_uuid(&self, entity_id: i32) -> Option<Uuid> {
+        self.sim()
+            .boats
+            .lock()
+            .unwrap()
+            .get(&entity_id)
+            .map(|b| b.uuid)
+    }
+
+    /// id лодки по её сохранённому UUID.
+    pub(crate) fn boat_id_by_native(&self, uuid: Uuid) -> Option<i32> {
+        self.sim()
+            .boats
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, b)| b.uuid == uuid)
+            .map(|(&id, _)| id)
+    }
+
+    /// Держатель поводка лодки, если это сущность, а не узел на заборе.
+    pub(crate) fn boat_leasher(&self, entity_id: i32) -> Option<Uuid> {
+        let holder = self
+            .sim()
+            .boats
+            .lock()
+            .unwrap()
+            .get(&entity_id)
+            .and_then(|b| b.leash)
+            .map(|l| l.holder)?;
+        match holder {
+            crate::leash::LeashHolder::Entity(uuid) => Some(uuid),
+            crate::leash::LeashHolder::Knot(_) => None,
+        }
+    }
+
     pub(super) fn mount_boat(&self, uuid: Uuid, entity_id: i32, boat: i32) -> bool {
         let desc = self
             .sim()
