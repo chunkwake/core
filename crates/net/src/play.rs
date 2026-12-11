@@ -18733,6 +18733,15 @@ impl PlayPlan {
                                 self.hurt(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, amount, cause).await?;
                             }
                         }
+                        // `LivingEntity.baseTick`: каждый тик, даже если игрок
+                        // стоит. Пакет движения приходит реже и урон бы пропускал.
+                        if !state.vitals.dead {
+                            let now = self.game_time.load(Ordering::Relaxed);
+                            let amount = self.border_at(now).outside_damage(now, feet[0], feet[2]);
+                            if amount > 0.0 {
+                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, amount, Cause::OutsideBorder, Some(feet), 0.0, 0).await?;
+                            }
+                        }
                     }
                     self.sync_enchant_attrs(conn, uuid, me.entity_id, &state.inv, &mut ench_attrs, &mut ench_gear).await?;
                     let now = digging.or(delayed).and_then(|(pos, start)| {
@@ -19290,19 +19299,6 @@ impl PlayPlan {
                         {
                             last_void = Some(Instant::now());
                             self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, survival::VOID_DAMAGE, Cause::Void, m.pos, 0.0, 0).await?;
-                        }
-                        // `LivingEntity.baseTick`: за границей мира бьёт
-                        // `max(1, floor(-dist * damage))`, где `dist` — расстояние
-                        // до кромки плюс `safeZone`.
-                        if survival && let Some([x, _, z]) = m.pos {
-                            let now = self.game_time.load(Ordering::Relaxed);
-                            let border = self.border_at(now);
-                            let dist = border.distance_to(now, x, z) + border.buffer as f64;
-                            let per_block = border.damage as f64;
-                            if dist < 0.0 && per_block > 0.0 {
-                                let amount = ((-dist) * per_block).floor().max(1.0) as f32;
-                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, amount, Cause::OutsideBorder, m.pos, 0.0, 0).await?;
-                            }
                         }
                         if let Some([x, _, z]) = m.pos {
                             let now = ((x.floor() as i32) >> 4, (z.floor() as i32) >> 4);                            if now != center {
@@ -34494,8 +34490,8 @@ mod tests {
         let old = PlayerState::default().save([1.0, 64.0, 1.0], 0.0, 0.0);
         let newer = PlayerState::default().save([2.0, 64.0, 1.0], 0.0, 0.0);
         let mut pending = std::collections::HashMap::from_iter([(id, old.clone())]);
-        // A failed write never calls acknowledge; a later snapshot must survive
-        // even if the earlier write eventually completes.
+        // A failed write must not confirm the snapshot: a newer snapshot has
+        // to survive the old write finishing.
         assert_eq!(pending.get(&id), Some(&old));
         pending.insert(id, newer.clone());
         acknowledge_player_save(&mut pending, id, &old);

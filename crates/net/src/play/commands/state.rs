@@ -321,6 +321,22 @@ impl WorldBorder {
         self.from + (self.to - self.from) * t
     }
 
+    /// Урон `LivingEntity.baseTick` в точке `(x, z)`.
+    ///
+    /// `dist` — расстояние до кромки плюс `safeZone`. Снаружи и при ненулевом
+    /// уроне за блок это `max(1, floor(-dist * damage))`, иначе `0`.
+    pub fn outside_damage(&self, now: i64, x: f64, z: f64) -> f32 {
+        let per_block = f64::from(self.damage);
+        if per_block <= 0.0 {
+            return 0.0;
+        }
+        let dist = self.distance_to(now, x, z) + f64::from(self.buffer);
+        if dist >= 0.0 {
+            return 0.0;
+        }
+        ((-dist) * per_block).floor().max(1.0) as f32
+    }
+
     /// `WorldBorder.getDistanceToBorder(x, z)`: расстояние до ближайшей
     /// кромки. Отрицательное снаружи, положительное внутри.
     pub fn distance_to(&self, now: i64, x: f64, z: f64) -> f64 {
@@ -1326,17 +1342,17 @@ mod tests {
         assert!(!b.is_within(0, 51.0, 0.0, 0.0));
         assert!(b.is_within(0, 51.0, 0.0, 2.0));
 
-        // `dist = distance + buffer`; при buffer 5 и damage 0.2 за кромкой
-        // на 8 блоков: -8 + 5 = -3, урон floor(3 * 0.2) = 0 → max(1) = 1.
+        // Внутри безопасной зоны и при нулевом уроне за блок — 0.
         b.buffer = 5.0;
         b.damage = 0.2;
-        let dist = b.distance_to(0, 58.0, 0.0) + b.buffer as f64;
-        assert_eq!(dist, -3.0);
-        assert_eq!(((-dist) * b.damage as f64).floor().max(1.0), 1.0);
-        // Дальше кромки floor даёт больше единицы.
-        let far = b.distance_to(0, 80.0, 0.0) + b.buffer as f64;
-        assert_eq!(far, -25.0);
-        assert_eq!(((-far) * b.damage as f64).floor().max(1.0), 5.0);
+        assert_eq!(b.outside_damage(0, 0.0, 0.0), 0.0);
+        b.damage = 0.0;
+        assert_eq!(b.outside_damage(0, 80.0, 0.0), 0.0);
+        // За кромкой на 8 блоков: distance -8 + buffer 5 = -3,
+        // floor(3 * 0.2) = 0 → max(1) = 1. Дальше floor даёт больше единицы.
+        b.damage = 0.2;
+        assert_eq!(b.outside_damage(0, 58.0, 0.0), 1.0);
+        assert_eq!(b.outside_damage(0, 80.0, 0.0), 5.0);
     }
 
     #[test]
