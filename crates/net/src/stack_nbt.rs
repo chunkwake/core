@@ -287,6 +287,12 @@ pub fn named_nbt(
         fireworks.insert("explosions".into(), Tag::List(explosions));
         comps.insert("minecraft:fireworks".into(), Tag::Compound(fireworks));
     }
+    if let Some(ex) = &e.explosion {
+        comps.insert(
+            "minecraft:firework_explosion".into(),
+            Tag::Compound(explosion_tag(ex)),
+        );
+    }
     if let Some(name) = e.instrument.and_then(components::instrument_name) {
         comps.insert("minecraft:instrument".into(), Tag::String(name.to_owned()));
     }
@@ -653,27 +659,15 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
                     .map(|list| {
                         list.iter()
                             .filter_map(Tag::as_compound)
-                            .map(|ex| components::Explosion {
-                                shape: ex
-                                    .get("shape")
-                                    .and_then(Tag::as_str)
-                                    .and_then(firework_shape_id)
-                                    .unwrap_or(0),
-                                colors: int_list(ex.get("colors")),
-                                fade: int_list(ex.get("fade_colors")),
-                                trail: ex
-                                    .get("has_trail")
-                                    .and_then(Tag::as_i64)
-                                    .is_some_and(|v| v != 0),
-                                twinkle: ex
-                                    .get("has_twinkle")
-                                    .and_then(Tag::as_i64)
-                                    .is_some_and(|v| v != 0),
-                            })
+                            .filter_map(explosion_from_compound)
                             .collect()
                     })
                     .unwrap_or_default(),
             });
+        e.explosion = m
+            .get("minecraft:firework_explosion")
+            .and_then(Tag::as_compound)
+            .and_then(explosion_from_compound);
         e.instrument = m
             .get("minecraft:instrument")
             .and_then(Tag::as_str)
@@ -1099,6 +1093,9 @@ pub fn to_line(s: Stack, name: &str) -> String {
             .collect();
         j.insert("suspicious_stew_effects".into(), Value::Array(effects));
     }
+    if let Some(ex) = &e.explosion {
+        j.insert("firework_explosion".into(), explosion_json(ex));
+    }
     if let Some(fw) = &e.fireworks {
         let explosions: Vec<Value> = fw
             .explosions
@@ -1388,6 +1385,7 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
                     .collect()
             })
             .unwrap_or_default();
+        e.explosion = j.get("firework_explosion").and_then(explosion_from_json);
         e.fireworks = j.get("fireworks").map(|fw| components::Fireworks {
             flight: fw.get("flight").and_then(Value::as_i64).unwrap_or(0) as i32,
             explosions: fw
@@ -1649,6 +1647,62 @@ pub fn banner_layers_from_tag(t: &Tag) -> Vec<(i32, i32)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn explosion_tag(ex: &components::Explosion) -> Compound {
+    Compound::from([
+        ("shape".into(), Tag::String(firework_shape_name(ex.shape))),
+        (
+            "colors".into(),
+            Tag::List(ex.colors.iter().copied().map(Tag::Int).collect()),
+        ),
+        (
+            "fade_colors".into(),
+            Tag::List(ex.fade.iter().copied().map(Tag::Int).collect()),
+        ),
+        ("has_trail".into(), Tag::Byte(i8::from(ex.trail))),
+        ("has_twinkle".into(), Tag::Byte(i8::from(ex.twinkle))),
+    ])
+}
+
+fn explosion_from_compound(ex: &Compound) -> Option<components::Explosion> {
+    Some(components::Explosion {
+        shape: ex
+            .get("shape")
+            .and_then(Tag::as_str)
+            .and_then(firework_shape_id)
+            .unwrap_or(0),
+        colors: int_list(ex.get("colors")),
+        fade: int_list(ex.get("fade_colors")),
+        trail: ex
+            .get("has_trail")
+            .and_then(Tag::as_i64)
+            .is_some_and(|v| v != 0),
+        twinkle: ex
+            .get("has_twinkle")
+            .and_then(Tag::as_i64)
+            .is_some_and(|v| v != 0),
+    })
+}
+
+fn explosion_json(ex: &components::Explosion) -> Value {
+    serde_json::json!({
+        "shape": ex.shape,
+        "colors": ex.colors,
+        "fade": ex.fade,
+        "trail": ex.trail,
+        "twinkle": ex.twinkle,
+    })
+}
+
+fn explosion_from_json(ex: &Value) -> Option<components::Explosion> {
+    Some(components::Explosion {
+        shape: ex.get("shape").and_then(Value::as_u64).unwrap_or(0) as u8,
+        colors: json_ints(ex.get("colors")),
+        fade: json_ints(ex.get("fade")),
+        trail: ex.get("trail").and_then(Value::as_bool).unwrap_or(false),
+        twinkle: ex.get("twinkle").and_then(Value::as_bool).unwrap_or(false),
+    })
 }
 
 fn firework_shape_name(shape: u8) -> String {
@@ -2439,6 +2493,7 @@ mod tests {
                     twinkle: false,
                 }],
             }),
+            explosion: None,
             charged: Vec::new(),
             container: Vec::new(),
             custom_model_data: Some(components::CustomModelData::from_legacy(9)),

@@ -151,6 +151,8 @@ pub struct Extra {
     pub suspicious: Vec<PotionEffect>,
     /// `minecraft:fireworks`: длительность полёта и взрывы.
     pub fireworks: Option<Fireworks>,
+    /// `minecraft:firework_explosion`: взрыв звезды фейерверка.
+    pub explosion: Option<Explosion>,
     /// `minecraft:instrument`: id инструмента (MusicInstrumentMeta).
     pub instrument: Option<i32>,
     /// `minecraft:custom_model_data`. Пустые списки не хранятся.
@@ -310,6 +312,7 @@ impl Extra {
             && self.potion_color.is_none()
             && self.suspicious.is_empty()
             && self.fireworks.is_none()
+            && self.explosion.is_none()
             && self.instrument.is_none()
             && self.custom_model_data.is_none()
             && !self.unbreakable
@@ -403,6 +406,7 @@ pub static BASE_COLOR_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static WRITTEN_BOOK_CONTENT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static WRITABLE_BOOK_CONTENT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static FIREWORKS_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+pub static FIREWORK_EXPLOSION_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static MAP_ID_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static MAP_POST_PROCESSING_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:item_name`, `item_model`, `tooltip_style`, `hide_tooltip`,

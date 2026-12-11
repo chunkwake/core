@@ -9,6 +9,7 @@
 //! (`recipeBook.recipes`/`toBeDisplayed`/настройки).
 
 use super::*;
+use chunkwake_protocol::components;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -145,11 +146,36 @@ pub enum SpecialCraft {
         banner: Vec<i32>,
         result: Option<i32>,
     },
+    /// `crafting_special_firework_star`: порох, краситель и необязательная форма.
+    FireworkStar {
+        fuel: Vec<i32>,
+        dye: Vec<i32>,
+        trail: Vec<i32>,
+        twinkle: Vec<i32>,
+        shapes: Vec<(u8, Vec<i32>)>,
+        colors: Vec<(i32, i32)>,
+        result: i32,
+    },
+    /// `crafting_special_firework_star_fade`: звезда и красители затухания.
+    FireworkFade {
+        target: Vec<i32>,
+        dye: Vec<i32>,
+        colors: Vec<(i32, i32)>,
+        result: i32,
+    },
+    /// `crafting_special_firework_rocket`: бумага, 1…3 пороха и звёзды.
+    FireworkRocket {
+        shell: Vec<i32>,
+        fuel: Vec<i32>,
+        star: Vec<i32>,
+        result: i32,
+        count: i32,
+    },
 }
 
 /// Результат особого крафта: предмет, количество и слот-источник
 /// компонентов (для dye/transmute с сохранением входного стека).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SpecialResult {
     pub item: i32,
     pub count: i32,
@@ -160,6 +186,17 @@ pub struct SpecialResult {
     pub potion_slot: Option<usize>,
     /// Слот знамени (для `ShieldDecorationRecipe`).
     pub banner_slot: Option<usize>,
+    /// Скрафченная звезда или ракета. `None` у остальных особых рецептов.
+    pub firework: Option<FireworkProduct>,
+}
+
+/// Что кладётся на результат крафта фейерверка.
+#[derive(Clone, Debug)]
+pub enum FireworkProduct {
+    /// `minecraft:firework_explosion` звезды.
+    Star(components::Explosion),
+    /// `minecraft:fireworks` ракеты. `flight` — число пороха, 1…3.
+    Rocket(components::Fireworks),
 }
 
 #[derive(Clone, Debug)]
@@ -210,11 +247,15 @@ impl RecipeBookData {
         self.entries.iter().find(|e| e.display_id == display_id)
     }
 
-    /// Подобрать особый рецепт (transmute/dye/imbue) под сетку.
+    /// Подобрать особый рецепт под сетку.
+    ///
+    /// `explosions[i]` — `firework_explosion` стопки в этой клетке. Крафт
+    /// затухания и ракеты читает его, остальные рецепты — нет.
     pub fn special_craft<'a>(
         &'a self,
         grid: &[Option<i32>],
         size: usize,
+        explosions: &[Option<components::Explosion>],
     ) -> Option<(&'a str, SpecialResult)> {
         let filled: Vec<(usize, i32)> = grid
             .iter()
@@ -274,6 +315,7 @@ impl RecipeBookData {
                             dye_slot: None,
                             potion_slot: None,
                             banner_slot: None,
+                            firework: None,
                         },
                     ));
                 }
@@ -306,6 +348,7 @@ impl RecipeBookData {
                             dye_slot: Some(dye_slot),
                             potion_slot: None,
                             banner_slot: None,
+                            firework: None,
                         },
                     ));
                 }
@@ -336,6 +379,7 @@ impl RecipeBookData {
                                 dye_slot: None,
                                 potion_slot: Some(4),
                                 banner_slot: None,
+                                firework: None,
                             },
                         ));
                     }
@@ -375,6 +419,81 @@ impl RecipeBookData {
                             dye_slot: None,
                             potion_slot: None,
                             banner_slot: Some(banner_slot),
+                            firework: None,
+                        },
+                    ));
+                }
+                SpecialCraft::FireworkStar {
+                    fuel,
+                    dye,
+                    trail,
+                    twinkle,
+                    shapes,
+                    colors,
+                    result,
+                } => {
+                    let Some(made) =
+                        firework_star(&filled, fuel, dye, trail, twinkle, shapes, colors)
+                    else {
+                        continue;
+                    };
+                    return Some((
+                        e.id.as_str(),
+                        SpecialResult {
+                            item: *result,
+                            count: 1,
+                            copy_from: None,
+                            dye_slot: None,
+                            potion_slot: None,
+                            banner_slot: None,
+                            firework: Some(FireworkProduct::Star(made)),
+                        },
+                    ));
+                }
+                SpecialCraft::FireworkFade {
+                    target,
+                    dye,
+                    colors,
+                    result,
+                } => {
+                    let Some((slot, made)) =
+                        firework_fade(&filled, explosions, target, dye, colors)
+                    else {
+                        continue;
+                    };
+                    return Some((
+                        e.id.as_str(),
+                        SpecialResult {
+                            item: *result,
+                            count: 1,
+                            copy_from: Some(slot),
+                            dye_slot: None,
+                            potion_slot: None,
+                            banner_slot: None,
+                            firework: Some(FireworkProduct::Star(made)),
+                        },
+                    ));
+                }
+                SpecialCraft::FireworkRocket {
+                    shell,
+                    fuel,
+                    star,
+                    result,
+                    count,
+                } => {
+                    let Some(made) = firework_rocket(&filled, explosions, shell, fuel, star) else {
+                        continue;
+                    };
+                    return Some((
+                        e.id.as_str(),
+                        SpecialResult {
+                            item: *result,
+                            count: *count,
+                            copy_from: None,
+                            dye_slot: None,
+                            potion_slot: None,
+                            banner_slot: None,
+                            firework: Some(FireworkProduct::Rocket(made)),
                         },
                     ));
                 }
@@ -403,6 +522,214 @@ pub struct BookState {
     /// `RecipeBookSettings`: crafting, furnace, blast furnace, smoker →
     /// `(open, filtering)`.
     pub settings: [[bool; 2]; 4],
+}
+
+/// `DyeColor.fireworkColor`, не цвет кожи.
+const FIREWORK_DYES: &[(&str, i32)] = &[
+    ("minecraft:white_dye", 15_790_320),
+    ("minecraft:orange_dye", 15_435_844),
+    ("minecraft:magenta_dye", 12_801_229),
+    ("minecraft:light_blue_dye", 6_719_955),
+    ("minecraft:yellow_dye", 14_602_026),
+    ("minecraft:lime_dye", 4_312_372),
+    ("minecraft:pink_dye", 14_188_952),
+    ("minecraft:gray_dye", 4_408_131),
+    ("minecraft:light_gray_dye", 11_250_603),
+    ("minecraft:cyan_dye", 2_651_799),
+    ("minecraft:purple_dye", 8_073_150),
+    ("minecraft:blue_dye", 2_437_522),
+    ("minecraft:brown_dye", 5_320_730),
+    ("minecraft:green_dye", 3_887_386),
+    ("minecraft:red_dye", 11_743_532),
+    ("minecraft:black_dye", 1_973_019),
+];
+
+fn firework_dye_colors(items: &HashMap<String, i32>) -> Vec<(i32, i32)> {
+    FIREWORK_DYES
+        .iter()
+        .filter_map(|(name, color)| items.get(*name).copied().map(|id| (id, *color)))
+        .collect()
+}
+
+fn firework_color(colors: &[(i32, i32)], item: i32) -> Option<i32> {
+    colors
+        .iter()
+        .find(|(id, _)| *id == item)
+        .map(|(_, color)| *color)
+}
+
+fn firework_shape_id(name: &str) -> Option<u8> {
+    Some(match name {
+        "small_ball" => 0,
+        "large_ball" => 1,
+        "star" => 2,
+        "creeper" => 3,
+        "burst" => 4,
+        _ => return None,
+    })
+}
+
+fn firework_shapes(
+    json: &serde_json::Value,
+    items: &HashMap<String, i32>,
+    tags: &HashMap<String, HashSet<String>>,
+) -> Vec<(u8, Vec<i32>)> {
+    json.get("shapes")
+        .and_then(|v| v.as_object())
+        .map(|map| {
+            map.iter()
+                .filter_map(|(name, ing)| {
+                    let shape = firework_shape_id(name)?;
+                    let ids = ingredient(ing, items, tags);
+                    (!ids.is_empty()).then_some((shape, ids))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn firework_star(
+    filled: &[(usize, i32)],
+    fuel: &[i32],
+    dye: &[i32],
+    trail: &[i32],
+    twinkle: &[i32],
+    shapes: &[(u8, Vec<i32>)],
+    colors: &[(i32, i32)],
+) -> Option<components::Explosion> {
+    if filled.len() < 2 {
+        return None;
+    }
+    let mut saw_fuel = false;
+    let mut saw_dye = false;
+    let mut saw_shape = false;
+    let mut shape = 0u8;
+    let mut has_trail = false;
+    let mut has_twinkle = false;
+    let mut picked = Vec::new();
+    for (_, item) in filled {
+        if twinkle.contains(item) {
+            if has_twinkle {
+                return None;
+            }
+            has_twinkle = true;
+        } else if trail.contains(item) {
+            if has_trail {
+                return None;
+            }
+            has_trail = true;
+        } else if fuel.contains(item) {
+            if saw_fuel {
+                return None;
+            }
+            saw_fuel = true;
+        } else if dye.contains(item) {
+            picked.push(firework_color(colors, *item)?);
+            saw_dye = true;
+        } else if let Some(found) = shapes.iter().find(|(_, ids)| ids.contains(item)) {
+            if saw_shape {
+                return None;
+            }
+            saw_shape = true;
+            shape = found.0;
+        } else {
+            return None;
+        }
+    }
+    if !saw_fuel || !saw_dye {
+        return None;
+    }
+    Some(components::Explosion {
+        shape,
+        colors: picked,
+        fade: Vec::new(),
+        trail: has_trail,
+        twinkle: has_twinkle,
+    })
+}
+
+fn firework_fade(
+    filled: &[(usize, i32)],
+    explosions: &[Option<components::Explosion>],
+    target: &[i32],
+    dye: &[i32],
+    colors: &[(i32, i32)],
+) -> Option<(usize, components::Explosion)> {
+    if filled.len() < 2 {
+        return None;
+    }
+    let mut star = None;
+    let mut fade = Vec::new();
+    for (slot, item) in filled {
+        if dye.contains(item) {
+            fade.push(firework_color(colors, *item)?);
+        } else if target.contains(item) {
+            if star.is_some() {
+                return None;
+            }
+            star = Some(*slot);
+        } else {
+            return None;
+        }
+    }
+    let slot = star?;
+    if fade.is_empty() {
+        return None;
+    }
+    let mut explosion =
+        explosions
+            .get(slot)
+            .and_then(|ex| ex.clone())
+            .unwrap_or(components::Explosion {
+                shape: 0,
+                colors: Vec::new(),
+                fade: Vec::new(),
+                trail: false,
+                twinkle: false,
+            });
+    explosion.fade = fade;
+    Some((slot, explosion))
+}
+
+fn firework_rocket(
+    filled: &[(usize, i32)],
+    explosions: &[Option<components::Explosion>],
+    shell: &[i32],
+    fuel: &[i32],
+    star: &[i32],
+) -> Option<components::Fireworks> {
+    if filled.len() < 2 {
+        return None;
+    }
+    let mut saw_shell = false;
+    let mut powder = 0i32;
+    let mut bursts = Vec::new();
+    for (slot, item) in filled {
+        if shell.contains(item) {
+            if saw_shell {
+                return None;
+            }
+            saw_shell = true;
+        } else if fuel.contains(item) {
+            powder += 1;
+            if powder > 3 {
+                return None;
+            }
+        } else if star.contains(item) {
+            if let Some(explosion) = explosions.get(*slot).and_then(|ex| ex.clone()) {
+                bursts.push(explosion);
+            }
+        } else {
+            return None;
+        }
+    }
+    if !saw_shell || powder < 1 {
+        return None;
+    }
+    Some(components::Fireworks {
+        flight: powder,
+        explosions: bursts,
+    })
 }
 
 fn item_of(name: &str, items: &HashMap<String, i32>) -> Option<i32> {
@@ -1023,6 +1350,59 @@ pub fn load(
                     (0, 0),
                 )
             }
+            "crafting_special_firework_rocket"
+            | "crafting_special_firework_star"
+            | "crafting_special_firework_star_fade" => {
+                if special_of(type_name, &json, items, tags).is_none() {
+                    continue;
+                }
+                let Some(result) = json.get("result").and_then(|r| result_of(r, items)) else {
+                    continue;
+                };
+                let inputs = match type_name {
+                    "crafting_special_firework_rocket" => vec![
+                        json.get("shell").map(|v| ingredient(v, items, tags)),
+                        json.get("fuel").map(|v| ingredient(v, items, tags)),
+                        json.get("star").map(|v| ingredient(v, items, tags)),
+                    ],
+                    "crafting_special_firework_star_fade" => vec![
+                        json.get("target").map(|v| ingredient(v, items, tags)),
+                        json.get("dye").map(|v| ingredient(v, items, tags)),
+                    ],
+                    _ => vec![
+                        json.get("fuel").map(|v| ingredient(v, items, tags)),
+                        json.get("dye").map(|v| ingredient(v, items, tags)),
+                    ],
+                };
+                let inputs: Vec<Vec<i32>> = inputs.into_iter().flatten().collect();
+                if inputs.iter().any(Vec::is_empty) {
+                    continue;
+                }
+                let result_display = SlotDisp::Stack {
+                    item: result.0,
+                    count: result.1,
+                };
+                let display = Display::Shapeless {
+                    ingredients: inputs
+                        .iter()
+                        .cloned()
+                        .map(|ids| SlotDisp::items(&ids))
+                        .collect(),
+                    result: result_display,
+                    station: station("crafting"),
+                };
+                (
+                    vec![display],
+                    Placement::Crafting {
+                        width: 1,
+                        height: inputs.len(),
+                        cells: inputs.clone(),
+                        shapeless: true,
+                    },
+                    inputs,
+                    result,
+                )
+            }
             _ => continue,
         };
         let category = match type_name {
@@ -1150,6 +1530,59 @@ fn special_of(
                 target,
                 banner,
                 result,
+            })
+        }
+        "crafting_special_firework_star" => {
+            let fuel = json.get("fuel").map(|v| ingredient(v, items, tags))?;
+            let dye = json.get("dye").map(|v| ingredient(v, items, tags))?;
+            let result = json.get("result").and_then(|r| result_of(r, items))?.0;
+            if fuel.is_empty() || dye.is_empty() {
+                return None;
+            }
+            Some(SpecialCraft::FireworkStar {
+                fuel,
+                dye,
+                trail: json
+                    .get("trail")
+                    .map(|v| ingredient(v, items, tags))
+                    .unwrap_or_default(),
+                twinkle: json
+                    .get("twinkle")
+                    .map(|v| ingredient(v, items, tags))
+                    .unwrap_or_default(),
+                shapes: firework_shapes(json, items, tags),
+                colors: firework_dye_colors(items),
+                result,
+            })
+        }
+        "crafting_special_firework_star_fade" => {
+            let target = json.get("target").map(|v| ingredient(v, items, tags))?;
+            let dye = json.get("dye").map(|v| ingredient(v, items, tags))?;
+            let result = json.get("result").and_then(|r| result_of(r, items))?.0;
+            if target.is_empty() || dye.is_empty() {
+                return None;
+            }
+            Some(SpecialCraft::FireworkFade {
+                target,
+                dye,
+                colors: firework_dye_colors(items),
+                result,
+            })
+        }
+        "crafting_special_firework_rocket" => {
+            let shell = json.get("shell").map(|v| ingredient(v, items, tags))?;
+            let fuel = json.get("fuel").map(|v| ingredient(v, items, tags))?;
+            let star = json.get("star").map(|v| ingredient(v, items, tags))?;
+            let (result, count) = json.get("result").and_then(|r| result_of(r, items))?;
+            if shell.is_empty() || fuel.is_empty() {
+                return None;
+            }
+            Some(SpecialCraft::FireworkRocket {
+                shell,
+                fuel,
+                star,
+                result,
+                count,
             })
         }
         _ => None,
@@ -1747,5 +2180,128 @@ mod tests {
         let mut w = Writer::new();
         write_slot(&mut w, &SlotDisp::Stack { item: 12, count: 3 });
         assert_eq!(w.buf, vec![5, 12, 3, 0, 0]);
+    }
+
+    fn book(entries: Vec<RecipeEntry>) -> RecipeBookData {
+        let by_id = entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id.clone(), vec![i]))
+            .collect();
+        RecipeBookData { entries, by_id }
+    }
+
+    fn bare(id: &str, special: SpecialCraft) -> RecipeEntry {
+        RecipeEntry {
+            id: id.into(),
+            display_id: 0,
+            category: 0,
+            group: None,
+            display: Display::Shapeless {
+                ingredients: Vec::new(),
+                result: SlotDisp::Empty,
+                station: SlotDisp::Empty,
+            },
+            requirements: Vec::new(),
+            result: (0, 1),
+            placement: Placement::None,
+            notification: false,
+            special: Some(special),
+        }
+    }
+
+    #[test]
+    fn firework_star_fade_and_rocket_follow_vanilla() {
+        let colors = vec![(2, 11_743_532)];
+        let star = bare(
+            "minecraft:firework_star",
+            SpecialCraft::FireworkStar {
+                fuel: vec![1],
+                dye: vec![2],
+                trail: vec![5],
+                twinkle: vec![8],
+                shapes: vec![(4, vec![6])],
+                colors: colors.clone(),
+                result: 4,
+            },
+        );
+        let fade = bare(
+            "minecraft:firework_star_fade",
+            SpecialCraft::FireworkFade {
+                target: vec![4],
+                dye: vec![2],
+                colors: colors.clone(),
+                result: 4,
+            },
+        );
+        let rocket = bare(
+            "minecraft:firework_rocket",
+            SpecialCraft::FireworkRocket {
+                shell: vec![3],
+                fuel: vec![1],
+                star: vec![4],
+                result: 7,
+                count: 3,
+            },
+        );
+        let book = book(vec![star, fade, rocket]);
+        let (_, made) = book
+            .special_craft(&[Some(1), Some(2), Some(5), Some(6)], 2, &[])
+            .expect("звезда");
+        let FireworkProduct::Star(explosion) = made.firework.expect("взрыв") else {
+            panic!("не звезда");
+        };
+        assert_eq!(made.item, 4);
+        assert_eq!(explosion.shape, 4);
+        assert_eq!(explosion.colors, vec![11_743_532]);
+        assert!(explosion.trail);
+        assert!(!explosion.twinkle);
+        assert!(
+            book.special_craft(&[Some(1), Some(5), Some(5)], 2, &[])
+                .is_none()
+        );
+
+        let prior = components::Explosion {
+            shape: 2,
+            colors: vec![1],
+            fade: Vec::new(),
+            trail: false,
+            twinkle: true,
+        };
+        let grid = [Some(4), Some(2), None, None];
+        let bursts = [Some(prior.clone()), None, None, None];
+        let (_, faded) = book.special_craft(&grid, 2, &bursts).expect("затухание");
+        assert_eq!(faded.copy_from, Some(0));
+        let FireworkProduct::Star(explosion) = faded.firework.expect("взрыв") else {
+            panic!("не звезда");
+        };
+        assert_eq!(explosion.shape, 2);
+        assert_eq!(explosion.colors, vec![1]);
+        assert_eq!(explosion.fade, vec![11_743_532]);
+        assert!(explosion.twinkle);
+
+        let plain = components::Explosion {
+            shape: 0,
+            colors: vec![11_743_532],
+            fade: Vec::new(),
+            trail: false,
+            twinkle: false,
+        };
+        let rocket_grid = [Some(3), Some(1), Some(1), Some(4)];
+        let rocket_bursts = [None, None, None, Some(plain.clone())];
+        let (_, launched) = book
+            .special_craft(&rocket_grid, 2, &rocket_bursts)
+            .expect("ракета");
+        assert_eq!(launched.item, 7);
+        assert_eq!(launched.count, 3);
+        let FireworkProduct::Rocket(fireworks) = launched.firework.expect("полёт") else {
+            panic!("не ракета");
+        };
+        assert_eq!(fireworks.flight, 2);
+        assert_eq!(fireworks.explosions, vec![plain]);
+        assert!(
+            book.special_craft(&[Some(3), Some(1), Some(1), Some(1), Some(1)], 3, &[])
+                .is_none()
+        );
     }
 }

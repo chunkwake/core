@@ -225,6 +225,41 @@ pub fn merchant_offers(
 
 /// Патч компонентов стопки: добавленные (износ, чары, имя, описание), удалённых нет.
 /// Если патч пришёл с неизвестным компонентом, он пишется байт в байт.
+fn write_explosion(w: &mut Writer, ex: &crate::components::Explosion) {
+    w.var_int(i32::from(ex.shape))
+        .var_int(ex.colors.len() as i32);
+    for &color in &ex.colors {
+        w.i32(color);
+    }
+    w.var_int(ex.fade.len() as i32);
+    for &color in &ex.fade {
+        w.i32(color);
+    }
+    w.bool(ex.trail).bool(ex.twinkle);
+}
+
+fn read_explosion_colors(r: &mut Reader) -> Result<Vec<i32>> {
+    let n = r.var_int()?;
+    if !(0..=256).contains(&n) {
+        return Err(crate::ProtocolError::BadLength(n));
+    }
+    let mut colors = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        colors.push(r.i32()?);
+    }
+    Ok(colors)
+}
+
+fn read_explosion(r: &mut Reader) -> Result<crate::components::Explosion> {
+    Ok(crate::components::Explosion {
+        shape: r.var_int()?.clamp(0, 4) as u8,
+        colors: read_explosion_colors(r)?,
+        fade: read_explosion_colors(r)?,
+        trail: r.bool()?,
+        twinkle: r.bool()?,
+    })
+}
+
 fn write_patch(w: &mut Writer, s: &Stack) {
     use crate::components::{
         CHARGED_PROJECTILES_COMPONENT, CONTAINER_COMPONENT, CUSTOM_NAME_COMPONENT,
@@ -384,6 +419,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
             && id_of(&crate::components::OMINOUS_BOTTLE_AMPLIFIER_COMPONENT) >= 0,
         e.block_state.is_some() && id_of(&crate::components::BLOCK_STATE_COMPONENT) >= 0,
         !e.bees.is_empty() && id_of(&crate::components::BEES_COMPONENT) >= 0,
+        e.explosion.is_some() && id_of(&crate::components::FIREWORK_EXPLOSION_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -529,17 +565,12 @@ fn write_patch(w: &mut Writer, s: &Stack) {
             .var_int(fw.flight)
             .var_int(fw.explosions.len() as i32);
         for ex in &fw.explosions {
-            w.var_int(i32::from(ex.shape))
-                .var_int(ex.colors.len() as i32);
-            for &c in &ex.colors {
-                w.i32(c);
-            }
-            w.var_int(ex.fade.len() as i32);
-            for &c in &ex.fade {
-                w.i32(c);
-            }
-            w.bool(ex.trail).bool(ex.twinkle);
+            write_explosion(w, ex);
         }
+    }
+    if let (true, Some(ex)) = (parts[36], &e.explosion) {
+        w.var_int(id_of(&crate::components::FIREWORK_EXPLOSION_COMPONENT));
+        write_explosion(w, ex);
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
@@ -1061,6 +1092,19 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             }
         } else if id_of(&CONTAINER_COMPONENT) >= 0 && t == id_of(&CONTAINER_COMPONENT) {
             e.container = read_container_value(r, depth)?;
+        } else if t == id_of(&crate::components::FIREWORKS_COMPONENT) {
+            let flight = r.var_int()?;
+            let n = r.var_int()?;
+            if !(0..=256).contains(&n) {
+                return Err(crate::ProtocolError::BadLength(n));
+            }
+            let mut explosions = Vec::with_capacity(n as usize);
+            for _ in 0..n {
+                explosions.push(read_explosion(r)?);
+            }
+            e.fireworks = Some(crate::components::Fireworks { flight, explosions });
+        } else if t == id_of(&crate::components::FIREWORK_EXPLOSION_COMPONENT) {
+            e.explosion = Some(read_explosion(r)?);
         } else if t == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
@@ -1448,6 +1492,22 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
                 if let Ok(Some(st)) = read_stack_at(&mut body, 1) {
                     e.charged.push(st);
                 }
+            }
+        } else if kind == id_of(&crate::components::FIREWORKS_COMPONENT)
+            && let Ok(flight) = body.var_int()
+            && let Ok(n) = body.var_int()
+        {
+            let mut explosions = Vec::new();
+            for _ in 0..n.clamp(0, 256) {
+                let Ok(ex) = read_explosion(&mut body) else {
+                    break;
+                };
+                explosions.push(ex);
+            }
+            e.fireworks = Some(crate::components::Fireworks { flight, explosions });
+        } else if kind == id_of(&crate::components::FIREWORK_EXPLOSION_COMPONENT) {
+            if let Ok(ex) = read_explosion(&mut body) {
+                e.explosion = Some(ex);
             }
         } else if kind == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             if let Ok(cmd) = read_custom_model_data(&mut body) {
@@ -2057,6 +2117,44 @@ mod tests {
         let mut w = Writer::new();
         write_stack(&mut w, Some(rich));
         assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(rich));
+    }
+
+    #[test]
+    fn firework_explosion_roundtrips() {
+        use std::sync::atomic::Ordering;
+        crate::components::FIREWORK_EXPLOSION_COMPONENT.store(310, Ordering::Relaxed);
+        crate::components::FIREWORKS_COMPONENT.store(311, Ordering::Relaxed);
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                explosion: Some(crate::components::Explosion {
+                    shape: 2,
+                    colors: vec![11_743_532],
+                    fade: vec![1_973_019],
+                    trail: true,
+                    twinkle: false,
+                }),
+                fireworks: Some(crate::components::Fireworks {
+                    flight: 2,
+                    explosions: vec![crate::components::Explosion {
+                        shape: 2,
+                        colors: vec![11_743_532],
+                        fade: vec![1_973_019],
+                        trail: true,
+                        twinkle: false,
+                    }],
+                }),
+                ..Default::default()
+            }),
+            ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        let back = read_stack(&mut Reader::new(&w.buf)).unwrap().unwrap();
+        let got = crate::components::get(back.extra);
+        let want = crate::components::get(stack.extra);
+        assert_eq!(got.explosion, want.explosion, "explosion");
+        assert_eq!(got.fireworks, want.fireworks, "fireworks");
+        assert_eq!(back, stack);
     }
 
     #[test]

@@ -24895,7 +24895,20 @@ impl PlayPlan {
                 extra,
             });
         }
-        let (recipe_id, special) = self.survival.recipe_book.special_craft(&ids, size)?;
+        let explosions: Vec<Option<chunkwake_protocol::components::Explosion>> = grid
+            .iter()
+            .map(|slot| {
+                slot.and_then(|stack| {
+                    chunkwake_protocol::components::get(stack.extra)
+                        .explosion
+                        .clone()
+                })
+            })
+            .collect();
+        let (recipe_id, special) =
+            self.survival
+                .recipe_book
+                .special_craft(&ids, size, &explosions)?;
         if !self.craft_allowed(player, recipe_id) {
             return None;
         }
@@ -24937,6 +24950,14 @@ impl PlayPlan {
             let patch = crate::potions::contents_patch(&contents, self.survival.potion_component);
             let mut e = (*chunkwake_protocol::components::get(extra)).clone();
             e.raw = Some(patch);
+            extra = chunkwake_protocol::components::intern(e);
+        }
+        if let Some(product) = special.firework {
+            let mut e = (*chunkwake_protocol::components::get(extra)).clone();
+            match product {
+                recipe_book::FireworkProduct::Star(explosion) => e.explosion = Some(explosion),
+                recipe_book::FireworkProduct::Rocket(fireworks) => e.fireworks = Some(fireworks),
+            }
             extra = chunkwake_protocol::components::intern(e);
         }
         Some(Stack {

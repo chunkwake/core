@@ -1230,6 +1230,7 @@ fn survival_data(
         c::WRITABLE_BOOK_CONTENT_COMPONENT
             .store(component("minecraft:writable_book_content")?, order);
         c::FIREWORKS_COMPONENT.store(component("minecraft:fireworks")?, order);
+        c::FIREWORK_EXPLOSION_COMPONENT.store(component("minecraft:firework_explosion")?, order);
         c::MAP_ID_COMPONENT.store(component("minecraft:map_id")?, order);
         c::MAP_POST_PROCESSING_COMPONENT.store(component("minecraft:map_post_processing")?, order);
         c::ITEM_NAME_COMPONENT.store(component("minecraft:item_name")?, order);

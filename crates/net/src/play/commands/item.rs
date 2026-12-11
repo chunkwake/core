@@ -476,6 +476,29 @@ fn apply_one(
             extra.fireworks = Some(fireworks_of(map));
             true
         }
+        "firework_explosion" => {
+            let Some(map) = value.as_compound() else {
+                return false;
+            };
+            extra.explosion = Some(components::Explosion {
+                shape: map
+                    .get("shape")
+                    .and_then(Tag::as_str)
+                    .and_then(firework_shape)
+                    .unwrap_or(0),
+                colors: int_list(map.get("colors")),
+                fade: int_list(map.get("fade_colors")),
+                trail: map
+                    .get("has_trail")
+                    .and_then(snbt::number)
+                    .is_some_and(|n| n != 0.0),
+                twinkle: map
+                    .get("has_twinkle")
+                    .and_then(snbt::number)
+                    .is_some_and(|n| n != 0.0),
+            });
+            true
+        }
         "trim" => {
             let Some(map) = value.as_compound() else {
                 return false;

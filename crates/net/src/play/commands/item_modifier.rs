@@ -967,6 +967,7 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
             extra.potion_effects.clear();
         }
         "fireworks" => extra.fireworks = None,
+        "firework_explosion" => extra.explosion = None,
         "suspicious_stew_effects" => extra.suspicious.clear(),
         "map_id" => extra.map_id = None,
         "trim" => extra.trim = None,
