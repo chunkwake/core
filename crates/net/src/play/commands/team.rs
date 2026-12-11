@@ -46,7 +46,7 @@ impl Team {
 }
 
 /// Все команды мира, по имени.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Board {
     teams: BTreeMap<String, Team>,
 }
@@ -155,6 +155,30 @@ impl Board {
         team.friendly_fire
     }
 
+    /// `EntitySelector.pushableBy`: можно ли этим двоим толкать друг друга.
+    ///
+    /// Нет команды — правило `always`. `never` с любой стороны запрещает толчок.
+    /// `pushOwnTeam` не толкает союзников, `pushOtherTeams` не толкает чужих.
+    /// Две команды с `pushOwnTeam` всё равно толкают чужих: так считает ваниль.
+    pub(crate) fn can_push(&self, a: Option<&str>, b: Option<&str>) -> bool {
+        let rule = |name: Option<&str>| {
+            name.and_then(|n| self.of_member(n))
+                .map(|team| team.collision.as_str())
+                .unwrap_or("always")
+        };
+        let same = match (a, b) {
+            (Some(a), Some(b)) => self.allied(a, b),
+            _ => false,
+        };
+        let (rule_a, rule_b) = (rule(a), rule(b));
+        if rule_a == "never" || rule_b == "never" {
+            return false;
+        }
+        let own = rule_a == "pushOwnTeam" || rule_b == "pushOwnTeam";
+        let other = rule_a == "pushOtherTeams" || rule_b == "pushOtherTeams";
+        (!own || !same) && (!other || same)
+    }
+
     /// `Entity.isAlliedTo`: одна команда (разящий удар союзников не задевает).
     pub(crate) fn allied(&self, a: &str, b: &str) -> bool {
         match (self.of_member(a), self.of_member(b)) {
@@ -220,6 +244,11 @@ fn team_color_id(color: &str) -> i32 {
 }
 
 impl PlayPlan {
+    /// Снимок команд для тика толчков: лок не держится, пока толкаем сущности.
+    pub(crate) fn team_board(&self) -> Board {
+        self.teams.lock().unwrap().clone()
+    }
+
     /// Мост Bukkit `Team` → Rust: `teamapi <create|remove|set|join|leave> …`.
     pub(crate) fn team_api(&self, line: &str) -> String {
         let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -878,5 +907,46 @@ mod tests {
         let board = board("red", true, &["alice", "bob"]);
         assert!(board.can_harm("alice", "bob"));
         assert!(board.allied("alice", "bob"));
+    }
+
+    fn rule(board: &mut Board, team: &str, collision: &str) {
+        board.teams.get_mut(team).unwrap().collision = collision.into();
+    }
+
+    #[test]
+    fn collision_rule_matches_vanilla_pushable_by() {
+        let mut board = board("red", true, &["ada"]);
+        board
+            .teams
+            .insert("blue".into(), Team::new("blue", json!({"text": "blue"})));
+        board
+            .teams
+            .get_mut("blue")
+            .unwrap()
+            .members
+            .insert("bea".into());
+
+        assert!(board.can_push(Some("ada"), None));
+        assert!(board.can_push(None, None));
+
+        rule(&mut board, "red", "never");
+        assert!(!board.can_push(Some("ada"), None));
+        assert!(!board.can_push(Some("ada"), Some("bea")));
+
+        rule(&mut board, "red", "pushOwnTeam");
+        rule(&mut board, "blue", "always");
+        assert!(!board.can_push(Some("ada"), Some("ada")));
+        assert!(board.can_push(Some("ada"), Some("bea")));
+        assert!(board.can_push(Some("ada"), None));
+
+        rule(&mut board, "red", "pushOtherTeams");
+        assert!(board.can_push(Some("ada"), Some("ada")));
+        assert!(!board.can_push(Some("ada"), Some("bea")));
+        assert!(!board.can_push(Some("ada"), None));
+
+        rule(&mut board, "blue", "pushOwnTeam");
+        rule(&mut board, "red", "pushOwnTeam");
+        assert!(board.can_push(Some("ada"), Some("bea")));
+        assert!(!board.can_push(Some("ada"), Some("ada")));
     }
 }

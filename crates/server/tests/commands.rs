@@ -4777,6 +4777,48 @@ fn command_block_cart_tells_admins_only_when_the_rule_allows_it() {
 }
 
 #[test]
+fn team_collision_keeps_a_boat_from_pushing() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(61);
+    plan.present_player(ada, "Ada");
+    assert!(run(&plan, "team add red").contains("commands.team.add.success"));
+    assert!(run(&plan, "team join red Ada").contains("commands.team.join.success"));
+    assert!(
+        run(&plan, "team modify red collisionRule never")
+            .contains("commands.team.option.collisionRule.success")
+    );
+    let spawn = plan.spawn_point();
+    let (x, y, z) = (spawn[0] + 0.4, spawn[1], spawn[2]);
+    let summoned = run(&plan, &format!("summon minecraft:oak_boat {x} {y} {z}"));
+    assert!(summoned.contains("commands.summon.success"), "{summoned}");
+    let before = run(
+        &plan,
+        "data get entity @e[type=minecraft:oak_boat,limit=1] Pos",
+    );
+    for _ in 0..4 {
+        plan.tick_once();
+    }
+    let held = run(
+        &plan,
+        "data get entity @e[type=minecraft:oak_boat,limit=1] Pos",
+    );
+    assert_eq!(held, before, "never не даёт лодке толкнуть игрока");
+
+    assert!(
+        run(&plan, "team modify red collisionRule always")
+            .contains("commands.team.option.collisionRule.success")
+    );
+    for _ in 0..4 {
+        plan.tick_once();
+    }
+    let pushed = run(
+        &plan,
+        "data get entity @e[type=minecraft:oak_boat,limit=1] Pos",
+    );
+    assert_ne!(pushed, held, "always толкает лодку от игрока");
+}
+
+#[test]
 fn command_success_is_told_to_other_operators() {
     let plan = world!();
     let ada = chunkwake_net::Uuid::from_u128(11);

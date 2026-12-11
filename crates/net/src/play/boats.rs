@@ -60,9 +60,10 @@ pub(crate) struct Boat {
 
 /// Снимок игрока для толчков лодкой: `ServerPlayer.push` отправляет
 /// себе `set_entity_motion`, а сервер знает только позицию из пакетов.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct BoatPlayer {
     id: i32,
+    name: String,
     pos: [f64; 3],
     yaw: f32,
     spectator: bool,
@@ -1030,6 +1031,7 @@ impl PlayPlan {
                 || simulated.contains(&((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4))
         };
         let dim = tick_dim();
+        let rules = self.team_board();
         let players: FastMap<Uuid, BoatPlayer> = self
             .hub
             .players
@@ -1042,6 +1044,7 @@ impl PlayPlan {
                     p.entry.uuid,
                     BoatPlayer {
                         id: p.entity_id,
+                        name: p.entry.name.clone(),
                         pos: p.pos,
                         yaw: p.yaw,
                         spectator: p.entry.game_mode == 3,
@@ -1146,6 +1149,7 @@ impl PlayPlan {
                     self.boat_contacts(
                         b,
                         id,
+                        &rules,
                         &players,
                         &mut mobs,
                         &mut packets,
@@ -1174,7 +1178,9 @@ impl PlayPlan {
                     if (0..3).any(|k| la[k] >= hb[k] || lb[k] >= ha[k]) {
                         continue;
                     }
-                    if let [Some(a), Some(b)] = boats.get_disjoint_mut([&ia, &ib]) {
+                    if let [Some(a), Some(b)] = boats.get_disjoint_mut([&ia, &ib])
+                        && rules.can_push(Some(&a.kind), Some(&b.kind))
+                    {
                         push_boats(a, b);
                     }
                 }
@@ -1311,6 +1317,7 @@ impl PlayPlan {
         &self,
         b: &mut Boat,
         id: i32,
+        rules: &crate::play::commands::team::Board,
         players: &FastMap<Uuid, BoatPlayer>,
         mobs: &mut FastMap<i32, mobs::MobEntry>,
         packets: &mut Vec<(i32, Vec<u8>)>,
@@ -1357,12 +1364,17 @@ impl PlayPlan {
                 marks.push(e.mob.pos);
                 continue;
             }
-            self.push_mob(b, &mut e.mob);
+            if rules.can_push(Some(&b.kind), Some(e.mob.species.name())) {
+                self.push_mob(b, &mut e.mob);
+            }
         }
         // `Entity.push` для игроков: `ServerPlayer.push` шлёт импульс
         // самому игроку, наблюдателей и пассажиров этой лодки не толкаем.
         for (&uuid, p) in players {
             if p.spectator || b.riders.iter().any(|r| r.0 == uuid) {
+                continue;
+            }
+            if !rules.can_push(Some(&b.kind), Some(&p.name)) {
                 continue;
             }
             let mlo = [

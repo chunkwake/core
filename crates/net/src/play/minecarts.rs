@@ -1344,13 +1344,18 @@ impl PlayPlan {
                 || simulated.contains(&((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4))
         };
         // Игроки пешком: позиция, поворот (для водителя) и uuid.
+        let rules = self.team_board();
+        let mut names = std::collections::HashMap::new();
         let players: Vec<(Uuid, [f64; 3], f32)> = self
             .hub
             .players
             .lock()
             .unwrap()
             .values()
-            .map(|p| (p.entry.uuid, p.pos, p.yaw))
+            .map(|p| {
+                names.insert(p.entry.uuid, p.entry.name.clone());
+                (p.entry.uuid, p.pos, p.yaw)
+            })
             .collect();
         // `EntitySelector.pushableBy`: кого может подобрать движущаяся
         // вагонетка. Игроки, железные големы и другие вагонетки — нельзя.
@@ -1406,6 +1411,10 @@ impl PlayPlan {
                         && p[1] + 1.8 > lo[1]
                         && p[1] < hi[1];
                     if !overlap {
+                        continue;
+                    }
+                    if !rules.can_push(Some(e.variant_name()), names.get(&uuid).map(String::as_str))
+                    {
                         continue;
                     }
                     let (mut dx, mut dz) = (p[0] - e.cart.pos[0], p[2] - e.cart.pos[2]);
@@ -1524,7 +1533,9 @@ impl PlayPlan {
                     .map(|(o, _)| *o)
                     .collect();
                 for o in near {
-                    if let [Some(a), Some(b)] = carts.get_disjoint_mut([&id, &o]) {
+                    if let [Some(a), Some(b)] = carts.get_disjoint_mut([&id, &o])
+                        && rules.can_push(Some(a.variant_name()), Some(b.variant_name()))
+                    {
                         crate::minecart::push_pair(&mut a.cart, &mut b.cart);
                     }
                 }
