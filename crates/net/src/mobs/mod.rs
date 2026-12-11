@@ -5563,8 +5563,40 @@ pub fn axolotl_plays_dead(first: u8, second: u8, amount: f32, health: f32) -> bo
     first.is_multiple_of(3) && f32::from(second % 3) < amount && amount < health
 }
 
+/// `Enderman.hurtServer`: снаряд (`IS_PROJECTILE`) телепортирует без урона;
+/// урон от не-живого источника с шансом 9/10 тоже телепортирует, от живого —
+/// нет. `roll` — `RandomSource.nextInt(10)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndermanHit {
+    Deflect,
+    Teleport,
+    Plain,
+}
+
+pub fn enderman_hit(projectile: bool, has_attacker: bool, roll: u32) -> EndermanHit {
+    if projectile {
+        EndermanHit::Deflect
+    } else if !has_attacker && !roll.is_multiple_of(10) {
+        EndermanHit::Teleport
+    } else {
+        EndermanHit::Plain
+    }
+}
+
 pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> Option<bool> {
     if !m.alive() {
+        return None;
+    }
+    // `Enderman.hurtServer`: снаряд не ранит, а запускает телепорт.
+    let enderman = (m.species == Species::Enderman).then(|| {
+        enderman_hit(
+            src.projectile,
+            src.attacker.is_some(),
+            rand::random::<u32>() % 10,
+        )
+    });
+    if enderman == Some(EndermanHit::Deflect) {
+        m.enderman_teleport = true;
         return None;
     }
     // `Armadillo.hurtServer`: в шаре урон `(amount − 1) / 2`.
@@ -5614,7 +5646,7 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     };
     m.last_damage = amount;
     m.health = (m.health - dealt).max(0.0);
-    if m.species == Species::Enderman && dealt > 0.0 {
+    if enderman == Some(EndermanHit::Teleport) && dealt > 0.0 {
         m.enderman_teleport = true;
     }
     // `Shulker.hurtServer`: ниже половины здоровья 1/4 ударов переносит моба.
@@ -6540,6 +6572,36 @@ mod tests {
             hurt(&mut weak, 10.0, Source::at([0.0; 3], None), 0.0),
             Some(false)
         );
+    }
+
+    /// `Enderman.hurtServer`: снаряд не ранит и запускает телепорт, удар
+    /// живого существа ранит без телепорта.
+    #[test]
+    fn enderman_projectiles_teleport_and_melee_hurts() {
+        use EndermanHit::{Deflect, Plain, Teleport};
+        assert_eq!(enderman_hit(true, false, 0), Deflect);
+        assert_eq!(enderman_hit(true, true, 0), Deflect);
+        assert_eq!(enderman_hit(false, true, 0), Plain);
+        assert_eq!(enderman_hit(false, false, 0), Plain);
+        assert_eq!(enderman_hit(false, false, 1), Teleport);
+        assert_eq!(enderman_hit(false, false, 9), Teleport);
+
+        let mut m = Mob::new(Species::Enderman, [0.0; 3], 1);
+        let health = m.health;
+        assert_eq!(
+            hurt(&mut m, 5.0, Source::projectile([0.0; 3], Some(7)), 0.0),
+            None
+        );
+        assert_eq!(m.health, health);
+        assert!(m.enderman_teleport);
+
+        m.enderman_teleport = false;
+        assert_eq!(
+            hurt(&mut m, 5.0, Source::at([0.0; 3], Some(7)), 0.0),
+            Some(false)
+        );
+        assert_eq!(m.health, health - 5.0);
+        assert!(!m.enderman_teleport);
     }
 
     #[test]

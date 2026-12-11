@@ -7,7 +7,7 @@ use crate::mobs::{self as mb, Mob, Species};
 /// Группа спавна: вид, вес, минимум и максимум.
 type SpawnEntry = (Option<Species>, u32, u32, u32);
 /// Игрок для тика мобов: ноги, имена предметов в руках (основная и вторая), UUID.
-type Hands<'a> = ([f64; 3], [Option<&'a str>; 2], u128, bool, f32, f32);
+type Hands<'a> = ([f64; 3], [Option<&'a str>; 2], u128, bool, f32, f32, bool);
 /// Жители до тика мобов: точки и обидчики странствующих торговцев.
 type VillagerSnapshot = (Vec<(u128, [f64; 3])>, Vec<(u128, u128, i64)>);
 
@@ -1491,6 +1491,12 @@ impl PlayPlan {
                             l.slots[survival::OFFHAND].map(|s| self.item_name(s.item)),
                         ]
                     });
+                    // `LivingEntity.PLAYER_NOT_WEARING_DISGUISE_ITEM`:
+                    // тыква в слоте головы прячет игрока от эндермена.
+                    let pumpkin = l.is_some_and(|l| {
+                        l.slots[5]
+                            .is_some_and(|s| self.item_name(s.item) == "minecraft:carved_pumpkin")
+                    });
                     (
                         p.pos,
                         held,
@@ -1498,6 +1504,7 @@ impl PlayPlan {
                         swimming,
                         p.yaw,
                         p.pitch,
+                        pumpkin,
                     )
                 })
                 .collect()
@@ -1527,8 +1534,8 @@ impl PlayPlan {
                 sprinting: false,
             })
             .collect();
-        let lookers: Vec<(u128, [f64; 3], f32, f32)> =
-            hands.iter().map(|h| (h.2, h.0, h.4, h.5)).collect();
+        let lookers: Vec<(u128, [f64; 3], f32, f32, bool)> =
+            hands.iter().map(|h| (h.2, h.0, h.4, h.5, h.6)).collect();
         let peaceful = self.difficulty() == Difficulty::Peaceful;
         // `Raider.getCurrentRaid`: разбойники идущих рейдов не исчезают.
         let raiders: FastSet<u128> = self
@@ -2124,21 +2131,31 @@ impl PlayPlan {
                             }
                             if e.mob.enderman_teleport {
                                 e.mob.enderman_teleport = false;
+                                let from = e.mob.pos;
+                                let forbidden = self
+                                    .survival
+                                    .block_tags
+                                    .get("minecraft:enderman_does_not_teleport_to");
                                 let mut spot = None;
                                 for _ in 0..16 {
-                                    let x = e.mob.pos[0]
-                                        + (rand::random::<f64>() - rand::random::<f64>()) * 32.0;
+                                    let x = e.mob.pos[0] + (rand::random::<f64>() - 0.5) * 64.0;
                                     let y = e.mob.pos[1]
-                                        + (rand::random::<f64>() - rand::random::<f64>()) * 8.0;
-                                    let z = e.mob.pos[2]
-                                        + (rand::random::<f64>() - rand::random::<f64>()) * 32.0;
+                                        + f64::from((rand::random::<u32>() % 64) as i32 - 32);
+                                    let z = e.mob.pos[2] + (rand::random::<f64>() - 0.5) * 64.0;
                                     let p = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
                                     let air = |q: [i32; 3]| {
                                         w.block(q)
                                             .is_some_and(|s| self.state_name(s).ends_with(":air"))
                                     };
                                     let floor = [p[0], p[1] - 1, p[2]];
-                                    if air(p)
+                                    let banned = forbidden.is_some_and(|tag| {
+                                        [p, floor].into_iter().any(|q| {
+                                            w.block(q)
+                                                .is_some_and(|s| tag.contains(self.state_name(s)))
+                                        })
+                                    });
+                                    if !banned
+                                        && air(p)
                                         && air([p[0], p[1] + 1, p[2]])
                                         && air([p[0], p[1] + 2, p[2]])
                                         && w.block(floor)
@@ -2156,6 +2173,14 @@ impl PlayPlan {
                                     e.mob.pos = pos;
                                     e.mob.vel = [0.0; 3];
                                     e.mob.on_ground = true;
+                                    sounds.push((
+                                        "minecraft:entity.enderman.teleport".to_owned(),
+                                        from,
+                                        1.0,
+                                        false,
+                                        crate::sounds::HOSTILE,
+                                    ));
+                                    vibrations.push((from, "minecraft:teleport"));
                                 }
                             }
                             // `Shulker.teleportSomewhere`: 5 попыток в кубе
@@ -2228,7 +2253,10 @@ impl PlayPlan {
                                 && e.mob.target.is_none()
                             {
                                 let eye = [e.mob.pos[0], e.mob.pos[1] + 2.55, e.mob.pos[2]];
-                                for &(uuid, feet, yaw, pitch) in &lookers {
+                                for &(uuid, feet, yaw, pitch, pumpkin) in &lookers {
+                                    if pumpkin {
+                                        continue;
+                                    }
                                     let from = [feet[0], feet[1] + mb::PLAYER_EYE, feet[2]];
                                     let to = [eye[0] - from[0], eye[1] - from[1], eye[2] - from[2]];
                                     let distance =
@@ -2253,7 +2281,7 @@ impl PlayPlan {
                                     e.mob.pos[2],
                                 ];
                                 e.mob.creaking_observed =
-                                    lookers.iter().any(|&(_, feet, yaw, pitch)| {
+                                    lookers.iter().any(|&(_, feet, yaw, pitch, _)| {
                                         let from = [feet[0], feet[1] + mb::PLAYER_EYE, feet[2]];
                                         let to =
                                             [eye[0] - from[0], eye[1] - from[1], eye[2] - from[2]];
@@ -12976,6 +13004,28 @@ mod tests {
         assert!(
             done.fields(Species::Zombie, Some(converting))
                 .contains(&(18, play::Meta::Bool(false)))
+        );
+    }
+
+    /// `Enderman.DATA_CARRY_STATE`: блок уходит в метаданные 16 как
+    /// `OptBlockState`, при сбросе — `None`.
+    #[test]
+    fn enderman_carry_state_metadata_is_synced() {
+        let mut m = Mob::new(Species::Enderman, [0.5, 64.0, 0.5], 1);
+        let idle = MobMeta::of(&m);
+        m.carried_block = Some(7);
+        let carrying = MobMeta::of(&m);
+        assert_eq!(carrying.carried_block, Some(7));
+        assert!(
+            carrying
+                .fields(Species::Enderman, Some(idle))
+                .contains(&(16, play::Meta::OptBlockState(Some(7))))
+        );
+        m.carried_block = None;
+        assert!(
+            MobMeta::of(&m)
+                .fields(Species::Enderman, Some(carrying))
+                .contains(&(16, play::Meta::OptBlockState(None)))
         );
     }
 
