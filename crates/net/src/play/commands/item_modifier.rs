@@ -980,6 +980,7 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
             extra.bundle.clear();
             extra.bundle_selected = -1;
         }
+        "recipes" => extra.recipes.clear(),
         "written_book_content" => {
             if extra.book.as_ref().is_some_and(|book| book.written) {
                 extra.book = None;

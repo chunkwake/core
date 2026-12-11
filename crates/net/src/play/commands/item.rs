@@ -573,6 +573,23 @@ fn apply_one(
             extra.bundle_selected = -1;
             true
         }
+        "recipes" => {
+            let Some(list) = value.as_list() else {
+                return false;
+            };
+            if list.len() > 256 {
+                return false;
+            }
+            let mut recipes = Vec::new();
+            for entry in list {
+                let Some(id) = entry.as_str().filter(|id| !id.is_empty()) else {
+                    return false;
+                };
+                recipes.push(components::recipe_id(id));
+            }
+            extra.recipes = recipes;
+            true
+        }
         "written_book_content" | "writable_book_content" => {
             let Some(map) = value.as_compound() else {
                 return false;
@@ -1050,6 +1067,34 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("bundle_contents")
+        );
+    }
+
+    #[test]
+    fn knowledge_book_recipes_parse() {
+        let ids = HashMap::from([("minecraft:knowledge_book".into(), 1)]);
+        let book = parse_item(
+            r#"minecraft:knowledge_book[recipes=["oak_planks","minecraft:stick"]]"#,
+            &ids,
+        )
+        .unwrap();
+        assert_eq!(
+            components::get(book.extra).recipes,
+            vec![
+                "minecraft:oak_planks".to_owned(),
+                "minecraft:stick".to_owned()
+            ]
+        );
+        let empty = parse_item(r#"minecraft:knowledge_book[recipes=[]]"#, &ids).unwrap();
+        assert!(components::get(empty.extra).recipes.is_empty());
+        let bad = parse_item(r#"minecraft:knowledge_book[recipes=[1]]"#, &ids).unwrap();
+        assert!(components::get(bad.extra).recipes.is_empty());
+        assert!(
+            components::get(bad.extra)
+                .rest
+                .as_deref()
+                .unwrap()
+                .contains("recipes")
         );
     }
 

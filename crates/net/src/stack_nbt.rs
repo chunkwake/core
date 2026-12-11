@@ -347,6 +347,10 @@ pub fn named_nbt(
             .collect();
         comps.insert("minecraft:bundle_contents".into(), Tag::List(list));
     }
+    if !e.recipes.is_empty() {
+        let list = e.recipes.iter().map(|id| Tag::String(id.clone())).collect();
+        comps.insert("minecraft:recipes".into(), Tag::List(list));
+    }
     if !e.container.is_empty() {
         let list = e
             .container
@@ -743,6 +747,19 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
             if ok {
                 e.bundle = items;
                 e.bundle_selected = -1;
+            }
+        }
+        if let Some(list) = m.get("minecraft:recipes").and_then(Tag::as_list) {
+            if list.len() <= 256
+                && list
+                    .iter()
+                    .all(|entry| entry.as_str().is_some_and(|id| !id.is_empty()))
+            {
+                e.recipes = list
+                    .iter()
+                    .filter_map(Tag::as_str)
+                    .map(components::recipe_id)
+                    .collect();
             }
         }
         if let Some(list) = m.get("minecraft:container").and_then(Tag::as_list) {
@@ -1224,6 +1241,12 @@ pub fn to_line(s: Stack, name: &str) -> String {
         );
         j.insert("bundle_selected".into(), Value::from(e.bundle_selected));
     }
+    if !e.recipes.is_empty() {
+        j.insert(
+            "recipes".into(),
+            Value::Array(e.recipes.iter().cloned().map(Value::from).collect()),
+        );
+    }
     if let Some(raw) = &e.raw {
         j.insert(
             "raw".into(),
@@ -1531,6 +1554,14 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
                 .get("bundle_selected")
                 .and_then(Value::as_i64)
                 .unwrap_or(-1) as i32;
+        }
+        if let Some(Value::Array(list)) = j.get("recipes") {
+            e.recipes = list
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(components::recipe_id)
+                .collect();
         }
         e.book = j.get("book").and_then(book_from_json);
         if let Some(book) = &e.book {
@@ -2652,6 +2683,23 @@ mod tests {
     }
 
     #[test]
+    fn knowledge_book_recipes_survive_nbt() {
+        let names = |id: i32| (id == 1).then(|| "minecraft:knowledge_book".to_owned());
+        let ids = |name: &str| (name == "minecraft:knowledge_book").then_some(1);
+        let stack = Stack {
+            extra: components::intern(Extra {
+                recipes: vec!["minecraft:oak_planks".into(), "minecraft:stick".into()],
+                ..Default::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let nbt = named_nbt(stack, "minecraft:knowledge_book", &names).unwrap();
+        assert_eq!(from_nbt(&nbt, ids), Some(stack));
+        let line = to_line(stack, "minecraft:knowledge_book");
+        assert_eq!(from_line(&line, ids).unwrap(), stack);
+    }
+
+    #[test]
     fn round_trip_with_components() {
         components::set_enchantments(vec![
             "minecraft:efficiency".into(),
@@ -2716,6 +2764,7 @@ mod tests {
             sign_back: None,
             bundle: Vec::new(),
             bundle_selected: 0,
+            recipes: Vec::new(),
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([

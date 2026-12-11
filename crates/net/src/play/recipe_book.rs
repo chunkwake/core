@@ -2280,6 +2280,12 @@ pub fn place_ghost(id: i32, container: i32, entry: &RecipeEntry) -> Vec<u8> {
     w.buf
 }
 
+/// `KnowledgeBookItem.use`: пустой список и любой неизвестный id не выдают ничего.
+/// Книга к этому моменту уже потрачена.
+pub fn knowledge_book_grants(ids: &[String], exists: impl Fn(&str) -> bool) -> bool {
+    !ids.is_empty() && ids.iter().all(|id| exists(id))
+}
+
 impl PlayPlan {
     fn recipe_book(&self) -> &RecipeBookData {
         &self.survival.recipe_book
@@ -2345,6 +2351,15 @@ impl PlayPlan {
 
     pub(crate) fn forget_recipe_book(&self, uuid: Uuid) {
         self.recipe_books.lock().unwrap().remove(&uuid);
+    }
+
+    /// Книга знаний: выдать список, только если каждый id есть в книге рецептов.
+    pub(crate) fn grant_knowledge_book(&self, uuid: Uuid, ids: &[String]) -> bool {
+        if !knowledge_book_grants(ids, |id| !self.recipe_book().entries_for(id).is_empty()) {
+            return false;
+        }
+        self.recipe_give(uuid, ids);
+        true
     }
 
     /// `/recipe give`: выдать рецепты и отправить `recipe_book_add`.
@@ -2956,5 +2971,23 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn knowledge_book_recipes_grant_only_when_every_id_exists() {
+        let known = |id: &str| id == "minecraft:oak_planks" || id == "minecraft:stick";
+        assert!(!super::knowledge_book_grants(&[], known));
+        assert!(super::knowledge_book_grants(
+            &["minecraft:oak_planks".into()],
+            known
+        ));
+        assert!(super::knowledge_book_grants(
+            &["minecraft:oak_planks".into(), "minecraft:stick".into()],
+            known
+        ));
+        assert!(!super::knowledge_book_grants(
+            &["minecraft:oak_planks".into(), "minecraft:missing".into()],
+            known
+        ));
     }
 }

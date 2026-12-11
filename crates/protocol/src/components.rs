@@ -176,6 +176,8 @@ pub struct Extra {
     /// (`-1` — ничего): в сеть и в JSON он не пишется.
     pub bundle: Vec<Stack>,
     pub bundle_selected: i32,
+    /// `minecraft:recipes`: id рецептов на книге знаний. Пустой список — компонента нет.
+    pub recipes: Vec<String>,
 }
 
 /// Пчела внутри улья (`Bees.Bee`): данные сущности и сколько она уже сидит.
@@ -343,6 +345,7 @@ impl Extra {
             && self.sign_front.is_none()
             && self.sign_back.is_none()
             && self.bundle.is_empty()
+            && self.recipes.is_empty()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {
@@ -436,6 +439,17 @@ pub static SIGN_TEXT_FRONT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static SIGN_TEXT_BACK_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:bundle_contents`.
 pub static BUNDLE_CONTENTS_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+/// `minecraft:recipes`: список рецептов на книге знаний.
+pub static RECIPES_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+
+/// Id рецепта с пространством имён. Без двоеточия — `minecraft:`.
+pub fn recipe_id(id: &str) -> String {
+    if id.contains(':') {
+        id.to_owned()
+    } else {
+        format!("minecraft:{id}")
+    }
+}
 pub static MAP_ID_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static MAP_POST_PROCESSING_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:item_name`, `item_model`, `tooltip_style`, `hide_tooltip`,

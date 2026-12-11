@@ -21761,6 +21761,38 @@ impl PlayPlan {
                             && login.spawn.game_mode != 3
                             && let Some(slot) = Self::hand_index(&state.inv, hand)
                             && let Some(held) = state.inv.slots[slot]
+                            && self.item_name(held.item) == "minecraft:knowledge_book"
+                        {
+                            // `KnowledgeBookItem.use`: сначала `consume`, потом
+                            // разбор списка. Пустой или битый список рецептов
+                            // не открывает, но книга уже потрачена.
+                            eating = None;
+                            drinking = None;
+                            drawing = None;
+                            bundle_use = None;
+                            let recipes =
+                                chunkwake_protocol::components::get(held.extra).recipes.clone();
+                            if login.spawn.game_mode != 1 {
+                                state.inv.slots[slot] = (held.count > 1).then_some(Stack {
+                                    count: held.count - 1,
+                                    ..held
+                                });
+                            }
+                            if !self.grant_knowledge_book(uuid, &recipes) && !recipes.is_empty() {
+                                tracing::warn!("Invalid recipe: {}", recipes.join(", "));
+                            }
+                            self.send_slots(conn, &mut state.inv, &[slot]).await?;
+                            conn.send(&play::block_changed_ack(
+                                ids.block_changed_ack,
+                                sequence,
+                            ))
+                            .await?;
+                            continue;
+                        }
+                        if !state.vitals.dead
+                            && login.spawn.game_mode != 3
+                            && let Some(slot) = Self::hand_index(&state.inv, hand)
+                            && let Some(held) = state.inv.slots[slot]
                             && self.bundle_item(held.item)
                         {
                             eating = None;

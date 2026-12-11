@@ -480,6 +480,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.sign_front.is_some() && id_of(&crate::components::SIGN_TEXT_FRONT_COMPONENT) >= 0,
         e.sign_back.is_some() && id_of(&crate::components::SIGN_TEXT_BACK_COMPONENT) >= 0,
         !e.bundle.is_empty() && id_of(&crate::components::BUNDLE_CONTENTS_COMPONENT) >= 0,
+        !e.recipes.is_empty() && id_of(&crate::components::RECIPES_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -643,6 +644,10 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     if parts[39] {
         w.var_int(id_of(&crate::components::BUNDLE_CONTENTS_COMPONENT));
         write_bundle_contents(w, &e.bundle);
+    }
+    if parts[40] {
+        w.var_int(id_of(&crate::components::RECIPES_COMPONENT));
+        write_recipe_list(w, &e.recipes);
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
@@ -872,6 +877,27 @@ fn write_bundle_contents(w: &mut Writer, items: &[Stack]) {
     for stack in items.iter().take(n) {
         write_stack_template(w, stack);
     }
+}
+
+/// `minecraft:recipes`: длина и идентификаторы рецептов.
+fn write_recipe_list(w: &mut Writer, recipes: &[String]) {
+    let n = recipes.len().min(256);
+    w.var_int(n as i32);
+    for id in recipes.iter().take(n) {
+        w.string(id);
+    }
+}
+
+fn read_recipe_list(r: &mut Reader) -> Result<Vec<String>> {
+    let n = r.var_int()?;
+    if !(0..=256).contains(&n) {
+        return Err(crate::ProtocolError::BadLength(n));
+    }
+    let mut out = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        out.push(r.string(32767)?.to_owned());
+    }
+    Ok(out)
 }
 
 fn read_bundle_contents(r: &mut Reader, depth: u8) -> Result<Vec<Stack>> {
@@ -1209,6 +1235,10 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
         {
             e.bundle = read_bundle_contents(r, depth)?;
             e.bundle_selected = -1;
+        } else if id_of(&crate::components::RECIPES_COMPONENT) >= 0
+            && t == id_of(&crate::components::RECIPES_COMPONENT)
+        {
+            e.recipes = read_recipe_list(r)?;
         } else if t == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
@@ -1625,6 +1655,10 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
             if let Ok(items) = read_bundle_contents(&mut body, 1) {
                 e.bundle = items;
                 e.bundle_selected = -1;
+            }
+        } else if kind == id_of(&crate::components::RECIPES_COMPONENT) {
+            if let Ok(recipes) = read_recipe_list(&mut body) {
+                e.recipes = recipes;
             }
         } else if kind == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             if let Ok(cmd) = read_custom_model_data(&mut body) {
@@ -2344,6 +2378,31 @@ mod tests {
         assert_eq!(got.bundle[1].item, 11);
         // Кодек — только список: выбранный индекс клиенту не уходит.
         assert_eq!(got.bundle_selected, -1);
+    }
+
+    #[test]
+    fn knowledge_book_recipes_roundtrip() {
+        use std::sync::atomic::Ordering;
+        crate::components::RECIPES_COMPONENT.store(68, Ordering::Relaxed);
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                recipes: vec!["minecraft:oak_planks".into(), "minecraft:stick".into()],
+                ..Default::default()
+            }),
+            ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        let back = read_stack(&mut Reader::new(&w.buf)).unwrap().unwrap();
+        let got = crate::components::get(back.extra);
+        assert_eq!(
+            got.recipes,
+            vec![
+                "minecraft:oak_planks".to_owned(),
+                "minecraft:stick".to_owned()
+            ]
+        );
+        assert_eq!(back, stack);
     }
 
     #[test]
