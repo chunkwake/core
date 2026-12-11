@@ -31,6 +31,17 @@ fn spider_jockey(roll: u32) -> bool {
     roll.is_multiple_of(100)
 }
 
+/// `Zombie.hurtServer`: смещение подкрепления — 7..40 блоков со знаком
+/// `nextInt(-1, 1)`.
+fn reinforcement_offset(roll: u32, sign: u32) -> i32 {
+    (7 + (roll % 34) as i32) * ((sign % 3) as i32 - 1)
+}
+
+/// `reinforcement_caller_charge`/`reinforcement_callee_charge`: −0.05.
+fn reinforcement_chance_after_spawn(chance: f64) -> f64 {
+    (chance - 0.05).max(0.0)
+}
+
 /// `Mob.burnUndead`: шлем в слоте головы теряет `wear` прочности.
 /// `None` — шлема нет или он не дамагабельный; `Some(broken)` — износ прошёл.
 fn wear_sun_helmet(m: &mut Mob, wear: i32, max: i32) -> Option<bool> {
@@ -8229,6 +8240,9 @@ impl PlayPlan {
                 Out::LlamaSpit { target } => self.mob_llama_spit(id, Uuid::from_u128(target)),
                 Out::LlamaJoinCaravan { head } => self.llama_join_caravan(id, head),
                 Out::LlamaLeaveCaravan { head } => self.llama_leave_caravan(id, head),
+                Out::Reinforce { attacker } => {
+                    self.zombie_reinforcements(id, Uuid::from_u128(attacker))
+                }
                 // `LongDistancePatrolGoal.tick`: спутники лидера в 16 блоках
                 // (`getBoundingBox().inflate(16)`) получают его точку пути.
                 Out::PatrolTarget(to) => self.share_patrol_target(id, to),
@@ -11414,6 +11428,66 @@ impl PlayPlan {
         }
     }
 
+    /// `Zombie.hurtServer`: на сложной сложности зовёт одно подкрепление
+    /// в 7..40 блоках, не ближе 7 блоков к игроку.
+    fn zombie_reinforcements(&self, id: i32, attacker: Uuid) {
+        if self.difficulty() != Difficulty::Hard || !self.vars.flag("spawn_monsters") {
+            return;
+        }
+        let Some((species, base, caller_chance)) =
+            self.sim().mobs.lock().unwrap().get(&id).map(|e| {
+                (
+                    e.mob.species,
+                    e.mob.pos.map(|v| v.floor() as i32),
+                    e.mob.reinforcement_chance,
+                )
+            })
+        else {
+            return;
+        };
+        let mut spawned = false;
+        for _ in 0..50 {
+            let pos = [
+                base[0] + reinforcement_offset(rand::random(), rand::random()),
+                base[1] + reinforcement_offset(rand::random(), rand::random()),
+                base[2] + reinforcement_offset(rand::random(), rand::random()),
+            ];
+            if !self.spawner_fits(species, pos) {
+                continue;
+            }
+            let origin = [
+                f64::from(pos[0]) + 0.5,
+                f64::from(pos[1]),
+                f64::from(pos[2]) + 0.5,
+            ];
+            let near_player = self.hub.players.lock().unwrap().values().any(|p| {
+                let d = [
+                    p.pos[0] - origin[0],
+                    p.pos[1] - origin[1],
+                    p.pos[2] - origin[2],
+                ];
+                d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 49.0
+            });
+            if near_player {
+                continue;
+            }
+            let Some(_) =
+                self.spawn_mob_with(species, origin, 0.0, false, Some("REINFORCEMENT"), |m| {
+                    m.target = Some(attacker.as_u128());
+                    m.reinforcement_chance =
+                        reinforcement_chance_after_spawn(m.reinforcement_chance);
+                })
+            else {
+                continue;
+            };
+            spawned = true;
+            break;
+        }
+        if spawned && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+            e.mob.reinforcement_chance = reinforcement_chance_after_spawn(caller_chance);
+        }
+    }
+
     /// `Llama.leaveCaravan`: снять связи, если хвост всё ещё указывает на ламу.
     fn llama_leave_caravan(&self, id: i32, head: i32) {
         let mut mobs = self.sim().mobs.lock().unwrap();
@@ -12605,6 +12679,16 @@ fn statue_facing(yaw: f32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zombie_reinforcement_offsets_and_chance() {
+        assert_eq!(reinforcement_offset(0, 0), -7);
+        assert_eq!(reinforcement_offset(0, 1), 0);
+        assert_eq!(reinforcement_offset(0, 2), 7);
+        assert_eq!(reinforcement_offset(33, 2), 40);
+        assert!((reinforcement_chance_after_spawn(0.07) - 0.02).abs() < 1e-9);
+        assert_eq!(reinforcement_chance_after_spawn(0.0), 0.0);
+    }
 
     #[test]
     fn spider_jockey_rolls_one_in_a_hundred() {

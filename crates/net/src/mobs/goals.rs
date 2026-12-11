@@ -60,6 +60,8 @@ pub enum Out {
     LlamaJoinCaravan { head: i32 },
     /// `Llama.leaveCaravan`: снять хвост у головы.
     LlamaLeaveCaravan { head: i32 },
+    /// `Zombie.hurtServer`: зомби зовёт подкрепление на сложной сложности.
+    Reinforce { attacker: u128 },
     /// `LongDistancePatrolGoal.tick`: лидер передал спутникам точку пути.
     PatrolTarget([i32; 3]),
     /// `BlazeAttackGoal`: малый огненный шар в цель.

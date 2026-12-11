@@ -2545,6 +2545,8 @@ pub struct Mob {
     /// счётчики под именами `FreezingTime`/`StrayConversionTime`.
     pub husk_water_time: i32,
     pub husk_conversion_time: i32,
+    /// `Attributes.SPAWN_REINFORCEMENTS_CHANCE` зомби (0..0.1 на спавне).
+    pub reinforcement_chance: f64,
     /// `isEyeInFluid(WATER)` и `isInPowderSnow` этого тика (беда для трекера).
     pub eye_in_water: bool,
     pub in_powder_snow: bool,
@@ -2878,6 +2880,15 @@ impl Mob {
             silverfish_wake_ready: false,
             husk_water_time: 0,
             husk_conversion_time: -1,
+            // `Zombie.randomizeReinforcementsChance`: `nextDouble() * 0.1`.
+            reinforcement_chance: if matches!(
+                species,
+                Species::Zombie | Species::Husk | Species::Drowned | Species::ZombieVillager
+            ) {
+                rand::random::<f64>() * 0.1
+            } else {
+                0.0
+            },
             eye_in_water: false,
             in_powder_snow: false,
             creaking_observed: false,
@@ -5532,6 +5543,17 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     m.last_damage_source = Some((m.tick_count, src.from.is_some()));
     if let Some(a) = src.attacker {
         m.last_hurt_by = Some((a, m.tick_count));
+        // `Zombie.hurtServer`: на сложной сложности зомби может позвать
+        // подкрепление; саму проверку уровня делает обработчик `Out`.
+        if dealt > 0.0
+            && matches!(
+                m.species,
+                Species::Zombie | Species::Husk | Species::Drowned | Species::ZombieVillager
+            )
+            && rand::random::<f64>() < m.reinforcement_chance
+        {
+            m.out.push(Out::Reinforce { attacker: a });
+        }
     }
     if let Some(from) = src.from {
         knockback(m, knockback_power, from[0] - m.pos[0], from[2] - m.pos[2]);
