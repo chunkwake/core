@@ -122,8 +122,8 @@ pub struct Arrow {
     pub flight_steps: i32,
     /// Ось текущего движения `ShulkerBullet` (0 X, 1 Y, 2 Z).
     pub move_axis: u8,
-    /// `tipped_arrow` моба: эффект при попадании `(id, тики)`.
-    pub arrow_effect: Option<(i32, i32)>,
+    /// `tipped_arrow` моба: эффект при попадании `(id, amplifier, тики)`.
+    pub arrow_effect: Option<(i32, i32, i32)>,
 }
 
 impl Arrow {
@@ -728,6 +728,14 @@ mod tests {
             ),
             vec![Hit::Block(None, 3.0)]
         );
+    }
+
+    /// `tipped_arrow` хранит эффект с амплификатором: `(id, amplifier, тики)`.
+    #[test]
+    fn tipped_arrow_effect_carries_amplifier() {
+        let mut arrow = Arrow::flight([0.0; 3], [0.0; 3], false);
+        arrow.arrow_effect = Some((7, 2, 200));
+        assert_eq!(arrow.arrow_effect, Some((7, 2, 200)));
     }
 
     #[test]

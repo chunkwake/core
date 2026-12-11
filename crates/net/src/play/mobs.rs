@@ -11570,7 +11570,7 @@ impl PlayPlan {
         };
         if let Some((name, duration)) = tipped {
             if let Some(effect) = self.survival.effects.get(name).copied() {
-                arrow.arrow_effect = Some((effect, duration));
+                arrow.arrow_effect = Some((effect, 0, duration));
             }
             arrow.entity = Some("minecraft:tipped_arrow");
         }

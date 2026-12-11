@@ -11582,7 +11582,8 @@ impl PlayPlan {
         let mut frame_hits: Vec<i32> = Vec::new();
         let mut hurt = Vec::new();
         // `tipped_arrow` моба: эффект после прошедшего урона.
-        let mut arrow_effects: Vec<(Uuid, (i32, i32), i32)> = Vec::new();
+        let mut arrow_effects: Vec<(Uuid, (i32, i32, i32), i32)> = Vec::new();
+        let mut mob_arrow_effects: Vec<(i32, (i32, i32, i32), i32)> = Vec::new();
         let mut hurt_mobs = Vec::new();
         // Вернувшиеся трезубцы: позиция для клиента и предмет для дропа.
         let mut trident_syncs: Vec<(i32, [f64; 3], [f64; 3])> = Vec::new();
@@ -11892,6 +11893,9 @@ impl PlayPlan {
                                     a.killed,
                                     a.killed_n,
                                 ));
+                                if let Some(effect) = a.arrow_effect {
+                                    mob_arrow_effects.push((mob_targets[k].3, effect, id));
+                                }
                                 if a.stopped {
                                     gone.push(id);
                                 }
@@ -11944,6 +11948,7 @@ impl PlayPlan {
                 hurt.retain(|h| !ids.contains(&h.6));
                 hurt_mobs.retain(|h| !ids.contains(&h.7));
                 arrow_effects.retain(|e| !ids.contains(&e.2));
+                mob_arrow_effects.retain(|e| !ids.contains(&e.2));
                 broken.retain(|b| !ids.contains(&b.0));
                 impacts.retain(|i| !ids.contains(&i.5));
                 special_hits.retain(|s| !ids.contains(&s.4));
@@ -12214,11 +12219,11 @@ impl PlayPlan {
                 }
             }
         }
-        for (uuid, (effect, duration), _) in arrow_effects {
+        for (uuid, (effect, amplifier, duration), _) in arrow_effects {
             let _ = self.push_control(
                 uuid,
                 Control::Effect {
-                    effect: survival::Effect::plain(effect, 0, duration),
+                    effect: survival::Effect::plain(effect, amplifier as u8, duration),
                     force: false,
                     command: false,
                 },
@@ -12341,6 +12346,18 @@ impl PlayPlan {
                 }
             }
             drop(mobs);
+            for (id, (effect, amplifier, duration), _) in mob_arrow_effects {
+                let Some(name) = self.effect_name(effect) else {
+                    continue;
+                };
+                let instant = survival::instant_effect(name, amplifier as u8);
+                self.mob_potion_effect(
+                    id,
+                    survival::Effect::plain(effect, amplifier as u8, duration),
+                    instant,
+                    1.0,
+                );
+            }
             for (owner, victim, direct, damage_type) in hurt_advancements {
                 self.advancement_player_hurt_entity(owner, victim, direct, damage_type);
             }
