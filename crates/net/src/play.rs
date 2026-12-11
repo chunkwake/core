@@ -84,6 +84,7 @@ pub trait PluginHooks: Send + Sync {
 struct Ids {
     login: i32,
     game_event: i32,
+    game_rule_values: i32,
     set_chunk_cache_center: i32,
     set_chunk_cache_radius: i32,
     set_default_spawn_position: i32,
@@ -4327,6 +4328,7 @@ impl PlayPlan {
             ids: Ids {
                 login: cb("login")?,
                 game_event: cb("game_event")?,
+                game_rule_values: cb("game_rule_values")?,
                 set_chunk_cache_center: cb("set_chunk_cache_center")?,
                 set_chunk_cache_radius: cb("set_chunk_cache_radius")?,
                 set_default_spawn_position: cb("set_default_spawn_position")?,
@@ -8112,11 +8114,14 @@ impl PlayPlan {
             }
         }
         self.tick_weather_levels();
-        let _ = self
-            .day_time
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |d| {
-                Some((d + 1).rem_euclid(24_000))
-            });
+        // `advance_time` выключено: солнце стоит. Игровое время всё равно идёт.
+        if self.vars.flag("advance_time") {
+            let _ = self
+                .day_time
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |d| {
+                    Some((d + 1).rem_euclid(24_000))
+                });
+        }
         if now % 20 == 0 {
             self.broadcast_time();
         }
@@ -8184,15 +8189,87 @@ impl PlayPlan {
     }
 
     fn broadcast_time(&self) {
+        // Скорость 0: клиент не докручивает солнце между пакетами.
+        let ticking = self.vars.flag("advance_time");
         self.hub.send(
             None,
             play::set_time(
                 self.ids.set_time,
                 self.game_time.load(Ordering::Relaxed),
                 self.day_time.load(Ordering::Relaxed),
-                true,
+                ticking,
             ),
         );
+    }
+
+    /// `MinecraftServer.onGameRuleChanged`: пять правил клиент слышит сам.
+    fn on_gamerule_changed(&self, name: &str) {
+        match name {
+            "immediate_respawn" => {
+                let param = if self.vars.flag("immediate_respawn") {
+                    1.0
+                } else {
+                    0.0
+                };
+                self.hub.send(
+                    None,
+                    play::game_event(self.ids.game_event, game_event::IMMEDIATE_RESPAWN, param),
+                );
+            }
+            "limited_crafting" => {
+                let param = if self.vars.flag("limited_crafting") {
+                    1.0
+                } else {
+                    0.0
+                };
+                self.hub.send(
+                    None,
+                    play::game_event(self.ids.game_event, game_event::LIMITED_CRAFTING, param),
+                );
+            }
+            "reduced_debug_info" => self.push_reduced_debug(self.vars.flag("reduced_debug_info")),
+            "advance_time" => self.broadcast_time(),
+            "locator_bar" => self.sync_locator_bar(self.vars.flag("locator_bar")),
+            _ => {}
+        }
+    }
+
+    /// Каждому игроку — событие сущности о его собственном F3.
+    fn push_reduced_debug(&self, reduced: bool) {
+        let event = if reduced {
+            chunkwake_protocol::inventory::ENTITY_EVENT_REDUCE_DEBUG
+        } else {
+            chunkwake_protocol::inventory::ENTITY_EVENT_FULL_DEBUG
+        };
+        let players: Vec<(Uuid, i32)> = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(uuid, player)| (*uuid, player.entity_id))
+            .collect();
+        for (uuid, entity) in players {
+            self.send_to(
+                uuid,
+                chunkwake_protocol::inventory::entity_event(self.ids.entity_event, entity, event),
+            );
+        }
+    }
+
+    /// `sendGameRuleValues`: все правила строками, как в редакторе.
+    fn game_rule_values_packet(&self) -> Vec<u8> {
+        let mut rules = self.gamerules();
+        rules.sort_by(|a, b| a.0.cmp(&b.0));
+        let pairs: Vec<(String, String)> = rules
+            .into_iter()
+            .map(|(name, value)| (name, value.render()))
+            .collect();
+        let borrowed: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        play::game_rule_values(self.ids.game_rule_values, &borrowed)
     }
 
     /// Дерево команд для клиента по уровню прав: встроенные и команды плагинов.
@@ -18180,6 +18257,10 @@ impl PlayPlan {
         let ids = self.ids;
         let uuid = me.entry.uuid;
         let mut login = self.login.clone();
+        // Три правила вшиты в `login` и больше этим пакетом не едут.
+        login.reduced_debug_info = self.vars.flag("reduced_debug_info");
+        login.show_death_screen = !self.vars.flag("immediate_respawn");
+        login.limited_crafting = self.vars.flag("limited_crafting");
         // Вход сразу в измерение сохранения.
         login.spawn = self.dimension_spawn(self.active_dim(), &login);
         login.entity_id = me.entity_id;
@@ -18214,7 +18295,7 @@ impl PlayPlan {
             ids.set_time,
             self.game_time.load(Ordering::Relaxed),
             self.day_time.load(Ordering::Relaxed),
-            true,
+            self.vars.flag("advance_time"),
         ))
         .await?;
         let weather = self.vars.weather();
@@ -19689,7 +19770,10 @@ impl PlayPlan {
                                     continue;
                                 };
                                 let shown = value.render();
-                                if self.vars.set_rule(name, value).is_some() {
+                                if let Some(old) = self.vars.set_rule(name, value) {
+                                    if old.render() != shown {
+                                        self.on_gamerule_changed(name);
+                                    }
                                     // `broadcastGameRuleChangeToOperators`.
                                     let message = serde_json::json!({
                                         "translate": "commands.gamerule.set",
@@ -21251,6 +21335,13 @@ impl PlayPlan {
                     }
                     if id == ids.sb_client_command {
                         let command = r.var_int()?;
+                        // Редактор правил: права мастера игры, как у `/gamerule`.
+                        if command == chunkwake_protocol::inventory::REQUEST_GAMERULE_VALUES {
+                            if self.op_level(uuid) >= 2 {
+                                conn.send(&self.game_rule_values_packet()).await?;
+                            }
+                            continue;
+                        }
                         // После титров Края клиент просит респаун живым:
                         // `ServerPlayer` возвращается на точку возрождения.
                         if command == chunkwake_protocol::inventory::PERFORM_RESPAWN && !state.vitals.dead

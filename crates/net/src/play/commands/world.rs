@@ -580,7 +580,10 @@ pub(super) fn gamerule(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             vec![json!({"text": name}), json!({"text": token})],
         ));
     };
-    ctx.vars().set_rule(name, value.clone());
+    let previous = ctx.vars().set_rule(name, value.clone());
+    if previous.as_ref() != Some(&value) {
+        ctx.plan.on_gamerule_changed(name);
+    }
     Outcome::Feedback(translate(
         "commands.gamerule.set",
         vec![json!({"text": name}), json!({"text": value.render()})],

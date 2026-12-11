@@ -81,12 +81,32 @@ pub mod game_event {
     pub const WIN_GAME: u8 = 4;
     /// `GUARDIAN_ELDER_EFFECT`: вспышка проклятия древнего стража.
     pub const GUARDIAN_ELDER_EFFECT: u8 = 10;
+    /// `IMMEDIATE_RESPAWN`: 0 — экран смерти, 1 — респаун сразу.
+    pub const IMMEDIATE_RESPAWN: u8 = 11;
+    /// `LIMITED_CRAFTING`: 1 — только открытые рецепты.
+    pub const LIMITED_CRAFTING: u8 = 12;
     pub const LEVEL_CHUNKS_LOAD_START: u8 = 13;
 }
 
 pub fn game_event(id: i32, event: u8, param: f32) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id).u8(event).f32(param);
+    w.buf
+}
+
+/// `ClientboundGameRuleValuesPacket`: карта `minecraft:правило` → строка значения.
+///
+/// Клиент просит её действием `REQUEST_GAMERULE_VALUES` и рисует редактор правил.
+pub fn game_rule_values(id: i32, rules: &[(&str, &str)]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).var_int(rules.len() as i32);
+    for (key, value) in rules {
+        if key.contains(':') {
+            w.string(key).string(value);
+        } else {
+            w.string(&format!("minecraft:{key}")).string(value);
+        }
+    }
     w.buf
 }
 
@@ -1927,6 +1947,30 @@ mod block_tests {
         assert_eq!(r.var_int().unwrap(), 1000);
         assert_eq!(r.f32().unwrap(), 0.0);
         assert_eq!(r.f32().unwrap(), 1.0);
+        assert!(r.remaining().is_empty());
+
+        let paused = set_time(9, 10, 1000, false);
+        let mut r = crate::Reader::new(&paused);
+        assert_eq!(r.var_int().unwrap(), 9);
+        assert_eq!(r.i64().unwrap(), 10);
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 0);
+        assert_eq!(r.var_int().unwrap(), 1000);
+        assert_eq!(r.f32().unwrap(), 0.0);
+        assert_eq!(r.f32().unwrap(), 0.0);
+        assert!(r.remaining().is_empty());
+
+        let rules = game_rule_values(
+            40,
+            &[("keep_inventory", "true"), ("random_tick_speed", "3")],
+        );
+        let mut r = crate::Reader::new(&rules);
+        assert_eq!(r.var_int().unwrap(), 40);
+        assert_eq!(r.var_int().unwrap(), 2);
+        assert_eq!(r.string(64).unwrap(), "minecraft:keep_inventory");
+        assert_eq!(r.string(32).unwrap(), "true");
+        assert_eq!(r.string(64).unwrap(), "minecraft:random_tick_speed");
+        assert_eq!(r.string(32).unwrap(), "3");
         assert!(r.remaining().is_empty());
 
         let diff = change_difficulty(4, 2, false);

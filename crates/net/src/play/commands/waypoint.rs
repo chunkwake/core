@@ -54,6 +54,9 @@ const TEAM_COLORS: &[(&str, i32)] = &[
 impl PlayPlan {
     /// Точки, которые видит игрок, только что вошедший в мир.
     pub(crate) fn waypoint_join_packets(&self) -> Vec<Vec<u8>> {
+        if !self.vars.flag("locator_bar") {
+            return Vec::new();
+        }
         let icons = self.waypoints.lock().unwrap().clone();
         let mut out = Vec::new();
         for (uuid, icon) in icons {
@@ -72,13 +75,23 @@ impl PlayPlan {
     }
 
     fn paint(&self, target: &Target, edit: impl FnOnce(&mut WaypointIcon)) {
+        let enabled = self.vars.flag("locator_bar");
         let (icon, operation) = {
             let mut map = self.waypoints.lock().unwrap();
             let icon = map.entry(target.uuid).or_default();
             edit(icon);
-            let operation = if icon.sent { 2 } else { 0 };
-            icon.sent = true;
-            (icon.clone(), operation)
+            if !enabled {
+                let was_sent = icon.sent;
+                icon.sent = false;
+                if !was_sent {
+                    return;
+                }
+                (icon.clone(), 1)
+            } else {
+                let operation = if icon.sent { 2 } else { 0 };
+                icon.sent = true;
+                (icon.clone(), operation)
+            }
         };
         self.broadcast_packet(waypoint_packet(
             self.ids.waypoint,
@@ -87,6 +100,43 @@ impl PlayPlan {
             &icon,
             block_of(target.pos),
         ));
+    }
+
+    /// `locator_bar`: включить — снова `TRACK`, выключить — `UNTRACK` уже посланных.
+    pub(crate) fn sync_locator_bar(&self, on: bool) {
+        let snapshot: Vec<(Uuid, WaypointIcon, bool)> = {
+            let mut map = self.waypoints.lock().unwrap();
+            let snapshot = map
+                .iter()
+                .map(|(id, icon)| (*id, icon.clone(), icon.sent))
+                .collect();
+            for icon in map.values_mut() {
+                icon.sent = on;
+            }
+            snapshot
+        };
+        for (uuid, icon, was_sent) in snapshot {
+            let operation = if on {
+                0
+            } else if was_sent {
+                1
+            } else {
+                continue;
+            };
+            let Some(pos) = self.player_block(uuid) else {
+                if let Some(stored) = self.waypoints.lock().unwrap().get_mut(&uuid) {
+                    stored.sent = false;
+                }
+                continue;
+            };
+            self.broadcast_packet(waypoint_packet(
+                self.ids.waypoint,
+                operation,
+                uuid,
+                &icon,
+                pos,
+            ));
+        }
     }
 }
 

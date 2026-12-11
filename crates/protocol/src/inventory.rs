@@ -1279,6 +1279,8 @@ pub fn respawn(id: i32, spawn: &SpawnInfo, keep: u8) -> Vec<u8> {
 
 /// `ServerboundClientCommandPacket.Action::PERFORM_RESPAWN`.
 pub const PERFORM_RESPAWN: i32 = 0;
+/// `ServerboundClientCommandPacket.Action::REQUEST_GAMERULE_VALUES`.
+pub const REQUEST_GAMERULE_VALUES: i32 = 2;
 
 /// `ClientboundDamageEventPacket` без источника-сущности и позиции.
 /// `damage_type` — сетевой ID в реестре `damage_type`.
@@ -1542,6 +1544,10 @@ pub fn take_item_entity(id: i32, item_entity: i32, collector: i32, amount: i32) 
 }
 
 pub const ENTITY_EVENT_DEATH: u8 = 3;
+/// Уменьшенный экран F3 (`reduced_debug_info` включено).
+pub const ENTITY_EVENT_REDUCE_DEBUG: u8 = 22;
+/// Полный экран F3 (`reduced_debug_info` выключено).
+pub const ENTITY_EVENT_FULL_DEBUG: u8 = 23;
 /// Сломался предмет в основной руке (`EquipmentSlot.MAINHAND`).
 pub const ENTITY_EVENT_BREAK_MAINHAND: u8 = 47;
 /// Сломался предмет во второй руке.

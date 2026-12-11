@@ -4422,6 +4422,40 @@ fn projectiles_break_pots_only_when_the_rule_allows_it() {
     );
 }
 
+#[test]
+fn advance_time_freezes_the_day_but_not_the_game_clock() {
+    let plan = world!();
+    assert!(run(&plan, "time set day").contains("1000"));
+    assert!(run(&plan, "gamerule advance_time false").contains("commands.gamerule.set"));
+    let day = run(&plan, "time query daytime");
+    let game = run(&plan, "time query gametime");
+    for _ in 0..40 {
+        plan.tick_once();
+    }
+    assert_eq!(
+        run(&plan, "time query daytime"),
+        day,
+        "выключенное advance_time не двигает солнце"
+    );
+    assert_ne!(
+        run(&plan, "time query gametime"),
+        game,
+        "игровое время идёт"
+    );
+    assert!(run(&plan, "time set 2000").contains("2000"));
+    plan.tick_once();
+    assert!(
+        run(&plan, "time query daytime").contains("2000"),
+        "ручная установка времени работает при замерших часах"
+    );
+    assert!(run(&plan, "gamerule advance_time true").contains("commands.gamerule.set"));
+    for _ in 0..3 {
+        plan.tick_once();
+    }
+    let moved = run(&plan, "time query daytime");
+    assert!(moved.contains("2003"), "{moved}");
+}
+
 fn uuid_ints(uuid: chunkwake_net::Uuid) -> String {
     let value = uuid.as_u128();
     let parts: Vec<i32> = (0..4)
