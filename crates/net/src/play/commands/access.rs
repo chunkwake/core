@@ -2277,6 +2277,134 @@ impl PlayPlan {
         root
     }
 
+    /// `Pos` и `Rotation` у лодки, вагонетки и прочих не-мобов. `Motion` не
+    /// трогаем. Без этих тегов — `false`, и командный NBT вагонетки идёт дальше.
+    fn apply_data_pose(&self, id: i32, nbt: &Compound) -> bool {
+        let pos = list3(nbt.get("Pos"));
+        let rot = list2(nbt.get("Rotation"));
+        if pos.is_none() && rot.is_none() {
+            return false;
+        }
+        let Some((at, yaw, pitch)) = self.write_loose_pose(id, pos, rot) else {
+            return false;
+        };
+        self.hub.send(
+            None,
+            chunkwake_protocol::play::teleport_entity(
+                self.ids.teleport_entity,
+                id,
+                at,
+                yaw,
+                pitch,
+                true,
+            ),
+        );
+        true
+    }
+
+    fn write_loose_pose(
+        &self,
+        id: i32,
+        pos: Option<[f64; 3]>,
+        rot: Option<(f32, f32)>,
+    ) -> Option<([f64; 3], f32, f32)> {
+        {
+            let mut arrows = self.sim().arrows.lock().unwrap();
+            if let Some(arrow) = arrows.get_mut(&id) {
+                if let Some(p) = pos {
+                    arrow.pos = p;
+                }
+                let (yaw, pitch) = crate::arrows::rotation(arrow.vel);
+                return Some((arrow.pos, yaw, pitch));
+            }
+        }
+        {
+            let mut fish = self.sim().fish.lock().unwrap();
+            if let Some(bobber) = fish.get_mut(&id) {
+                if let Some(p) = pos {
+                    bobber.pos = p;
+                }
+                let (yaw, pitch) = rot.unwrap_or((0.0, 0.0));
+                return Some((bobber.pos, yaw, pitch));
+            }
+        }
+        {
+            let mut boats = self.sim().boats.lock().unwrap();
+            if let Some(boat) = boats.get_mut(&id) {
+                if let Some(p) = pos {
+                    boat.pos = p;
+                }
+                if let Some((yaw, _)) = rot {
+                    boat.yaw = yaw;
+                }
+                return Some((boat.pos, boat.yaw, 0.0));
+            }
+        }
+        {
+            let mut carts = self.sim().minecarts.lock().unwrap();
+            if let Some(cart) = carts.get_mut(&id) {
+                if let Some(p) = pos {
+                    cart.cart.pos = p;
+                }
+                if let Some((yaw, _)) = rot {
+                    cart.cart.yaw = yaw;
+                }
+                return Some((cart.cart.pos, cart.cart.yaw, 0.0));
+            }
+        }
+        {
+            let mut tnt = self.sim().tnt.lock().unwrap();
+            if let Some(primed) = tnt.get_mut(&id) {
+                if let Some(p) = pos {
+                    primed.pos = p;
+                }
+                let (yaw, pitch) = rot.unwrap_or((0.0, 0.0));
+                return Some((primed.pos, yaw, pitch));
+            }
+        }
+        {
+            let mut orbs = self.sim().orbs.lock().unwrap();
+            if let Some(orb) = orbs.get_mut(&id) {
+                if let Some(p) = pos {
+                    orb.pos = p;
+                }
+                let (yaw, pitch) = rot.unwrap_or((0.0, 0.0));
+                return Some((orb.pos, yaw, pitch));
+            }
+        }
+        {
+            let mut clouds = self.sim().clouds.lock().unwrap();
+            if let Some(cloud) = clouds.get_mut(&id) {
+                if let Some(p) = pos {
+                    cloud.pos = p;
+                }
+                let (yaw, pitch) = rot.unwrap_or((0.0, 0.0));
+                return Some((cloud.pos, yaw, pitch));
+            }
+        }
+        {
+            let mut eyes = self.sim().eyes.lock().unwrap();
+            if let Some(eye) = eyes.get_mut(&id) {
+                if let Some(p) = pos {
+                    eye.pos = p;
+                }
+                let (yaw, pitch) = rot.unwrap_or((0.0, 0.0));
+                return Some((eye.pos, yaw, pitch));
+            }
+        }
+        {
+            let mut dropped = self.sim().dropped.lock().unwrap();
+            if let Some(item) = dropped.get_mut(&id) {
+                if let Some(p) = pos {
+                    item.pos = p;
+                }
+                let (yaw, pitch) = rot.unwrap_or((0.0, 0.0));
+                return Some((item.pos, yaw, pitch));
+            }
+        }
+        None
+    }
+
     fn apply_entity_fields(&self, target: &Target, nbt: &Compound) {
         if target.game_mode.is_some() {
             if let Some(health) = nbt.get("Health").and_then(super::snbt::number) {
@@ -2327,7 +2455,10 @@ impl PlayPlan {
             self.store_villager_nbt(target.entity_id, nbt);
             return;
         }
-        if self.apply_minecart_data(target.entity_id, nbt) {
+        // Лодка, вагонетка и прочие не-мобы: `Pos`/`Rotation` уже читаются,
+        // но без записи `data merge` оставлял старую точку.
+        let posed = self.apply_data_pose(target.entity_id, nbt);
+        if self.apply_minecart_data(target.entity_id, nbt) || posed {
             return;
         }
         let changed: Vec<(u8, chunkwake_protocol::inventory::Slot)> = {

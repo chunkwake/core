@@ -5081,6 +5081,73 @@ fn command_block_cart_nbt_round_trips_through_data() {
 }
 
 #[test]
+fn data_merge_moves_a_boat_and_a_minecart() {
+    let plan = world!();
+    let spawn = plan.spawn_point();
+    let (x, y, z) = (spawn[0], spawn[1], spawn[2]);
+    let boat = run(&plan, &format!("summon minecraft:oak_boat {x} {y} {z}"));
+    assert!(boat.contains("commands.summon.success"), "{boat}");
+    let moved = run(
+        &plan,
+        "data merge entity @e[type=minecraft:oak_boat,limit=1] {Pos:[1.5,2.5,3.5],Rotation:[90f,0f]}",
+    );
+    assert!(moved.contains("commands.data.entity.modified"), "{moved}");
+    let pos = run(
+        &plan,
+        "data get entity @e[type=minecraft:oak_boat,limit=1] Pos",
+    );
+    assert!(
+        pos.contains("1.5") && pos.contains("2.5") && pos.contains("3.5"),
+        "{pos}"
+    );
+    let rot = run(
+        &plan,
+        "data get entity @e[type=minecraft:oak_boat,limit=1] Rotation",
+    );
+    assert!(rot.contains("90"), "{rot}");
+
+    let cart = run(&plan, &format!("summon minecraft:minecart {x} {y} {z}"));
+    assert!(cart.contains("commands.summon.success"), "{cart}");
+    let moved = run(
+        &plan,
+        "data merge entity @e[type=minecraft:minecart,limit=1] {Pos:[4.5,5.5,6.5]}",
+    );
+    assert!(moved.contains("commands.data.entity.modified"), "{moved}");
+    let pos = run(
+        &plan,
+        "data get entity @e[type=minecraft:minecart,limit=1] Pos",
+    );
+    assert!(
+        pos.contains("4.5") && pos.contains("5.5") && pos.contains("6.5"),
+        "{pos}"
+    );
+
+    let command = run(
+        &plan,
+        &format!("summon minecraft:command_block_minecart {x} {y} {z}"),
+    );
+    assert!(command.contains("commands.summon.success"), "{command}");
+    let moved = run(
+        &plan,
+        "data merge entity @e[type=minecraft:command_block_minecart,limit=1] {Pos:[7.5,8.5,9.5],Command:\"say hi\"}",
+    );
+    assert!(moved.contains("commands.data.entity.modified"), "{moved}");
+    let pos = run(
+        &plan,
+        "data get entity @e[type=minecraft:command_block_minecart,limit=1] Pos",
+    );
+    assert!(
+        pos.contains("7.5") && pos.contains("8.5") && pos.contains("9.5"),
+        "{pos}"
+    );
+    let text = run(
+        &plan,
+        "data get entity @e[type=minecraft:command_block_minecart,limit=1] Command",
+    );
+    assert!(text.contains("say hi"), "{text}");
+}
+
+#[test]
 fn command_success_is_told_to_other_operators() {
     let plan = world!();
     let ada = chunkwake_net::Uuid::from_u128(11);
