@@ -14,6 +14,7 @@ use crate::play::PlayPlan;
 use crate::stack_nbt::{json_to_tag, tag_to_json};
 use chunkwake_protocol::components::{self, Extra};
 use chunkwake_protocol::inventory::{Slot, Stack};
+use chunkwake_world::nbt::Tag;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -192,6 +193,13 @@ fn apply_stack(
         "set_writable_book_pages" => apply_book_pages(&mut stack, modifier, false)?,
         "set_written_book_pages" => apply_book_pages(&mut stack, modifier, true)?,
         "set_book_cover" => apply_book_cover(&mut stack, modifier)?,
+        "set_stew_effect" => apply_stew(&mut stack, modifier, scene)?,
+        "set_instrument" => apply_instrument(&mut stack, modifier, scene)?,
+        "set_fireworks" => apply_fireworks(&mut stack, modifier, scene)?,
+        "set_banner_pattern" => apply_banner(&mut stack, modifier)?,
+        "set_attributes" => apply_attributes(&mut stack, modifier, scene)?,
+        "set_custom_data" => apply_custom_data(&mut stack, modifier)?,
+        "set_loot_table" => apply_loot_table(&mut stack, modifier)?,
         "set_enchantments" => {
             let listed = enchantments(modifier)?;
             let mut extra = extra_of(stack);
@@ -465,6 +473,17 @@ fn validate(
             splice_pages(&[], value, pages)?;
         }
         "set_book_cover" => check_book_cover(value)?,
+        "set_stew_effect" => check_stew(value)?,
+        "set_instrument" => instrument_names(value).map(|_| ())?,
+        "set_fireworks" => check_fireworks(value)?,
+        "set_banner_pattern" => check_banner(value)?,
+        "set_attributes" => check_attributes(value)?,
+        "set_custom_data" => {
+            field(value, "tag")?
+                .as_object()
+                .ok_or(ModifierError::Syntax)?;
+        }
+        "set_loot_table" => check_loot_table(value)?,
         "set_enchantments" => {
             enchantments(value)?;
         }
@@ -1091,6 +1110,472 @@ fn splice_pages(
     }
 }
 
+fn apply_stew(
+    stack: &mut Stack,
+    modifier: &Value,
+    scene: &mut Scene<'_>,
+) -> Result<(), ModifierError> {
+    let listed = stew_effects(modifier, Some(scene))?;
+    let mut extra = extra_of(*stack);
+    extra.suspicious = listed;
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_stew(value: &Value) -> Result<(), ModifierError> {
+    stew_effects(value, None).map(|_| ())
+}
+
+fn stew_effects(
+    value: &Value,
+    scene: Option<&mut Scene<'_>>,
+) -> Result<Vec<components::PotionEffect>, ModifierError> {
+    let effects = field(value, "effects")?
+        .as_array()
+        .ok_or(ModifierError::Syntax)?;
+    let mut scene = scene;
+    let mut out = Vec::new();
+    for effect in effects {
+        let name = effect
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or(ModifierError::Syntax)?;
+        let name = args::resource_name(name);
+        let id = components::effect_id(&name)
+            .ok_or_else(|| ModifierError::Message(format!("unsupported effect {name}")))?;
+        let duration = match effect.get("duration") {
+            Some(duration) => match scene.as_mut() {
+                Some(scene) => loot_eval::number(scene, duration).map_err(lift)?.floor() as i32,
+                None => {
+                    loot_eval::check_number(duration).map_err(lift)?;
+                    0
+                }
+            },
+            None => 160,
+        };
+        out.push(components::PotionEffect {
+            effect: id,
+            amplifier: 0,
+            duration: duration.max(0),
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+        });
+    }
+    Ok(out)
+}
+
+fn apply_instrument(
+    stack: &mut Stack,
+    modifier: &Value,
+    scene: &mut Scene<'_>,
+) -> Result<(), ModifierError> {
+    let names = instrument_names(modifier)?;
+    let index = if names.len() == 1 {
+        0
+    } else {
+        scene.rng.below(names.len() as i32) as usize
+    };
+    let id = components::instrument_id(&names[index]).ok_or_else(|| {
+        ModifierError::Message(format!("unsupported instrument {}", names[index]))
+    })?;
+    let mut extra = extra_of(*stack);
+    extra.instrument = Some(id);
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn instrument_names(value: &Value) -> Result<Vec<String>, ModifierError> {
+    let options = field(value, "options")?;
+    let listed = match options {
+        Value::String(name) => vec![name.clone()],
+        Value::Array(list) => {
+            let mut names = Vec::new();
+            for name in list {
+                names.push(name.as_str().ok_or(ModifierError::Syntax)?.to_owned());
+            }
+            names
+        }
+        _ => return Err(ModifierError::Syntax),
+    };
+    let mut out = Vec::new();
+    for name in listed {
+        if let Some(tag) = name.strip_prefix('#') {
+            out.extend(
+                instrument_tag(&args::resource_name(tag))?
+                    .iter()
+                    .map(|n| (*n).to_owned()),
+            );
+        } else {
+            out.push(args::resource_name(&name));
+        }
+    }
+    if out.is_empty() {
+        return Err(ModifierError::Message("unsupported instrument".into()));
+    }
+    for name in &out {
+        if components::instrument_id(name).is_none() {
+            return Err(ModifierError::Message(format!(
+                "unsupported instrument {name}"
+            )));
+        }
+    }
+    Ok(out)
+}
+
+/// `InstrumentTags`: обычные, кричащие и общий тег рогов.
+fn instrument_tag(name: &str) -> Result<Vec<&'static str>, ModifierError> {
+    Ok(match name {
+        "minecraft:regular_goat_horns" => vec![
+            "minecraft:ponder_goat_horn",
+            "minecraft:sing_goat_horn",
+            "minecraft:seek_goat_horn",
+            "minecraft:feel_goat_horn",
+        ],
+        "minecraft:screaming_goat_horns" => vec![
+            "minecraft:admire_goat_horn",
+            "minecraft:call_goat_horn",
+            "minecraft:yearn_goat_horn",
+            "minecraft:dream_goat_horn",
+        ],
+        "minecraft:goat_horns" => vec![
+            "minecraft:ponder_goat_horn",
+            "minecraft:sing_goat_horn",
+            "minecraft:seek_goat_horn",
+            "minecraft:feel_goat_horn",
+            "minecraft:admire_goat_horn",
+            "minecraft:call_goat_horn",
+            "minecraft:yearn_goat_horn",
+            "minecraft:dream_goat_horn",
+        ],
+        other => {
+            return Err(ModifierError::Message(format!(
+                "unsupported instrument tag {other}"
+            )));
+        }
+    })
+}
+
+fn apply_fireworks(
+    stack: &mut Stack,
+    modifier: &Value,
+    scene: &mut Scene<'_>,
+) -> Result<(), ModifierError> {
+    let explosions = firework_explosions(modifier)?;
+    let mode = modifier
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("replace_all");
+    let mut extra = extra_of(*stack);
+    let mut fireworks = extra.fireworks.clone().unwrap_or_default();
+    if let Some(flight) = modifier.get("flight_duration") {
+        fireworks.flight = loot_eval::number(scene, flight)
+            .map_err(lift)?
+            .floor()
+            .clamp(0.0, 255.0) as i32;
+    }
+    fireworks.explosions = splice_explosions(&fireworks.explosions, modifier, mode, explosions)?;
+    extra.fireworks = Some(fireworks);
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_fireworks(value: &Value) -> Result<(), ModifierError> {
+    firework_explosions(value)?;
+    if let Some(mode) = value.get("mode").and_then(Value::as_str) {
+        splice_explosions(&[], value, mode, Vec::new())?;
+    } else if value.get("mode").is_some() {
+        return Err(ModifierError::Syntax);
+    }
+    if let Some(flight) = value.get("flight_duration") {
+        loot_eval::check_number(flight).map_err(lift)?;
+    }
+    Ok(())
+}
+
+fn firework_explosions(value: &Value) -> Result<Vec<components::Explosion>, ModifierError> {
+    let list = field(value, "explosions")?
+        .as_array()
+        .ok_or(ModifierError::Syntax)?;
+    list.iter().map(explosion_of).collect()
+}
+
+fn explosion_of(value: &Value) -> Result<components::Explosion, ModifierError> {
+    let shape = value
+        .get("shape")
+        .and_then(Value::as_str)
+        .unwrap_or("small_ball");
+    let shape = match shape {
+        "small_ball" => 0,
+        "large_ball" => 1,
+        "star" => 2,
+        "creeper" => 3,
+        "burst" => 4,
+        other => {
+            return Err(ModifierError::Message(format!(
+                "unsupported firework shape {other}"
+            )));
+        }
+    };
+    Ok(components::Explosion {
+        shape,
+        colors: int_array(value.get("colors"))?,
+        fade: int_array(value.get("fade_colors"))?,
+        trail: value
+            .get("has_trail")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        twinkle: value
+            .get("has_twinkle")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+fn int_array(value: Option<&Value>) -> Result<Vec<i32>, ModifierError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let list = value.as_array().ok_or(ModifierError::Syntax)?;
+    list.iter()
+        .map(|n| n.as_i64().map(|n| n as i32).ok_or(ModifierError::Syntax))
+        .collect()
+}
+
+fn splice_explosions(
+    existing: &[components::Explosion],
+    value: &Value,
+    mode: &str,
+    explosions: Vec<components::Explosion>,
+) -> Result<Vec<components::Explosion>, ModifierError> {
+    let offset = value
+        .get("offset")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0) as usize;
+    let mut list = existing.to_vec();
+    match mode {
+        "replace_all" => Ok(explosions),
+        "append" => {
+            list.extend(explosions);
+            Ok(list)
+        }
+        "insert" => {
+            let at = offset.min(list.len());
+            for (index, explosion) in explosions.into_iter().enumerate() {
+                list.insert(at + index, explosion);
+            }
+            Ok(list)
+        }
+        "replace_section" => {
+            let at = offset.min(list.len());
+            let size = value
+                .get("size")
+                .and_then(Value::as_i64)
+                .map(|n| n.max(0) as usize)
+                .unwrap_or(explosions.len());
+            let end = (at + size).min(list.len());
+            list.splice(at..end, explosions);
+            Ok(list)
+        }
+        other => Err(ModifierError::Message(format!(
+            "unsupported list mode {other}"
+        ))),
+    }
+}
+
+fn apply_banner(stack: &mut Stack, modifier: &Value) -> Result<(), ModifierError> {
+    let patterns = banner_layers(modifier)?;
+    let append = modifier
+        .get("append")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let mut extra = extra_of(*stack);
+    if append {
+        extra.banner_patterns.extend(patterns);
+    } else {
+        extra.banner_patterns = patterns;
+    }
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_banner(value: &Value) -> Result<(), ModifierError> {
+    banner_layers(value).map(|_| ())
+}
+
+fn banner_layers(value: &Value) -> Result<Vec<(i32, i32)>, ModifierError> {
+    let list = field(value, "patterns")?
+        .as_array()
+        .ok_or(ModifierError::Syntax)?;
+    let mut out = Vec::new();
+    for layer in list {
+        let pattern = layer
+            .get("pattern")
+            .and_then(Value::as_str)
+            .ok_or(ModifierError::Syntax)?;
+        let pattern = args::resource_name(pattern);
+        let pattern = components::banner_pattern_id(&pattern)
+            .ok_or_else(|| ModifierError::Message(format!("unsupported pattern {pattern}")))?;
+        let color = layer
+            .get("color")
+            .and_then(Value::as_str)
+            .ok_or(ModifierError::Syntax)?;
+        let color = color.rsplit(':').next().unwrap_or(color);
+        let color = components::DYE_COLORS
+            .iter()
+            .position(|name| *name == color)
+            .ok_or_else(|| ModifierError::Message(format!("unsupported dye {color}")))?
+            as i32;
+        out.push((pattern, color));
+    }
+    Ok(out)
+}
+
+fn apply_attributes(
+    stack: &mut Stack,
+    modifier: &Value,
+    scene: &mut Scene<'_>,
+) -> Result<(), ModifierError> {
+    let mods = attribute_modifiers(modifier, Some(scene))?;
+    let replace = modifier
+        .get("replace")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut extra = extra_of(*stack);
+    if replace {
+        extra.attribute_modifiers = mods;
+    } else {
+        extra
+            .attribute_modifiers
+            .retain(|have| !mods.iter().any(|add| add.id == have.id));
+        extra.attribute_modifiers.extend(mods);
+    }
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_attributes(value: &Value) -> Result<(), ModifierError> {
+    attribute_modifiers(value, None).map(|_| ())
+}
+
+fn attribute_modifiers(
+    value: &Value,
+    scene: Option<&mut Scene<'_>>,
+) -> Result<Vec<components::AttributeModifier>, ModifierError> {
+    let list = field(value, "modifiers")?
+        .as_array()
+        .ok_or(ModifierError::Syntax)?;
+    let mut scene = scene;
+    let mut out = Vec::new();
+    for modifier in list {
+        let attribute = modifier
+            .get("attribute")
+            .and_then(Value::as_str)
+            .ok_or(ModifierError::Syntax)?;
+        let id = modifier
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or(ModifierError::Syntax)?;
+        let amount = match modifier.get("amount") {
+            Some(amount) => match scene.as_mut() {
+                Some(scene) => loot_eval::number(scene, amount).map_err(lift)?,
+                None => {
+                    loot_eval::check_number(amount).map_err(lift)?;
+                    0.0
+                }
+            },
+            None => return Err(ModifierError::Syntax),
+        };
+        let operation = modifier
+            .get("operation")
+            .and_then(Value::as_str)
+            .unwrap_or("add_value");
+        if !matches!(
+            operation,
+            "add_value" | "add_multiplied_base" | "add_multiplied_total"
+        ) {
+            return Err(ModifierError::Message(format!(
+                "unsupported attribute operation {operation}"
+            )));
+        }
+        let slot = modifier
+            .get("slot")
+            .and_then(Value::as_str)
+            .filter(|slot| *slot != "any")
+            .map(str::to_owned);
+        out.push(components::AttributeModifier {
+            attribute: args::resource_name(attribute),
+            id: args::resource_name(id),
+            amount_bits: amount.to_bits(),
+            operation: operation.to_owned(),
+            slot,
+        });
+    }
+    Ok(out)
+}
+
+fn apply_custom_data(stack: &mut Stack, modifier: &Value) -> Result<(), ModifierError> {
+    let tag = field(modifier, "tag")?;
+    let Tag::Compound(src) = json_to_tag(tag) else {
+        return Err(ModifierError::Syntax);
+    };
+    let mut extra = extra_of(*stack);
+    let mut dst = extra
+        .custom_data
+        .as_deref()
+        .and_then(crate::stack_nbt::net_to_compound)
+        .unwrap_or_default();
+    merge_compound(&mut dst, &src);
+    extra.custom_data = if dst.is_empty() {
+        None
+    } else {
+        Some(crate::stack_nbt::compound_to_net(&dst))
+    };
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn merge_compound(dst: &mut chunkwake_world::nbt::Compound, src: &chunkwake_world::nbt::Compound) {
+    for (key, value) in src {
+        if let (Some(Tag::Compound(_)), Tag::Compound(nested)) = (dst.get(key), value) {
+            let nested = nested.clone();
+            if let Some(Tag::Compound(old)) = dst.get_mut(key) {
+                merge_compound(old, &nested);
+            }
+        } else {
+            dst.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+fn apply_loot_table(stack: &mut Stack, modifier: &Value) -> Result<(), ModifierError> {
+    let (name, seed) = loot_table_of(modifier)?;
+    let tag = Tag::Compound(chunkwake_world::nbt::Compound::from([
+        ("loot_table".into(), Tag::String(name)),
+        ("seed".into(), Tag::Long(seed)),
+    ]));
+    let mut extra = extra_of(*stack);
+    extra.container_loot = Some(snbt::format_tag(&tag));
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_loot_table(value: &Value) -> Result<(), ModifierError> {
+    loot_table_of(value).map(|_| ())
+}
+
+fn loot_table_of(value: &Value) -> Result<(String, i64), ModifierError> {
+    let name = field(value, "name")?
+        .as_str()
+        .ok_or(ModifierError::Syntax)?;
+    let seed = match value.get("seed") {
+        Some(seed) => seed.as_i64().ok_or(ModifierError::Syntax)?,
+        None => 0,
+    };
+    Ok((args::resource_name(name), seed))
+}
+
 fn lore_lines(value: &Value) -> Result<Vec<String>, ModifierError> {
     let lines = field(value, "lore")?
         .as_array()
@@ -1235,6 +1720,96 @@ mod tests {
             .is_none()
         );
         assert!(run(None, json!({"type": "minecraft:set_count", "count": 4})).is_none());
+    }
+
+    #[test]
+    fn stored_component_functions_merge_and_append() {
+        let marked = run(
+            Some(Stack::new(1, 1)),
+            json!({"type": "minecraft:set_custom_data", "tag": {"mark": 1}}),
+        )
+        .unwrap();
+        let both = run(
+            Some(marked),
+            json!({"type": "minecraft:set_custom_data", "tag": {"extra": 2}}),
+        )
+        .unwrap();
+        let custom = components::get(both.extra).custom_data.clone().unwrap();
+        let map = crate::stack_nbt::net_to_compound(&custom).unwrap();
+        assert!(map.contains_key("mark"), "{map:?}");
+        assert!(map.contains_key("extra"), "{map:?}");
+
+        let armed = run(
+            Some(Stack::new(1, 1)),
+            json!({
+                "type": "minecraft:set_attributes",
+                "modifiers": [{
+                    "attribute": "minecraft:attack_damage",
+                    "id": "minecraft:bonus",
+                    "amount": 1.5,
+                    "operation": "add_value",
+                    "slot": "mainhand"
+                }]
+            }),
+        )
+        .unwrap();
+        let replaced = run(
+            Some(armed),
+            json!({
+                "type": "minecraft:set_attributes",
+                "modifiers": [{
+                    "attribute": "minecraft:attack_damage",
+                    "id": "minecraft:bonus",
+                    "amount": 3
+                }]
+            }),
+        )
+        .unwrap();
+        let mods = &components::get(replaced.extra).attribute_modifiers;
+        assert_eq!(mods.len(), 1);
+        assert_eq!(f64::from_bits(mods[0].amount_bits), 3.0);
+        assert!(mods[0].slot.is_none());
+
+        let rocket = run(
+            Some(Stack::new(1, 1)),
+            json!({
+                "type": "minecraft:set_fireworks",
+                "flight_duration": 2,
+                "explosions": [{"shape": "star", "colors": [1], "has_trail": true}]
+            }),
+        )
+        .unwrap();
+        let more = run(
+            Some(rocket),
+            json!({
+                "type": "minecraft:set_fireworks",
+                "mode": "append",
+                "explosions": [{"shape": "creeper", "colors": [2]}]
+            }),
+        )
+        .unwrap();
+        let fw = components::get(more.extra).fireworks.clone().unwrap();
+        assert_eq!(fw.flight, 2);
+        assert_eq!(fw.explosions.len(), 2);
+        assert_eq!(fw.explosions[0].shape, 2);
+        assert!(fw.explosions[0].trail);
+        assert_eq!(fw.explosions[1].shape, 3);
+
+        let chest = run(
+            Some(Stack::new(1, 1)),
+            json!({
+                "type": "minecraft:set_loot_table",
+                "name": "chests/spawn_bonus_chest",
+                "seed": 4
+            }),
+        )
+        .unwrap();
+        let loot = components::get(chest.extra).container_loot.clone().unwrap();
+        assert!(
+            loot.contains("minecraft:chests/spawn_bonus_chest"),
+            "{loot}"
+        );
+        assert!(loot.contains('4'), "{loot}");
     }
 
     #[test]

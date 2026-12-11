@@ -1669,13 +1669,21 @@ fn survival_data(
                 }
             }
             chunkwake_protocol::components::set_potions(names.clone());
-            chunkwake_protocol::components::set_effects(
-                registries
-                    .synchronized
-                    .iter()
-                    .find(|r| r.name == "mob_effect")
-                    .map_or(Vec::new(), |r| r.entries.clone()),
-            );
+            // `mob_effect` — встроенный реестр, не синхронизируемый: id — protocol_id.
+            let effects =
+                chunkwake_data::registries::builtin_entries_of(builtin, "mob_effect").map_err(s)?;
+            let effect_len = effects
+                .values()
+                .copied()
+                .max()
+                .map_or(0, |id| (id.max(0) as usize) + 1);
+            let mut effect_names = vec![String::new(); effect_len];
+            for (name, id) in effects {
+                if let Some(slot) = effect_names.get_mut(id as usize) {
+                    *slot = name;
+                }
+            }
+            chunkwake_protocol::components::set_effects(effect_names);
             if let Some(reg) = registries
                 .synchronized
                 .iter()

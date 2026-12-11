@@ -3172,6 +3172,53 @@ fn item_fills_writable_and_written_books() {
 }
 
 #[test]
+fn item_modifier_sets_stew_horn_and_banner() {
+    let Some((plan, _dir)) = world_at() else {
+        eprintln!("нет данных мира: сквозные тесты команд пропущены");
+        return;
+    };
+    let ada = chunkwake_net::Uuid::from_u128(151);
+    plan.present_player(ada, "Ada");
+    assert!(run(&plan, "give Ada minecraft:suspicious_stew").contains("commands.give.success"));
+    assert!(run(&plan, "give Ada minecraft:goat_horn").contains("commands.give.success"));
+    assert!(run(&plan, "give Ada minecraft:white_banner").contains("commands.give.success"));
+
+    let stew = run(
+        &plan,
+        r#"item modify entity Ada hotbar.0 {type:"minecraft:set_stew_effect",effects:[{type:"minecraft:night_vision",duration:100}]}"#,
+    );
+    assert!(
+        stew.contains("commands.item.entity.modify.success.single"),
+        "{stew}"
+    );
+    let horn = run(
+        &plan,
+        r##"item modify entity Ada hotbar.1 {type:"minecraft:set_instrument",options:"#minecraft:regular_goat_horns"}"##,
+    );
+    assert!(
+        horn.contains("commands.item.entity.modify.success.single"),
+        "{horn}"
+    );
+    let banner = run(
+        &plan,
+        r#"item modify entity Ada hotbar.2 {type:"minecraft:set_banner_pattern",append:false,patterns:[{pattern:"minecraft:stripe_bottom",color:"white"}]}"#,
+    );
+    assert!(
+        banner.contains("commands.item.entity.modify.success.single"),
+        "{banner}"
+    );
+    let state = plan.player_state(ada).expect("зеркало");
+    assert!(state.contains("night_vision"), "{state}");
+    assert!(
+        state.contains("\"duration\":100") || state.contains("\"duration\": 100"),
+        "{state}"
+    );
+    assert!(state.contains("goat_horn"), "{state}");
+    assert!(state.contains("stripe_bottom"), "{state}");
+    assert!(state.contains("white"), "{state}");
+}
+
+#[test]
 fn loot_command_context_gates_commands_and_item_functions() {
     let Some((plan, dir)) = world_at() else {
         eprintln!("нет данных мира: сквозные тесты команд пропущены");
