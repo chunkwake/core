@@ -23493,6 +23493,17 @@ impl PlayPlan {
                                         }
                                         contents =
                                             apply_container_components(&e, &name, &mut nbt);
+                                        // `DecoratedPotBlockEntity.applyImplicitComponents`:
+                                        // `pot_decorations` становится `sherds`.
+                                        if name == "minecraft:decorated_pot"
+                                            && let Some(sides) = e.pot_decorations
+                                            && let Some(tag) = crate::stack_nbt::sherds_tag(
+                                                &sides,
+                                                &|id| Some(self.item_name(id).to_owned()),
+                                            )
+                                        {
+                                            nbt.insert("sherds".into(), tag);
+                                        }
                                     }
                                     self.set_block_entity(
                                         target,
@@ -24934,28 +24945,13 @@ impl PlayPlan {
         .collect()
     }
 
-    /// Сырой патч компонента `minecraft:pot_decorations` (4 необязательных
-    /// `ItemStackTemplate` — back, left, right, front).
+    /// `minecraft:pot_decorations`: back, left, right, front.
     fn pot_decorations_extra(&self, sides: [Option<i32>; 4]) -> u32 {
-        let id = chunkwake_protocol::components::POT_DECORATIONS_COMPONENT
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if id < 0 {
+        if sides.iter().all(Option::is_none) {
             return 0;
         }
-        let mut w = Writer::new();
-        w.var_int(1).var_int(0).var_int(id);
-        for side in sides {
-            match side {
-                Some(item) => {
-                    w.bool(true).var_int(item).var_int(1).var_int(0).var_int(0);
-                }
-                None => {
-                    w.bool(false);
-                }
-            }
-        }
         chunkwake_protocol::components::intern(chunkwake_protocol::components::Extra {
-            raw: Some(w.buf),
+            pot_decorations: Some(sides),
             ..Default::default()
         })
     }

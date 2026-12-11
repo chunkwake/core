@@ -482,6 +482,9 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         !e.bundle.is_empty() && id_of(&crate::components::BUNDLE_CONTENTS_COMPONENT) >= 0,
         !e.recipes.is_empty() && id_of(&crate::components::RECIPES_COMPONENT) >= 0,
         e.profile.is_some() && id_of(&crate::components::PROFILE_COMPONENT) >= 0,
+        e.pot_decorations
+            .is_some_and(|sides| sides.iter().any(Option::is_some))
+            && id_of(&crate::components::POT_DECORATIONS_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -653,6 +656,10 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     if let (true, Some(profile)) = (parts[41], &e.profile) {
         w.var_int(id_of(&crate::components::PROFILE_COMPONENT));
         write_profile(w, profile);
+    }
+    if let (true, Some(sides)) = (parts[42], e.pot_decorations.as_ref()) {
+        w.var_int(id_of(&crate::components::POT_DECORATIONS_COMPONENT));
+        write_pot_decorations(w, sides);
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
@@ -886,6 +893,42 @@ fn write_bundle_contents(w: &mut Writer, items: &[Stack]) {
 
 /// `minecraft:recipes`: длина и идентификаторы рецептов.
 /// `ResolvableProfile`: полное имя+uuid (флаг 1) или неполный профиль (флаг 0), затем заплатка скина.
+/// `PotDecorations`: четыре необязательных `ItemStackTemplate` (back, left, right, front).
+fn write_pot_decorations(w: &mut Writer, sides: &[Option<i32>; 4]) {
+    for side in sides {
+        match side.filter(|id| *id > 0) {
+            Some(item) => {
+                w.bool(true).var_int(item).var_int(1).var_int(0).var_int(0);
+            }
+            None => {
+                w.bool(false);
+            }
+        }
+    }
+}
+
+fn read_optional_template(r: &mut Reader) -> Result<Option<i32>> {
+    if !r.bool()? {
+        return Ok(None);
+    }
+    let item = r.var_int()?;
+    let _count = r.var_int()?;
+    let added = r.var_int()?;
+    let removed = r.var_int()?;
+    if added != 0 || removed != 0 {
+        return Err(crate::ProtocolError::BadLength(added));
+    }
+    Ok((item > 0).then_some(item))
+}
+
+fn read_pot_decorations(r: &mut Reader) -> Result<Option<[Option<i32>; 4]>> {
+    let mut sides = [None; 4];
+    for side in &mut sides {
+        *side = read_optional_template(r)?;
+    }
+    Ok(sides.iter().any(Option::is_some).then_some(sides))
+}
+
 fn write_profile(w: &mut Writer, profile: &crate::components::ItemProfile) {
     if let (Some(name), Some(id)) = (&profile.name, profile.id) {
         w.bool(true).uuid(id).string(name);
@@ -1354,6 +1397,10 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             && t == id_of(&crate::components::PROFILE_COMPONENT)
         {
             e.profile = Some(read_profile(r)?);
+        } else if id_of(&crate::components::POT_DECORATIONS_COMPONENT) >= 0
+            && t == id_of(&crate::components::POT_DECORATIONS_COMPONENT)
+        {
+            e.pot_decorations = read_pot_decorations(r)?;
         } else if t == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
@@ -1778,6 +1825,10 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
         } else if kind == id_of(&crate::components::PROFILE_COMPONENT) {
             if let Ok(profile) = read_profile(&mut body) {
                 e.profile = Some(profile);
+            }
+        } else if kind == id_of(&crate::components::POT_DECORATIONS_COMPONENT) {
+            if let Ok(sides) = read_pot_decorations(&mut body) {
+                e.pot_decorations = sides;
             }
         } else if kind == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             if let Ok(cmd) = read_custom_model_data(&mut body) {
@@ -2565,6 +2616,30 @@ mod tests {
         let stack = Stack {
             extra: crate::components::intern(crate::components::Extra {
                 profile: Some(profile),
+                ..Default::default()
+            }),
+            ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+    }
+
+    #[test]
+    fn pot_decorations_roundtrip() {
+        use std::sync::atomic::Ordering;
+        crate::components::POT_DECORATIONS_COMPONENT.store(76, Ordering::Relaxed);
+        let sides = [Some(4), None, Some(5), None];
+        let mut body = Writer::new();
+        super::write_pot_decorations(&mut body, &sides);
+        assert_eq!(body.buf, [1, 4, 1, 0, 0, 0, 1, 5, 1, 0, 0, 0]);
+        assert_eq!(
+            super::read_pot_decorations(&mut Reader::new(&body.buf)).unwrap(),
+            Some(sides)
+        );
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                pot_decorations: Some(sides),
                 ..Default::default()
             }),
             ..Stack::new(10, 1)

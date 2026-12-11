@@ -180,6 +180,9 @@ pub struct Extra {
     pub recipes: Vec<String>,
     /// `minecraft:profile`: чья голова. `None` — компонента нет.
     pub profile: Option<ItemProfile>,
+    /// `minecraft:pot_decorations`: back, left, right, front.
+    /// `None` у стороны — её нет. `None` у поля — компонента нет.
+    pub pot_decorations: Option<[Option<i32>; 4]>,
 }
 
 /// Свойство профиля (`textures` и подпись).
@@ -370,6 +373,7 @@ impl Extra {
             && self.bundle.is_empty()
             && self.recipes.is_empty()
             && self.profile.is_none()
+            && self.pot_decorations.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {

@@ -354,6 +354,11 @@ pub fn named_nbt(
     if let Some(profile) = &e.profile {
         comps.insert("minecraft:profile".into(), profile_tag(profile));
     }
+    if let Some(sides) = e.pot_decorations
+        && let Some(tag) = sherds_tag(&sides, item_name)
+    {
+        comps.insert("minecraft:pot_decorations".into(), tag);
+    }
     if !e.container.is_empty() {
         let list = e
             .container
@@ -769,6 +774,11 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
             && let Some(profile) = profile_from_tag(tag)
         {
             e.profile = Some(profile);
+        }
+        if let Some(tag) = m.get("minecraft:pot_decorations")
+            && let Some(sides) = sherds_from_tag(tag, item_id)
+        {
+            e.pot_decorations = Some(sides);
         }
         if let Some(list) = m.get("minecraft:container").and_then(Tag::as_list) {
             for entry in list.iter().take(256) {
@@ -1258,6 +1268,20 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if let Some(profile) = &e.profile {
         j.insert("profile".into(), tag_to_json(&profile_tag(profile)));
     }
+    if let Some(sides) = e.pot_decorations {
+        j.insert(
+            "pot_decorations".into(),
+            Value::Array(
+                sides
+                    .iter()
+                    .map(|side| match side {
+                        Some(id) => Value::from(*id),
+                        None => Value::Null,
+                    })
+                    .collect(),
+            ),
+        );
+    }
     if let Some(raw) = &e.raw {
         j.insert(
             "raw".into(),
@@ -1578,6 +1602,19 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
             && let Some(profile) = profile_from_tag(&json_to_tag(value))
         {
             e.profile = Some(profile);
+        }
+        if let Some(Value::Array(list)) = j.get("pot_decorations")
+            && list.len() == 4
+        {
+            let mut sides = [None; 4];
+            for (i, value) in list.iter().enumerate() {
+                if let Some(id) = value.as_i64().filter(|id| *id > 0) {
+                    sides[i] = Some(id as i32);
+                }
+            }
+            if sides.iter().any(Option::is_some) {
+                e.pot_decorations = Some(sides);
+            }
         }
         e.book = j.get("book").and_then(book_from_json);
         if let Some(book) = &e.book {
@@ -2126,6 +2163,53 @@ pub fn profile_from_tag(tag: &Tag) -> Option<components::ItemProfile> {
 }
 
 /// Тот же составной тег, что ваниль пишет в `SkullBlockEntity` (`profile`).
+const SHERD_SIDES: [&str; 4] = ["back", "left", "right", "front"];
+
+/// `PotDecorations`: compound с необязательными `back`, `left`, `right`, `front`.
+pub fn sherds_tag(
+    sides: &[Option<i32>; 4],
+    item_name: &dyn Fn(i32) -> Option<String>,
+) -> Option<Tag> {
+    let mut map = Compound::new();
+    for (key, side) in SHERD_SIDES.iter().zip(sides) {
+        let Some(id) = side.filter(|id| *id > 0) else {
+            continue;
+        };
+        let Some(name) = item_name(id).filter(|name| !name.is_empty() && name != "minecraft:air")
+        else {
+            continue;
+        };
+        map.insert(
+            (*key).into(),
+            Tag::Compound(Compound::from([("id".into(), Tag::String(name))])),
+        );
+    }
+    (!map.is_empty()).then_some(Tag::Compound(map))
+}
+
+/// Читает стороны вазы. Строка — id предмета, compound — `{id}`.
+pub fn sherds_from_tag(
+    tag: &Tag,
+    mut item_id: impl FnMut(&str) -> Option<i32>,
+) -> Option<[Option<i32>; 4]> {
+    let map = tag.as_compound()?;
+    let mut sides = [None; 4];
+    for (i, key) in SHERD_SIDES.iter().enumerate() {
+        let Some(value) = map.get(*key) else {
+            continue;
+        };
+        let name = match value {
+            Tag::String(name) => name.as_str(),
+            Tag::Compound(item) => item.get("id").and_then(Tag::as_str)?,
+            _ => continue,
+        };
+        if let Some(id) = item_id(name).filter(|id| *id > 0) {
+            sides[i] = Some(id);
+        }
+    }
+    sides.iter().any(Option::is_some).then_some(sides)
+}
+
 pub fn profile_tag(profile: &components::ItemProfile) -> Tag {
     let mut map = Compound::new();
     if let Some(name) = &profile.name {
@@ -2943,6 +3027,45 @@ mod tests {
     }
 
     #[test]
+    fn pot_decorations_survive_nbt() {
+        let names = |id: i32| match id {
+            1 => Some("minecraft:decorated_pot".into()),
+            4 => Some("minecraft:angler_pottery_sherd".into()),
+            5 => Some("minecraft:brick".into()),
+            _ => None,
+        };
+        let ids = |name: &str| match name {
+            "minecraft:decorated_pot" => Some(1),
+            "minecraft:angler_pottery_sherd" => Some(4),
+            "minecraft:brick" => Some(5),
+            _ => None,
+        };
+        let stack = Stack {
+            extra: components::intern(Extra {
+                pot_decorations: Some([Some(4), Some(5), None, None]),
+                ..Default::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let nbt = named_nbt(stack, "minecraft:decorated_pot", &names).unwrap();
+        let sides = nbt["components"].as_compound().unwrap()["minecraft:pot_decorations"]
+            .as_compound()
+            .unwrap();
+        assert_eq!(
+            sides
+                .get("back")
+                .and_then(Tag::as_compound)
+                .and_then(|c| c.get("id"))
+                .and_then(Tag::as_str),
+            Some("minecraft:angler_pottery_sherd")
+        );
+        assert!(sides.get("right").is_none());
+        assert_eq!(from_nbt(&nbt, ids), Some(stack));
+        let line = to_line(stack, "minecraft:decorated_pot");
+        assert_eq!(from_line(&line, ids).unwrap(), stack);
+    }
+
+    #[test]
     fn round_trip_with_components() {
         components::set_enchantments(vec![
             "minecraft:efficiency".into(),
@@ -3009,6 +3132,7 @@ mod tests {
             bundle_selected: 0,
             recipes: Vec::new(),
             profile: None,
+            pot_decorations: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([

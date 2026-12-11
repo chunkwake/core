@@ -597,6 +597,15 @@ fn apply_one(
             extra.profile = Some(profile);
             true
         }
+        "pot_decorations" => {
+            let Some(sides) = crate::stack_nbt::sherds_from_tag(&value, |name| {
+                ids.get(&super::args::resource_name(name)).copied()
+            }) else {
+                return false;
+            };
+            extra.pot_decorations = Some(sides);
+            true
+        }
         "written_book_content" | "writable_book_content" => {
             let Some(map) = value.as_compound() else {
                 return false;
@@ -1130,6 +1139,34 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("profile")
+        );
+    }
+
+    #[test]
+    fn pot_decorations_parse() {
+        let ids = HashMap::from([
+            ("minecraft:decorated_pot".into(), 1),
+            ("minecraft:angler_pottery_sherd".into(), 4),
+            ("minecraft:brick".into(), 5),
+        ]);
+        let pot = parse_item(
+            r#"minecraft:decorated_pot[pot_decorations={back:"angler_pottery_sherd",left:{id:"minecraft:brick"}}]"#,
+            &ids,
+        )
+        .unwrap();
+        assert_eq!(
+            components::get(pot.extra).pot_decorations,
+            Some([Some(4), Some(5), None, None])
+        );
+        assert!(components::get(pot.extra).rest.is_none());
+        let bad = parse_item(r#"minecraft:decorated_pot[pot_decorations=1]"#, &ids).unwrap();
+        assert!(components::get(bad.extra).pot_decorations.is_none());
+        assert!(
+            components::get(bad.extra)
+                .rest
+                .as_deref()
+                .unwrap()
+                .contains("pot_decorations")
         );
     }
 

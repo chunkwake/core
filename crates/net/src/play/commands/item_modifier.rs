@@ -203,7 +203,7 @@ fn apply_stack(
         "set_random_dyes" => apply_random_dyes(&mut stack, modifier, scene)?,
         "set_random_potion" => apply_random_potion(&mut stack, modifier, roots, scene)?,
         "set_ominous_bottle_amplifier" => apply_ominous_amplifier(&mut stack, modifier, scene)?,
-        "copy_components" => apply_copy_components(&mut stack, modifier, scene)?,
+        "copy_components" => apply_copy_components(&mut stack, modifier, scene, ids)?,
         "copy_state" => apply_copy_state(&mut stack, modifier, scene)?,
         "set_enchantments" => {
             let listed = enchantments(modifier)?;
@@ -982,6 +982,7 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         }
         "recipes" => extra.recipes.clear(),
         "profile" => extra.profile = None,
+        "pot_decorations" => extra.pot_decorations = None,
         "written_book_content" => {
             if extra.book.as_ref().is_some_and(|book| book.written) {
                 extra.book = None;
@@ -1807,6 +1808,7 @@ fn apply_copy_components(
     stack: &mut Stack,
     modifier: &Value,
     scene: &mut Scene<'_>,
+    ids: &HashMap<String, i32>,
 ) -> Result<(), ModifierError> {
     check_copy_components(modifier)?;
     if !scene.block_entity_param {
@@ -1846,6 +1848,17 @@ fn apply_copy_components(
         && let Some(profile) = crate::stack_nbt::profile_from_tag(tag)
     {
         extra.profile = Some(profile);
+    }
+    if want("minecraft:pot_decorations")
+        && let Some(tag) = nbt.get("sherds")
+        && let Some(sides) = crate::stack_nbt::sherds_from_tag(tag, |name| {
+            let name = args::resource_name(name);
+            ids.get(&name)
+                .copied()
+                .or_else(|| scene.plan.and_then(|plan| plan.item_id(&name)))
+        })
+    {
+        extra.pot_decorations = Some(sides);
     }
     let stored = nbt.get("components").and_then(Tag::as_compound);
     if want("minecraft:item_name")
@@ -2317,6 +2330,53 @@ mod tests {
             Some("minecraft:block.note_block.harp")
         );
         assert!(extra.custom_name.as_deref().unwrap().contains("Ada"));
+    }
+
+    #[test]
+    fn pot_decorations_return_from_the_pot() {
+        use chunkwake_world::nbt::{Compound, Tag};
+        let nbt = Compound::from([(
+            "sherds".into(),
+            Tag::Compound(Compound::from([
+                (
+                    "back".into(),
+                    Tag::String("minecraft:angler_pottery_sherd".into()),
+                ),
+                (
+                    "left".into(),
+                    Tag::Compound(Compound::from([(
+                        "id".into(),
+                        Tag::String("minecraft:brick".into()),
+                    )])),
+                ),
+            ])),
+        )]);
+        let mut scene = Scene::bare();
+        scene.block_entity_param = true;
+        scene.block_nbt = Some(nbt);
+        let modifier = json!({
+            "type": "minecraft:copy_components",
+            "source": "block_entity",
+            "include": ["minecraft:pot_decorations"]
+        });
+        let ids = HashMap::from([
+            ("minecraft:angler_pottery_sherd".into(), 4),
+            ("minecraft:brick".into(), 5),
+        ]);
+        let pot = apply(
+            Some(Stack::new(1, 1)),
+            &modifier,
+            &ids,
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            components::get(pot.extra).pot_decorations,
+            Some([Some(4), Some(5), None, None])
+        );
     }
 
     #[test]
