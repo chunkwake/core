@@ -169,6 +169,8 @@ struct MobMeta {
     sheared: bool,
     /// `Skeleton.DATA_STRAY_CONVERSION_ID` (16): идёт превращение в зимогора.
     stray_converting: bool,
+    /// `Zombie.DATA_DROWNED_CONVERSION_ID` (18): идёт превращение в утопленника.
+    drowned_converting: bool,
     /// `Entity.DATA_POSE` (Breeze).
     pose: u8,
     /// `PolarBear.DATA_STANDING_ID`: встаёт на задние лапы с целью.
@@ -252,6 +254,7 @@ impl Default for MobMeta {
             creaking_active: false,
             sheared: false,
             stray_converting: false,
+            drowned_converting: false,
             pose: 0,
             polar_bear_standing: false,
             armadillo_state: crate::mobs::ARMADILLO_IDLE,
@@ -319,6 +322,7 @@ impl MobMeta {
             creaking_active: m.target.is_some(),
             sheared: m.sheared,
             stray_converting: m.husk_conversion_time >= 0,
+            drowned_converting: m.husk_conversion_time >= 0,
             pose: m.pose,
             polar_bear_standing: m.target.is_some(),
             armadillo_state: m.armadillo_state,
@@ -390,6 +394,12 @@ impl MobMeta {
                 if old.is_none_or(|o| o.cube_size != self.cube_size) =>
             {
                 out.push((18, Meta::Int(self.cube_size)));
+            }
+            // `Zombie.DATA_DROWNED_CONVERSION_ID` (18).
+            Species::Zombie | Species::Husk
+                if old.is_none_or(|m| m.drowned_converting != self.drowned_converting) =>
+            {
+                out.push((18, Meta::Bool(self.drowned_converting)));
             }
             // `Skeleton.DATA_STRAY_CONVERSION_ID` (16) и
             // `LivingEntity.DATA_LIVING_ENTITY_FLAGS`: 1 — тянет предмет.
@@ -12614,6 +12624,27 @@ mod tests {
         assert_eq!(m.equipment[5].unwrap().damage, 1);
         assert_eq!(wear_sun_helmet(&mut m, 1, 2), Some(true));
         assert!(m.equipment[5].is_none());
+    }
+
+    #[test]
+    fn zombie_drowned_conversion_metadata_is_synced() {
+        let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+        let idle = MobMeta::of(&m);
+        assert!(!idle.drowned_converting);
+        m.husk_conversion_time = 300;
+        let converting = MobMeta::of(&m);
+        assert!(converting.drowned_converting);
+        assert!(
+            converting
+                .fields(Species::Zombie, Some(idle))
+                .contains(&(18, play::Meta::Bool(true)))
+        );
+        m.husk_conversion_time = -1;
+        let done = MobMeta::of(&m);
+        assert!(
+            done.fields(Species::Zombie, Some(converting))
+                .contains(&(18, play::Meta::Bool(false)))
+        );
     }
 
     #[test]
