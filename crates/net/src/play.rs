@@ -11856,8 +11856,8 @@ impl PlayPlan {
                                 }
                             }
                             ar::Hit::Mob(k, d, _) => {
-                                if a.thrown {
-                                    if matches!(
+                                if a.thrown
+                                    && matches!(
                                         a.thrown_kind,
                                         Some(
                                             ar::ThrownKind::SmallFireball
@@ -11865,34 +11865,35 @@ impl PlayPlan {
                                                 | ar::ThrownKind::WindCharge
                                                 | ar::ThrownKind::ShulkerBullet
                                         )
-                                    ) {
-                                        let kind =
-                                            a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
-                                        special_hits.push((
-                                            kind,
-                                            a.owner,
-                                            a.pos,
-                                            Some(mob_targets[k].0),
-                                            id,
-                                        ));
-                                        gone.push(id);
-                                        continue;
-                                    }
-                                    hurt_mobs.push((
-                                        mob_targets[k].3,
-                                        d,
+                                    )
+                                {
+                                    let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
+                                    special_hits.push((
+                                        kind,
+                                        a.owner,
                                         a.pos,
-                                        a.owner.map(|u| u.as_u128()),
-                                        a.trident_item,
-                                        a.entity_name(),
-                                        a.weapon,
+                                        Some(mob_targets[k].0),
                                         id,
-                                        a.killed,
-                                        a.killed_n,
                                     ));
-                                    if a.stopped {
-                                        gone.push(id);
-                                    }
+                                    gone.push(id);
+                                    continue;
+                                }
+                                // Обычные стрелы (`thrown == false`) тоже ранят
+                                // мобов; раньше ветка была только для брошенных.
+                                hurt_mobs.push((
+                                    mob_targets[k].3,
+                                    d,
+                                    a.pos,
+                                    a.owner.map(|u| u.as_u128()),
+                                    a.trident_item,
+                                    a.entity_name(),
+                                    a.weapon,
+                                    id,
+                                    a.killed,
+                                    a.killed_n,
+                                ));
+                                if a.stopped {
+                                    gone.push(id);
                                 }
                             }
                             ar::Hit::Frame(k) => {
