@@ -1288,6 +1288,8 @@ fn succeeded_with_zero(outcome: &Outcome) -> bool {
         "commands.function.success"
             | "commands.execute.conditional.pass"
             | "commands.execute.conditional.pass_count"
+            | "commands.scoreboard.objectives.modify.displayAutoUpdate.enable"
+            | "commands.scoreboard.objectives.modify.displayAutoUpdate.disable"
     ) || compute_success(key)
 }
 
@@ -1329,6 +1331,11 @@ pub(super) fn command_result(outcome: &Outcome) -> i32 {
         || (key.starts_with("commands.attribute.") && key.ends_with(".get.success"))
     {
         return last_stored_number(value);
+    }
+    if key == "commands.scoreboard.objectives.modify.displayAutoUpdate.enable"
+        || key == "commands.scoreboard.objectives.modify.displayAutoUpdate.disable"
+    {
+        return 0;
     }
     if key.starts_with("commands.time.query")
         || matches!(

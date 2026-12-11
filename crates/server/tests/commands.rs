@@ -1120,6 +1120,76 @@ fn global_sound_events_follow_the_gamerule() {
 }
 
 #[test]
+fn display_auto_update_copies_the_player_name() {
+    let plan = world!();
+    let ada = chunkwake_net::Uuid::from_u128(41);
+    plan.present_player(ada, "Ada");
+    assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
+    assert!(run(&plan, "scoreboard objectives add out dummy").contains("success"));
+    let frozen = run(
+        &plan,
+        r#"scoreboard players display name Ada obj {"text":"Frozen"}"#,
+    );
+    assert!(frozen.contains("success"), "{frozen}");
+    assert!(run(&plan, "scoreboard players set Ada obj 1").contains("success"));
+    assert_eq!(
+        plan.score_display_name("Ada", "obj"),
+        Some(serde_json::json!({"text": "Frozen"})),
+        "выключенное обновление не затирает подпись"
+    );
+    let enabled = run(
+        &plan,
+        "scoreboard objectives modify obj displayautoupdate true",
+    );
+    assert!(
+        enabled.contains("commands.scoreboard.objectives.modify.displayAutoUpdate.enable"),
+        "{enabled}"
+    );
+    assert!(
+        run(
+            &plan,
+            "scoreboard objectives modify obj displayautoupdate true"
+        )
+        .is_empty(),
+        "повтор той же величины молчит"
+    );
+    assert!(run(&plan, "scoreboard players set Ada obj 2").contains("success"));
+    assert_eq!(
+        plan.score_display_name("Ada", "obj"),
+        Some(serde_json::json!({"text": "Ada"}))
+    );
+    assert!(run(&plan, "team add red").contains("commands.team.add.success"));
+    assert!(run(&plan, "team join red Ada").contains("Ada"));
+    assert!(run(&plan, r#"team modify red prefix {"text":"[R] "}"#).contains("success"));
+    assert!(run(&plan, "scoreboard players set Ada obj 3").contains("success"));
+    let named = plan.score_display_name("Ada", "obj").unwrap_or_default();
+    let text = named.to_string();
+    assert!(text.contains("[R] "), "{text}");
+    assert!(text.contains("Ada"), "{text}");
+    let stored = run(
+        &plan,
+        "execute store result score Ada out run scoreboard objectives modify obj displayautoupdate false",
+    );
+    assert!(
+        stored.contains("commands.scoreboard.objectives.modify.displayAutoUpdate.disable"),
+        "{stored}"
+    );
+    assert_eq!(plan.score("Ada", "out"), Some(0));
+    assert!(
+        run(
+            &plan,
+            r#"scoreboard players display name Ada obj {"text":"Frozen"}"#
+        )
+        .contains("success")
+    );
+    assert!(run(&plan, "scoreboard players set Ada obj 4").contains("success"));
+    assert_eq!(
+        plan.score_display_name("Ada", "obj"),
+        Some(serde_json::json!({"text": "Frozen"}))
+    );
+}
+
+#[test]
 fn score_display_name_follows_the_score() {
     let plan = world!();
     assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));

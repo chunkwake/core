@@ -1846,8 +1846,12 @@ impl PlayPlan {
 
     /// Открывает trigger-счёт и рассылает ноль.
     pub(crate) fn enable_trigger(&self, holder: &str, objective: &str) -> Result<bool, bool> {
+        let shown = self.score_holder_name(holder);
         let opened = {
             let mut board = self.scoreboard.lock().unwrap();
+            if let Some(shown) = &shown {
+                board.apply_auto_name(holder, objective, shown);
+            }
             let opened = board.enable_trigger(holder, objective)?;
             if opened {
                 let packet = board.value_packet(self.ids.set_score, holder, objective, 0);
@@ -1866,8 +1870,12 @@ impl PlayPlan {
         value: i32,
         add: bool,
     ) -> Result<i32, bool> {
+        let shown = self.score_holder_name(holder);
         let (next, packet) = {
             let mut board = self.scoreboard.lock().unwrap();
+            if let Some(shown) = &shown {
+                board.apply_auto_name(holder, objective, shown);
+            }
             let next = board.pull_trigger(holder, objective, value, add)?;
             let packet = board.value_packet(self.ids.set_score, holder, objective, next);
             (next, packet)
@@ -2439,6 +2447,64 @@ impl PlayPlan {
             .custom_names
             .get(&(holder.to_owned(), objective.to_owned()))
             .cloned()
+    }
+
+    /// Подпись цели для текста команды.
+    pub(crate) fn objective_display_name(&self, name: &str) -> Option<serde_json::Value> {
+        self.scoreboard
+            .lock()
+            .unwrap()
+            .objectives
+            .get(name)
+            .map(|objective| objective.display_name.clone())
+    }
+
+    /// `displayAutoUpdate`. `None` — цели нет, `Some(false)` — значение уже такое.
+    pub(crate) fn set_display_auto_update(&self, name: &str, value: bool) -> Option<bool> {
+        let changed = {
+            let mut board = self.scoreboard.lock().unwrap();
+            board.set_display_auto_update(name, value)?
+        };
+        if changed {
+            let snapshot = self
+                .scoreboard
+                .lock()
+                .unwrap()
+                .objectives
+                .get(name)
+                .map(|o| {
+                    (
+                        o.display_name.clone(),
+                        o.render_type,
+                        o.number_format.clone(),
+                    )
+                });
+            if let Some((display, render, format)) = snapshot {
+                self.send_objective(name, 2, &display, render, format.as_ref());
+            }
+        }
+        Some(changed)
+    }
+
+    /// Имя онлайн-игрока для `displayAutoUpdate`. У текстового держателя его нет.
+    fn score_holder_name(&self, holder: &str) -> Option<serde_json::Value> {
+        let online = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .any(|player| player.entry.name == holder);
+        if !online {
+            return None;
+        }
+        Some(
+            self.teams
+                .lock()
+                .unwrap()
+                .formatted_member(holder)
+                .unwrap_or_else(|| serde_json::json!({"text": holder})),
+        )
     }
 
     /// Формат цели для тестов.
@@ -3106,8 +3172,12 @@ impl PlayPlan {
 
     /// Ставит или снимает счёт; пакет уходит всем.
     pub(crate) fn set_score(&self, holder: &str, objective: &str, value: Option<i32>) -> bool {
+        let shown = value.and_then(|_| self.score_holder_name(holder));
         let packet = {
             let mut board = self.scoreboard.lock().unwrap();
+            if let Some(shown) = &shown {
+                board.apply_auto_name(holder, objective, shown);
+            }
             if !board.set(holder, objective, value) {
                 return false;
             }
@@ -3279,6 +3349,7 @@ impl PlayPlan {
                         criteria,
                         render_type,
                         number_format: None,
+                        display_auto_update: false,
                     });
                     u8::from(added).to_string()
                 }

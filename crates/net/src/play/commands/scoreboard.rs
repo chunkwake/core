@@ -5,7 +5,7 @@
 //! рассылаются как ванильные, иначе счёт на клиенте расходится с сервером.
 
 use super::Context;
-use super::dispatch::{Call, Outcome, error_component, translate};
+use super::dispatch::{Call, Outcome, translate};
 use super::entity::usage;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,6 +53,10 @@ pub struct Objective {
     pub render_type: i32,
     /// Формат числа. `None` — клиент рисует обычное число.
     pub number_format: Option<chunkwake_protocol::play::NumberFormat>,
+    /// `ScoreAccess.set`: при смене числа копировать текущее имя держателя.
+    ///
+    /// Команда `/scoreboard objectives add` создаёт цель с `false`.
+    pub display_auto_update: bool,
 }
 
 /// Состояние счёта: цели, значения и отображаемые слоты.
@@ -90,6 +94,7 @@ impl Scoreboard {
                     "criteria": o.criteria,
                     "render_type": o.render_type,
                     "number_format": o.number_format.as_ref().map(format_json),
+                    "display_auto_update": o.display_auto_update,
                 })
             })
             .collect();
@@ -164,6 +169,10 @@ impl Scoreboard {
                             .and_then(Value::as_i64)
                             .unwrap_or(0) as i32,
                         number_format: entry.get("number_format").and_then(format_from),
+                        display_auto_update: entry
+                            .get("display_auto_update")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                     },
                 );
                 out.scores.entry(name.to_owned()).or_default();
@@ -404,6 +413,33 @@ impl Scoreboard {
         true
     }
 
+    /// Копирует имя держателя, если у цели включено `displayAutoUpdate`.
+    pub fn apply_auto_name(&mut self, holder: &str, objective: &str, name: &Value) -> bool {
+        if !self
+            .objectives
+            .get(objective)
+            .is_some_and(|objective| objective.display_auto_update)
+        {
+            return false;
+        }
+        let key = (holder.to_owned(), objective.to_owned());
+        if self.custom_names.get(&key) == Some(name) {
+            return false;
+        }
+        self.custom_names.insert(key, name.clone());
+        true
+    }
+
+    /// Ставит `displayAutoUpdate`. `None` — цели нет, `Some(false)` — уже так.
+    pub fn set_display_auto_update(&mut self, name: &str, value: bool) -> Option<bool> {
+        let objective = self.objectives.get_mut(name)?;
+        if objective.display_auto_update == value {
+            return Some(false);
+        }
+        objective.display_auto_update = value;
+        Some(true)
+    }
+
     /// Убирает цель вместе со значениями; `false` — такой не было.
     pub fn remove_objective(&mut self, name: &str) -> bool {
         self.scores.remove(name);
@@ -490,6 +526,7 @@ pub(super) fn objectives(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 criteria,
                 render_type: 0,
                 number_format: None,
+                display_auto_update: false,
             };
             if ctx.plan.add_objective(objective) {
                 Outcome::Feedback(translate(
@@ -598,9 +635,42 @@ pub(super) fn objectives(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                     ));
                 }
                 "displayautoupdate" => {
-                    return Outcome::Feedback(error_component(
-                        "/scoreboard objectives modify supports displayname, rendertype and numberformat",
-                    ));
+                    let Some(word) = input.word() else {
+                        return usage(
+                            "/scoreboard objectives modify <objective> displayautoupdate <true|false>",
+                        );
+                    };
+                    let Some(value) = (match word {
+                        "true" => Some(true),
+                        "false" => Some(false),
+                        _ => None,
+                    }) else {
+                        return usage(
+                            "/scoreboard objectives modify <objective> displayautoupdate <true|false>",
+                        );
+                    };
+                    let display = ctx
+                        .plan
+                        .objective_display_name(name)
+                        .unwrap_or_else(|| json!({"text": name}));
+                    return match ctx.plan.set_display_auto_update(name, value) {
+                        None => Outcome::Feedback(translate(
+                            "arguments.objective.notFound",
+                            vec![json!({"text": name})],
+                        )),
+                        Some(false) => Outcome::Silent,
+                        Some(true) => {
+                            let key = if value {
+                                "commands.scoreboard.objectives.modify.displayAutoUpdate.enable"
+                            } else {
+                                "commands.scoreboard.objectives.modify.displayAutoUpdate.disable"
+                            };
+                            Outcome::Feedback(translate(
+                                key,
+                                vec![json!({"text": name}), objective_hover(name, &display)],
+                            ))
+                        }
+                    };
                 }
                 _ => {
                     return usage(
@@ -874,6 +944,21 @@ fn read_number_format(
     })
 }
 
+/// `Objective.getFormattedDisplayName`: имя в квадратных скобках и подсказка с id.
+fn objective_hover(name: &str, display: &Value) -> Value {
+    let mut shown = display.clone();
+    let hover = json!({
+        "action": "show_text",
+        "value": {"text": name}
+    });
+    if let Some(obj) = shown.as_object_mut() {
+        obj.insert("hover_event".into(), hover);
+    } else {
+        shown = json!({"text": "", "extra": [display], "hover_event": hover});
+    }
+    json!({"translate": "chat.square_brackets", "with": [shown]})
+}
+
 fn component_value(raw: &str) -> Value {
     let raw = raw.trim();
     if (raw.starts_with('{') || raw.starts_with('[') || raw.starts_with('"'))
@@ -1020,6 +1105,16 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                                     ],
                                 ),
                                 number_format(objectives),
+                                Spec::group(
+                                    "displayautoupdate",
+                                    GAMEMASTERS,
+                                    vec![Spec::arg_leaf(
+                                        "value",
+                                        GAMEMASTERS,
+                                        super::registry::boolean(),
+                                        objectives,
+                                    )],
+                                ),
                             ]),
                         ],
                     ),
@@ -1151,6 +1246,7 @@ mod tests {
             criteria: "dummy".into(),
             render_type: 0,
             number_format: None,
+            display_auto_update: false,
         });
         board
     }
@@ -1256,6 +1352,7 @@ mod tests {
             criteria: "dummy".into(),
             render_type: 0,
             number_format: None,
+            display_auto_update: false,
         }));
     }
 
@@ -1291,6 +1388,7 @@ mod tests {
             criteria: "trigger".into(),
             render_type: 0,
             number_format: None,
+            display_auto_update: false,
         });
         assert_eq!(board.pull_trigger("Ada", "trig", 1, true), Err(false));
         assert_eq!(board.enable_trigger("Ada", "trig"), Ok(true));

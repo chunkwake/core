@@ -167,6 +167,19 @@ impl Board {
         self.of_member(member).map(|team| team.name.clone())
     }
 
+    /// `PlayerTeam.formatNameForTeam`: префикс, имя и суффикс цветом команды.
+    pub(crate) fn formatted_member(&self, member: &str) -> Option<Value> {
+        let team = self.of_member(member)?;
+        let mut name = json!({
+            "text": "",
+            "extra": [team.prefix.clone(), {"text": member}, team.suffix.clone()]
+        });
+        if team.color != "reset" {
+            name["color"] = json!(team.color);
+        }
+        Some(name)
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Team> {
         self.teams.values()
     }
