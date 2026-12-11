@@ -480,6 +480,9 @@ fn int_span(token: &str) -> Result<(i32, i32), bool> {
     };
     match (lo, hi) {
         (Some(lo), Some(hi)) if lo > hi => Err(false),
+        (Some(lo), Some(hi)) if i64::from(hi) - i64::from(lo) + 1 > i64::from(i32::MAX) => {
+            Err(true)
+        }
         (Some(lo), Some(hi)) => Ok((lo, hi)),
         _ => Err(true),
     }

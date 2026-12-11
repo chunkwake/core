@@ -1130,6 +1130,28 @@ fn clone_border_tags_trigger_and_entities() {
     assert!(valued.contains('4'), "{valued}");
     assert!(run(&plan, "random roll 3..1").contains("commands.random.error.range_too_small"));
     assert!(run(&plan, "random roll 1..").contains("commands.random.error.range_too_large"));
+    assert!(
+        run(&plan, "random value -2147483648..2147483647")
+            .contains("commands.random.error.range_too_large")
+    );
+    assert!(run(&plan, "random reset cw").contains("commands.random.reset.success"));
+    assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
+    run(
+        &plan,
+        "execute store result score R1 obj run random value 0..99 cw",
+    );
+    assert_eq!(plan.score("R1", "obj"), Some(23));
+    run(
+        &plan,
+        "execute store result score R2 obj run random value 0..99 cw",
+    );
+    assert_ne!(plan.score("R2", "obj"), Some(23));
+    assert!(run(&plan, "random reset cw").contains("commands.random.reset.success"));
+    run(
+        &plan,
+        "execute store result score R3 obj run random value 0..99 cw",
+    );
+    assert_eq!(plan.score("R3", "obj"), Some(23));
 
     let swung = run_as(&plan, &gm, "swing");
     assert!(swung.contains("commands.swing.success"), "{swung}");

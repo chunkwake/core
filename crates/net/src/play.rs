@@ -484,8 +484,8 @@ pub struct PlayPlan {
     pub(crate) entity_extra: Mutex<HashMap<Uuid, Compound>>,
     /// Метки `/tag`. Ключ — UUID цели, у моба он выводится из id сущности.
     pub(crate) entity_tags: Mutex<HashMap<Uuid, Vec<String>>>,
-    /// Последовательности `/random`: имя → состояние генератора.
-    pub(crate) random_seq: Mutex<HashMap<String, u64>>,
+    /// Последовательности `/random`: имя → состояние `Xoroshiro128++`.
+    pub(crate) random_seq: Mutex<HashMap<String, chunkwake_worldgen::random::Xoroshiro>>,
     /// Полоски `/bossbar`.
     pub(crate) boss_bars: Mutex<HashMap<String, crate::play::commands::extra::BossBar>>,
     /// Секундомеры `/stopwatch` (реальное время, не тики).

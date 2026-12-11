@@ -71,36 +71,33 @@ fn boxes_overlap(a0: [i32; 3], a1: [i32; 3], b0: [i32; 3], b1: [i32; 3]) -> bool
         && a1[2] >= b0[2]
 }
 
-fn sequence_seed(world: i64, name: &str, salt: i64, include_world: bool, include_id: bool) -> u64 {
-    let mut hash = salt as u64;
-    if include_world {
-        hash ^= world as u64;
+/// `String.hashCode`: `31 * h + char` в `i32`.
+fn java_string_hash(text: &str) -> i32 {
+    let mut hash = 0i32;
+    for byte in text.bytes() {
+        hash = hash.wrapping_mul(31).wrapping_add(i32::from(byte));
     }
-    if include_id {
-        for byte in name.as_bytes() {
-            hash = hash
-                .wrapping_mul(0x100000001b3)
-                .wrapping_add(u64::from(*byte));
-        }
-    }
-    if hash == 0 {
-        0x9E37_79B9_7F4A_7C15
-    } else {
-        hash
-    }
+    hash
 }
 
-fn pick_int(state: &mut u64, lo: i32, hi: i32) -> i32 {
-    let mut x = *state;
-    if x == 0 {
-        x = 0x9E37_79B9_7F4A_7C15;
+/// `ResourceLocation.hashCode`: `31 * namespace + path`.
+fn identifier_hash(name: &str) -> i32 {
+    let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
+    java_string_hash(namespace)
+        .wrapping_mul(31)
+        .wrapping_add(java_string_hash(path))
+}
+
+/// Соль `RandomSequence`: семя сброса, по желанию сид мира и `hashCode` id.
+fn sequence_salt(world: i64, name: &str, salt: i64, include_world: bool, include_id: bool) -> i64 {
+    let mut mixed = salt;
+    if include_world {
+        mixed ^= world;
     }
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    *state = x;
-    let span = u64::try_from(i64::from(hi) - i64::from(lo) + 1).unwrap_or(1);
-    lo.saturating_add((x % span) as i32)
+    if include_id {
+        mixed ^= i64::from(identifier_hash(name));
+    }
+    mixed
 }
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
@@ -2764,24 +2761,25 @@ impl PlayPlan {
         }
     }
 
-    /// Число из диапазона `/random`. Именованная последовательность запоминается.
+    /// Число из диапазона `/random`. Именованная последовательность — `RandomSequence`.
     pub(crate) fn random_int(&self, sequence: Option<&str>, lo: i32, hi: i32) -> i32 {
-        let mut state = match sequence {
+        let span = (i64::from(hi) - i64::from(lo) + 1) as i32;
+        let picked = match sequence {
             Some(name) => {
                 let mut map = self.random_seq.lock().unwrap();
-                *map.entry(name.to_owned())
-                    .or_insert_with(|| sequence_seed(self.seed, name, 0, true, true))
+                let rng = map.entry(name.to_owned()).or_insert_with(|| {
+                    chunkwake_worldgen::random::Xoroshiro::from_seed(sequence_salt(
+                        self.seed, name, 0, true, true,
+                    ))
+                });
+                rng.next_int_bound(span)
             }
-            None => rand::random::<u64>() | 1,
+            None => {
+                let mut rng = chunkwake_worldgen::random::Xoroshiro::from_seed(rand::random());
+                rng.next_int_bound(span)
+            }
         };
-        let value = pick_int(&mut state, lo, hi);
-        if let Some(name) = sequence {
-            self.random_seq
-                .lock()
-                .unwrap()
-                .insert(name.to_owned(), state);
-        }
-        value
+        lo + picked
     }
 
     /// Сбрасывает одну последовательность или все.
@@ -2798,7 +2796,13 @@ impl PlayPlan {
             Some(name) => {
                 map.insert(
                     name.to_owned(),
-                    sequence_seed(self.seed, name, salt, include_world, include_id),
+                    chunkwake_worldgen::random::Xoroshiro::from_seed(sequence_salt(
+                        self.seed,
+                        name,
+                        salt,
+                        include_world,
+                        include_id,
+                    )),
                 );
             }
         }
@@ -3674,5 +3678,19 @@ mod dedup_tests {
         let mut far = vec![[1 << 26, 0, 0], [0, 0, 0], [1 << 26, 0, 0]];
         dedup_positions(&mut far);
         assert_eq!(far, vec![[0, 0, 0], [1 << 26, 0, 0]]);
+    }
+
+    #[test]
+    fn random_sequence_uses_the_resource_hash_and_xoroshiro() {
+        assert_eq!(super::java_string_hash("hello"), 99162322);
+        assert_eq!(super::java_string_hash("a"), 97);
+        assert_eq!(super::identifier_hash("minecraft:stone"), 182203480);
+        let salt = super::sequence_salt(42, "minecraft:stone", 0, true, true);
+        assert_eq!(salt, 42 ^ i64::from(182203480));
+        let mut rng = chunkwake_worldgen::random::Xoroshiro::from_seed(salt);
+        assert_eq!(rng.next_int_bound(100), 46);
+        let cw = super::sequence_salt(42, "minecraft:cw", 0, true, true);
+        let mut rng = chunkwake_worldgen::random::Xoroshiro::from_seed(cw);
+        assert_eq!(rng.next_int_bound(100), 23);
     }
 }
