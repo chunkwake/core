@@ -187,6 +187,9 @@ pub struct Extra {
     pub can_place_on: Option<AdventurePredicate>,
     /// `minecraft:can_break`: какие блоки можно ломать в приключении.
     pub can_break: Option<AdventurePredicate>,
+    /// `minecraft:use_remainder`: что остаётся после использования вместо
+    /// остатка из описания предмета. `None` — берётся описание.
+    pub use_remainder: Option<Stack>,
 }
 
 /// Свойство профиля (`textures` и подпись).
@@ -233,6 +236,10 @@ pub static CAN_PLACE_ON_COMPONENT: std::sync::atomic::AtomicI32 =
 
 /// ID `minecraft:can_break` в реестре компонентов; -1 — неизвестен.
 pub static CAN_BREAK_COMPONENT: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(-1);
+
+/// ID `minecraft:use_remainder` в реестре компонентов; -1 — неизвестен.
+pub static USE_REMAINDER_COMPONENT: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
 
 /// Протокольные id блоков (`minecraft:stone` → id) для прямого `HolderSet`.
@@ -492,6 +499,7 @@ impl Extra {
             && self.pot_decorations.is_none()
             && self.can_place_on.is_none()
             && self.can_break.is_none()
+            && self.use_remainder.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {

@@ -597,6 +597,19 @@ fn apply_one(
             extra.profile = Some(profile);
             true
         }
+        "use_remainder" => {
+            let Some(map) = value.as_compound() else {
+                return false;
+            };
+            let Some(stack) = crate::stack_nbt::from_nbt(map, |name| item_id_of(ids, name)) else {
+                return false;
+            };
+            if stack.count <= 0 {
+                return false;
+            }
+            extra.use_remainder = Some(stack);
+            true
+        }
         "can_place_on" | "can_break" => {
             let Some(pred) = crate::stack_nbt::adventure_from_tag(&value) else {
                 return false;

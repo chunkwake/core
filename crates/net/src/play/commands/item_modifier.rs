@@ -1052,6 +1052,7 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         "pot_decorations" => extra.pot_decorations = None,
         "can_place_on" => extra.can_place_on = None,
         "can_break" => extra.can_break = None,
+        "use_remainder" => extra.use_remainder = None,
         "written_book_content" => {
             if extra.book.as_ref().is_some_and(|book| book.written) {
                 extra.book = None;

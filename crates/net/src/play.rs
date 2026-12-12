@@ -19744,17 +19744,21 @@ impl PlayPlan {
                             if let Some(level) = self.food_event(uuid, old + food.nutrition, eaten.as_deref()).await {
                                 state.vitals.eat(level - old, food.saturation);
                             }
-                            let remainder = food.remainder;
+                            let remainder = chunkwake_protocol::components::get(stack.extra)
+                                .use_remainder
+                                .filter(|rest| rest.count > 0)
+                                .or_else(|| {
+                                    (food.remainder >= 0).then(|| Stack::new(food.remainder, 1))
+                                });
                             if stack.count <= 1 {
-                                state.inv.slots[slot] =
-                                    (remainder >= 0).then(|| Stack::new(remainder, 1));
+                                state.inv.slots[slot] = remainder;
                             } else {
                                 state.inv.slots[slot] = Some(Stack {
                                     count: stack.count - 1,
                                     ..stack
                                 });
-                                if remainder >= 0 {
-                                    let _ = state.inv.add_stack(Stack::new(remainder, 1), 64);
+                                if let Some(rest) = remainder {
+                                    let _ = state.inv.add_stack(rest, 64);
                                 }
                             }
                             for e in suspicious {
@@ -19777,7 +19781,7 @@ impl PlayPlan {
                             }
                             self.apply_consume(conn, me, state, stack.item, true).await?;
                             self.arm_item_cooldown(conn, uuid, stack.item).await?;
-                            if remainder >= 0 {
+                            if remainder.is_some() {
                                 self.send_inventory(conn, &mut state.inv).await?;
                             } else {
                                 self.send_slots(conn, &mut state.inv, &[slot]).await?;

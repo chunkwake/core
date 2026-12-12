@@ -365,6 +365,12 @@ pub fn named_nbt(
     if let Some(pred) = &e.can_break {
         comps.insert("minecraft:can_break".into(), adventure_tag(pred));
     }
+    if let Some(rest) = e.use_remainder
+        && let Some(name) = item_name(rest.item)
+        && let Some(item) = named_nbt(rest, &name, item_name)
+    {
+        comps.insert("minecraft:use_remainder".into(), Tag::Compound(item));
+    }
     if !e.container.is_empty() {
         let list = e
             .container
@@ -794,6 +800,12 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
             && let Some(pred) = adventure_from_tag(tag)
         {
             e.can_break = Some(pred);
+        }
+        if let Some(tag) = m.get("minecraft:use_remainder").and_then(Tag::as_compound)
+            && let Some(rest) = from_nbt_ref(tag, item_id, depth + 1)
+            && rest.count > 0
+        {
+            e.use_remainder = Some(rest);
         }
         if let Some(list) = m.get("minecraft:container").and_then(Tag::as_list) {
             for entry in list.iter().take(256) {
@@ -1289,6 +1301,17 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if let Some(pred) = &e.can_break {
         j.insert("can_break".into(), tag_to_json(&adventure_tag(pred)));
     }
+    if let Some(rest) = e.use_remainder {
+        j.insert(
+            "use_remainder".into(),
+            serde_json::json!({
+                "item": rest.item,
+                "count": rest.count,
+                "damage": rest.damage,
+                "extra": rest.extra,
+            }),
+        );
+    }
     if let Some(sides) = e.pot_decorations {
         j.insert(
             "pot_decorations".into(),
@@ -1633,6 +1656,20 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
             && let Some(pred) = adventure_from_tag(&json_to_tag(value))
         {
             e.can_break = Some(pred);
+        }
+        if let Some(value) = j.get("use_remainder") {
+            let item = value.get("item").and_then(Value::as_i64).unwrap_or(-1) as i32;
+            let count = value.get("count").and_then(Value::as_i64).unwrap_or(1) as i32;
+            if item >= 0 && count > 0 {
+                let mut rest = Stack::new(item, count);
+                rest.damage = value
+                    .get("damage")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    .max(0) as i32;
+                rest.extra = value.get("extra").and_then(Value::as_u64).unwrap_or(0) as u32;
+                e.use_remainder = Some(rest);
+            }
         }
         if let Some(Value::Array(list)) = j.get("pot_decorations")
             && list.len() == 4
@@ -3248,6 +3285,31 @@ mod tests {
     }
 
     #[test]
+    fn use_remainder_round_trips() {
+        let names = |id: i32| match id {
+            1 => Some("minecraft:honey_bottle".into()),
+            10 => Some("minecraft:bucket".into()),
+            _ => None,
+        };
+        let ids = |name: &str| match name {
+            "minecraft:honey_bottle" => Some(1),
+            "minecraft:bucket" => Some(10),
+            _ => None,
+        };
+        let stack = Stack {
+            extra: components::intern(Extra {
+                use_remainder: Some(Stack::new(10, 1)),
+                ..Extra::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let nbt = named_nbt(stack, "minecraft:honey_bottle", &names).unwrap();
+        assert_eq!(from_nbt(&nbt, ids), Some(stack));
+        let line = to_line(stack, "minecraft:honey_bottle");
+        assert_eq!(from_line(&line, ids).unwrap(), stack);
+    }
+
+    #[test]
     fn adventure_predicate_reads_tag_and_state() {
         let mut state = Compound::new();
         state.insert("axis".into(), Tag::String("y".into()));
@@ -3338,6 +3400,7 @@ mod tests {
             pot_decorations: None,
             can_place_on: None,
             can_break: None,
+            use_remainder: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([
