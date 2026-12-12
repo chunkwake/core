@@ -407,6 +407,12 @@ fn apply_stack(
         "set_firework_explosion" => apply_firework_explosion(&mut stack, modifier)?,
         "set_custom_model_data" => apply_custom_model_data(&mut stack, modifier, scene)?,
         "copy_name" => apply_copy_name(&mut stack, modifier, scene)?,
+        "set_contents" => {
+            apply_set_contents(&mut stack, modifier, ids, item_name, roots, scene, depth)?
+        }
+        "modify_contents" => {
+            apply_modify_contents(&mut stack, modifier, ids, item_name, roots, scene, depth)?
+        }
         "reference" => {
             let mut current = Some(stack);
             for name in reference_names(modifier)? {
@@ -593,6 +599,8 @@ fn validate(
         "set_firework_explosion" => check_firework_explosion(value)?,
         "set_custom_model_data" => check_custom_model_data(value)?,
         "copy_name" => check_copy_name(value)?,
+        "set_contents" => check_set_contents(value, ids, roots, depth)?,
+        "modify_contents" => check_modify_contents(value, ids, roots, depth)?,
         other => return Err(ModifierError::Message(unknown_function(other))),
     }
     Ok(())
@@ -1842,6 +1850,198 @@ fn copy_source(value: &Value) -> Result<String, ModifierError> {
             "unsupported name source {source}"
         )))
     }
+}
+
+enum HeldItems {
+    Container,
+    Bundle,
+    Charged,
+}
+
+fn held_items(value: &Value) -> Result<HeldItems, ModifierError> {
+    let name = field(value, "component")?
+        .as_str()
+        .ok_or(ModifierError::Syntax)?;
+    let name = args::resource_name(name);
+    match bare(&name) {
+        "container" => Ok(HeldItems::Container),
+        "bundle_contents" => Ok(HeldItems::Bundle),
+        "charged_projectiles" => Ok(HeldItems::Charged),
+        other => Err(ModifierError::Message(format!(
+            "unsupported container component {other}"
+        ))),
+    }
+}
+
+fn apply_set_contents(
+    stack: &mut Stack,
+    modifier: &Value,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> Result<(), ModifierError> {
+    let kind = held_items(modifier)?;
+    let entries = field(modifier, "entries")?
+        .as_array()
+        .ok_or(ModifierError::Syntax)?;
+    let mut rolled = Vec::new();
+    for entry in entries {
+        if let Some(inner) = roll_content_entry(entry, ids, item_name, roots, scene, depth)? {
+            rolled.push(inner);
+        }
+    }
+    if rolled.len() > 256 {
+        return Err(ModifierError::Message(
+            "container contents are too long".into(),
+        ));
+    }
+    let mut extra = extra_of(*stack);
+    match kind {
+        HeldItems::Container => extra.container = rolled.into_iter().map(Some).collect(),
+        HeldItems::Bundle => extra.bundle = rolled,
+        HeldItems::Charged => extra.charged = rolled,
+    }
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_set_contents(
+    value: &Value,
+    ids: &HashMap<String, i32>,
+    roots: &[PathBuf],
+    depth: u32,
+) -> Result<(), ModifierError> {
+    let _ = held_items(value)?;
+    let entries = field(value, "entries")?
+        .as_array()
+        .ok_or(ModifierError::Syntax)?;
+    if entries.len() > 256 {
+        return Err(ModifierError::Message(
+            "container contents are too long".into(),
+        ));
+    }
+    for entry in entries {
+        check_content_entry(entry, ids, roots, depth)?;
+    }
+    Ok(())
+}
+
+fn roll_content_entry(
+    entry: &Value,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> Result<Slot, ModifierError> {
+    match bare(&type_name(entry)).as_ref() {
+        "empty" => Ok(None),
+        "item" => {
+            if !conditions_pass(scene, entry, roots)? {
+                return Ok(None);
+            }
+            let id = item_id(ids, field(entry, "name")?)?;
+            let stack = Stack::new(id, 1);
+            match entry.get("functions") {
+                Some(functions) => {
+                    apply_stack(stack, functions, ids, item_name, roots, scene, depth + 1)
+                }
+                None => Ok(Some(stack)),
+            }
+        }
+        other => Err(ModifierError::Message(format!(
+            "unsupported loot entry {other}"
+        ))),
+    }
+}
+
+fn check_content_entry(
+    entry: &Value,
+    ids: &HashMap<String, i32>,
+    roots: &[PathBuf],
+    depth: u32,
+) -> Result<(), ModifierError> {
+    check_conditions(entry, roots)?;
+    match bare(&type_name(entry)).as_ref() {
+        "empty" => Ok(()),
+        "item" => {
+            item_id(ids, field(entry, "name")?)?;
+            if let Some(functions) = entry.get("functions") {
+                validate(functions, ids, roots, depth + 1)?;
+            }
+            Ok(())
+        }
+        other => Err(ModifierError::Message(format!(
+            "unsupported loot entry {other}"
+        ))),
+    }
+}
+
+fn apply_modify_contents(
+    stack: &mut Stack,
+    modifier: &Value,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> Result<(), ModifierError> {
+    let kind = held_items(modifier)?;
+    let inner = field(modifier, "modifier")?;
+    let mut extra = extra_of(*stack);
+    match kind {
+        HeldItems::Container => {
+            let mut next = Vec::new();
+            for slot in extra.container {
+                if let Some(item) = slot
+                    && let Some(item) =
+                        apply_stack(item, inner, ids, item_name, roots, scene, depth + 1)?
+                {
+                    next.push(Some(item));
+                }
+            }
+            extra.container = next;
+        }
+        HeldItems::Bundle => {
+            extra.bundle = keep_modified(extra.bundle, inner, ids, item_name, roots, scene, depth)?;
+        }
+        HeldItems::Charged => {
+            extra.charged =
+                keep_modified(extra.charged, inner, ids, item_name, roots, scene, depth)?;
+        }
+    }
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn keep_modified(
+    items: Vec<Stack>,
+    modifier: &Value,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> Result<Vec<Stack>, ModifierError> {
+    let mut next = Vec::new();
+    for item in items {
+        if let Some(item) = apply_stack(item, modifier, ids, item_name, roots, scene, depth + 1)? {
+            next.push(item);
+        }
+    }
+    Ok(next)
+}
+
+fn check_modify_contents(
+    value: &Value,
+    ids: &HashMap<String, i32>,
+    roots: &[PathBuf],
+    depth: u32,
+) -> Result<(), ModifierError> {
+    let _ = held_items(value)?;
+    validate(field(value, "modifier")?, ids, roots, depth + 1)
 }
 
 fn apply_banner(stack: &mut Stack, modifier: &Value) -> Result<(), ModifierError> {
@@ -3124,6 +3324,102 @@ mod tests {
         )
         .unwrap();
         assert!(components::get(kept.extra).custom_name.is_none());
+    }
+
+    #[test]
+    fn loot_fn_set_contents_fills_a_container_and_skips_a_failed_condition() {
+        let ids = HashMap::from([
+            ("minecraft:stone".into(), 1),
+            ("minecraft:diamond".into(), 2),
+        ]);
+        let mut scene = Scene::bare();
+        let filled = apply(
+            Some(Stack::new(1, 1)),
+            &json!({
+                "type": "minecraft:set_contents",
+                "component": "minecraft:container",
+                "entries": [
+                    {"type": "minecraft:empty"},
+                    {
+                        "type": "minecraft:item",
+                        "name": "minecraft:stone",
+                        "functions": [{"function": "minecraft:set_count", "count": 3}]
+                    },
+                    {
+                        "type": "minecraft:item",
+                        "name": "minecraft:diamond",
+                        "conditions": [{"type": "minecraft:killed_by_player"}]
+                    }
+                ]
+            }),
+            &ids,
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        let slots = &components::get(filled.extra).container;
+        assert_eq!(slots.len(), 1);
+        let stone = slots[0].unwrap();
+        assert_eq!((stone.item, stone.count), (1, 3));
+        let error = apply(
+            Some(Stack::new(1, 1)),
+            &json!({
+                "type": "minecraft:set_contents",
+                "component": "minecraft:bundle_contents",
+                "entries": [{"type": "minecraft:tag", "name": "#minecraft:planks"}]
+            }),
+            &ids,
+            &name,
+            &[],
+            &mut scene,
+        );
+        assert!(error.is_err());
+    }
+
+    #[test]
+    fn loot_fn_modify_contents_changes_each_bundle_item() {
+        let ids = HashMap::from([("minecraft:stone".into(), 1)]);
+        let mut scene = Scene::bare();
+        let packed = apply(
+            Some(Stack::new(1, 1)),
+            &json!({
+                "type": "minecraft:set_contents",
+                "component": "minecraft:bundle_contents",
+                "entries": [
+                    {"type": "minecraft:item", "name": "stone"},
+                    {"type": "minecraft:item", "name": "minecraft:stone"}
+                ]
+            }),
+            &ids,
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(components::get(packed.extra).bundle.len(), 2);
+        let grown = apply(
+            Some(packed),
+            &json!({
+                "type": "minecraft:modify_contents",
+                "component": "minecraft:bundle_contents",
+                "modifier": {"function": "minecraft:set_count", "count": 1, "add": true}
+            }),
+            &ids,
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            components::get(grown.extra)
+                .bundle
+                .iter()
+                .all(|stack| stack.count == 2)
+        );
     }
 
     #[test]
