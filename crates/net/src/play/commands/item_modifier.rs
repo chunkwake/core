@@ -2258,7 +2258,7 @@ fn roll_content_entry(
     let kind = bare(&kind);
     if !matches!(
         kind,
-        "group" | "alternatives" | "sequence" | "empty" | "item" | "tag"
+        "group" | "alternatives" | "sequence" | "empty" | "item" | "tag" | "loot_table"
     ) {
         return Err(ModifierError::Message(format!(
             "unsupported loot entry {kind}"
@@ -2289,6 +2289,7 @@ fn roll_content_entry(
             Ok(Expanded { ok: true, stacks })
         }
         "tag" => roll_tag_entry(entry, ids, item_name, roots, scene, depth),
+        "loot_table" => roll_loot_table_entry(entry, ids, item_name, roots, scene, depth),
         "group" => roll_group(entry, ids, item_name, roots, scene, depth),
         "alternatives" => roll_alternatives(entry, ids, item_name, roots, scene, depth),
         "sequence" => roll_sequence(entry, ids, item_name, roots, scene, depth),
@@ -2398,6 +2399,213 @@ fn known_item(ids: &HashMap<String, i32>, name: &str) -> Result<i32, ModifierErr
         .ok_or(ModifierError::Message(format!("unsupported item {name}")))
 }
 
+fn roll_loot_table_entry(
+    entry: &Value,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> Result<Expanded, ModifierError> {
+    let sources = loot_table_sources(field(entry, "value")?)?;
+    let expand = match entry.get("expand") {
+        Some(Value::Bool(expand)) => *expand,
+        Some(_) => return Err(ModifierError::Syntax),
+        None => false,
+    };
+    let chosen: Vec<&LootTableSource<'_>> = if expand || sources.len() <= 1 {
+        sources.iter().collect()
+    } else {
+        let index = scene.rng.below(sources.len() as i32) as usize;
+        vec![&sources[index]]
+    };
+    let mut stacks = Vec::new();
+    for source in chosen {
+        let rolled = match source {
+            LootTableSource::Named(name) => {
+                let Some(plan) = scene.plan else {
+                    return Err(ModifierError::Message("loot table is unavailable".into()));
+                };
+                roll_loaded_table(
+                    &plan.survival.loot,
+                    name,
+                    ids,
+                    item_name,
+                    roots,
+                    scene,
+                    depth,
+                )?
+            }
+            LootTableSource::Inline(value) => {
+                let mut loot = chunkwake_data::world::BlockLoot::default();
+                let key = "minecraft:chunkwake/inline";
+                loot.tables.insert(key.to_owned(), (*value).clone());
+                roll_loaded_table(&loot, key, ids, item_name, roots, scene, depth)?
+            }
+        };
+        for stack in rolled {
+            stacks.extend(one_stack(
+                stack, entry, ids, item_name, roots, scene, depth,
+            )?);
+        }
+    }
+    Ok(Expanded { ok: true, stacks })
+}
+
+enum LootTableSource<'a> {
+    Named(String),
+    Inline(&'a Value),
+}
+
+fn loot_table_sources(value: &Value) -> Result<Vec<LootTableSource<'_>>, ModifierError> {
+    match value {
+        Value::String(token) => Ok(vec![named_loot_table(token)?]),
+        Value::Object(_) => Ok(vec![LootTableSource::Inline(value)]),
+        Value::Array(list) => {
+            let mut sources = Vec::new();
+            for item in list {
+                match item {
+                    Value::String(token) => sources.push(named_loot_table(token)?),
+                    Value::Object(_) => sources.push(LootTableSource::Inline(item)),
+                    _ => return Err(ModifierError::Syntax),
+                }
+            }
+            Ok(sources)
+        }
+        _ => Err(ModifierError::Syntax),
+    }
+}
+
+fn named_loot_table(token: &str) -> Result<LootTableSource<'static>, ModifierError> {
+    if token.starts_with('#') {
+        return Err(ModifierError::Message("unsupported loot table tag".into()));
+    }
+    let name = args::resource_name(token);
+    if name == "minecraft:" {
+        return Err(ModifierError::Syntax);
+    }
+    Ok(LootTableSource::Named(name))
+}
+
+fn check_loot_table_value(value: &Value) -> Result<(), ModifierError> {
+    match value {
+        Value::String(token) => named_loot_table(token).map(|_| ()),
+        Value::Object(_) => Ok(()),
+        Value::Array(list) => {
+            for item in list {
+                match item {
+                    Value::String(token) => {
+                        named_loot_table(token)?;
+                    }
+                    Value::Object(_) => {}
+                    _ => return Err(ModifierError::Syntax),
+                }
+            }
+            Ok(())
+        }
+        _ => Err(ModifierError::Syntax),
+    }
+}
+
+fn roll_loaded_table(
+    loot: &chunkwake_data::world::BlockLoot,
+    name: &str,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> Result<Vec<Stack>, ModifierError> {
+    if loot.table(name).is_none() {
+        return Err(ModifierError::Message(format!("unknown loot table {name}")));
+    }
+    let state = scene.block_state;
+    let plan = scene.plan;
+    let tool_name = scene.tool.map(|stack| item_name(stack.item));
+    let tool_extra = scene.tool.map(|stack| stack.extra).unwrap_or(0);
+    let prop = |key: &str| {
+        let state = state?;
+        let plan = plan?;
+        plan.survival.placement.prop(state, key).map(str::to_owned)
+    };
+    let level = |enchant: &str| components::stack_level(tool_extra, enchant);
+    let smelt = |item: &str| {
+        let plan = plan?;
+        let id = plan.item_id(item)?;
+        let cooked = plan.survival.recipes.cooking(0, id)?;
+        Some(plan.item_name(cooked.result.0).to_owned())
+    };
+    let ctx = crate::loot::Ctx {
+        prop: &prop,
+        table: name,
+        block: "",
+        tool: tool_name.as_deref(),
+        level: &level,
+        entity: None,
+        killed_by_player: false,
+        smelt: &smelt,
+    };
+    let mut rng = rand::thread_rng();
+    let drops = crate::loot::roll_with(
+        loot,
+        &ctx,
+        &mut rng,
+        &mut |function, item, count, damage, extra| {
+            apply_table_function(
+                function, item, count, damage, extra, ids, item_name, roots, scene, depth,
+            )
+        },
+    );
+    let mut stacks = Vec::new();
+    for drop in drops {
+        if drop.count <= 0 {
+            continue;
+        }
+        let id = known_item(ids, &drop.name)?;
+        let mut stack = Stack::new(id, drop.count);
+        stack.damage = drop.damage;
+        stack.extra = drop.extra;
+        stacks.push(stack);
+    }
+    Ok(stacks)
+}
+
+fn apply_table_function(
+    function: &Value,
+    name: &str,
+    count: i32,
+    damage: i32,
+    extra: u32,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> (String, i32, i32, u32) {
+    let keep = (name.to_owned(), count, damage, extra);
+    let Ok(id) = known_item(ids, name) else {
+        return keep;
+    };
+    let mut stack = Stack::new(id, count.max(0));
+    stack.damage = damage;
+    stack.extra = extra;
+    let mut function = function.clone();
+    if let Some(object) = function.as_object_mut() {
+        object.remove("condition");
+        object.remove("conditions");
+    }
+    match apply_stack(stack, &function, ids, item_name, roots, scene, depth + 1) {
+        Ok(Some(stack)) => (
+            item_name(stack.item),
+            stack.count,
+            stack.damage,
+            stack.extra,
+        ),
+        Ok(None) => (name.to_owned(), 0, damage, extra),
+        Err(_) => keep,
+    }
+}
+
 fn roll_group(
     entry: &Value,
     ids: &HashMap<String, i32>,
@@ -2479,6 +2687,15 @@ fn check_content_entry(
         "empty" => Ok(()),
         "item" => {
             item_id(ids, field(entry, "name")?)?;
+            check_entry_functions(entry, ids, roots, depth)
+        }
+        "loot_table" => {
+            check_loot_table_value(field(entry, "value")?)?;
+            if let Some(expand) = entry.get("expand")
+                && !expand.is_boolean()
+            {
+                return Err(ModifierError::Syntax);
+            }
             check_entry_functions(entry, ids, roots, depth)
         }
         "tag" => {
@@ -4071,6 +4288,43 @@ mod tests {
             &mut scene,
         );
         assert!(missing.is_err());
+    }
+
+    #[test]
+    fn loot_fn_set_contents_rolls_an_inline_loot_table() {
+        let ids = HashMap::from([
+            ("minecraft:diamond".into(), 2),
+            ("minecraft:emerald".into(), 3),
+        ]);
+        let mut scene = Scene::bare();
+        let rolled = apply(
+            Some(Stack::new(1, 1)),
+            &json!({
+                "type": "minecraft:set_contents",
+                "component": "minecraft:bundle_contents",
+                "entries": [{
+                    "type": "minecraft:loot_table",
+                    "expand": true,
+                    "functions": [{"function": "minecraft:set_count", "count": 4}],
+                    "value": [
+                        {"pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:diamond"}]}]},
+                        {"pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:emerald"}]}]}
+                    ]
+                }]
+            }),
+            &ids,
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        let items: Vec<(i32, i32)> = components::get(rolled.extra)
+            .bundle
+            .iter()
+            .map(|stack| (stack.item, stack.count))
+            .collect();
+        assert_eq!(items, vec![(2, 4), (3, 4)]);
     }
 
     #[test]
