@@ -2196,9 +2196,7 @@ fn apply_set_contents(
         .ok_or(ModifierError::Syntax)?;
     let mut rolled = Vec::new();
     for entry in entries {
-        if let Some(inner) = roll_content_entry(entry, ids, item_name, roots, scene, depth)? {
-            rolled.push(inner);
-        }
+        rolled.extend(roll_content_entry(entry, ids, item_name, roots, scene, depth)?.stacks);
     }
     if rolled.len() > 256 {
         return Err(ModifierError::Message(
@@ -2236,6 +2234,13 @@ fn check_set_contents(
     Ok(())
 }
 
+struct Expanded {
+    /// Условие записи выполнено. `alternatives` берёт первую такую,
+    /// `sequence` останавливается на первой ложной.
+    ok: bool,
+    stacks: Vec<Stack>,
+}
+
 fn roll_content_entry(
     entry: &Value,
     ids: &HashMap<String, i32>,
@@ -2243,26 +2248,217 @@ fn roll_content_entry(
     roots: &[PathBuf],
     scene: &mut Scene<'_>,
     depth: u32,
-) -> Result<Slot, ModifierError> {
-    match bare(&type_name(entry)).as_ref() {
-        "empty" => Ok(None),
-        "item" => {
-            if !conditions_pass(scene, entry, roots)? {
-                return Ok(None);
-            }
-            let id = item_id(ids, field(entry, "name")?)?;
-            let stack = Stack::new(id, 1);
-            match entry.get("functions") {
-                Some(functions) => {
-                    apply_stack(stack, functions, ids, item_name, roots, scene, depth + 1)
-                }
-                None => Ok(Some(stack)),
-            }
-        }
-        other => Err(ModifierError::Message(format!(
-            "unsupported loot entry {other}"
-        ))),
+) -> Result<Expanded, ModifierError> {
+    if depth > MAX_DEPTH {
+        return Err(ModifierError::Message(
+            "item modifier is nested too deeply".into(),
+        ));
     }
+    let kind = type_name(entry);
+    let kind = bare(&kind);
+    if !matches!(
+        kind,
+        "group" | "alternatives" | "sequence" | "empty" | "item" | "tag"
+    ) {
+        return Err(ModifierError::Message(format!(
+            "unsupported loot entry {kind}"
+        )));
+    }
+    if !conditions_pass(scene, entry, roots)? {
+        return Ok(Expanded {
+            ok: false,
+            stacks: Vec::new(),
+        });
+    }
+    match kind {
+        "empty" => Ok(Expanded {
+            ok: true,
+            stacks: Vec::new(),
+        }),
+        "item" => {
+            let id = item_id(ids, field(entry, "name")?)?;
+            let stacks = one_stack(
+                Stack::new(id, 1),
+                entry,
+                ids,
+                item_name,
+                roots,
+                scene,
+                depth,
+            )?;
+            Ok(Expanded { ok: true, stacks })
+        }
+        "tag" => roll_tag_entry(entry, ids, item_name, roots, scene, depth),
+        "group" => roll_group(entry, ids, item_name, roots, scene, depth),
+        "alternatives" => roll_alternatives(entry, ids, item_name, roots, scene, depth),
+        "sequence" => roll_sequence(entry, ids, item_name, roots, scene, depth),
+        _ => unreachable!(),
+    }
+}
+
+fn one_stack(
+    stack: Stack,
+    entry: &Value,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> Result<Vec<Stack>, ModifierError> {
+    let stack = match entry.get("functions") {
+        Some(functions) => apply_stack(stack, functions, ids, item_name, roots, scene, depth + 1)?,
+        None => Some(stack),
+    };
+    Ok(stack.filter(|stack| stack.count > 0).into_iter().collect())
+}
+
+fn roll_tag_entry(
+    entry: &Value,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> Result<Expanded, ModifierError> {
+    let names = tag_item_names(field(entry, "items")?, ids, scene)?;
+    let expand = match entry.get("expand") {
+        Some(Value::Bool(expand)) => *expand,
+        Some(_) => return Err(ModifierError::Syntax),
+        None => false,
+    };
+    let chosen = if expand {
+        names
+    } else if names.is_empty() {
+        Vec::new()
+    } else {
+        let index = scene.rng.below(names.len() as i32) as usize;
+        vec![names[index].clone()]
+    };
+    let mut stacks = Vec::new();
+    for name in chosen {
+        let id = known_item(ids, &name)?;
+        stacks.extend(one_stack(
+            Stack::new(id, 1),
+            entry,
+            ids,
+            item_name,
+            roots,
+            scene,
+            depth,
+        )?);
+    }
+    Ok(Expanded { ok: true, stacks })
+}
+
+fn tag_item_names(
+    items: &Value,
+    ids: &HashMap<String, i32>,
+    scene: &Scene<'_>,
+) -> Result<Vec<String>, ModifierError> {
+    match items {
+        Value::String(token) => one_holder(token, ids, scene),
+        Value::Array(list) => {
+            let mut names = Vec::new();
+            for item in list {
+                let token = item.as_str().ok_or(ModifierError::Syntax)?;
+                names.extend(one_holder(token, ids, scene)?);
+            }
+            Ok(names)
+        }
+        _ => Err(ModifierError::Syntax),
+    }
+}
+
+fn one_holder(
+    token: &str,
+    ids: &HashMap<String, i32>,
+    scene: &Scene<'_>,
+) -> Result<Vec<String>, ModifierError> {
+    if let Some(tag) = token.strip_prefix('#') {
+        let tag = args::resource_name(tag);
+        let Some(plan) = scene.plan else {
+            return Err(ModifierError::Message("item tag is unavailable".into()));
+        };
+        let Some(set) = plan.survival.item_tags.get(&tag) else {
+            return Err(ModifierError::Message(format!("unknown item tag {tag}")));
+        };
+        let mut names: Vec<String> = set.iter().cloned().collect();
+        names.sort();
+        return Ok(names);
+    }
+    let name = args::resource_name(token);
+    known_item(ids, &name)?;
+    Ok(vec![name])
+}
+
+fn known_item(ids: &HashMap<String, i32>, name: &str) -> Result<i32, ModifierError> {
+    let name = args::resource_name(name);
+    ids.get(&name)
+        .copied()
+        .ok_or(ModifierError::Message(format!("unsupported item {name}")))
+}
+
+fn roll_group(
+    entry: &Value,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> Result<Expanded, ModifierError> {
+    let mut ok = false;
+    let mut stacks = Vec::new();
+    for child in entry_children(entry)? {
+        let expanded = roll_content_entry(child, ids, item_name, roots, scene, depth + 1)?;
+        ok |= expanded.ok;
+        stacks.extend(expanded.stacks);
+    }
+    Ok(Expanded { ok, stacks })
+}
+
+fn roll_alternatives(
+    entry: &Value,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> Result<Expanded, ModifierError> {
+    for child in entry_children(entry)? {
+        let expanded = roll_content_entry(child, ids, item_name, roots, scene, depth + 1)?;
+        if expanded.ok {
+            return Ok(expanded);
+        }
+    }
+    Ok(Expanded {
+        ok: false,
+        stacks: Vec::new(),
+    })
+}
+
+fn roll_sequence(
+    entry: &Value,
+    ids: &HashMap<String, i32>,
+    item_name: &dyn Fn(i32) -> String,
+    roots: &[PathBuf],
+    scene: &mut Scene<'_>,
+    depth: u32,
+) -> Result<Expanded, ModifierError> {
+    let mut stacks = Vec::new();
+    for child in entry_children(entry)? {
+        let expanded = roll_content_entry(child, ids, item_name, roots, scene, depth + 1)?;
+        if !expanded.ok {
+            return Ok(Expanded { ok: false, stacks });
+        }
+        stacks.extend(expanded.stacks);
+    }
+    Ok(Expanded { ok: true, stacks })
+}
+
+fn entry_children(entry: &Value) -> Result<&Vec<Value>, ModifierError> {
+    field(entry, "children")?
+        .as_array()
+        .ok_or(ModifierError::Syntax)
 }
 
 fn check_content_entry(
@@ -2271,13 +2467,32 @@ fn check_content_entry(
     roots: &[PathBuf],
     depth: u32,
 ) -> Result<(), ModifierError> {
+    if depth > MAX_DEPTH {
+        return Err(ModifierError::Message(
+            "item modifier is nested too deeply".into(),
+        ));
+    }
     check_conditions(entry, roots)?;
-    match bare(&type_name(entry)).as_ref() {
+    let kind = type_name(entry);
+    let kind = bare(&kind);
+    match kind {
         "empty" => Ok(()),
         "item" => {
             item_id(ids, field(entry, "name")?)?;
-            if let Some(functions) = entry.get("functions") {
-                validate(functions, ids, roots, depth + 1)?;
+            check_entry_functions(entry, ids, roots, depth)
+        }
+        "tag" => {
+            check_tag_items(field(entry, "items")?, ids)?;
+            if let Some(expand) = entry.get("expand")
+                && !expand.is_boolean()
+            {
+                return Err(ModifierError::Syntax);
+            }
+            check_entry_functions(entry, ids, roots, depth)
+        }
+        "group" | "alternatives" | "sequence" => {
+            for child in entry_children(entry)? {
+                check_content_entry(child, ids, roots, depth + 1)?;
             }
             Ok(())
         }
@@ -2285,6 +2500,42 @@ fn check_content_entry(
             "unsupported loot entry {other}"
         ))),
     }
+}
+
+fn check_entry_functions(
+    entry: &Value,
+    ids: &HashMap<String, i32>,
+    roots: &[PathBuf],
+    depth: u32,
+) -> Result<(), ModifierError> {
+    if let Some(functions) = entry.get("functions") {
+        validate(functions, ids, roots, depth + 1)?;
+    }
+    Ok(())
+}
+
+fn check_tag_items(items: &Value, ids: &HashMap<String, i32>) -> Result<(), ModifierError> {
+    match items {
+        Value::String(token) => check_holder(token, ids),
+        Value::Array(list) => {
+            for item in list {
+                check_holder(item.as_str().ok_or(ModifierError::Syntax)?, ids)?;
+            }
+            Ok(())
+        }
+        _ => Err(ModifierError::Syntax),
+    }
+}
+
+fn check_holder(token: &str, ids: &HashMap<String, i32>) -> Result<(), ModifierError> {
+    if token.starts_with('#') {
+        let tag = args::resource_name(token.trim_start_matches('#'));
+        if tag.len() <= "minecraft:".len() {
+            return Err(ModifierError::Syntax);
+        }
+        return Ok(());
+    }
+    known_item(ids, token).map(|_| ())
 }
 
 fn apply_modify_contents(
@@ -3676,7 +3927,7 @@ mod tests {
             &json!({
                 "type": "minecraft:set_contents",
                 "component": "minecraft:bundle_contents",
-                "entries": [{"type": "minecraft:tag", "name": "#minecraft:planks"}]
+                "entries": [{"type": "minecraft:loot_table", "value": "minecraft:chests/simple_dungeon"}]
             }),
             &ids,
             &name,
@@ -3684,6 +3935,142 @@ mod tests {
             &mut scene,
         );
         assert!(error.is_err());
+    }
+
+    #[test]
+    fn loot_fn_set_contents_expands_groups_tags_and_stops_a_sequence() {
+        let ids = HashMap::from([
+            ("minecraft:stone".into(), 1),
+            ("minecraft:diamond".into(), 2),
+            ("minecraft:emerald".into(), 3),
+        ]);
+        let mut scene = Scene::bare();
+        let grouped = apply(
+            Some(Stack::new(1, 1)),
+            &json!({
+                "type": "minecraft:set_contents",
+                "component": "minecraft:bundle_contents",
+                "entries": [{
+                    "type": "minecraft:group",
+                    "children": [
+                        {"type": "minecraft:empty"},
+                        {"type": "minecraft:item", "name": "minecraft:stone"},
+                        {
+                            "type": "minecraft:item",
+                            "name": "minecraft:diamond",
+                            "conditions": [{"type": "minecraft:killed_by_player"}]
+                        }
+                    ]
+                }]
+            }),
+            &ids,
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        let items: Vec<i32> = components::get(grouped.extra)
+            .bundle
+            .iter()
+            .map(|stack| stack.item)
+            .collect();
+        assert_eq!(items, vec![1]);
+
+        let chosen = apply(
+            Some(Stack::new(1, 1)),
+            &json!({
+                "type": "minecraft:set_contents",
+                "component": "minecraft:bundle_contents",
+                "entries": [{
+                    "type": "minecraft:alternatives",
+                    "children": [
+                        {"type": "minecraft:empty"},
+                        {"type": "minecraft:item", "name": "minecraft:diamond"}
+                    ]
+                }]
+            }),
+            &ids,
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(components::get(chosen.extra).bundle.is_empty());
+
+        let stopped = apply(
+            Some(Stack::new(1, 1)),
+            &json!({
+                "type": "minecraft:set_contents",
+                "component": "minecraft:bundle_contents",
+                "entries": [{
+                    "type": "minecraft:sequence",
+                    "children": [
+                        {"type": "minecraft:item", "name": "minecraft:stone"},
+                        {
+                            "type": "minecraft:item",
+                            "name": "minecraft:diamond",
+                            "conditions": [{"type": "minecraft:killed_by_player"}]
+                        },
+                        {"type": "minecraft:item", "name": "minecraft:emerald"}
+                    ]
+                }]
+            }),
+            &ids,
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        let items: Vec<i32> = components::get(stopped.extra)
+            .bundle
+            .iter()
+            .map(|stack| stack.item)
+            .collect();
+        assert_eq!(items, vec![1]);
+
+        let listed = apply(
+            Some(Stack::new(1, 1)),
+            &json!({
+                "type": "minecraft:set_contents",
+                "component": "minecraft:bundle_contents",
+                "entries": [{
+                    "type": "minecraft:tag",
+                    "items": ["minecraft:diamond", "minecraft:stone"],
+                    "expand": true
+                }]
+            }),
+            &ids,
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        let items: Vec<i32> = components::get(listed.extra)
+            .bundle
+            .iter()
+            .map(|stack| stack.item)
+            .collect();
+        assert_eq!(items, vec![2, 1]);
+        let missing = apply(
+            Some(Stack::new(1, 1)),
+            &json!({
+                "type": "minecraft:set_contents",
+                "component": "minecraft:bundle_contents",
+                "entries": [{
+                    "type": "minecraft:tag",
+                    "items": "#minecraft:planks"
+                }]
+            }),
+            &ids,
+            &name,
+            &[],
+            &mut scene,
+        );
+        assert!(missing.is_err());
     }
 
     #[test]
