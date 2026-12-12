@@ -965,24 +965,14 @@ impl PlayPlan {
                 return false;
             }
             let baby = e.mob.is_baby();
-            if !e.mob.tamed {
-                // `AbstractHorse.mobInteract`: дикую взрослую лошадь сажают
-                // без седла, порог приручения выбирается при первом заходе.
-                if baby || !crate::mobs::horse_tameable(e.mob.species) {
-                    return false;
-                }
-                if e.mob.horse_tame_threshold < 0 {
-                    let max = crate::mobs::horse_max_temper(e.mob.species);
-                    e.mob.horse_tame_threshold =
-                        crate::mobs::horse_tame_threshold(rand::random(), max);
-                }
-            } else if !crate::mobs::horse_can_be_ridden(
-                e.mob.species,
-                e.mob.tamed,
-                e.mob.horse_saddle,
-                baby,
-            ) {
+            if !crate::mobs::horse_can_mount(e.mob.species, e.mob.tamed, e.mob.horse_saddle, baby) {
                 return false;
+            }
+            if !e.mob.tamed && e.mob.horse_tame_threshold < 0 {
+                // `AbstractHorse.mobInteract`: порог приручения выбирается
+                // при первом заходе верхом на дикую лошадь.
+                let max = crate::mobs::horse_max_temper(e.mob.species);
+                e.mob.horse_tame_threshold = crate::mobs::horse_tame_threshold(rand::random(), max);
             }
             e.rider = Some((uuid, entity_id));
             e.mob.ridden = true;
@@ -1047,7 +1037,7 @@ impl PlayPlan {
             mobs.iter_mut()
                 .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))
                 .and_then(|(&id, e)| {
-                    if !e.mob.on_ground {
+                    if e.mob.species == Species::Camel || !e.mob.on_ground {
                         return None;
                     }
                     e.mob.vel[1] = 0.4 + e.mob.horse_jump * 0.4;
@@ -1060,6 +1050,39 @@ impl PlayPlan {
             id,
             play::set_entity_motion(self.ids.set_entity_motion, id, vel),
         );
+    }
+
+    /// `Camel.stopJumping`: отпускание прыжка верхом запускает DASH.
+    pub(super) fn camel_stop_jump(&self, uuid: Uuid) {
+        let (id, pos) = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some((&id, e)) = mobs
+                .iter_mut()
+                .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))
+            else {
+                return;
+            };
+            if e.mob.species != Species::Camel {
+                return;
+            }
+            let sitting = e.mob.camel_last_pose_tick < 0;
+            if !crate::mobs::camel_dash_ready(sitting, e.mob.camel_dash_cooldown) {
+                return;
+            }
+            e.mob.camel_dash = true;
+            e.mob.camel_dash_ticks = crate::mobs::CAMEL_DASH_TICKS;
+            e.mob.camel_dash_cooldown = crate::mobs::CAMEL_DASH_COOLDOWN;
+            (id, e.mob.pos)
+        };
+        self.play_sound(
+            None,
+            "minecraft:entity.camel.dash",
+            crate::sounds::NEUTRAL,
+            pos,
+            1.0,
+            1.0,
+        );
+        self.refresh_mob_meta(id);
     }
 
     fn mob_type(&self, s: Species) -> i32 {

@@ -179,6 +179,9 @@ pub const DRAGON_DEATH_TICKS: u16 = 200;
 pub const KNOCKBACK: f64 = 0.4;
 /// Детёныш растёт 20 минут (`AgeableMob.BABY_START_AGE`).
 pub const BABY_AGE: i32 = -24000;
+/// `Camel` DASH: флаг держится 10 тиков, следующий рывок через 55 тиков.
+pub const CAMEL_DASH_TICKS: i32 = 10;
+pub const CAMEL_DASH_COOLDOWN: i32 = 55;
 /// Цель забывается, если её не видно столько тиков (`TargetGoal.unseenMemoryTicks`).
 pub const UNSEEN_MEMORY: u32 = 60;
 /// Пауза между ударами (`MeleeAttackGoal.resetAttackCooldown`: 20 тиков).
@@ -2694,6 +2697,9 @@ pub struct Mob {
     /// `Camel.DASH`/`LAST_POSE_CHANGE_TICK`.
     pub camel_dash: bool,
     pub camel_last_pose_tick: i64,
+    /// `Camel` DASH: сколько тиков ещё горит флаг и кулдаун до следующего.
+    pub camel_dash_ticks: i32,
+    pub camel_dash_cooldown: i32,
     /// `Horse`: `Temper`/`Bred`/`EatingHaystack`, флаги и `Variant`.
     pub horse_temper: i32,
     /// `RunAroundLikeCrazyGoal`: порог приручения 0..max-1, выбранный при
@@ -3020,6 +3026,8 @@ impl Mob {
             age_lock_cooldown: 0,
             camel_dash: false,
             camel_last_pose_tick: 0,
+            camel_dash_ticks: 0,
+            camel_dash_cooldown: 0,
             horse_temper: 0,
             horse_tame_threshold: -1,
             horse_tame_check: 0,
@@ -5386,9 +5394,27 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         m.skeleton_trap_time = 0;
         m.out.push(Out::SkeletonTrap);
     }
+    // `Camel` DASH: флаг горит 10 тиков, кулдаун 55 тиков.
+    if m.species == Species::Camel {
+        if m.camel_dash_cooldown > 0 {
+            m.camel_dash_cooldown -= 1;
+        }
+        if m.camel_dash_ticks > 0 {
+            m.camel_dash_ticks -= 1;
+            if m.camel_dash_ticks == 0 {
+                m.camel_dash = false;
+            }
+        }
+    }
     // `CamelAi.RandomSitting`: каждые 400 тиков позы без всадника
     // верблюд садится или встаёт.
-    if m.species == Species::Camel && m.age == 0 && !m.in_water && m.on_ground && !m.camel_dash {
+    if m.species == Species::Camel
+        && m.age == 0
+        && !m.in_water
+        && m.on_ground
+        && !m.camel_dash
+        && !m.ridden
+    {
         let now = i64::from(m.tick_count);
         if now - m.camel_last_pose_tick.saturating_abs() >= 400 {
             m.camel_last_pose_tick = if m.camel_last_pose_tick < 0 {
@@ -5543,6 +5569,19 @@ pub fn horse_can_be_ridden(species: Species, tamed: bool, saddle: bool, baby: bo
                 | Species::ZombieHorse
                 | Species::Camel
         )
+}
+
+/// `AbstractHorse.mobInteract`: дикую взрослую лошадь/осла/мула/ламу можно
+/// посадить верхом для приручения даже без седла; верблюду и зомби-лошади
+/// приручение не нужно, но нужны взрослость и седло.
+pub fn horse_can_mount(species: Species, tamed: bool, saddle: bool, baby: bool) -> bool {
+    (!baby && !tamed && horse_tameable(species))
+        || horse_can_be_ridden(species, tamed, saddle, baby)
+}
+
+/// `Camel` dash: в позе сидения и во время кулдауна рывок недоступен.
+pub fn camel_dash_ready(sitting: bool, cooldown: i32) -> bool {
+    !sitting && cooldown <= 0
 }
 
 /// `AbstractHorse.getMaxTemper`: 100 у лошадей, ослов и мулов, 30 у лам.
@@ -6432,6 +6471,16 @@ mod tests {
             false
         ));
         assert!(!horse_can_be_ridden(Species::Pig, true, true, false));
+        assert!(horse_can_mount(Species::Horse, false, false, false));
+        assert!(horse_can_mount(Species::Camel, false, true, false));
+        assert!(horse_can_mount(Species::ZombieHorse, false, true, false));
+        assert!(!horse_can_mount(Species::Camel, false, false, false));
+        assert!(!horse_can_mount(Species::SkeletonHorse, false, true, false));
+        assert!(!horse_can_mount(Species::Horse, false, false, true));
+        assert!(!horse_can_mount(Species::Pig, false, true, false));
+        assert!(camel_dash_ready(false, 0));
+        assert!(!camel_dash_ready(true, 0));
+        assert!(!camel_dash_ready(false, 1));
         assert_eq!(horse_max_temper(Species::Horse), 100);
         assert_eq!(horse_max_temper(Species::Llama), 30);
         assert_eq!(horse_tame_threshold(0, 100), 0);

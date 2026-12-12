@@ -18919,6 +18919,7 @@ impl PlayPlan {
         let mut next_window = 0;
         // Шифт из `player_input` (`isSecondaryUseActive`).
         let mut sneaking = false;
+        let mut jumping = false;
         let mut was_sleeping = false;
         // Полёт на элитрах. Клиент включает его сам и гасит только по метаданным.
         let mut gliding = false;
@@ -21251,9 +21252,18 @@ impl PlayPlan {
                                 state.vitals.reset_fall(spot);
                             }
                         }
-                        // Прыжок лошади: `player_input` bit 0x10.
-                        if input & 0x10 != 0 && in_horse.is_some() {
-                            self.horse_jump(uuid);
+                        // Прыжок верхом: `handleStartJump` на нажатие и
+                        // `handleStopJump` на отпускание (у верблюда — DASH).
+                        let jump = input & 0x10 != 0;
+                        if jump != jumping {
+                            if in_horse.is_some() {
+                                if jump {
+                                    self.horse_jump(uuid);
+                                } else {
+                                    self.camel_stop_jump(uuid);
+                                }
+                            }
+                            jumping = jump;
                         }
                         continue;
                     }
