@@ -18901,6 +18901,8 @@ impl PlayPlan {
         let mut swing = (crate::swing::SwingState::default(), Instant::now());
         // Сидит в лодке: клиент шлёт `move_vehicle` вместо своей позиции.
         let mut in_boat = false;
+        // Верхом на мобе: id лошади; позицию задаёт `move_vehicle`.
+        let mut in_horse: Option<i32> = None;
         // Сидит в вагонетке: её везёт сервер, клиент шлёт только поворот и клавиши.
         let mut in_cart = false;
         let root = self.root_vehicles.lock().unwrap().remove(&uuid);
@@ -21105,6 +21107,19 @@ impl PlayPlan {
                                         window = Some(w);
                                         self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut swing);
                                     }
+                                    mobs::MobUse::Ride => {
+                                        if self.mount_horse(uuid, me.entity_id, it.entity) {
+                                            in_horse = Some(it.entity);
+                                            state.vitals.clear_fall();
+                                            self.reset_after_use(
+                                                me.entity_id,
+                                                uuid,
+                                                it.hand,
+                                                state,
+                                                &mut swing,
+                                            );
+                                        }
+                                    }
                                     mobs::MobUse::Slots(slots) => {
                                         self.send_slots(conn, &mut state.inv, &slots).await?;
                                         self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut swing);
@@ -21169,10 +21184,50 @@ impl PlayPlan {
                                 state.vitals.reset_fall(spot);
                             }
                         }
+                        if shift
+                            && in_horse.is_some()
+                            && !self.exit_cancelled(uuid)
+                        {
+                            in_horse = None;
+                            let (yaw, pitch) =
+                                self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
+                            if let Some(spot) = self.leave_horse(uuid, yaw) {
+                                teleport_id += 1;
+                                center = self.teleport(
+                                    conn,
+                                    uuid,
+                                    spot,
+                                    yaw,
+                                    pitch,
+                                    teleport_id,
+                                    &mut stream,
+                                )
+                                .await?;
+                                state.vitals.reset_fall(spot);
+                            }
+                        }
+                        // Прыжок лошади: `player_input` bit 0x10.
+                        if input & 0x10 != 0 && in_horse.is_some() {
+                            self.horse_jump(uuid);
+                        }
                         continue;
                     }
                     if id == ids.sb_move_vehicle {
                         let (pos, yaw, _pitch, _on_ground) = play::read_move_vehicle(&mut r)?;
+                        if in_horse.is_some() {
+                            if let Some(at) = self.drive_horse(uuid, pos, yaw) {
+                                self.moved(
+                                    uuid,
+                                    Move {
+                                        pos: Some(at),
+                                        rot: None,
+                                        on_ground: true,
+                                    },
+                                );
+                                state.vitals.reset_fall(at);
+                            }
+                            continue;
+                        }
                         if in_boat && let Some(at) = self.drive_boat(uuid, pos, yaw) {
                             // Игрок едет с лодкой: за ним идут чанки и трекинг.
                             let now = ((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4);

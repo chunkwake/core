@@ -636,7 +636,7 @@ impl PlayPlan {
 
     /// `AbstractBoat.getDismountLocationForPassenger`: шаг за борт по взгляду;
     /// над водой или без опоры — на лодку сверху (`Entity` по умолчанию).
-    fn dismount_spot(&self, boat: [f64; 3], yaw: f32) -> [f64; 3] {
+    pub(super) fn dismount_spot(&self, boat: [f64; 3], yaw: f32) -> [f64; 3] {
         let fallback = [boat[0], boat[1] + HEIGHT, boat[2]];
         let v = escape_vector(WIDTH * std::f64::consts::SQRT_2, 0.6, yaw);
         let (x, z) = (boat[0] + v[0], boat[2] + v[1]);

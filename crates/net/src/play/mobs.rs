@@ -169,6 +169,8 @@ pub(super) struct MobEntry {
     pub(super) environment: crate::environment::State,
     /// Транспорт моба (лодка): позицию и поворот задаёт он (`rideTick`).
     pub(super) vehicle: Option<i32>,
+    /// Игрок-наездник на этом мобе (`rideTick`).
+    pub(super) rider: Option<(Uuid, i32)>,
     fall: f64,
     /// Клиентам разослан флаг «агрессивен» (зомби с поднятыми руками).
     aggressive: bool,
@@ -729,6 +731,7 @@ impl MobEntry {
             charged_creeper_kill: false,
             environment: Default::default(),
             vehicle: None,
+            rider: None,
             fall: 0.0,
             aggressive: false,
             effect_meta: (Vec::new(), false),
@@ -935,6 +938,114 @@ impl PlayPlan {
                 *dst = *src;
             }
         }
+    }
+
+    /// `AbstractHorse.doPlayerRide`: посадить игрока верхом и разослать
+    /// `set_passengers`. Требуется приручённая взрослая лошадь с седлом.
+    pub(super) fn mount_horse(&self, uuid: Uuid, entity_id: i32, horse: i32) -> bool {
+        let desc = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&horse)
+            .map(|e| (e.mob.species.name(), e.mob.pos));
+        if let Some((kind, pos)) = desc
+            && self.vehicle_cancelled(Event::VehicleEnter, uuid, kind, horse, pos)
+        {
+            return false;
+        }
+        let (pos, horse_uuid) = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get_mut(&horse) else {
+                return false;
+            };
+            if !e.mob.alive()
+                || e.rider.is_some()
+                || !crate::mobs::horse_can_be_ridden(
+                    e.mob.species,
+                    e.mob.tamed,
+                    e.mob.horse_saddle,
+                    e.mob.is_baby(),
+                )
+            {
+                return false;
+            }
+            e.rider = Some((uuid, entity_id));
+            e.mob.ridden = true;
+            e.mob.target = None;
+            (e.mob.pos, e.mob.uuid)
+        };
+        self.link_rider(uuid, Uuid::from_u128(horse_uuid));
+        self.send_passengers(horse, &[entity_id]);
+        self.emit_vibration(pos, "minecraft:entity_mount");
+        true
+    }
+
+    /// `Entity.stopRiding`: снять игрока и вернуть точку высадки.
+    pub(super) fn leave_horse(&self, uuid: Uuid, yaw: f32) -> Option<[f64; 3]> {
+        let (id, pos) = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let (&id, e) = mobs
+                .iter_mut()
+                .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))?;
+            e.rider = None;
+            e.mob.ridden = false;
+            (id, e.mob.pos)
+        };
+        self.unlink_rider(uuid);
+        self.send_passengers(id, &[]);
+        self.emit_vibration(pos, "minecraft:entity_dismount");
+        Some(self.dismount_spot(pos, yaw))
+    }
+
+    /// `ServerGamePacketListenerImpl.handleMoveVehicle` для лошади.
+    pub(super) fn drive_horse(&self, uuid: Uuid, pos: [f64; 3], yaw: f32) -> Option<[f64; 3]> {
+        if !pos.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let now = self.game_time.load(Ordering::Relaxed);
+        let border = self.border_at(now);
+        let (id, pos, corrected) = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let (&id, e) = mobs
+                .iter_mut()
+                .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))?;
+            let clipped = border.clip_movement(now, e.mob.pos, pos, e.mob.size().0);
+            let corrected = clipped != pos;
+            e.mob.pos = clipped;
+            e.mob.yaw = yaw;
+            e.mob.head_yaw = yaw;
+            (id, clipped, corrected)
+        };
+        self.hub.send_about_except(
+            if corrected { None } else { Some(uuid) },
+            id,
+            play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, 0.0, false),
+        );
+        Some(pos)
+    }
+
+    /// `AbstractHorse.getJumpPower`: прыжок всадника.
+    pub(super) fn horse_jump(&self, uuid: Uuid) {
+        let Some((id, vel)) = ({
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            mobs.iter_mut()
+                .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))
+                .and_then(|(&id, e)| {
+                    if !e.mob.on_ground {
+                        return None;
+                    }
+                    e.mob.vel[1] = 0.4 + e.mob.horse_jump * 0.4;
+                    Some((id, e.mob.vel))
+                })
+        }) else {
+            return;
+        };
+        self.hub.send_about(
+            id,
+            play::set_entity_motion(self.ids.set_entity_motion, id, vel),
+        );
     }
 
     fn mob_type(&self, s: Species) -> i32 {
@@ -6880,6 +6991,8 @@ pub(super) enum MobUse {
     Slots(Vec<usize>),
     /// Открыть окно верхового животного (`openHorseInventory`).
     Mount,
+    /// Сесть верхом (`startRiding`).
+    Ride,
 }
 
 impl PlayPlan {
@@ -6955,7 +7068,9 @@ impl PlayPlan {
         }
         if inv.slots[slot].is_none() {
             let mut mobs = self.sim().mobs.lock().unwrap();
-            let m = &mut mobs.get_mut(&target)?.mob;
+            let entry = mobs.get_mut(&target)?;
+            let rider = entry.rider;
+            let m = &mut entry.mob;
             // `AbstractHorse.openCustomInventoryScreen`: приседание на
             // приручённом взрослом животном открывает его инвентарь.
             if m.alive()
@@ -6981,10 +7096,8 @@ impl PlayPlan {
                         | Species::TraderLlama
                 )
                 && !m.is_baby()
+                && !m.tamed
             {
-                if m.tamed {
-                    return None;
-                }
                 let max_temper = if matches!(m.species, Species::Llama | Species::TraderLlama) {
                     30
                 } else {
@@ -7013,6 +7126,14 @@ impl PlayPlan {
                 }
                 self.refresh_mob_meta(target);
                 return Some(MobUse::Slots(Vec::new()));
+            }
+            // `AbstractHorse.mobInteract` → `doPlayerRide`: пустая рука на
+            // приручённой лошади с седлом сажает игрока верхом.
+            if m.alive()
+                && rider.is_none()
+                && crate::mobs::horse_can_be_ridden(m.species, m.tamed, m.horse_saddle, m.is_baby())
+            {
+                return Some(MobUse::Ride);
             }
             // `Allay.mobInteract`: пустая рука забирает предмет из рук.
             if m.alive() && m.species == Species::Allay {

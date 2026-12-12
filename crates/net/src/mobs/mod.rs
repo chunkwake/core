@@ -2484,6 +2484,8 @@ pub struct Mob {
     /// `Mob.isNoAi`: без целей, навигации и управления движением, но с
     /// физикой, гравитацией и получением урона.
     pub no_ai: bool,
+    /// На мобе едет игрок: ИИ не управляет движением.
+    pub ridden: bool,
     /// Поводок (`Leashable`): держатель-сущность или узел на заборе.
     pub leash: Option<crate::leash::Leash>,
     /// `Llama.caravanHead`: id сущности впереди (караван `LlamaFollowCaravanGoal`).
@@ -2899,6 +2901,7 @@ impl Mob {
             ),
             pickup_cooldown: 0,
             no_ai: false,
+            ridden: false,
             leash: None,
             caravan_head: None,
             caravan_tail: None,
@@ -4858,7 +4861,7 @@ fn strider_float(m: &mut Mob, w: &World) {
 
 fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     // `Mob.isEffectiveAi`: без целей, навигации и LookControl.
-    if m.no_ai {
+    if m.no_ai || m.ridden {
         return;
     }
     if m.species == Species::Strider {
@@ -5495,6 +5498,30 @@ pub fn charged_creeper_head(species: Species) -> Option<&'static str> {
         Species::Piglin => Some("minecraft:piglin_head"),
         _ => None,
     }
+}
+
+/// `AbstractHorse.canUseSlot`/`isTamed`/`isSaddled`: верхом можно ехать на
+/// взрослой прирученной лошади/осле/муле/верблюде с седлом.
+pub fn horse_can_be_ridden(species: Species, tamed: bool, saddle: bool, baby: bool) -> bool {
+    !baby
+        && (tamed || matches!(species, Species::Camel | Species::ZombieHorse))
+        && saddle
+        && matches!(
+            species,
+            Species::Horse
+                | Species::Donkey
+                | Species::Mule
+                | Species::SkeletonHorse
+                | Species::ZombieHorse
+                | Species::Camel
+        )
+}
+
+/// `RunAroundLikeCrazy`: попытка укрощения прибавляет `1 + nextInt(6)`
+/// к `Temper`; на 100 лошадь приручается.
+pub fn horse_tame_gain(temper: i32, roll: u32) -> (i32, bool) {
+    let temper = (temper + 1 + (roll % 6) as i32).min(100);
+    (temper, temper >= 100)
 }
 
 /// `Creeper.tick` до `super.tick`: набухание и взрыв. `true` — взорвался.
@@ -6329,6 +6356,31 @@ mod tests {
         assert!(!Species::Llama.is_food("minecraft:golden_apple"));
         assert!(Species::Llama.is_tempted("minecraft:hay_block"));
         assert!(!Species::Llama.is_tempted("minecraft:wheat"));
+    }
+
+    #[test]
+    fn horse_riding_and_taming_rules() {
+        assert!(horse_can_be_ridden(Species::Horse, true, true, false));
+        assert!(!horse_can_be_ridden(Species::Horse, false, true, false));
+        assert!(!horse_can_be_ridden(Species::Horse, true, false, false));
+        assert!(!horse_can_be_ridden(Species::Horse, true, true, true));
+        assert!(horse_can_be_ridden(Species::Camel, false, true, false));
+        assert!(horse_can_be_ridden(
+            Species::ZombieHorse,
+            false,
+            true,
+            false
+        ));
+        assert!(!horse_can_be_ridden(
+            Species::SkeletonHorse,
+            false,
+            true,
+            false
+        ));
+        assert!(!horse_can_be_ridden(Species::Pig, true, true, false));
+        assert_eq!(horse_tame_gain(0, 0), (1, false));
+        assert_eq!(horse_tame_gain(95, 5), (100, true));
+        assert_eq!(horse_tame_gain(100, 3), (100, true));
     }
 
     #[test]
