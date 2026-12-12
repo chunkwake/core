@@ -205,6 +205,9 @@ pub struct Extra {
     /// `minecraft:tool`: скорость ломки, дроп и износ этой стопки вместо описания.
     /// `None` — берётся описание.
     pub tool: Option<ItemTool>,
+    /// `minecraft:equippable`: слот и звук этой стопки вместо описания.
+    /// `None` — берётся описание.
+    pub equippable: Option<Equippable>,
 }
 
 /// `minecraft:food`. Насыщение хранится битами `f32`: `Extra` сравнивается по битам.
@@ -370,6 +373,85 @@ pub static DEATH_PROTECTION_COMPONENT: std::sync::atomic::AtomicI32 =
 
 /// ID `minecraft:tool` в реестре компонентов; -1 — неизвестен.
 pub static TOOL_COMPONENT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// ID `minecraft:equippable` в реестре компонентов; -1 — неизвестен.
+pub static EQUIPABLE_COMPONENT: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(-1);
+
+/// `minecraft:equippable`. `slot` — id `EquipmentSlot` на проводе.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Equippable {
+    pub slot: u8,
+    /// `None` — `minecraft:item.armor.equip_generic`.
+    pub equip_sound: Option<String>,
+    pub asset: Option<String>,
+    pub camera_overlay: Option<String>,
+    /// Набор типов сущностей: тег или список id.
+    pub allowed: Option<BlockSet>,
+    pub dispensable: bool,
+    pub swappable: bool,
+    pub damage_on_hurt: bool,
+    pub equip_on_interact: bool,
+    pub can_be_sheared: bool,
+    /// `None` — `minecraft:item.shears.snip`.
+    pub shearing_sound: Option<String>,
+}
+
+impl Equippable {
+    pub const DEFAULT_EQUIP_SOUND: &'static str = "minecraft:item.armor.equip_generic";
+    pub const DEFAULT_SHEAR_SOUND: &'static str = "minecraft:item.shears.snip";
+
+    pub fn equip_sound_name(&self) -> &str {
+        self.equip_sound
+            .as_deref()
+            .unwrap_or(Self::DEFAULT_EQUIP_SOUND)
+    }
+
+    pub fn shearing_sound_name(&self) -> &str {
+        self.shearing_sound
+            .as_deref()
+            .unwrap_or(Self::DEFAULT_SHEAR_SOUND)
+    }
+}
+
+/// Id слота на проводе. Неизвестное имя — `None`.
+pub fn equipment_slot_id(name: &str) -> Option<u8> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    Some(match name {
+        "mainhand" => 0,
+        "feet" => 1,
+        "legs" => 2,
+        "chest" => 3,
+        "head" => 4,
+        "offhand" => 5,
+        "body" => 6,
+        "saddle" => 7,
+        _ => return None,
+    })
+}
+
+/// Имя слота по id провода.
+pub fn equipment_slot_name(id: u8) -> Option<&'static str> {
+    Some(match id {
+        0 => "mainhand",
+        1 => "feet",
+        2 => "legs",
+        3 => "chest",
+        4 => "head",
+        5 => "offhand",
+        6 => "body",
+        7 => "saddle",
+        _ => return None,
+    })
+}
+
+/// Компонент заменяет описание. Неизвестный id слота ничего не надевает.
+pub fn equip_slot_of(over: Option<u8>, defined: Option<&'static str>) -> Option<&'static str> {
+    match over {
+        Some(slot) => equipment_slot_name(slot),
+        None => defined,
+    }
+}
 
 /// `minecraft:tool`. Скорость — биты `f32`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -664,6 +746,7 @@ impl Extra {
             && self.use_cooldown.is_none()
             && self.death_protection.is_none()
             && self.tool.is_none()
+            && self.equippable.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {

@@ -25811,7 +25811,14 @@ impl PlayPlan {
             fill(slots);
         };
         let max = |item: i32| self.max_stack(item);
-        let equip = |item: i32| self.survival.items.get(item as usize).and_then(|i| i.equip);
+        let equip = |item: i32, extra: u32| {
+            let over = chunkwake_protocol::components::get(extra)
+                .equippable
+                .as_ref()
+                .map(|eq| eq.slot);
+            let defined = self.survival.items.get(item as usize).and_then(|i| i.equip);
+            chunkwake_protocol::components::equip_slot_of(over, defined)
+        };
         let beacon_payment = |item: i32| self.beacon_payment(item);
         // Печь окна: рецепты её вида.
         let fk = window
@@ -35957,6 +35964,16 @@ fn food_component_overrides_the_item_and_makes_a_plain_item_edible() {
     assert_eq!(tool.speed("minecraft:dirt"), 2.0);
     assert!(!tool.correct_for_drops("minecraft:dirt"));
     assert_eq!(tool.damage_per_block, 2);
+}
+
+#[cfg(test)]
+#[test]
+fn equip_component_replaces_the_item_slot() {
+    use chunkwake_protocol::components::equip_slot_of;
+    assert_eq!(equip_slot_of(Some(4), Some("chest")), Some("head"));
+    assert_eq!(equip_slot_of(Some(6), Some("head")), Some("body"));
+    assert_eq!(equip_slot_of(Some(9), Some("head")), None);
+    assert_eq!(equip_slot_of(None, Some("feet")), Some("feet"));
 }
 
 #[cfg(test)]

@@ -645,6 +645,13 @@ fn apply_one(
             extra.tool = Some(tool);
             true
         }
+        "equippable" => {
+            let Some(eq) = crate::stack_nbt::equippable_from_tag(&value) else {
+                return false;
+            };
+            extra.equippable = Some(eq);
+            true
+        }
         "can_place_on" | "can_break" => {
             let Some(pred) = crate::stack_nbt::adventure_from_tag(&value) else {
                 return false;

@@ -214,8 +214,13 @@ fn blocks_in(b: [[f64; 3]; 2]) -> Vec<[i32; 3]> {
 
 impl PlayPlan {
     /// ID слота `set_equipment` для предмета (`getEquipmentSlotForItem`).
-    fn equip_slot(&self, item: i32) -> Option<usize> {
-        match self.survival.items.get(item as usize).and_then(|i| i.equip) {
+    fn equip_slot(&self, item: i32, extra: u32) -> Option<usize> {
+        let over = chunkwake_protocol::components::get(extra)
+            .equippable
+            .as_ref()
+            .map(|eq| eq.slot);
+        let defined = self.survival.items.get(item as usize).and_then(|i| i.equip);
+        match chunkwake_protocol::components::equip_slot_of(over, defined) {
             Some("feet") => Some(FEET),
             Some("legs") => Some(LEGS),
             Some("chest") => Some(CHEST),
@@ -407,7 +412,14 @@ impl PlayPlan {
     /// подходящий `ArmorStand` в клетке перед раздатчиком получает предмет в
     /// пустой слот (`canUseSlot`). Возвращает `true`, если предмет надет.
     pub(super) fn dispense_equip_stand(&self, front: [i32; 3], stack: Stack) -> bool {
-        let Some(slot) = self.equip_slot(stack.item) else {
+        if chunkwake_protocol::components::get(stack.extra)
+            .equippable
+            .as_ref()
+            .is_some_and(|eq| !eq.dispensable)
+        {
+            return false;
+        }
+        let Some(slot) = self.equip_slot(stack.item, stack.extra) else {
             return false;
         };
         // `new AABB(front)`: ровно клетка перед раздатчиком.
@@ -481,7 +493,9 @@ impl PlayPlan {
         let mut changed = Vec::new();
         let mut touched = None;
         if let Some(hand_stack) = held {
-            let slot = self.equip_slot(hand_stack.item).unwrap_or(MAINHAND);
+            let slot = self
+                .equip_slot(hand_stack.item, hand_stack.extra)
+                .unwrap_or(MAINHAND);
             if st.is_disabled(slot) {
                 return None;
             }
@@ -545,14 +559,22 @@ impl PlayPlan {
         });
         let equipped = touched
             .and_then(|slot| st.items[slot])
-            .is_some_and(|s| self.equip_slot(s.item).is_some());
+            .is_some_and(|s| self.equip_slot(s.item, s.extra).is_some());
+        let equip_sound = touched.and_then(|slot| st.items[slot]).and_then(|stack| {
+            chunkwake_protocol::components::get(stack.extra)
+                .equippable
+                .as_ref()
+                .map(|eq| eq.equip_sound_name().to_owned())
+        });
         drop(stands);
         if let Some(packet) = packet {
             self.hub.send_about(target, packet);
             if equipped {
                 self.play_sound(
                     None,
-                    "minecraft:item.armor.equip_generic",
+                    equip_sound
+                        .as_deref()
+                        .unwrap_or("minecraft:item.armor.equip_generic"),
                     crate::sounds::PLAYERS,
                     center,
                     1.0,

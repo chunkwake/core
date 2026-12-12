@@ -147,7 +147,7 @@ impl Kind {
 /// Свойства предметов, нужные кликам.
 pub struct Rules<'a> {
     pub max_stack: &'a dyn Fn(i32) -> i32,
-    pub equip: &'a dyn Fn(i32) -> Option<&'static str>,
+    pub equip: &'a dyn Fn(i32, u32) -> Option<&'static str>,
     /// Для печи: есть ли рецепт и топливо ли это (`isFuel`), ведро ли.
     pub smeltable: &'a dyn Fn(i32) -> bool,
     pub fuel: &'a dyn Fn(i32) -> bool,
@@ -279,7 +279,7 @@ impl Menu<'_> {
             return (self.rules.fuel)(s.item) || Some(s.item) == self.rules.bucket;
         }
         match self.kind.armor(slot) {
-            Some(want) => (self.rules.equip)(s.item) == Some(want),
+            Some(want) => (self.rules.equip)(s.item, s.extra) == Some(want),
             None => true,
         }
     }
@@ -526,14 +526,14 @@ impl Menu<'_> {
         match self.kind {
             Kind::Lectern | Kind::Beacon => return,
             Kind::Player => {
-                let armor = match (self.rules.equip)(s.item) {
+                let armor = match (self.rules.equip)(s.item, s.extra) {
                     Some("head") => Some(5),
                     Some("chest") => Some(6),
                     Some("legs") => Some(7),
                     Some("feet") => Some(8),
                     _ => None,
                 };
-                let offhand = (self.rules.equip)(s.item) == Some("offhand");
+                let offhand = (self.rules.equip)(s.item, s.extra) == Some("offhand");
                 if (1..9).contains(&i) {
                     self.move_to(&mut s, inv..end, false);
                 } else if let Some(a) = armor.filter(|&a| self.slots[a].is_none() && i >= inv) {
@@ -867,7 +867,7 @@ mod tests {
         let mut drag = Drag::default();
         let rules = Rules {
             max_stack: &|_| 64,
-            equip: &|_| None,
+            equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
             bucket: None,
@@ -907,7 +907,7 @@ mod tests {
         let mut drag = Drag::default();
         let rules = Rules {
             max_stack: &|_| 64,
-            equip: &|_| None,
+            equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
             bucket: None,
@@ -958,7 +958,7 @@ mod tests {
         let mut drag = Drag::default();
         let rules = Rules {
             max_stack: &|_| 64,
-            equip: &|_| None,
+            equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
             bucket: None,
@@ -1010,7 +1010,7 @@ mod tests {
         let mut craft = |_: &mut [Slot]| taken = true;
         let rules = Rules {
             max_stack: &|_| 64,
-            equip: &|_| None,
+            equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
             bucket: None,
@@ -1053,7 +1053,7 @@ mod tests {
         let mut drag = Drag::default();
         let rules = Rules {
             max_stack: &|_| 64,
-            equip: &|_| None,
+            equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
             bucket: None,
@@ -1104,7 +1104,7 @@ mod tests {
         clicks: &[(i16, i8, i32)],
     ) -> Vec<Stack> {
         let max = |item: i32| if item == 9 { 1 } else { 64 };
-        let equip = |item: i32| (item == 9).then_some("head");
+        let equip = |item: i32, _: u32| (item == 9).then_some("head");
         let fuel = |item: i32| item == 7;
         let rules = Rules {
             max_stack: &max,
@@ -1147,7 +1147,7 @@ mod tests {
         let mut carried = None;
         let rules = Rules {
             max_stack: &|_| 64,
-            equip: &|_| None,
+            equip: &|_, _| None,
             smeltable: &|item| item == 1,
             fuel: &|_| false,
             bucket: None,
@@ -1371,7 +1371,7 @@ mod tests {
         let mut drag = Drag::default();
         let rules = Rules {
             max_stack: &|_| 64,
-            equip: &|_| None,
+            equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
             bucket: None,
@@ -1419,7 +1419,7 @@ mod tests {
         let mut drag = Drag::default();
         let rules = Rules {
             max_stack: &|_| 64,
-            equip: &|_| None,
+            equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
             bucket: None,

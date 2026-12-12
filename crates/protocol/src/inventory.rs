@@ -444,6 +444,80 @@ fn write_tool(w: &mut Writer, tool: &crate::components::ItemTool) {
         .bool(tool.creative);
 }
 
+fn write_entity_set(w: &mut Writer, set: &crate::components::BlockSet) {
+    match set {
+        crate::components::BlockSet::Tag(tag) => {
+            w.var_int(0).string(tag);
+        }
+        crate::components::BlockSet::Blocks(list) => {
+            w.var_int(list.len() as i32 + 1);
+            for (name, id) in list {
+                let id = if *id >= 0 {
+                    *id
+                } else {
+                    crate::components::entity_type_id(name).unwrap_or(0)
+                };
+                w.var_int(id);
+            }
+        }
+    }
+}
+
+fn write_equippable(w: &mut Writer, eq: &crate::components::Equippable) {
+    w.var_int(i32::from(eq.slot));
+    write_sound_holder(w, eq.equip_sound_name());
+    write_optional_string(w, eq.asset.as_deref());
+    write_optional_string(w, eq.camera_overlay.as_deref());
+    match &eq.allowed {
+        Some(set) => {
+            w.bool(true);
+            write_entity_set(w, set);
+        }
+        None => {
+            w.bool(false);
+        }
+    }
+    w.bool(eq.dispensable)
+        .bool(eq.swappable)
+        .bool(eq.damage_on_hurt)
+        .bool(eq.equip_on_interact)
+        .bool(eq.can_be_sheared);
+    write_sound_holder(w, eq.shearing_sound_name());
+}
+
+fn read_named_sound(r: &mut Reader<'_>, default: &str) -> Result<Option<String>> {
+    let name = read_sound_holder(r)?;
+    Ok((name != default).then_some(name))
+}
+
+fn read_equippable(r: &mut Reader<'_>) -> Result<crate::components::Equippable> {
+    let slot = r.var_int()?;
+    if !(0..=7).contains(&slot) {
+        return Err(crate::ProtocolError::BadLength(slot));
+    }
+    let equip_sound = read_named_sound(r, crate::components::Equippable::DEFAULT_EQUIP_SOUND)?;
+    let asset = read_optional_string(r, 32_767)?;
+    let camera_overlay = read_optional_string(r, 32_767)?;
+    let allowed = if r.bool()? {
+        Some(read_block_set(r)?)
+    } else {
+        None
+    };
+    Ok(crate::components::Equippable {
+        slot: slot as u8,
+        equip_sound,
+        asset,
+        camera_overlay,
+        allowed,
+        dispensable: r.bool()?,
+        swappable: r.bool()?,
+        damage_on_hurt: r.bool()?,
+        equip_on_interact: r.bool()?,
+        can_be_sheared: r.bool()?,
+        shearing_sound: read_named_sound(r, crate::components::Equippable::DEFAULT_SHEAR_SOUND)?,
+    })
+}
+
 fn read_tool(r: &mut Reader<'_>) -> Result<crate::components::ItemTool> {
     let count = r.var_int()?;
     if !(0..=256).contains(&count) {
@@ -964,6 +1038,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.use_cooldown.is_some() && id_of(&crate::components::USE_COOLDOWN_COMPONENT) >= 0,
         e.death_protection.is_some() && id_of(&crate::components::DEATH_PROTECTION_COMPONENT) >= 0,
         e.tool.is_some() && id_of(&crate::components::TOOL_COMPONENT) >= 0,
+        e.equippable.is_some() && id_of(&crate::components::EQUIPABLE_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -1173,6 +1248,10 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     if let (true, Some(tool)) = (parts[50], e.tool.as_ref()) {
         w.var_int(id_of(&crate::components::TOOL_COMPONENT));
         write_tool(w, tool);
+    }
+    if let (true, Some(eq)) = (parts[51], e.equippable.as_ref()) {
+        w.var_int(id_of(&crate::components::EQUIPABLE_COMPONENT));
+        write_equippable(w, eq);
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
@@ -1946,6 +2025,10 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             && t == id_of(&crate::components::TOOL_COMPONENT)
         {
             e.tool = Some(read_tool(r)?);
+        } else if id_of(&crate::components::EQUIPABLE_COMPONENT) >= 0
+            && t == id_of(&crate::components::EQUIPABLE_COMPONENT)
+        {
+            e.equippable = Some(read_equippable(r)?);
         } else if t == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
@@ -2406,6 +2489,10 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
         } else if kind == id_of(&crate::components::TOOL_COMPONENT) {
             if let Ok(tool) = read_tool(&mut body) {
                 e.tool = Some(tool);
+            }
+        } else if kind == id_of(&crate::components::EQUIPABLE_COMPONENT) {
+            if let Ok(eq) = read_equippable(&mut body) {
+                e.equippable = Some(eq);
             }
         } else if kind == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             if let Ok(cmd) = read_custom_model_data(&mut body) {
@@ -3196,6 +3283,40 @@ mod tests {
                 ..Default::default()
             }),
             ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+    }
+
+    #[test]
+    fn equippable_roundtrip() {
+        use std::sync::atomic::Ordering;
+        crate::components::EQUIPABLE_COMPONENT.store(51, Ordering::Relaxed);
+        crate::components::set_sounds(vec![
+            "minecraft:item.armor.equip_diamond".into(),
+            "minecraft:item.shears.snip".into(),
+        ]);
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                equippable: Some(crate::components::Equippable {
+                    slot: 4,
+                    equip_sound: Some("minecraft:item.armor.equip_diamond".into()),
+                    asset: Some("minecraft:diamond".into()),
+                    camera_overlay: None,
+                    allowed: Some(crate::components::BlockSet::Tag(
+                        "minecraft:can_wear_horse_armor".into(),
+                    )),
+                    dispensable: true,
+                    swappable: false,
+                    damage_on_hurt: false,
+                    equip_on_interact: true,
+                    can_be_sheared: true,
+                    shearing_sound: None,
+                }),
+                ..Default::default()
+            }),
+            ..Stack::new(1, 1)
         };
         let mut w = Writer::new();
         write_stack(&mut w, Some(stack));

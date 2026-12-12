@@ -404,6 +404,9 @@ pub fn named_nbt(
     if let Some(tool) = &e.tool {
         comps.insert("minecraft:tool".into(), tool_tag(tool));
     }
+    if let Some(eq) = &e.equippable {
+        comps.insert("minecraft:equippable".into(), equippable_tag(eq));
+    }
     if !e.container.is_empty() {
         let list = e
             .container
@@ -865,6 +868,11 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
         {
             e.tool = Some(tool);
         }
+        if let Some(tag) = m.get("minecraft:equippable")
+            && let Some(eq) = equippable_from_tag(tag)
+        {
+            e.equippable = Some(eq);
+        }
         if let Some(list) = m.get("minecraft:container").and_then(Tag::as_list) {
             for entry in list.iter().take(256) {
                 let Some(slot) = entry.as_compound() else {
@@ -1303,6 +1311,161 @@ fn consume_effect_tag(effect: &components::ConsumeFx) -> Tag {
         _ => {}
     }
     Tag::Compound(map)
+}
+
+fn flag(map: &Compound, key: &str, default: bool) -> Option<bool> {
+    match map.get(key) {
+        None => Some(default),
+        Some(value) => Some(crate::play::commands::snbt::number(value)? != 0.0),
+    }
+}
+
+fn optional_sound(map: &Compound, key: &str, default: &str) -> Option<Option<String>> {
+    match map.get(key) {
+        None => Some(None),
+        Some(value) => {
+            let name = sound_name_of(value)?;
+            Some((name != default).then_some(name))
+        }
+    }
+}
+
+/// `minecraft:equippable`. Без `slot` — `None`.
+pub(crate) fn equippable_from_tag(tag: &Tag) -> Option<components::Equippable> {
+    let map = tag.as_compound()?;
+    let slot_name = map.get("slot").and_then(Tag::as_str)?;
+    let slot = components::equipment_slot_id(slot_name)?;
+    let allowed = match map.get("allowed_entities") {
+        None => None,
+        Some(value) => Some(block_set_from_tag(value)?),
+    };
+    Some(components::Equippable {
+        slot,
+        equip_sound: optional_sound(
+            map,
+            "equip_sound",
+            components::Equippable::DEFAULT_EQUIP_SOUND,
+        )?,
+        asset: match map.get("asset_id") {
+            None => None,
+            Some(value) => Some(crate::play::commands::args::resource_name(value.as_str()?)),
+        },
+        camera_overlay: match map.get("camera_overlay") {
+            None => None,
+            Some(value) => Some(crate::play::commands::args::resource_name(value.as_str()?)),
+        },
+        allowed,
+        dispensable: flag(map, "dispensable", true)?,
+        swappable: flag(map, "swappable", true)?,
+        damage_on_hurt: flag(map, "damage_on_hurt", true)?,
+        equip_on_interact: flag(map, "equip_on_interact", false)?,
+        can_be_sheared: flag(map, "can_be_sheared", false)?,
+        shearing_sound: optional_sound(
+            map,
+            "shearing_sound",
+            components::Equippable::DEFAULT_SHEAR_SOUND,
+        )?,
+    })
+}
+
+fn equippable_tag(eq: &components::Equippable) -> Tag {
+    let mut map = Compound::new();
+    map.insert(
+        "slot".into(),
+        Tag::String(
+            components::equipment_slot_name(eq.slot)
+                .unwrap_or("mainhand")
+                .into(),
+        ),
+    );
+    map.insert(
+        "equip_sound".into(),
+        Tag::String(eq.equip_sound_name().into()),
+    );
+    if let Some(asset) = &eq.asset {
+        map.insert("asset_id".into(), Tag::String(asset.clone()));
+    }
+    if let Some(overlay) = &eq.camera_overlay {
+        map.insert("camera_overlay".into(), Tag::String(overlay.clone()));
+    }
+    if let Some(allowed) = &eq.allowed {
+        map.insert("allowed_entities".into(), block_set_tag(allowed));
+    }
+    map.insert("dispensable".into(), Tag::Byte(i8::from(eq.dispensable)));
+    map.insert("swappable".into(), Tag::Byte(i8::from(eq.swappable)));
+    map.insert(
+        "damage_on_hurt".into(),
+        Tag::Byte(i8::from(eq.damage_on_hurt)),
+    );
+    map.insert(
+        "equip_on_interact".into(),
+        Tag::Byte(i8::from(eq.equip_on_interact)),
+    );
+    map.insert(
+        "can_be_sheared".into(),
+        Tag::Byte(i8::from(eq.can_be_sheared)),
+    );
+    map.insert(
+        "shearing_sound".into(),
+        Tag::String(eq.shearing_sound_name().into()),
+    );
+    Tag::Compound(map)
+}
+
+fn equippable_line(eq: &components::Equippable) -> Value {
+    serde_json::json!({
+        "slot": eq.slot,
+        "equip_sound": eq.equip_sound,
+        "asset": eq.asset,
+        "camera_overlay": eq.camera_overlay,
+        "allowed": eq.allowed.as_ref().map(block_set_line),
+        "dispensable": eq.dispensable,
+        "swappable": eq.swappable,
+        "damage_on_hurt": eq.damage_on_hurt,
+        "equip_on_interact": eq.equip_on_interact,
+        "can_be_sheared": eq.can_be_sheared,
+        "shearing_sound": eq.shearing_sound,
+    })
+}
+
+fn equippable_from_line(value: &Value) -> Option<components::Equippable> {
+    let slot = value.get("slot").and_then(Value::as_u64)?;
+    if slot > 7 {
+        return None;
+    }
+    let text = |key| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let allowed = match value.get("allowed") {
+        None | Some(Value::Null) => None,
+        Some(body) => Some(block_set_from_line(body)?),
+    };
+    Some(components::Equippable {
+        slot: slot as u8,
+        equip_sound: text("equip_sound"),
+        asset: text("asset"),
+        camera_overlay: text("camera_overlay"),
+        allowed,
+        dispensable: value
+            .get("dispensable")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        swappable: value
+            .get("swappable")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        damage_on_hurt: value
+            .get("damage_on_hurt")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        equip_on_interact: value
+            .get("equip_on_interact")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        can_be_sheared: value
+            .get("can_be_sheared")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        shearing_sound: text("shearing_sound"),
+    })
 }
 
 /// `minecraft:tool`. Без списка `rules` — `None`.
@@ -2044,6 +2207,9 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if let Some(tool) = &e.tool {
         j.insert("tool".into(), tool_line(tool));
     }
+    if let Some(eq) = &e.equippable {
+        j.insert("equippable".into(), equippable_line(eq));
+    }
     if let Some(sides) = e.pot_decorations {
         j.insert(
             "pot_decorations".into(),
@@ -2460,6 +2626,11 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
             && let Some(tool) = tool_from_line(value)
         {
             e.tool = Some(tool);
+        }
+        if let Some(value) = j.get("equippable")
+            && let Some(eq) = equippable_from_line(value)
+        {
+            e.equippable = Some(eq);
         }
         if let Some(Value::Array(list)) = j.get("pot_decorations")
             && list.len() == 4
@@ -4118,6 +4289,47 @@ mod tests {
     }
 
     #[test]
+    fn equippable_round_trips() {
+        let names = |id: i32| (id == 1).then(|| "minecraft:stick".to_owned());
+        let ids = |name: &str| (name == "minecraft:stick").then_some(1);
+        let stack = Stack {
+            extra: components::intern(Extra {
+                equippable: Some(components::Equippable {
+                    slot: 4,
+                    equip_sound: Some("minecraft:item.armor.equip_diamond".into()),
+                    asset: Some("minecraft:diamond".into()),
+                    camera_overlay: None,
+                    allowed: Some(components::BlockSet::Tag(
+                        "minecraft:can_wear_horse_armor".into(),
+                    )),
+                    dispensable: true,
+                    swappable: false,
+                    damage_on_hurt: false,
+                    equip_on_interact: true,
+                    can_be_sheared: true,
+                    shearing_sound: None,
+                }),
+                ..Extra::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let nbt = named_nbt(stack, "minecraft:stick", &names).unwrap();
+        assert_eq!(from_nbt(&nbt, ids), Some(stack));
+        let line = to_line(stack, "minecraft:stick");
+        assert_eq!(from_line(&line, ids).unwrap(), stack);
+        let bare = equippable_from_tag(&Tag::Compound(Compound::from([(
+            "slot".into(),
+            Tag::String("head".into()),
+        )])))
+        .unwrap();
+        assert_eq!(bare.slot, 4);
+        assert!(bare.equip_sound.is_none());
+        assert!(bare.dispensable);
+        assert!(!bare.equip_on_interact);
+        assert!(equippable_from_tag(&Tag::Compound(Compound::new())).is_none());
+    }
+
+    #[test]
     fn tool_round_trips() {
         let names = |id: i32| (id == 1).then(|| "minecraft:stick".to_owned());
         let ids = |name: &str| (name == "minecraft:stick").then_some(1);
@@ -4384,6 +4596,7 @@ mod tests {
             use_cooldown: None,
             death_protection: None,
             tool: None,
+            equippable: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([
