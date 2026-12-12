@@ -30662,23 +30662,30 @@ impl PlayPlan {
                             killed_by_player: true,
                             smelt: &|_| None,
                         };
+                        let state_id = Some(state);
                         let rolled = if seed != 0 {
                             use rand::SeedableRng;
                             let mut rng = rand::rngs::StdRng::seed_from_u64(seed as u64);
-                            crate::loot::roll(&self.survival.loot, &ctx, &mut rng)
+                            self.roll_with_modifiers(&ctx, state_id, Some(&be.nbt), &mut rng)
                         } else {
-                            crate::loot::roll(&self.survival.loot, &ctx, &mut rand::thread_rng())
+                            self.roll_with_modifiers(
+                                &ctx,
+                                state_id,
+                                Some(&be.nbt),
+                                &mut rand::thread_rng(),
+                            )
                         };
                         for drop in rolled {
                             let Some(item) = self.item_id(&drop.name) else {
                                 continue;
                             };
-                            let Some(extra) = self.loot_extra(&drop, Some(pos)) else {
+                            let Some(map) = self.loot_extra(&drop, Some(pos)) else {
                                 continue;
                             };
                             let mut stack =
                                 Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
-                            stack.extra = extra;
+                            stack.damage = drop.damage;
+                            stack.extra = commands::loot_cmd::combine_extra(drop.extra, map);
                             drops.push(stack);
                         }
                     }
@@ -30711,6 +30718,27 @@ impl PlayPlan {
         BrushHit::Progress(state, hits, sound)
     }
 
+    /// Таблица с функциями предмета (`enchant_randomly`, `set_damage`, …).
+    /// Смерть моба этот вызов не задаёт: там остаётся `loot::roll`.
+    fn roll_with_modifiers<R: rand::Rng>(
+        &self,
+        ctx: &crate::loot::Ctx<'_>,
+        state: Option<u32>,
+        nbt: Option<&Compound>,
+        rng: &mut R,
+    ) -> Vec<crate::loot::LootDrop> {
+        crate::loot::roll_with(
+            &self.survival.loot,
+            ctx,
+            rng,
+            &mut |function, name, count, damage, extra| {
+                commands::loot_cmd::apply_block_drop(
+                    self, function, name, count, damage, extra, state, nbt,
+                )
+            },
+        )
+    }
+
     /// `RandomizableContainerBlockEntity.unpackLootTable`: первое открытие
     /// контейнера с `LootTable` в NBT генерирует добычу и закрывает триггер.
     fn unpack_container_loot(&self, uuid: Uuid, pos: [i32; 3]) {
@@ -30739,12 +30767,13 @@ impl PlayPlan {
             killed_by_player: false,
             smelt: &|_| None,
         };
+        let state = self.block(pos);
         let drops = if seed != 0 {
             use rand::SeedableRng;
             let mut rng = rand::rngs::StdRng::seed_from_u64(seed as u64);
-            crate::loot::roll(&self.survival.loot, &ctx, &mut rng)
+            self.roll_with_modifiers(&ctx, state, Some(&be.nbt), &mut rng)
         } else {
-            crate::loot::roll(&self.survival.loot, &ctx, &mut rand::thread_rng())
+            self.roll_with_modifiers(&ctx, state, Some(&be.nbt), &mut rand::thread_rng())
         };
         let mut slots = self.container_slots(pos).unwrap_or_default();
         let mut next = 0usize;
@@ -30752,7 +30781,7 @@ impl PlayPlan {
             let Some(item) = self.item_id(&drop.name) else {
                 continue;
             };
-            let Some(extra) = self.loot_extra(&drop, Some(pos)) else {
+            let Some(map) = self.loot_extra(&drop, Some(pos)) else {
                 continue;
             };
             let max = self.max_stack(item).max(1);
@@ -30764,7 +30793,8 @@ impl PlayPlan {
                 }
                 let n = left.min(max);
                 let mut stack = Stack::new(item, n);
-                stack.extra = extra;
+                stack.damage = drop.damage;
+                stack.extra = commands::loot_cmd::combine_extra(drop.extra, map);
                 slots[next] = Some(stack);
                 left -= n;
                 next += 1;

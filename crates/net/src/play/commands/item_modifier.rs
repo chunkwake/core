@@ -267,17 +267,31 @@ fn apply_stack(
         }
         "enchant_with_levels" => {
             let cost = number_int(scene, field(modifier, "levels")?)?.max(0);
-            let seed = scene.rng.next_int();
             let name = item_name(stack.item);
-            let rolled = {
-                let Some(plan) = scene.plan else {
-                    return Err(ModifierError::Message(
-                        "enchant_with_levels needs a world".into(),
-                    ));
-                };
-                crate::enchanting::enchantments(&plan.survival.enchanting, &name, 0, cost, seed)
+            let Some(plan) = scene.plan else {
+                return Err(ModifierError::Message(
+                    "enchant_with_levels needs a world".into(),
+                ));
             };
-            let rolled = filter_rolled(rolled, modifier.get("options"))?;
+            let rolled = if let Some(indexes) = enchant_tag_indexes(plan, modifier.get("options")) {
+                crate::enchanting::enchant_from_source(
+                    &plan.survival.enchanting,
+                    &indexes,
+                    &name,
+                    cost,
+                    &mut scene.rng,
+                )
+            } else {
+                let seed = scene.rng.next_int();
+                let rolled = crate::enchanting::enchantments(
+                    &plan.survival.enchanting,
+                    &name,
+                    0,
+                    cost,
+                    seed,
+                );
+                filter_rolled(rolled, modifier.get("options"))?
+            };
             if !rolled.is_empty() {
                 stack = write_rolled(stack, ids, item_name, rolled);
             }
@@ -789,6 +803,31 @@ fn option_names(options: Option<&Value>) -> Result<Option<Vec<String>>, Modifier
     }
 }
 
+/// Индексы `defs` по тегу `#…`. `None` — это не тег.
+fn enchant_tag_indexes(plan: &PlayPlan, options: Option<&Value>) -> Option<Vec<usize>> {
+    let text = options?.as_str()?.strip_prefix('#')?;
+    let key = args::resource_name(text);
+    let names = plan
+        .survival
+        .trades
+        .enchant_tags
+        .get(&key)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    Some(
+        names
+            .iter()
+            .filter_map(|name| {
+                plan.survival
+                    .enchanting
+                    .defs
+                    .iter()
+                    .position(|def| def.name == *name)
+            })
+            .collect(),
+    )
+}
+
 fn random_pool(
     plan: &PlayPlan,
     item: &str,
@@ -797,11 +836,21 @@ fn random_pool(
     let enchanting = &plan.survival.enchanting;
     let tag = options
         .and_then(Value::as_str)
-        .filter(|text| text.starts_with('#'));
-    let indexes: Vec<usize> = match tag.map(args::resource_name).as_deref() {
+        .filter(|text| text.starts_with('#'))
+        .map(|text| args::resource_name(text.trim_start_matches('#')));
+    let indexes: Vec<usize> = match tag.as_deref() {
         Some("minecraft:in_enchanting_table") => enchanting.table.clone(),
         Some("minecraft:on_mob_spawn_equipment") => enchanting.mob_spawn.clone(),
-        _ => (0..enchanting.defs.len()).collect(),
+        Some(tag) => {
+            let Some(names) = plan.survival.trades.enchant_tags.get(tag) else {
+                return Ok(Vec::new());
+            };
+            names
+                .iter()
+                .filter_map(|name| enchanting.defs.iter().position(|d| d.name == *name))
+                .collect()
+        }
+        None => (0..enchanting.defs.len()).collect(),
     };
     let names = option_names(options)?;
     let mut pool = Vec::new();

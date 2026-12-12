@@ -148,6 +148,18 @@ pub fn mob_spawn_enchantments(
     select(e, &e.mob_spawn, item, cost, r)
 }
 
+/// `EnchantmentHelper.enchantItem` по явному набору чар (тег лута,
+/// например `#on_random_loot`), а не по столу зачарований.
+pub fn enchant_from_source(
+    e: &Enchanting,
+    source: &[usize],
+    item: &str,
+    cost: i32,
+    r: &mut JavaRandom,
+) -> Vec<(i32, i32)> {
+    select(e, source, item, cost, r)
+}
+
 fn enchantments_rng(
     e: &Enchanting,
     item: &str,
@@ -474,6 +486,20 @@ mod tests {
         assert!(
             mob_spawn_enchantments(&e, "minecraft:diamond_pickaxe", 22, &mut JavaRandom::new(1))
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn loot_source_can_enchant_outside_the_table() {
+        let mut e = data();
+        e.table.clear();
+        for seed in 0..40 {
+            let list =
+                enchant_from_source(&e, &[2], "minecraft:book", 30, &mut JavaRandom::new(seed));
+            assert!(list.iter().all(|&(id, _)| id == 2), "{list:?}");
+        }
+        assert!(
+            enchant_from_source(&e, &[], "minecraft:book", 30, &mut JavaRandom::new(1)).is_empty()
         );
     }
 }
