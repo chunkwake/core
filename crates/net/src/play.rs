@@ -8060,8 +8060,10 @@ impl PlayPlan {
         source: &crate::play::commands::dispatch::Source,
         line: &str,
     ) -> Option<crate::play::commands::dispatch::Outcome> {
-        self.command_outcome(source, || {
-            crate::play::commands::execute(self, source, line)
+        self.with_source_dim(source, || {
+            self.command_outcome(source, || {
+                crate::play::commands::execute(self, source, line)
+            })
         })
     }
 
@@ -8074,9 +8076,30 @@ impl PlayPlan {
         yaw: f32,
         pitch: f32,
     ) -> Option<crate::play::commands::dispatch::Outcome> {
-        self.command_outcome(source, || {
-            crate::play::commands::execute_with(self, source, line, Some((pos, yaw, pitch)))
+        self.with_source_dim(source, || {
+            self.command_outcome(source, || {
+                crate::play::commands::execute_with(self, source, line, Some((pos, yaw, pitch)))
+            })
         })
+    }
+
+    /// `CommandSourceStack`: команда видит мир своего источника (игрока или
+    /// консоли), если цепочка `/execute` ещё не задала измерение.
+    fn with_source_dim<R>(
+        &self,
+        source: &crate::play::commands::dispatch::Source,
+        run: impl FnOnce() -> R,
+    ) -> R {
+        let before = self.dimension_override();
+        if before.is_none() {
+            let dim = source
+                .uuid
+                .map_or(Dimension::Overworld, |uuid| self.player_dim(uuid));
+            self.set_active_dimension(dim);
+        }
+        let outcome = run();
+        self.restore_dimension_override(before);
+        outcome
     }
 
     /// Успех, который ещё не отдавали админам: вложенный `run` не дублирует ту же строку.

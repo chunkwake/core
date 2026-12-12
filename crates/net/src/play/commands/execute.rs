@@ -14,6 +14,7 @@ use super::args;
 use super::dispatch::{Call, Outcome, Source, error_component, translate};
 use super::selector::Target;
 use super::snbt;
+use crate::play::Dimension;
 use chunkwake_world::nbt::Tag;
 use serde_json::json;
 use uuid::Uuid;
@@ -38,6 +39,9 @@ pub struct Exec {
     pub pos: [f64; 3],
     pub yaw: f32,
     pub pitch: f32,
+    /// `CommandSourceStack.getLevel`: `as` измерение не меняет, `at` — берёт
+    /// измерение цели, `in` — задаёт явно.
+    pub dim: Dimension,
     /// `anchored eyes`: точка исполнения на 1.62 выше ног.
     pub eyes: bool,
 }
@@ -49,11 +53,16 @@ impl Exec {
             0.0,
             0.0,
         ));
+        let dim = call
+            .source
+            .uuid
+            .map_or(Dimension::Overworld, |uuid| ctx.plan.player_dim(uuid));
         Self {
             source: call.source.clone(),
             pos,
             yaw,
             pitch,
+            dim,
             eyes: false,
         }
     }
@@ -685,6 +694,11 @@ pub(super) fn execute(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     // `execute in <измерение>` переключает активное измерение; после цепочки
     // его надо вернуть, иначе следующие команды уйдут не туда.
     let before = ctx.plan.dimension_override();
+    if before.is_none() {
+        // Источник команды живёт в своём измерении (`CommandSourceStack`):
+        // консоль — оверворлд, игрок — его мир.
+        ctx.plan.set_active_dimension(exec.dim);
+    }
     let outcome = run_chain(ctx, &exec, call.rest.trim());
     ctx.plan.restore_dimension_override(before);
     outcome
@@ -758,6 +772,10 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
                         branch.source =
                             Source::player(target.uuid, target.name.clone(), exec.source.level);
                         (branch.yaw, branch.pitch) = (target.yaw, target.pitch);
+                    } else {
+                        // `execute at`: позиция, поворот и измерение цели.
+                        branch.dim = ctx.plan.player_dim(target.uuid);
+                        ctx.plan.set_active_dimension(branch.dim);
                     }
                     branch.pos = target.pos;
                     let outcome = run_chain(ctx, &branch, next);

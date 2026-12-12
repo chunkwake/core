@@ -10,10 +10,14 @@ use std::time::Duration;
 async fn wait<T>(c: &mut Client, secs: u64, mut f: impl FnMut(&Event) -> Option<T>) -> Option<T> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
     loop {
-        let ev = tokio::time::timeout_at(deadline, c.next_event())
-            .await
-            .ok()?
-            .ok()?;
+        let ev = match tokio::time::timeout_at(deadline, c.next_event()).await {
+            Ok(Ok(ev)) => ev,
+            Ok(Err(e)) => {
+                eprintln!("event error while waiting: {e}");
+                return None;
+            }
+            Err(_) => return None,
+        };
         if let Some(v) = f(&ev) {
             return Some(v);
         }
@@ -47,12 +51,20 @@ async fn main() {
     })
     .await
     .unwrap();
-    let (horse, hpos) = wait(&mut c, 20, |e| match e {
+    println!(
+        "spawn {_spawn:?} chunks_in={} loaded={}",
+        c.chunks_in,
+        c.loaded.len()
+    );
+    let (horse, hpos) = wait(&mut c, 60, |e| match e {
         Event::EntitySpawned {
             entity_id,
             kind,
             pos,
-        } if *kind >= 0 => Some((*entity_id, *pos, *kind)),
+        } => {
+            println!("spawn event id={entity_id} kind={kind} pos={pos:?} (horse_ty={horse_ty})");
+            (*kind == horse_ty).then_some((*entity_id, *pos, *kind))
+        }
         _ => None,
     })
     .await
@@ -60,7 +72,14 @@ async fn main() {
         println!("spawned id={id} kind={kind} pos={pos:?} (horse_ty={horse_ty})");
         (id, pos)
     })
-    .expect("horse not spawned");
+    .unwrap_or_else(|| {
+        println!(
+            "horse not spawned; chunks_in={} loaded={}",
+            c.chunks_in,
+            c.loaded.len()
+        );
+        panic!("horse not spawned");
+    });
     println!("horse {horse} at {hpos:?}");
 
     let mut w = Writer::new();
@@ -101,9 +120,14 @@ async fn main() {
     let mut w = Writer::new();
     w.var_int(sb("player_input")).u8(0x20);
     c.send_raw(&w.buf).await.unwrap();
-    let off = wait(&mut c, 5, |e| match e {
-        Event::Position(p) => Some(*p),
-        _ => None,
+    let off = wait(&mut c, 30, |e| {
+        if matches!(e, Event::EntityPassengers { .. } | Event::Position(_)) {
+            println!("after sneak: {e:?}");
+        }
+        match e {
+            Event::Position(p) => Some(*p),
+            _ => None,
+        }
     })
     .await
     .expect("dismount position not received");

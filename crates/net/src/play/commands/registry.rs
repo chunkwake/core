@@ -328,7 +328,7 @@ mod tests {
             ("tick", ADMINS),
             ("debug", ADMINS),
             ("setidletimeout", ADMINS),
-            ("datapack", OWNERS),
+            ("datapack", GAMEMASTERS),
             ("stop", OWNERS),
             ("save-all", OWNERS),
             ("perf", OWNERS),

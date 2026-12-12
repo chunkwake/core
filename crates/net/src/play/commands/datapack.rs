@@ -7,7 +7,7 @@
 use super::Context;
 use super::dispatch::{Call, Outcome, Spec};
 use super::entity::usage;
-use super::registry::{OWNERS, greedy, word};
+use super::registry::{GAMEMASTERS, greedy, word};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -187,35 +187,35 @@ pub(super) fn specs() -> Vec<Spec> {
     vec![
         Spec::group(
             "datapack",
-            OWNERS,
+            GAMEMASTERS,
             vec![
                 Spec::group(
                     "list",
-                    OWNERS,
+                    GAMEMASTERS,
                     vec![
-                        Spec::literal_leaf("available", OWNERS, list_available),
-                        Spec::literal_leaf("enabled", OWNERS, list_enabled),
+                        Spec::literal_leaf("available", GAMEMASTERS, list_available),
+                        Spec::literal_leaf("enabled", GAMEMASTERS, list_enabled),
                     ],
                 )
                 .with_handler(list),
                 Spec::group(
                     "enable",
-                    OWNERS,
-                    vec![Spec::arg_leaf("name", OWNERS, word(), enable)],
+                    GAMEMASTERS,
+                    vec![Spec::arg_leaf("name", GAMEMASTERS, word(), enable)],
                 )
                 .with_handler(enable),
                 Spec::group(
                     "disable",
-                    OWNERS,
-                    vec![Spec::arg_leaf("name", OWNERS, word(), disable)],
+                    GAMEMASTERS,
+                    vec![Spec::arg_leaf("name", GAMEMASTERS, word(), disable)],
                 )
                 .with_handler(disable),
                 Spec::group(
                     "create",
-                    OWNERS,
+                    GAMEMASTERS,
                     vec![
-                        Spec::arg_leaf("id", OWNERS, word(), create).with_children(vec![
-                            Spec::arg_leaf("description", OWNERS, greedy(), create),
+                        Spec::arg_leaf("id", GAMEMASTERS, word(), create).with_children(vec![
+                            Spec::arg_leaf("description", GAMEMASTERS, greedy(), create),
                         ]),
                     ],
                 )
