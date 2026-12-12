@@ -22679,6 +22679,7 @@ impl PlayPlan {
                             && self.block([u.pos[0], u.pos[1] + 1, u.pos[2]]) == Some(AIR)
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(held) = state.inv.slots[slot]
+                            && (login.spawn.game_mode != 2 || self.adventure_can_place(held, u.pos))
                             && self.item_name(held.item) == "minecraft:end_crystal"
                         {
                             let above = [u.pos[0], u.pos[1] + 1, u.pos[2]];
@@ -22713,6 +22714,7 @@ impl PlayPlan {
                             })
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(held) = state.inv.slots[slot]
+                            && (login.spawn.game_mode != 2 || self.adventure_can_place(held, u.pos))
                             && self.item_name(held.item) == "minecraft:lead"
                             && self.leash_to_fence(uuid, me.entity_id, u.pos)
                         {
@@ -22725,6 +22727,7 @@ impl PlayPlan {
                             && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(held) = state.inv.slots[slot]
+                            && (login.spawn.game_mode != 2 || self.adventure_can_place(held, u.pos))
                             && self.item_name(held.item) == "minecraft:ender_eye"
                             && self.insert_ender_eye(u.pos)
                         {
@@ -22741,6 +22744,7 @@ impl PlayPlan {
                             && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(held) = state.inv.slots[slot]
+                            && (login.spawn.game_mode != 2 || self.adventure_can_place(held, u.pos))
                             && self.place_minecart(self.item_name(held.item), u.pos)
                         {
                             if login.spawn.game_mode != 1 {
@@ -22756,6 +22760,7 @@ impl PlayPlan {
                             && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(mut held) = state.inv.slots[slot]
+                            && (login.spawn.game_mode != 2 || self.adventure_can_place(held, u.pos))
                         {
                             let item = self.item_name(held.item);
                             if (item == "minecraft:flint_and_steel" || item == "minecraft:fire_charge")
@@ -22779,6 +22784,7 @@ impl PlayPlan {
                             && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(mut held) = state.inv.slots[slot]
+                            && (login.spawn.game_mode != 2 || self.adventure_can_place(held, u.pos))
                             && matches!(self.item_name(held.item), "minecraft:flint_and_steel" | "minecraft:fire_charge")
                             && let Some(d) = play::direction_offset(u.face)
                         {
@@ -22961,12 +22967,13 @@ impl PlayPlan {
                         // `PotionItem.useOn`: бутылка воды по земле сверху или
                         // сбоку — грязь, в руке остаётся пустая бутылка.
                         if !state.vitals.dead
-                            && matches!(login.spawn.game_mode, 0 | 1)
+                            && login.spawn.game_mode != 3
                             && u.face != 0
                             && !self.spawn_blocked(uuid, u.pos)
                             && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(held) = state.inv.slots[slot]
+                            && (login.spawn.game_mode != 2 || self.adventure_can_place(held, u.pos))
                             && self.is_water_bottle(held)
                             && self.soak_to_mud(u.pos, u.pos, true)
                         {
@@ -23000,6 +23007,7 @@ impl PlayPlan {
                             let slot = if u.hand == 0 { state.inv.held_slot() } else { survival::OFFHAND };
                             if let Some(map) = state.inv.slots[slot]
                                 && self.item_name(map.item) == "minecraft:filled_map"
+                                && (login.spawn.game_mode != 2 || self.adventure_can_place(map, u.pos))
                             {
                                 // Отказ (`FAIL`) клиенту не отличим: только подтверждение.
                                 self.use_map_on_banner(map, u.pos);
