@@ -3308,7 +3308,7 @@ fn block_token(text: &str) -> Option<components::BlockSet> {
     }
     if let Some(tag) = text.strip_prefix('#') {
         let tag = plain_name(tag);
-        return (!tag.is_empty()).then(|| components::BlockSet::Tag(tag));
+        return (!tag.is_empty()).then_some(components::BlockSet::Tag(tag));
     }
     Some(components::BlockSet::Blocks(vec![(plain_name(text), -1)]))
 }

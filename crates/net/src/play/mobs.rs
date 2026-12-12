@@ -941,7 +941,8 @@ impl PlayPlan {
     }
 
     /// `AbstractHorse.doPlayerRide`: посадить игрока верхом и разослать
-    /// `set_passengers`. Требуется приручённая взрослая лошадь с седлом.
+    /// `set_passengers`. Приручённой нужна взрослость и седло, дикую
+    /// взрослую лошадь так же сажают для приручения (`RunAroundLikeCrazy`).
     pub(super) fn mount_horse(&self, uuid: Uuid, entity_id: i32, horse: i32) -> bool {
         let desc = self
             .sim()
@@ -960,20 +961,33 @@ impl PlayPlan {
             let Some(e) = mobs.get_mut(&horse) else {
                 return false;
             };
-            if !e.mob.alive()
-                || e.rider.is_some()
-                || !crate::mobs::horse_can_be_ridden(
-                    e.mob.species,
-                    e.mob.tamed,
-                    e.mob.horse_saddle,
-                    e.mob.is_baby(),
-                )
-            {
+            if !e.mob.alive() || e.rider.is_some() {
+                return false;
+            }
+            let baby = e.mob.is_baby();
+            if !e.mob.tamed {
+                // `AbstractHorse.mobInteract`: дикую взрослую лошадь сажают
+                // без седла, порог приручения выбирается при первом заходе.
+                if baby || !crate::mobs::horse_tameable(e.mob.species) {
+                    return false;
+                }
+                if e.mob.horse_tame_threshold < 0 {
+                    let max = crate::mobs::horse_max_temper(e.mob.species);
+                    e.mob.horse_tame_threshold =
+                        crate::mobs::horse_tame_threshold(rand::random(), max);
+                }
+            } else if !crate::mobs::horse_can_be_ridden(
+                e.mob.species,
+                e.mob.tamed,
+                e.mob.horse_saddle,
+                baby,
+            ) {
                 return false;
             }
             e.rider = Some((uuid, entity_id));
             e.mob.ridden = true;
             e.mob.target = None;
+            e.mob.horse_tame_check = 0;
             (e.mob.pos, e.mob.uuid)
         };
         self.link_rider(uuid, Uuid::from_u128(horse_uuid));
@@ -1677,6 +1691,8 @@ impl PlayPlan {
         let mut gone = Vec::new();
         let mut statues = Vec::new();
         let mut sounds = Vec::new();
+        // `RunAroundLikeCrazyGoal`: кого сбросить с дикой лошади в этом тике.
+        let mut bucks: Vec<(Uuid, [f64; 3], f32)> = Vec::new();
         // `ElderGuardian.customServerAiStep`: кому наложить усталость.
         let mut elder_curses: Vec<Uuid> = Vec::new();
         // `Warden.applyDarknessAround`: кому наложить тьму в этот тик.
@@ -2071,6 +2087,7 @@ impl PlayPlan {
                         let mut gone = Vec::new();
                         let mut statues = Vec::new();
                         let mut sounds = Vec::new();
+                        let mut bucks = Vec::new();
                         let mut darkness = Vec::new();
                         let mut elder_curses = Vec::new();
                         let mut booms = Vec::new();
@@ -2102,6 +2119,43 @@ impl PlayPlan {
                                 continue;
                             }
                             let species = e.mob.species;
+                            // `RunAroundLikeCrazyGoal`: под всадником дикая
+                            // лошадь раз в два тика (2%) сравнивает Temper с
+                            // порогом: приручение (сердца) или брыкание.
+                            if let Some((rider, _)) = e.rider
+                                && !e.mob.tamed
+                                && crate::mobs::horse_tameable(species)
+                            {
+                                e.mob.horse_tame_check += 1;
+                                if e.mob.horse_tame_check >= 2 {
+                                    e.mob.horse_tame_check = 0;
+                                    if rand() < 0.02 {
+                                        if crate::mobs::horse_tamed_by(
+                                            e.mob.horse_temper,
+                                            e.mob.horse_tame_threshold,
+                                        ) {
+                                            e.mob.tamed = true;
+                                            e.mob.owner = Some(rider.as_u128());
+                                            e.mob.horse_tame_threshold = -1;
+                                            packets.push((
+                                                id,
+                                                inv::entity_event(self.ids.entity_event, id, 7),
+                                            ));
+                                        } else {
+                                            let max = crate::mobs::horse_max_temper(species);
+                                            e.mob.horse_temper = crate::mobs::horse_buck_temper(
+                                                e.mob.horse_temper,
+                                                max,
+                                            );
+                                            packets.push((
+                                                id,
+                                                inv::entity_event(self.ids.entity_event, id, 6),
+                                            ));
+                                            bucks.push((rider, e.mob.pos, e.mob.yaw));
+                                        }
+                                    }
+                                }
+                            }
                             // `Allay`: танец у играющего музыкального блока,
                             // кулдаун дублирования 6000 тиков.
                             if species == Species::Allay {
@@ -3225,6 +3279,7 @@ impl PlayPlan {
                             gone,
                             statues,
                             sounds,
+                            bucks,
                             darkness,
                             booms,
                             vex_summons,
@@ -3261,14 +3316,15 @@ impl PlayPlan {
                     gone.extend(part.5);
                     statues.extend(part.6);
                     sounds.extend(part.7);
-                    darkness.extend(part.8);
-                    booms.extend(part.9);
-                    vex_summons.extend(part.10);
-                    trampling.extend(part.11);
-                    vibrations.extend(part.12);
-                    gift_poppies.extend(part.13);
-                    enderman_blocks.extend(part.14);
-                    elder_curses.extend(part.15);
+                    bucks.extend(part.8);
+                    darkness.extend(part.9);
+                    booms.extend(part.10);
+                    vex_summons.extend(part.11);
+                    trampling.extend(part.12);
+                    vibrations.extend(part.13);
+                    gift_poppies.extend(part.14);
+                    enderman_blocks.extend(part.15);
+                    elder_curses.extend(part.16);
                 }
             });
             for (id, old) in targets_before {
@@ -3398,6 +3454,21 @@ impl PlayPlan {
         }
         if !target_changes.is_empty() {
             self.target_events(target_changes);
+        }
+        // `RunAroundLikeCrazyGoal`: сброс всадника, `Temper` уже вырос в тике
+        // моба; игрок получает телепорт на безопасную точку, как при высадке.
+        for (rider, pos, yaw) in bucks {
+            let pitch = self.player_at(rider).map_or(0.0, |p| p.2);
+            if let Some(spot) = self.leave_horse(rider, yaw) {
+                let _ = self.push_control(rider, Control::Teleport(spot, yaw, pitch));
+            }
+            sounds.push((
+                "minecraft:entity.horse.angry".to_owned(),
+                pos,
+                0.8,
+                false,
+                crate::sounds::NEUTRAL,
+            ));
         }
         for (pos, state) in enderman_blocks {
             self.set_block(pos, state);
@@ -7084,48 +7155,24 @@ impl PlayPlan {
             {
                 return Some(MobUse::Mount);
             }
-            // `AbstractHorse.mobInteract` → `doPlayerRide`: всадника пока нет,
-            // поэтому приручение считается по кликам (`getMaxTemper`: 30 у ламы).
+            // `AbstractHorse.mobInteract`: пустая рука на дикой взрослой
+            // лошади сажает игрока для приручения (`RunAroundLikeCrazy`).
             if m.alive()
-                && matches!(
-                    m.species,
-                    Species::Horse
-                        | Species::Donkey
-                        | Species::Mule
-                        | Species::Llama
-                        | Species::TraderLlama
-                )
-                && !m.is_baby()
+                && rider.is_none()
+                && !sneaking
                 && !m.tamed
+                && !m.is_baby()
+                && crate::mobs::horse_tameable(m.species)
             {
-                let max_temper = if matches!(m.species, Species::Llama | Species::TraderLlama) {
-                    30
-                } else {
-                    100
-                };
-                let gain = 1 + rand::random::<u32>() % 6;
-                m.horse_temper = (m.horse_temper + gain as i32).min(max_temper);
-                let tamed = m.horse_temper >= max_temper;
-                if tamed {
-                    m.tamed = true;
-                    m.owner = Some(uuid.as_u128());
-                    m.horse_temper = 0;
-                }
-                let pos = m.pos;
-                let sound = match m.species {
-                    Species::Donkey => "minecraft:entity.donkey.angry",
-                    Species::Mule => "minecraft:entity.mule.angry",
-                    Species::Llama | Species::TraderLlama => "minecraft:entity.llama.angry",
-                    _ => "minecraft:entity.horse.angry",
-                };
-                drop(mobs);
-                self.play_sound(Some(uuid), sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
-                if tamed {
-                    self.hub
-                        .send_about(target, inv::entity_event(self.ids.entity_event, target, 7));
-                }
-                self.refresh_mob_meta(target);
-                return Some(MobUse::Slots(Vec::new()));
+                return Some(MobUse::Ride);
+            }
+            // `AbstractHorse.mobInteract` → `doPlayerRide`: пустая рука на
+            // приручённой лошади с седлом сажает игрока верхом.
+            if m.alive()
+                && rider.is_none()
+                && crate::mobs::horse_can_be_ridden(m.species, m.tamed, m.horse_saddle, m.is_baby())
+            {
+                return Some(MobUse::Ride);
             }
             // `AbstractHorse.mobInteract` → `doPlayerRide`: пустая рука на
             // приручённой лошади с седлом сажает игрока верхом.

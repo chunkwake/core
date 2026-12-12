@@ -2678,6 +2678,11 @@ pub struct Mob {
     pub camel_last_pose_tick: i64,
     /// `Horse`: `Temper`/`Bred`/`EatingHaystack`, флаги и `Variant`.
     pub horse_temper: i32,
+    /// `RunAroundLikeCrazyGoal`: порог приручения 0..max-1, выбранный при
+    /// первом заходе верхом; -1 — ещё не выбирался.
+    pub horse_tame_threshold: i32,
+    /// Счётчик проверок приручения (раз в два тика).
+    pub horse_tame_check: i32,
     pub horse_bred: bool,
     pub horse_eating: bool,
     pub horse_standing: bool,
@@ -2997,6 +3002,8 @@ impl Mob {
             camel_dash: false,
             camel_last_pose_tick: 0,
             horse_temper: 0,
+            horse_tame_threshold: -1,
+            horse_tame_check: 0,
             horse_bred: false,
             horse_eating: false,
             horse_standing: false,
@@ -5517,11 +5524,36 @@ pub fn horse_can_be_ridden(species: Species, tamed: bool, saddle: bool, baby: bo
         )
 }
 
-/// `RunAroundLikeCrazy`: попытка укрощения прибавляет `1 + nextInt(6)`
-/// к `Temper`; на 100 лошадь приручается.
-pub fn horse_tame_gain(temper: i32, roll: u32) -> (i32, bool) {
-    let temper = (temper + 1 + (roll % 6) as i32).min(100);
-    (temper, temper >= 100)
+/// `AbstractHorse.getMaxTemper`: 100 у лошадей, ослов и мулов, 30 у лам.
+pub fn horse_max_temper(species: Species) -> i32 {
+    if matches!(species, Species::Llama | Species::TraderLlama) {
+        30
+    } else {
+        100
+    }
+}
+
+/// Порог приручения: `nextInt(maxTemper)` при первом заходе верхом.
+pub fn horse_tame_threshold(roll: u32, max_temper: i32) -> i32 {
+    (roll % max_temper.max(1) as u32) as i32
+}
+
+/// `RunAroundLikeCrazyGoal`: лошадь приручена, когда `Temper` выше порога.
+pub fn horse_tamed_by(temper: i32, threshold: i32) -> bool {
+    temper > threshold
+}
+
+/// Сброс наездника при брыкании: `Temper += 5`, не выше максимума.
+pub fn horse_buck_temper(temper: i32, max_temper: i32) -> i32 {
+    (temper + 5).min(max_temper)
+}
+
+/// `AbstractHorse.isTameable`: кого приручают повторными заходами верхом.
+pub fn horse_tameable(species: Species) -> bool {
+    matches!(
+        species,
+        Species::Horse | Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
+    )
 }
 
 /// `Creeper.tick` до `super.tick`: набухание и взрыв. `true` — взорвался.
@@ -6378,9 +6410,22 @@ mod tests {
             false
         ));
         assert!(!horse_can_be_ridden(Species::Pig, true, true, false));
-        assert_eq!(horse_tame_gain(0, 0), (1, false));
-        assert_eq!(horse_tame_gain(95, 5), (100, true));
-        assert_eq!(horse_tame_gain(100, 3), (100, true));
+        assert_eq!(horse_max_temper(Species::Horse), 100);
+        assert_eq!(horse_max_temper(Species::Llama), 30);
+        assert_eq!(horse_tame_threshold(0, 100), 0);
+        assert_eq!(horse_tame_threshold(99, 100), 99);
+        assert_eq!(horse_tame_threshold(100, 100), 0);
+        assert_eq!(horse_tame_threshold(35, 30), 5);
+        assert!(!horse_tamed_by(0, 0));
+        assert!(horse_tamed_by(5, 0));
+        assert!(horse_tamed_by(10, 9));
+        assert!(!horse_tamed_by(9, 10));
+        assert_eq!(horse_buck_temper(0, 100), 5);
+        assert_eq!(horse_buck_temper(98, 100), 100);
+        assert_eq!(horse_buck_temper(28, 30), 30);
+        assert!(horse_tameable(Species::Horse));
+        assert!(horse_tameable(Species::Llama));
+        assert!(!horse_tameable(Species::SkeletonHorse));
     }
 
     #[test]

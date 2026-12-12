@@ -1024,13 +1024,9 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.pot_decorations
             .is_some_and(|sides| sides.iter().any(Option::is_some))
             && id_of(&crate::components::POT_DECORATIONS_COMPONENT) >= 0,
-        e.can_place_on
-            .as_ref()
-            .is_some_and(|pred| adventure_ready(pred))
+        e.can_place_on.as_ref().is_some_and(adventure_ready)
             && id_of(&crate::components::CAN_PLACE_ON_COMPONENT) >= 0,
-        e.can_break
-            .as_ref()
-            .is_some_and(|pred| adventure_ready(pred))
+        e.can_break.as_ref().is_some_and(adventure_ready)
             && id_of(&crate::components::CAN_BREAK_COMPONENT) >= 0,
         e.use_remainder.is_some() && id_of(&crate::components::USE_REMAINDER_COMPONENT) >= 0,
         e.food.is_some() && id_of(&crate::components::FOOD_COMPONENT) >= 0,

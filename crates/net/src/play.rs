@@ -19362,6 +19362,20 @@ impl PlayPlan {
                 }
                 _ = food_ticker.tick() => {
                     game_ticks += 1;
+                    // Внешний сброс (брыкание дикой лошади): сервер уже снял
+                    // всадника, локальный флаг не должен разрешать управление.
+                    if let Some(hid) = in_horse {
+                        let mounted = self
+                            .sim()
+                            .mobs
+                            .lock()
+                            .unwrap()
+                            .get(&hid)
+                            .is_some_and(|e| e.rider.is_some_and(|r| r.0 == uuid));
+                        if !mounted {
+                            in_horse = None;
+                        }
+                    }
                     chat_spam = (chat_spam - 1).max(0);
                     if let Some(mut hold) = bundle_use.take() {
                         let dead = state.vitals.dead || login.spawn.game_mode == 3;
