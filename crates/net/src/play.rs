@@ -21928,6 +21928,15 @@ impl PlayPlan {
                                 )
                             })
                             .filter(|f| f.can_always_eat || state.vitals.food < survival::MAX_FOOD);
+                        let raw_food = held.and_then(|s| {
+                            effective_food(
+                                self.survival
+                                    .items
+                                    .get(s.item as usize)
+                                    .and_then(|i| i.food),
+                                s.extra,
+                            )
+                        });
                         if let (Some(slot), Some(stack), Some(f)) = (food_slot, held, food) {
                             drinking = None;
                             eating = Some((
@@ -21947,6 +21956,70 @@ impl PlayPlan {
                                 extra,
                                 Instant::now() + Duration::from_secs_f32(seconds),
                             ));
+                        } else if raw_food.is_some() {
+                            // Еда есть, но съесть нельзя: `Consumable.startConsuming` — FAIL.
+                            eating = None;
+                        } else if !state.vitals.dead
+                            && login.spawn.game_mode != 3
+                            && let Some(slot) = Self::hand_index(&state.inv, hand)
+                        {
+                            eating = None;
+                            drinking = None;
+                            let mainhand = state.inv.held_slot();
+                            match self.equip_from_hand(
+                                &mut state.inv,
+                                slot,
+                                mainhand,
+                                login.spawn.game_mode == 1,
+                            ) {
+                                EquipAttempt::Pass => {}
+                                EquipAttempt::Fail => {}
+                                EquipAttempt::Done {
+                                    sound,
+                                    network,
+                                    dest,
+                                    slots,
+                                    full,
+                                    dropped,
+                                } => {
+                                    drawing = None;
+                                    if let Some(stack) = dropped
+                                        && let Some((feet, yaw, pitch)) = self.player_at(uuid)
+                                    {
+                                        self.throw(uuid, feet, yaw, pitch, stack);
+                                    }
+                                    if let Some((feet, _, _)) = self.player_at(uuid) {
+                                        self.play_sound(
+                                            None,
+                                            &sound,
+                                            crate::sounds::PLAYERS,
+                                            feet,
+                                            1.0,
+                                            1.0,
+                                        );
+                                    }
+                                    self.hub.send(
+                                        Some(uuid),
+                                        play::set_equipment(
+                                            ids.set_equipment,
+                                            me.entity_id,
+                                            &[(network, state.inv.slots[dest])],
+                                        ),
+                                    );
+                                    self.reset_after_use(
+                                        me.entity_id,
+                                        uuid,
+                                        hand,
+                                        state,
+                                        &mut swing,
+                                    );
+                                    if full {
+                                        self.send_inventory(conn, &mut state.inv).await?;
+                                    } else {
+                                        self.send_slots(conn, &mut state.inv, &slots).await?;
+                                    }
+                                }
+                            }
                         } else {
                             eating = None;
                         }
@@ -23840,6 +23913,58 @@ impl PlayPlan {
                                 extra,
                                 Instant::now() + Duration::from_secs_f32(seconds),
                             ));
+                        } else if !placed
+                            && drawing.is_none()
+                            && !state.vitals.dead
+                            && login.spawn.game_mode != 3
+                            && let Some(slot) = Self::hand_index(&state.inv, u.hand)
+                        {
+                            let mainhand = state.inv.held_slot();
+                            if let EquipAttempt::Done {
+                                sound,
+                                network,
+                                dest,
+                                slots,
+                                full,
+                                dropped,
+                            } = self.equip_from_hand(
+                                &mut state.inv,
+                                slot,
+                                mainhand,
+                                login.spawn.game_mode == 1,
+                            ) {
+                                eating = None;
+                                drinking = None;
+                                if let Some(stack) = dropped
+                                    && let Some((feet, yaw, pitch)) = self.player_at(uuid)
+                                {
+                                    self.throw(uuid, feet, yaw, pitch, stack);
+                                }
+                                if let Some((feet, _, _)) = self.player_at(uuid) {
+                                    self.play_sound(
+                                        None,
+                                        &sound,
+                                        crate::sounds::PLAYERS,
+                                        feet,
+                                        1.0,
+                                        1.0,
+                                    );
+                                }
+                                self.hub.send(
+                                    Some(uuid),
+                                    play::set_equipment(
+                                        self.ids.set_equipment,
+                                        me.entity_id,
+                                        &[(network, state.inv.slots[dest])],
+                                    ),
+                                );
+                                self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut swing);
+                                if full {
+                                    self.send_inventory(conn, &mut state.inv).await?;
+                                } else {
+                                    self.send_slots(conn, &mut state.inv, &slots).await?;
+                                }
+                            }
                         }
                         conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence)).await?;
                         continue;
@@ -24047,6 +24172,76 @@ impl PlayPlan {
             .tools
             .get(stack.item as usize)
             .and_then(|tool| tool.clone())
+    }
+
+    /// Правый клик: `Equippable.swapWithEquipmentSlot`. `false` — клик не про предмет.
+    fn equip_from_hand(
+        &self,
+        inv: &mut survival::Inventory,
+        hand: usize,
+        mainhand: usize,
+        creative: bool,
+    ) -> EquipAttempt {
+        let Some(held) = inv.slots[hand] else {
+            return EquipAttempt::Pass;
+        };
+        let stored = chunkwake_protocol::components::get(held.extra);
+        let (slot_name, sound) = if let Some(eq) = stored.equippable.as_ref() {
+            if !eq.swappable {
+                return EquipAttempt::Pass;
+            }
+            let Some(name) = chunkwake_protocol::components::equipment_slot_name(eq.slot) else {
+                return EquipAttempt::Pass;
+            };
+            (name, eq.equip_sound_name().to_owned())
+        } else if let Some(name) = self
+            .survival
+            .items
+            .get(held.item as usize)
+            .and_then(|info| info.equip)
+        {
+            (
+                name,
+                chunkwake_protocol::components::Equippable::DEFAULT_EQUIP_SOUND.to_owned(),
+            )
+        } else {
+            return EquipAttempt::Pass;
+        };
+        let Some(dest) = player_equip_index(slot_name, mainhand) else {
+            return EquipAttempt::Pass;
+        };
+        let worn = inv.slots[dest];
+        let binding = worn.is_some_and(|stack| {
+            chunkwake_protocol::components::stack_level(stack.extra, "minecraft:binding_curse") > 0
+        });
+        match equip_swap_plan(held, worn, creative, binding) {
+            EquipPlan::Fail => EquipAttempt::Fail,
+            EquipPlan::Swap {
+                hand: next_hand,
+                dest: next_dest,
+                give_back,
+            } => {
+                inv.slots[hand] = next_hand;
+                inv.slots[dest] = Some(next_dest);
+                let mut dropped = None;
+                let mut full = false;
+                if let Some(back) = give_back {
+                    full = true;
+                    dropped = inv.add_stack(back, self.max_stack(back.item));
+                }
+                let mut slots = vec![hand, dest];
+                slots.sort_unstable();
+                slots.dedup();
+                EquipAttempt::Done {
+                    sound,
+                    network: equipment_network(dest, mainhand),
+                    dest,
+                    slots,
+                    full,
+                    dropped,
+                }
+            }
+        }
     }
 
     /// В креативе пустая рука и описание предмета ломают сразу. Компонент
@@ -35792,6 +35987,96 @@ fn chunks_around(c: (i32, i32), r: i32, skip: Option<((i32, i32), i32)>) -> Vec<
     coords
 }
 
+/// Куда игрок может надеть слот. `body` и `saddle` ему недоступны.
+fn player_equip_index(name: &str, mainhand: usize) -> Option<usize> {
+    Some(match name {
+        "head" => 5,
+        "chest" => 6,
+        "legs" => 7,
+        "feet" => 8,
+        "offhand" => survival::OFFHAND,
+        "mainhand" => mainhand,
+        _ => return None,
+    })
+}
+
+/// Id слота в пакете `set_equipment`.
+fn equipment_network(index: usize, mainhand: usize) -> u8 {
+    if index == 5 {
+        4
+    } else if index == 6 {
+        3
+    } else if index == 7 {
+        2
+    } else if index == 8 {
+        1
+    } else if index == survival::OFFHAND {
+        5
+    } else if index == mainhand {
+        0
+    } else {
+        0
+    }
+}
+
+/// Результат `swapWithEquipmentSlot` до записи в инвентарь.
+enum EquipPlan {
+    Fail,
+    Swap {
+        hand: Option<Stack>,
+        dest: Stack,
+        give_back: Option<Stack>,
+    },
+}
+
+enum EquipAttempt {
+    Pass,
+    Fail,
+    Done {
+        sound: String,
+        network: u8,
+        dest: usize,
+        slots: Vec<usize>,
+        full: bool,
+        dropped: Option<Stack>,
+    },
+}
+
+/// `swapWithEquipmentSlot`: проклятие удержания и та же стопка — отказ.
+/// Стопка больше 1 отдаёт одну штуку, прежняя броня возвращается в инвентарь.
+fn equip_swap_plan(held: Stack, worn: Option<Stack>, creative: bool, binding: bool) -> EquipPlan {
+    if worn.is_some() && binding && !creative {
+        return EquipPlan::Fail;
+    }
+    if worn.is_some_and(|worn| {
+        worn.item == held.item && worn.damage == held.damage && worn.extra == held.extra
+    }) {
+        return EquipPlan::Fail;
+    }
+    if held.count > 1 {
+        return EquipPlan::Swap {
+            hand: Some(Stack {
+                count: held.count - 1,
+                ..held
+            }),
+            dest: Stack { count: 1, ..held },
+            give_back: worn,
+        };
+    }
+    if creative {
+        return EquipPlan::Swap {
+            hand: worn.or(Some(held)),
+            dest: held,
+            give_back: None,
+        };
+    }
+    EquipPlan::Swap {
+        hand: worn,
+        dest: held,
+        give_back: None,
+    }
+}
+
 /// `minecraft:tool` стопки: тег раскрывается в имена блоков, id — в имя.
 fn resolved_tool(
     spec: &chunkwake_protocol::components::ItemTool,
@@ -35974,6 +36259,40 @@ fn equip_component_replaces_the_item_slot() {
     assert_eq!(equip_slot_of(Some(6), Some("head")), Some("body"));
     assert_eq!(equip_slot_of(Some(9), Some("head")), None);
     assert_eq!(equip_slot_of(None, Some("feet")), Some("feet"));
+    let helmet = Stack::new(9, 1);
+    let boots = Stack::new(3, 1);
+    match equip_swap_plan(helmet, None, false, false) {
+        EquipPlan::Swap {
+            hand,
+            dest,
+            give_back,
+        } => {
+            assert!(hand.is_none());
+            assert_eq!(dest, helmet);
+            assert!(give_back.is_none());
+        }
+        EquipPlan::Fail => panic!("empty slot should accept the helmet"),
+    }
+    match equip_swap_plan(helmet, Some(boots), false, true) {
+        EquipPlan::Fail => {}
+        EquipPlan::Swap { .. } => panic!("binding curse blocks the swap"),
+    }
+    match equip_swap_plan(helmet, Some(helmet), false, false) {
+        EquipPlan::Fail => {}
+        EquipPlan::Swap { .. } => panic!("the same stack is not swapped"),
+    }
+    match equip_swap_plan(Stack::new(9, 3), Some(boots), true, false) {
+        EquipPlan::Swap {
+            hand,
+            dest,
+            give_back,
+        } => {
+            assert_eq!(hand.unwrap().count, 2);
+            assert_eq!(dest.count, 1);
+            assert_eq!(give_back, Some(boots));
+        }
+        EquipPlan::Fail => panic!("a stack equips one item"),
+    }
 }
 
 #[cfg(test)]
