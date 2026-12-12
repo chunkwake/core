@@ -1145,11 +1145,11 @@ fn status_from_tag(tag: &Tag) -> Option<components::PotionEffect> {
         show_particles: map
             .get("show_particles")
             .and_then(Tag::as_i64)
-            .map_or(true, |v| v != 0),
+            .is_none_or(|v| v != 0),
         show_icon: map
             .get("show_icon")
             .and_then(Tag::as_i64)
-            .map_or(true, |v| v != 0),
+            .is_none_or(|v| v != 0),
     })
 }
 

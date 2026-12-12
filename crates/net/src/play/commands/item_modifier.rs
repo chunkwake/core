@@ -2577,6 +2577,7 @@ fn roll_loaded_table(
     Ok(stacks)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_table_function(
     function: &Value,
     name: &str,
@@ -4399,11 +4400,13 @@ mod tests {
         scene.block_entity_param = true;
         scene.block_nbt = Some(nbt);
         let mut stack = Stack::new(1, 1);
-        let mut extra = Extra::default();
-        extra.custom_data = Some(crate::stack_nbt::compound_to_net(&Compound::from([(
-            "Display".into(),
-            Tag::Compound(Compound::from([("b".into(), Tag::Int(2))])),
-        )])));
+        let extra = Extra {
+            custom_data: Some(crate::stack_nbt::compound_to_net(&Compound::from([(
+                "Display".into(),
+                Tag::Compound(Compound::from([("b".into(), Tag::Int(2))])),
+            )]))),
+            ..Extra::default()
+        };
         stack.extra = components::intern(extra);
         let copied = apply(
             Some(stack),
@@ -4432,7 +4435,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(map.get("Copied"), Some(&Tag::Int(4)));
-        assert!(map.get("Nope").is_none());
+        assert!(!map.contains_key("Nope"));
         let bag = map.get("Bag").and_then(Tag::as_list).unwrap();
         assert_eq!(bag.len(), 1);
         let display = map.get("Display").and_then(Tag::as_compound).unwrap();

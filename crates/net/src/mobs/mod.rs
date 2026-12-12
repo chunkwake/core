@@ -2190,6 +2190,22 @@ impl Species {
         )
     }
 
+    /// `AgeableMob.canAgeUp`: золотой одуванчик замораживает только тех, кто
+    /// взрослеет; скелетные и зомби-лошади не взрослеют.
+    pub fn can_age_lock(self) -> bool {
+        (self.is_ageable() || self == Species::Tadpole)
+            && !matches!(self, Species::SkeletonHorse | Species::ZombieHorse)
+    }
+
+    /// `AgeableMob.getBabyStartAge`: у сниффлета 40 минут, у остальных 20.
+    pub fn baby_start_age(self) -> i32 {
+        if self == Species::Sniffer {
+            -48000
+        } else {
+            BABY_AGE
+        }
+    }
+
     pub fn is_undead(self) -> bool {
         // `EntityTypeTags.UNDEAD` = `#skeletons` + `#zombies` + wither + phantom.
         matches!(
@@ -2671,8 +2687,10 @@ pub struct Mob {
     pub allay_dancing: bool,
     pub allay_can_duplicate: bool,
     pub allay_duplication_cooldown: i64,
-    /// `Tadpole.AGE_LOCKED`.
-    pub tadpole_age_locked: bool,
+    /// `AgeableMob`/`Tadpole`: `AgeLocked` — золотой одуванчик остановил рост.
+    pub age_locked: bool,
+    /// `AgeableMob`: кулдаун золотого одуванчика — 40 тиков на моба.
+    pub age_lock_cooldown: i32,
     /// `Camel.DASH`/`LAST_POSE_CHANGE_TICK`.
     pub camel_dash: bool,
     pub camel_last_pose_tick: i64,
@@ -2998,7 +3016,8 @@ impl Mob {
             allay_dancing: false,
             allay_can_duplicate: true,
             allay_duplication_cooldown: 0,
-            tadpole_age_locked: false,
+            age_locked: false,
+            age_lock_cooldown: 0,
             camel_dash: false,
             camel_last_pose_tick: 0,
             horse_temper: 0,
@@ -5302,15 +5321,17 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     // `Mob.serverAiStep`: `++noActionTime`; сбрасывают удар и игрок рядом.
     m.no_action = m.no_action.saturating_add(1);
     if m.species.is_animal() {
-        // `SkeletonHorse`/`ZombieHorse.canAgeUp` = false.
-        if !matches!(m.species, Species::SkeletonHorse | Species::ZombieHorse) {
+        // `SkeletonHorse`/`ZombieHorse.canAgeUp` = false; `AgeLocked`
+        // (золотой одуванчик) замораживает возраст совсем.
+        if !matches!(m.species, Species::SkeletonHorse | Species::ZombieHorse) && !m.age_locked {
             if m.age < 0 {
                 m.age += 1;
             } else if m.age > 0 {
                 m.age -= 1;
             }
         }
-        if m.species == Species::Tadpole && !m.tadpole_age_locked && m.age >= 0 {
+        m.age_lock_cooldown = (m.age_lock_cooldown - 1).max(0);
+        if m.species == Species::Tadpole && !m.age_locked && m.age >= 0 {
             m.out.push(goals::Out::TadpoleGrow);
         }
         m.love = (m.love - 1).max(0);
@@ -5919,6 +5940,7 @@ pub struct DespawnCtx {
 pub fn requires_custom_persistence(m: &Mob, ctx: DespawnCtx) -> bool {
     ctx.passenger
         || m.leash.is_some()
+        || m.age_locked
         || (ctx.in_raid && m.species.is_raider())
         || (m.species == Species::Enderman && m.carried_block.is_some())
 }
@@ -6426,6 +6448,18 @@ mod tests {
         assert!(horse_tameable(Species::Horse));
         assert!(horse_tameable(Species::Llama));
         assert!(!horse_tameable(Species::SkeletonHorse));
+    }
+
+    #[test]
+    fn golden_dandelion_age_lock_rules() {
+        assert!(Species::Cow.can_age_lock());
+        assert!(Species::Tadpole.can_age_lock());
+        assert!(Species::Sniffer.can_age_lock());
+        assert!(!Species::SkeletonHorse.can_age_lock());
+        assert!(!Species::ZombieHorse.can_age_lock());
+        assert_eq!(Species::Cow.baby_start_age(), BABY_AGE);
+        assert_eq!(Species::Tadpole.baby_start_age(), BABY_AGE);
+        assert_eq!(Species::Sniffer.baby_start_age(), -48000);
     }
 
     #[test]

@@ -269,7 +269,7 @@ struct MobMeta {
     allay_dancing: bool,
     allay_can_duplicate: bool,
     /// `Tadpole.AGE_LOCKED`.
-    tadpole_age_locked: bool,
+    age_locked: bool,
     /// `Camel.DASH`/`LAST_POSE_CHANGE_TICK`.
     camel_dash: bool,
     camel_last_pose_tick: i64,
@@ -340,7 +340,7 @@ impl Default for MobMeta {
             turtle_laying: false,
             allay_dancing: false,
             allay_can_duplicate: true,
-            tadpole_age_locked: false,
+            age_locked: false,
             camel_dash: false,
             camel_last_pose_tick: 0,
             horse_flags: 0,
@@ -408,7 +408,7 @@ impl MobMeta {
             turtle_laying: m.turtle_laying,
             allay_dancing: m.allay_dancing,
             allay_can_duplicate: m.allay_can_duplicate,
-            tadpole_age_locked: m.tadpole_age_locked,
+            age_locked: m.age_locked,
             camel_dash: m.camel_dash,
             camel_last_pose_tick: m.camel_last_pose_tick,
             horse_flags: (u8::from(m.tamed) * 2)
@@ -646,8 +646,8 @@ impl MobMeta {
                 }
             }
             // `Tadpole.AGE_LOCKED`: 16 после полей `Mob`.
-            Species::Tadpole if changed(|m| m.tadpole_age_locked) => {
-                out.push((16, Meta::Bool(self.tadpole_age_locked)));
+            Species::Tadpole if changed(|m| m.age_locked) => {
+                out.push((16, Meta::Bool(self.age_locked)));
             }
             // `Camel`: 19 — DASH, 20 — LAST_POSE_CHANGE_TICK.
             Species::Camel => {
@@ -5217,10 +5217,8 @@ impl PlayPlan {
         {
             m.trader_despawn_delay = t as i32;
         }
-        if m.species == Species::Tadpole
-            && let Some(Tag::Byte(locked)) = nbt.get("AgeLocked")
-        {
-            m.tadpole_age_locked = *locked != 0;
+        if let Some(Tag::Byte(locked)) = nbt.get("AgeLocked") {
+            m.age_locked = *locked != 0;
         }
         if m.species == Species::Allay {
             let cool = match nbt.get("DuplicationCooldown") {
@@ -7272,6 +7270,8 @@ impl PlayPlan {
             HorseSaddle([f64; 3]),
             /// `AbstractHorse`: надеть лошадиную броню (`EquipmentSlot.BODY`).
             HorseArmor([f64; 3]),
+            /// `AgeableMob`: золотой одуванчик заморозил/разморозил рост.
+            GoldenDandelion([f64; 3], bool),
         }
         let act = {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -7296,7 +7296,20 @@ impl PlayPlan {
             {
                 return None;
             }
-            if matches!(
+            if name == "minecraft:golden_dandelion"
+                && m.is_baby()
+                && m.species.can_age_lock()
+                && m.age_lock_cooldown == 0
+            {
+                // `AgeableMob`: второй одуванчик возобновляет рост; при
+                // заморозке возраст откатывается на `getBabyStartAge`.
+                m.age_locked = !m.age_locked;
+                if m.age_locked {
+                    m.age = m.species.baby_start_age();
+                }
+                m.age_lock_cooldown = 40;
+                Act::GoldenDandelion(m.pos, m.age_locked)
+            } else if matches!(
                 m.species,
                 Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
             ) && name == "minecraft:chest"
@@ -7779,6 +7792,42 @@ impl PlayPlan {
                     );
                 }
                 self.refresh_mob(target);
+            }
+            Act::GoldenDandelion(pos, locked) => {
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                self.play_sound(
+                    None,
+                    if locked {
+                        "minecraft:item.golden_dandelion.use"
+                    } else {
+                        "minecraft:item.golden_dandelion.unuse"
+                    },
+                    crate::sounds::PLAYERS,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                if let Some(particle) = self.particle_id("minecraft:happy_villager") {
+                    // Вниз при заморозке, вверх при возобновлении роста.
+                    let dy = if locked { -0.12 } else { 0.12 };
+                    self.hub.send(
+                        None,
+                        play::level_particles_full(
+                            self.ids.level_particles,
+                            particle,
+                            None,
+                            false,
+                            [pos[0], pos[1] + 0.5, pos[2]],
+                            [0.4, 0.6, 0.4],
+                            [0.0, dy, 0.0],
+                            8,
+                            0,
+                        ),
+                    );
+                }
+                self.refresh_mob_meta(target);
             }
             Act::Chest(pos, sound) => {
                 self.play_sound(None, sound, crate::sounds::NEUTRAL, pos, 0.8, 1.0);
@@ -9658,6 +9707,7 @@ pub(super) fn mob_to_nbt_with_blocks(
     c.insert("Health".into(), Tag::Float(m.health));
     c.insert("OnGround".into(), Tag::Byte(i8::from(m.on_ground)));
     c.insert("Age".into(), Tag::Int(m.age));
+    c.insert("AgeLocked".into(), Tag::Byte(i8::from(m.age_locked)));
     c.insert("InLove".into(), Tag::Int(m.love));
     if let Some(name) = &m.custom_name {
         c.insert("CustomName".into(), Tag::String(name.clone()));
@@ -9946,13 +9996,6 @@ pub(super) fn mob_to_nbt_with_blocks(
         Species::Camel => {
             c.insert("LastPoseTick".into(), Tag::Long(m.camel_last_pose_tick));
         }
-        // `Tadpole.addAdditionalSaveData`: `AgeLocked`.
-        Species::Tadpole => {
-            c.insert(
-                "AgeLocked".into(),
-                Tag::Byte(i8::from(m.tadpole_age_locked)),
-            );
-        }
         // `Allay.addAdditionalSaveData`: `DuplicationCooldown`.
         Species::Allay => {
             c.insert(
@@ -10183,6 +10226,7 @@ pub(super) fn mob_from_nbt_with_blocks(
     m.on_ground = byte("OnGround").is_some_and(|b| b != 0);
     m.no_gravity = byte("NoGravity").is_some_and(|b| b != 0);
     m.age = int("Age").unwrap_or(0);
+    m.age_locked = byte("AgeLocked").is_some_and(|b| b != 0);
     m.love = int("InLove").unwrap_or(0);
     m.sheared = byte("Sheared").is_some_and(|b| b != 0);
     m.color = byte("Color").unwrap_or(0) as u8 & 15;
@@ -10224,9 +10268,6 @@ pub(super) fn mob_from_nbt_with_blocks(
             Some(Tag::Int(v)) => i64::from(*v),
             _ => 0,
         };
-    }
-    if species == Species::Tadpole {
-        m.tadpole_age_locked = byte("AgeLocked").is_some_and(|b| b != 0);
     }
     if species == Species::Allay {
         let cool = match c.get("DuplicationCooldown") {
@@ -13636,7 +13677,7 @@ mod tests {
                 .fields(m.species, Some(MobMeta::default()))
                 .is_empty()
         );
-        m.tadpole_age_locked = true;
+        m.age_locked = true;
         assert_eq!(
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(16, play::Meta::Bool(true))]

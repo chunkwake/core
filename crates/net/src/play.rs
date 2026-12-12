@@ -24248,7 +24248,7 @@ impl PlayPlan {
                 slots.dedup();
                 EquipAttempt::Done {
                     sound,
-                    network: equipment_network(dest, mainhand),
+                    network: equipment_network(dest),
                     dest,
                     slots,
                     full,
@@ -34333,10 +34333,8 @@ impl PlayPlan {
                         self.player_sound(me.entry.uuid, sound, 1.0, 1.0);
                     }
                 }
-                ConsumeFx::TELEPORT => {
-                    if self.chorus_teleport(me.entry.uuid, effect.diameter()) {
-                        state.vitals.clear_fall();
-                    }
+                ConsumeFx::TELEPORT if self.chorus_teleport(me.entry.uuid, effect.diameter()) => {
+                    state.vitals.clear_fall();
                 }
                 _ => {}
             }
@@ -35043,10 +35041,8 @@ impl PlayPlan {
                         self.player_sound(me.entry.uuid, sound, 1.0, 1.0);
                     }
                 }
-                ConsumeFx::TELEPORT => {
-                    if self.chorus_teleport(me.entry.uuid, effect.diameter()) {
-                        v.clear_fall();
-                    }
+                ConsumeFx::TELEPORT if self.chorus_teleport(me.entry.uuid, effect.diameter()) => {
+                    v.clear_fall();
                 }
                 _ => {}
             }
@@ -36015,7 +36011,7 @@ fn player_equip_index(name: &str, mainhand: usize) -> Option<usize> {
 }
 
 /// Id слота в пакете `set_equipment`.
-fn equipment_network(index: usize, mainhand: usize) -> u8 {
+fn equipment_network(index: usize) -> u8 {
     if index == 5 {
         4
     } else if index == 6 {
@@ -36026,8 +36022,6 @@ fn equipment_network(index: usize, mainhand: usize) -> u8 {
         1
     } else if index == survival::OFFHAND {
         5
-    } else if index == mainhand {
-        0
     } else {
         0
     }
