@@ -183,6 +183,10 @@ pub struct Extra {
     /// `minecraft:pot_decorations`: back, left, right, front.
     /// `None` у стороны — её нет. `None` у поля — компонента нет.
     pub pot_decorations: Option<[Option<i32>; 4]>,
+    /// `minecraft:can_place_on`: на какие блоки предмет можно ставить в приключении.
+    pub can_place_on: Option<AdventurePredicate>,
+    /// `minecraft:can_break`: какие блоки можно ломать в приключении.
+    pub can_break: Option<AdventurePredicate>,
 }
 
 /// Свойство профиля (`textures` и подпись).
@@ -222,6 +226,118 @@ pub static DYED_COLOR_COMPONENT: std::sync::atomic::AtomicI32 =
 /// ID `minecraft:pot_decorations` в реестре компонентов; -1 - неизвестен.
 pub static POT_DECORATIONS_COMPONENT: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
+
+/// ID `minecraft:can_place_on` в реестре компонентов; -1 — неизвестен.
+pub static CAN_PLACE_ON_COMPONENT: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(-1);
+
+/// ID `minecraft:can_break` в реестре компонентов; -1 — неизвестен.
+pub static CAN_BREAK_COMPONENT: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(-1);
+
+/// Протокольные id блоков (`minecraft:stone` → id) для прямого `HolderSet`.
+static BLOCK_PROTOCOL_IDS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, i32>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+pub fn set_block_protocol_ids(map: std::collections::HashMap<String, i32>) {
+    if let Ok(mut guard) = BLOCK_PROTOCOL_IDS.lock() {
+        *guard = map;
+    }
+}
+
+pub fn block_protocol_id(name: &str) -> Option<i32> {
+    BLOCK_PROTOCOL_IDS.lock().ok()?.get(name).copied()
+}
+
+/// `AdventureModePredicate`: список предикатов, достаточно одного совпадения.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AdventurePredicate {
+    pub predicates: Vec<BlockExpect>,
+}
+
+/// Один `BlockPredicate` без NBT и компонентов: набор блоков и свойства.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BlockExpect {
+    pub blocks: Option<BlockSet>,
+    pub state: Vec<(String, StateExpect)>,
+}
+
+/// `HolderSet`: тег или прямой список блоков.
+/// У блока с провода имя может быть пустым, id тогда уже известен.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BlockSet {
+    Tag(String),
+    Blocks(Vec<(String, i32)>),
+}
+
+/// Точное значение свойства или диапазон `min`/`max` (строки, как в кодеке).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum StateExpect {
+    Exact(String),
+    Range(Option<String>, Option<String>),
+}
+
+/// `AdventureModePredicate.test`: любой предикат подходит.
+/// Строка свойства живёт отдельно от имени ключа: её отдаёт мир, а не аргумент.
+pub fn adventure_matches<'a>(
+    pred: &AdventurePredicate,
+    block: &str,
+    block_id: Option<i32>,
+    prop: impl Fn(&str) -> Option<&'a str>,
+    in_tag: impl Fn(&str) -> bool,
+) -> bool {
+    pred.predicates
+        .iter()
+        .any(|expect| block_expect_matches(expect, block, block_id, &prop, &in_tag))
+}
+
+fn block_expect_matches<'a>(
+    expect: &BlockExpect,
+    block: &str,
+    block_id: Option<i32>,
+    prop: &impl Fn(&str) -> Option<&'a str>,
+    in_tag: &impl Fn(&str) -> bool,
+) -> bool {
+    if let Some(set) = &expect.blocks {
+        let hit = match set {
+            BlockSet::Tag(tag) => in_tag(tag),
+            BlockSet::Blocks(blocks) => blocks.iter().any(|(name, id)| {
+                (!name.is_empty() && name == block) || (block_id.is_some_and(|have| *id == have))
+            }),
+        };
+        if !hit {
+            return false;
+        }
+    }
+    expect.state.iter().all(|(key, expect)| {
+        let Some(value) = prop(key) else {
+            return false;
+        };
+        match expect {
+            StateExpect::Exact(want) => value == want,
+            StateExpect::Range(min, max) => in_state_range(value, min.as_deref(), max.as_deref()),
+        }
+    })
+}
+
+fn in_state_range(value: &str, min: Option<&str>, max: Option<&str>) -> bool {
+    let below = |bound: &str| match (value.parse::<i64>(), bound.parse::<i64>()) {
+        (Ok(value), Ok(bound)) => value < bound,
+        _ => value < bound,
+    };
+    let above = |bound: &str| match (value.parse::<i64>(), bound.parse::<i64>()) {
+        (Ok(value), Ok(bound)) => value > bound,
+        _ => value > bound,
+    };
+    if min.is_some_and(below) {
+        return false;
+    }
+    if max.is_some_and(above) {
+        return false;
+    }
+    true
+}
 
 /// Строка с необязательной отфильтрованной версией (`Filterable<T>`).
 /// `minecraft:fireworks`: длительность полёта и список взрывов.
@@ -374,6 +490,8 @@ impl Extra {
             && self.recipes.is_empty()
             && self.profile.is_none()
             && self.pot_decorations.is_none()
+            && self.can_place_on.is_none()
+            && self.can_break.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {

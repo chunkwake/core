@@ -597,6 +597,17 @@ fn apply_one(
             extra.profile = Some(profile);
             true
         }
+        "can_place_on" | "can_break" => {
+            let Some(pred) = crate::stack_nbt::adventure_from_tag(&value) else {
+                return false;
+            };
+            if bare(key) == "can_break" {
+                extra.can_break = Some(pred);
+            } else {
+                extra.can_place_on = Some(pred);
+            }
+            true
+        }
         "pot_decorations" => {
             let Some(sides) = crate::stack_nbt::sherds_from_tag(&value, |name| {
                 ids.get(&super::args::resource_name(name)).copied()

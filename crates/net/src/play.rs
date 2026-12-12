@@ -22078,8 +22078,8 @@ impl PlayPlan {
                                         continue;
                                     }
                                 }
-                                // `handleBlockBreakAction`: креатив ломает сразу, приключение
-                                // и наблюдатель не ломают, выживание — по прогрессу.
+                                // `handleBlockBreakAction`: креатив ломает сразу, наблюдатель
+                                // не ломает, приключение — только с `can_break`, выживание — по прогрессу.
                                 let mut resync = false;
                                 let protected = self.spawn_blocked(uuid, a.pos);
                                 if (!in_reach || protected) && a.action != play::ABORT_DESTROY_BLOCK {
@@ -22088,7 +22088,11 @@ impl PlayPlan {
                                     play::START_DESTROY_BLOCK if mode == 1 => {
                                         self.break_block(conn, uuid, a.pos, None).await?;
                                     }
-                                    _ if mode >= 2 => resync = a.action != play::ABORT_DESTROY_BLOCK,
+                                    _ if mode == 3
+                                        || (mode == 2 && !self.adventure_can_break(held, a.pos)) =>
+                                    {
+                                        resync = a.action != play::ABORT_DESTROY_BLOCK
+                                    }
                                     play::START_DESTROY_BLOCK => {
                                         // `RedStoneOreBlock.attack`: удар зажигает руду.
                                         self.touch_redstone_ore(a.pos);
@@ -22299,6 +22303,7 @@ impl PlayPlan {
                             && let Some(slot) = Self::hand_index(&state.inv, u.hand)
                             && let Some(held) = state.inv.slots[slot]
                             && self.item_name(held.item) == "minecraft:brush"
+                            && (login.spawn.game_mode != 2 || self.adventure_can_place(held, u.pos))
                             && let Some(block) = self.block(u.pos)
                         {
                             let name = self.state_name(block);
@@ -23316,6 +23321,7 @@ impl PlayPlan {
                         if let Some(i) = hand_slot.filter(|_| !state.vitals.dead && login.spawn.game_mode != 3)
                             && let Some(stack) = state.inv.slots[i]
                             && self.item_name(stack.item) == "minecraft:bone_meal"
+                            && (login.spawn.game_mode != 2 || self.adventure_can_place(stack, u.pos))
                             && !self.spawn_blocked(uuid, u.pos)
                             && self.player_at(uuid).is_some_and(|(feet, _, _)| block_reach(eye_of(feet), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && self.bonemeal_at(u.pos)
@@ -23331,10 +23337,11 @@ impl PlayPlan {
                         }
                         // `BlockTransformer.transformBlock` (топор, мотыга, лопата) и
                         // `HoneycombItem.useOn`: стадия предмета — после действий
-                        // самого блока (дверь, сундук открываются раньше), только
-                        // там, где можно строить (не приключение и не наблюдатель).
-                        if let Some(i) = hand_slot.filter(|_| !state.vitals.dead && matches!(login.spawn.game_mode, 0 | 1))
+                        // самого блока (дверь, сундук открываются раньше). Наблюдатель
+                        // не строит; приключение — только с `can_place_on`.
+                        if let Some(i) = hand_slot.filter(|_| !state.vitals.dead && login.spawn.game_mode != 3)
                             && let Some(mut held) = state.inv.slots[i]
+                            && (login.spawn.game_mode != 2 || self.adventure_can_place(held, u.pos))
                             && !self.spawn_blocked(uuid, u.pos)
                             && self.player_at(uuid).is_some_and(|(feet, _, _)| block_reach(eye_of(feet), u.pos, self.block_interaction_range(uuid) + 1.0))
                             && let Some((consume, damage)) = {
@@ -23376,7 +23383,7 @@ impl PlayPlan {
                             && let Some(s) = state.inv.slots[i]
                             && self.item_name(s.item) == "minecraft:armor_stand"
                             && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
-                            && self.place_armor_stand(uuid, u.pos, u.face, login.spawn.game_mode == 2)
+                            && self.place_armor_stand(uuid, u.pos, u.face, login.spawn.game_mode == 2 && !self.adventure_can_place(s, u.pos))
                         {
                             if login.spawn.game_mode != 1 {
                                 state.inv.consume_at(i);
@@ -23391,7 +23398,7 @@ impl PlayPlan {
                             && let Some(s) = state.inv.slots[i]
                             && self.item_name(s.item) == "minecraft:painting"
                             && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
-                            && self.place_painting(uuid, u.pos, u.face, login.spawn.game_mode == 2)
+                            && self.place_painting(uuid, u.pos, u.face, login.spawn.game_mode == 2 && !self.adventure_can_place(s, u.pos))
                         {
                             if login.spawn.game_mode != 1 {
                                 state.inv.consume_at(i);
@@ -23405,7 +23412,7 @@ impl PlayPlan {
                         if let Some(i) = hand_slot.filter(|_| !state.vitals.dead && login.spawn.game_mode != 3)
                             && let Some(s) = state.inv.slots[i]
                             && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
-                            && self.place_item_frame(uuid, self.item_name(s.item), s.extra, u.pos, u.face, login.spawn.game_mode == 2)
+                            && self.place_item_frame(uuid, self.item_name(s.item), s.extra, u.pos, u.face, login.spawn.game_mode == 2 && !self.adventure_can_place(s, u.pos))
                         {
                             if login.spawn.game_mode != 1 {
                                 state.inv.consume_at(i);
@@ -23417,6 +23424,7 @@ impl PlayPlan {
                         }
                         if let Some(i) = hand_slot.filter(|_| !state.vitals.dead)
                             && let Some(s) = state.inv.slots[i]
+                            && (login.spawn.game_mode != 2 || self.adventure_can_place(s, u.pos))
                             && self.use_spawn_egg(self.item_name(s.item), u.pos, u.face, self.player_at(uuid).map_or(0.0, |p| p.1))
                         {
                             if login.spawn.game_mode != 1 {
@@ -23443,7 +23451,13 @@ impl PlayPlan {
                                     .unwrap_or_default();
                                 Some(self.survival.placement.with_item_state(state, &pairs))
                             });
-                        if let (Some(mut place), Some(d)) = (place, play::direction_offset(u.face)) {
+                        let place_blocked = login.spawn.game_mode == 2
+                            && hand_slot
+                                .and_then(|i| state.inv.slots[i])
+                                .is_some_and(|s| !self.adventure_can_place(s, u.pos));
+                        if !place_blocked
+                            && let (Some(mut place), Some(d)) = (place, play::direction_offset(u.face))
+                        {
                             let mut target = [u.pos[0] + d[0], u.pos[1] + d[1], u.pos[2] + d[2]];
                             let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
                             let ctx = crate::placement::Ctx {
@@ -24297,6 +24311,52 @@ impl PlayPlan {
             feet[2].floor() as i32,
         ];
         fall_kept(self.block(below).map_or("", |s| self.state_name(s)))
+    }
+
+    /// `ItemStack.canBreakBlockInAdventureMode`: пустая рука и предмет без
+    /// подходящего `can_break` блок не ломают.
+    fn adventure_can_break(&self, held: Slot, pos: [i32; 3]) -> bool {
+        let Some(stack) = held else {
+            return false;
+        };
+        self.adventure_item_matches(stack, pos, true)
+    }
+
+    /// `ItemStack.canPlaceOnBlockInAdventureMode`: кликнутый блок, не тот, что ставится.
+    fn adventure_can_place(&self, stack: Stack, pos: [i32; 3]) -> bool {
+        self.adventure_item_matches(stack, pos, false)
+    }
+
+    fn adventure_item_matches(&self, stack: Stack, pos: [i32; 3], break_block: bool) -> bool {
+        let extra = chunkwake_protocol::components::get(stack.extra);
+        let Some(pred) = (if break_block {
+            extra.can_break.as_ref()
+        } else {
+            extra.can_place_on.as_ref()
+        }) else {
+            return false;
+        };
+        let Some(state) = self.block(pos) else {
+            return false;
+        };
+        let Some(name) = self.survival.placement.name(state).map(str::to_owned) else {
+            return false;
+        };
+        let id = self.survival.block_types.get(&name).copied();
+        let props = self.survival.placement.props(state).to_vec();
+        let tags = &self.survival.block_tags;
+        chunkwake_protocol::components::adventure_matches(
+            pred,
+            &name,
+            id,
+            |key| {
+                props
+                    .iter()
+                    .find(|(prop, _)| prop == key)
+                    .map(|(_, value)| value.as_str())
+            },
+            |tag| tags.get(tag).is_some_and(|set| set.contains(&name)),
+        )
     }
 
     fn state_name(&self, state: u32) -> &str {

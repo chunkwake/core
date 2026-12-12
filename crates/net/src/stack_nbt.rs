@@ -359,6 +359,12 @@ pub fn named_nbt(
     {
         comps.insert("minecraft:pot_decorations".into(), tag);
     }
+    if let Some(pred) = &e.can_place_on {
+        comps.insert("minecraft:can_place_on".into(), adventure_tag(pred));
+    }
+    if let Some(pred) = &e.can_break {
+        comps.insert("minecraft:can_break".into(), adventure_tag(pred));
+    }
     if !e.container.is_empty() {
         let list = e
             .container
@@ -778,6 +784,16 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
             && let Some(sides) = sherds_from_tag(tag, item_id)
         {
             e.pot_decorations = Some(sides);
+        }
+        if let Some(tag) = m.get("minecraft:can_place_on")
+            && let Some(pred) = adventure_from_tag(tag)
+        {
+            e.can_place_on = Some(pred);
+        }
+        if let Some(tag) = m.get("minecraft:can_break")
+            && let Some(pred) = adventure_from_tag(tag)
+        {
+            e.can_break = Some(pred);
         }
         if let Some(list) = m.get("minecraft:container").and_then(Tag::as_list) {
             for entry in list.iter().take(256) {
@@ -1267,6 +1283,12 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if let Some(profile) = &e.profile {
         j.insert("profile".into(), tag_to_json(&profile_tag(profile)));
     }
+    if let Some(pred) = &e.can_place_on {
+        j.insert("can_place_on".into(), tag_to_json(&adventure_tag(pred)));
+    }
+    if let Some(pred) = &e.can_break {
+        j.insert("can_break".into(), tag_to_json(&adventure_tag(pred)));
+    }
     if let Some(sides) = e.pot_decorations {
         j.insert(
             "pot_decorations".into(),
@@ -1601,6 +1623,16 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
             && let Some(profile) = profile_from_tag(&json_to_tag(value))
         {
             e.profile = Some(profile);
+        }
+        if let Some(value) = j.get("can_place_on")
+            && let Some(pred) = adventure_from_tag(&json_to_tag(value))
+        {
+            e.can_place_on = Some(pred);
+        }
+        if let Some(value) = j.get("can_break")
+            && let Some(pred) = adventure_from_tag(&json_to_tag(value))
+        {
+            e.can_break = Some(pred);
         }
         if let Some(Value::Array(list)) = j.get("pot_decorations")
             && list.len() == 4
@@ -2208,6 +2240,155 @@ pub fn sherds_from_tag(
         }
     }
     sides.iter().any(Option::is_some).then_some(sides)
+}
+
+/// `AdventureModePredicate` из SNBT: один предикат или непустой список.
+/// `nbt` и непустые `components` не разбираем — иначе провод соврал бы клиенту.
+pub fn adventure_from_tag(tag: &Tag) -> Option<components::AdventurePredicate> {
+    let predicates = match tag {
+        Tag::List(list) if !list.is_empty() && list.len() <= 256 => list
+            .iter()
+            .map(adventure_predicate)
+            .collect::<Option<_>>()?,
+        Tag::Compound(_) => vec![adventure_predicate(tag)?],
+        _ => return None,
+    };
+    Some(components::AdventurePredicate { predicates })
+}
+
+fn adventure_predicate(tag: &Tag) -> Option<components::BlockExpect> {
+    let map = tag.as_compound()?;
+    if map.contains_key("nbt") {
+        return None;
+    }
+    if map
+        .get("components")
+        .is_some_and(|tag| !matches!(tag, Tag::Compound(c) if c.is_empty()))
+    {
+        return None;
+    }
+    let blocks = match map.get("blocks") {
+        None => None,
+        Some(tag) => Some(block_set_from_tag(tag)?),
+    };
+    let state = match map.get("state") {
+        None => Vec::new(),
+        Some(Tag::Compound(props)) => {
+            let mut pairs: Vec<_> = props
+                .iter()
+                .map(|(key, value)| Some((key.clone(), state_expect(value)?)))
+                .collect::<Option<_>>()?;
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            pairs
+        }
+        Some(_) => return None,
+    };
+    Some(components::BlockExpect { blocks, state })
+}
+
+fn block_set_from_tag(tag: &Tag) -> Option<components::BlockSet> {
+    match tag {
+        Tag::String(text) => block_token(text),
+        Tag::List(list) if !list.is_empty() && list.len() <= 256 => {
+            let mut blocks = Vec::new();
+            for entry in list {
+                match block_token(entry.as_str()?)? {
+                    components::BlockSet::Blocks(one) => blocks.extend(one),
+                    components::BlockSet::Tag(_) => return None,
+                }
+            }
+            Some(components::BlockSet::Blocks(blocks))
+        }
+        _ => None,
+    }
+}
+
+fn block_token(text: &str) -> Option<components::BlockSet> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Some(tag) = text.strip_prefix('#') {
+        let tag = plain_name(tag);
+        return (!tag.is_empty()).then(|| components::BlockSet::Tag(tag));
+    }
+    Some(components::BlockSet::Blocks(vec![(plain_name(text), -1)]))
+}
+
+fn plain_name(text: &str) -> String {
+    if text.contains(':') {
+        text.to_owned()
+    } else {
+        format!("minecraft:{text}")
+    }
+}
+
+fn state_expect(tag: &Tag) -> Option<components::StateExpect> {
+    match tag {
+        Tag::String(value) => Some(components::StateExpect::Exact(value.clone())),
+        Tag::Compound(map) => {
+            let bound = |key: &str| match map.get(key) {
+                None => Some(None),
+                Some(Tag::String(value)) if !value.is_empty() => Some(Some(value.clone())),
+                _ => None,
+            };
+            if map.keys().any(|key| key != "min" && key != "max") {
+                return None;
+            }
+            Some(components::StateExpect::Range(bound("min")?, bound("max")?))
+        }
+        _ => None,
+    }
+}
+
+pub fn adventure_tag(pred: &components::AdventurePredicate) -> Tag {
+    Tag::List(pred.predicates.iter().map(predicate_tag).collect())
+}
+
+fn predicate_tag(expect: &components::BlockExpect) -> Tag {
+    let mut map = Compound::new();
+    if let Some(set) = &expect.blocks {
+        map.insert("blocks".into(), block_set_tag(set));
+    }
+    if !expect.state.is_empty() {
+        let mut props = Compound::new();
+        for (key, expect) in &expect.state {
+            props.insert(key.clone(), state_expect_tag(expect));
+        }
+        map.insert("state".into(), Tag::Compound(props));
+    }
+    Tag::Compound(map)
+}
+
+fn block_set_tag(set: &components::BlockSet) -> Tag {
+    match set {
+        components::BlockSet::Tag(tag) => Tag::String(format!("#{tag}")),
+        components::BlockSet::Blocks(blocks) if blocks.len() == 1 => {
+            Tag::String(blocks[0].0.clone())
+        }
+        components::BlockSet::Blocks(blocks) => Tag::List(
+            blocks
+                .iter()
+                .map(|(name, _)| Tag::String(name.clone()))
+                .collect(),
+        ),
+    }
+}
+
+fn state_expect_tag(expect: &components::StateExpect) -> Tag {
+    match expect {
+        components::StateExpect::Exact(value) => Tag::String(value.clone()),
+        components::StateExpect::Range(min, max) => {
+            let mut map = Compound::new();
+            if let Some(min) = min {
+                map.insert("min".into(), Tag::String(min.clone()));
+            }
+            if let Some(max) = max {
+                map.insert("max".into(), Tag::String(max.clone()));
+            }
+            Tag::Compound(map)
+        }
+    }
 }
 
 pub fn profile_tag(profile: &components::ItemProfile) -> Tag {
@@ -3067,6 +3248,27 @@ mod tests {
     }
 
     #[test]
+    fn adventure_predicate_reads_tag_and_state() {
+        let mut state = Compound::new();
+        state.insert("axis".into(), Tag::String("y".into()));
+        let mut map = Compound::new();
+        map.insert("blocks".into(), Tag::String("#mineable/pickaxe".into()));
+        map.insert("state".into(), Tag::Compound(state));
+        let pred = adventure_from_tag(&Tag::Compound(map)).unwrap();
+        assert!(matches!(
+            &pred.predicates[0].blocks,
+            Some(components::BlockSet::Tag(tag)) if tag == "minecraft:mineable/pickaxe"
+        ));
+        assert!(matches!(
+            &pred.predicates[0].state[..],
+            [(axis, components::StateExpect::Exact(value))] if axis == "axis" && value == "y"
+        ));
+        let mut nbt = Compound::new();
+        nbt.insert("nbt".into(), Tag::Compound(Compound::new()));
+        assert!(adventure_from_tag(&Tag::Compound(nbt)).is_none());
+    }
+
+    #[test]
     fn round_trip_with_components() {
         components::set_enchantments(vec![
             "minecraft:efficiency".into(),
@@ -3134,6 +3336,8 @@ mod tests {
             recipes: Vec::new(),
             profile: None,
             pot_decorations: None,
+            can_place_on: None,
+            can_break: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([

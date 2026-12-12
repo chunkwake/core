@@ -317,6 +317,120 @@ fn read_sign_text(r: &mut Reader) -> Result<crate::components::SignText> {
     })
 }
 
+/// Все прямые блоки уже имеют протокольный id, иначе клиент получил бы дырявый набор.
+fn adventure_ready(pred: &crate::components::AdventurePredicate) -> bool {
+    pred.predicates.iter().all(|expect| match &expect.blocks {
+        Some(crate::components::BlockSet::Blocks(blocks)) => blocks
+            .iter()
+            .all(|(name, id)| *id >= 0 || crate::components::block_protocol_id(name).is_some()),
+        _ => true,
+    })
+}
+
+fn write_adventure(w: &mut Writer, pred: &crate::components::AdventurePredicate) {
+    w.var_int(pred.predicates.len() as i32);
+    for expect in &pred.predicates {
+        match &expect.blocks {
+            None => {
+                w.bool(false);
+            }
+            Some(crate::components::BlockSet::Tag(tag)) => {
+                w.bool(true).var_int(0).string(tag);
+            }
+            Some(crate::components::BlockSet::Blocks(blocks)) => {
+                w.bool(true).var_int(blocks.len() as i32 + 1);
+                for (name, id) in blocks {
+                    let id = if *id >= 0 {
+                        *id
+                    } else {
+                        crate::components::block_protocol_id(name).unwrap_or(0)
+                    };
+                    w.var_int(id);
+                }
+            }
+        }
+        if expect.state.is_empty() {
+            w.bool(false);
+        } else {
+            w.bool(true).var_int(expect.state.len() as i32);
+            for (key, expect) in &expect.state {
+                w.string(key);
+                match expect {
+                    crate::components::StateExpect::Exact(value) => {
+                        w.bool(true).string(value);
+                    }
+                    crate::components::StateExpect::Range(min, max) => {
+                        w.bool(false);
+                        write_optional_string(w, min.as_deref());
+                        write_optional_string(w, max.as_deref());
+                    }
+                }
+            }
+        }
+        // NBT нет. Пустые `DataComponentMatchers`: точный список и частичная карта.
+        w.bool(false).var_int(0).var_int(0);
+    }
+}
+
+fn read_adventure(r: &mut Reader<'_>) -> Result<crate::components::AdventurePredicate> {
+    let n = r.var_int()?;
+    if !(1..=256).contains(&n) {
+        return Err(crate::ProtocolError::BadLength(n));
+    }
+    let mut predicates = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let blocks = if r.bool()? {
+            let marker = r.var_int()?;
+            if marker == 0 {
+                Some(crate::components::BlockSet::Tag(
+                    r.string(32_767)?.to_owned(),
+                ))
+            } else if (1..=257).contains(&marker) {
+                let mut blocks = Vec::with_capacity((marker - 1) as usize);
+                for _ in 0..marker - 1 {
+                    blocks.push((String::new(), r.var_int()?));
+                }
+                Some(crate::components::BlockSet::Blocks(blocks))
+            } else {
+                return Err(crate::ProtocolError::BadLength(marker));
+            }
+        } else {
+            None
+        };
+        let state = if r.bool()? {
+            let count = r.var_int()?;
+            if !(0..=64).contains(&count) {
+                return Err(crate::ProtocolError::BadLength(count));
+            }
+            let mut pairs = Vec::with_capacity(count as usize);
+            for _ in 0..count {
+                let key = r.string(64)?.to_owned();
+                let expect = if r.bool()? {
+                    crate::components::StateExpect::Exact(r.string(64)?.to_owned())
+                } else {
+                    let min = read_optional_string(r, 64)?;
+                    let max = read_optional_string(r, 64)?;
+                    crate::components::StateExpect::Range(min, max)
+                };
+                pairs.push((key, expect));
+            }
+            pairs
+        } else {
+            Vec::new()
+        };
+        if r.bool()? {
+            return Err(crate::ProtocolError::BadLength(1));
+        }
+        let exact = r.var_int()?;
+        let partial = r.var_int()?;
+        if exact != 0 || partial != 0 {
+            return Err(crate::ProtocolError::BadLength(exact.max(partial)));
+        }
+        predicates.push(crate::components::BlockExpect { blocks, state });
+    }
+    Ok(crate::components::AdventurePredicate { predicates })
+}
+
 fn write_patch(w: &mut Writer, s: &Stack) {
     use crate::components::{
         CHARGED_PROJECTILES_COMPONENT, CONTAINER_COMPONENT, CUSTOM_NAME_COMPONENT,
@@ -485,6 +599,14 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.pot_decorations
             .is_some_and(|sides| sides.iter().any(Option::is_some))
             && id_of(&crate::components::POT_DECORATIONS_COMPONENT) >= 0,
+        e.can_place_on
+            .as_ref()
+            .is_some_and(|pred| adventure_ready(pred))
+            && id_of(&crate::components::CAN_PLACE_ON_COMPONENT) >= 0,
+        e.can_break
+            .as_ref()
+            .is_some_and(|pred| adventure_ready(pred))
+            && id_of(&crate::components::CAN_BREAK_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -660,6 +782,14 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     if let (true, Some(sides)) = (parts[42], e.pot_decorations.as_ref()) {
         w.var_int(id_of(&crate::components::POT_DECORATIONS_COMPONENT));
         write_pot_decorations(w, sides);
+    }
+    if let (true, Some(pred)) = (parts[43], e.can_place_on.as_ref()) {
+        w.var_int(id_of(&crate::components::CAN_PLACE_ON_COMPONENT));
+        write_adventure(w, pred);
+    }
+    if let (true, Some(pred)) = (parts[44], e.can_break.as_ref()) {
+        w.var_int(id_of(&crate::components::CAN_BREAK_COMPONENT));
+        write_adventure(w, pred);
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
@@ -1401,6 +1531,14 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             && t == id_of(&crate::components::POT_DECORATIONS_COMPONENT)
         {
             e.pot_decorations = read_pot_decorations(r)?;
+        } else if id_of(&crate::components::CAN_PLACE_ON_COMPONENT) >= 0
+            && t == id_of(&crate::components::CAN_PLACE_ON_COMPONENT)
+        {
+            e.can_place_on = Some(read_adventure(r)?);
+        } else if id_of(&crate::components::CAN_BREAK_COMPONENT) >= 0
+            && t == id_of(&crate::components::CAN_BREAK_COMPONENT)
+        {
+            e.can_break = Some(read_adventure(r)?);
         } else if t == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
@@ -1829,6 +1967,14 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
         } else if kind == id_of(&crate::components::POT_DECORATIONS_COMPONENT) {
             if let Ok(sides) = read_pot_decorations(&mut body) {
                 e.pot_decorations = sides;
+            }
+        } else if kind == id_of(&crate::components::CAN_PLACE_ON_COMPONENT) {
+            if let Ok(pred) = read_adventure(&mut body) {
+                e.can_place_on = Some(pred);
+            }
+        } else if kind == id_of(&crate::components::CAN_BREAK_COMPONENT) {
+            if let Ok(pred) = read_adventure(&mut body) {
+                e.can_break = Some(pred);
             }
         } else if kind == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             if let Ok(cmd) = read_custom_model_data(&mut body) {
@@ -2623,6 +2769,51 @@ mod tests {
         let mut w = Writer::new();
         write_stack(&mut w, Some(stack));
         assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+    }
+
+    #[test]
+    fn can_break_roundtrip() {
+        use std::sync::atomic::Ordering;
+        crate::components::CAN_BREAK_COMPONENT.store(15, Ordering::Relaxed);
+        crate::components::set_block_protocol_ids(std::collections::HashMap::from([(
+            "minecraft:stone".into(),
+            1,
+        )]));
+        let pred = crate::components::AdventurePredicate {
+            predicates: vec![crate::components::BlockExpect {
+                blocks: Some(crate::components::BlockSet::Blocks(vec![(
+                    "minecraft:stone".into(),
+                    -1,
+                )])),
+                state: vec![(
+                    "axis".into(),
+                    crate::components::StateExpect::Exact("y".into()),
+                )],
+            }],
+        };
+        let mut body = Writer::new();
+        write_adventure(&mut body, &pred);
+        assert_eq!(
+            body.buf,
+            vec![
+                1, 1, 2, 1, 1, 1, 4, b'a', b'x', b'i', b's', 1, 1, b'y', 0, 0, 0,
+            ]
+        );
+        let back = read_adventure(&mut Reader::new(&body.buf)).unwrap();
+        assert_eq!(
+            back.predicates[0].blocks,
+            Some(crate::components::BlockSet::Blocks(vec![(
+                String::new(),
+                1
+            )]))
+        );
+        assert!(crate::components::adventure_matches(
+            &back,
+            "minecraft:stone",
+            Some(1),
+            |key| (key == "axis").then_some("y"),
+            |_| false,
+        ));
     }
 
     #[test]

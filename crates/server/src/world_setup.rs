@@ -1236,6 +1236,8 @@ fn survival_data(
         c::BUNDLE_CONTENTS_COMPONENT.store(component("minecraft:bundle_contents")?, order);
         c::RECIPES_COMPONENT.store(component("minecraft:recipes")?, order);
         c::PROFILE_COMPONENT.store(component("minecraft:profile")?, order);
+        c::CAN_PLACE_ON_COMPONENT.store(component("minecraft:can_place_on")?, order);
+        c::CAN_BREAK_COMPONENT.store(component("minecraft:can_break")?, order);
         c::MAP_ID_COMPONENT.store(component("minecraft:map_id")?, order);
         c::MAP_POST_PROCESSING_COMPONENT.store(component("minecraft:map_post_processing")?, order);
         c::ITEM_NAME_COMPONENT.store(component("minecraft:item_name")?, order);
@@ -1536,7 +1538,11 @@ fn survival_data(
             chunkwake_data::world::load_map_colors(data_dir, blocks).map_err(s)?,
         ),
         block_names: block_names.clone(),
-        block_types: chunkwake_data::registries::builtin_ids_of(builtin, "block").map_err(s)?,
+        block_types: {
+            let ids = chunkwake_data::registries::builtin_ids_of(builtin, "block").map_err(s)?;
+            chunkwake_protocol::components::set_block_protocol_ids(ids.clone());
+            ids
+        },
         block_defaults: blocks.defaults(),
         loot,
         items: loaded.item_info,
