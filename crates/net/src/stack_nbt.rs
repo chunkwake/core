@@ -384,6 +384,9 @@ pub fn named_nbt(
             ])),
         );
     }
+    if let Some(item) = &e.consumable {
+        comps.insert("minecraft:consumable".into(), consumable_tag(item));
+    }
     if !e.container.is_empty() {
         let list = e
             .container
@@ -825,6 +828,11 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
         {
             e.food = Some(food);
         }
+        if let Some(tag) = m.get("minecraft:consumable")
+            && let Some(item) = consumable_from_tag(tag)
+        {
+            e.consumable = Some(item);
+        }
         if let Some(list) = m.get("minecraft:container").and_then(Tag::as_list) {
             for entry in list.iter().take(256) {
                 let Some(slot) = entry.as_compound() else {
@@ -1036,6 +1044,407 @@ fn snbt_to_json(text: &str) -> Option<Value> {
 
 fn json_to_snbt(value: &Value) -> String {
     crate::play::commands::snbt::format_tag(&json_to_tag(value))
+}
+
+fn animation_id(name: &str) -> Option<u8> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "none" => 0,
+        "eat" => 1,
+        "drink" => 2,
+        "block" => 3,
+        "bow" => 4,
+        "trident" => 5,
+        "crossbow" => 6,
+        "spyglass" => 7,
+        "toot_horn" => 8,
+        "brush" => 9,
+        "bundle" => 10,
+        "spear" => 11,
+        _ => return None,
+    })
+}
+
+fn animation_name(id: u8) -> &'static str {
+    match id {
+        0 => "none",
+        1 => "eat",
+        2 => "drink",
+        3 => "block",
+        4 => "bow",
+        5 => "trident",
+        6 => "crossbow",
+        7 => "spyglass",
+        8 => "toot_horn",
+        9 => "brush",
+        10 => "bundle",
+        11 => "spear",
+        _ => "eat",
+    }
+}
+
+fn sound_name_of(tag: &Tag) -> Option<String> {
+    let raw = match tag {
+        Tag::String(text) => text.as_str(),
+        Tag::Compound(map) => map.get("sound_id").and_then(Tag::as_str)?,
+        _ => return None,
+    };
+    Some(crate::play::commands::args::resource_name(raw))
+}
+
+fn status_from_tag(tag: &Tag) -> Option<components::PotionEffect> {
+    let map = tag.as_compound()?;
+    let name = map.get("id").and_then(Tag::as_str)?;
+    Some(components::PotionEffect {
+        effect: components::effect_id(&crate::play::commands::args::resource_name(name))?,
+        amplifier: map.get("amplifier").and_then(Tag::as_i64).unwrap_or(0) as i32,
+        duration: map.get("duration").and_then(Tag::as_i64).unwrap_or(0) as i32,
+        ambient: map
+            .get("ambient")
+            .and_then(Tag::as_i64)
+            .is_some_and(|v| v != 0),
+        show_particles: map
+            .get("show_particles")
+            .and_then(Tag::as_i64)
+            .map_or(true, |v| v != 0),
+        show_icon: map
+            .get("show_icon")
+            .and_then(Tag::as_i64)
+            .map_or(true, |v| v != 0),
+    })
+}
+
+fn effect_token(text: &str) -> String {
+    if let Some(tag) = text.strip_prefix('#') {
+        format!("#{}", crate::play::commands::args::resource_name(tag))
+    } else {
+        crate::play::commands::args::resource_name(text)
+    }
+}
+
+fn remove_names(tag: &Tag) -> Option<Vec<String>> {
+    match tag {
+        Tag::String(text) => Some(vec![effect_token(text)]),
+        Tag::List(list) => {
+            let mut names = Vec::new();
+            for entry in list {
+                let text = entry.as_str()?;
+                names.push(effect_token(text));
+            }
+            let tags = names.iter().filter(|name| name.starts_with('#')).count();
+            if tags > 0 && (tags != 1 || names.len() != 1) {
+                return None;
+            }
+            Some(names)
+        }
+        _ => None,
+    }
+}
+
+fn consume_effect_from_tag(tag: &Tag) -> Option<components::ConsumeFx> {
+    let map = tag.as_compound()?;
+    let kind_name = map.get("type").and_then(Tag::as_str).unwrap_or("");
+    let bare = kind_name.strip_prefix("minecraft:").unwrap_or(kind_name);
+    let mut effect = components::ConsumeFx {
+        kind: 0,
+        probability_bits: 1.0f32.to_bits(),
+        apply: Vec::new(),
+        remove: Vec::new(),
+        sound: None,
+        diameter_bits: 16.0f32.to_bits(),
+        directional: true,
+    };
+    match bare {
+        "apply_effects" => {
+            effect.kind = components::ConsumeFx::APPLY;
+            let list = map.get("effects").and_then(Tag::as_list)?;
+            for entry in list {
+                effect.apply.push(status_from_tag(entry)?);
+            }
+            if let Some(value) = map.get("probability") {
+                let n = crate::play::commands::snbt::number(value)? as f32;
+                if !n.is_finite() {
+                    return None;
+                }
+                effect.probability_bits = n.to_bits();
+            }
+        }
+        "remove_effects" => {
+            effect.kind = components::ConsumeFx::REMOVE;
+            effect.remove = remove_names(map.get("effects")?)?;
+        }
+        "clear_all_effects" => effect.kind = components::ConsumeFx::CLEAR,
+        "teleport_randomly" => {
+            effect.kind = components::ConsumeFx::TELEPORT;
+            if let Some(value) = map.get("diameter") {
+                let n = crate::play::commands::snbt::number(value)? as f32;
+                if !n.is_finite() || n <= 0.0 {
+                    return None;
+                }
+                effect.diameter_bits = n.to_bits();
+            }
+            if let Some(value) = map.get("directional_particles") {
+                effect.directional = crate::play::commands::snbt::number(value)? != 0.0;
+            }
+        }
+        "play_sound" => {
+            effect.kind = components::ConsumeFx::SOUND;
+            let name = sound_name_of(map.get("sound")?)?;
+            effect.sound = (name != components::Consumable::DEFAULT_SOUND).then_some(name);
+        }
+        _ => return None,
+    }
+    Some(effect)
+}
+
+fn consumable_tag(item: &components::Consumable) -> Tag {
+    let mut map = Compound::new();
+    map.insert("consume_seconds".into(), Tag::Float(item.seconds()));
+    map.insert(
+        "animation".into(),
+        Tag::String(animation_name(item.animation).into()),
+    );
+    map.insert("sound".into(), Tag::String(item.sound_name().into()));
+    map.insert(
+        "has_consume_particles".into(),
+        Tag::Byte(i8::from(item.particles)),
+    );
+    let effects = item.effects.iter().map(consume_effect_tag).collect();
+    map.insert("on_consume_effects".into(), Tag::List(effects));
+    Tag::Compound(map)
+}
+
+fn consume_effect_tag(effect: &components::ConsumeFx) -> Tag {
+    let mut map = Compound::new();
+    let kind = match effect.kind {
+        components::ConsumeFx::REMOVE => "remove_effects",
+        components::ConsumeFx::CLEAR => "clear_all_effects",
+        components::ConsumeFx::TELEPORT => "teleport_randomly",
+        components::ConsumeFx::SOUND => "play_sound",
+        _ => "apply_effects",
+    };
+    map.insert("type".into(), Tag::String(format!("minecraft:{kind}")));
+    match effect.kind {
+        components::ConsumeFx::APPLY => {
+            let list = effect
+                .apply
+                .iter()
+                .filter_map(|status| {
+                    let name = components::effect_name(status.effect)?;
+                    Some(Tag::Compound(Compound::from([
+                        ("id".into(), Tag::String(name.into())),
+                        ("amplifier".into(), Tag::Int(status.amplifier)),
+                        ("duration".into(), Tag::Int(status.duration)),
+                        ("ambient".into(), Tag::Byte(i8::from(status.ambient))),
+                        (
+                            "show_particles".into(),
+                            Tag::Byte(i8::from(status.show_particles)),
+                        ),
+                        ("show_icon".into(), Tag::Byte(i8::from(status.show_icon))),
+                    ])))
+                })
+                .collect();
+            map.insert("effects".into(), Tag::List(list));
+            map.insert("probability".into(), Tag::Float(effect.probability()));
+        }
+        components::ConsumeFx::REMOVE => {
+            let list = effect.remove.iter().cloned().map(Tag::String).collect();
+            map.insert("effects".into(), Tag::List(list));
+        }
+        components::ConsumeFx::TELEPORT => {
+            map.insert("diameter".into(), Tag::Float(effect.diameter()));
+            map.insert(
+                "directional_particles".into(),
+                Tag::Byte(i8::from(effect.directional)),
+            );
+        }
+        components::ConsumeFx::SOUND => {
+            map.insert(
+                "sound".into(),
+                Tag::String(
+                    effect
+                        .sound
+                        .clone()
+                        .unwrap_or_else(|| components::Consumable::DEFAULT_SOUND.into()),
+                ),
+            );
+        }
+        _ => {}
+    }
+    Tag::Compound(map)
+}
+
+/// `minecraft:consumable`. Пустой тег — значения по умолчанию.
+pub(crate) fn consumable_from_tag(tag: &Tag) -> Option<components::Consumable> {
+    let map = tag.as_compound()?;
+    let seconds = match map.get("consume_seconds") {
+        Some(value) => {
+            let n = crate::play::commands::snbt::number(value)? as f32;
+            if !n.is_finite() || n < 0.0 {
+                return None;
+            }
+            n
+        }
+        None => 1.6,
+    };
+    let animation = match map.get("animation").and_then(Tag::as_str) {
+        Some(name) => animation_id(name)?,
+        None => 1,
+    };
+    let sound = match map.get("sound") {
+        Some(value) => {
+            let name = sound_name_of(value)?;
+            (name != components::Consumable::DEFAULT_SOUND).then_some(name)
+        }
+        None => None,
+    };
+    let particles = match map.get("has_consume_particles") {
+        Some(value) => crate::play::commands::snbt::number(value)? != 0.0,
+        None => true,
+    };
+    let mut effects = Vec::new();
+    if let Some(list) = map.get("on_consume_effects").and_then(Tag::as_list) {
+        for entry in list {
+            effects.push(consume_effect_from_tag(entry)?);
+        }
+    }
+    Some(components::Consumable {
+        seconds_bits: seconds.to_bits(),
+        animation,
+        sound,
+        particles,
+        effects,
+    })
+}
+
+fn consumable_line(item: &components::Consumable) -> Value {
+    let effects = item
+        .effects
+        .iter()
+        .map(|effect| {
+            let apply = effect
+                .apply
+                .iter()
+                .map(|status| {
+                    serde_json::json!({
+                        "effect": status.effect,
+                        "amplifier": status.amplifier,
+                        "duration": status.duration,
+                        "ambient": status.ambient,
+                        "show_particles": status.show_particles,
+                        "show_icon": status.show_icon,
+                    })
+                })
+                .collect::<Vec<_>>();
+            serde_json::json!({
+                "kind": effect.kind,
+                "probability_bits": effect.probability_bits,
+                "apply": apply,
+                "remove": effect.remove,
+                "sound": effect.sound,
+                "diameter_bits": effect.diameter_bits,
+                "directional": effect.directional,
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "seconds_bits": item.seconds_bits,
+        "animation": item.animation,
+        "sound": item.sound,
+        "particles": item.particles,
+        "effects": effects,
+    })
+}
+
+fn consumable_from_line(value: &Value) -> Option<components::Consumable> {
+    let seconds_bits = value.get("seconds_bits").and_then(Value::as_u64)? as u32;
+    let animation = value.get("animation").and_then(Value::as_u64)?;
+    if animation > 11 {
+        return None;
+    }
+    let sound = value
+        .get("sound")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let particles = value
+        .get("particles")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let mut effects = Vec::new();
+    if let Some(list) = value.get("effects").and_then(Value::as_array) {
+        for entry in list {
+            effects.push(components::ConsumeFx {
+                kind: entry.get("kind").and_then(Value::as_u64)? as u8,
+                probability_bits: entry
+                    .get("probability_bits")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1.0f32.to_bits() as u64) as u32,
+                apply: entry
+                    .get("apply")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|status| {
+                                Some(components::PotionEffect {
+                                    effect: status.get("effect").and_then(Value::as_i64)? as i32,
+                                    amplifier: status
+                                        .get("amplifier")
+                                        .and_then(Value::as_i64)
+                                        .unwrap_or(0)
+                                        as i32,
+                                    duration: status
+                                        .get("duration")
+                                        .and_then(Value::as_i64)
+                                        .unwrap_or(0)
+                                        as i32,
+                                    ambient: status
+                                        .get("ambient")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false),
+                                    show_particles: status
+                                        .get("show_particles")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(true),
+                                    show_icon: status
+                                        .get("show_icon")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(true),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                remove: entry
+                    .get("remove")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                sound: entry
+                    .get("sound")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                diameter_bits: entry
+                    .get("diameter_bits")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(16.0f32.to_bits() as u64) as u32,
+                directional: entry
+                    .get("directional")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+            });
+        }
+    }
+    Some(components::Consumable {
+        seconds_bits,
+        animation: animation as u8,
+        sound,
+        particles,
+        effects,
+    })
 }
 
 /// `minecraft:food`. Пустой составной тег — еда с нулями. Нечисло — `None`.
@@ -1373,6 +1782,9 @@ pub fn to_line(s: Stack, name: &str) -> String {
                 "can_always_eat": food.can_always_eat,
             }),
         );
+    }
+    if let Some(item) = &e.consumable {
+        j.insert("consumable".into(), consumable_line(item));
     }
     if let Some(sides) = e.pot_decorations {
         j.insert(
@@ -1749,6 +2161,11 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
                         .unwrap_or(false),
                 });
             }
+        }
+        if let Some(value) = j.get("consumable")
+            && let Some(item) = consumable_from_line(value)
+        {
+            e.consumable = Some(item);
         }
         if let Some(Value::Array(list)) = j.get("pot_decorations")
             && list.len() == 4
@@ -3364,6 +3781,49 @@ mod tests {
     }
 
     #[test]
+    fn consumable_round_trips() {
+        components::set_effects(vec!["minecraft:speed".into()]);
+        let names = |id: i32| (id == 1).then(|| "minecraft:apple".to_owned());
+        let ids = |name: &str| (name == "minecraft:apple").then_some(1);
+        let stack = Stack {
+            extra: components::intern(Extra {
+                consumable: Some(components::Consumable {
+                    seconds_bits: 0.5f32.to_bits(),
+                    animation: 2,
+                    sound: Some("minecraft:entity.generic.drink".into()),
+                    particles: false,
+                    effects: vec![components::ConsumeFx {
+                        kind: components::ConsumeFx::APPLY,
+                        probability_bits: 1.0f32.to_bits(),
+                        apply: vec![components::PotionEffect {
+                            effect: 0,
+                            amplifier: 1,
+                            duration: 200,
+                            ..components::PotionEffect::default()
+                        }],
+                        remove: Vec::new(),
+                        sound: None,
+                        diameter_bits: 16.0f32.to_bits(),
+                        directional: true,
+                    }],
+                }),
+                ..Extra::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let nbt = named_nbt(stack, "minecraft:apple", &names).unwrap();
+        assert_eq!(from_nbt(&nbt, ids), Some(stack));
+        let line = to_line(stack, "minecraft:apple");
+        assert_eq!(from_line(&line, ids).unwrap(), stack);
+        let empty = consumable_from_tag(&Tag::Compound(Compound::new())).unwrap();
+        assert_eq!(empty.seconds(), 1.6);
+        assert_eq!(empty.animation, 1);
+        assert!(empty.sound.is_none());
+        assert!(empty.particles);
+        assert!(empty.effects.is_empty());
+    }
+
+    #[test]
     fn food_round_trips() {
         let names = |id: i32| (id == 1).then(|| "minecraft:apple".to_owned());
         let ids = |name: &str| (name == "minecraft:apple").then_some(1);
@@ -3515,6 +3975,7 @@ mod tests {
             can_break: None,
             use_remainder: None,
             food: None,
+            consumable: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([

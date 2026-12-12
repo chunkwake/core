@@ -1240,6 +1240,7 @@ fn survival_data(
         c::CAN_BREAK_COMPONENT.store(component("minecraft:can_break")?, order);
         c::USE_REMAINDER_COMPONENT.store(component("minecraft:use_remainder")?, order);
         c::FOOD_COMPONENT.store(component("minecraft:food")?, order);
+        c::CONSUMABLE_COMPONENT.store(component("minecraft:consumable")?, order);
         c::MAP_ID_COMPONENT.store(component("minecraft:map_id")?, order);
         c::MAP_POST_PROCESSING_COMPONENT.store(component("minecraft:map_post_processing")?, order);
         c::ITEM_NAME_COMPONENT.store(component("minecraft:item_name")?, order);
@@ -1703,6 +1704,20 @@ fn survival_data(
                 }
             }
             chunkwake_protocol::components::set_effects(effect_names);
+            let sounds = chunkwake_data::registries::builtin_entries_of(builtin, "sound_event")
+                .map_err(s)?;
+            let sound_len = sounds
+                .values()
+                .copied()
+                .max()
+                .map_or(0, |id| (id.max(0) as usize) + 1);
+            let mut sound_names = vec![String::new(); sound_len];
+            for (name, id) in sounds {
+                if let Some(slot) = sound_names.get_mut(id as usize) {
+                    *slot = name;
+                }
+            }
+            chunkwake_protocol::components::set_sounds(sound_names);
             if let Some(reg) = registries
                 .synchronized
                 .iter()
@@ -1760,6 +1775,7 @@ fn survival_data(
             .map(std::sync::Arc::new),
         path_cells: None,
         item_tags: item_tags.clone(),
+        effect_tags: chunkwake_net::play::load_registry_tags(data_dir, "mob_effect"),
         block_tags: chunkwake_net::play::load_registry_tags(data_dir, "block"),
         damage_tags: chunkwake_net::play::load_registry_tags(data_dir, "damage_type"),
         entity_type_tags: chunkwake_net::play::load_registry_tags(data_dir, "entity_type"),

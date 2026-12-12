@@ -193,6 +193,9 @@ pub struct Extra {
     /// `minecraft:food`: сытость этой стопки вместо описания предмета.
     /// `None` — берётся описание, и без него предмет не еда.
     pub food: Option<FoodStats>,
+    /// `minecraft:consumable`: время, анимация и эффекты этой стопки
+    /// вместо описания. `None` — берётся описание.
+    pub consumable: Option<Consumable>,
 }
 
 /// `minecraft:food`. Насыщение хранится битами `f32`: `Extra` сравнивается по битам.
@@ -206,6 +209,69 @@ pub struct FoodStats {
 impl FoodStats {
     pub fn saturation(self) -> f32 {
         f32::from_bits(self.saturation_bits)
+    }
+}
+
+/// `minecraft:consumable`. Секунды — биты `f32`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Consumable {
+    pub seconds_bits: u32,
+    /// `ItemUseAnimation`: 0 none, 1 eat, 2 drink, … 11 spear.
+    pub animation: u8,
+    /// `None` — `minecraft:entity.generic.eat`.
+    pub sound: Option<String>,
+    pub particles: bool,
+    pub effects: Vec<ConsumeFx>,
+}
+
+impl Consumable {
+    pub const DEFAULT_SOUND: &'static str = "minecraft:entity.generic.eat";
+
+    pub fn seconds(&self) -> f32 {
+        f32::from_bits(self.seconds_bits)
+    }
+
+    pub fn sound_name(&self) -> &str {
+        self.sound.as_deref().unwrap_or(Self::DEFAULT_SOUND)
+    }
+
+    /// Пустой составной тег: 1.6 с, анимация eat, обычный звук, частицы, без эффектов.
+    pub fn vanilla_default() -> Self {
+        Self {
+            seconds_bits: 1.6f32.to_bits(),
+            animation: 1,
+            sound: None,
+            particles: true,
+            effects: Vec::new(),
+        }
+    }
+}
+
+/// Один `on_consume_effects`. `kind` — protocol id типа.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ConsumeFx {
+    pub kind: u8,
+    pub probability_bits: u32,
+    pub apply: Vec<PotionEffect>,
+    pub remove: Vec<String>,
+    pub sound: Option<String>,
+    pub diameter_bits: u32,
+    pub directional: bool,
+}
+
+impl ConsumeFx {
+    pub const APPLY: u8 = 0;
+    pub const REMOVE: u8 = 1;
+    pub const CLEAR: u8 = 2;
+    pub const TELEPORT: u8 = 3;
+    pub const SOUND: u8 = 4;
+
+    pub fn probability(&self) -> f32 {
+        f32::from_bits(self.probability_bits)
+    }
+
+    pub fn diameter(&self) -> f32 {
+        f32::from_bits(self.diameter_bits)
     }
 }
 
@@ -261,6 +327,10 @@ pub static USE_REMAINDER_COMPONENT: std::sync::atomic::AtomicI32 =
 
 /// ID `minecraft:food` в реестре компонентов; -1 — неизвестен.
 pub static FOOD_COMPONENT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// ID `minecraft:consumable` в реестре компонентов; -1 — неизвестен.
+pub static CONSUMABLE_COMPONENT: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(-1);
 
 /// Протокольные id блоков (`minecraft:stone` → id) для прямого `HolderSet`.
 static BLOCK_PROTOCOL_IDS: std::sync::LazyLock<
@@ -521,6 +591,7 @@ impl Extra {
             && self.can_break.is_none()
             && self.use_remainder.is_none()
             && self.food.is_none()
+            && self.consumable.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {
@@ -795,6 +866,23 @@ pub fn effect_name(id: i32) -> Option<&'static str> {
 
 pub fn effect_id(name: &str) -> Option<i32> {
     Some(EFFECT_NAMES.get()?.iter().position(|n| n == name)? as i32)
+}
+
+static SOUND_NAMES: OnceLock<Vec<String>> = OnceLock::new();
+
+pub fn set_sounds(names: Vec<String>) {
+    let _ = SOUND_NAMES.set(names);
+}
+
+pub fn sound_name(id: i32) -> Option<&'static str> {
+    SOUND_NAMES
+        .get()?
+        .get(id.max(0) as usize)
+        .map(String::as_str)
+}
+
+pub fn sound_id(name: &str) -> Option<i32> {
+    Some(SOUND_NAMES.get()?.iter().position(|n| n == name)? as i32)
 }
 
 /// `minecraft:fireworks` ракеты из сырого патча: `(flight_duration, число

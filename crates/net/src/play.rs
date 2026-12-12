@@ -4318,6 +4318,8 @@ pub struct SurvivalData {
     pub path_cells: Option<Arc<Vec<crate::mobs::path::Cell>>>,
     /// Тег предмета (`minecraft:dirt`) → id предметов.
     pub item_tags: HashMap<String, HashSet<String>>,
+    /// Тег эффекта (`minecraft:…`) → id эффектов. В 26.3 ванильных тегов нет.
+    pub effect_tags: HashMap<String, HashSet<String>>,
     /// Тег блока → id блоков. `/fill … replace #тег`.
     pub block_tags: HashMap<String, HashSet<String>>,
     /// Теги типов урона (`#minecraft:bypasses_shield`).
@@ -19779,7 +19781,8 @@ impl PlayPlan {
                                     .await?;
                                 }
                             }
-                            self.apply_consume(conn, me, state, stack.item, true).await?;
+                            self.apply_consume(conn, me, state, stack.item, stack.extra, true)
+            .await?;
                             self.arm_item_cooldown(conn, uuid, stack.item).await?;
                             if remainder.is_some() {
                                 self.send_inventory(conn, &mut state.inv).await?;
@@ -33800,7 +33803,12 @@ impl PlayPlan {
         };
         let stack = inv.slots.get(slot)?.as_ref()?;
         let drink = self.survival.items.get(stack.item as usize)?.drink?;
-        Some((slot, stack.item, stack.extra, drink.seconds))
+        let seconds = chunkwake_protocol::components::get(stack.extra)
+            .consumable
+            .as_ref()
+            .map(chunkwake_protocol::components::Consumable::seconds)
+            .unwrap_or(drink.seconds);
+        Some((slot, stack.item, stack.extra, seconds))
     }
 
     /// Допить: в выживании бутылка вместо зелья, затем эффекты (`POTION_DRINK`).
@@ -33830,22 +33838,27 @@ impl PlayPlan {
             .as_deref()
             .and_then(|b| crate::potions::read_contents(b, self.survival.potion_component));
         if takes_damage {
-            let rest = self
+            let defined = self
                 .survival
                 .items
                 .get(stack.item as usize)
                 .and_then(|i| i.drink)
                 .map(|d| d.remainder)
-                .filter(|&id| id >= 0);
+                .filter(|&id| id >= 0)
+                .map(|id| Stack::new(id, 1));
+            let remainder = chunkwake_protocol::components::get(stack.extra)
+                .use_remainder
+                .filter(|rest| rest.count > 0)
+                .or(defined);
             if stack.count <= 1 {
-                state.inv.slots[slot] = rest.map(|id| Stack::new(id, 1));
+                state.inv.slots[slot] = remainder;
             } else {
                 state.inv.slots[slot] = Some(Stack {
                     count: stack.count - 1,
                     ..stack
                 });
-                if let Some(id) = rest {
-                    let _ = state.inv.add_stack(Stack::new(id, 1), 64);
+                if let Some(rest) = remainder {
+                    let _ = state.inv.add_stack(rest, 64);
                 }
             }
             self.send_inventory(conn, &mut state.inv).await?;
@@ -33918,7 +33931,7 @@ impl PlayPlan {
             )
             .await?;
         }
-        self.apply_consume(conn, me, state, stack.item, takes_damage)
+        self.apply_consume(conn, me, state, stack.item, stack.extra, takes_damage)
             .await?;
         self.arm_item_cooldown(conn, me.entry.uuid, stack.item)
             .await?;
@@ -33938,8 +33951,17 @@ impl PlayPlan {
         me: &Online,
         state: &mut PlayerState,
         item: i32,
+        extra: u32,
         takes_damage: bool,
     ) -> Result<(), NetError> {
+        if let Some(item) = chunkwake_protocol::components::get(extra)
+            .consumable
+            .clone()
+        {
+            return self
+                .apply_stack_consume(conn, me, state, &item.effects, takes_damage)
+                .await;
+        }
         let effects = self
             .survival
             .items
@@ -33993,6 +34015,81 @@ impl PlayPlan {
                         state.vitals.clear_fall();
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Эффекты `minecraft:consumable` этой стопки вместо описания предмета.
+    async fn apply_stack_consume(
+        &self,
+        conn: &mut Connection,
+        me: &Online,
+        state: &mut PlayerState,
+        effects: &[chunkwake_protocol::components::ConsumeFx],
+        takes_damage: bool,
+    ) -> Result<(), NetError> {
+        use chunkwake_protocol::components::ConsumeFx;
+        for effect in effects {
+            if effect.probability() < 1.0 && rand::random::<f32>() >= effect.probability() {
+                continue;
+            }
+            match effect.kind {
+                ConsumeFx::APPLY => {
+                    for spec in &effect.apply {
+                        self.grant_effect(
+                            conn,
+                            me,
+                            &mut state.vitals,
+                            &mut state.inv,
+                            &mut state.xp,
+                            takes_damage,
+                            survival::Effect::plain(
+                                spec.effect,
+                                spec.amplifier.clamp(0, 255) as u8,
+                                spec.duration,
+                            ),
+                            false,
+                            false,
+                        )
+                        .await?;
+                    }
+                }
+                ConsumeFx::CLEAR => {
+                    self.revoke_effects(conn, me, &mut state.vitals, None, false)
+                        .await?;
+                }
+                ConsumeFx::REMOVE => {
+                    for name in &effect.remove {
+                        let members: Vec<String> = if let Some(tag) = name.strip_prefix('#') {
+                            self.survival
+                                .effect_tags
+                                .get(tag)
+                                .map(|set| set.iter().cloned().collect())
+                                .unwrap_or_default()
+                        } else {
+                            vec![name.clone()]
+                        };
+                        for member in members {
+                            let Some(id) = self.survival.effects.get(&member).copied() else {
+                                continue;
+                            };
+                            self.revoke_effects(conn, me, &mut state.vitals, Some(id), false)
+                                .await?;
+                        }
+                    }
+                }
+                ConsumeFx::SOUND => {
+                    if let Some(sound) = effect.sound.as_deref() {
+                        self.player_sound(me.entry.uuid, sound, 1.0, 1.0);
+                    }
+                }
+                ConsumeFx::TELEPORT => {
+                    if self.chorus_teleport(me.entry.uuid, effect.diameter()) {
+                        state.vitals.clear_fall();
+                    }
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -35564,8 +35661,9 @@ fn effective_food(
     base: Option<chunkwake_data::world::Food>,
     extra: u32,
 ) -> Option<chunkwake_data::world::Food> {
-    let over = chunkwake_protocol::components::get(extra).food;
-    match (base, over) {
+    let stored = chunkwake_protocol::components::get(extra);
+    let over = stored.food;
+    let mut food = match (base, over) {
         (Some(mut food), Some(over)) => {
             food.nutrition = over.nutrition;
             food.saturation = over.saturation();
@@ -35580,7 +35678,13 @@ fn effective_food(
             remainder: -1,
         }),
         (base, None) => base,
+    };
+    if let Some(food) = food.as_mut()
+        && let Some(item) = stored.consumable.as_ref()
+    {
+        food.seconds = item.seconds();
     }
+    food
 }
 
 #[cfg(test)]
@@ -35613,6 +35717,15 @@ fn food_component_overrides_the_item_and_makes_a_plain_item_edible() {
     assert_eq!(plain.seconds, 1.6);
     assert_eq!(plain.remainder, -1);
     assert_eq!(effective_food(Some(apple), 0).unwrap(), apple);
+    let slow = intern(chunkwake_protocol::components::Extra {
+        consumable: Some(chunkwake_protocol::components::Consumable {
+            seconds_bits: 3.0f32.to_bits(),
+            ..chunkwake_protocol::components::Consumable::vanilla_default()
+        }),
+        ..chunkwake_protocol::components::Extra::default()
+    });
+    assert_eq!(effective_food(Some(apple), slow).unwrap().seconds, 3.0);
+    assert!(effective_food(None, slow).is_none());
 }
 
 #[cfg(test)]

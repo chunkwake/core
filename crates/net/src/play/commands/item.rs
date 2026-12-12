@@ -617,6 +617,13 @@ fn apply_one(
             extra.food = Some(food);
             true
         }
+        "consumable" => {
+            let Some(item) = crate::stack_nbt::consumable_from_tag(&value) else {
+                return false;
+            };
+            extra.consumable = Some(item);
+            true
+        }
         "can_place_on" | "can_break" => {
             let Some(pred) = crate::stack_nbt::adventure_from_tag(&value) else {
                 return false;
