@@ -610,6 +610,13 @@ fn apply_one(
             extra.use_remainder = Some(stack);
             true
         }
+        "food" => {
+            let Some(food) = crate::stack_nbt::food_from_tag(&value) else {
+                return false;
+            };
+            extra.food = Some(food);
+            true
+        }
         "can_place_on" | "can_break" => {
             let Some(pred) = crate::stack_nbt::adventure_from_tag(&value) else {
                 return false;
@@ -971,7 +978,11 @@ mod tests {
         assert_eq!(parsed.damage, Some(3));
         let extra = components::get(parsed.extra);
         assert!(extra.custom_name.as_deref().unwrap().contains("Ada"));
-        assert!(extra.rest.as_deref().unwrap().contains("food"));
+        let food = extra.food.unwrap();
+        assert_eq!(food.nutrition, 0);
+        assert_eq!(food.saturation(), 0.0);
+        assert!(!food.can_always_eat);
+        assert!(extra.rest.is_none());
         assert_eq!(parsed.potion, None);
     }
 

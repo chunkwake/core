@@ -190,6 +190,23 @@ pub struct Extra {
     /// `minecraft:use_remainder`: что остаётся после использования вместо
     /// остатка из описания предмета. `None` — берётся описание.
     pub use_remainder: Option<Stack>,
+    /// `minecraft:food`: сытость этой стопки вместо описания предмета.
+    /// `None` — берётся описание, и без него предмет не еда.
+    pub food: Option<FoodStats>,
+}
+
+/// `minecraft:food`. Насыщение хранится битами `f32`: `Extra` сравнивается по битам.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FoodStats {
+    pub nutrition: i32,
+    pub saturation_bits: u32,
+    pub can_always_eat: bool,
+}
+
+impl FoodStats {
+    pub fn saturation(self) -> f32 {
+        f32::from_bits(self.saturation_bits)
+    }
 }
 
 /// Свойство профиля (`textures` и подпись).
@@ -241,6 +258,9 @@ pub static CAN_BREAK_COMPONENT: std::sync::atomic::AtomicI32 =
 /// ID `minecraft:use_remainder` в реестре компонентов; -1 — неизвестен.
 pub static USE_REMAINDER_COMPONENT: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
+
+/// ID `minecraft:food` в реестре компонентов; -1 — неизвестен.
+pub static FOOD_COMPONENT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 /// Протокольные id блоков (`minecraft:stone` → id) для прямого `HolderSet`.
 static BLOCK_PROTOCOL_IDS: std::sync::LazyLock<
@@ -500,6 +520,7 @@ impl Extra {
             && self.can_place_on.is_none()
             && self.can_break.is_none()
             && self.use_remainder.is_none()
+            && self.food.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {

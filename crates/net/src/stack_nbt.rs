@@ -371,6 +371,19 @@ pub fn named_nbt(
     {
         comps.insert("minecraft:use_remainder".into(), Tag::Compound(item));
     }
+    if let Some(food) = e.food {
+        comps.insert(
+            "minecraft:food".into(),
+            Tag::Compound(Compound::from([
+                ("nutrition".into(), Tag::Int(food.nutrition)),
+                ("saturation".into(), Tag::Float(food.saturation())),
+                (
+                    "can_always_eat".into(),
+                    Tag::Byte(i8::from(food.can_always_eat)),
+                ),
+            ])),
+        );
+    }
     if !e.container.is_empty() {
         let list = e
             .container
@@ -807,6 +820,11 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
         {
             e.use_remainder = Some(rest);
         }
+        if let Some(tag) = m.get("minecraft:food")
+            && let Some(food) = food_from_tag(tag)
+        {
+            e.food = Some(food);
+        }
         if let Some(list) = m.get("minecraft:container").and_then(Tag::as_list) {
             for entry in list.iter().take(256) {
                 let Some(slot) = entry.as_compound() else {
@@ -1018,6 +1036,40 @@ fn snbt_to_json(text: &str) -> Option<Value> {
 
 fn json_to_snbt(value: &Value) -> String {
     crate::play::commands::snbt::format_tag(&json_to_tag(value))
+}
+
+/// `minecraft:food`. Пустой составной тег — еда с нулями. Нечисло — `None`.
+pub(crate) fn food_from_tag(tag: &Tag) -> Option<components::FoodStats> {
+    let map = tag.as_compound()?;
+    let nutrition = match map.get("nutrition") {
+        Some(value) => {
+            let n = crate::play::commands::snbt::number(value)?;
+            if n < 0.0 || n.fract() != 0.0 || n > f64::from(i32::MAX) {
+                return None;
+            }
+            n as i32
+        }
+        None => 0,
+    };
+    let saturation = match map.get("saturation") {
+        Some(value) => {
+            let n = crate::play::commands::snbt::number(value)? as f32;
+            if !n.is_finite() {
+                return None;
+            }
+            n
+        }
+        None => 0.0,
+    };
+    let can_always_eat = match map.get("can_always_eat") {
+        Some(value) => crate::play::commands::snbt::number(value)? != 0.0,
+        None => false,
+    };
+    Some(components::FoodStats {
+        nutrition,
+        saturation_bits: saturation.to_bits(),
+        can_always_eat,
+    })
 }
 
 /// Строка для плагинов: `item count` и, если есть компоненты, JSON
@@ -1309,6 +1361,16 @@ pub fn to_line(s: Stack, name: &str) -> String {
                 "count": rest.count,
                 "damage": rest.damage,
                 "extra": rest.extra,
+            }),
+        );
+    }
+    if let Some(food) = e.food {
+        j.insert(
+            "food".into(),
+            serde_json::json!({
+                "nutrition": food.nutrition,
+                "saturation_bits": food.saturation_bits,
+                "can_always_eat": food.can_always_eat,
             }),
         );
     }
@@ -1669,6 +1731,23 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
                     .max(0) as i32;
                 rest.extra = value.get("extra").and_then(Value::as_u64).unwrap_or(0) as u32;
                 e.use_remainder = Some(rest);
+            }
+        }
+        if let Some(value) = j.get("food") {
+            let nutrition = value.get("nutrition").and_then(Value::as_i64).unwrap_or(0);
+            let bits = value
+                .get("saturation_bits")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if (0..=i32::MAX as i64).contains(&nutrition) {
+                e.food = Some(components::FoodStats {
+                    nutrition: nutrition as i32,
+                    saturation_bits: bits as u32,
+                    can_always_eat: value
+                        .get("can_always_eat")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                });
             }
         }
         if let Some(Value::Array(list)) = j.get("pot_decorations")
@@ -3285,6 +3364,40 @@ mod tests {
     }
 
     #[test]
+    fn food_round_trips() {
+        let names = |id: i32| (id == 1).then(|| "minecraft:apple".to_owned());
+        let ids = |name: &str| (name == "minecraft:apple").then_some(1);
+        let stack = Stack {
+            extra: components::intern(Extra {
+                food: Some(components::FoodStats {
+                    nutrition: 6,
+                    saturation_bits: 1.2f32.to_bits(),
+                    can_always_eat: true,
+                }),
+                ..Extra::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let nbt = named_nbt(stack, "minecraft:apple", &names).unwrap();
+        assert_eq!(from_nbt(&nbt, ids), Some(stack));
+        let line = to_line(stack, "minecraft:apple");
+        assert_eq!(from_line(&line, ids).unwrap(), stack);
+        assert_eq!(
+            food_from_tag(&Tag::Compound(Compound::new()))
+                .unwrap()
+                .nutrition,
+            0
+        );
+        assert!(
+            food_from_tag(&Tag::Compound(Compound::from([(
+                "nutrition".into(),
+                Tag::Int(-1)
+            )])))
+            .is_none()
+        );
+    }
+
+    #[test]
     fn use_remainder_round_trips() {
         let names = |id: i32| match id {
             1 => Some("minecraft:honey_bottle".into()),
@@ -3401,6 +3514,7 @@ mod tests {
             can_place_on: None,
             can_break: None,
             use_remainder: None,
+            food: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([

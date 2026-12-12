@@ -18897,8 +18897,8 @@ impl PlayPlan {
         // Измерение, в котором клиент сейчас (последний `respawn`).
         let mut client_dim =
             Dimension::from_key(&login.spawn.dimension).unwrap_or(Dimension::Overworld);
-        // Поедание: слот хотбара, еда и момент окончания.
-        let mut eating: Option<(usize, chunkwake_data::world::Food, Instant)> = None;
+        // Поедание: слот, id предмета, компоненты, еда и момент окончания.
+        let mut eating: Option<(usize, i32, u32, chunkwake_data::world::Food, Instant)> = None;
         let mut drawing: Option<(usize, u64)> = None;
         // `SpyglassItem`: подзорная труба используется (для `using_item`).
         let mut spyglass: Option<usize> = None;
@@ -19402,7 +19402,7 @@ impl PlayPlan {
                         .or_else(|| state.vitals.block_use.map(|(slot, _, _)| slot))
                         .or_else(|| drawing.map(|(slot, _)| slot))
                         .or_else(|| trident_use.map(|(slot, _, _, _)| slot))
-                        .or_else(|| eating.map(|(slot, _, _)| slot))
+                        .or_else(|| eating.map(|(slot, ..)| slot))
                         .or_else(|| drinking.map(|(slot, _, _, _)| slot))
                         .or_else(|| spear_use.as_ref().map(|s| s.slot));
                     if let Some(slot) = using {
@@ -19717,13 +19717,13 @@ impl PlayPlan {
                         }
                     }
                     if survival
-                        && let Some((slot, food, done)) = eating
+                        && let Some((slot, item, extra, food, done)) = eating
                         && Instant::now() >= done
                     {
                         eating = None;
-                        // Предмет мог смениться (клики): едим, только если еда на месте.
-                        let same = state.inv.slots[slot].and_then(|s| self.survival.items.get(s.item as usize))
-                            .and_then(|i| i.food) == Some(food);
+                        // Предмет мог смениться (клики): едим, только если та же стопка на месте.
+                        let same = state.inv.slots[slot]
+                            .is_some_and(|s| s.item == item && s.extra == extra);
                         let eaten = state.inv.slots[slot].map(|s| self.item_name(s.item).to_owned());
                         let suspicious = state.inv.slots[slot]
                             .map(|s| {
@@ -21911,15 +21911,24 @@ impl PlayPlan {
                         }
                         let food_slot = Self::hand_index(&state.inv, hand)
                             .filter(|_| survival && !state.vitals.dead);
-                        let food = food_slot
-                            .and_then(|i| state.inv.slots[i])
-                            .and_then(|s| self.survival.items.get(s.item as usize))
-                            .and_then(|i| i.food)
+                        let held = food_slot.and_then(|i| state.inv.slots[i]);
+                        let food = held
+                            .and_then(|s| {
+                                effective_food(
+                                    self.survival
+                                        .items
+                                        .get(s.item as usize)
+                                        .and_then(|i| i.food),
+                                    s.extra,
+                                )
+                            })
                             .filter(|f| f.can_always_eat || state.vitals.food < survival::MAX_FOOD);
-                        if let (Some(slot), Some(f)) = (food_slot, food) {
+                        if let (Some(slot), Some(stack), Some(f)) = (food_slot, held, food) {
                             drinking = None;
                             eating = Some((
                                 slot,
+                                stack.item,
+                                stack.extra,
                                 f,
                                 Instant::now() + Duration::from_secs_f32(f.seconds),
                             ));
@@ -35547,6 +35556,63 @@ fn chunks_around(c: (i32, i32), r: i32, skip: Option<((i32, i32), i32)>) -> Vec<
         .collect();
     coords.sort_by_key(|&(x, z)| (x - c.0).pow(2) + (z - c.1).pow(2));
     coords
+}
+
+/// Сытость стопки вместо описания. Нет ни того, ни другого — предмет не еда.
+/// Время и остаток без описания: 1.6 с и ничего (`Consumable.DEFAULT_CONSUME_SECONDS`).
+fn effective_food(
+    base: Option<chunkwake_data::world::Food>,
+    extra: u32,
+) -> Option<chunkwake_data::world::Food> {
+    let over = chunkwake_protocol::components::get(extra).food;
+    match (base, over) {
+        (Some(mut food), Some(over)) => {
+            food.nutrition = over.nutrition;
+            food.saturation = over.saturation();
+            food.can_always_eat = over.can_always_eat;
+            Some(food)
+        }
+        (None, Some(over)) => Some(chunkwake_data::world::Food {
+            nutrition: over.nutrition,
+            saturation: over.saturation(),
+            can_always_eat: over.can_always_eat,
+            seconds: 1.6,
+            remainder: -1,
+        }),
+        (base, None) => base,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn food_component_overrides_the_item_and_makes_a_plain_item_edible() {
+    use chunkwake_protocol::components::{Extra, FoodStats, intern};
+    let apple = chunkwake_data::world::Food {
+        nutrition: 4,
+        saturation: 2.4,
+        can_always_eat: false,
+        seconds: 1.6,
+        remainder: 9,
+    };
+    let over = intern(Extra {
+        food: Some(FoodStats {
+            nutrition: 8,
+            saturation_bits: 1.0f32.to_bits(),
+            can_always_eat: true,
+        }),
+        ..Extra::default()
+    });
+    let merged = effective_food(Some(apple), over).unwrap();
+    assert_eq!(merged.nutrition, 8);
+    assert_eq!(merged.saturation, 1.0);
+    assert!(merged.can_always_eat);
+    assert_eq!(merged.seconds, 1.6);
+    assert_eq!(merged.remainder, 9);
+    let plain = effective_food(None, over).unwrap();
+    assert_eq!(plain.nutrition, 8);
+    assert_eq!(plain.seconds, 1.6);
+    assert_eq!(plain.remainder, -1);
+    assert_eq!(effective_food(Some(apple), 0).unwrap(), apple);
 }
 
 #[cfg(test)]

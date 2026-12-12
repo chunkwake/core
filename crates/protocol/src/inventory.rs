@@ -173,6 +173,15 @@ pub fn write_stack_template(w: &mut Writer, s: &Stack) {
     write_patch(w, s);
 }
 
+/// `minecraft:food`: сытость, насыщение, можно есть при полной шкале.
+fn read_food(r: &mut Reader) -> Result<crate::components::FoodStats> {
+    Ok(crate::components::FoodStats {
+        nutrition: r.var_int()?,
+        saturation_bits: r.f32()?.to_bits(),
+        can_always_eat: r.bool()?,
+    })
+}
+
 /// Одна сделка жителя для `merchant_offers`.
 #[derive(Clone, Copy, Debug)]
 pub struct MerchantOffer {
@@ -608,6 +617,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
             .is_some_and(|pred| adventure_ready(pred))
             && id_of(&crate::components::CAN_BREAK_COMPONENT) >= 0,
         e.use_remainder.is_some() && id_of(&crate::components::USE_REMAINDER_COMPONENT) >= 0,
+        e.food.is_some() && id_of(&crate::components::FOOD_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -795,6 +805,12 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     if let (true, Some(rest)) = (parts[45], e.use_remainder) {
         w.var_int(id_of(&crate::components::USE_REMAINDER_COMPONENT));
         write_stack_template(w, &rest);
+    }
+    if let (true, Some(food)) = (parts[46], e.food) {
+        w.var_int(id_of(&crate::components::FOOD_COMPONENT))
+            .var_int(food.nutrition)
+            .f32(food.saturation())
+            .bool(food.can_always_eat);
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
@@ -1548,6 +1564,10 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             && t == id_of(&crate::components::USE_REMAINDER_COMPONENT)
         {
             e.use_remainder = read_stack_template(r, depth + 1)?;
+        } else if id_of(&crate::components::FOOD_COMPONENT) >= 0
+            && t == id_of(&crate::components::FOOD_COMPONENT)
+        {
+            e.food = Some(read_food(r)?);
         } else if t == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
@@ -1988,6 +2008,10 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
         } else if kind == id_of(&crate::components::USE_REMAINDER_COMPONENT) {
             if let Ok(rest) = read_stack_template(&mut body, 1) {
                 e.use_remainder = rest;
+            }
+        } else if kind == id_of(&crate::components::FOOD_COMPONENT) {
+            if let Ok(food) = read_food(&mut body) {
+                e.food = Some(food);
             }
         } else if kind == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             if let Ok(cmd) = read_custom_model_data(&mut body) {
@@ -2778,6 +2802,26 @@ mod tests {
                 ..Default::default()
             }),
             ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+    }
+
+    #[test]
+    fn food_roundtrip() {
+        use std::sync::atomic::Ordering;
+        crate::components::FOOD_COMPONENT.store(46, Ordering::Relaxed);
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                food: Some(crate::components::FoodStats {
+                    nutrition: 6,
+                    saturation_bits: 1.2f32.to_bits(),
+                    can_always_eat: true,
+                }),
+                ..Default::default()
+            }),
+            ..Stack::new(1, 1)
         };
         let mut w = Writer::new();
         write_stack(&mut w, Some(stack));

@@ -1239,6 +1239,7 @@ fn survival_data(
         c::CAN_PLACE_ON_COMPONENT.store(component("minecraft:can_place_on")?, order);
         c::CAN_BREAK_COMPONENT.store(component("minecraft:can_break")?, order);
         c::USE_REMAINDER_COMPONENT.store(component("minecraft:use_remainder")?, order);
+        c::FOOD_COMPONENT.store(component("minecraft:food")?, order);
         c::MAP_ID_COMPONENT.store(component("minecraft:map_id")?, order);
         c::MAP_POST_PROCESSING_COMPONENT.store(component("minecraft:map_post_processing")?, order);
         c::ITEM_NAME_COMPONENT.store(component("minecraft:item_name")?, order);
