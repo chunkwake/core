@@ -36054,6 +36054,7 @@ mod tests {
         chunkwake_protocol::components::set_block_entity_types(vec![
             "minecraft:jukebox".into(),
             "minecraft:chest".into(),
+            "minecraft:sign".into(),
         ]);
         let data = Compound::from([(
             "RecordItem".into(),

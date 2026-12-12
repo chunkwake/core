@@ -800,6 +800,7 @@ fn roll(
 }
 
 /// Слом блока: та же неизвестная функция, что у `/loot mine`, но контекст — сам блок.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_block_drop(
     plan: &PlayPlan,
     function: &Value,

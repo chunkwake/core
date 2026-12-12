@@ -1034,9 +1034,11 @@ mod tests {
 
     #[test]
     fn placed_sign_copies_item_text_over_block_entity_data() {
-        if chunkwake_protocol::components::block_entity_type_name(0).is_none() {
-            chunkwake_protocol::components::set_block_entity_types(vec!["minecraft:sign".into()]);
-        }
+        chunkwake_protocol::components::set_block_entity_types(vec![
+            "minecraft:jukebox".into(),
+            "minecraft:chest".into(),
+            "minecraft:sign".into(),
+        ]);
         let front = chunkwake_protocol::components::SignText {
             messages: vec![
                 r#""Hello""#.into(),

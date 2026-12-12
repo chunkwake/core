@@ -757,18 +757,17 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
                 e.bundle_selected = -1;
             }
         }
-        if let Some(list) = m.get("minecraft:recipes").and_then(Tag::as_list) {
-            if list.len() <= 256
-                && list
-                    .iter()
-                    .all(|entry| entry.as_str().is_some_and(|id| !id.is_empty()))
-            {
-                e.recipes = list
-                    .iter()
-                    .filter_map(Tag::as_str)
-                    .map(components::recipe_id)
-                    .collect();
-            }
+        if let Some(list) = m.get("minecraft:recipes").and_then(Tag::as_list)
+            && list.len() <= 256
+            && list
+                .iter()
+                .all(|entry| entry.as_str().is_some_and(|id| !id.is_empty()))
+        {
+            e.recipes = list
+                .iter()
+                .filter_map(Tag::as_str)
+                .map(components::recipe_id)
+                .collect();
         }
         if let Some(tag) = m.get("minecraft:profile")
             && let Some(profile) = profile_from_tag(tag)
@@ -2071,6 +2070,7 @@ fn model_list<'a>(map: &'a Compound, key: &str) -> Result<Option<&'a [Tag]>, ()>
 
 /// `custom_model_data`: число — старый целый float, compound — четыре списка.
 /// `Ok(None)` — списки пустые. `Err` — форма списка битая или их больше 256.
+#[allow(clippy::result_unit_err)]
 pub fn parse_custom_model_data(tag: &Tag) -> Result<Option<components::CustomModelData>, ()> {
     if tag.as_compound().is_none() {
         let n = tag_f64(tag).filter(|n| n.is_finite()).ok_or(())?;
@@ -2701,6 +2701,7 @@ mod tests {
         components::set_block_entity_types(vec![
             "minecraft:jukebox".into(),
             "minecraft:chest".into(),
+            "minecraft:sign".into(),
         ]);
         let data = Compound::from([(
             "RecordItem".into(),

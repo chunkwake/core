@@ -788,14 +788,13 @@ fn firework_star(
         } else if dye.contains(item) {
             picked.push(firework_color(colors, *item)?);
             saw_dye = true;
-        } else if let Some(found) = shapes.iter().find(|(_, ids)| ids.contains(item)) {
+        } else {
+            let found = shapes.iter().find(|(_, ids)| ids.contains(item))?;
             if saw_shape {
                 return None;
             }
             saw_shape = true;
             shape = found.0;
-        } else {
-            return None;
         }
     }
     if !saw_fuel || !saw_dye {
@@ -1687,11 +1686,7 @@ pub fn load(
                     count: result.1,
                 };
                 let display = Display::Shapeless {
-                    ingredients: inputs
-                        .iter()
-                        .cloned()
-                        .map(|ids| SlotDisp::items(&ids))
-                        .collect(),
+                    ingredients: inputs.iter().map(|ids| SlotDisp::items(ids)).collect(),
                     result: result_display,
                     station: station("crafting"),
                 };
