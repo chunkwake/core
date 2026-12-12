@@ -202,6 +202,9 @@ pub struct Extra {
     /// `minecraft:death_protection`: эта стопка в руке спасает от смерти
     /// вместо описания. Пустой список эффектов тоже спасает. `None` — описание.
     pub death_protection: Option<Vec<ConsumeFx>>,
+    /// `minecraft:tool`: скорость ломки, дроп и износ этой стопки вместо описания.
+    /// `None` — берётся описание.
+    pub tool: Option<ItemTool>,
 }
 
 /// `minecraft:food`. Насыщение хранится битами `f32`: `Extra` сравнивается по битам.
@@ -365,19 +368,52 @@ pub static USE_COOLDOWN_COMPONENT: std::sync::atomic::AtomicI32 =
 pub static DEATH_PROTECTION_COMPONENT: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
 
+/// ID `minecraft:tool` в реестре компонентов; -1 — неизвестен.
+pub static TOOL_COMPONENT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// `minecraft:tool`. Скорость — биты `f32`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ItemTool {
+    pub default_speed_bits: u32,
+    pub damage_per_block: i32,
+    /// `can_destroy_blocks_in_creative`.
+    pub creative: bool,
+    pub rules: Vec<ItemToolRule>,
+}
+
+/// Одно правило `minecraft:tool`. `speed_bits` и `correct` — `None`, если поля нет.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ItemToolRule {
+    pub blocks: BlockSet,
+    pub speed_bits: Option<u32>,
+    pub correct: Option<bool>,
+}
+
 /// Протокольные id блоков (`minecraft:stone` → id) для прямого `HolderSet`.
 static BLOCK_PROTOCOL_IDS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, i32>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
+static BLOCK_PROTOCOL_NAMES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<i32, String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
 pub fn set_block_protocol_ids(map: std::collections::HashMap<String, i32>) {
+    let names = map.iter().map(|(name, id)| (*id, name.clone())).collect();
     if let Ok(mut guard) = BLOCK_PROTOCOL_IDS.lock() {
         *guard = map;
+    }
+    if let Ok(mut guard) = BLOCK_PROTOCOL_NAMES.lock() {
+        *guard = names;
     }
 }
 
 pub fn block_protocol_id(name: &str) -> Option<i32> {
     BLOCK_PROTOCOL_IDS.lock().ok()?.get(name).copied()
+}
+
+pub fn block_protocol_name(id: i32) -> Option<String> {
+    BLOCK_PROTOCOL_NAMES.lock().ok()?.get(&id).cloned()
 }
 
 /// `AdventureModePredicate`: список предикатов, достаточно одного совпадения.
@@ -627,6 +663,7 @@ impl Extra {
             && self.consumable.is_none()
             && self.use_cooldown.is_none()
             && self.death_protection.is_none()
+            && self.tool.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {

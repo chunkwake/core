@@ -1057,6 +1057,7 @@ fn remove_component(stack: &mut Stack, extra: &mut Extra, key: &str) -> Result<(
         "consumable" => extra.consumable = None,
         "use_cooldown" => extra.use_cooldown = None,
         "death_protection" => extra.death_protection = None,
+        "tool" => extra.tool = None,
         "written_book_content" => {
             if extra.book.as_ref().is_some_and(|book| book.written) {
                 extra.book = None;

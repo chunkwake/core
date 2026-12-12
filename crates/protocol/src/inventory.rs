@@ -382,6 +382,108 @@ fn write_death_protection(w: &mut Writer, effects: &[crate::components::ConsumeF
     }
 }
 
+fn write_block_set(w: &mut Writer, set: &crate::components::BlockSet) {
+    match set {
+        crate::components::BlockSet::Tag(tag) => {
+            w.var_int(0).string(tag);
+        }
+        crate::components::BlockSet::Blocks(blocks) => {
+            w.var_int(blocks.len() as i32 + 1);
+            for (name, id) in blocks {
+                let id = if *id >= 0 {
+                    *id
+                } else {
+                    crate::components::block_protocol_id(name).unwrap_or(0)
+                };
+                w.var_int(id);
+            }
+        }
+    }
+}
+
+fn read_block_set(r: &mut Reader<'_>) -> Result<crate::components::BlockSet> {
+    let marker = r.var_int()?;
+    if marker == 0 {
+        return Ok(crate::components::BlockSet::Tag(
+            r.string(32_767)?.to_owned(),
+        ));
+    }
+    if !(1..=257).contains(&marker) {
+        return Err(crate::ProtocolError::BadLength(marker));
+    }
+    let mut blocks = Vec::with_capacity((marker - 1) as usize);
+    for _ in 0..marker - 1 {
+        blocks.push((String::new(), r.var_int()?));
+    }
+    Ok(crate::components::BlockSet::Blocks(blocks))
+}
+
+fn write_tool(w: &mut Writer, tool: &crate::components::ItemTool) {
+    w.var_int(tool.rules.len() as i32);
+    for rule in &tool.rules {
+        write_block_set(w, &rule.blocks);
+        match rule.speed_bits {
+            Some(bits) => {
+                w.bool(true).f32(f32::from_bits(bits));
+            }
+            None => {
+                w.bool(false);
+            }
+        }
+        match rule.correct {
+            Some(correct) => {
+                w.bool(true).bool(correct);
+            }
+            None => {
+                w.bool(false);
+            }
+        }
+    }
+    w.f32(f32::from_bits(tool.default_speed_bits))
+        .var_int(tool.damage_per_block)
+        .bool(tool.creative);
+}
+
+fn read_tool(r: &mut Reader<'_>) -> Result<crate::components::ItemTool> {
+    let count = r.var_int()?;
+    if !(0..=256).contains(&count) {
+        return Err(crate::ProtocolError::BadLength(count));
+    }
+    let mut rules = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let blocks = read_block_set(r)?;
+        let speed_bits = if r.bool()? {
+            let speed = r.f32()?;
+            if !speed.is_finite() || speed < 0.0 {
+                return Err(crate::ProtocolError::BadLength(0));
+            }
+            Some(speed.to_bits())
+        } else {
+            None
+        };
+        let correct = if r.bool()? { Some(r.bool()?) } else { None };
+        rules.push(crate::components::ItemToolRule {
+            blocks,
+            speed_bits,
+            correct,
+        });
+    }
+    let default_speed = r.f32()?;
+    if !default_speed.is_finite() || default_speed < 0.0 {
+        return Err(crate::ProtocolError::BadLength(0));
+    }
+    let damage = r.var_int()?;
+    if damage < 0 {
+        return Err(crate::ProtocolError::BadLength(damage));
+    }
+    Ok(crate::components::ItemTool {
+        default_speed_bits: default_speed.to_bits(),
+        damage_per_block: damage,
+        creative: r.bool()?,
+        rules,
+    })
+}
+
 fn read_death_protection(r: &mut Reader<'_>) -> Result<Vec<crate::components::ConsumeFx>> {
     let count = r.var_int()?;
     if !(0..=256).contains(&count) {
@@ -861,6 +963,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.consumable.is_some() && id_of(&crate::components::CONSUMABLE_COMPONENT) >= 0,
         e.use_cooldown.is_some() && id_of(&crate::components::USE_COOLDOWN_COMPONENT) >= 0,
         e.death_protection.is_some() && id_of(&crate::components::DEATH_PROTECTION_COMPONENT) >= 0,
+        e.tool.is_some() && id_of(&crate::components::TOOL_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -1066,6 +1169,10 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     if let (true, Some(effects)) = (parts[49], e.death_protection.as_ref()) {
         w.var_int(id_of(&crate::components::DEATH_PROTECTION_COMPONENT));
         write_death_protection(w, effects);
+    }
+    if let (true, Some(tool)) = (parts[50], e.tool.as_ref()) {
+        w.var_int(id_of(&crate::components::TOOL_COMPONENT));
+        write_tool(w, tool);
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
@@ -1835,6 +1942,10 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             && t == id_of(&crate::components::DEATH_PROTECTION_COMPONENT)
         {
             e.death_protection = Some(read_death_protection(r)?);
+        } else if id_of(&crate::components::TOOL_COMPONENT) >= 0
+            && t == id_of(&crate::components::TOOL_COMPONENT)
+        {
+            e.tool = Some(read_tool(r)?);
         } else if t == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
@@ -2291,6 +2402,10 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
         } else if kind == id_of(&crate::components::DEATH_PROTECTION_COMPONENT) {
             if let Ok(effects) = read_death_protection(&mut body) {
                 e.death_protection = Some(effects);
+            }
+        } else if kind == id_of(&crate::components::TOOL_COMPONENT) {
+            if let Ok(tool) = read_tool(&mut body) {
+                e.tool = Some(tool);
             }
         } else if kind == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             if let Ok(cmd) = read_custom_model_data(&mut body) {
@@ -3081,6 +3196,33 @@ mod tests {
                 ..Default::default()
             }),
             ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+    }
+
+    #[test]
+    fn tool_roundtrip() {
+        use std::sync::atomic::Ordering;
+        crate::components::TOOL_COMPONENT.store(50, Ordering::Relaxed);
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                tool: Some(crate::components::ItemTool {
+                    default_speed_bits: 2.0f32.to_bits(),
+                    damage_per_block: 2,
+                    creative: false,
+                    rules: vec![crate::components::ItemToolRule {
+                        blocks: crate::components::BlockSet::Tag(
+                            "minecraft:mineable/pickaxe".into(),
+                        ),
+                        speed_bits: Some(8.0f32.to_bits()),
+                        correct: Some(true),
+                    }],
+                }),
+                ..Default::default()
+            }),
+            ..Stack::new(1, 1)
         };
         let mut w = Writer::new();
         write_stack(&mut w, Some(stack));

@@ -638,6 +638,13 @@ fn apply_one(
             extra.death_protection = Some(effects);
             true
         }
+        "tool" => {
+            let Some(tool) = crate::stack_nbt::tool_from_tag(&value) else {
+                return false;
+            };
+            extra.tool = Some(tool);
+            true
+        }
         "can_place_on" | "can_break" => {
             let Some(pred) = crate::stack_nbt::adventure_from_tag(&value) else {
                 return false;

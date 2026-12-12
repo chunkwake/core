@@ -22104,7 +22104,11 @@ impl PlayPlan {
                                     resync = true;
                                 } else { match a.action {
                                     play::START_DESTROY_BLOCK if mode == 1 => {
-                                        self.break_block(conn, uuid, a.pos, None).await?;
+                                        if self.creative_can_break(held) {
+                                            self.break_block(conn, uuid, a.pos, None).await?;
+                                        } else {
+                                            resync = true;
+                                        }
                                     }
                                     _ if mode == 3
                                         || (mode == 2 && !self.adventure_can_break(held, a.pos)) =>
@@ -24027,8 +24031,33 @@ impl PlayPlan {
         }
     }
 
-    fn tool(&self, held: Slot) -> Option<&chunkwake_data::tools::Tool> {
-        held.and_then(|s| self.survival.tools.get(s.item as usize)?.as_ref())
+    fn tool(&self, held: Slot) -> Option<chunkwake_data::tools::Tool> {
+        let stack = held?;
+        if let Some(spec) = chunkwake_protocol::components::get(stack.extra)
+            .tool
+            .as_ref()
+        {
+            return Some(resolved_tool(
+                spec,
+                |tag| self.survival.block_tags.get(tag).cloned(),
+                chunkwake_protocol::components::block_protocol_name,
+            ));
+        }
+        self.survival
+            .tools
+            .get(stack.item as usize)
+            .and_then(|tool| tool.clone())
+    }
+
+    /// В креативе пустая рука и описание предмета ломают сразу. Компонент
+    /// `tool` с `can_destroy_blocks_in_creative: false` — нет.
+    fn creative_can_break(&self, held: Slot) -> bool {
+        held.is_none_or(|stack| {
+            chunkwake_protocol::components::get(stack.extra)
+                .tool
+                .as_ref()
+                .is_none_or(|tool| tool.creative)
+        })
     }
 
     fn spawn_blocked(&self, uuid: Uuid, pos: [i32; 3]) -> bool {
@@ -24566,10 +24595,11 @@ impl PlayPlan {
         };
         let haste = amp("minecraft:haste").max(amp("minecraft:conduit_power"));
         let dig = survival::dig_multiplier(haste, amp("minecraft:mining_fatigue"));
+        let tool = self.tool(held);
         survival::destroy_progress(
             hardness,
             requires,
-            self.tool(held),
+            tool.as_ref(),
             self.state_name(state),
             in_water,
             v.on_ground(),
@@ -24586,7 +24616,8 @@ impl PlayPlan {
             .get(state as usize)
             .copied()
             .unwrap_or(false);
-        survival::correct_tool(requires, self.tool(held), self.state_name(state))
+        let tool = self.tool(held);
+        survival::correct_tool(requires, tool.as_ref(), self.state_name(state))
     }
 
     /// Ломка блока игроком: плагины, затем мир; `drops` — выпадает ли предмет.
@@ -35754,6 +35785,45 @@ fn chunks_around(c: (i32, i32), r: i32, skip: Option<((i32, i32), i32)>) -> Vec<
     coords
 }
 
+/// `minecraft:tool` стопки: тег раскрывается в имена блоков, id — в имя.
+fn resolved_tool(
+    spec: &chunkwake_protocol::components::ItemTool,
+    tag_blocks: impl Fn(&str) -> Option<std::collections::HashSet<String>>,
+    block_name: impl Fn(i32) -> Option<String>,
+) -> chunkwake_data::tools::Tool {
+    use chunkwake_data::tools::{Tool, ToolRule};
+    use chunkwake_protocol::components::BlockSet;
+    let rules = spec
+        .rules
+        .iter()
+        .map(|rule| {
+            let blocks = match &rule.blocks {
+                BlockSet::Tag(tag) => tag_blocks(tag).unwrap_or_default(),
+                BlockSet::Blocks(list) => list
+                    .iter()
+                    .filter_map(|(name, id)| {
+                        if name.is_empty() {
+                            block_name(*id)
+                        } else {
+                            Some(name.clone())
+                        }
+                    })
+                    .collect(),
+            };
+            ToolRule {
+                blocks: std::sync::Arc::new(blocks),
+                speed: rule.speed_bits.map(f32::from_bits),
+                correct_for_drops: rule.correct,
+            }
+        })
+        .collect();
+    Tool {
+        default_speed: f32::from_bits(spec.default_speed_bits),
+        damage_per_block: spec.damage_per_block,
+        rules,
+    }
+}
+
 /// Перезарядка стопки. Компонент заменяет описание целиком.
 fn cooldown_choice(
     base: Option<(f32, Option<&str>)>,
@@ -35862,6 +35932,31 @@ fn food_component_overrides_the_item_and_makes_a_plain_item_edible() {
         group: None,
     };
     assert!(cooldown_choice(Some((1.0, None)), Some(&zero), "minecraft:wind_charge").is_none());
+    let spec = chunkwake_protocol::components::ItemTool {
+        default_speed_bits: 2.0f32.to_bits(),
+        damage_per_block: 2,
+        creative: false,
+        rules: vec![chunkwake_protocol::components::ItemToolRule {
+            blocks: chunkwake_protocol::components::BlockSet::Tag(
+                "minecraft:mineable/pickaxe".into(),
+            ),
+            speed_bits: Some(8.0f32.to_bits()),
+            correct: Some(true),
+        }],
+    };
+    let tool = resolved_tool(
+        &spec,
+        |tag| {
+            (tag == "minecraft:mineable/pickaxe")
+                .then(|| ["minecraft:stone".to_owned()].into_iter().collect())
+        },
+        |_| None,
+    );
+    assert_eq!(tool.speed("minecraft:stone"), 8.0);
+    assert!(tool.correct_for_drops("minecraft:stone"));
+    assert_eq!(tool.speed("minecraft:dirt"), 2.0);
+    assert!(!tool.correct_for_drops("minecraft:dirt"));
+    assert_eq!(tool.damage_per_block, 2);
 }
 
 #[cfg(test)]

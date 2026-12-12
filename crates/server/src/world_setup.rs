@@ -1243,6 +1243,7 @@ fn survival_data(
         c::CONSUMABLE_COMPONENT.store(component("minecraft:consumable")?, order);
         c::USE_COOLDOWN_COMPONENT.store(component("minecraft:use_cooldown")?, order);
         c::DEATH_PROTECTION_COMPONENT.store(component("minecraft:death_protection")?, order);
+        c::TOOL_COMPONENT.store(component("minecraft:tool")?, order);
         c::MAP_ID_COMPONENT.store(component("minecraft:map_id")?, order);
         c::MAP_POST_PROCESSING_COMPONENT.store(component("minecraft:map_post_processing")?, order);
         c::ITEM_NAME_COMPONENT.store(component("minecraft:item_name")?, order);

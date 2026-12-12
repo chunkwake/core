@@ -401,6 +401,9 @@ pub fn named_nbt(
             death_protection_tag(effects),
         );
     }
+    if let Some(tool) = &e.tool {
+        comps.insert("minecraft:tool".into(), tool_tag(tool));
+    }
     if !e.container.is_empty() {
         let list = e
             .container
@@ -857,6 +860,11 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
         {
             e.death_protection = Some(effects);
         }
+        if let Some(tag) = m.get("minecraft:tool")
+            && let Some(tool) = tool_from_tag(tag)
+        {
+            e.tool = Some(tool);
+        }
         if let Some(list) = m.get("minecraft:container").and_then(Tag::as_list) {
             for entry in list.iter().take(256) {
                 let Some(slot) = entry.as_compound() else {
@@ -1295,6 +1303,177 @@ fn consume_effect_tag(effect: &components::ConsumeFx) -> Tag {
         _ => {}
     }
     Tag::Compound(map)
+}
+
+/// `minecraft:tool`. Без списка `rules` — `None`.
+pub(crate) fn tool_from_tag(tag: &Tag) -> Option<components::ItemTool> {
+    let map = tag.as_compound()?;
+    let mut rules = Vec::new();
+    for entry in map.get("rules")?.as_list()? {
+        let rule = entry.as_compound()?;
+        let blocks = block_set_from_tag(rule.get("blocks")?)?;
+        let speed_bits = match rule.get("speed") {
+            None => None,
+            Some(value) => {
+                let speed = crate::play::commands::snbt::number(value)? as f32;
+                if !speed.is_finite() || speed < 0.0 {
+                    return None;
+                }
+                Some(speed.to_bits())
+            }
+        };
+        let correct = match rule.get("correct_for_drops") {
+            None => None,
+            Some(value) => Some(crate::play::commands::snbt::number(value)? != 0.0),
+        };
+        rules.push(components::ItemToolRule {
+            blocks,
+            speed_bits,
+            correct,
+        });
+    }
+    let default_speed = match map.get("default_mining_speed") {
+        None => 1.0,
+        Some(value) => {
+            let speed = crate::play::commands::snbt::number(value)? as f32;
+            if !speed.is_finite() || speed < 0.0 {
+                return None;
+            }
+            speed
+        }
+    };
+    let damage_per_block = match map.get("damage_per_block") {
+        None => 1,
+        Some(value) => {
+            let damage = crate::play::commands::snbt::number(value)?;
+            if damage < 0.0 || damage > i32::MAX as f64 {
+                return None;
+            }
+            damage as i32
+        }
+    };
+    let creative = match map.get("can_destroy_blocks_in_creative") {
+        None => true,
+        Some(value) => crate::play::commands::snbt::number(value)? != 0.0,
+    };
+    Some(components::ItemTool {
+        default_speed_bits: default_speed.to_bits(),
+        damage_per_block,
+        creative,
+        rules,
+    })
+}
+
+fn tool_tag(tool: &components::ItemTool) -> Tag {
+    let rules = tool
+        .rules
+        .iter()
+        .map(|rule| {
+            let mut map = Compound::new();
+            map.insert("blocks".into(), block_set_tag(&rule.blocks));
+            if let Some(bits) = rule.speed_bits {
+                map.insert("speed".into(), Tag::Float(f32::from_bits(bits)));
+            }
+            if let Some(correct) = rule.correct {
+                map.insert("correct_for_drops".into(), Tag::Byte(i8::from(correct)));
+            }
+            Tag::Compound(map)
+        })
+        .collect();
+    let mut map = Compound::new();
+    map.insert("rules".into(), Tag::List(rules));
+    map.insert(
+        "default_mining_speed".into(),
+        Tag::Float(f32::from_bits(tool.default_speed_bits)),
+    );
+    map.insert("damage_per_block".into(), Tag::Int(tool.damage_per_block));
+    map.insert(
+        "can_destroy_blocks_in_creative".into(),
+        Tag::Byte(i8::from(tool.creative)),
+    );
+    Tag::Compound(map)
+}
+
+fn tool_line(tool: &components::ItemTool) -> Value {
+    let rules = tool
+        .rules
+        .iter()
+        .map(|rule| {
+            serde_json::json!({
+                "blocks": block_set_line(&rule.blocks),
+                "speed_bits": rule.speed_bits,
+                "correct": rule.correct,
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "default_speed_bits": tool.default_speed_bits,
+        "damage_per_block": tool.damage_per_block,
+        "creative": tool.creative,
+        "rules": rules,
+    })
+}
+
+fn block_set_line(set: &components::BlockSet) -> Value {
+    match set {
+        components::BlockSet::Tag(tag) => serde_json::json!({ "tag": tag }),
+        components::BlockSet::Blocks(blocks) => serde_json::json!({ "blocks": blocks }),
+    }
+}
+
+fn tool_from_line(value: &Value) -> Option<components::ItemTool> {
+    let rules = value
+        .get("rules")?
+        .as_array()?
+        .iter()
+        .map(|rule| {
+            Some(components::ItemToolRule {
+                blocks: block_set_from_line(rule.get("blocks")?)?,
+                speed_bits: rule
+                    .get("speed_bits")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as u32),
+                correct: rule.get("correct").and_then(Value::as_bool),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let default_speed_bits = value.get("default_speed_bits").and_then(Value::as_u64)? as u32;
+    let speed = f32::from_bits(default_speed_bits);
+    if !speed.is_finite() || speed < 0.0 {
+        return None;
+    }
+    let damage_per_block = value.get("damage_per_block").and_then(Value::as_i64)?;
+    if !(0..=i32::MAX as i64).contains(&damage_per_block) {
+        return None;
+    }
+    Some(components::ItemTool {
+        default_speed_bits,
+        damage_per_block: damage_per_block as i32,
+        creative: value
+            .get("creative")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        rules,
+    })
+}
+
+fn block_set_from_line(value: &Value) -> Option<components::BlockSet> {
+    if let Some(tag) = value.get("tag").and_then(Value::as_str) {
+        return (!tag.is_empty()).then(|| components::BlockSet::Tag(tag.to_owned()));
+    }
+    let list = value.get("blocks").and_then(Value::as_array)?;
+    let mut blocks = Vec::new();
+    for entry in list {
+        let pair = entry.as_array()?;
+        let name = pair
+            .first()
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let id = pair.get(1).and_then(Value::as_i64).unwrap_or(-1) as i32;
+        blocks.push((name, id));
+    }
+    Some(components::BlockSet::Blocks(blocks))
 }
 
 /// `minecraft:death_protection`. Нет `death_effects` — пустой список, он тоже спасает.
@@ -1862,6 +2041,9 @@ pub fn to_line(s: Stack, name: &str) -> String {
             Value::Array(effects.iter().map(consume_fx_line).collect()),
         );
     }
+    if let Some(tool) = &e.tool {
+        j.insert("tool".into(), tool_line(tool));
+    }
     if let Some(sides) = e.pot_decorations {
         j.insert(
             "pot_decorations".into(),
@@ -2273,6 +2455,11 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
             if ok {
                 e.death_protection = Some(effects);
             }
+        }
+        if let Some(value) = j.get("tool")
+            && let Some(tool) = tool_from_line(value)
+        {
+            e.tool = Some(tool);
         }
         if let Some(Value::Array(list)) = j.get("pot_decorations")
             && list.len() == 4
@@ -3931,6 +4118,42 @@ mod tests {
     }
 
     #[test]
+    fn tool_round_trips() {
+        let names = |id: i32| (id == 1).then(|| "minecraft:stick".to_owned());
+        let ids = |name: &str| (name == "minecraft:stick").then_some(1);
+        let stack = Stack {
+            extra: components::intern(Extra {
+                tool: Some(components::ItemTool {
+                    default_speed_bits: 2.0f32.to_bits(),
+                    damage_per_block: 2,
+                    creative: false,
+                    rules: vec![components::ItemToolRule {
+                        blocks: components::BlockSet::Tag("minecraft:mineable/pickaxe".into()),
+                        speed_bits: Some(8.0f32.to_bits()),
+                        correct: Some(true),
+                    }],
+                }),
+                ..Extra::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let nbt = named_nbt(stack, "minecraft:stick", &names).unwrap();
+        assert_eq!(from_nbt(&nbt, ids), Some(stack));
+        let line = to_line(stack, "minecraft:stick");
+        assert_eq!(from_line(&line, ids).unwrap(), stack);
+        assert!(tool_from_tag(&Tag::Compound(Compound::new())).is_none());
+        let defaults = tool_from_tag(&Tag::Compound(Compound::from([(
+            "rules".into(),
+            Tag::List(vec![]),
+        )])))
+        .unwrap();
+        assert_eq!(f32::from_bits(defaults.default_speed_bits), 1.0);
+        assert_eq!(defaults.damage_per_block, 1);
+        assert!(defaults.creative);
+        assert!(defaults.rules.is_empty());
+    }
+
+    #[test]
     fn death_protection_round_trips() {
         components::set_effects(vec!["minecraft:regeneration".into()]);
         let names = |id: i32| (id == 1).then(|| "minecraft:stick".to_owned());
@@ -4160,6 +4383,7 @@ mod tests {
             consumable: None,
             use_cooldown: None,
             death_protection: None,
+            tool: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([
