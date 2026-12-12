@@ -413,6 +413,7 @@ fn apply_stack(
         "modify_contents" => {
             apply_modify_contents(&mut stack, modifier, ids, item_name, roots, scene, depth)?
         }
+        "copy_custom_data" => apply_copy_custom_data(&mut stack, modifier, scene)?,
         "reference" => {
             let mut current = Some(stack);
             for name in reference_names(modifier)? {
@@ -601,6 +602,7 @@ fn validate(
         "copy_name" => check_copy_name(value)?,
         "set_contents" => check_set_contents(value, ids, roots, depth)?,
         "modify_contents" => check_modify_contents(value, ids, roots, depth)?,
+        "copy_custom_data" => check_copy_custom_data(value)?,
         other => return Err(ModifierError::Message(unknown_function(other))),
     }
     Ok(())
@@ -1871,6 +1873,312 @@ fn held_items(value: &Value) -> Result<HeldItems, ModifierError> {
             "unsupported container component {other}"
         ))),
     }
+}
+
+enum DataProvider {
+    BlockEntity,
+    /// Именованная сущность контекста. У команды её NBT нет, копирование
+    /// ничего не меняет.
+    Entity,
+    Storage(String),
+}
+
+enum CopyMode {
+    Replace,
+    Append,
+    Merge,
+}
+
+struct CopyOp {
+    source: Vec<snbt::Step>,
+    target: Vec<snbt::Step>,
+    mode: CopyMode,
+}
+
+fn apply_copy_custom_data(
+    stack: &mut Stack,
+    modifier: &Value,
+    scene: &Scene<'_>,
+) -> Result<(), ModifierError> {
+    let Some(source) = custom_data_source(modifier, scene)? else {
+        return Ok(());
+    };
+    let ops = copy_ops(modifier)?;
+    let mut extra = extra_of(*stack);
+    let mut root = Tag::Compound(
+        extra
+            .custom_data
+            .as_deref()
+            .and_then(crate::stack_nbt::net_to_compound)
+            .unwrap_or_default(),
+    );
+    let source = Tag::Compound(source);
+    let mut touched = false;
+    for op in &ops {
+        let found = matching_tags(&source, &op.source);
+        if found.is_empty() {
+            continue;
+        }
+        touched = true;
+        match op.mode {
+            CopyMode::Replace => {
+                let last = found
+                    .last()
+                    .cloned()
+                    .unwrap_or(Tag::Compound(Default::default()));
+                snbt::set_path(&mut root, &op.target, last).map_err(copy_path_error)?;
+            }
+            CopyMode::Append => {
+                edit_targets(&mut root, &op.target, &Tag::List(Vec::new()), &mut |node| {
+                    if let Tag::List(list) = node {
+                        list.extend(found.iter().cloned());
+                    }
+                })?
+            }
+            CopyMode::Merge => edit_targets(
+                &mut root,
+                &op.target,
+                &Tag::Compound(Default::default()),
+                &mut |node| {
+                    if let Tag::Compound(dst) = node {
+                        for tag in &found {
+                            if let Tag::Compound(src) = tag {
+                                merge_compound(dst, src);
+                            }
+                        }
+                    }
+                },
+            )?,
+        }
+    }
+    if touched {
+        let Tag::Compound(map) = root else {
+            return Err(ModifierError::Syntax);
+        };
+        extra.custom_data = if map.is_empty() {
+            None
+        } else {
+            Some(crate::stack_nbt::compound_to_net(&map))
+        };
+        stack.extra = components::intern(extra);
+    }
+    Ok(())
+}
+
+fn check_copy_custom_data(value: &Value) -> Result<(), ModifierError> {
+    let _ = data_provider(field(value, "source")?)?;
+    let _ = copy_ops(value)?;
+    Ok(())
+}
+
+fn custom_data_source(
+    modifier: &Value,
+    scene: &Scene<'_>,
+) -> Result<Option<chunkwake_world::nbt::Compound>, ModifierError> {
+    match data_provider(field(modifier, "source")?)? {
+        DataProvider::BlockEntity => {
+            if !scene.block_entity_param {
+                return Ok(None);
+            }
+            Ok(scene.block_nbt.clone())
+        }
+        DataProvider::Entity => Ok(None),
+        DataProvider::Storage(id) => {
+            let Some(plan) = scene.plan else {
+                return Ok(None);
+            };
+            Ok(Some(crate::play::command_storage::command_storage_get(
+                plan, &id,
+            )))
+        }
+    }
+}
+
+fn data_provider(value: &Value) -> Result<DataProvider, ModifierError> {
+    let kind = type_name(value);
+    let kind = bare(&kind);
+    match kind {
+        "context" => {
+            let target = field(value, "target")?
+                .as_str()
+                .ok_or(ModifierError::Syntax)?;
+            let target = args::resource_name(target);
+            let target = bare(&target);
+            match target {
+                "block_entity" => Ok(DataProvider::BlockEntity),
+                "this" | "attacker" | "direct_attacker" | "attacking_player" | "target_entity"
+                | "interacting_entity" => Ok(DataProvider::Entity),
+                other => Err(ModifierError::Message(format!(
+                    "unsupported nbt source {other}"
+                ))),
+            }
+        }
+        "storage" => {
+            let id = field(value, "source")?
+                .as_str()
+                .ok_or(ModifierError::Syntax)?;
+            let id = crate::play::command_storage::storage_id(id).ok_or(ModifierError::Syntax)?;
+            Ok(DataProvider::Storage(id))
+        }
+        other => Err(ModifierError::Message(format!(
+            "unsupported nbt provider {other}"
+        ))),
+    }
+}
+
+fn copy_ops(value: &Value) -> Result<Vec<CopyOp>, ModifierError> {
+    let list = field(value, "ops")?
+        .as_array()
+        .ok_or(ModifierError::Syntax)?;
+    let mut ops = Vec::new();
+    for op in list {
+        let source = field(op, "source")?.as_str().ok_or(ModifierError::Syntax)?;
+        let target = field(op, "target")?.as_str().ok_or(ModifierError::Syntax)?;
+        let mode = field(op, "op")?.as_str().ok_or(ModifierError::Syntax)?;
+        let mode = match mode {
+            "replace" => CopyMode::Replace,
+            "append" => CopyMode::Append,
+            "merge" => CopyMode::Merge,
+            other => {
+                return Err(ModifierError::Message(format!(
+                    "unsupported custom data op {other}"
+                )));
+            }
+        };
+        ops.push(CopyOp {
+            source: snbt::parse_path(source).ok_or(ModifierError::Syntax)?,
+            target: snbt::parse_path(target).ok_or(ModifierError::Syntax)?,
+            mode,
+        });
+    }
+    Ok(ops)
+}
+
+fn matching_tags(root: &Tag, path: &[snbt::Step]) -> Vec<Tag> {
+    let mut out = Vec::new();
+    walk_matches(root, path, &mut out);
+    out
+}
+
+fn walk_matches(cur: &Tag, path: &[snbt::Step], out: &mut Vec<Tag>) {
+    let Some((step, rest)) = path.split_first() else {
+        out.push(cur.clone());
+        return;
+    };
+    match step {
+        snbt::Step::Key(key) => {
+            let Some(next) = cur.as_compound().and_then(|map| map.get(key)) else {
+                return;
+            };
+            walk_matches(next, rest, out);
+        }
+        snbt::Step::Index(index) => {
+            let Some(list) = cur.as_list() else {
+                return;
+            };
+            let Some(at) = list_slot(list.len(), *index, false) else {
+                return;
+            };
+            let Some(next) = list.get(at) else {
+                return;
+            };
+            walk_matches(next, rest, out);
+        }
+        snbt::Step::All => {
+            let Some(list) = cur.as_list() else {
+                return;
+            };
+            for item in list {
+                walk_matches(item, rest, out);
+            }
+        }
+    }
+}
+
+fn edit_targets(
+    cur: &mut Tag,
+    path: &[snbt::Step],
+    create: &Tag,
+    edit: &mut dyn FnMut(&mut Tag),
+) -> Result<(), ModifierError> {
+    let Some((step, rest)) = path.split_first() else {
+        edit(cur);
+        return Ok(());
+    };
+    match step {
+        snbt::Step::Key(key) => {
+            let Tag::Compound(map) = cur else {
+                return Err(copy_path_error(snbt::EditError::Type));
+            };
+            if !map.contains_key(key) {
+                map.insert(key.clone(), path_shell(rest, create));
+            }
+            let child = map.get_mut(key).expect("key was just inserted");
+            if rest.is_empty() {
+                edit(child);
+                Ok(())
+            } else {
+                edit_targets(child, rest, create, edit)
+            }
+        }
+        snbt::Step::Index(index) => {
+            let Tag::List(list) = cur else {
+                return Err(copy_path_error(snbt::EditError::Type));
+            };
+            let at = list_slot(list.len(), *index, true)
+                .ok_or_else(|| copy_path_error(snbt::EditError::Missing))?;
+            if at == list.len() {
+                list.push(path_shell(rest, create));
+            }
+            let child = list.get_mut(at).expect("index is inside the list");
+            if rest.is_empty() {
+                edit(child);
+                Ok(())
+            } else {
+                edit_targets(child, rest, create, edit)
+            }
+        }
+        snbt::Step::All => {
+            let Tag::List(list) = cur else {
+                return Err(copy_path_error(snbt::EditError::Type));
+            };
+            if rest.is_empty() {
+                for item in list {
+                    edit(item);
+                }
+                return Ok(());
+            }
+            for item in list {
+                edit_targets(item, rest, create, edit)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn path_shell(rest: &[snbt::Step], create: &Tag) -> Tag {
+    match rest.first() {
+        None => create.clone(),
+        Some(snbt::Step::Key(_)) => Tag::Compound(Default::default()),
+        Some(snbt::Step::Index(_) | snbt::Step::All) => Tag::List(Vec::new()),
+    }
+}
+
+fn list_slot(len: usize, index: i32, allow_end: bool) -> Option<usize> {
+    let at = if index < 0 { len as i32 + index } else { index };
+    if at < 0 {
+        return None;
+    }
+    let at = at as usize;
+    if at < len || (allow_end && at == len) {
+        Some(at)
+    } else {
+        None
+    }
+}
+
+fn copy_path_error(_: snbt::EditError) -> ModifierError {
+    ModifierError::Message("custom data path cannot be written".into())
 }
 
 fn apply_set_contents(
@@ -3420,6 +3728,97 @@ mod tests {
                 .iter()
                 .all(|stack| stack.count == 2)
         );
+    }
+
+    #[test]
+    fn loot_fn_copy_custom_data_replaces_appends_and_merges() {
+        use chunkwake_world::nbt::Compound;
+        let nbt = Compound::from([
+            ("Count".into(), Tag::Int(4)),
+            (
+                "Items".into(),
+                Tag::List(vec![Tag::Compound(Compound::from([(
+                    "id".into(),
+                    Tag::String("minecraft:stone".into()),
+                )]))]),
+            ),
+            (
+                "Extra".into(),
+                Tag::Compound(Compound::from([("a".into(), Tag::Int(1))])),
+            ),
+        ]);
+        let mut scene = Scene::bare();
+        scene.block_entity_param = true;
+        scene.block_nbt = Some(nbt);
+        let mut stack = Stack::new(1, 1);
+        let mut extra = Extra::default();
+        extra.custom_data = Some(crate::stack_nbt::compound_to_net(&Compound::from([(
+            "Display".into(),
+            Tag::Compound(Compound::from([("b".into(), Tag::Int(2))])),
+        )])));
+        stack.extra = components::intern(extra);
+        let copied = apply(
+            Some(stack),
+            &json!({
+                "function": "minecraft:copy_custom_data",
+                "source": {"type": "minecraft:context", "target": "block_entity"},
+                "ops": [
+                    {"source": "Count", "target": "Copied", "op": "replace"},
+                    {"source": "Items[]", "target": "Bag", "op": "append"},
+                    {"source": "Extra", "target": "Display", "op": "merge"},
+                    {"source": "Missing", "target": "Nope", "op": "replace"}
+                ]
+            }),
+            &HashMap::new(),
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        let map = crate::stack_nbt::net_to_compound(
+            components::get(copied.extra)
+                .custom_data
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(map.get("Copied"), Some(&Tag::Int(4)));
+        assert!(map.get("Nope").is_none());
+        let bag = map.get("Bag").and_then(Tag::as_list).unwrap();
+        assert_eq!(bag.len(), 1);
+        let display = map.get("Display").and_then(Tag::as_compound).unwrap();
+        assert_eq!(display.get("a"), Some(&Tag::Int(1)));
+        assert_eq!(display.get("b"), Some(&Tag::Int(2)));
+
+        let untouched = apply(
+            Some(Stack::new(1, 1)),
+            &json!({
+                "function": "minecraft:copy_custom_data",
+                "source": {"type": "minecraft:context", "target": "this"},
+                "ops": [{"source": "Count", "target": "Copied", "op": "replace"}]
+            }),
+            &HashMap::new(),
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(components::get(untouched.extra).custom_data.is_none());
+        let bad = apply(
+            Some(Stack::new(1, 1)),
+            &json!({
+                "function": "minecraft:copy_custom_data",
+                "source": {"type": "minecraft:context", "target": "block_entity"},
+                "ops": [{"source": "Count", "target": "Copied", "op": "prepend"}]
+            }),
+            &HashMap::new(),
+            &name,
+            &[],
+            &mut scene,
+        );
+        assert!(bad.is_err());
     }
 
     #[test]
