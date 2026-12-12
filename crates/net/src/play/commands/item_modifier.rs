@@ -403,6 +403,10 @@ fn apply_stack(
                 depth + 1,
             );
         }
+        "toggle_tooltips" => apply_toggle_tooltips(&mut stack, modifier)?,
+        "set_firework_explosion" => apply_firework_explosion(&mut stack, modifier)?,
+        "set_custom_model_data" => apply_custom_model_data(&mut stack, modifier, scene)?,
+        "copy_name" => apply_copy_name(&mut stack, modifier, scene)?,
         "reference" => {
             let mut current = Some(stack);
             for name in reference_names(modifier)? {
@@ -585,6 +589,10 @@ fn validate(
                 validate(&loaded, ids, roots, depth + 1)?;
             }
         }
+        "toggle_tooltips" => check_toggle_tooltips(value)?,
+        "set_firework_explosion" => check_firework_explosion(value)?,
+        "set_custom_model_data" => check_custom_model_data(value)?,
+        "copy_name" => check_copy_name(value)?,
         other => return Err(ModifierError::Message(unknown_function(other))),
     }
     Ok(())
@@ -1466,6 +1474,373 @@ fn splice_explosions(
         other => Err(ModifierError::Message(format!(
             "unsupported list mode {other}"
         ))),
+    }
+}
+
+fn apply_toggle_tooltips(stack: &mut Stack, modifier: &Value) -> Result<(), ModifierError> {
+    let toggles = field(modifier, "toggles")?
+        .as_object()
+        .ok_or(ModifierError::Syntax)?;
+    let mut extra = extra_of(*stack);
+    let mut hidden = extra.hidden_components.clone();
+    for (key, shown) in toggles {
+        let shown = shown.as_bool().ok_or(ModifierError::Syntax)?;
+        let name = args::resource_name(key);
+        let Some(id) = components::component_type_id(&name) else {
+            return Err(ModifierError::Message(format!(
+                "unsupported component {key}"
+            )));
+        };
+        if shown {
+            hidden.retain(|have| *have != id);
+        } else if !hidden.contains(&id) {
+            hidden.push(id);
+        }
+    }
+    extra.hidden_components = components::hidden_component_ids(hidden);
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_toggle_tooltips(value: &Value) -> Result<(), ModifierError> {
+    let toggles = field(value, "toggles")?
+        .as_object()
+        .ok_or(ModifierError::Syntax)?;
+    for (key, shown) in toggles {
+        if !shown.is_boolean() {
+            return Err(ModifierError::Syntax);
+        }
+        let name = args::resource_name(key);
+        if components::component_type_id(&name).is_none() {
+            return Err(ModifierError::Message(format!(
+                "unsupported component {key}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn apply_firework_explosion(stack: &mut Stack, modifier: &Value) -> Result<(), ModifierError> {
+    let mut extra = extra_of(*stack);
+    let mut explosion = extra.explosion.clone().unwrap_or(components::Explosion {
+        shape: 0,
+        colors: Vec::new(),
+        fade: Vec::new(),
+        trail: false,
+        twinkle: false,
+    });
+    if let Some(shape) = modifier.get("shape") {
+        explosion.shape = firework_shape(shape.as_str().ok_or(ModifierError::Syntax)?)?;
+    }
+    if modifier.get("colors").is_some() {
+        explosion.colors = int_array(modifier.get("colors"))?;
+    }
+    if modifier.get("fade_colors").is_some() {
+        explosion.fade = int_array(modifier.get("fade_colors"))?;
+    }
+    if let Some(trail) = modifier.get("trail") {
+        explosion.trail = trail.as_bool().ok_or(ModifierError::Syntax)?;
+    }
+    if let Some(twinkle) = modifier.get("twinkle") {
+        explosion.twinkle = twinkle.as_bool().ok_or(ModifierError::Syntax)?;
+    }
+    extra.explosion = Some(explosion);
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_firework_explosion(value: &Value) -> Result<(), ModifierError> {
+    if let Some(shape) = value.get("shape") {
+        firework_shape(shape.as_str().ok_or(ModifierError::Syntax)?)?;
+    }
+    if value.get("colors").is_some() {
+        int_array(value.get("colors"))?;
+    }
+    if value.get("fade_colors").is_some() {
+        int_array(value.get("fade_colors"))?;
+    }
+    for key in ["trail", "twinkle"] {
+        if let Some(flag) = value.get(key)
+            && !flag.is_boolean()
+        {
+            return Err(ModifierError::Syntax);
+        }
+    }
+    Ok(())
+}
+
+fn firework_shape(shape: &str) -> Result<u8, ModifierError> {
+    match shape {
+        "small_ball" => Ok(0),
+        "large_ball" => Ok(1),
+        "star" => Ok(2),
+        "creeper" => Ok(3),
+        "burst" => Ok(4),
+        other => Err(ModifierError::Message(format!(
+            "unsupported firework shape {other}"
+        ))),
+    }
+}
+
+fn apply_custom_model_data(
+    stack: &mut Stack,
+    modifier: &Value,
+    scene: &mut Scene<'_>,
+) -> Result<(), ModifierError> {
+    let mut data =
+        extra_of(*stack)
+            .custom_model_data
+            .clone()
+            .unwrap_or(components::CustomModelData {
+                floats: Vec::new(),
+                flags: Vec::new(),
+                strings: Vec::new(),
+                colors: Vec::new(),
+            });
+    if let Some(spec) = modifier.get("floats") {
+        let values = model_floats(scene, spec)?;
+        data.floats = splice_model(data.floats, spec, values)?;
+    }
+    if let Some(spec) = modifier.get("flags") {
+        let values = model_bools(spec)?;
+        data.flags = splice_model(data.flags, spec, values)?;
+    }
+    if let Some(spec) = modifier.get("strings") {
+        let values = model_strings(spec)?;
+        data.strings = splice_model(data.strings, spec, values)?;
+    }
+    if let Some(spec) = modifier.get("colors") {
+        let values = model_colors(scene, spec)?;
+        data.colors = splice_model(data.colors, spec, values)?;
+    }
+    let mut extra = extra_of(*stack);
+    extra.custom_model_data = (!data.is_empty()).then_some(data);
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_custom_model_data(value: &Value) -> Result<(), ModifierError> {
+    if let Some(spec) = value.get("floats") {
+        for entry in model_values(spec)? {
+            loot_eval::check_number(entry).map_err(lift)?;
+        }
+        let _ = list_mode(spec)?;
+    }
+    if let Some(spec) = value.get("flags") {
+        for entry in model_values(spec)? {
+            if !entry.is_boolean() {
+                return Err(ModifierError::Syntax);
+            }
+        }
+        let _ = list_mode(spec)?;
+    }
+    if let Some(spec) = value.get("strings") {
+        for entry in model_values(spec)? {
+            if !entry.is_string() {
+                return Err(ModifierError::Syntax);
+            }
+        }
+        let _ = list_mode(spec)?;
+    }
+    if let Some(spec) = value.get("colors") {
+        for entry in model_values(spec)? {
+            loot_eval::check_number(entry).map_err(lift)?;
+        }
+        let _ = list_mode(spec)?;
+    }
+    Ok(())
+}
+
+fn model_values(spec: &Value) -> Result<&Vec<Value>, ModifierError> {
+    spec.get("values")
+        .and_then(Value::as_array)
+        .ok_or(ModifierError::Syntax)
+}
+
+fn model_floats(scene: &mut Scene<'_>, spec: &Value) -> Result<Vec<u32>, ModifierError> {
+    let mut out = Vec::new();
+    for entry in model_values(spec)? {
+        let value = loot_eval::number(scene, entry).map_err(lift)?;
+        if !value.is_finite() || value.abs() > f64::from(f32::MAX) {
+            return Err(ModifierError::Syntax);
+        }
+        out.push((value as f32).to_bits());
+    }
+    Ok(out)
+}
+
+fn model_bools(spec: &Value) -> Result<Vec<bool>, ModifierError> {
+    model_values(spec)?
+        .iter()
+        .map(|entry| entry.as_bool().ok_or(ModifierError::Syntax))
+        .collect()
+}
+
+fn model_strings(spec: &Value) -> Result<Vec<String>, ModifierError> {
+    model_values(spec)?
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .map(str::to_owned)
+                .ok_or(ModifierError::Syntax)
+        })
+        .collect()
+}
+
+fn model_colors(scene: &mut Scene<'_>, spec: &Value) -> Result<Vec<i32>, ModifierError> {
+    let mut out = Vec::new();
+    for entry in model_values(spec)? {
+        out.push(loot_eval::number(scene, entry).map_err(lift)?.floor() as i32);
+    }
+    Ok(out)
+}
+
+enum ModelList {
+    ReplaceAll,
+    Append,
+    Insert(usize),
+    ReplaceSection { offset: usize, size: usize },
+}
+
+fn list_mode(spec: &Value) -> Result<ModelList, ModifierError> {
+    let spec = spec.as_object().ok_or(ModifierError::Syntax)?;
+    let mode = spec.get("mode");
+    let (name, offset, size) = match mode {
+        None => ("replace_all", 0i64, None),
+        Some(Value::String(name)) => (
+            name.as_str(),
+            spec.get("offset").and_then(Value::as_i64).unwrap_or(0),
+            spec.get("size").and_then(Value::as_i64),
+        ),
+        Some(Value::Object(map)) => {
+            let name = map
+                .get("type")
+                .and_then(Value::as_str)
+                .ok_or(ModifierError::Syntax)?;
+            (
+                name,
+                map.get("offset").and_then(Value::as_i64).unwrap_or(0),
+                map.get("size").and_then(Value::as_i64),
+            )
+        }
+        Some(_) => return Err(ModifierError::Syntax),
+    };
+    let name = bare(name);
+    if offset < 0 {
+        return Err(ModifierError::Syntax);
+    }
+    let offset = offset as usize;
+    match name {
+        "replace_all" => Ok(ModelList::ReplaceAll),
+        "append" => Ok(ModelList::Append),
+        "insert" => Ok(ModelList::Insert(offset)),
+        "replace_section" => {
+            let Some(size) = size.filter(|n| *n >= 0) else {
+                return Err(ModifierError::Syntax);
+            };
+            Ok(ModelList::ReplaceSection {
+                offset,
+                size: size as usize,
+            })
+        }
+        other => Err(ModifierError::Message(format!(
+            "unsupported list mode {other}"
+        ))),
+    }
+}
+
+fn splice_model<T>(
+    existing: Vec<T>,
+    spec: &Value,
+    incoming: Vec<T>,
+) -> Result<Vec<T>, ModifierError> {
+    let mode = list_mode(spec)?;
+    let next = match mode {
+        ModelList::ReplaceAll => incoming,
+        ModelList::Append => {
+            let mut list = existing;
+            list.extend(incoming);
+            list
+        }
+        ModelList::Insert(offset) => {
+            if offset > existing.len() {
+                return Err(ModifierError::Message(
+                    "list offset is out of bounds".into(),
+                ));
+            }
+            let mut list = existing;
+            for (index, value) in incoming.into_iter().enumerate() {
+                list.insert(offset + index, value);
+            }
+            list
+        }
+        ModelList::ReplaceSection { offset, size } => {
+            if offset > existing.len() || offset + size > existing.len() {
+                return Err(ModifierError::Message(
+                    "list offset is out of bounds".into(),
+                ));
+            }
+            let mut list = existing;
+            list.splice(offset..offset + size, incoming);
+            list
+        }
+    };
+    if next.len() > components::CustomModelData::MAX {
+        return Err(ModifierError::Message(
+            "custom model data list is too long".into(),
+        ));
+    }
+    Ok(next)
+}
+
+fn apply_copy_name(
+    stack: &mut Stack,
+    modifier: &Value,
+    scene: &Scene<'_>,
+) -> Result<(), ModifierError> {
+    let source = copy_source(modifier)?;
+    if source != "block_entity" || !scene.block_entity_param {
+        return Ok(());
+    }
+    let Some(nbt) = scene.block_nbt.as_ref() else {
+        return Ok(());
+    };
+    let name = nbt
+        .get("custom_name")
+        .or_else(|| nbt.get("CustomName"))
+        .map(|tag| tag_to_json(tag).to_string());
+    let mut extra = extra_of(*stack);
+    extra.custom_name = name;
+    stack.extra = components::intern(extra);
+    Ok(())
+}
+
+fn check_copy_name(value: &Value) -> Result<(), ModifierError> {
+    copy_source(value).map(|_| ())
+}
+
+fn copy_source(value: &Value) -> Result<String, ModifierError> {
+    let source = field(value, "source")?
+        .as_str()
+        .ok_or(ModifierError::Syntax)?;
+    let source = args::resource_name(source);
+    let source = bare(&source).to_owned();
+    if matches!(
+        source.as_str(),
+        "block_entity"
+            | "this"
+            | "attacker"
+            | "direct_attacker"
+            | "attacking_player"
+            | "target_entity"
+            | "interacting_entity"
+    ) {
+        Ok(source)
+    } else {
+        Err(ModifierError::Message(format!(
+            "unsupported name source {source}"
+        )))
     }
 }
 
@@ -2604,6 +2979,151 @@ mod tests {
         assert_eq!(next.count, 3);
         let extra = components::get(next.extra);
         assert!(extra.custom_name.as_deref().unwrap().contains("Ada"));
+    }
+
+    #[test]
+    fn loot_fn_toggle_hides_and_shows_a_component() {
+        components::install_component_types(&HashMap::from([
+            ("minecraft:enchantments".into(), 12),
+            ("minecraft:lore".into(), 3),
+        ]));
+        let hidden = run(
+            Some(Stack::new(1, 1)),
+            json!({
+                "type": "minecraft:toggle_tooltips",
+                "toggles": {"minecraft:enchantments": false, "lore": false}
+            }),
+        )
+        .unwrap();
+        assert_eq!(components::get(hidden.extra).hidden_components, vec![3, 12]);
+        let shown = run(
+            Some(hidden),
+            json!({
+                "type": "minecraft:toggle_tooltips",
+                "toggles": {"minecraft:lore": true}
+            }),
+        )
+        .unwrap();
+        assert_eq!(components::get(shown.extra).hidden_components, vec![12]);
+    }
+
+    #[test]
+    fn loot_fn_firework_explosion_keeps_unspecified_fields() {
+        let star = run(
+            Some(Stack::new(1, 1)),
+            json!({
+                "type": "minecraft:set_firework_explosion",
+                "shape": "star",
+                "colors": [255],
+                "trail": true
+            }),
+        )
+        .unwrap();
+        let explosion = components::get(star.extra).explosion.clone().unwrap();
+        assert_eq!(explosion.shape, 2);
+        assert_eq!(explosion.colors, vec![255]);
+        assert!(explosion.fade.is_empty());
+        assert!(explosion.trail);
+        assert!(!explosion.twinkle);
+        let faded = run(
+            Some(star),
+            json!({"type": "minecraft:set_firework_explosion", "fade_colors": [7]}),
+        )
+        .unwrap();
+        let explosion = components::get(faded.extra).explosion.clone().unwrap();
+        assert_eq!(explosion.shape, 2);
+        assert_eq!(explosion.fade, vec![7]);
+        assert!(explosion.trail);
+    }
+
+    #[test]
+    fn loot_fn_custom_model_data_appends_and_rejects_a_far_offset() {
+        let first = run(
+            Some(Stack::new(1, 1)),
+            json!({
+                "type": "minecraft:set_custom_model_data",
+                "floats": {"values": [1.5]},
+                "flags": {"values": [true]}
+            }),
+        )
+        .unwrap();
+        let data = components::get(first.extra)
+            .custom_model_data
+            .clone()
+            .unwrap();
+        assert_eq!(data.floats, vec![1.5f32.to_bits()]);
+        assert_eq!(data.flags, vec![true]);
+        let next = run(
+            Some(first),
+            json!({
+                "type": "minecraft:set_custom_model_data",
+                "floats": {"values": [2.0], "mode": "append"}
+            }),
+        )
+        .unwrap();
+        let data = components::get(next.extra)
+            .custom_model_data
+            .clone()
+            .unwrap();
+        assert_eq!(data.floats, vec![1.5f32.to_bits(), 2.0f32.to_bits()]);
+        let mut scene = Scene::bare();
+        let error = apply(
+            Some(next),
+            &json!({
+                "type": "minecraft:set_custom_model_data",
+                "strings": {"values": ["a"], "mode": {"type": "insert", "offset": 4}}
+            }),
+            &HashMap::new(),
+            &name,
+            &[],
+            &mut scene,
+        );
+        assert!(error.is_err());
+    }
+
+    #[test]
+    fn loot_fn_copy_name_reads_the_block_and_clears_a_nameless_one() {
+        use chunkwake_world::nbt::{Compound, Tag};
+        let mut nbt = Compound::new();
+        nbt.insert("CustomName".into(), Tag::String("Bin".into()));
+        let mut scene = Scene::bare();
+        scene.block_entity_param = true;
+        scene.block_nbt = Some(nbt);
+        let named = apply(
+            Some(Stack::new(1, 1)),
+            &json!({"type": "minecraft:copy_name", "source": "block_entity"}),
+            &HashMap::new(),
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            components::get(named.extra)
+                .custom_name
+                .as_deref()
+                .unwrap()
+                .contains("Bin")
+        );
+        scene.block_nbt = Some(Compound::new());
+        let cleared = apply(
+            Some(named),
+            &json!({"type": "minecraft:copy_name", "source": "block_entity"}),
+            &HashMap::new(),
+            &name,
+            &[],
+            &mut scene,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(components::get(cleared.extra).custom_name.is_none());
+        let kept = run(
+            Some(cleared),
+            json!({"type": "minecraft:copy_name", "source": "this"}),
+        )
+        .unwrap();
+        assert!(components::get(kept.extra).custom_name.is_none());
     }
 
     #[test]
