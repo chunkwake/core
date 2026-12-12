@@ -199,6 +199,9 @@ pub struct Extra {
     /// `minecraft:use_cooldown`: перезарядка этой стопки вместо описания.
     /// `None` — берётся описание.
     pub use_cooldown: Option<UseCooldown>,
+    /// `minecraft:death_protection`: эта стопка в руке спасает от смерти
+    /// вместо описания. Пустой список эффектов тоже спасает. `None` — описание.
+    pub death_protection: Option<Vec<ConsumeFx>>,
 }
 
 /// `minecraft:food`. Насыщение хранится битами `f32`: `Extra` сравнивается по битам.
@@ -356,6 +359,10 @@ pub static CONSUMABLE_COMPONENT: std::sync::atomic::AtomicI32 =
 
 /// ID `minecraft:use_cooldown` в реестре компонентов; -1 — неизвестен.
 pub static USE_COOLDOWN_COMPONENT: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(-1);
+
+/// ID `minecraft:death_protection` в реестре компонентов; -1 — неизвестен.
+pub static DEATH_PROTECTION_COMPONENT: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
 
 /// Протокольные id блоков (`minecraft:stone` → id) для прямого `HolderSet`.
@@ -619,6 +626,7 @@ impl Extra {
             && self.food.is_none()
             && self.consumable.is_none()
             && self.use_cooldown.is_none()
+            && self.death_protection.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {

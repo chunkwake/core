@@ -34720,7 +34720,95 @@ impl PlayPlan {
         ((-sin * dx + cos * dz) / len).clamp(-1.0, 1.0).acos()
     }
 
-    /// `checkTotemDeathProtection`: тотем из любой руки, здоровье 1, эффекты.
+    /// Эффекты `death_protection` этой стопки. Здоровье уже выставлено в 1.
+    async fn apply_totem_effects(
+        &self,
+        conn: &mut Connection,
+        me: &Online,
+        v: &mut Vitals,
+        effects: &[chunkwake_protocol::components::ConsumeFx],
+    ) -> Result<(), NetError> {
+        use chunkwake_protocol::components::ConsumeFx;
+        for effect in effects {
+            if effect.probability() < 1.0 && rand::random::<f32>() >= effect.probability() {
+                continue;
+            }
+            match effect.kind {
+                ConsumeFx::CLEAR => {
+                    let old: Vec<i32> = v.effects.iter().map(|e| e.id).collect();
+                    v.effects.clear();
+                    for id in old {
+                        conn.send(&chunkwake_protocol::inventory::remove_mob_effect(
+                            self.ids.remove_mob_effect,
+                            me.entity_id,
+                            id,
+                        ))
+                        .await?;
+                    }
+                }
+                ConsumeFx::APPLY => {
+                    for spec in &effect.apply {
+                        let status = survival::Effect::plain(
+                            spec.effect,
+                            spec.amplifier.clamp(0, 255) as u8,
+                            spec.duration,
+                        );
+                        let fresh = v.effect(status.id).is_none();
+                        if v.add_effect(status, false) {
+                            if fresh && self.effect_name(status.id) == Some("minecraft:absorption")
+                            {
+                                v.add_absorption(status.amplifier);
+                                self.send_absorption(conn, me, v).await?;
+                            }
+                            conn.send(&chunkwake_protocol::inventory::update_mob_effect(
+                                self.ids.update_mob_effect,
+                                me.entity_id,
+                                status.id,
+                                status.amplifier as i32,
+                                status.duration,
+                                status.flags(),
+                            ))
+                            .await?;
+                        }
+                    }
+                }
+                ConsumeFx::REMOVE => {
+                    for name in &effect.remove {
+                        let members: Vec<String> = if let Some(tag) = name.strip_prefix('#') {
+                            self.survival
+                                .effect_tags
+                                .get(tag)
+                                .map(|set| set.iter().cloned().collect())
+                                .unwrap_or_default()
+                        } else {
+                            vec![name.clone()]
+                        };
+                        for member in members {
+                            let Some(id) = self.survival.effects.get(&member).copied() else {
+                                continue;
+                            };
+                            self.revoke_effects(conn, me, v, Some(id), false).await?;
+                        }
+                    }
+                }
+                ConsumeFx::SOUND => {
+                    if let Some(sound) = effect.sound.as_deref() {
+                        self.player_sound(me.entry.uuid, sound, 1.0, 1.0);
+                    }
+                }
+                ConsumeFx::TELEPORT => {
+                    if self.chorus_teleport(me.entry.uuid, effect.diameter()) {
+                        v.clear_fall();
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// `checkTotemDeathProtection`: предмет в руке с защитой, здоровье 1, эффекты.
+    /// Компонент стопки заменяет описание предмета.
     async fn totem_save(
         &self,
         conn: &mut Connection,
@@ -34734,18 +34822,21 @@ impl PlayPlan {
             let Some(stack) = inv.slots[slot] else {
                 continue;
             };
-            let Some(info) = self
+            let stack_fx = chunkwake_protocol::components::get(stack.extra)
+                .death_protection
+                .clone();
+            let defined = self
                 .survival
                 .items
                 .get(stack.item as usize)
-                .and_then(|i| i.death_protection)
-            else {
+                .and_then(|i| i.death_protection);
+            if stack_fx.is_none() && defined.is_none() {
                 continue;
-            };
-            found = Some((slot, stack, info));
+            }
+            found = Some((slot, stack, stack_fx, defined));
             break;
         }
-        let Some((slot, stack, info)) = found else {
+        let Some((slot, stack, stack_fx, defined)) = found else {
             return Ok(false);
         };
         if stack.count > 1 {
@@ -34759,40 +34850,46 @@ impl PlayPlan {
         }
         self.send_slots(conn, inv, &[slot]).await?;
         self.advancement_used_totem(me.entry.uuid, self.item_name(stack.item));
-        if info.clear_all {
-            let old: Vec<i32> = v.effects.iter().map(|e| e.id).collect();
-            v.effects.clear();
-            for id in old {
-                conn.send(&chunkwake_protocol::inventory::remove_mob_effect(
-                    self.ids.remove_mob_effect,
-                    me.entity_id,
-                    id,
-                ))
-                .await?;
-            }
-        }
-        v.dead = false;
-        v.health = 1.0;
-        for e in info.effects {
-            let Some(&id) = self.survival.effects.get(e.id) else {
-                continue;
-            };
-            let effect = survival::Effect::plain(id, e.amplifier, e.duration);
-            let fresh = v.effect(effect.id).is_none();
-            if v.add_effect(effect, false) {
-                if fresh && self.effect_name(effect.id) == Some("minecraft:absorption") {
-                    v.add_absorption(effect.amplifier);
-                    self.send_absorption(conn, me, v).await?;
+        if let Some(effects) = stack_fx.as_deref() {
+            v.dead = false;
+            v.health = 1.0;
+            self.apply_totem_effects(conn, me, v, effects).await?;
+        } else if let Some(info) = defined {
+            if info.clear_all {
+                let old: Vec<i32> = v.effects.iter().map(|e| e.id).collect();
+                v.effects.clear();
+                for id in old {
+                    conn.send(&chunkwake_protocol::inventory::remove_mob_effect(
+                        self.ids.remove_mob_effect,
+                        me.entity_id,
+                        id,
+                    ))
+                    .await?;
                 }
-                conn.send(&chunkwake_protocol::inventory::update_mob_effect(
-                    self.ids.update_mob_effect,
-                    me.entity_id,
-                    id,
-                    effect.amplifier as i32,
-                    effect.duration,
-                    effect.flags(),
-                ))
-                .await?;
+            }
+            v.dead = false;
+            v.health = 1.0;
+            for e in info.effects {
+                let Some(&id) = self.survival.effects.get(e.id) else {
+                    continue;
+                };
+                let effect = survival::Effect::plain(id, e.amplifier, e.duration);
+                let fresh = v.effect(effect.id).is_none();
+                if v.add_effect(effect, false) {
+                    if fresh && self.effect_name(effect.id) == Some("minecraft:absorption") {
+                        v.add_absorption(effect.amplifier);
+                        self.send_absorption(conn, me, v).await?;
+                    }
+                    conn.send(&chunkwake_protocol::inventory::update_mob_effect(
+                        self.ids.update_mob_effect,
+                        me.entity_id,
+                        id,
+                        effect.amplifier as i32,
+                        effect.duration,
+                        effect.flags(),
+                    ))
+                    .await?;
+                }
             }
         }
         self.send_health(conn, v).await?;

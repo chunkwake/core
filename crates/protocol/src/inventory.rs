@@ -289,37 +289,109 @@ fn read_effect_set(r: &mut Reader<'_>) -> Result<Vec<String>> {
     Ok(names)
 }
 
+fn write_consume_fx(w: &mut Writer, effect: &crate::components::ConsumeFx) {
+    w.var_int(i32::from(effect.kind));
+    match effect.kind {
+        crate::components::ConsumeFx::APPLY => {
+            w.var_int(effect.apply.len() as i32);
+            for status in &effect.apply {
+                write_status(w, status);
+            }
+            w.f32(effect.probability());
+        }
+        crate::components::ConsumeFx::REMOVE => write_effect_set(w, &effect.remove),
+        crate::components::ConsumeFx::CLEAR => {}
+        crate::components::ConsumeFx::TELEPORT => {
+            w.f32(effect.diameter()).bool(effect.directional);
+        }
+        crate::components::ConsumeFx::SOUND => {
+            write_sound_holder(
+                w,
+                effect
+                    .sound
+                    .as_deref()
+                    .unwrap_or(crate::components::Consumable::DEFAULT_SOUND),
+            );
+        }
+        _ => {}
+    }
+}
+
+fn read_consume_fx(r: &mut Reader<'_>) -> Result<crate::components::ConsumeFx> {
+    let kind = r.var_int()?;
+    if !(0..=4).contains(&kind) {
+        return Err(crate::ProtocolError::BadLength(kind));
+    }
+    let kind = kind as u8;
+    let mut effect = crate::components::ConsumeFx {
+        kind,
+        probability_bits: 1.0f32.to_bits(),
+        apply: Vec::new(),
+        remove: Vec::new(),
+        sound: None,
+        diameter_bits: 16.0f32.to_bits(),
+        directional: true,
+    };
+    match kind {
+        crate::components::ConsumeFx::APPLY => {
+            let n = r.var_int()?;
+            if !(0..=256).contains(&n) {
+                return Err(crate::ProtocolError::BadLength(n));
+            }
+            for _ in 0..n {
+                effect.apply.push(read_status(r, 0)?);
+            }
+            let probability = r.f32()?;
+            if !probability.is_finite() {
+                return Err(crate::ProtocolError::BadLength(0));
+            }
+            effect.probability_bits = probability.to_bits();
+        }
+        crate::components::ConsumeFx::REMOVE => effect.remove = read_effect_set(r)?,
+        crate::components::ConsumeFx::CLEAR => {}
+        crate::components::ConsumeFx::TELEPORT => {
+            let diameter = r.f32()?;
+            if !diameter.is_finite() || diameter <= 0.0 {
+                return Err(crate::ProtocolError::BadLength(0));
+            }
+            effect.diameter_bits = diameter.to_bits();
+            effect.directional = r.bool()?;
+        }
+        crate::components::ConsumeFx::SOUND => {
+            let name = read_sound_holder(r)?;
+            effect.sound = (name != crate::components::Consumable::DEFAULT_SOUND).then_some(name);
+        }
+        _ => {}
+    }
+    Ok(effect)
+}
+
 fn write_consumable(w: &mut Writer, item: &crate::components::Consumable) {
     w.f32(item.seconds()).var_int(i32::from(item.animation));
     write_sound_holder(w, item.sound_name());
     w.bool(item.particles).var_int(item.effects.len() as i32);
     for effect in &item.effects {
-        w.var_int(i32::from(effect.kind));
-        match effect.kind {
-            crate::components::ConsumeFx::APPLY => {
-                w.var_int(effect.apply.len() as i32);
-                for status in &effect.apply {
-                    write_status(w, status);
-                }
-                w.f32(effect.probability());
-            }
-            crate::components::ConsumeFx::REMOVE => write_effect_set(w, &effect.remove),
-            crate::components::ConsumeFx::CLEAR => {}
-            crate::components::ConsumeFx::TELEPORT => {
-                w.f32(effect.diameter()).bool(effect.directional);
-            }
-            crate::components::ConsumeFx::SOUND => {
-                write_sound_holder(
-                    w,
-                    effect
-                        .sound
-                        .as_deref()
-                        .unwrap_or(crate::components::Consumable::DEFAULT_SOUND),
-                );
-            }
-            _ => {}
-        }
+        write_consume_fx(w, effect);
     }
+}
+
+fn write_death_protection(w: &mut Writer, effects: &[crate::components::ConsumeFx]) {
+    w.var_int(effects.len() as i32);
+    for effect in effects {
+        write_consume_fx(w, effect);
+    }
+}
+
+fn read_death_protection(r: &mut Reader<'_>) -> Result<Vec<crate::components::ConsumeFx>> {
+    let count = r.var_int()?;
+    if !(0..=256).contains(&count) {
+        return Err(crate::ProtocolError::BadLength(count));
+    }
+    let mut effects = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        effects.push(read_consume_fx(r)?);
+    }
+    Ok(effects)
 }
 
 fn read_consumable(r: &mut Reader<'_>) -> Result<crate::components::Consumable> {
@@ -339,53 +411,7 @@ fn read_consumable(r: &mut Reader<'_>) -> Result<crate::components::Consumable> 
     }
     let mut effects = Vec::with_capacity(count as usize);
     for _ in 0..count {
-        let kind = r.var_int()?;
-        if !(0..=4).contains(&kind) {
-            return Err(crate::ProtocolError::BadLength(kind));
-        }
-        let kind = kind as u8;
-        let mut effect = crate::components::ConsumeFx {
-            kind,
-            probability_bits: 1.0f32.to_bits(),
-            apply: Vec::new(),
-            remove: Vec::new(),
-            sound: None,
-            diameter_bits: 16.0f32.to_bits(),
-            directional: true,
-        };
-        match kind {
-            crate::components::ConsumeFx::APPLY => {
-                let n = r.var_int()?;
-                if !(0..=256).contains(&n) {
-                    return Err(crate::ProtocolError::BadLength(n));
-                }
-                for _ in 0..n {
-                    effect.apply.push(read_status(r, 0)?);
-                }
-                let probability = r.f32()?;
-                if !probability.is_finite() {
-                    return Err(crate::ProtocolError::BadLength(0));
-                }
-                effect.probability_bits = probability.to_bits();
-            }
-            crate::components::ConsumeFx::REMOVE => effect.remove = read_effect_set(r)?,
-            crate::components::ConsumeFx::CLEAR => {}
-            crate::components::ConsumeFx::TELEPORT => {
-                let diameter = r.f32()?;
-                if !diameter.is_finite() || diameter <= 0.0 {
-                    return Err(crate::ProtocolError::BadLength(0));
-                }
-                effect.diameter_bits = diameter.to_bits();
-                effect.directional = r.bool()?;
-            }
-            crate::components::ConsumeFx::SOUND => {
-                let name = read_sound_holder(r)?;
-                effect.sound =
-                    (name != crate::components::Consumable::DEFAULT_SOUND).then_some(name);
-            }
-            _ => {}
-        }
-        effects.push(effect);
+        effects.push(read_consume_fx(r)?);
     }
     Ok(crate::components::Consumable {
         seconds_bits: seconds.to_bits(),
@@ -834,6 +860,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.food.is_some() && id_of(&crate::components::FOOD_COMPONENT) >= 0,
         e.consumable.is_some() && id_of(&crate::components::CONSUMABLE_COMPONENT) >= 0,
         e.use_cooldown.is_some() && id_of(&crate::components::USE_COOLDOWN_COMPONENT) >= 0,
+        e.death_protection.is_some() && id_of(&crate::components::DEATH_PROTECTION_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -1035,6 +1062,10 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     if let (true, Some(cool)) = (parts[48], e.use_cooldown.as_ref()) {
         w.var_int(id_of(&crate::components::USE_COOLDOWN_COMPONENT));
         write_use_cooldown(w, cool);
+    }
+    if let (true, Some(effects)) = (parts[49], e.death_protection.as_ref()) {
+        w.var_int(id_of(&crate::components::DEATH_PROTECTION_COMPONENT));
+        write_death_protection(w, effects);
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
@@ -1800,6 +1831,10 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             && t == id_of(&crate::components::USE_COOLDOWN_COMPONENT)
         {
             e.use_cooldown = Some(read_use_cooldown(r)?);
+        } else if id_of(&crate::components::DEATH_PROTECTION_COMPONENT) >= 0
+            && t == id_of(&crate::components::DEATH_PROTECTION_COMPONENT)
+        {
+            e.death_protection = Some(read_death_protection(r)?);
         } else if t == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
@@ -2252,6 +2287,10 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
         } else if kind == id_of(&crate::components::USE_COOLDOWN_COMPONENT) {
             if let Ok(cool) = read_use_cooldown(&mut body) {
                 e.use_cooldown = Some(cool);
+            }
+        } else if kind == id_of(&crate::components::DEATH_PROTECTION_COMPONENT) {
+            if let Ok(effects) = read_death_protection(&mut body) {
+                e.death_protection = Some(effects);
             }
         } else if kind == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             if let Ok(cmd) = read_custom_model_data(&mut body) {
@@ -3046,6 +3085,63 @@ mod tests {
         let mut w = Writer::new();
         write_stack(&mut w, Some(stack));
         assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+    }
+
+    #[test]
+    fn death_protection_roundtrip() {
+        use std::sync::atomic::Ordering;
+        crate::components::DEATH_PROTECTION_COMPONENT.store(49, Ordering::Relaxed);
+        crate::components::set_effects(vec!["minecraft:regeneration".into()]);
+        let effects = vec![
+            crate::components::ConsumeFx {
+                kind: crate::components::ConsumeFx::CLEAR,
+                probability_bits: 1.0f32.to_bits(),
+                apply: Vec::new(),
+                remove: Vec::new(),
+                sound: None,
+                diameter_bits: 16.0f32.to_bits(),
+                directional: true,
+            },
+            crate::components::ConsumeFx {
+                kind: crate::components::ConsumeFx::APPLY,
+                probability_bits: 1.0f32.to_bits(),
+                apply: vec![crate::components::PotionEffect {
+                    effect: 0,
+                    amplifier: 1,
+                    duration: 900,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                }],
+                remove: Vec::new(),
+                sound: None,
+                diameter_bits: 16.0f32.to_bits(),
+                directional: true,
+            },
+        ];
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                death_protection: Some(effects),
+                ..Default::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+        let empty = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                death_protection: Some(Vec::new()),
+                ..Default::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let mut bare = Writer::new();
+        write_stack(&mut bare, Some(empty));
+        assert_eq!(
+            read_stack(&mut Reader::new(&bare.buf)).unwrap(),
+            Some(empty)
+        );
     }
 
     #[test]

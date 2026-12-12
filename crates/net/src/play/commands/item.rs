@@ -631,6 +631,13 @@ fn apply_one(
             extra.use_cooldown = Some(cool);
             true
         }
+        "death_protection" => {
+            let Some(effects) = crate::stack_nbt::death_protection_from_tag(&value) else {
+                return false;
+            };
+            extra.death_protection = Some(effects);
+            true
+        }
         "can_place_on" | "can_break" => {
             let Some(pred) = crate::stack_nbt::adventure_from_tag(&value) else {
                 return false;

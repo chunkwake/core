@@ -395,6 +395,12 @@ pub fn named_nbt(
         }
         comps.insert("minecraft:use_cooldown".into(), Tag::Compound(map));
     }
+    if let Some(effects) = &e.death_protection {
+        comps.insert(
+            "minecraft:death_protection".into(),
+            death_protection_tag(effects),
+        );
+    }
     if !e.container.is_empty() {
         let list = e
             .container
@@ -846,6 +852,11 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
         {
             e.use_cooldown = Some(cool);
         }
+        if let Some(tag) = m.get("minecraft:death_protection")
+            && let Some(effects) = death_protection_from_tag(tag)
+        {
+            e.death_protection = Some(effects);
+        }
         if let Some(list) = m.get("minecraft:container").and_then(Tag::as_list) {
             for entry in list.iter().take(256) {
                 let Some(slot) = entry.as_compound() else {
@@ -1286,6 +1297,24 @@ fn consume_effect_tag(effect: &components::ConsumeFx) -> Tag {
     Tag::Compound(map)
 }
 
+/// `minecraft:death_protection`. Нет `death_effects` — пустой список, он тоже спасает.
+pub(crate) fn death_protection_from_tag(tag: &Tag) -> Option<Vec<components::ConsumeFx>> {
+    let map = tag.as_compound()?;
+    let Some(list) = map.get("death_effects") else {
+        return Some(Vec::new());
+    };
+    let mut effects = Vec::new();
+    for entry in list.as_list()? {
+        effects.push(consume_effect_from_tag(entry)?);
+    }
+    Some(effects)
+}
+
+fn death_protection_tag(effects: &[components::ConsumeFx]) -> Tag {
+    let list = effects.iter().map(consume_effect_tag).collect();
+    Tag::Compound(Compound::from([("death_effects".into(), Tag::List(list))]))
+}
+
 /// `minecraft:use_cooldown`. Без положительных `seconds` — `None`.
 pub(crate) fn use_cooldown_from_tag(tag: &Tag) -> Option<components::UseCooldown> {
     let map = tag.as_compound()?;
@@ -1352,36 +1381,95 @@ pub(crate) fn consumable_from_tag(tag: &Tag) -> Option<components::Consumable> {
     })
 }
 
-fn consumable_line(item: &components::Consumable) -> Value {
-    let effects = item
-        .effects
+fn consume_fx_line(effect: &components::ConsumeFx) -> Value {
+    let apply = effect
+        .apply
         .iter()
-        .map(|effect| {
-            let apply = effect
-                .apply
-                .iter()
-                .map(|status| {
-                    serde_json::json!({
-                        "effect": status.effect,
-                        "amplifier": status.amplifier,
-                        "duration": status.duration,
-                        "ambient": status.ambient,
-                        "show_particles": status.show_particles,
-                        "show_icon": status.show_icon,
-                    })
-                })
-                .collect::<Vec<_>>();
+        .map(|status| {
             serde_json::json!({
-                "kind": effect.kind,
-                "probability_bits": effect.probability_bits,
-                "apply": apply,
-                "remove": effect.remove,
-                "sound": effect.sound,
-                "diameter_bits": effect.diameter_bits,
-                "directional": effect.directional,
+                "effect": status.effect,
+                "amplifier": status.amplifier,
+                "duration": status.duration,
+                "ambient": status.ambient,
+                "show_particles": status.show_particles,
+                "show_icon": status.show_icon,
             })
         })
         .collect::<Vec<_>>();
+    serde_json::json!({
+        "kind": effect.kind,
+        "probability_bits": effect.probability_bits,
+        "apply": apply,
+        "remove": effect.remove,
+        "sound": effect.sound,
+        "diameter_bits": effect.diameter_bits,
+        "directional": effect.directional,
+    })
+}
+
+fn consume_fx_from_line(entry: &Value) -> Option<components::ConsumeFx> {
+    Some(components::ConsumeFx {
+        kind: entry.get("kind").and_then(Value::as_u64)? as u8,
+        probability_bits: entry
+            .get("probability_bits")
+            .and_then(Value::as_u64)
+            .unwrap_or(1.0f32.to_bits() as u64) as u32,
+        apply: entry
+            .get("apply")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|status| {
+                        Some(components::PotionEffect {
+                            effect: status.get("effect").and_then(Value::as_i64)? as i32,
+                            amplifier: status.get("amplifier").and_then(Value::as_i64).unwrap_or(0)
+                                as i32,
+                            duration: status.get("duration").and_then(Value::as_i64).unwrap_or(0)
+                                as i32,
+                            ambient: status
+                                .get("ambient")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            show_particles: status
+                                .get("show_particles")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true),
+                            show_icon: status
+                                .get("show_icon")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        remove: entry
+            .get("remove")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        sound: entry
+            .get("sound")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        diameter_bits: entry
+            .get("diameter_bits")
+            .and_then(Value::as_u64)
+            .unwrap_or(16.0f32.to_bits() as u64) as u32,
+        directional: entry
+            .get("directional")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    })
+}
+
+fn consumable_line(item: &components::Consumable) -> Value {
+    let effects = item.effects.iter().map(consume_fx_line).collect::<Vec<_>>();
     serde_json::json!({
         "seconds_bits": item.seconds_bits,
         "animation": item.animation,
@@ -1408,70 +1496,7 @@ fn consumable_from_line(value: &Value) -> Option<components::Consumable> {
     let mut effects = Vec::new();
     if let Some(list) = value.get("effects").and_then(Value::as_array) {
         for entry in list {
-            effects.push(components::ConsumeFx {
-                kind: entry.get("kind").and_then(Value::as_u64)? as u8,
-                probability_bits: entry
-                    .get("probability_bits")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1.0f32.to_bits() as u64) as u32,
-                apply: entry
-                    .get("apply")
-                    .and_then(Value::as_array)
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(|status| {
-                                Some(components::PotionEffect {
-                                    effect: status.get("effect").and_then(Value::as_i64)? as i32,
-                                    amplifier: status
-                                        .get("amplifier")
-                                        .and_then(Value::as_i64)
-                                        .unwrap_or(0)
-                                        as i32,
-                                    duration: status
-                                        .get("duration")
-                                        .and_then(Value::as_i64)
-                                        .unwrap_or(0)
-                                        as i32,
-                                    ambient: status
-                                        .get("ambient")
-                                        .and_then(Value::as_bool)
-                                        .unwrap_or(false),
-                                    show_particles: status
-                                        .get("show_particles")
-                                        .and_then(Value::as_bool)
-                                        .unwrap_or(true),
-                                    show_icon: status
-                                        .get("show_icon")
-                                        .and_then(Value::as_bool)
-                                        .unwrap_or(true),
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                remove: entry
-                    .get("remove")
-                    .and_then(Value::as_array)
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                sound: entry
-                    .get("sound")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                diameter_bits: entry
-                    .get("diameter_bits")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(16.0f32.to_bits() as u64) as u32,
-                directional: entry
-                    .get("directional")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-            });
+            effects.push(consume_fx_from_line(entry)?);
         }
     }
     Some(components::Consumable {
@@ -1829,6 +1854,12 @@ pub fn to_line(s: Stack, name: &str) -> String {
                 "seconds_bits": cool.seconds_bits,
                 "group": cool.group,
             }),
+        );
+    }
+    if let Some(effects) = &e.death_protection {
+        j.insert(
+            "death_protection".into(),
+            Value::Array(effects.iter().map(consume_fx_line).collect()),
         );
     }
     if let Some(sides) = e.pot_decorations {
@@ -2226,6 +2257,21 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
                         .and_then(Value::as_str)
                         .map(str::to_owned),
                 });
+            }
+        }
+        if let Some(Value::Array(list)) = j.get("death_protection") {
+            let mut effects = Vec::new();
+            let mut ok = true;
+            for entry in list {
+                if let Some(effect) = consume_fx_from_line(entry) {
+                    effects.push(effect);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                e.death_protection = Some(effects);
             }
         }
         if let Some(Value::Array(list)) = j.get("pot_decorations")
@@ -3885,6 +3931,53 @@ mod tests {
     }
 
     #[test]
+    fn death_protection_round_trips() {
+        components::set_effects(vec!["minecraft:regeneration".into()]);
+        let names = |id: i32| (id == 1).then(|| "minecraft:stick".to_owned());
+        let ids = |name: &str| (name == "minecraft:stick").then_some(1);
+        let effects = vec![
+            components::ConsumeFx {
+                kind: components::ConsumeFx::CLEAR,
+                probability_bits: 1.0f32.to_bits(),
+                apply: Vec::new(),
+                remove: Vec::new(),
+                sound: None,
+                diameter_bits: 16.0f32.to_bits(),
+                directional: true,
+            },
+            components::ConsumeFx {
+                kind: components::ConsumeFx::APPLY,
+                probability_bits: 1.0f32.to_bits(),
+                apply: vec![components::PotionEffect {
+                    effect: 0,
+                    amplifier: 1,
+                    duration: 900,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                }],
+                remove: Vec::new(),
+                sound: None,
+                diameter_bits: 16.0f32.to_bits(),
+                directional: true,
+            },
+        ];
+        let stack = Stack {
+            extra: components::intern(Extra {
+                death_protection: Some(effects),
+                ..Extra::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let nbt = named_nbt(stack, "minecraft:stick", &names).unwrap();
+        assert_eq!(from_nbt(&nbt, ids), Some(stack));
+        let line = to_line(stack, "minecraft:stick");
+        assert_eq!(from_line(&line, ids).unwrap(), stack);
+        let bare = death_protection_from_tag(&Tag::Compound(Compound::new())).unwrap();
+        assert!(bare.is_empty());
+    }
+
+    #[test]
     fn use_cooldown_round_trips() {
         let names = |id: i32| (id == 1).then(|| "minecraft:chorus_fruit".to_owned());
         let ids = |name: &str| (name == "minecraft:chorus_fruit").then_some(1);
@@ -4066,6 +4159,7 @@ mod tests {
             food: None,
             consumable: None,
             use_cooldown: None,
+            death_protection: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([
