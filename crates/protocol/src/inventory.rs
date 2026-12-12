@@ -182,6 +182,34 @@ fn read_food(r: &mut Reader) -> Result<crate::components::FoodStats> {
     })
 }
 
+fn write_use_cooldown(w: &mut Writer, cool: &crate::components::UseCooldown) {
+    w.f32(cool.seconds());
+    match cool.group.as_deref() {
+        Some(group) => {
+            w.bool(true).string(group);
+        }
+        None => {
+            w.bool(false);
+        }
+    }
+}
+
+fn read_use_cooldown(r: &mut Reader<'_>) -> Result<crate::components::UseCooldown> {
+    let seconds = r.f32()?;
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return Err(crate::ProtocolError::BadLength(0));
+    }
+    let group = if r.bool()? {
+        Some(r.string(32_767)?.to_owned())
+    } else {
+        None
+    };
+    Ok(crate::components::UseCooldown {
+        seconds_bits: seconds.to_bits(),
+        group,
+    })
+}
+
 fn write_sound_holder(w: &mut Writer, name: &str) {
     if let Some(id) = crate::components::sound_id(name) {
         w.var_int(id + 1);
@@ -805,6 +833,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.use_remainder.is_some() && id_of(&crate::components::USE_REMAINDER_COMPONENT) >= 0,
         e.food.is_some() && id_of(&crate::components::FOOD_COMPONENT) >= 0,
         e.consumable.is_some() && id_of(&crate::components::CONSUMABLE_COMPONENT) >= 0,
+        e.use_cooldown.is_some() && id_of(&crate::components::USE_COOLDOWN_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -1002,6 +1031,10 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     if let (true, Some(item)) = (parts[47], e.consumable.as_ref()) {
         w.var_int(id_of(&crate::components::CONSUMABLE_COMPONENT));
         write_consumable(w, item);
+    }
+    if let (true, Some(cool)) = (parts[48], e.use_cooldown.as_ref()) {
+        w.var_int(id_of(&crate::components::USE_COOLDOWN_COMPONENT));
+        write_use_cooldown(w, cool);
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
@@ -1763,6 +1796,10 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             && t == id_of(&crate::components::CONSUMABLE_COMPONENT)
         {
             e.consumable = Some(read_consumable(r)?);
+        } else if id_of(&crate::components::USE_COOLDOWN_COMPONENT) >= 0
+            && t == id_of(&crate::components::USE_COOLDOWN_COMPONENT)
+        {
+            e.use_cooldown = Some(read_use_cooldown(r)?);
         } else if t == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
@@ -2211,6 +2248,10 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
         } else if kind == id_of(&crate::components::CONSUMABLE_COMPONENT) {
             if let Ok(item) = read_consumable(&mut body) {
                 e.consumable = Some(item);
+            }
+        } else if kind == id_of(&crate::components::USE_COOLDOWN_COMPONENT) {
+            if let Ok(cool) = read_use_cooldown(&mut body) {
+                e.use_cooldown = Some(cool);
             }
         } else if kind == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             if let Ok(cmd) = read_custom_model_data(&mut body) {
@@ -3001,6 +3042,25 @@ mod tests {
                 ..Default::default()
             }),
             ..Stack::new(10, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        assert_eq!(read_stack(&mut Reader::new(&w.buf)).unwrap(), Some(stack));
+    }
+
+    #[test]
+    fn use_cooldown_roundtrip() {
+        use std::sync::atomic::Ordering;
+        crate::components::USE_COOLDOWN_COMPONENT.store(48, Ordering::Relaxed);
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                use_cooldown: Some(crate::components::UseCooldown {
+                    seconds_bits: 1.0f32.to_bits(),
+                    group: Some("minecraft:chorus_fruit".into()),
+                }),
+                ..Default::default()
+            }),
+            ..Stack::new(1, 1)
         };
         let mut w = Writer::new();
         write_stack(&mut w, Some(stack));

@@ -1241,6 +1241,7 @@ fn survival_data(
         c::USE_REMAINDER_COMPONENT.store(component("minecraft:use_remainder")?, order);
         c::FOOD_COMPONENT.store(component("minecraft:food")?, order);
         c::CONSUMABLE_COMPONENT.store(component("minecraft:consumable")?, order);
+        c::USE_COOLDOWN_COMPONENT.store(component("minecraft:use_cooldown")?, order);
         c::MAP_ID_COMPONENT.store(component("minecraft:map_id")?, order);
         c::MAP_POST_PROCESSING_COMPONENT.store(component("minecraft:map_post_processing")?, order);
         c::ITEM_NAME_COMPONENT.store(component("minecraft:item_name")?, order);

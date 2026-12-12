@@ -624,6 +624,13 @@ fn apply_one(
             extra.consumable = Some(item);
             true
         }
+        "use_cooldown" => {
+            let Some(cool) = crate::stack_nbt::use_cooldown_from_tag(&value) else {
+                return false;
+            };
+            extra.use_cooldown = Some(cool);
+            true
+        }
         "can_place_on" | "can_break" => {
             let Some(pred) = crate::stack_nbt::adventure_from_tag(&value) else {
                 return false;

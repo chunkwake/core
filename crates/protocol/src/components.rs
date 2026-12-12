@@ -196,6 +196,9 @@ pub struct Extra {
     /// `minecraft:consumable`: время, анимация и эффекты этой стопки
     /// вместо описания. `None` — берётся описание.
     pub consumable: Option<Consumable>,
+    /// `minecraft:use_cooldown`: перезарядка этой стопки вместо описания.
+    /// `None` — берётся описание.
+    pub use_cooldown: Option<UseCooldown>,
 }
 
 /// `minecraft:food`. Насыщение хранится битами `f32`: `Extra` сравнивается по битам.
@@ -275,6 +278,25 @@ impl ConsumeFx {
     }
 }
 
+/// `minecraft:use_cooldown`. Секунды — биты `f32`. Группа `None` — id предмета.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct UseCooldown {
+    pub seconds_bits: u32,
+    pub group: Option<String>,
+}
+
+impl UseCooldown {
+    pub fn seconds(&self) -> f32 {
+        f32::from_bits(self.seconds_bits)
+    }
+
+    /// `UseCooldown.ticks`: `(секунды * 20)` к нулю. Ноль — перезарядки нет.
+    pub fn ticks(&self) -> Option<i32> {
+        let ticks = (self.seconds() * 20.0) as i32;
+        (ticks > 0).then_some(ticks)
+    }
+}
+
 /// Свойство профиля (`textures` и подпись).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProfileProperty {
@@ -330,6 +352,10 @@ pub static FOOD_COMPONENT: std::sync::atomic::AtomicI32 = std::sync::atomic::Ato
 
 /// ID `minecraft:consumable` в реестре компонентов; -1 — неизвестен.
 pub static CONSUMABLE_COMPONENT: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(-1);
+
+/// ID `minecraft:use_cooldown` в реестре компонентов; -1 — неизвестен.
+pub static USE_COOLDOWN_COMPONENT: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
 
 /// Протокольные id блоков (`minecraft:stone` → id) для прямого `HolderSet`.
@@ -592,6 +618,7 @@ impl Extra {
             && self.use_remainder.is_none()
             && self.food.is_none()
             && self.consumable.is_none()
+            && self.use_cooldown.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {

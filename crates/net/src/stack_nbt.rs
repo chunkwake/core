@@ -387,6 +387,14 @@ pub fn named_nbt(
     if let Some(item) = &e.consumable {
         comps.insert("minecraft:consumable".into(), consumable_tag(item));
     }
+    if let Some(cool) = &e.use_cooldown {
+        let mut map = Compound::new();
+        map.insert("seconds".into(), Tag::Float(cool.seconds()));
+        if let Some(group) = &cool.group {
+            map.insert("cooldown_group".into(), Tag::String(group.clone()));
+        }
+        comps.insert("minecraft:use_cooldown".into(), Tag::Compound(map));
+    }
     if !e.container.is_empty() {
         let list = e
             .container
@@ -833,6 +841,11 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
         {
             e.consumable = Some(item);
         }
+        if let Some(tag) = m.get("minecraft:use_cooldown")
+            && let Some(cool) = use_cooldown_from_tag(tag)
+        {
+            e.use_cooldown = Some(cool);
+        }
         if let Some(list) = m.get("minecraft:container").and_then(Tag::as_list) {
             for entry in list.iter().take(256) {
                 let Some(slot) = entry.as_compound() else {
@@ -1271,6 +1284,29 @@ fn consume_effect_tag(effect: &components::ConsumeFx) -> Tag {
         _ => {}
     }
     Tag::Compound(map)
+}
+
+/// `minecraft:use_cooldown`. Без положительных `seconds` — `None`.
+pub(crate) fn use_cooldown_from_tag(tag: &Tag) -> Option<components::UseCooldown> {
+    let map = tag.as_compound()?;
+    let seconds = crate::play::commands::snbt::number(map.get("seconds")?)? as f32;
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return None;
+    }
+    let group = match map.get("cooldown_group") {
+        Some(value) => {
+            let name = value.as_str()?;
+            if name.is_empty() {
+                return None;
+            }
+            Some(crate::play::commands::args::resource_name(name))
+        }
+        None => None,
+    };
+    Some(components::UseCooldown {
+        seconds_bits: seconds.to_bits(),
+        group,
+    })
 }
 
 /// `minecraft:consumable`. Пустой тег — значения по умолчанию.
@@ -1786,6 +1822,15 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if let Some(item) = &e.consumable {
         j.insert("consumable".into(), consumable_line(item));
     }
+    if let Some(cool) = &e.use_cooldown {
+        j.insert(
+            "use_cooldown".into(),
+            serde_json::json!({
+                "seconds_bits": cool.seconds_bits,
+                "group": cool.group,
+            }),
+        );
+    }
     if let Some(sides) = e.pot_decorations {
         j.insert(
             "pot_decorations".into(),
@@ -2166,6 +2211,22 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
             && let Some(item) = consumable_from_line(value)
         {
             e.consumable = Some(item);
+        }
+        if let Some(value) = j.get("use_cooldown") {
+            let bits = value
+                .get("seconds_bits")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            let seconds = f32::from_bits(bits);
+            if seconds.is_finite() && seconds > 0.0 {
+                e.use_cooldown = Some(components::UseCooldown {
+                    seconds_bits: bits,
+                    group: value
+                        .get("group")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                });
+            }
         }
         if let Some(Value::Array(list)) = j.get("pot_decorations")
             && list.len() == 4
@@ -3824,6 +3885,34 @@ mod tests {
     }
 
     #[test]
+    fn use_cooldown_round_trips() {
+        let names = |id: i32| (id == 1).then(|| "minecraft:chorus_fruit".to_owned());
+        let ids = |name: &str| (name == "minecraft:chorus_fruit").then_some(1);
+        let stack = Stack {
+            extra: components::intern(Extra {
+                use_cooldown: Some(components::UseCooldown {
+                    seconds_bits: 1.0f32.to_bits(),
+                    group: Some("minecraft:chorus_fruit".into()),
+                }),
+                ..Extra::default()
+            }),
+            ..Stack::new(1, 1)
+        };
+        let nbt = named_nbt(stack, "minecraft:chorus_fruit", &names).unwrap();
+        assert_eq!(from_nbt(&nbt, ids), Some(stack));
+        let line = to_line(stack, "minecraft:chorus_fruit");
+        assert_eq!(from_line(&line, ids).unwrap(), stack);
+        assert!(use_cooldown_from_tag(&Tag::Compound(Compound::new())).is_none());
+        let bare = use_cooldown_from_tag(&Tag::Compound(Compound::from([(
+            "seconds".into(),
+            Tag::Float(0.5),
+        )])))
+        .unwrap();
+        assert_eq!(bare.ticks(), Some(10));
+        assert!(bare.group.is_none());
+    }
+
+    #[test]
     fn food_round_trips() {
         let names = |id: i32| (id == 1).then(|| "minecraft:apple".to_owned());
         let ids = |name: &str| (name == "minecraft:apple").then_some(1);
@@ -3976,6 +4065,7 @@ mod tests {
             use_remainder: None,
             food: None,
             consumable: None,
+            use_cooldown: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([

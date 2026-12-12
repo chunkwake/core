@@ -6637,23 +6637,22 @@ impl PlayPlan {
             .map_or("minecraft:air", String::as_str)
     }
 
-    /// Группа и тики `use_cooldown`. Без группы имя группы — id предмета.
-    fn item_cooldown(&self, item: i32) -> Option<(String, i32)> {
-        let cool = self.survival.items.get(item as usize)?.use_cooldown?;
-        let ticks = (cool.seconds * 20.0) as i32;
-        if ticks <= 0 {
-            return None;
-        }
-        let group = cool
-            .group
-            .unwrap_or_else(|| self.item_name(item))
-            .to_owned();
-        Some((group, ticks))
+    /// Группа и тики `use_cooldown`. Компонент стопки заменяет описание.
+    /// Без группы имя группы — id предмета.
+    fn item_cooldown(&self, item: i32, extra: u32) -> Option<(String, i32)> {
+        let base = self
+            .survival
+            .items
+            .get(item as usize)
+            .and_then(|info| info.use_cooldown)
+            .map(|cool| (cool.seconds, cool.group));
+        let stored = chunkwake_protocol::components::get(extra);
+        cooldown_choice(base, stored.use_cooldown.as_ref(), self.item_name(item))
     }
 
     /// `ItemCooldowns.isOnCooldown`.
-    fn item_use_blocked(&self, uuid: Uuid, item: i32) -> bool {
-        let Some((group, _)) = self.item_cooldown(item) else {
+    fn item_use_blocked(&self, uuid: Uuid, item: i32, extra: u32) -> bool {
+        let Some((group, _)) = self.item_cooldown(item, extra) else {
             return false;
         };
         let now = self.game_time.load(Ordering::Relaxed);
@@ -6671,8 +6670,9 @@ impl PlayPlan {
         conn: &mut Connection,
         uuid: Uuid,
         item: i32,
+        extra: u32,
     ) -> Result<(), NetError> {
-        let Some((group, ticks)) = self.item_cooldown(item) else {
+        let Some((group, ticks)) = self.item_cooldown(item, extra) else {
             return Ok(());
         };
         let now = self.game_time.load(Ordering::Relaxed);
@@ -19782,8 +19782,9 @@ impl PlayPlan {
                                 }
                             }
                             self.apply_consume(conn, me, state, stack.item, stack.extra, true)
-            .await?;
-                            self.arm_item_cooldown(conn, uuid, stack.item).await?;
+                                .await?;
+                            self.arm_item_cooldown(conn, uuid, stack.item, stack.extra)
+                                .await?;
                             if remainder.is_some() {
                                 self.send_inventory(conn, &mut state.inv).await?;
                             } else {
@@ -21708,7 +21709,7 @@ impl PlayPlan {
                         {
                             let item = self.item_name(stack.item);
                             // Пока группа остывает, правый клик ничего не делает.
-                            if self.item_use_blocked(uuid, stack.item) {
+                            if self.item_use_blocked(uuid, stack.item, stack.extra) {
                                 conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence))
                                     .await?;
                                 continue;
@@ -21823,7 +21824,8 @@ impl PlayPlan {
                                     state.inv.consume_at(slot);
                                     self.send_slots(conn, &mut state.inv, &[slot]).await?;
                                 }
-                                self.arm_item_cooldown(conn, uuid, stack.item).await?;
+                                self.arm_item_cooldown(conn, uuid, stack.item, stack.extra)
+                                    .await?;
                                 self.reset_after_use(me.entity_id, uuid, hand, state, &mut swing);
                                 conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence)).await?;
                                 continue;
@@ -23825,7 +23827,7 @@ impl PlayPlan {
                                 state.vitals.dead,
                                 login.spawn.game_mode,
                             )
-                            && !self.item_use_blocked(uuid, item)
+                            && !self.item_use_blocked(uuid, item, extra)
                         {
                             eating = None;
                             drinking = Some((
@@ -33933,7 +33935,7 @@ impl PlayPlan {
         }
         self.apply_consume(conn, me, state, stack.item, stack.extra, takes_damage)
             .await?;
-        self.arm_item_cooldown(conn, me.entry.uuid, stack.item)
+        self.arm_item_cooldown(conn, me.entry.uuid, stack.item, stack.extra)
             .await?;
         conn.send(&chunkwake_protocol::inventory::entity_event(
             self.ids.entity_event,
@@ -35655,6 +35657,22 @@ fn chunks_around(c: (i32, i32), r: i32, skip: Option<((i32, i32), i32)>) -> Vec<
     coords
 }
 
+/// Перезарядка стопки. Компонент заменяет описание целиком.
+fn cooldown_choice(
+    base: Option<(f32, Option<&str>)>,
+    over: Option<&chunkwake_protocol::components::UseCooldown>,
+    item_name: &str,
+) -> Option<(String, i32)> {
+    if let Some(cool) = over {
+        let ticks = cool.ticks()?;
+        let group = cool.group.clone().unwrap_or_else(|| item_name.to_owned());
+        return Some((group, ticks));
+    }
+    let (seconds, group) = base?;
+    let ticks = (seconds * 20.0) as i32;
+    (ticks > 0).then(|| (group.unwrap_or(item_name).to_owned(), ticks))
+}
+
 /// Сытость стопки вместо описания. Нет ни того, ни другого — предмет не еда.
 /// Время и остаток без описания: 1.6 с и ничего (`Consumable.DEFAULT_CONSUME_SECONDS`).
 fn effective_food(
@@ -35726,6 +35744,27 @@ fn food_component_overrides_the_item_and_makes_a_plain_item_edible() {
     });
     assert_eq!(effective_food(Some(apple), slow).unwrap().seconds, 3.0);
     assert!(effective_food(None, slow).is_none());
+    let chorus = chunkwake_protocol::components::UseCooldown {
+        seconds_bits: 0.5f32.to_bits(),
+        group: Some("minecraft:shared".into()),
+    };
+    assert_eq!(
+        cooldown_choice(Some((1.0, None)), Some(&chorus), "minecraft:chorus_fruit"),
+        Some(("minecraft:shared".into(), 10))
+    );
+    assert_eq!(
+        cooldown_choice(
+            Some((1.0, Some("minecraft:old"))),
+            None,
+            "minecraft:ender_pearl"
+        ),
+        Some(("minecraft:old".into(), 20))
+    );
+    let zero = chunkwake_protocol::components::UseCooldown {
+        seconds_bits: 0.01f32.to_bits(),
+        group: None,
+    };
+    assert!(cooldown_choice(Some((1.0, None)), Some(&zero), "minecraft:wind_charge").is_none());
 }
 
 #[cfg(test)]
