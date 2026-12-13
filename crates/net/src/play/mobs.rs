@@ -8980,15 +8980,38 @@ impl PlayPlan {
                 Out::SkeletonTrap => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos {
-                        self.play_sound(
-                            None,
-                            "minecraft:entity.lightning_bolt.thunder",
-                            crate::sounds::AMBIENT,
-                            pos,
-                            10.0,
-                            1.0,
-                        );
-                        self.spawn_mob(Species::Skeleton, pos, 0.0, false, None);
+                        // `SkeletonHorseTrapTriggerGoal`: визуальная молния и три
+                        // оседланных скелетами скелет-лошади рядом с ловушкой.
+                        self.summon_visual_lightning(pos);
+                        for i in 0..3 {
+                            let at = [pos[0] + f64::from(3 - i) * 0.5, pos[1], pos[2]];
+                            let Some(horse) = self.spawn_mob(
+                                Species::SkeletonHorse,
+                                at,
+                                0.0,
+                                false,
+                                Some("TRAP"),
+                            ) else {
+                                continue;
+                            };
+                            if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&horse) {
+                                e.mob.tamed = true;
+                                e.mob.persistent = true;
+                            }
+                            let Some(rider) =
+                                self.spawn_mob(Species::Skeleton, at, 0.0, false, Some("JOCKEY"))
+                            else {
+                                continue;
+                            };
+                            if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&rider) {
+                                e.vehicle = Some(horse);
+                                e.mob.persistent = true;
+                            }
+                            self.hub.send_about(
+                                horse,
+                                play::set_passengers(self.ids.set_passengers, horse, &[rider]),
+                            );
+                        }
                         self.refresh_mob_meta(id);
                     }
                 }

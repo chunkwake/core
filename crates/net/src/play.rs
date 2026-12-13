@@ -14937,6 +14937,40 @@ impl PlayPlan {
         .0
     }
 
+    /// `SkeletonHorseTrapTriggerGoal`: `LightningBolt.setVisualOnly(true)` —
+    /// молния видна и звучит, но не ранит, не поджигает и не бьёт мобов.
+    pub(super) fn summon_visual_lightning(&self, pos: [f64; 3]) -> i32 {
+        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        let pos = [pos[0].floor() + 0.5, pos[1].floor(), pos[2].floor() + 0.5];
+        self.sim().lightning.lock().unwrap().push((
+            id,
+            self.game_time.load(Ordering::Relaxed) + 2,
+            pos,
+        ));
+        self.mark_work();
+        if let Some(packets) = self.lightning_spawn(id) {
+            let range = self.tracking_range(self.survival.lightning_entity_type);
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+        }
+        self.play_sound(
+            None,
+            "minecraft:entity.lightning_bolt.thunder",
+            3,
+            pos,
+            10_000.0,
+            0.8,
+        );
+        self.play_sound(
+            None,
+            "minecraft:entity.lightning_bolt.impact",
+            3,
+            pos,
+            2.0,
+            0.8,
+        );
+        id
+    }
+
     fn strike_lightning_bolt(&self, at: [i32; 3]) -> (i32, [i32; 3]) {
         let target = self.lightning_strike(at).unwrap_or(at);
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);

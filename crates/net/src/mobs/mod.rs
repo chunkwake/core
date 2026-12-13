@@ -5409,6 +5409,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     {
         m.skeleton_trap = false;
         m.tamed = true;
+        m.persistent = true;
         m.skeleton_trap_time = 0;
         m.out.push(Out::SkeletonTrap);
     }
@@ -10130,6 +10131,53 @@ mod tests {
             "{w} {h}"
         );
         assert!((m.eye_height() - 0.41).abs() < 1e-9);
+    }
+
+    #[test]
+    fn skeleton_trap_triggers_near_a_player_and_becomes_persistent() {
+        let shape = |_: [i32; 3]| &[] as &[[f64; 6]];
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: path::Cell::AIR | path::Cell::LAND,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::SkeletonHorse, [0.5, 64.0, 0.5], 1);
+        m.skeleton_trap = true;
+        let players = [Prey {
+            uuid: 7,
+            pos: [4.5, 64.0, 0.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        }];
+        let mut rnd = || 0.0;
+        let mut s = Senses {
+            players: &players,
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &|_, _| true,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        tick(&mut m, &w, &mut s);
+        assert!(!m.skeleton_trap);
+        assert!(m.tamed);
+        assert!(m.persistent);
+        assert!(m.out.iter().any(|o| matches!(o, Out::SkeletonTrap)));
     }
 
     #[test]
