@@ -104,6 +104,8 @@ pub enum Out {
     FrogTongue(Option<u128>),
     /// `Sniffer.dropSeed`: древнее семя из `sniffer_digging`.
     SnifferDig,
+    /// `SnifferAi.FeelingHappy`: звук `entity.sniffer.happy`.
+    SnifferHappy,
     /// `Turtle.TurtleLayEggGoal`: поставить блок `turtle_egg`.
     TurtleEgg([i32; 3]),
     /// `Tadpole.ageUp`: превратиться в лягушку.
@@ -2181,7 +2183,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::PandaIdle { time, .. } => *time > 0 && m.target.is_none(),
         Goal::PandaSneeze => false,
         Goal::FrogTongue { target, time } => target.and_then(|t| c.prey(t)).is_some() && *time < 10,
-        Goal::SnifferDig { phase, .. } => *phase < 5 && m.target.is_none(),
+        Goal::SnifferDig { phase, .. } => *phase < 6 && m.target.is_none(),
         Goal::TurtleLayEgg { time, .. } => m.turtle_has_egg && (*time > 0 || !m.turtle_laying),
         Goal::TurtleGoWater { target } => {
             !super::in_water(m, c.w)
@@ -3134,8 +3136,16 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                     m.sniffer_seed_tick = 0;
                     *time = 20;
                 }
-                _ => {
+                // `SnifferAi.FeelingHappy`: после подъёма снюффер 2–5 секунд
+                // радуется, играет `entity.sniffer.happy` и только потом замирает.
+                4 => {
                     *phase = 5;
+                    m.sniffer_state = super::SNIFFER_FEELING_HAPPY;
+                    m.out.push(Out::SnifferHappy);
+                    *time = 40 + c.next_int(61);
+                }
+                _ => {
+                    *phase = 6;
                     m.sniffer_state = super::SNIFFER_IDLING;
                 }
             }

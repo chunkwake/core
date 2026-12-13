@@ -20,6 +20,7 @@ struct Probe {
     chat: String,
     digging: bool,
     seed_tick: bool,
+    happy: bool,
 }
 
 fn flatten(v: &Value) -> String {
@@ -51,6 +52,9 @@ impl Probe {
             if id == self.cb_meta {
                 if body.windows(3).any(|w| w == [18, 35, 5]) {
                     self.digging = true;
+                }
+                if body.windows(3).any(|w| w == [18, 35, 1]) {
+                    self.happy = true;
                 }
                 if body
                     .windows(3)
@@ -128,6 +132,7 @@ async fn main() {
         chat: String::new(),
         digging: false,
         seed_tick: false,
+        happy: false,
     };
     p.c.capture_also = vec![cb_meta, cb_chat];
     p.pump(2000).await;
@@ -185,5 +190,14 @@ async fn main() {
     assert!(p.digging, "DATA_STATE=DIGGING (18/35) не синхронизирован");
     assert!(p.seed_tick, "DATA_DROP_SEED_AT_TICK не синхронизирован");
     println!("sniffer digging + seed drop ok");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    while !p.happy && tokio::time::Instant::now() < deadline {
+        p.pump(250).await;
+    }
+    assert!(
+        p.happy,
+        "DATA_STATE=FEELING_HAPPY (18/35/1) не появился после раскопки"
+    );
+    println!("sniffer feeling happy ok");
     println!("sniffer_probe: ok");
 }

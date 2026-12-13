@@ -10095,6 +10095,17 @@ mod tests {
             m.out.clear();
         }
         assert!(dug, "sniffer did not dig: state={}", m.sniffer_state);
+        m.out.clear();
+        let mut happy = false;
+        for _ in 0..120 {
+            tick(&mut m, &w, &mut s);
+            if m.sniffer_state == SNIFFER_FEELING_HAPPY {
+                happy = true;
+                break;
+            }
+            m.out.clear();
+        }
+        assert!(happy, "sniffer never felt happy: {}", m.sniffer_state);
     }
 
     #[test]
