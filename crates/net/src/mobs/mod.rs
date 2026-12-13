@@ -2680,6 +2680,8 @@ pub struct Mob {
     /// `Strider.DATA_BOOST_TIME`/`DATA_SUFFOCATING`.
     pub strider_boost: i32,
     pub strider_suffocating: bool,
+    /// `Strider`: тики под водой/дождём до следующего урона (1 HP / 10 тиков).
+    pub strider_wet_ticks: i32,
     /// `Turtle.HAS_EGG`/`LAYING_EGG`, дом и счётчик кладки.
     pub turtle_has_egg: bool,
     pub turtle_laying: bool,
@@ -3015,6 +3017,7 @@ impl Mob {
             sniffer_explored: Vec::new(),
             strider_boost: 0,
             strider_suffocating: false,
+            strider_wet_ticks: 0,
             turtle_has_egg: false,
             turtle_laying: false,
             turtle_home: None,
@@ -4851,6 +4854,21 @@ fn strider_suffocating(m: &Mob, w: &World) -> bool {
         path::cell(w, p).kind == path::PathType::Lava || w.info.is_some_and(|f| f(p).warm)
     };
     !(warm(feet) || warm([feet[0], feet[1] - 1, feet[2]]))
+}
+
+/// `Strider`: 1 HP раз в 10 тиков под водой или дождём.
+pub const STRIDER_WET_DAMAGE_TICKS: i32 = 10;
+
+pub fn strider_wet_tick(ticks: i32, wet: bool) -> (i32, bool) {
+    if !wet {
+        return (0, false);
+    }
+    let ticks = ticks + 1;
+    if ticks >= STRIDER_WET_DAMAGE_TICKS {
+        (0, true)
+    } else {
+        (ticks, false)
+    }
 }
 
 /// `Sniffer.storeExploredPosition`: до 20 последних точек, новые в начале.
@@ -9890,6 +9908,14 @@ mod tests {
             min_y: -64,
         };
         assert!(strider_suffocating(&m, &cold));
+    }
+
+    #[test]
+    fn strider_wet_tick_ticks_to_damage() {
+        assert_eq!(strider_wet_tick(0, false), (0, false));
+        assert_eq!(strider_wet_tick(8, true), (9, false));
+        assert_eq!(strider_wet_tick(9, true), (0, true));
+        assert_eq!(strider_wet_tick(5, false), (0, false));
     }
 
     #[test]

@@ -3046,6 +3046,47 @@ impl PlayPlan {
                                     }
                                 }
                             }
+                            // `Strider`: вода или дождь снимают 1 HP раз в 10 тиков.
+                            if e.mob.species == Species::Strider && e.mob.alive() {
+                                let sees_sky = w
+                                    .sky_light_at(e.mob.eye().map(|v| v.floor() as i32))
+                                    .is_some_and(|sky| sky == 15);
+                                let wet = view.water || (weather.rain && sees_sky);
+                                let (ticks, damage) =
+                                    mb::strider_wet_tick(e.mob.strider_wet_ticks, wet);
+                                e.mob.strider_wet_ticks = ticks;
+                                if damage
+                                    && let Some(died) =
+                                        mb::hurt(&mut e.mob, 1.0, mb::Source::default(), 0.0)
+                                {
+                                    packets.push((
+                                        id,
+                                        play::hurt_animation(self.ids.hurt_animation, id, 0.0),
+                                    ));
+                                    packets.push((
+                                        id,
+                                        play::mob_data(
+                                            self.ids.set_entity_data,
+                                            id,
+                                            e.mob.health,
+                                            None,
+                                            None,
+                                            None,
+                                        ),
+                                    ));
+                                    sounds.push((
+                                        e.mob.sound(if died { "death" } else { "hurt" }),
+                                        e.mob.pos,
+                                        e.mob.volume(),
+                                        e.mob.is_baby(),
+                                        sound_source(species),
+                                    ));
+                                    vibrations.push((e.mob.pos, "minecraft:entity_damage"));
+                                    if died {
+                                        vibrations.push((e.mob.pos, "minecraft:entity_die"));
+                                    }
+                                }
+                            }
                             let pulse = e.environment.step(view, server_ticks, false);
                             if old.burning == 0 && e.environment.burning > 0
                                 || old.burning > 0 && e.environment.burning == 0
