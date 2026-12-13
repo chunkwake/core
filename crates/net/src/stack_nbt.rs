@@ -3604,6 +3604,14 @@ pub fn tag_to_json(t: &Tag) -> Value {
 mod tests {
     use super::*;
 
+    /// Тесты делят глобальный реестр эффектов (`components::set_effects`):
+    /// параллельный прогон иначе затирает имена эффектов друг друга.
+    static EFFECTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn effects_guard() -> std::sync::MutexGuard<'static, ()> {
+        EFFECTS_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn hex_roundtrip() {
         let bytes: Vec<u8> = (0u8..=255).collect();
@@ -4001,7 +4009,12 @@ mod tests {
 
     #[test]
     fn potion_custom_effects_round_trip_nbt_and_line() {
-        components::set_effects(vec!["minecraft:speed".into(), "minecraft:poison".into()]);
+        let _effects = effects_guard();
+        components::set_effects(vec![
+            "minecraft:speed".into(),
+            "minecraft:poison".into(),
+            "minecraft:regeneration".into(),
+        ]);
         components::set_potions(vec!["minecraft:water".into()]);
         let stack = Stack {
             extra: components::intern(Extra {
@@ -4059,7 +4072,12 @@ mod tests {
 
     #[test]
     fn suspicious_stew_effect_round_trips_nbt_and_line() {
-        components::set_effects(vec!["minecraft:speed".into(), "minecraft:poison".into()]);
+        let _effects = effects_guard();
+        components::set_effects(vec![
+            "minecraft:speed".into(),
+            "minecraft:poison".into(),
+            "minecraft:regeneration".into(),
+        ]);
         let stack = Stack {
             extra: components::intern(Extra {
                 suspicious: vec![components::PotionEffect {
@@ -4247,7 +4265,12 @@ mod tests {
 
     #[test]
     fn consumable_round_trips() {
-        components::set_effects(vec!["minecraft:speed".into()]);
+        let _effects = effects_guard();
+        components::set_effects(vec![
+            "minecraft:speed".into(),
+            "minecraft:poison".into(),
+            "minecraft:regeneration".into(),
+        ]);
         let names = |id: i32| (id == 1).then(|| "minecraft:apple".to_owned());
         let ids = |name: &str| (name == "minecraft:apple").then_some(1);
         let stack = Stack {
@@ -4367,7 +4390,12 @@ mod tests {
 
     #[test]
     fn death_protection_round_trips() {
-        components::set_effects(vec!["minecraft:regeneration".into()]);
+        let _effects = effects_guard();
+        components::set_effects(vec![
+            "minecraft:speed".into(),
+            "minecraft:poison".into(),
+            "minecraft:regeneration".into(),
+        ]);
         let names = |id: i32| (id == 1).then(|| "minecraft:stick".to_owned());
         let ids = |name: &str| (name == "minecraft:stick").then_some(1);
         let effects = vec![
