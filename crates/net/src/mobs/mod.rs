@@ -5597,6 +5597,18 @@ pub fn horse_can_mount(species: Species, tamed: bool, saddle: bool, baby: bool) 
         || horse_can_be_ridden(species, tamed, saddle, baby)
 }
 
+/// `Camel.getMaxPassengers`: у верблюда два места, у остальных верховых мобов
+/// одно. Возвращает свободное место: 0 — переднее (управляющее), 1 — заднее.
+pub fn ride_seat(species: Species, front: bool, rear: bool) -> Option<usize> {
+    if !front {
+        Some(0)
+    } else if species == Species::Camel && !rear {
+        Some(1)
+    } else {
+        None
+    }
+}
+
 /// `Camel` dash: в позе сидения и во время кулдауна рывок недоступен.
 pub fn camel_dash_ready(sitting: bool, cooldown: i32) -> bool {
     !sitting && cooldown <= 0
@@ -10107,6 +10119,16 @@ mod tests {
             "{w} {h}"
         );
         assert!((m.eye_height() - 0.41).abs() < 1e-9);
+    }
+
+    #[test]
+    fn camel_has_two_ride_seats() {
+        use crate::mobs::Species;
+        assert_eq!(ride_seat(Species::Camel, false, false), Some(0));
+        assert_eq!(ride_seat(Species::Camel, true, false), Some(1));
+        assert_eq!(ride_seat(Species::Camel, true, true), None);
+        // Второго места у остальных верховых мобов нет.
+        assert_eq!(ride_seat(Species::Horse, true, false), None);
     }
 
     #[test]

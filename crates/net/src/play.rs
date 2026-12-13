@@ -19372,7 +19372,10 @@ impl PlayPlan {
                             .lock()
                             .unwrap()
                             .get(&hid)
-                            .is_some_and(|e| e.rider.is_some_and(|r| r.0 == uuid));
+                            .is_some_and(|e| {
+                                e.rider.is_some_and(|r| r.0 == uuid)
+                                    || e.rear_rider.is_some_and(|r| r.0 == uuid)
+                            });
                         if !mounted {
                             in_horse = None;
                         }

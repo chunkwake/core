@@ -169,8 +169,10 @@ pub(super) struct MobEntry {
     pub(super) environment: crate::environment::State,
     /// Транспорт моба (лодка): позицию и поворот задаёт он (`rideTick`).
     pub(super) vehicle: Option<i32>,
-    /// Игрок-наездник на этом мобе (`rideTick`).
+    /// Игрок-наездник на этом мобе (`rideTick`); для верблюда это переднее место.
     pub(super) rider: Option<(Uuid, i32)>,
+    /// `Camel.getMaxPassengers` = 2: задний пассажир. У остальных мобов пусто.
+    pub(super) rear_rider: Option<(Uuid, i32)>,
     fall: f64,
     /// Клиентам разослан флаг «агрессивен» (зомби с поднятыми руками).
     aggressive: bool,
@@ -732,6 +734,7 @@ impl MobEntry {
             environment: Default::default(),
             vehicle: None,
             rider: None,
+            rear_rider: None,
             fall: 0.0,
             aggressive: false,
             effect_meta: (Vec::new(), false),
@@ -956,49 +959,73 @@ impl PlayPlan {
         {
             return false;
         }
-        let (pos, horse_uuid) = {
+        let (pos, horse_uuid, passengers) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let Some(e) = mobs.get_mut(&horse) else {
                 return false;
             };
-            if !e.mob.alive() || e.rider.is_some() {
+            if !e.mob.alive() {
                 return false;
             }
             let baby = e.mob.is_baby();
             if !crate::mobs::horse_can_mount(e.mob.species, e.mob.tamed, e.mob.horse_saddle, baby) {
                 return false;
             }
+            let Some(seat) =
+                crate::mobs::ride_seat(e.mob.species, e.rider.is_some(), e.rear_rider.is_some())
+            else {
+                return false;
+            };
             if !e.mob.tamed && e.mob.horse_tame_threshold < 0 {
                 // `AbstractHorse.mobInteract`: порог приручения выбирается
                 // при первом заходе верхом на дикую лошадь.
                 let max = crate::mobs::horse_max_temper(e.mob.species);
                 e.mob.horse_tame_threshold = crate::mobs::horse_tame_threshold(rand::random(), max);
             }
-            e.rider = Some((uuid, entity_id));
+            if seat == 0 {
+                e.rider = Some((uuid, entity_id));
+            } else {
+                e.rear_rider = Some((uuid, entity_id));
+            }
             e.mob.ridden = true;
             e.mob.target = None;
             e.mob.horse_tame_check = 0;
-            (e.mob.pos, e.mob.uuid)
+            let passengers = [e.rider, e.rear_rider]
+                .into_iter()
+                .flatten()
+                .map(|(_, id)| id)
+                .collect::<Vec<_>>();
+            (e.mob.pos, e.mob.uuid, passengers)
         };
         self.link_rider(uuid, Uuid::from_u128(horse_uuid));
-        self.send_passengers(horse, &[entity_id]);
+        self.send_passengers(horse, &passengers);
         self.emit_vibration(pos, "minecraft:entity_mount");
         true
     }
 
     /// `Entity.stopRiding`: снять игрока и вернуть точку высадки.
+    /// У верблюда задний пассажир после схода переднего становится управляющим.
     pub(super) fn leave_horse(&self, uuid: Uuid, yaw: f32) -> Option<[f64; 3]> {
-        let (id, pos) = {
+        let (id, pos, passengers) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
-            let (&id, e) = mobs
-                .iter_mut()
-                .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))?;
-            e.rider = None;
-            e.mob.ridden = false;
-            (id, e.mob.pos)
+            let (&id, e) = mobs.iter_mut().find(|(_, e)| {
+                e.rider.is_some_and(|r| r.0 == uuid) || e.rear_rider.is_some_and(|r| r.0 == uuid)
+            })?;
+            if e.rider.is_some_and(|r| r.0 == uuid) {
+                e.rider = e.rear_rider.take();
+            } else {
+                e.rear_rider = None;
+            }
+            e.mob.ridden = e.rider.is_some() || e.rear_rider.is_some();
+            let passengers = [e.rider, e.rear_rider]
+                .into_iter()
+                .flatten()
+                .map(|(_, id)| id)
+                .collect::<Vec<_>>();
+            (id, e.mob.pos, passengers)
         };
         self.unlink_rider(uuid);
-        self.send_passengers(id, &[]);
+        self.send_passengers(id, &passengers);
         self.emit_vibration(pos, "minecraft:entity_dismount");
         Some(self.dismount_spot(pos, yaw))
     }
@@ -7205,6 +7232,7 @@ impl PlayPlan {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let entry = mobs.get_mut(&target)?;
             let rider = entry.rider;
+            let rear = entry.rear_rider;
             let m = &mut entry.mob;
             // `AbstractHorse.openCustomInventoryScreen`: приседание на
             // приручённом взрослом животном открывает его инвентарь.
@@ -7231,18 +7259,12 @@ impl PlayPlan {
                 return Some(MobUse::Ride);
             }
             // `AbstractHorse.mobInteract` → `doPlayerRide`: пустая рука на
-            // приручённой лошади с седлом сажает игрока верхом.
+            // приручённой лошади с седлом сажает игрока верхом. У верблюда
+            // два места (`Camel.getMaxPassengers`), поэтому занятое переднее
+            // не мешает второму игроку сесть назад.
             if m.alive()
-                && rider.is_none()
                 && crate::mobs::horse_can_be_ridden(m.species, m.tamed, m.horse_saddle, m.is_baby())
-            {
-                return Some(MobUse::Ride);
-            }
-            // `AbstractHorse.mobInteract` → `doPlayerRide`: пустая рука на
-            // приручённой лошади с седлом сажает игрока верхом.
-            if m.alive()
-                && rider.is_none()
-                && crate::mobs::horse_can_be_ridden(m.species, m.tamed, m.horse_saddle, m.is_baby())
+                && crate::mobs::ride_seat(m.species, rider.is_some(), rear.is_some()).is_some()
             {
                 return Some(MobUse::Ride);
             }
