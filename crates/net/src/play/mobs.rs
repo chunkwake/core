@@ -5025,8 +5025,10 @@ impl PlayPlan {
         {
             drops.push(Stack::new(saddle, 1));
         }
-        if matches!(m.species, Species::Horse | Species::ZombieHorse)
-            && let Some(armor) = m.body_armor
+        if matches!(
+            m.species,
+            Species::Horse | Species::ZombieHorse | Species::Llama | Species::TraderLlama
+        ) && let Some(armor) = m.body_armor
         {
             drops.push(armor);
         }
@@ -7355,11 +7357,15 @@ impl PlayPlan {
             {
                 m.horse_saddle = true;
                 Act::HorseSaddle(m.pos)
-            } else if matches!(m.species, Species::Horse | Species::ZombieHorse)
-                && name.ends_with("_horse_armor")
+            } else if ((matches!(m.species, Species::Horse | Species::ZombieHorse)
+                && name.ends_with("_horse_armor"))
+                || (matches!(m.species, Species::Llama | Species::TraderLlama)
+                    && m.tamed
+                    && name.ends_with("_carpet")))
                 && !m.is_baby()
                 && m.body_armor.is_none()
             {
+                // `Llama.mobInteract`: ковёр занимает `body`-слот ламы.
                 m.body_armor = Some(Stack { count: 1, ..stack });
                 Act::HorseArmor(m.pos)
             } else if m.species == Species::Allay
@@ -7785,7 +7791,8 @@ impl PlayPlan {
                 if !creative {
                     inv.consume_at(slot);
                 }
-                let sound = if name.ends_with("leather_horse_armor") {
+                let sound = if name.ends_with("leather_horse_armor") || name.ends_with("_carpet") {
+                    // Лошадиная броня и ковёр ламы — шерстяной звук.
                     "minecraft:item.armor.equip_leather"
                 } else if name.ends_with("copper_horse_armor") {
                     "minecraft:item.armor.equip_copper"
