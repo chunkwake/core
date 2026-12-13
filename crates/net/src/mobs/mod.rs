@@ -255,6 +255,8 @@ pub enum FoxEat {
 }
 
 /// `Sniffer.State`: `IDLING`..`RISING`.
+/// `SnifferAi.SNIFFING_COOLDOWN_TICKS`: 8 минут между раскопками.
+pub const SNIFFER_DIG_COOLDOWN: i32 = 9600;
 pub const SNIFFER_IDLING: u8 = 0;
 pub const SNIFFER_FEELING_HAPPY: u8 = 1;
 pub const SNIFFER_SCENTING: u8 = 2;
@@ -10107,6 +10109,16 @@ mod tests {
             m.out.clear();
         }
         assert!(happy, "sniffer never felt happy: {}", m.sniffer_state);
+        let mut dug_again = false;
+        for _ in 0..600 {
+            m.out.clear();
+            tick(&mut m, &w, &mut s);
+            if m.out.iter().any(|o| matches!(o, Out::SnifferDig)) {
+                dug_again = true;
+                break;
+            }
+        }
+        assert!(!dug_again, "sniffer dug again inside the 8-minute cooldown");
     }
 
     #[test]

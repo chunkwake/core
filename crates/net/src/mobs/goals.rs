@@ -1977,7 +1977,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             target,
         } => {
             if *cooldown < 0 {
-                *cooldown = 100 + c.next_int(201);
+                *cooldown = 0;
             }
             if *cooldown > 0 {
                 *cooldown -= 1;
@@ -2683,7 +2683,7 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.sniffer_seed_tick = 0;
             *target = None;
             if *cooldown <= 0 {
-                *cooldown = 100 + c.next_int(201);
+                *cooldown = super::SNIFFER_DIG_COOLDOWN;
             }
         }
         Goal::TurtleLayEgg { cooldown, .. } => {
@@ -4994,7 +4994,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     (
                         2,
                         Goal::SnifferDig {
-                            cooldown: -1,
+                            cooldown: 0,
                             phase: 0,
                             time: 0,
                             target: None,

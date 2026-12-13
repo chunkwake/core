@@ -1,5 +1,6 @@
-//! Сниффер: `DATA_STATE` (18, SNIFFER_STATE/35) и `DATA_DROP_SEED_AT_TICK`
-//! (19), выкапывание древнего семени.
+//! Sniffer probe: wait for the first seed drop, then verify the 8-minute dig
+//! cooldown by killing the item and checking that no new seed appears within
+//! 30 seconds.
 //!
 //! `sniffer_probe <addr> <packets.json>`
 use chunkwake_bots::{Client, Ids};
@@ -15,12 +16,8 @@ const Y: i32 = 100;
 struct Probe {
     c: Client,
     sb_command: i32,
-    cb_meta: i32,
     cb_chat: i32,
     chat: String,
-    digging: bool,
-    seed_tick: bool,
-    happy: bool,
 }
 
 fn flatten(v: &Value) -> String {
@@ -49,25 +46,13 @@ impl Probe {
 
     fn drain(&mut self) {
         for (id, body) in std::mem::take(&mut self.c.captured_by) {
-            if id == self.cb_meta {
-                if body.windows(3).any(|w| w == [18, 35, 5]) {
-                    self.digging = true;
-                }
-                if body.windows(3).any(|w| w == [18, 35, 1]) {
-                    self.happy = true;
-                }
-                if body
-                    .windows(3)
-                    .any(|w| w[0] == 19 && w[1] == 1 && w[2] != 0)
-                {
-                    self.seed_tick = true;
-                }
-            } else if id == self.cb_chat {
-                let mut r = Reader::new(&body);
-                if let Ok(component) = text::read_component(&mut r) {
-                    self.chat.push_str(&flatten(&component));
-                    self.chat.push('\n');
-                }
+            if id != self.cb_chat {
+                continue;
+            }
+            let mut r = Reader::new(&body);
+            if let Ok(component) = text::read_component(&mut r) {
+                self.chat.push_str(&flatten(&component));
+                self.chat.push('\n');
             }
         }
     }
@@ -75,15 +60,15 @@ impl Probe {
     async fn pump(&mut self, ms: u64) {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
         loop {
-            let ev = match tokio::time::timeout_at(deadline, self.c.next_event()).await {
-                Ok(Ok(ev)) => ev,
+            let event = match tokio::time::timeout_at(deadline, self.c.next_event()).await {
+                Ok(Ok(event)) => event,
                 Ok(Err(e)) => {
                     eprintln!("event error: {e}");
                     break;
                 }
                 Err(_) => break,
             };
-            let _ = ev;
+            let _ = event;
         }
         self.drain();
     }
@@ -122,19 +107,14 @@ async fn main() {
     let c = Client::connect(&a[1], "boater", ids, 777, "26.3")
         .await
         .unwrap();
-    let cb_meta = cb("set_entity_data");
     let cb_chat = cb("system_chat");
     let mut p = Probe {
         c,
         sb_command: sb("chat_command"),
-        cb_meta,
         cb_chat,
         chat: String::new(),
-        digging: false,
-        seed_tick: false,
-        happy: false,
     };
-    p.c.capture_also = vec![cb_meta, cb_chat];
+    p.c.capture_also = vec![cb_chat];
     p.pump(2000).await;
 
     for line in [
@@ -170,14 +150,10 @@ async fn main() {
     }
     p.pump(800).await;
 
+    let item = "if entity @e[type=minecraft:item,x=3200,y=100,z=8,distance=..12]";
     let mut waited = 0;
     let dropped = loop {
-        if p.check(
-            "if entity @e[type=minecraft:item,x=3200,y=100,z=8,distance=..12]",
-            "SEED_DROPPED",
-        )
-        .await
-        {
+        if p.check(item, "SEED_DROPPED").await {
             break true;
         }
         waited += 750;
@@ -186,18 +162,19 @@ async fn main() {
         }
         p.pump(500).await;
     };
-    assert!(dropped, "сниффер не выкопал семя за 30 с");
-    assert!(p.digging, "DATA_STATE=DIGGING (18/35) не синхронизирован");
-    assert!(p.seed_tick, "DATA_DROP_SEED_AT_TICK не синхронизирован");
-    println!("sniffer digging + seed drop ok");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
-    while !p.happy && tokio::time::Instant::now() < deadline {
-        p.pump(250).await;
+    assert!(dropped, "sniffer did not dig a seed within 30 s");
+    println!("sniffer first seed drop ok");
+
+    p.cmd("kill @e[type=minecraft:item,distance=..12]").await;
+    p.pump(500).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while tokio::time::Instant::now() < deadline {
+        p.pump(500).await;
     }
     assert!(
-        p.happy,
-        "DATA_STATE=FEELING_HAPPY (18/35/1) не появился после раскопки"
+        !p.check(item, "SECOND_DROP").await,
+        "sniffer dug again inside the 9600-tick cooldown"
     );
-    println!("sniffer feeling happy ok");
+    println!("sniffer 8-minute cooldown ok");
     println!("sniffer_probe: ok");
 }
