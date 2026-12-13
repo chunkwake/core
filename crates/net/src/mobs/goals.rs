@@ -2300,7 +2300,20 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::EatBlock { tick } => {
             *tick = reduced(40);
-            m.out.push(Out::EatStart);
+            // `AbstractHorse` держит анимацию еды в `DATA_ID_FLAGS` (бит 16),
+            // а не в entity event 10, как овца.
+            if matches!(
+                m.species,
+                Species::Horse
+                    | Species::Mule
+                    | Species::Donkey
+                    | Species::Llama
+                    | Species::TraderLlama
+            ) {
+                m.horse_eating = true;
+            } else {
+                m.out.push(Out::EatStart);
+            }
             m.nav.stop();
         }
         // `Fox.FoxEatBerriesGoal.start`: встать и пойти к блоку.
@@ -2584,7 +2597,10 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::FollowParent { parent, .. } => *parent = None,
         Goal::Stroll { .. } => m.nav.stop(),
         Goal::LookAtPlayer { at, .. } => *at = None,
-        Goal::EatBlock { tick } => *tick = 0,
+        Goal::EatBlock { tick } => {
+            *tick = 0;
+            m.horse_eating = false;
+        }
         Goal::Melee(_) => {
             // Творческий или наблюдатель — цель сбрасывается.
             if m.target.is_some_and(|t| c.prey(t).is_none()) {
@@ -3821,6 +3837,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             recalc: 0,
                         },
                     ),
+                    (5, Goal::EatBlock { tick: 0 }),
                     (
                         6,
                         Goal::Stroll {
@@ -3878,6 +3895,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             recalc: 0,
                         },
                     ),
+                    (5, Goal::EatBlock { tick: 0 }),
                     (
                         6,
                         Goal::Stroll {
@@ -5571,6 +5589,7 @@ mod tests {
                 (2, "breed"),
                 (3, "tempt"),
                 (4, "follow"),
+                (5, "eat"),
                 (6, "stroll"),
                 (7, "look"),
                 (8, "around")
@@ -5583,6 +5602,7 @@ mod tests {
                 (1, "panic"),
                 (3, "tempt"),
                 (4, "follow"),
+                (5, "eat"),
                 (6, "stroll"),
                 (7, "look"),
                 (8, "around")
@@ -6089,6 +6109,51 @@ mod tests {
         assert!(!check(stack(64), true, false).0);
         assert!(!check(stack(1), false, false).0);
         assert!(!check(stack(1), true, true).0);
+    }
+
+    #[test]
+    fn horse_eating_grass_sets_the_horse_flag() {
+        let shape = |_: [i32; 3]| &[] as &[[f64; 6]];
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: path::Cell::AIR | path::Cell::LAND,
+        };
+        let info = |p: [i32; 3]| CellInfo {
+            grass_block: p[1] == 63,
+            ..CellInfo::default()
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: Some(&info),
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::Horse, [0.5, 64.0, 0.5], 1);
+        let mut rnd = || 0.0;
+        let mut s = Senses {
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &|_, _| true,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut g = Goal::EatBlock { tick: 0 };
+        assert!(can_use(&mut g, &mut m, &mut c));
+        start(&mut g, &mut m, &mut c);
+        assert!(m.horse_eating, "horse did not enter the eating pose");
+        stop(&mut g, &mut m, &mut c);
+        assert!(!m.horse_eating, "horse stayed in the eating pose");
     }
 
     #[test]

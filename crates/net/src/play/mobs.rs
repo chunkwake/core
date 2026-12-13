@@ -9273,7 +9273,9 @@ impl PlayPlan {
                             self.set_block(pos, state);
                         }
                     }
-                    if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+                    if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id)
+                        && e.mob.species == Species::Sheep
+                    {
                         e.mob.sheared = false;
                         if e.mob.is_baby() {
                             e.mob.age = (e.mob.age + 1200).min(0);
