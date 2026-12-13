@@ -551,6 +551,31 @@ fn block_manhattan(a: [i32; 3], b: [i32; 3]) -> i32 {
     (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()
 }
 
+/// `WanderingTrader.AvoidEntityGoal`: цель в 8 блоках от угрозы.
+fn trader_flee_target(pos: [f64; 3], threat: [f64; 3]) -> [f64; 3] {
+    let dx = pos[0] - threat[0];
+    let dz = pos[2] - threat[2];
+    let len = (dx * dx + dz * dz).sqrt().max(0.01);
+    [pos[0] + dx / len * 8.0, pos[1], pos[2] + dz / len * 8.0]
+}
+
+/// `WanderingTrader.AvoidEntityGoal`: зомби и иллагеры (включая вексов).
+fn trader_avoids(species: crate::mobs::Species) -> bool {
+    use crate::mobs::Species;
+    matches!(
+        species,
+        Species::Zombie
+            | Species::ZombieVillager
+            | Species::Drowned
+            | Species::Husk
+            | Species::Pillager
+            | Species::Vindicator
+            | Species::Evoker
+            | Species::Ravager
+            | Species::Vex
+    )
+}
+
 /// `SetWalkTargetFromBlockMemory(MEETING_POINT, …, close 6, maxDist 100)`:
 /// 0 — уже близко, 1 — идти прямо, 2 — случайная точка в сторону колокола.
 fn meet_approach(distance: i32) -> i32 {
@@ -3530,6 +3555,19 @@ impl PlayPlan {
             self.hub
                 .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
         }
+        // `WanderingTrader.registerGoals` → `AvoidEntityGoal<Zombie>` и
+        // `AvoidEntityGoal<Illager>`: без торговли торговец убегает от
+        // зомби/иллагеров/вексов в 8 блоках со скоростью 0.6. Это идёт раньше
+        // `VillagerPanicTrigger`, иначе паника съедает ход.
+        if v.trader == TraderKind::Wandering
+            && v.trading_player.is_none()
+            && let Some(threat) = self.trader_threat(v)
+        {
+            let away = trader_flee_target(v.pos, threat);
+            v.move_target = Some(away);
+            v.move_speed = 0.6;
+            return self.walk_step(v, away, 0.6);
+        }
         // `VillagerPanicTrigger` (core, priority 0): `HURT_BY` или
         // `NEAREST_HOSTILE` включают `Activity.PANIC`; `start` один раз
         // стирает PATH/WALK_TARGET/LOOK_TARGET/BREED_TARGET/INTERACTION_TARGET.
@@ -4458,6 +4496,53 @@ impl PlayPlan {
     }
 
     /// `TradeWithVillager.tick`: еда и requestedItems.
+    fn trader_threat(&self, v: &Villager) -> Option<[f64; 3]> {
+        let mobs = self.sim().mobs.lock().unwrap();
+        mobs.values()
+            .filter(|e| e.mob.alive() && trader_avoids(e.mob.species))
+            .filter(|e| crate::mobs::dist2(e.mob.pos, v.pos) <= 64.0)
+            .min_by(|a, b| {
+                crate::mobs::dist2(a.mob.pos, v.pos)
+                    .total_cmp(&crate::mobs::dist2(b.mob.pos, v.pos))
+            })
+            .map(|e| e.mob.pos)
+    }
+
+    /// `WanderingTrader` использует обычные goals, а не `Villager`-мозг:
+    /// торговля/убегание/`WanderTarget` тикают отдельно.
+    fn trader_ai_step(&self, v: &mut Villager) -> Option<([f64; 3], f32)> {
+        if let Some(player) = v.trading_player
+            && let Some(step) = self.trading_follow_step(v, player)
+        {
+            return Some(step);
+        }
+        if v.trading_player.is_none()
+            && let Some(threat) = self.trader_threat(v)
+        {
+            let away = trader_flee_target(v.pos, threat);
+            v.move_target = Some(away);
+            v.move_speed = 0.6;
+            return self.walk_step(v, away, 0.6);
+        }
+        if v.trading_player.is_none()
+            && let Some(target) = v.wander_target
+        {
+            let center = [
+                f64::from(target[0]) + 0.5,
+                f64::from(target[1]),
+                f64::from(target[2]) + 0.5,
+            ];
+            if crate::mobs::dist2(v.pos, center) < 2.25 {
+                v.wander_target = None;
+            } else {
+                v.move_target = Some(center);
+                v.move_speed = 0.6;
+                return self.walk_step(v, center, 0.6);
+            }
+        }
+        None
+    }
+
     fn trade_step(
         &self,
         v: &mut Villager,
@@ -8022,6 +8107,14 @@ impl PlayPlan {
                 }
                 self.sync_bonemeal_hand(id, v);
             }
+            if v.trader == TraderKind::Wandering
+                && !v.no_ai
+                && v.sleeping.is_none()
+                && let Some((pos, yaw)) = self.trader_ai_step(v)
+            {
+                moves.push((id, pos, yaw, v.sent_pos, !v.airborne));
+                v.sent_pos = play::quantize(v.pos);
+            }
             if v.trader == TraderKind::Villager
                 && !trades_and_gifts_active(v.activity)
                 && v.gift_wait.is_some()
@@ -9232,6 +9325,19 @@ fn apply_villager_nbt(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trader_flees_eight_blocks_away_from_threats() {
+        assert_eq!(
+            super::trader_flee_target([0.0, 64.0, 0.0], [4.0, 64.0, 0.0]),
+            [-8.0, 64.0, 0.0]
+        );
+        use crate::mobs::Species;
+        assert!(super::trader_avoids(Species::Zombie));
+        assert!(super::trader_avoids(Species::Pillager));
+        assert!(super::trader_avoids(Species::Vex));
+        assert!(!super::trader_avoids(Species::Cow));
+    }
+
     #[test]
     fn wandering_trader_spawner_waits_twenty_four_thousand_ticks() {
         let mut st = WanderState::new();
