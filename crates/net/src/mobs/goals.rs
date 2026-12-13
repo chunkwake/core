@@ -106,6 +106,8 @@ pub enum Out {
     SnifferDig,
     /// `SnifferAi.FeelingHappy`: звук `entity.sniffer.happy`.
     SnifferHappy,
+    /// `RandomStandGoal`: звук `entity.horse.angry` при подъёме на дыбы.
+    HorseStand,
     /// `Turtle.TurtleLayEggGoal`: поставить блок `turtle_egg`.
     TurtleEgg([i32; 3]),
     /// `Tadpole.ageUp`: превратиться в лягушку.
@@ -338,6 +340,8 @@ pub enum Goal {
     LookAround { rel: [f64; 2], time: i32 },
     /// `EatBlockGoal`.
     EatBlock { tick: i32 },
+    /// `RandomStandGoal`: приручённая лошадь без седла встаёт на дыбы.
+    RandomStand { time: i32 },
     /// `Fox.FoxEatBerriesGoal` (`MoveToBlockGoal`): идёт к кусту ягод,
     /// ждёт 40 тиков и срывает их.
     FoxEatBerries {
@@ -699,7 +703,7 @@ impl Goal {
             | Goal::TurtleTravel { .. } => MOVE | LOOK,
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) | Goal::LlamaSpit { .. } => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
-            Goal::RestrictSun | Goal::PandaSneeze => 0,
+            Goal::RestrictSun | Goal::PandaSneeze | Goal::RandomStand { .. } => 0,
             Goal::Leap { .. } => JUMP | MOVE,
             Goal::CubeFloat | Goal::CubeKeepJumping => JUMP | MOVE,
             Goal::CubeAttack { .. } | Goal::CubeRandomDir { .. } => LOOK,
@@ -716,6 +720,7 @@ impl Goal {
                 | Goal::GoatRam { .. }
                 | Goal::GoatLongJump { .. }
                 | Goal::AllayPickup { .. }
+                | Goal::RandomStand { .. }
                 | Goal::PandaIdle { .. }
                 | Goal::PandaSneeze
                 | Goal::FrogTongue { .. }
@@ -1435,6 +1440,33 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             let p = m.pos.map(|v| v.floor() as i32);
             c.info(p).short_grass || c.info([p[0], p[1] - 1, p[2]]).grass_block
         }
+        // `RandomStandGoal.canUse`: только приручённая взрослая лошадь без
+        // седла и всадника, не ест и не стоит; шанс 1/1000 за проход.
+        Goal::RandomStand { time } => {
+            if !matches!(
+                m.species,
+                Species::Horse
+                    | Species::Donkey
+                    | Species::Mule
+                    | Species::SkeletonHorse
+                    | Species::ZombieHorse
+                    | Species::Llama
+                    | Species::TraderLlama
+            ) || !m.tamed
+                || m.horse_saddle
+                || m.ridden
+                || m.is_baby()
+                || m.horse_eating
+                || m.horse_standing
+            {
+                return false;
+            }
+            if c.next_int(1000) != 0 {
+                return false;
+            }
+            *time = 20 + c.next_int(20);
+            true
+        }
         // `MoveToBlockGoal.canUse`: поиск раз в 100–200 тиков.
         Goal::FoxEatBerries {
             target,
@@ -2145,6 +2177,9 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             .is_some_and(|p| dist2(m.pos, p.pos) <= *range * *range && *time > 0),
         Goal::LookAround { time, .. } => *time >= 0,
         Goal::EatBlock { tick } => *tick > 0,
+        Goal::RandomStand { time } => {
+            *time > 0 && !m.horse_saddle && !m.ridden && !m.is_baby() && !m.horse_eating
+        }
         Goal::FoxEatBerries {
             target,
             try_ticks,
@@ -2314,6 +2349,11 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             } else {
                 m.out.push(Out::EatStart);
             }
+            m.nav.stop();
+        }
+        Goal::RandomStand { .. } => {
+            m.horse_standing = true;
+            m.out.push(Out::HorseStand);
             m.nav.stop();
         }
         // `Fox.FoxEatBerriesGoal.start`: встать и пойти к блоку.
@@ -2601,6 +2641,10 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *tick = 0;
             m.horse_eating = false;
         }
+        Goal::RandomStand { time } => {
+            *time = 0;
+            m.horse_standing = false;
+        }
         Goal::Melee(_) => {
             // Творческий или наблюдатель — цель сбрасывается.
             if m.target.is_some_and(|t| c.prey(t).is_none()) {
@@ -2870,6 +2914,9 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             let eye = m.eye();
             m.look_ctl
                 .look([m.pos[0] + rel[0], eye[1], m.pos[2] + rel[1]]);
+        }
+        Goal::RandomStand { time } => {
+            *time = (*time - 1).max(0);
         }
         Goal::EatBlock { tick } => {
             *tick = (*tick - 1).max(0);
@@ -3848,6 +3895,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
+                    (7, Goal::RandomStand { time: 0 }),
                     (
                         7,
                         Goal::LookAtPlayer {
@@ -3906,6 +3954,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
+                    (7, Goal::RandomStand { time: 0 }),
                     (
                         7,
                         Goal::LookAtPlayer {
@@ -3948,6 +3997,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
+                    (7, Goal::RandomStand { time: 0 }),
                     (
                         7,
                         Goal::LookAtPlayer {
@@ -5347,6 +5397,7 @@ mod tests {
                             Goal::Tempt { .. } => "tempt",
                             Goal::FollowParent { .. } => "follow",
                             Goal::EatBlock { .. } => "eat",
+                            Goal::RandomStand { .. } => "stand",
                             Goal::FoxEatBerries { .. } => "fox_eat_berries",
                             Goal::FoxSearchForItems { .. } => "fox_search_items",
                             Goal::RabbitRaidGarden { .. } => "rabbit_raid_garden",
@@ -5591,6 +5642,7 @@ mod tests {
                 (4, "follow"),
                 (5, "eat"),
                 (6, "stroll"),
+                (7, "stand"),
                 (7, "look"),
                 (8, "around")
             ]
@@ -5604,13 +5656,20 @@ mod tests {
                 (4, "follow"),
                 (5, "eat"),
                 (6, "stroll"),
+                (7, "stand"),
                 (7, "look"),
                 (8, "around")
             ]
         );
         assert_eq!(
             pri(Species::SkeletonHorse),
-            [(4, "follow"), (6, "stroll"), (7, "look"), (8, "around")]
+            [
+                (4, "follow"),
+                (6, "stroll"),
+                (7, "stand"),
+                (7, "look"),
+                (8, "around")
+            ]
         );
         assert_eq!(
             pri(Species::Llama),
@@ -6154,6 +6213,52 @@ mod tests {
         assert!(m.horse_eating, "horse did not enter the eating pose");
         stop(&mut g, &mut m, &mut c);
         assert!(!m.horse_eating, "horse stayed in the eating pose");
+    }
+
+    #[test]
+    fn horse_random_stand_sets_and_clears_the_flag() {
+        let shape = |_: [i32; 3]| &[] as &[[f64; 6]];
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: path::Cell::AIR | path::Cell::LAND,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::Horse, [0.5, 64.0, 0.5], 1);
+        m.tamed = true;
+        let mut rnd = || 0.0;
+        let mut s = Senses {
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &|_, _| true,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut g = Goal::RandomStand { time: 0 };
+        assert!(can_use(&mut g, &mut m, &mut c));
+        let Goal::RandomStand { time } = &g else {
+            panic!("wrong goal");
+        };
+        assert!((20..=39).contains(time), "stand duration {time}");
+        start(&mut g, &mut m, &mut c);
+        assert!(m.horse_standing);
+        stop(&mut g, &mut m, &mut c);
+        assert!(!m.horse_standing);
     }
 
     #[test]

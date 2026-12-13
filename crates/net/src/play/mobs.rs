@@ -8849,6 +8849,19 @@ impl PlayPlan {
                         1.0,
                     );
                 }
+                Out::HorseStand => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        self.play_sound(
+                            None,
+                            "minecraft:entity.horse.angry",
+                            crate::sounds::NEUTRAL,
+                            pos,
+                            1.0,
+                            1.0,
+                        );
+                    }
+                }
                 Out::SnifferHappy => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos {
