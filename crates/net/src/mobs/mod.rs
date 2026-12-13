@@ -5579,7 +5579,11 @@ pub fn charged_creeper_head(species: Species) -> Option<&'static str> {
 /// взрослой прирученной лошади/осле/муле/верблюде с седлом.
 pub fn horse_can_be_ridden(species: Species, tamed: bool, saddle: bool, baby: bool) -> bool {
     !baby
-        && (tamed || matches!(species, Species::Camel | Species::ZombieHorse))
+        && (tamed
+            || matches!(
+                species,
+                Species::Camel | Species::ZombieHorse | Species::Strider
+            ))
         && saddle
         && matches!(
             species,
@@ -5589,6 +5593,7 @@ pub fn horse_can_be_ridden(species: Species, tamed: bool, saddle: bool, baby: bo
                 | Species::SkeletonHorse
                 | Species::ZombieHorse
                 | Species::Camel
+                | Species::Strider
         )
 }
 
@@ -6491,6 +6496,9 @@ mod tests {
         assert!(!horse_can_be_ridden(Species::Horse, true, false, false));
         assert!(!horse_can_be_ridden(Species::Horse, true, true, true));
         assert!(horse_can_be_ridden(Species::Camel, false, true, false));
+        assert!(horse_can_be_ridden(Species::Strider, false, true, false));
+        assert!(!horse_can_be_ridden(Species::Strider, false, false, false));
+        assert!(!horse_can_be_ridden(Species::Strider, false, true, true));
         assert!(horse_can_be_ridden(
             Species::ZombieHorse,
             false,

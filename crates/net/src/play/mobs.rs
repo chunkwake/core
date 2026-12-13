@@ -5087,7 +5087,11 @@ impl PlayPlan {
         // и выпадают всегда.
         if matches!(
             m.species,
-            Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse
+            Species::Horse
+                | Species::Donkey
+                | Species::Mule
+                | Species::SkeletonHorse
+                | Species::Strider
         ) && m.horse_saddle
             && let Some(saddle) = self.item_id("minecraft:saddle")
         {
@@ -7354,8 +7358,8 @@ impl PlayPlan {
             AllayGive([f64; 3]),
             /// `Allay.mobInteract`: дублирование за аметистовый осколок.
             AllayDuplicate([f64; 3]),
-            /// `AbstractHorse`: надеть седло (`EquipmentSlot.SADDLE`).
-            HorseSaddle([f64; 3]),
+            /// `AbstractHorse`/`Strider`: надеть седло (`EquipmentSlot.SADDLE`).
+            HorseSaddle([f64; 3], bool),
             /// `AbstractHorse`: надеть лошадиную броню (`EquipmentSlot.BODY`).
             HorseArmor([f64; 3]),
             /// `AgeableMob`: золотой одуванчик заморозил/разморозил рост.
@@ -7412,14 +7416,18 @@ impl PlayPlan {
                 Act::Chest(m.pos, sound)
             } else if matches!(
                 m.species,
-                Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse
+                Species::Horse
+                    | Species::Donkey
+                    | Species::Mule
+                    | Species::SkeletonHorse
+                    | Species::Strider
             ) && name == "minecraft:saddle"
-                && m.tamed
+                && (m.tamed || m.species == Species::Strider)
                 && !m.is_baby()
                 && !m.horse_saddle
             {
                 m.horse_saddle = true;
-                Act::HorseSaddle(m.pos)
+                Act::HorseSaddle(m.pos, m.species == Species::Strider)
             } else if ((matches!(m.species, Species::Horse | Species::ZombieHorse)
                 && name.ends_with("_horse_armor"))
                 || (matches!(m.species, Species::Llama | Species::TraderLlama)
@@ -7826,13 +7834,17 @@ impl PlayPlan {
                 }
                 self.refresh_mob(target);
             }
-            Act::HorseSaddle(pos) => {
+            Act::HorseSaddle(pos, strider) => {
                 if !creative {
                     inv.consume_at(slot);
                 }
                 self.play_sound(
                     None,
-                    "minecraft:entity.horse.saddle",
+                    if strider {
+                        "minecraft:entity.strider.saddle"
+                    } else {
+                        "minecraft:entity.horse.saddle"
+                    },
                     crate::sounds::NEUTRAL,
                     pos,
                     0.8,
