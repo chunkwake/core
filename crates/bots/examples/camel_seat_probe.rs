@@ -141,6 +141,16 @@ async fn main() {
     .expect("camel not spawned near the player");
     println!("camel {camel} at {camel_pos:?}, spawn {spawn:?}");
 
+    // `hasClientLoaded`: без подтверждения загрузки сервер отбрасывает interact.
+    let loaded = |id: i32| {
+        let mut w = Writer::new();
+        w.var_int(id);
+        w.buf
+    };
+    rider.send(&loaded(sb("player_loaded"))).await;
+    rear.send(&loaded(sb("player_loaded"))).await;
+    pump_both(&mut rider, &mut rear, 300).await;
+
     let interact = |id: i32| {
         let mut w = Writer::new();
         w.var_int(sb("interact"))
@@ -150,44 +160,33 @@ async fn main() {
             .bool(false);
         w.buf
     };
-    let mut first = None;
-    for attempt in 0..10 {
-        rider.send(&interact(camel)).await;
-        first = wait_on(&mut rider, &mut rear, 2, |e| match e {
-            Event::EntityPassengers {
-                vehicle,
-                passengers,
-            } if *vehicle == camel && passengers.len() == 1 => Some(passengers.clone()),
-            _ => None,
-        })
-        .await;
-        if first.is_some() {
-            break;
-        }
-        println!("first mount attempt {attempt} not mounted yet");
-        pump_both(&mut rider, &mut rear, 300).await;
-    }
-    let first = first.expect("first rider did not mount");
+    rider.send(&interact(camel)).await;
+    let first = wait_on(&mut rider, &mut rear, 15, |e| match e {
+        Event::EntityPassengers {
+            vehicle,
+            passengers,
+        } if *vehicle == camel && passengers.len() == 1 => Some(passengers.clone()),
+        _ => None,
+    })
+    .await
+    .expect("first rider did not mount");
     println!("first passengers {first:?}");
 
-    let mut both = None;
-    for attempt in 0..10 {
-        rear.send(&interact(camel)).await;
-        both = wait_on(&mut rear, &mut rider, 2, |e| match e {
-            Event::EntityPassengers {
-                vehicle,
-                passengers,
-            } if *vehicle == camel && passengers.len() == 2 => Some(passengers.clone()),
-            _ => None,
-        })
-        .await;
-        if both.is_some() {
-            break;
-        }
-        println!("second mount attempt {attempt} not mounted yet");
-        pump_both(&mut rider, &mut rear, 300).await;
-    }
-    let both = both.expect("second rider did not mount");
+    rear.send(&interact(camel)).await;
+    let both = wait_on(&mut rear, &mut rider, 15, |e| match e {
+        Event::EntityPassengers {
+            vehicle,
+            passengers,
+        } if *vehicle == camel && passengers.len() == 2 => Some(passengers.clone()),
+        _ => None,
+    })
+    .await
+    .expect("second rider did not mount");
+    assert!(
+        both[0] != both[1],
+        "the same player occupied both camel seats: {both:?}"
+    );
+    assert_eq!(both[0], first[0], "front seat changed on second mount");
     println!("both passengers {both:?}");
 
     let input = |flags: u8| {
