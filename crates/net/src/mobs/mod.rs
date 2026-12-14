@@ -5623,6 +5623,26 @@ pub fn charged_creeper_head(species: Species) -> Option<&'static str> {
 
 /// `AbstractHorse.canUseSlot`/`isTamed`/`isSaddled`: верхом можно ехать на
 /// взрослой прирученной лошади/осле/муле/верблюде с седлом.
+/// `Variant.values().length` / `Markings.values().length`.
+pub const HORSE_VARIANTS: u8 = 7;
+pub const HORSE_MARKINGS: u8 = 5;
+
+/// `Horse.getBreedOffspring`: вариант и отметины наследуются от матери с
+/// шансом 4/9, от отца с 4/9 и случайные с 1/9 (отметины — 2/5, 2/5, 1/5).
+pub fn horse_inherit(mother: (u8, u8), father: (u8, u8), rolls: [u32; 4]) -> (u8, u8) {
+    let variant = match rolls[0] % 9 {
+        0..=3 => mother.0 % HORSE_VARIANTS,
+        4..=7 => father.0 % HORSE_VARIANTS,
+        _ => (rolls[2] % u32::from(HORSE_VARIANTS)) as u8,
+    };
+    let markings = match rolls[1] % 5 {
+        0..=1 => mother.1 % HORSE_MARKINGS,
+        2..=3 => father.1 % HORSE_MARKINGS,
+        _ => (rolls[3] % u32::from(HORSE_MARKINGS)) as u8,
+    };
+    (variant, markings)
+}
+
 pub fn horse_can_be_ridden(species: Species, tamed: bool, saddle: bool, baby: bool) -> bool {
     !baby
         && (tamed
@@ -6533,6 +6553,19 @@ mod tests {
         assert!(!Species::Llama.is_food("minecraft:golden_apple"));
         assert!(Species::Llama.is_tempted("minecraft:hay_block"));
         assert!(!Species::Llama.is_tempted("minecraft:wheat"));
+    }
+
+    #[test]
+    fn horse_variant_is_inherited_like_vanilla() {
+        let (m, f) = ((3, 2), (6, 4));
+        assert_eq!(horse_inherit(m, f, [0, 0, 0, 0]), (3, 2));
+        assert_eq!(horse_inherit(m, f, [3, 1, 0, 0]), (3, 2));
+        assert_eq!(horse_inherit(m, f, [4, 2, 0, 0]), (6, 4));
+        assert_eq!(horse_inherit(m, f, [7, 3, 0, 0]), (6, 4));
+        assert_eq!(horse_inherit(m, f, [8, 4, 6, 4]), (6, 4));
+        assert_eq!(horse_inherit(m, f, [8, 4, 50, 50]), (1, 0));
+        // Некорректные значения родителей не выходят за диапазон.
+        assert_eq!(horse_inherit((99, 99), (99, 99), [0, 0, 0, 0]), (1, 4));
     }
 
     #[test]

@@ -9736,9 +9736,40 @@ impl PlayPlan {
             } else {
                 None
             };
+            // `Horse.getBreedOffspring`: цвет и отметины от родителей.
+            let horse_genes = if species == Species::Horse {
+                let mobs = self.sim().mobs.lock().unwrap();
+                let get = |id: i32| {
+                    mobs.get(&id)
+                        .map(|e| (e.mob.horse_variant, e.mob.horse_markings))
+                };
+                Some((get(mother), get(father)))
+            } else {
+                None
+            };
             let Some(child) = self.spawn_mob(species, pos, 0.0, true, Some("BREEDING")) else {
                 continue;
             };
+            let horse_born = horse_genes.is_some();
+            if let Some((Some(m), Some(f))) = horse_genes
+                && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child)
+            {
+                let (variant, markings) = mb::horse_inherit(
+                    m,
+                    f,
+                    [
+                        rand::random(),
+                        rand::random(),
+                        rand::random(),
+                        rand::random(),
+                    ],
+                );
+                e.mob.horse_variant = variant;
+                e.mob.horse_markings = markings;
+            }
+            if horse_born {
+                self.refresh_mob(child);
+            }
             if let Some((Some(m), Some(f))) = panda_genes
                 && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child)
             {
