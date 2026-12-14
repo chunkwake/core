@@ -317,6 +317,12 @@ pub fn frogspawn_offset(next_double: f64) -> f64 {
     next_double.clamp(0.2, 0.8)
 }
 
+/// `CreakingHeartBlockEntity.serverTick`: пауза между попытками сердца —
+/// `ticker = 20 + nextInt(5)`.
+pub fn creaking_heart_interval(roll: u32) -> i64 {
+    20 + i64::from(roll % 5)
+}
+
 /// `Panda.Gene`: `normal`, `lazy`, `worried`, `playful`, `brown`, `weak`,
 /// `aggressive`.
 pub const PANDA_NORMAL: u8 = 0;
@@ -3616,7 +3622,7 @@ pub struct Senses<'a> {
     pub players: &'a [Prey],
     pub rand: &'a mut dyn FnMut() -> f64,
     pub prey: &'a [Prey],
-    pub tempters: &'a [[f64; 3]],
+    pub tempters: &'a [Temper],
     pub kin: &'a [Kin],
     /// Предметы на земле рядом с мобом (`Fox.FoxSearchForItemsGoal`).
     pub items: &'a [GroundItem],
@@ -3633,6 +3639,14 @@ pub struct Senses<'a> {
     pub mob_griefing: bool,
     /// Уровень `minecraft:jump_boost` из `LivingEntity.getJumpBoostPower`.
     pub jump_boost: Option<u8>,
+}
+
+/// Игрок с едой в руке: позиция и поворот (для `TemptGoal.canScare`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Temper {
+    pub pos: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
 }
 
 /// Игрок, которого монстр может выбрать целью.
@@ -6693,6 +6707,13 @@ mod tests {
     }
 
     #[test]
+    fn creaking_heart_interval_is_twenty_to_twenty_four_ticks() {
+        assert_eq!(creaking_heart_interval(0), 20);
+        assert_eq!(creaking_heart_interval(4), 24);
+        assert_eq!(creaking_heart_interval(5), 20);
+    }
+
+    #[test]
     fn mount_equipment_slots_follow_entity_tags() {
         // `#minecraft:can_equip_saddle`.
         assert!(mount_can_equip_saddle(Species::Horse));
@@ -7798,7 +7819,11 @@ mod tests {
         };
         let mut m = Mob::new(Species::Sheep, [0.5, 64.0, 0.5], 1);
         m.on_ground = true;
-        let food = [[0.5, 64.0, 8.5]];
+        let food = [Temper {
+            pos: [0.5, 64.0, 8.5],
+            yaw: 0.0,
+            pitch: 0.0,
+        }];
         let mut rnd = || 0.99;
         let mut s = Senses {
             players: &[],

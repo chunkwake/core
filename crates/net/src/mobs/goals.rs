@@ -10,7 +10,7 @@
 //! `RandomSource` в ванили; сами значения, понятно, другие.
 
 use super::path;
-use super::{Mob, Prey, Senses, Species, World, dist2};
+use super::{Mob, Prey, Senses, Species, Temper, World, dist2};
 
 /// `Goal.Flag`.
 pub const MOVE: u8 = 1;
@@ -311,11 +311,14 @@ pub enum Goal {
         partner: Option<i32>,
         love_time: i32,
     },
-    /// `TemptGoal` (без `canScare`): игрок с едой.
+    /// `TemptGoal`: игрок с едой; `anchor` — позиция/поворот игрока на
+    /// прошлом тике для `canScare` (движение > 0.1 или поворот > 5°).
     Tempt {
         speed: f64,
         calm_down: i32,
-        player: Option<[f64; 3]>,
+        player: Option<Temper>,
+        can_scare: bool,
+        anchor: Option<Temper>,
     },
     /// `FollowParentGoal`.
     FollowParent {
@@ -1387,8 +1390,8 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *player =
                 c.s.tempters
                     .iter()
-                    .filter(|p| dist2(**p, m.pos) <= 100.0)
-                    .min_by(|a, b| dist2(**a, m.pos).total_cmp(&dist2(**b, m.pos)))
+                    .filter(|p| dist2(p.pos, m.pos) <= 100.0)
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
                     .copied();
             player.is_some()
         }
@@ -2376,10 +2379,57 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 && door_close(m.pos, door)
                 && c.s.difficulty == 3
         }
-        // `Goal.canContinueToUse` по умолчанию — снова `canUse`.
-        Goal::Float | Goal::Tempt { .. } | Goal::Swell { .. } | Goal::RestrictSun => {
+        // `TemptGoal.canContinueToUse`: при `canScare` игрок в 6 блоках не
+        // должен сдвинуться больше 0.1 или повернуть больше 5°; иначе цель
+        // останавливается (`stop` ставит `calmDown`). `OcelotTemptGoal`
+        // пугается только без доверия.
+        Goal::Tempt {
+            player,
+            can_scare,
+            anchor,
+            ..
+        } => {
+            let Some(p) = *player else {
+                return false;
+            };
+            // В ванили `player` — живая ссылка на игрока: перед проверкой
+            // `canScare` освежаем снимок позиции и поворота из темптеров.
+            if let Some(cur) =
+                c.s.tempters
+                    .iter()
+                    .filter(|t| dist2(t.pos, m.pos) <= 100.0)
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+                    .copied()
+            {
+                *player = Some(cur);
+            }
+            let p = *player.as_ref().unwrap_or(&p);
+            let scare = *can_scare && !(m.species == Species::Ocelot && m.ocelot_trusting);
+            if scare {
+                if dist2(m.pos, p.pos) < 36.0 {
+                    if let Some(a) = *anchor {
+                        let moved = (p.pos[0] - a.pos[0]).powi(2)
+                            + (p.pos[1] - a.pos[1]).powi(2)
+                            + (p.pos[2] - a.pos[2]).powi(2);
+                        if moved > 0.01
+                            || (p.pitch - a.pitch).abs() > 5.0
+                            || (p.yaw - a.yaw).abs() > 5.0
+                        {
+                            return false;
+                        }
+                    }
+                } else if let Some(a) = anchor.as_mut() {
+                    a.pos = p.pos;
+                }
+                if let Some(a) = anchor.as_mut() {
+                    a.pitch = p.pitch;
+                    a.yaw = p.yaw;
+                }
+            }
             can_use(g, m, c)
         }
+        // `Goal.canContinueToUse` по умолчанию — снова `canUse`.
+        Goal::Float | Goal::Swell { .. } | Goal::RestrictSun => can_use(g, m, c),
     }
 }
 
@@ -2675,13 +2725,13 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::Float
         | Goal::Breed { .. }
-        | Goal::Tempt { .. }
         | Goal::CubeFloat
         | Goal::CubeRandomDir { .. }
         | Goal::CubeKeepJumping
         | Goal::AllayDeliver { .. }
         | Goal::AllayFollow { .. }
         | Goal::Patrol { .. } => {}
+        Goal::Tempt { player, anchor, .. } => *anchor = *player,
     }
 }
 
@@ -2702,9 +2752,13 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *love_time = 0;
         }
         Goal::Tempt {
-            calm_down, player, ..
+            calm_down,
+            player,
+            anchor,
+            ..
         } => {
             *player = None;
+            *anchor = None;
             m.nav.stop();
             *calm_down = reduced(100);
         }
@@ -2989,14 +3043,14 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 return;
             };
             m.look_ctl.set(
-                [p[0], p[1] + super::PLAYER_EYE, p[2]],
+                [p.pos[0], p.pos[1] + super::PLAYER_EYE, p.pos[2]],
                 MAX_HEAD_Y + 20.0,
                 MAX_HEAD_X,
             );
-            if dist2(m.pos, p) < 6.25 {
+            if dist2(m.pos, p.pos) < 6.25 {
                 m.nav.stop();
             } else {
-                move_to(m, c, p, 1, *speed);
+                move_to(m, c, p.pos, 1, *speed);
             }
         }
         Goal::FollowParent {
@@ -3984,6 +4038,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: info.tempt_speed,
                             calm_down: 0,
                             player: None,
+                            can_scare: false,
+                            anchor: None,
                         },
                     ),
                     (
@@ -4043,6 +4099,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: info.tempt_speed,
                             calm_down: 0,
                             player: None,
+                            can_scare: false,
+                            anchor: None,
                         },
                     ),
                     (
@@ -4201,6 +4259,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: info.tempt_speed,
                             calm_down: 0,
                             player: None,
+                            can_scare: false,
+                            anchor: None,
                         },
                     ),
                     (
@@ -4550,6 +4610,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: info.tempt_speed,
                             calm_down: 0,
                             player: None,
+                            can_scare: false,
+                            anchor: None,
                         },
                     ),
                     (
@@ -4671,6 +4733,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: info.tempt_speed,
                             calm_down: 0,
                             player: None,
+                            can_scare: true,
+                            anchor: None,
                         },
                     ),
                     (
@@ -4885,6 +4949,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: info.tempt_speed,
                             calm_down: 0,
                             player: None,
+                            can_scare: false,
+                            anchor: None,
                         },
                     ),
                     (
@@ -4965,6 +5031,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: info.tempt_speed,
                             calm_down: 0,
                             player: None,
+                            can_scare: false,
+                            anchor: None,
                         },
                     ),
                     (7, Goal::PandaIdle { action: 0, time: 0 }),
@@ -5033,6 +5101,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: info.tempt_speed,
                             calm_down: 0,
                             player: None,
+                            can_scare: false,
+                            anchor: None,
                         },
                     ),
                     (
@@ -5099,6 +5169,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: info.tempt_speed,
                             calm_down: 0,
                             player: None,
+                            can_scare: false,
+                            anchor: None,
                         },
                     ),
                     (
@@ -5173,6 +5245,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: info.tempt_speed,
                             calm_down: 0,
                             player: None,
+                            can_scare: false,
+                            anchor: None,
                         },
                     ),
                     (4, Goal::StriderLava { target: None }),
@@ -5246,6 +5320,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: info.tempt_speed,
                             calm_down: 0,
                             player: None,
+                            can_scare: false,
+                            anchor: None,
                         },
                     ),
                     (3, Goal::TurtleGoWater { target: None }),
@@ -5363,6 +5439,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             speed: info.tempt_speed,
                             calm_down: 0,
                             player: None,
+                            can_scare: false,
+                            anchor: None,
                         },
                     ),
                     (
@@ -5447,6 +5525,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 speed: info.tempt_speed,
                 calm_down: 0,
                 player: None,
+                can_scare: false,
+                anchor: None,
             },
         ),
         (
@@ -7304,5 +7384,120 @@ mod tests {
             panic!("цель сменилась");
         };
         assert_eq!(g.break_time, 240);
+    }
+
+    /// `TemptGoal.canScare`: игрок в 6 блоках не должен сдвинуться больше
+    /// 0.1 или повернуть больше 5°; оцелот пугается только без доверия.
+    #[test]
+    fn tempt_goal_scare_matches_vanilla() {
+        fn step(
+            g: &mut Goal,
+            m: &mut Mob,
+            temper: Temper,
+            trusting: bool,
+            run: impl FnOnce(&mut Goal, &mut Mob, &mut Ctx),
+        ) {
+            m.ocelot_trusting = trusting;
+            let shape = |_: [i32; 3]| crate::mobs::FULL;
+            let water = |_: [i32; 3]| false;
+            let cell = |_: [i32; 3]| path::Cell {
+                kind: path::PathType::Open,
+                flags: path::Cell::AIR | path::Cell::LAND,
+            };
+            let w = World {
+                shape: &shape,
+                water: &water,
+                cell: Some(&cell),
+                info: None,
+                min_y: -64,
+            };
+            let sight = |_: [f64; 3], _: [f64; 3]| true;
+            let tempters = [temper];
+            let mut rnd = || 0.5;
+            let mut s = Senses {
+                players: &[],
+                rand: &mut rnd,
+                prey: &[],
+                tempters: &tempters,
+                kin: &[],
+                items: &[],
+                trusted_hurts: &[],
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            run(g, m, &mut c);
+        }
+        let temper = Temper {
+            pos: [0.5, 64.0, 3.5],
+            yaw: 90.0,
+            pitch: 0.0,
+        };
+        let make = || Goal::Tempt {
+            speed: 1.0,
+            calm_down: 0,
+            player: None,
+            can_scare: true,
+            anchor: None,
+        };
+        // Оцелот без доверия: неподвижный игрок в 3 блоках (dist² = 9 < 36)
+        // удерживает цель, сдвиг на 0.2 блока или поворот на 10° — нет.
+        let mut m = Mob::new(Species::Ocelot, [0.5, 64.0, 0.5], 1);
+        let mut g = make();
+        let mut ok = false;
+        step(&mut g, &mut m, temper, false, |g, m, c| {
+            ok = can_use(g, m, c);
+            start(g, m, c);
+            let Goal::Tempt { anchor, .. } = g else {
+                panic!("цель сменилась");
+            };
+            assert_eq!(*anchor, Some(temper));
+            assert!(can_continue(g, m, c));
+        });
+        assert!(ok);
+        let moved = Temper {
+            pos: [0.7, 64.0, 3.5],
+            ..temper
+        };
+        step(&mut g, &mut m, moved, false, |g, m, c| {
+            assert!(!can_continue(g, m, c), "сдвиг больше 0.1 пугает");
+            stop(g, m, c);
+            let Goal::Tempt {
+                calm_down,
+                player,
+                anchor,
+                ..
+            } = g
+            else {
+                panic!("цель сменилась");
+            };
+            assert_eq!(*calm_down, reduced(100));
+            assert!(player.is_none());
+            assert!(anchor.is_none());
+        });
+        // Доверенный оцелот и вид без canScare не пугаются.
+        for (species, trusting, can_scare) in
+            [(Species::Ocelot, true, true), (Species::Cow, false, false)]
+        {
+            let mut m = Mob::new(species, [0.5, 64.0, 0.5], 1);
+            let mut g = Goal::Tempt {
+                speed: 1.0,
+                calm_down: 0,
+                player: None,
+                can_scare,
+                anchor: None,
+            };
+            step(&mut g, &mut m, temper, trusting, |g, m, c| {
+                assert!(can_use(g, m, c));
+                start(g, m, c);
+            });
+            step(&mut g, &mut m, moved, trusting, |g, m, c| {
+                assert!(can_continue(g, m, c), "{species:?}");
+            });
+        }
     }
 }

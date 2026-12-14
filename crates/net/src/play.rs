@@ -2857,9 +2857,9 @@ pub(crate) struct DimSim {
     campfires: Mutex<FastMap<[i32; 3], crate::campfire::Campfire>>,
     /// Костры из загруженных чанков — подхватит тик.
     pending_campfires: Mutex<Vec<[i32; 3]>>,
-    /// Сердца крикинга у игроков (`CreakingHeartBlockEntity`): позиции,
-    /// найденные при последнем сканировании вокруг игроков.
-    creaking_hearts: Mutex<FastSet<[i32; 3]>>,
+    /// Сердца крикинга у игроков (`CreakingHeartBlockEntity`): позиция →
+    /// тик следующей попытки (`ticker = 20 + nextInt(5)`).
+    creaking_hearts: Mutex<FastMap<[i32; 3], i64>>,
     /// Тик последнего поиска сердец крикинга вокруг игроков.
     creaking_scan: Mutex<i64>,
     /// Живые мобы по ID сущности.
@@ -5398,7 +5398,11 @@ impl PlayPlan {
         if old_heart || new_heart {
             let mut hearts = self.sim().creaking_hearts.lock().unwrap();
             if new_heart {
-                hearts.insert([x, y, z]);
+                let now = self.game_time.load(Ordering::Relaxed);
+                hearts.insert(
+                    [x, y, z],
+                    now + crate::mobs::creaking_heart_interval(rand::random()),
+                );
             } else {
                 hearts.remove(&[x, y, z]);
             }

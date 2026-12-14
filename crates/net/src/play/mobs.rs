@@ -65,7 +65,7 @@ fn zombie_prey_target(species: Species) -> bool {
 }
 
 /// `Turtle.BABY_ON_LAND_SELECTOR`: детёныш черепахи не в воде.
-fn zombie_turtle_target(m: &Mob) -> bool {
+fn turtle_baby_on_land(m: &Mob) -> bool {
     m.species == Species::Turtle && m.is_baby() && !m.in_water
 }
 
@@ -1770,15 +1770,19 @@ impl PlayPlan {
                 .collect()
         };
         // Кого приманивает еда — по видам, один проход на вид за тик, а не на моба.
-        let mut food_by_species: Vec<Vec<[f64; 3]>> = vec![Vec::new(); mb::Species::ALL.len()];
+        let mut food_by_species: Vec<Vec<mb::Temper>> = vec![Vec::new(); mb::Species::ALL.len()];
         {
             let mut seen = [false; mb::Species::ALL.len()];
-            for (pos, held, ..) in &hands {
+            for (pos, held, _, _, yaw, pitch, _) in &hands {
                 for species in mb::Species::ALL {
                     let slot = species as usize;
                     if !seen[slot] && held.iter().flatten().any(|n| species.is_tempted(n)) {
                         seen[slot] = true;
-                        food_by_species[slot].push(*pos);
+                        food_by_species[slot].push(mb::Temper {
+                            pos: *pos,
+                            yaw: *yaw,
+                            pitch: *pitch,
+                        });
                     }
                 }
             }
@@ -2029,10 +2033,22 @@ impl PlayPlan {
             } else {
                 Vec::new()
             };
-            // `Ocelot.registerGoals`: куры и детёныши черепах на суше.
-            // Черепахи в `Species` пока нет — остаются только куры.
+            // `Ocelot.registerGoals`: куры и детёныши черепах на суше
+            // (`Turtle.BABY_ON_LAND_SELECTOR`).
             let ocelot_prey: Vec<mb::Prey> = if has_ocelot {
-                targets(|s| s == Species::Chicken, false)
+                let mut list = targets(|s| s == Species::Chicken, false);
+                list.extend(
+                    mobs.values()
+                        .filter(|e| e.mob.alive() && turtle_baby_on_land(&e.mob))
+                        .map(|e| mb::Prey {
+                            uuid: e.mob.uuid,
+                            pos: e.mob.pos,
+                            swimming: false,
+                            gold: false,
+                            sprinting: false,
+                        }),
+                );
+                list
             } else {
                 Vec::new()
             };
@@ -2095,7 +2111,7 @@ impl PlayPlan {
                 // `NearestAttackableTargetGoal<Turtle>` с `BABY_ON_LAND_SELECTOR`.
                 list.extend(
                     mobs.values()
-                        .filter(|e| e.mob.alive() && zombie_turtle_target(&e.mob))
+                        .filter(|e| e.mob.alive() && turtle_baby_on_land(&e.mob))
                         .map(|e| mb::Prey {
                             uuid: e.mob.uuid,
                             pos: e.mob.pos,
@@ -4152,7 +4168,7 @@ impl PlayPlan {
                 }
             });
             let mut hearts = self.sim().creaking_hearts.lock().unwrap();
-            hearts.retain(|h| {
+            hearts.retain(|h, _| {
                 let hp = [
                     f64::from(h[0]) + 0.5,
                     f64::from(h[1]) + 0.5,
@@ -4160,25 +4176,32 @@ impl PlayPlan {
                 ];
                 players.iter().any(|p| mb::dist2(hp, *p) <= 64.0 * 64.0)
             });
-            hearts.extend(found);
+            for h in found {
+                hearts
+                    .entry(h)
+                    .or_insert(now + mb::creaking_heart_interval(rand::random()));
+            }
         }
-        if now.rem_euclid(20) != 0 {
-            return;
-        }
+        // `CreakingHeartBlockEntity.serverTick`: у каждого сердца свой
+        // `ticker` (`20 + nextInt(5)`); на нуле — попытка поднять защитника.
         let hearts: Vec<[i32; 3]> = {
-            let hearts = self.sim().creaking_hearts.lock().unwrap();
-            hearts
-                .iter()
-                .copied()
-                .filter(|h| {
-                    let hp = [
-                        f64::from(h[0]) + 0.5,
-                        f64::from(h[1]) + 0.5,
-                        f64::from(h[2]) + 0.5,
-                    ];
-                    players.iter().any(|p| mb::dist2(hp, *p) <= 32.0 * 32.0)
-                })
-                .collect()
+            let mut hearts = self.sim().creaking_hearts.lock().unwrap();
+            let mut due = Vec::new();
+            for (&h, next) in hearts.iter_mut() {
+                if now < *next {
+                    continue;
+                }
+                *next = now + mb::creaking_heart_interval(rand::random());
+                let hp = [
+                    f64::from(h[0]) + 0.5,
+                    f64::from(h[1]) + 0.5,
+                    f64::from(h[2]) + 0.5,
+                ];
+                if players.iter().any(|p| mb::dist2(hp, *p) <= 32.0 * 32.0) {
+                    due.push(h);
+                }
+            }
+            due
         };
         if hearts.is_empty() {
             return;
@@ -13720,16 +13743,16 @@ mod tests {
         assert!(!zombie_prey_target(Species::Zombie));
 
         let mut turtle = crate::mobs::Mob::new(Species::Turtle, [0.5, 64.0, 0.5], 1);
-        assert!(!zombie_turtle_target(&turtle), "adults are ignored");
+        assert!(!turtle_baby_on_land(&turtle), "adults are ignored");
         turtle.age = crate::mobs::BABY_AGE;
-        assert!(zombie_turtle_target(&turtle));
+        assert!(turtle_baby_on_land(&turtle));
         turtle.in_water = true;
         assert!(
-            !zombie_turtle_target(&turtle),
+            !turtle_baby_on_land(&turtle),
             "turtles in water are ignored"
         );
         let cow = crate::mobs::Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
-        assert!(!zombie_turtle_target(&cow));
+        assert!(!turtle_baby_on_land(&cow));
     }
 
     #[test]
