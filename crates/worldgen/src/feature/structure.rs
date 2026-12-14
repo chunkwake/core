@@ -947,6 +947,33 @@ impl Structures {
             .collect()
     }
 
+    /// `StructureManager.getStructureAt`: старт структуры, в рамку куска
+    /// которой попадает точка. Возвращает `getLocatePos` старта — ту же
+    /// позицию, что и `nearest`, чтобы её можно было исключить из поиска
+    /// (`ExplorationMapFunction.claimStructureAt`).
+    pub(crate) fn start_at(
+        &self,
+        columns: &dyn Columns,
+        pos: [i32; 3],
+        name: &str,
+    ) -> Option<[i32; 3]> {
+        let wanted = self.wanted(name)?;
+        let (cx, cz) = (pos[0] >> 4, pos[2] >> 4);
+        for (si, sx, sz, layout) in self.nearby(cx, cz, REACH, columns) {
+            if !self.sets[si].kinds.iter().any(|k| wanted.contains(&k.name)) {
+                continue;
+            }
+            let inside = layout
+                .pieces
+                .iter()
+                .any(|p| (0..3).all(|i| pos[i] >= p.min[i] && pos[i] <= p.max[i]));
+            if inside {
+                return self.probe(si, sx, sz, columns, &wanted);
+            }
+        }
+        None
+    }
+
     /// `getAllStructuresAt` с рамкой всего `StructureStart` (`bounding_box: full`).
     pub(crate) fn at_full(
         &self,
@@ -4838,6 +4865,83 @@ mod tests {
         assert_ne!(next, pos);
         assert_eq!(next[0].rem_euclid(16), 0);
         assert_eq!(next[2].rem_euclid(16), 0);
+    }
+
+    /// `StructureManager.getStructureAt` + `addReference`: по точке внутри
+    /// деревни возвращается тот же старт, что у `nearest` — его и помечает
+    /// `ExplorationMapFunction.claimStructureAt`.
+    #[test]
+    fn structure_start_at_finds_the_village_around_a_point() {
+        let Some(data) = locate_data() else {
+            return;
+        };
+        let registries = chunkwake_data::registries::RegistryData::load(&data).unwrap();
+        let biome_ids: HashMap<String, u32> = registries
+            .synchronized
+            .iter()
+            .find(|r| r.name == "worldgen/biome")
+            .map(|r| {
+                r.entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (n.clone(), i as u32))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let states = blocks.states();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let mut palette = Palette::new(&data, &states, &state);
+        let wg = data.join("data/minecraft/worldgen");
+        let read = |dir: &str, name: &str| -> Result<Value, String> {
+            let path = name.strip_prefix("minecraft:").unwrap_or(name);
+            let text = std::fs::read_to_string(wg.join(dir).join(format!("{path}.json")))
+                .map_err(|e| format!("{dir} {name}: {e}"))?;
+            serde_json::from_str(&text).map_err(|e| format!("{dir} {name}: {e}"))
+        };
+        let order = crate::Generator::load_with_version(&data, 12345, None)
+            .unwrap()
+            .feature_biomes();
+        let structures =
+            Structures::load(&data, &mut palette, &order, &biome_ids, &read, -64, 384).unwrap();
+        let biome = structures
+            .one_biome("minecraft:village_plains")
+            .expect("у деревни есть биом");
+        let cols = FlatCols { seed: 7, biome };
+        let pos = structures
+            .nearest(
+                &cols,
+                [0, 64, 0],
+                "#minecraft:village",
+                &std::collections::HashSet::new(),
+            )
+            .expect("деревня");
+        // Ищем клетку внутри куска: у `getLocatePos` высота 0, а куски стоят
+        // на рельефе, поэтому высоту подбираем по рамкам.
+        let mut inside = None;
+        'outer: for dx in (-16..=16).step_by(4) {
+            for dz in (-16..=16).step_by(4) {
+                for y in -64..=320 {
+                    let q = [pos[0] + dx, y, pos[2] + dz];
+                    if structures.at(&cols, q).contains("minecraft:village_plains") {
+                        inside = Some(q);
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        let inside = inside.expect("точка внутри деревни");
+        assert_eq!(
+            structures.start_at(&cols, inside, "#minecraft:village"),
+            Some(pos),
+            "старт деревенской структуры для claimStructureAt"
+        );
+        assert!(
+            structures
+                .start_at(&cols, [0, -64, 0], "#minecraft:village")
+                .is_none(),
+            "в пустой точке структуры нет"
+        );
     }
 
     fn locate_data() -> Option<std::path::PathBuf> {

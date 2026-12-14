@@ -45,6 +45,16 @@ pub struct ExplorationMapSpec {
     pub skip_existing: bool,
 }
 
+/// `ContextIntProvider` 26.3: число из константы, диапазона, биномиального
+/// распределения или суммы провайдеров (`number_of_dyes`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum IntProvider {
+    Constant(i32),
+    Uniform { min: i32, max: i32 },
+    Binomial { n: i32, p: f32 },
+    Add(Vec<IntProvider>),
+}
+
 /// Одна сделка (`VillagerTrade`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TradeDef {
@@ -60,6 +70,15 @@ pub struct TradeDef {
     pub enchant: Option<EnchantSpec>,
     /// `given_item_modifier` `exploration_map`.
     pub exploration: Option<ExplorationMapSpec>,
+    /// `given_item_modifier` `set_random_dyes`: сколько красителей нанести.
+    pub dyes: Option<IntProvider>,
+    /// `set_potion`: id зелья в реестре.
+    pub potion: Option<String>,
+    /// `set_random_potion`: раскрытый тег/список зелий.
+    pub random_potion: Option<Vec<String>>,
+    /// `set_stew_effect`: (эффект, длительность в секундах) — ваниль выбирает
+    /// одну запись случайно.
+    pub stew: Vec<(String, IntProvider)>,
     /// `double_trade_price_enchantments` (имена зачарований).
     pub double_price: Vec<String>,
     /// Модификатор не поддержан (например, карты исследователя).
@@ -99,6 +118,7 @@ impl Trades {
 
 pub fn load(root: &Path) -> Result<Trades, DataError> {
     let enchant_tags = load_tags(root, "enchantment");
+    let potion_tags = load_tags(root, "potion");
     let mut trades = Trades {
         sets: HashMap::new(),
         named_sets: HashMap::new(),
@@ -108,7 +128,7 @@ pub fn load(root: &Path) -> Result<Trades, DataError> {
     // Сделки.
     for (path, json) in walk_json(&root.join("data/minecraft/villager_trade"))? {
         let id = format!("minecraft:{path}");
-        if let Some(def) = parse_trade(&json, &trades.enchant_tags) {
+        if let Some(def) = parse_trade(&json, &trades.enchant_tags, &potion_tags) {
             trades.defs.insert(id, def);
         }
     }
@@ -153,7 +173,11 @@ pub fn load(root: &Path) -> Result<Trades, DataError> {
     Ok(trades)
 }
 
-fn parse_trade(json: &Value, enchant_tags: &HashMap<String, Vec<String>>) -> Option<TradeDef> {
+fn parse_trade(
+    json: &Value,
+    enchant_tags: &HashMap<String, Vec<String>>,
+    potion_tags: &HashMap<String, Vec<String>>,
+) -> Option<TradeDef> {
     let wants = trade_item(json.get("wants")?)?;
     let gives = trade_item(json.get("gives")?)?;
     let mut def = TradeDef {
@@ -169,6 +193,10 @@ fn parse_trade(json: &Value, enchant_tags: &HashMap<String, Vec<String>>) -> Opt
         variants: merchant_variants(json.get("merchant_predicate")),
         enchant: None,
         exploration: None,
+        dyes: None,
+        potion: None,
+        random_potion: None,
+        stew: Vec::new(),
         double_price: json
             .get("double_trade_price_enchantments")
             .and_then(Value::as_str)
@@ -179,77 +207,148 @@ fn parse_trade(json: &Value, enchant_tags: &HashMap<String, Vec<String>>) -> Opt
     };
     def.max_uses = def.max_uses.max(1);
     def.xp = def.xp.max(0);
-    if let Some(list) = json.get("given_item_modifier").and_then(Value::as_array) {
-        for function in list {
-            match function.get("type").and_then(Value::as_str) {
-                Some("minecraft:enchant_randomly") => {
-                    def.enchant = Some(EnchantSpec {
-                        random: true,
-                        levels: None,
-                        options: option_list(function.get("options"), enchant_tags),
-                        only_compatible: function
-                            .get("only_compatible")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true),
-                        include_cost: function
-                            .get("include_additional_cost_component")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false),
-                    });
-                }
-                Some("minecraft:enchant_with_levels") => {
-                    let levels = function.get("levels").and_then(|l| {
-                        let min = l.get("min").and_then(Value::as_i64)? as i32;
-                        let max = l.get("max").and_then(Value::as_i64)? as i32;
-                        Some((min, max))
-                    });
-                    def.enchant = Some(EnchantSpec {
-                        random: false,
-                        levels,
-                        options: option_list(function.get("options"), enchant_tags),
-                        only_compatible: false,
-                        include_cost: function
-                            .get("include_additional_cost_component")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false),
-                    });
-                }
-                // `filtered` лишь отбраковывает пустой результат.
-                Some("minecraft:filtered") => {}
-                Some("minecraft:exploration_map") => {
-                    def.exploration = Some(ExplorationMapSpec {
-                        destination: function
-                            .get("destination")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                        decoration: function
-                            .get("decoration")
-                            .and_then(Value::as_str)
-                            .unwrap_or("minecraft:woodland_mansion")
-                            .to_owned(),
-                        zoom: function
-                            .get("zoom")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(2)
-                            .clamp(0, 4) as u8,
-                        search_radius: function
-                            .get("search_radius")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(50) as i32,
-                        skip_existing: function
-                            .get("skip_existing_chunks")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true),
-                    });
-                }
-                // Прочие модификаторы не поддержаны.
-                Some(_) => def.unsupported = true,
-                None => {}
+    // `given_item_modifier` — одна функция объектом или массив функций.
+    let functions: Vec<&Value> = match json.get("given_item_modifier") {
+        Some(Value::Array(list)) => list.iter().collect(),
+        Some(value @ Value::Object(_)) => vec![value],
+        _ => Vec::new(),
+    };
+    for function in functions {
+        match function.get("type").and_then(Value::as_str) {
+            Some("minecraft:enchant_randomly") => {
+                def.enchant = Some(EnchantSpec {
+                    random: true,
+                    levels: None,
+                    options: option_list(function.get("options"), enchant_tags),
+                    only_compatible: function
+                        .get("only_compatible")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                    include_cost: function
+                        .get("include_additional_cost_component")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                });
             }
+            Some("minecraft:enchant_with_levels") => {
+                let levels = function.get("levels").and_then(|l| {
+                    let min = l.get("min").and_then(Value::as_i64)? as i32;
+                    let max = l.get("max").and_then(Value::as_i64)? as i32;
+                    Some((min, max))
+                });
+                def.enchant = Some(EnchantSpec {
+                    random: false,
+                    levels,
+                    options: option_list(function.get("options"), enchant_tags),
+                    only_compatible: false,
+                    include_cost: function
+                        .get("include_additional_cost_component")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                });
+            }
+            // `filtered` лишь отбраковывает пустой результат.
+            Some("minecraft:filtered") => {}
+            Some("minecraft:exploration_map") => {
+                def.exploration = Some(ExplorationMapSpec {
+                    destination: function
+                        .get("destination")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    decoration: function
+                        .get("decoration")
+                        .and_then(Value::as_str)
+                        .unwrap_or("minecraft:woodland_mansion")
+                        .to_owned(),
+                    zoom: function
+                        .get("zoom")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(2)
+                        .clamp(0, 4) as u8,
+                    search_radius: function
+                        .get("search_radius")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(50) as i32,
+                    skip_existing: function
+                        .get("skip_existing_chunks")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                });
+            }
+            // `SetRandomDyesFunction`: число красителей из `number_of_dyes`.
+            Some("minecraft:set_random_dyes") => {
+                def.dyes = function.get("number_of_dyes").and_then(int_provider);
+                if def.dyes.is_none() {
+                    def.unsupported = true;
+                }
+            }
+            // `SetPotionFunction`: конкретное зелье.
+            Some("minecraft:set_potion") => {
+                def.potion = function
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if def.potion.is_none() {
+                    def.unsupported = true;
+                }
+            }
+            // `SetRandomPotionFunction`: любое зелье из тега/списка.
+            Some("minecraft:set_random_potion") => {
+                def.potion = None;
+                def.random_potion = Some(option_list(function.get("options"), potion_tags));
+            }
+            // `SetStewEffectFunction`: ваниль берёт одну запись случайно.
+            Some("minecraft:set_stew_effect") => {
+                def.stew = function
+                    .get("effects")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|entry| {
+                                let effect = entry.get("type")?.as_str()?.to_owned();
+                                let duration = entry.get("duration").and_then(int_provider)?;
+                                Some((effect, duration))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
+            // Прочие модификаторы не поддержаны.
+            Some(_) => def.unsupported = true,
+            None => {}
         }
     }
     Some(def)
+}
+
+/// `ContextIntProvider` 26.3: константа, диапазон, биномиальное число успехов
+/// или сумма вложенных провайдеров. Неизвестный вид — `None` (модификатор
+/// считается неподдержанным).
+fn int_provider(value: &Value) -> Option<IntProvider> {
+    if let Some(n) = value.as_i64() {
+        return Some(IntProvider::Constant(n as i32));
+    }
+    match value.get("type")?.as_str()? {
+        "minecraft:constant" => Some(IntProvider::Constant(value.get("value")?.as_i64()? as i32)),
+        "minecraft:uniform" => Some(IntProvider::Uniform {
+            min: value.get("min_inclusive")?.as_i64()? as i32,
+            max: value.get("max_inclusive")?.as_i64()? as i32,
+        }),
+        "minecraft:binomial" => Some(IntProvider::Binomial {
+            n: value.get("n")?.as_i64()? as i32,
+            p: value.get("p")?.as_f64()? as f32,
+        }),
+        "minecraft:add" => Some(IntProvider::Add(
+            value
+                .get("inputs")?
+                .as_array()?
+                .iter()
+                .filter_map(int_provider)
+                .collect(),
+        )),
+        _ => None,
+    }
 }
 
 fn option_list(value: Option<&Value>, tags: &HashMap<String, Vec<String>>) -> Vec<String> {
@@ -433,7 +532,7 @@ mod tests {
                 {"type": "minecraft:filtered"}
             ]
         });
-        let def = parse_trade(&json, &HashMap::new()).unwrap();
+        let def = parse_trade(&json, &HashMap::new(), &HashMap::new()).unwrap();
         let map = def.exploration.unwrap();
         assert_eq!(map.destination, "#minecraft:on_jungle_pyramid_maps");
         assert_eq!(map.decoration, "minecraft:jungle_temple");
@@ -441,6 +540,112 @@ mod tests {
         assert_eq!(map.search_radius, 100);
         assert!(!def.unsupported);
         assert_eq!(def.additional.unwrap().id, "minecraft:compass");
+    }
+
+    #[test]
+    fn item_modifiers_parse_object_and_array_forms() {
+        let mut potion_tags = HashMap::new();
+        potion_tags.insert(
+            "minecraft:tradeable".to_owned(),
+            vec![
+                "minecraft:invisibility".to_owned(),
+                "minecraft:long_invisibility".to_owned(),
+            ],
+        );
+        // Объект: `set_potion`.
+        let json = serde_json::json!({
+            "wants": {"id": "minecraft:emerald", "count": 5},
+            "gives": {"id": "minecraft:potion"},
+            "given_item_modifier": {
+                "type": "minecraft:set_potion",
+                "id": "minecraft:long_invisibility"
+            }
+        });
+        let def = parse_trade(&json, &HashMap::new(), &potion_tags).unwrap();
+        assert_eq!(def.potion.as_deref(), Some("minecraft:long_invisibility"));
+        assert!(def.random_potion.is_none());
+        assert!(!def.unsupported);
+
+        // Массив: случайное зелье из тега и `filtered`.
+        let json = serde_json::json!({
+            "wants": {"id": "minecraft:emerald", "count": 2},
+            "additional_wants": {"id": "minecraft:arrow", "count": 5},
+            "gives": {"id": "minecraft:tipped_arrow", "count": 5},
+            "given_item_modifier": [
+                {"type": "minecraft:set_random_potion", "options": "#minecraft:tradeable"},
+                {"type": "minecraft:filtered", "on_fail": {"type": "minecraft:discard"}}
+            ]
+        });
+        let def = parse_trade(&json, &HashMap::new(), &potion_tags).unwrap();
+        assert_eq!(
+            def.random_potion.unwrap(),
+            vec![
+                "minecraft:invisibility".to_owned(),
+                "minecraft:long_invisibility".to_owned()
+            ]
+        );
+        assert!(!def.unsupported);
+
+        // `set_random_dyes`: провайдер `add(binomial)`.
+        let json = serde_json::json!({
+            "wants": {"id": "minecraft:emerald", "count": 3},
+            "gives": {"id": "minecraft:leather_chestplate"},
+            "given_item_modifier": [
+                {
+                    "type": "minecraft:set_random_dyes",
+                    "number_of_dyes": {
+                        "type": "minecraft:add",
+                        "inputs": [1, {"type": "minecraft:binomial", "n": 2, "p": 0.75}]
+                    }
+                },
+                {"type": "minecraft:filtered"}
+            ]
+        });
+        let def = parse_trade(&json, &HashMap::new(), &potion_tags).unwrap();
+        assert_eq!(
+            def.dyes,
+            Some(IntProvider::Add(vec![
+                IntProvider::Constant(1),
+                IntProvider::Binomial { n: 2, p: 0.75 }
+            ]))
+        );
+        assert!(!def.unsupported);
+
+        // `set_stew_effect`: записи и длительности.
+        let json = serde_json::json!({
+            "wants": {"id": "minecraft:emerald", "count": 1},
+            "gives": {"id": "minecraft:suspicious_stew"},
+            "given_item_modifier": {
+                "type": "minecraft:set_stew_effect",
+                "effects": [
+                    {"type": "minecraft:night_vision", "duration": 5},
+                    {"type": "minecraft:poison", "duration": 14}
+                ]
+            }
+        });
+        let def = parse_trade(&json, &HashMap::new(), &potion_tags).unwrap();
+        assert_eq!(
+            def.stew,
+            vec![
+                (
+                    "minecraft:night_vision".to_owned(),
+                    IntProvider::Constant(5)
+                ),
+                ("minecraft:poison".to_owned(), IntProvider::Constant(14))
+            ]
+        );
+        assert!(!def.unsupported);
+    }
+
+    #[test]
+    fn unknown_item_modifier_stays_unsupported() {
+        let json = serde_json::json!({
+            "wants": {"id": "minecraft:emerald", "count": 1},
+            "gives": {"id": "minecraft:stone"},
+            "given_item_modifier": {"type": "minecraft:unknown_modifier"}
+        });
+        let def = parse_trade(&json, &HashMap::new(), &HashMap::new()).unwrap();
+        assert!(def.unsupported);
     }
 
     #[test]

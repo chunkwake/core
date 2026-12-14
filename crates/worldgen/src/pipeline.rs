@@ -503,6 +503,13 @@ impl Overworld {
         structures.at(&columns, pos)
     }
 
+    /// `StructureManager.getStructureAt` + `addReference`: старт структуры,
+    /// в рамку куска которой попадает точка (`ExplorationMapFunction`).
+    pub fn structure_start_at(&self, name: &str, pos: [i32; 3]) -> Option<[i32; 3]> {
+        let structures = self.features.as_ref()?.structures.as_ref()?;
+        structures.start_at(&self.columns()?, pos, name)
+    }
+
     /// `StructureManager.getAllStructuresAt` с рамкой всего старта
     /// (`spawn_overrides` с `bounding_box: full`).
     pub fn structures_full_at(&self, pos: [i32; 3]) -> HashSet<String> {

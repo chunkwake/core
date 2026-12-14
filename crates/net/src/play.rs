@@ -544,6 +544,9 @@ pub type LocateFn =
     Arc<dyn Fn(&str, [i32; 3], &HashSet<[i32; 3]>) -> Option<[i32; 3]> + Send + Sync>;
 /// `StructureManager.getStructureAt`: имена структур в точке (радиус кусков).
 pub type StructuresAtFn = Arc<dyn Fn([i32; 3]) -> HashSet<String> + Send + Sync>;
+/// `StructureManager.getStructureAt` + `addReference`: позиция старта структуры,
+/// в рамку куска которой попадает точка (`ExplorationMapFunction.claimStructureAt`).
+pub type StructureStartAtFn = Arc<dyn Fn(&str, [i32; 3]) -> Option<[i32; 3]> + Send + Sync>;
 
 /// Окружение динамического мира (`WorldCreator.environment()`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -649,6 +652,8 @@ pub struct DynamicGen {
     pub locate_structure: Option<LocateFn>,
     pub structures_at: Option<StructuresAtFn>,
     pub structures_full_at: Option<StructuresAtFn>,
+    /// Старт структуры в точке — для `claimStructureAt` у карт.
+    pub structure_start_at: Option<StructureStartAtFn>,
 }
 
 /// Собирает [`DynamicGen`] по параметрам `WorldCreator`.
@@ -2954,6 +2959,8 @@ pub(crate) struct DimState {
     structures_at: Option<StructuresAtFn>,
     /// То же по рамке всего старта (`spawn_overrides` `bounding_box: full`).
     structures_full_at: Option<StructuresAtFn>,
+    /// Старт структуры в точке: `ExplorationMapFunction.claimStructureAt`.
+    structure_start_at: Option<StructureStartAtFn>,
     /// Плоский `the_void`: камень и булыжник платформы.
     void_platform: Option<(u32, u32)>,
     min_y: i32,
@@ -3020,6 +3027,7 @@ impl DimState {
             locate_structure: spec.locate_structure,
             structures_at: spec.structures_at,
             structures_full_at: spec.structures_full_at,
+            structure_start_at: spec.structure_start_at,
             void_platform: spec.void_platform,
             min_y: spec.min_y,
             seed: std::sync::atomic::AtomicI64::new(spec.seed),
@@ -3136,6 +3144,17 @@ impl DimState {
         self.structures_full_at.clone()
     }
 
+    /// `StructureManager.getStructureAt` + `addReference`: старт структуры,
+    /// в рамку куска которой попадает точка.
+    fn structure_start_at_fn(&self) -> Option<StructureStartAtFn> {
+        if self.gen_override.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(generator) = self.custom_gen.read().unwrap().as_ref()
+        {
+            return generator.structure_start_at.clone();
+        }
+        self.structure_start_at.clone()
+    }
+
     /// Есть ли у измерения генерация (для `block_in`): без замка в hot path.
     fn has_terrain(&self) -> bool {
         self.gen_override.load(std::sync::atomic::Ordering::Acquire) || self.terrain.is_some()
@@ -3185,6 +3204,8 @@ pub struct DimSpec {
     pub locate_structure: Option<LocateFn>,
     pub structures_at: Option<StructuresAtFn>,
     pub structures_full_at: Option<StructuresAtFn>,
+    /// Старт структуры в точке — `claimStructureAt` у карт.
+    pub structure_start_at: Option<StructureStartAtFn>,
     pub void_platform: Option<(u32, u32)>,
     pub min_y: i32,
     /// Сид этого измерения (`World.getSeed`); у динамического мира — свой.
@@ -4684,6 +4705,7 @@ impl PlayPlan {
                                 locate_structure: spec.locate_structure.clone(),
                                 structures_at: spec.structures_at.clone(),
                                 structures_full_at: spec.structures_full_at.clone(),
+                                structure_start_at: spec.structure_start_at.clone(),
                                 void_platform: spec.void_platform,
                                 min_y: spec.min_y,
                                 seed: spec.seed,
@@ -25407,11 +25429,20 @@ impl PlayPlan {
             return Some(0);
         };
         let origin = origin?;
-        let excluded = if spec.skip_existing {
+        let mut excluded = if spec.skip_existing {
             self.claimed_structures()
         } else {
             HashSet::new()
         };
+        // `ExplorationMapFunction.claimStructureAt`: структура, в которой лежит
+        // сундук, тоже помечается (если у неё есть ссылка), иначе карта может
+        // повести в неё же.
+        if spec.skip_existing
+            && let Some(claimed) = self.structure_start_at(&spec.destination, origin)
+        {
+            excluded.insert(claimed);
+            self.claim_map_structure(claimed);
+        }
         let pos = self.locate_structure_excluding(&spec.destination, origin, &excluded)?;
         // `findNearestMapStructure` ищет в радиусе `search_radius` чанков.
         let reach = i64::from(spec.search_radius.max(0)) * 16;
@@ -37631,6 +37662,7 @@ mod tests {
             locate_structure: None,
             structures_at: None,
             structures_full_at: None,
+            structure_start_at: None,
             void_platform: None,
             min_y: 0,
             seed: 42,
@@ -37662,6 +37694,7 @@ mod tests {
                 locate_structure: None,
                 structures_at: None,
                 structures_full_at: None,
+                structure_start_at: None,
             })
         });
         let block = |dim: Dimension| {
@@ -37751,6 +37784,7 @@ mod tests {
             locate_structure: None,
             structures_at: None,
             structures_full_at: None,
+            structure_start_at: None,
             void_platform: None,
             min_y: 0,
             seed: 42,
@@ -37764,6 +37798,7 @@ mod tests {
                 locate_structure: None,
                 structures_at: None,
                 structures_full_at: None,
+                structure_start_at: None,
             })
         });
         let mut dims: FastMap<Dimension, super::DimState> = FastMap::default();

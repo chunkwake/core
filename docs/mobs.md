@@ -118,7 +118,7 @@
 - `fox_probe`, `fox_sleep_probe`, `fox_avoid_probe`, `fox_berries_probe`,
   `fox_item_probe`
 - `cat_collar_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,
-  `panda_probe`, `frog_probe`, `turtle_probe`, `sniffer_probe`, `allay_probe`
+  `panda_probe`, `frog_probe`, `frogspawn_probe`, `turtle_probe`, `sniffer_probe`, `allay_probe`
 - `horse_probe`, `skeleton_horse_probe`, `llama_probe`, `camel_probe`,
   `wandering_trader_probe`
 

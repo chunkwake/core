@@ -140,6 +140,14 @@ impl PlayPlan {
         self.dim_state().structures_full_at_fn()
     }
 
+    /// `StructureManager.getStructureAt` + `addReference`: старт структуры,
+    /// в рамку куска которой попадает точка (`claimStructureAt` у карт).
+    pub(crate) fn structure_start_at(&self, name: &str, pos: [i32; 3]) -> Option<[i32; 3]> {
+        self.dim_state()
+            .structure_start_at_fn()
+            .and_then(|f| f(name, pos))
+    }
+
     /// Все цели мира для селекторов: игроки, мобы, выпавшие предметы, стрелы.
     pub(crate) fn command_targets(&self) -> Vec<Target> {
         // Точная ёмкость: иначе вектор растёт и копирует цели два-три раза.

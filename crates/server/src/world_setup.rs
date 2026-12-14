@@ -238,6 +238,7 @@ fn dynamic_flat_generator(
         locate_structure: None,
         structures_at: None,
         structures_full_at: None,
+        structure_start_at: None,
     })
 }
 
@@ -312,6 +313,7 @@ fn dynamic_debug_generator(
         locate_structure: None,
         structures_at: None,
         structures_full_at: None,
+        structure_start_at: None,
     })
 }
 
@@ -424,6 +426,7 @@ fn dynamic_world_factory(
                 locate_structure: dim.locate_structure,
                 structures_at: dim.structures_at,
                 structures_full_at: dim.structures_full_at,
+                structure_start_at: dim.structure_start_at,
             });
         }
         let mut noise = base_noise.clone().unwrap_or_else(level::Noise::overworld);
@@ -481,11 +484,16 @@ fn dynamic_world_factory(
                 locate_struct_world.locate_structure(name, origin, excluded)
             });
         let structures_full_world = world.clone();
+        let structure_start_world = world.clone();
         let structures_world = world;
         let structures_at: chunkwake_net::play::StructuresAtFn =
             std::sync::Arc::new(move |pos| structures_world.structures_at(pos));
         let structures_full_at: chunkwake_net::play::StructuresAtFn =
             std::sync::Arc::new(move |pos| structures_full_world.structures_full_at(pos));
+        let structure_start_at: chunkwake_net::play::StructureStartAtFn =
+            std::sync::Arc::new(move |name, pos| {
+                structure_start_world.structure_start_at(name, pos)
+            });
         Ok(chunkwake_net::play::DynamicGen {
             seed: spec.seed,
             terrain: Some(terrain),
@@ -494,6 +502,7 @@ fn dynamic_world_factory(
             locate_structure: Some(locate_structure),
             structures_at: Some(structures_at),
             structures_full_at: Some(structures_full_at),
+            structure_start_at: Some(structure_start_at),
         })
     })
 }
@@ -710,7 +719,7 @@ pub fn build_play_plan(
                     // Ванильный `FlatLevelGeneratorSettings.seaLevel` — на 1
                     // выше нижней секции (для 1.18+ это -63, не 63).
                     let sea = dim.min_y + 1;
-                    (None, None, None, None, None, None, None, sea, true)
+                    (None, None, None, None, None, None, None, None, sea, true)
                 }
                 level::Kind::Noise(noise) => {
                     let state = |name: &str| blocks.default_state(name).ok().map(|s| s as u32);
@@ -782,6 +791,11 @@ pub fn build_play_plan(
                     let structures_full_at: StructuresAtFn = std::sync::Arc::new(move |pos| {
                         structures_full_world.structures_full_at(pos)
                     });
+                    let structure_start_world = overworld.clone();
+                    let structure_start_at: chunkwake_net::play::StructureStartAtFn =
+                        std::sync::Arc::new(move |name, pos| {
+                            structure_start_world.structure_start_at(name, pos)
+                        });
                     let trim_world = overworld;
                     let trim_idle: chunkwake_net::play::TerrainTrimFn =
                         std::sync::Arc::new(move || trim_world.trim_idle());
@@ -798,6 +812,7 @@ pub fn build_play_plan(
                         Some(locate_structure),
                         Some(structures_at),
                         Some(structures_full_at),
+                        Some(structure_start_at),
                         Some(stand),
                         sea,
                         false,
@@ -820,6 +835,7 @@ pub fn build_play_plan(
         locate_structure,
         structures_at,
         structures_full_at,
+        structure_start_at,
         spawn_noise,
         sea_level,
         is_flat,
@@ -971,6 +987,7 @@ pub fn build_play_plan(
                 locate_structure,
                 structures_at,
                 structures_full_at,
+                structure_start_at,
                 void_platform: void_blocks,
                 min_y: dim.min_y,
                 seed: level.seed,
@@ -2478,6 +2495,9 @@ fn build_dimension_with_state(
         std::sync::Arc::new(move |pos| structures_world.structures_at(pos));
     let structures_full_at: StructuresAtFn =
         std::sync::Arc::new(move |pos| structures_full_world.structures_full_at(pos));
+    let structure_start_world = built.clone();
+    let structure_start_at: chunkwake_net::play::StructureStartAtFn =
+        std::sync::Arc::new(move |name, pos| structure_start_world.structure_start_at(name, pos));
     let locate_struct_world = built;
     let locate_structure: Locate = std::sync::Arc::new(move |name, origin, excluded| {
         locate_struct_world.locate_structure(name, origin, excluded)
@@ -2494,6 +2514,7 @@ fn build_dimension_with_state(
         locate_structure: Some(locate_structure),
         structures_at: Some(structures_at),
         structures_full_at: Some(structures_full_at),
+        structure_start_at: Some(structure_start_at),
         void_platform: None,
         min_y,
         seed,

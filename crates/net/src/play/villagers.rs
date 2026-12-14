@@ -2527,6 +2527,51 @@ impl PlayPlan {
             extra.map_id = Some(map_id);
             decorated = true;
         }
+        // `SetRandomDyesFunction`: случайные красители, смешанные как
+        // `DyedItemColor.applyDyes`.
+        let mut rng = rand::thread_rng();
+        if let Some(provider) = &def.dyes {
+            let count = sample_int(provider, &mut rng).max(0);
+            if count > 0 {
+                let palette = chunkwake_protocol::components::DYE_COLORS;
+                let mut dyes = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let index = rand::random::<usize>() % palette.len();
+                    dyes.push(dye_color(&format!("minecraft:{}_dye", palette[index]))?);
+                }
+                extra.dyed_color = mix_dyes(extra.dyed_color, &dyes);
+                decorated = true;
+            }
+        }
+        // `SetPotionFunction` / `SetRandomPotionFunction`: id зелья в
+        // `potion_contents`; эффекты клиент берёт из реестра.
+        if let Some(name) = &def.potion {
+            extra.potion = Some(chunkwake_protocol::components::potion_id(name)?);
+            decorated = true;
+        } else if let Some(options) = &def.random_potion {
+            let name = options.get(rand::random::<usize>() % options.len())?;
+            extra.potion = Some(chunkwake_protocol::components::potion_id(name)?);
+            decorated = true;
+        }
+        // `SetStewEffectFunction`: одна случайная запись; длительность в
+        // секундах, кроме мгновенных эффектов, умножается на 20.
+        if !def.stew.is_empty() {
+            let (name, provider) = &def.stew[rand::random::<usize>() % def.stew.len()];
+            let effect = chunkwake_protocol::components::effect_id(name)?;
+            let mut duration = sample_int(provider, &mut rng);
+            if !is_instant_effect(name) {
+                duration *= 20;
+            }
+            extra.suspicious = vec![chunkwake_protocol::components::PotionEffect {
+                effect,
+                amplifier: 0,
+                duration,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+            }];
+            decorated = true;
+        }
         if decorated {
             sell.extra = chunkwake_protocol::components::intern(extra);
         }
@@ -9323,8 +9368,102 @@ fn apply_villager_nbt(
     }
 }
 
+/// `ContextIntProvider`: число для `set_random_dyes` и длительности эффекта
+/// подозрительного супа.
+fn sample_int(provider: &chunkwake_data::trades::IntProvider, rng: &mut impl Rng) -> i32 {
+    use chunkwake_data::trades::IntProvider;
+    match provider {
+        IntProvider::Constant(n) => *n,
+        IntProvider::Uniform { min, max } => rng.gen_range(*min..=*max),
+        IntProvider::Binomial { n, p } => {
+            let mut hits = 0;
+            for _ in 0..(*n).max(0) {
+                if rng.gen_range(0.0..1.0f32) < *p {
+                    hits += 1;
+                }
+            }
+            hits
+        }
+        IntProvider::Add(list) => list.iter().map(|p| sample_int(p, rng)).sum(),
+    }
+}
+
+/// `DyedItemColor.applyDyes`: средний цвет красителей и ванильное осветление.
+fn mix_dyes(existing: Option<i32>, dyes: &[i32]) -> Option<i32> {
+    fn add(rgb: i32, sums: &mut [i32; 3], count: &mut i32, max_sum: &mut i32) {
+        let r = (rgb >> 16) & 0xff;
+        let g = (rgb >> 8) & 0xff;
+        let b = rgb & 0xff;
+        sums[0] += r;
+        sums[1] += g;
+        sums[2] += b;
+        *max_sum += r.max(g).max(b);
+        *count += 1;
+    }
+    let (mut sums, mut count, mut max_sum) = ([0i32; 3], 0i32, 0i32);
+    if let Some(rgb) = existing {
+        add(rgb, &mut sums, &mut count, &mut max_sum);
+    }
+    for &rgb in dyes {
+        add(rgb, &mut sums, &mut count, &mut max_sum);
+    }
+    if count == 0 {
+        return None;
+    }
+    let avg = [sums[0] / count, sums[1] / count, sums[2] / count];
+    let f = max_sum as f32 / count as f32;
+    let f1 = avg[0].max(avg[1]).max(avg[2]) as f32;
+    let scale = if f1 > 0.0 { f / f1 } else { 0.0 };
+    let channel = |c: i32| (c as f32 * scale) as i32;
+    Some((channel(avg[0]) << 16) | (channel(avg[1]) << 8) | channel(avg[2]))
+}
+
+/// `MobEffect.isInstantaneous`: у мгновенных эффектов длительность в секундах
+/// не переводится в тики.
+fn is_instant_effect(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:instant_health" | "minecraft:instant_damage"
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dyed_color_mixes_like_vanilla() {
+        use chunkwake_data::trades::IntProvider;
+        // Один краситель на чистой броне не меняется.
+        assert_eq!(super::mix_dyes(None, &[0xB02E26]), Some(0xB02E26));
+        // Повторный краситель того же цвета не меняет уже нанесённый.
+        assert_eq!(super::mix_dyes(Some(0xB02E26), &[0xB02E26]), Some(0xB02E26));
+        // Нет красителей — компонента нет.
+        assert_eq!(super::mix_dyes(None, &[]), None);
+        // Смесь двух цветов остаётся в 24-битном диапазоне и отличается от
+        // обоих исходных.
+        let mixed = super::mix_dyes(None, &[0xF9FFFE, 0x1D1D21]).unwrap();
+        assert!((0..=0xff).contains(&(mixed >> 16 & 0xff)));
+        assert!((0..=0xff).contains(&(mixed >> 8 & 0xff)));
+        assert!((0..=0xff).contains(&(mixed & 0xff)));
+        assert_ne!(mixed, 0xF9FFFE);
+        assert_ne!(mixed, 0x1D1D21);
+
+        let mut rng = rand::thread_rng();
+        assert_eq!(super::sample_int(&IntProvider::Constant(3), &mut rng), 3);
+        assert_eq!(
+            super::sample_int(
+                &IntProvider::Add(vec![IntProvider::Constant(1), IntProvider::Constant(2)]),
+                &mut rng
+            ),
+            3
+        );
+        assert_eq!(
+            super::sample_int(&IntProvider::Uniform { min: 2, max: 2 }, &mut rng),
+            2
+        );
+        assert!(super::is_instant_effect("minecraft:instant_health"));
+        assert!(!super::is_instant_effect("minecraft:poison"));
+    }
+
     #[test]
     fn trader_flees_eight_blocks_away_from_threats() {
         assert_eq!(
