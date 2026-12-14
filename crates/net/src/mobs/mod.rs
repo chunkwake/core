@@ -3971,7 +3971,9 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
         } else {
             AIR_FRICTION
         };
-        if !m.no_gravity {
+        // `Allay.travel` -> `LivingEntity.travelFlying`: gravity is never
+        // applied, even when the allay has no active MoveTo control.
+        if !m.no_gravity && m.species != Species::Allay {
             m.vel[1] = (m.vel[1] - GRAVITY) * AIR_DRAG;
         }
         // Курица планирует (`Chicken.aiStep`).
@@ -9923,6 +9925,26 @@ mod tests {
             );
         }
         assert!(m.pos[0] > 2.0, "did not swim: {:?}", m.pos);
+    }
+
+    /// `Allay.travel` — `travelFlying`: без активной цели аллей не падает.
+    #[test]
+    fn allay_flies_without_gravity_when_idle() {
+        let floor = |p: [i32; 3]| p[1] < 64;
+        let (shape, water) = flat_world(&floor);
+        let w = World {
+            shape: &*shape,
+            water: &*water,
+            cell: None,
+            info: None,
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::Allay, [0.5, 70.0, 0.5], 1);
+        m.no_gravity = false;
+        for _ in 0..60 {
+            travel(&mut m, 0.0, &w);
+        }
+        assert!(m.pos[1] > 69.0, "аллей упал без цели: {:?}", m.pos);
     }
 
     /// Фантом (`FlyingPathNavigation` + `FlyingMoveControl`) летит по воздуху:
