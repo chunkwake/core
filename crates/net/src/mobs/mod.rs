@@ -2642,6 +2642,11 @@ pub struct Mob {
     pub hoglin_overworld_time: i32,
     /// `IsImmuneToZombification`: хоглин или пиглин не превращается вне Ада.
     pub immune_to_zombification: bool,
+    /// `SnowGolem.DATA_PUMPKIN_ID`: тыква на голове (по умолчанию есть).
+    pub has_pumpkin: bool,
+    /// `RangedAttackGoal` снежного голема: задержка и тики видимости.
+    pub snowball_time: i32,
+    pub snowball_seen: i32,
     /// `PiglinAi`: оставшиеся тики любования золотом (`ADMIRING_ITEM`);
     /// по истечении — бартер (`Out::PiglinBarter`).
     pub piglin_admiring: i32,
@@ -3019,6 +3024,9 @@ impl Mob {
             endermite_life: 0,
             hoglin_overworld_time: 0,
             immune_to_zombification: false,
+            has_pumpkin: true,
+            snowball_time: -1,
+            snowball_seen: 0,
             piglin_admiring: 0,
             piglin_admiring_disabled: 0,
             silverfish_wake: 0,
@@ -4478,6 +4486,37 @@ fn blaze_ai_step(m: &mut Mob, s: &Senses) {
     }
 }
 
+/// `SnowGolem`: `RangedAttackGoal` — снежок раз в 20 тиков, дистанция 10,
+/// скорость 1.25; `seeTime < 5` или дальше 10 блоков — идти к цели.
+fn snow_golem_ai_step(m: &mut Mob, s: &Senses) {
+    let Some(p) = m
+        .target
+        .and_then(|t| s.prey.iter().find(|p| p.uuid == t).copied())
+    else {
+        m.snowball_time = -1;
+        m.snowball_seen = 0;
+        return;
+    };
+    let see = (s.sight)(m.eye(), p.eye());
+    if see {
+        m.snowball_seen += 1;
+    } else {
+        m.snowball_seen = 0;
+    }
+    let d2 = dist2(m.pos, p.pos);
+    m.look_ctl.set(p.eye(), 30.0, 30.0);
+    m.snowball_time -= 1;
+    if m.snowball_time == 0 {
+        if see {
+            m.out.push(Out::Snowball { target: p.uuid });
+            m.snowball_time = 20;
+        }
+    } else if m.snowball_time < 0 {
+        let f = (d2.sqrt() / 10.0).clamp(0.1, 1.0);
+        m.snowball_time = (f * 20.0) as i32;
+    }
+}
+
 /// `Guardian.GuardianAttackGoal`: луч заряжается 80 тиков, затем 1 урон
 /// (3 на сложной) и цель сбрасывается; вне `d² > 9` или без видимости цель
 /// теряется. Ближнего боя у стража нет.
@@ -5237,6 +5276,9 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     }
     if m.species == Species::Blaze {
         blaze_ai_step(m, s);
+    }
+    if m.species == Species::SnowGolem {
+        snow_golem_ai_step(m, s);
     }
     if matches!(m.species, Species::Guardian | Species::ElderGuardian) {
         guardian_ai_step(m, s);
@@ -6740,6 +6782,14 @@ mod tests {
         assert_eq!(frogspawn_offset(0.0), 0.2);
         assert_eq!(frogspawn_offset(0.5), 0.5);
         assert_eq!(frogspawn_offset(1.0), 0.8);
+    }
+
+    #[test]
+    fn snow_golem_starts_with_pumpkin() {
+        let m = Mob::new(Species::SnowGolem, [0.5, 64.0, 0.5], 1);
+        assert!(m.has_pumpkin);
+        assert_eq!(m.snowball_time, -1);
+        assert_eq!(m.snowball_seen, 0);
     }
 
     #[test]

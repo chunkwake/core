@@ -154,6 +154,8 @@ pub enum Out {
     },
     /// `PiglinAi.stopHoldingOffHandItem`: бартер по истечении любования.
     PiglinBarter,
+    /// `SnowGolem.performRangedAttack`: снежок в цель.
+    Snowball { target: u128 },
 }
 
 /// Сородич рядом: для `BreedGoal`, `FollowParentGoal` и `AvoidEntityGoal`.
@@ -4708,12 +4710,26 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
+        // `SnowGolem.registerGoals`: снежки, прогулка, взгляд; цели — `Enemy`
+        // (в `Senses::prey` переданы враждебные мобы).
+        Species::SnowGolem => {
+            return (
+                Selector::new(vec![stroll_at(2, 1.0), look(3, 6.0), around(4)]),
+                Selector::new(vec![(
+                    1,
+                    Goal::NearestPrey {
+                        interval: reduced(10),
+                        see: true,
+                        tg: TargetState::default(),
+                    },
+                )]),
+            );
+        }
         Species::Wolf
         | Species::IronGolem
         | Species::Phantom
         | Species::Witch
         | Species::Wither
-        | Species::SnowGolem
         | Species::CopperGolem
         | Species::EnderDragon
         | Species::EndCrystal

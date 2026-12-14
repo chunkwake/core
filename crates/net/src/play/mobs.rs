@@ -233,6 +233,8 @@ struct MobMeta {
     creaking_active: bool,
     /// `Bogged.DATA_SHEARED`.
     sheared: bool,
+    /// `SnowGolem.DATA_PUMPKIN_ID` (16, BYTE, бит 16).
+    snow_pumpkin: bool,
     /// `Skeleton.DATA_STRAY_CONVERSION_ID` (16): идёт превращение в зимогора.
     stray_converting: bool,
     /// `Zombie.DATA_DROWNED_CONVERSION_ID` (18): идёт превращение в утопленника.
@@ -319,6 +321,7 @@ impl Default for MobMeta {
             creaking_can_move: true,
             creaking_active: false,
             sheared: false,
+            snow_pumpkin: true,
             stray_converting: false,
             drowned_converting: false,
             pose: 0,
@@ -387,6 +390,7 @@ impl MobMeta {
             creaking_can_move: !m.creaking_observed,
             creaking_active: m.target.is_some(),
             sheared: m.sheared,
+            snow_pumpkin: m.has_pumpkin,
             stray_converting: m.husk_conversion_time >= 0,
             drowned_converting: m.husk_conversion_time >= 0,
             pose: m.pose,
@@ -536,6 +540,10 @@ impl MobMeta {
             // `Bogged.DATA_SHEARED`: 16 после полей `AbstractSkeleton`.
             Species::Bogged if old.is_none_or(|m| m.sheared != self.sheared) => {
                 out.push((16, Meta::Bool(self.sheared)));
+            }
+            // `SnowGolem.DATA_PUMPKIN_ID`: индекс 16, BYTE, бит 0x10.
+            Species::SnowGolem if old.is_none_or(|m| m.snow_pumpkin != self.snow_pumpkin) => {
+                out.push((16, Meta::Byte(if self.snow_pumpkin { 16 } else { 0 })));
             }
             // `PolarBear.DATA_STANDING_ID`: 18 после полей `AgeableMob` (16–17).
             Species::PolarBear
@@ -1945,8 +1953,10 @@ impl PlayPlan {
                 mut has_panda,
                 mut has_frog,
                 mut has_zombie,
+                mut has_snow_golem,
             ) = (
                 false, false, false, false, false, false, false, false, false, false, false, false,
+                false,
             );
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
@@ -1972,6 +1982,7 @@ impl PlayPlan {
                     | Species::ZombieVillager => {
                         has_zombie = true;
                     }
+                    Species::SnowGolem => has_snow_golem = true,
                     _ => {}
                 }
                 if !e.mob.alive() {
@@ -2026,6 +2037,13 @@ impl PlayPlan {
                         sprinting: false,
                     })
                     .collect()
+            };
+            // `SnowGolem`: `NearestAttackableTargetGoal<Mob>` с `Enemy` —
+            // враждебные мобы (`Category::Monster`).
+            let snow_prey: Vec<mb::Prey> = if has_snow_golem {
+                targets(|s| s.category() == mb::Category::Monster, false)
+            } else {
+                Vec::new()
             };
             // `#minecraft:axolotl_hunt_targets`: кого ищет аксолотль.
             let hunt: Vec<mb::Prey> = if has_axolotl {
@@ -2779,7 +2797,9 @@ impl PlayPlan {
                             let mut senses = mb::Senses {
                                 players: &watchers,
                                 rand: &mut rand,
-                                prey: if species == Species::Axolotl {
+                                prey: if species == Species::SnowGolem {
+                                    &snow_prey[..]
+                                } else if species == Species::Axolotl {
                                     &hunt[..]
                                 } else if species == Species::Zoglin {
                                     &zoglin_prey[..]
@@ -7632,6 +7652,8 @@ impl PlayPlan {
             GoldenDandelion([f64; 3], bool),
             /// `Parrot.mobInteract`: печенье — яд 900 тиков и смерть.
             PoisonParrot([f64; 3]),
+            /// `SnowGolem.shear`: срезать тыкву с головы.
+            ShearSnowGolem([f64; 3]),
         }
         let act = {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -7822,6 +7844,10 @@ impl PlayPlan {
                 Act::MooshroomShear(m.pos)
             } else if m.species == Species::Armadillo && !m.is_baby() && name == "minecraft:brush" {
                 Act::Brush(m.pos)
+            } else if name == "minecraft:shears" && m.species == Species::SnowGolem && m.has_pumpkin
+            {
+                m.has_pumpkin = false;
+                Act::ShearSnowGolem(m.eye())
             } else if name == "minecraft:shears"
                 && m.species == Species::Sheep
                 && !m.sheared
@@ -8104,6 +8130,25 @@ impl PlayPlan {
                     let mut s = stack;
                     inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
                 }
+            }
+            Act::ShearSnowGolem(pos) => {
+                self.play_sound(
+                    None,
+                    "minecraft:entity.snow_golem.shear",
+                    crate::sounds::PLAYERS,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                if let Some(item) = self.item_id("minecraft:carved_pumpkin") {
+                    self.drop_item(pos, [0.0; 3], Stack::new(item, 1), items::BLOCK_DELAY);
+                }
+                if !creative {
+                    let mut s = stack;
+                    inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
+                }
+                self.emit_vibration(pos, "minecraft:shear");
+                self.refresh_mob_meta(target);
             }
             Act::Ignite(pos, charge) => {
                 let sound = if charge {
@@ -9619,6 +9664,7 @@ impl PlayPlan {
                 }
                 Out::GuardianBeam { target } => self.mob_guardian_beam(id, Uuid::from_u128(target)),
                 Out::PiglinBarter => self.mob_piglin_barter(id),
+                Out::Snowball { target } => self.mob_snowball(id, Uuid::from_u128(target)),
                 Out::ShootSkull { target } => self.mob_shoot_skull(id, Uuid::from_u128(target)),
                 Out::DragonBreath { target } => self.spawn_dragon_breath(Uuid::from_u128(target)),
                 Out::DragonBreathAt(pos) => self.spawn_dragon_breath_cloud(pos),
@@ -10562,6 +10608,10 @@ pub(super) fn mob_to_nbt_with_blocks(
         Species::Ocelot => {
             c.insert("Trusting".into(), Tag::Byte(i8::from(m.ocelot_trusting)));
         }
+        // `SnowGolem.addAdditionalSaveData`: `Pumpkin`.
+        Species::SnowGolem => {
+            c.insert("Pumpkin".into(), Tag::Byte(i8::from(m.has_pumpkin)));
+        }
         // `Camel.addAdditionalSaveData`: `LastPoseTick`.
         Species::Camel => {
             c.insert("LastPoseTick".into(), Tag::Long(m.camel_last_pose_tick));
@@ -10831,6 +10881,9 @@ pub(super) fn mob_from_nbt_with_blocks(
     }
     if species == Species::Ocelot {
         m.ocelot_trusting = byte("Trusting").is_some_and(|b| b != 0);
+    }
+    if species == Species::SnowGolem {
+        m.has_pumpkin = byte("Pumpkin").unwrap_or(1) != 0;
     }
     if species == Species::Camel {
         m.camel_last_pose_tick = match c.get("LastPoseTick") {
@@ -12931,6 +12984,64 @@ impl PlayPlan {
             self.hub
                 .send_about(id, inv::entity_event(self.ids.entity_event, id, 21));
         }
+    }
+
+    /// `SnowGolem.performRangedAttack`: снежок из глаз со скоростью 1.6 и
+    /// разбросом 12; звук `entity.snow_golem.shoot`.
+    fn mob_snowball(&self, id: i32, target: Uuid) {
+        let Some((eye, uuid)) = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|e| (e.mob.eye(), e.mob.uuid))
+        else {
+            return;
+        };
+        let target_eye = {
+            let players = self.hub.players.lock().unwrap();
+            if let Some(p) = players.get(&target) {
+                [p.pos[0], p.pos[1] + mb::PLAYER_EYE, p.pos[2]]
+            } else {
+                drop(players);
+                match self
+                    .sim()
+                    .mobs
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .find(|e| e.mob.uuid == target.as_u128())
+                {
+                    Some(e) => e.mob.eye(),
+                    None => return,
+                }
+            }
+        };
+        let from = [eye[0], eye[1] - 0.1, eye[2]];
+        let dir = [
+            target_eye[0] - from[0],
+            target_eye[1] - 1.1 - from[1],
+            target_eye[2] - from[2],
+        ];
+        let vel = crate::arrows::shoot(
+            dir,
+            1.6,
+            12.0,
+            [rand::random(), rand::random(), rand::random()],
+        );
+        let mut snowball = crate::arrows::Arrow::flight(from, vel, true);
+        snowball.thrown_kind = Some(crate::arrows::ThrownKind::Snowball);
+        snowball.owner = Some(Uuid::from_u128(uuid));
+        self.launch(self.survival.snowball_entity_type, snowball);
+        self.play_sound(
+            None,
+            "minecraft:entity.snow_golem.shoot",
+            crate::sounds::NEUTRAL,
+            eye,
+            1.0,
+            0.4 / (rand::random::<f32>() * 0.4 + 0.8),
+        );
     }
 
     /// `GuardianAttackGoal`: 1 урон (3 на сложной) после 80 тиков луча.
