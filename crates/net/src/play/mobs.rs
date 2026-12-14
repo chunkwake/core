@@ -7630,6 +7630,8 @@ impl PlayPlan {
             HorseArmor([f64; 3]),
             /// `AgeableMob`: золотой одуванчик заморозил/разморозил рост.
             GoldenDandelion([f64; 3], bool),
+            /// `Parrot.mobInteract`: печенье — яд 900 тиков и смерть.
+            PoisonParrot([f64; 3]),
         }
         let act = {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -7749,6 +7751,44 @@ impl PlayPlan {
                     m.ocelot_trusting = true;
                 }
                 Act::OcelotTame(trusted, m.pos)
+            } else if m.species == Species::Parrot
+                && !m.tamed
+                && self
+                    .survival
+                    .item_tags
+                    .get("minecraft:parrot_food")
+                    .is_some_and(|tag| tag.contains(&name))
+            {
+                // `Parrot.mobInteract`: зёрна приручают с шансом `nextInt(10)==0`.
+                let tamed = mb::parrot_tame_roll(rand::random());
+                if tamed {
+                    m.tamed = true;
+                    m.owner = Some(uuid.as_u128());
+                }
+                Act::Tame(tamed, Species::Parrot)
+            } else if m.species == Species::Parrot
+                && self
+                    .survival
+                    .item_tags
+                    .get("minecraft:parrot_poisonous_food")
+                    .is_some_and(|tag| tag.contains(&name))
+            {
+                if let Some(&poison) = self.survival.effects.get("minecraft:poison") {
+                    m.add_effect(crate::survival::Effect::plain(poison, 0, 900));
+                }
+                if !creative {
+                    let _ = mb::hurt(
+                        m,
+                        f32::MAX,
+                        mb::Source {
+                            from: Some(m.pos),
+                            attacker: Some(uuid.as_u128()),
+                            projectile: false,
+                        },
+                        0.0,
+                    );
+                }
+                Act::PoisonParrot(m.pos)
             } else if m.species.is_food(&name) {
                 if m.is_baby() {
                     m.age = feed_baby(m.age);
@@ -8313,6 +8353,12 @@ impl PlayPlan {
                     );
                 }
                 self.refresh_mob_meta(target);
+            }
+            Act::PoisonParrot(_pos) => {
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                self.refresh_mob_effects(target);
             }
             Act::OcelotTame(trusted, pos) => {
                 if !creative {

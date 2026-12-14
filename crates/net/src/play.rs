@@ -471,6 +471,8 @@ pub struct PlayPlan {
     raids: Mutex<Vec<raids::Raid>>,
     /// `VillageSiege`: ночная осада деревни.
     siege: Mutex<raids::SiegeState>,
+    /// `PatrolSpawner`: таймер патрулей пиллагеров.
+    patrol: Mutex<raids::PatrolState>,
     /// Режим игры по умолчанию (`/defaultgamemode`).
     pub(crate) default_game_mode: std::sync::atomic::AtomicU8,
     /// Просьба сохранить мир (`/save-all`).
@@ -4729,6 +4731,7 @@ impl PlayPlan {
             map_claims: Mutex::new(HashSet::new()),
             raids: Mutex::new(Vec::new()),
             siege: Mutex::new(raids::SiegeState::default()),
+            patrol: Mutex::new(raids::PatrolState::default()),
             trees,
             dynamic_factory,
             poi_tags,
@@ -24649,6 +24652,7 @@ impl PlayPlan {
     fn tick_player_triggers(&self) {
         self.siege_tick();
         self.raid_tick();
+        self.patrol_tick();
         let players: Vec<(Uuid, [f64; 3], Dimension, bool)> = self
             .hub
             .players

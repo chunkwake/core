@@ -38,6 +38,62 @@ pub(super) struct SiegeState {
     rolled: i64,
 }
 
+/// `PatrolSpawner`: тики до следующей попытки спавна патруля.
+#[derive(Default)]
+pub(super) struct PatrolState {
+    next_tick: i32,
+}
+
+/// `PatrolSpawner.tick`: следующий срок через `12000 + nextInt(1200)`.
+fn patrol_reschedule(now: i32, roll: u32) -> i32 {
+    now + 12_000 + (roll % 1_200) as i32
+}
+
+/// `PatrolSpawner`: смещение на `24 + nextInt(24)` блоков со знаком.
+fn patrol_offset(roll: u32, negative: bool) -> i32 {
+    let distance = 24 + (roll % 24) as i32;
+    if negative { -distance } else { distance }
+}
+
+/// `PatrolSpawner`: `ceil(effectiveDifficulty) + 1` пиллагеров.
+fn patrol_member_count(difficulty: u8) -> i32 {
+    f64::from(difficulty).ceil() as i32 + 1
+}
+
+/// `CAN_PILLAGER_PATROL_SPAWN` (`timeline/early_game.json`): с 120000 тиков.
+fn patrol_time_ok(game_time: i64) -> bool {
+    game_time >= 120_000
+}
+
+/// `Raid.updateRaiders`: нужно ли убрать разбойника из учёта рейда.
+#[allow(clippy::too_many_arguments)]
+fn raid_raider_should_remove(
+    center: [f64; 3],
+    pos: Option<[f64; 3]>,
+    other_dim: bool,
+    tick_count: i32,
+    no_action: i32,
+    in_village: bool,
+    ticks_outside: &mut u16,
+) -> bool {
+    if other_dim {
+        return true;
+    }
+    let Some(pos) = pos else {
+        return tick_count > 600;
+    };
+    if dist2(center, pos) >= 12_544.0 {
+        return true;
+    }
+    if tick_count <= 600 {
+        return false;
+    }
+    if !in_village && no_action > 2400 {
+        *ticks_outside = ticks_outside.saturating_add(1);
+    }
+    *ticks_outside >= 30
+}
+
 /// Виды разбойников (`Raid.RaiderType`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RaiderKind {
@@ -92,6 +148,8 @@ pub(super) struct Raid {
     pub omen_level: i32,
     /// UUID разбойников текущей волны.
     pub raiders: Vec<u128>,
+    /// `Raider.ticksOutsideRaid` по UUID.
+    ticks_outside: HashMap<u128, u16>,
     /// `raidCooldownTicks`: 300 до первой волны и между волнами.
     pub cooldown: i64,
     /// `ticksActive` (по нему же таймаут рейда).
@@ -266,6 +324,7 @@ impl PlayPlan {
             num_groups,
             omen_level,
             raiders: Vec::new(),
+            ticks_outside: HashMap::new(),
             cooldown: PRE_RAID_TICKS,
             ticks: 0,
             post_raid: 0,
@@ -555,6 +614,121 @@ impl PlayPlan {
         }
     }
 
+    /// `PatrolSpawner.tick`: раз в 12000–13199 тиков днём пытается поднять
+    /// патруль пиллагеров в 24–47 блоках от случайного игрока вне деревни.
+    pub(super) fn patrol_tick(&self) {
+        if self.difficulty() == survival::Difficulty::Peaceful
+            || !self.vars.flag("spawn_patrols")
+            || !self.vars.flag("spawn_mobs")
+            || !self.vars.flag("spawn_monsters")
+        {
+            return;
+        }
+        with_dim(Dimension::Overworld, || {
+            if !patrol_time_ok(self.game_time.load(Ordering::Relaxed)) {
+                return;
+            }
+            let weather = self.vars.weather();
+            if self.sky_darken_now(Dimension::Overworld, weather.rain, weather.thunder) >= 4 {
+                return;
+            }
+            {
+                let mut patrol = self.patrol.lock().unwrap();
+                patrol.next_tick -= 1;
+                if patrol.next_tick > 0 {
+                    return;
+                }
+                patrol.next_tick = patrol_reschedule(patrol.next_tick, rand::random());
+            }
+            if !rand::random::<u32>().is_multiple_of(5) {
+                return;
+            }
+            let players: Vec<([f64; 3], u8)> = self
+                .live
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|p| p.dimension == Dimension::Overworld)
+                .map(|p| (p.pos, p.game_mode))
+                .collect();
+            if players.is_empty() {
+                return;
+            }
+            let (ppos, mode) = players[rand::random::<usize>() % players.len()];
+            if mode == 3 {
+                return;
+            }
+            let feet = [
+                ppos[0].floor() as i32,
+                ppos[1].floor() as i32,
+                ppos[2].floor() as i32,
+            ];
+            if self.raid_bed_near(feet, 32) {
+                return;
+            }
+            let mut pos = [
+                feet[0] + patrol_offset(rand::random(), rand::random()),
+                feet[1],
+                feet[2] + patrol_offset(rand::random(), rand::random()),
+            ];
+            let loaded = self.with_world(|w| {
+                [(pos[0] - 10, pos[2] - 10), (pos[0] + 10, pos[2] + 10)]
+                    .iter()
+                    .all(|&(x, z)| w.block([x, feet[1], z]).is_some())
+            });
+            if !loaded {
+                return;
+            }
+            let count = patrol_member_count(self.difficulty().id());
+            for i in 0..count {
+                let Some(y) = self.with_world(|w| self.surface_y(w, pos[0], pos[2])) else {
+                    break;
+                };
+                pos[1] = y;
+                let ok = self.spawn_patrol_member(pos, i == 0);
+                if i == 0 && !ok {
+                    break;
+                }
+                pos[0] += rand::random::<i32>().rem_euclid(5) - rand::random::<i32>().rem_euclid(5);
+                pos[2] += rand::random::<i32>().rem_euclid(5) - rand::random::<i32>().rem_euclid(5);
+            }
+        });
+    }
+
+    fn spawn_patrol_member(&self, at: [i32; 3], leader: bool) -> bool {
+        if !self.spawner_fits(crate::mobs::Species::Pillager, at)
+            || !self.with_world(|w| w.block_light_at(at).unwrap_or(0) <= 8)
+        {
+            return false;
+        }
+        let yaw = rand::random::<f32>() * 360.0;
+        let patrol_target = leader.then(|| {
+            [
+                at[0] - 500 + rand::random::<i32>().rem_euclid(1000),
+                at[1],
+                at[2] - 500 + rand::random::<i32>().rem_euclid(1000),
+            ]
+        });
+        self.spawn_mob_with(
+            crate::mobs::Species::Pillager,
+            [
+                f64::from(at[0]) + 0.5,
+                f64::from(at[1]),
+                f64::from(at[2]) + 0.5,
+            ],
+            yaw,
+            false,
+            Some("PATROL"),
+            |m| {
+                if leader {
+                    m.patrol_leader = true;
+                    m.patrol_target = patrol_target;
+                }
+            },
+        )
+        .is_some()
+    }
+
     pub(super) fn raid_tick(&self) {
         if self.difficulty() == survival::Difficulty::Peaceful {
             // Мирная сложность снимает рейды вместе с их барами.
@@ -617,17 +791,45 @@ impl PlayPlan {
             if self.raids.lock().unwrap().is_empty() {
                 return;
             }
-            let (alive, raider_health): (HashSet<u128>, HashMap<u128, f32>) = {
+            #[allow(clippy::type_complexity)]
+            let (alive, raider_health, raider_info): (
+                HashSet<u128>,
+                HashMap<u128, f32>,
+                HashMap<u128, ([f64; 3], i32, i32)>,
+            ) = {
                 let mobs = self.sim().mobs.lock().unwrap();
                 let mut alive = HashSet::new();
                 let mut health = HashMap::new();
+                let mut info = HashMap::new();
                 for entry in mobs.values() {
                     if entry.mob.alive() {
                         alive.insert(entry.mob.uuid);
                         health.insert(entry.mob.uuid, entry.mob.health);
+                        info.insert(
+                            entry.mob.uuid,
+                            (
+                                entry.mob.pos,
+                                entry.mob.tick_count as i32,
+                                entry.mob.no_action as i32,
+                            ),
+                        );
                     }
                 }
-                (alive, health)
+                (alive, health, info)
+            };
+            let other_dim: HashSet<u128> = {
+                let mut out = HashSet::new();
+                for (dim, state) in &self.dims {
+                    if *dim == Dimension::Overworld {
+                        continue;
+                    }
+                    for entry in state.sim.mobs.lock().unwrap().values() {
+                        if entry.mob.alive() {
+                            out.insert(entry.mob.uuid);
+                        }
+                    }
+                }
+                out
             };
             let players: Vec<(Uuid, [f64; 3], Dimension)> = self
                 .live
@@ -658,8 +860,42 @@ impl PlayPlan {
                         raids.remove(i);
                         continue;
                     }
-                    // `Raid.updateRaiders`: разбойники дальше 112 блоков
-                    // выбывают из рейда (мобы при этом остаются жить).
+                    // `Raid.updateRaiders`: разбойники дальше 112 блоков,
+                    // в другом измерении, пропавшие после 600 тиков или
+                    // потерявшие деревню на 30 тиков выбывают из рейда.
+                    let mut remove_raiders = Vec::new();
+                    for uuid in &raid.raiders {
+                        let (pos, tick_count, no_action) = match raider_info.get(uuid) {
+                            Some(&(pos, tick, no_action)) => (Some(pos), tick, no_action),
+                            None => (None, raid.ticks as i32, 0),
+                        };
+                        let in_village = pos.is_some_and(|p| {
+                            self.raid_bed_near(
+                                [
+                                    p[0].floor() as i32,
+                                    p[1].floor() as i32,
+                                    p[2].floor() as i32,
+                                ],
+                                32,
+                            )
+                        });
+                        let outside = raid.ticks_outside.entry(*uuid).or_insert(0);
+                        if raid_raider_should_remove(
+                            raid.center,
+                            pos,
+                            other_dim.contains(uuid),
+                            tick_count,
+                            no_action,
+                            in_village,
+                            outside,
+                        ) {
+                            remove_raiders.push(*uuid);
+                        }
+                    }
+                    for uuid in remove_raiders {
+                        raid.raiders.retain(|u| *u != uuid);
+                        raid.ticks_outside.remove(&uuid);
+                    }
                     let alive_health: f32 = raid
                         .raiders
                         .iter()
@@ -957,6 +1193,7 @@ mod tests {
             num_groups: 3,
             omen_level: 1,
             raiders: Vec::new(),
+            ticks_outside: HashMap::new(),
             cooldown: 0,
             ticks: 0,
             post_raid: 0,
@@ -984,5 +1221,104 @@ mod tests {
         assert!(!siege_night(23_000));
         assert!(!siege_night(24_000 + 100));
         assert!(siege_night(24_000 + 13_000));
+    }
+
+    #[test]
+    fn patrol_spawner_timers_offsets_and_counts_match_vanilla() {
+        assert_eq!(patrol_reschedule(0, 0), 12_000);
+        assert_eq!(patrol_reschedule(0, 1199), 13_199);
+        assert_eq!(patrol_reschedule(0, 1200), 12_000);
+        assert_eq!(patrol_offset(0, false), 24);
+        assert_eq!(patrol_offset(23, true), -47);
+        assert_eq!(patrol_offset(24, false), 24);
+        assert_eq!(patrol_member_count(1), 2);
+        assert_eq!(patrol_member_count(2), 3);
+        assert_eq!(patrol_member_count(3), 4);
+        assert!(!patrol_time_ok(119_999));
+        assert!(patrol_time_ok(120_000));
+    }
+
+    #[test]
+    fn raid_update_raiders_drops_far_other_dim_and_lost() {
+        let center = [0.0, 64.0, 0.0];
+        let mut outside = 0u16;
+        // Граница `Raid.updateRaiders`: `distSqr >= 12544.0` (112 блоков) выбывает.
+        assert!(!raid_raider_should_remove(
+            center,
+            Some([111.9, 64.0, 0.0]),
+            false,
+            700,
+            0,
+            false,
+            &mut outside
+        ));
+        assert!(raid_raider_should_remove(
+            center,
+            Some([112.0, 64.0, 0.0]),
+            false,
+            700,
+            0,
+            false,
+            &mut outside
+        ));
+        assert!(raid_raider_should_remove(
+            center,
+            Some([1.0, 64.0, 0.0]),
+            true,
+            10,
+            0,
+            false,
+            &mut outside
+        ));
+        assert!(!raid_raider_should_remove(
+            center,
+            None,
+            false,
+            600,
+            0,
+            false,
+            &mut outside
+        ));
+        assert!(raid_raider_should_remove(
+            center,
+            None,
+            false,
+            601,
+            0,
+            false,
+            &mut outside
+        ));
+        let mut outside = 0u16;
+        for _ in 0..29 {
+            assert!(!raid_raider_should_remove(
+                center,
+                Some([10.0, 64.0, 10.0]),
+                false,
+                601,
+                2401,
+                false,
+                &mut outside
+            ));
+        }
+        assert!(raid_raider_should_remove(
+            center,
+            Some([10.0, 64.0, 10.0]),
+            false,
+            601,
+            2401,
+            false,
+            &mut outside
+        ));
+        let mut in_village = 0u16;
+        assert!(!raid_raider_should_remove(
+            center,
+            Some([10.0, 64.0, 10.0]),
+            false,
+            601,
+            2401,
+            true,
+            &mut in_village
+        ));
+        assert_eq!(in_village, 0);
     }
 }

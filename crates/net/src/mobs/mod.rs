@@ -321,6 +321,11 @@ pub fn frogspawn_offset(next_double: f64) -> f64 {
     next_double.clamp(0.2, 0.8)
 }
 
+/// `Parrot.mobInteract`: приручение зёрнами с шансом `nextInt(10) == 0`.
+pub fn parrot_tame_roll(roll: u32) -> bool {
+    roll.is_multiple_of(10)
+}
+
 /// `CreakingHeartBlockEntity.serverTick`: пауза между попытками сердца —
 /// `ticker = 20 + nextInt(5)`.
 pub fn creaking_heart_interval(roll: u32) -> i64 {
@@ -6735,6 +6740,15 @@ mod tests {
         assert_eq!(frogspawn_offset(0.0), 0.2);
         assert_eq!(frogspawn_offset(0.5), 0.5);
         assert_eq!(frogspawn_offset(1.0), 0.8);
+    }
+
+    #[test]
+    fn parrot_tame_roll_is_one_in_ten() {
+        assert!(parrot_tame_roll(0));
+        assert!(!parrot_tame_roll(1));
+        assert!(parrot_tame_roll(10));
+        assert!(!parrot_tame_roll(19));
+        assert!(parrot_tame_roll(20));
     }
 
     #[test]
