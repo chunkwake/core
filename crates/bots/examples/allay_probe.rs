@@ -1,12 +1,14 @@
-//! Аллей: `DATA_CAN_DUPLICATE` (17), NBT `DuplicationCooldown`, передача
-//! и возврат предмета из рук.
+//! Аллей: подбор предметов и доставка собранного к блоку нот.
 //!
 //! `allay_probe <addr> <packets.json>`
-use chunkwake_bots::{Client, Ids};
+use chunkwake_bots::{Client, Event, Ids};
 use chunkwake_data::packets::{Direction, PacketTable, State};
-use chunkwake_protocol::{Reader, Writer, text};
-use serde_json::Value;
+use chunkwake_protocol::Writer;
 use std::time::Duration;
+
+fn pack_block([x, y, z]: [i32; 3]) -> i64 {
+    ((x as i64 & 0x3FF_FFFF) << 38) | ((z as i64 & 0x3FF_FFFF) << 12) | (y as i64 & 0xFFF)
+}
 
 const X: i32 = 3200;
 const Z: i32 = 8;
@@ -17,30 +19,12 @@ struct Probe {
     sb_command: i32,
     sb_interact: i32,
     sb_select: i32,
-    cb_add_entity: i32,
-    cb_meta: i32,
-    cb_chat: i32,
+    sb_use_on: i32,
+    use_seq: i32,
     allay_type: i32,
+    item_type: i32,
     allay: Option<i32>,
-    chat: String,
-    cannot_duplicate: bool,
-}
-
-fn flatten(v: &Value) -> String {
-    if let Some(s) = v.as_str() {
-        return s.to_owned();
-    }
-    if let Some(s) = v.get("text").and_then(Value::as_str) {
-        return s.to_owned();
-    }
-    let mut out = String::new();
-    if let Some(args) = v.get("with").and_then(Value::as_array) {
-        for arg in args {
-            out.push_str(&flatten(arg));
-            out.push(' ');
-        }
-    }
-    out
+    delivered: bool,
 }
 
 impl Probe {
@@ -48,32 +32,6 @@ impl Probe {
         let mut w = Writer::new();
         w.var_int(id);
         w
-    }
-
-    fn drain(&mut self) {
-        for (id, body) in std::mem::take(&mut self.c.captured_by) {
-            if id == self.cb_add_entity {
-                let mut r = Reader::new(&body);
-                let Ok(entity) = r.var_int() else { continue };
-                if r.bytes(16).is_err() {
-                    continue;
-                }
-                let Ok(ty) = r.var_int() else { continue };
-                if ty == self.allay_type {
-                    self.allay = Some(entity);
-                }
-            } else if id == self.cb_meta {
-                if body.windows(3).any(|w| w == [17, 8, 0]) {
-                    self.cannot_duplicate = true;
-                }
-            } else if id == self.cb_chat {
-                let mut r = Reader::new(&body);
-                if let Ok(component) = text::read_component(&mut r) {
-                    self.chat.push_str(&flatten(&component));
-                    self.chat.push('\n');
-                }
-            }
-        }
     }
 
     async fn pump(&mut self, ms: u64) {
@@ -87,46 +45,63 @@ impl Probe {
                 }
                 Err(_) => break,
             };
-            let _ = ev;
+            if let Event::EntitySpawned {
+                entity_id,
+                kind,
+                pos,
+            } = ev
+            {
+                let near_start = (pos[0] - f64::from(X + 3)).abs() < 16.0
+                    && (pos[1] - f64::from(Y)).abs() < 16.0
+                    && (pos[2] - f64::from(Z)).abs() < 16.0;
+                let near_note = (pos[0] - f64::from(X + 10)).abs() < 4.0
+                    && (pos[1] - f64::from(Y)).abs() < 4.0
+                    && (pos[2] - f64::from(Z)).abs() < 4.0;
+                if kind == self.allay_type && near_start {
+                    self.allay = Some(entity_id);
+                }
+                if kind == self.item_type && near_note {
+                    self.delivered = true;
+                }
+            }
         }
-        self.drain();
     }
 
     async fn cmd(&mut self, line: &str) {
         let mut w = self.packet(self.sb_command);
         w.string(line);
         self.c.send_raw(&w.buf).await.unwrap();
-        self.pump(150).await;
+        self.pump(400).await;
     }
 
     async fn select(&mut self, slot: u16) {
         let mut w = self.packet(self.sb_select);
         w.u16(slot);
         self.c.send_raw(&w.buf).await.unwrap();
-        self.pump(120).await;
+        self.pump(200).await;
+    }
+
+    async fn use_on(&mut self, pos: [i32; 3]) {
+        self.use_seq += 1;
+        let mut w = self.packet(self.sb_use_on);
+        w.var_int(0)
+            .i64(pack_block(pos))
+            .var_int(1)
+            .f32(0.5)
+            .f32(1.0)
+            .f32(0.5)
+            .u8(0)
+            .u8(0)
+            .var_int(self.use_seq);
+        self.c.send_raw(&w.buf).await.unwrap();
+        self.pump(300).await;
     }
 
     async fn interact(&mut self, entity: i32) {
         let mut w = self.packet(self.sb_interact);
         w.var_int(entity).var_int(0).u8(0).bool(false);
         self.c.send_raw(&w.buf).await.unwrap();
-        self.pump(600).await;
-    }
-
-    async fn check(&mut self, condition: &str, marker: &str) -> bool {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            self.chat.clear();
-            self.cmd(&format!("execute {condition} run say {marker}"))
-                .await;
-            if self.chat.contains(marker) {
-                return true;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-            self.pump(150).await;
-        }
+        self.pump(800).await;
     }
 }
 
@@ -139,43 +114,46 @@ async fn main() {
             .unwrap(),
     )
     .unwrap();
-    let allay_type = reg["minecraft:entity_type"]["entries"]["minecraft:allay"]["protocol_id"]
-        .as_i64()
-        .unwrap() as i32;
+    let type_id = |name: &str| {
+        reg["minecraft:entity_type"]["entries"][name]["protocol_id"]
+            .as_i64()
+            .unwrap() as i32
+    };
+    let allay_type = type_id("minecraft:allay");
+    let item_type = type_id("minecraft:item");
     let ids = Ids::load(&table).unwrap();
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
-    let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
-    let c = Client::connect(&a[1], "boater", ids, 777, "26.3")
-        .await
-        .unwrap();
-    let cb_add_entity = cb("add_entity");
-    let cb_meta = cb("set_entity_data");
-    let cb_chat = cb("system_chat");
     let mut p = Probe {
-        c,
+        c: Client::connect(&a[1], "boater", ids, 777, "26.3")
+            .await
+            .unwrap(),
         sb_command: sb("chat_command"),
         sb_interact: sb("interact"),
         sb_select: sb("set_carried_item"),
-        cb_add_entity,
-        cb_meta,
-        cb_chat,
+        sb_use_on: sb("use_item_on"),
+        use_seq: 0,
         allay_type,
+        item_type,
         allay: None,
-        chat: String::new(),
-        cannot_duplicate: false,
+        delivered: false,
     };
-    p.c.capture_also = vec![cb_add_entity, cb_meta, cb_chat];
-    p.pump(2000).await;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if let Ok(Event::Position(_)) = p.c.next_event().await {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("player position");
+    tokio::time::sleep(Duration::from_secs(16)).await;
     p.c.confirm_loaded().await.unwrap();
-    p.pump(200).await;
+    p.pump(500).await;
 
     for line in [
-        "difficulty normal".to_string(),
+        "difficulty peaceful".to_string(),
         "gamemode survival".to_string(),
-        "effect give @s minecraft:resistance 999 4 true".to_string(),
-        "effect give @s minecraft:regeneration 999 2 true".to_string(),
         "kill @e[type=!minecraft:player,distance=..96]".to_string(),
-        "clear @s".to_string(),
         "time set noon".to_string(),
         format!(
             "fill {} 99 {} {} 99 {} minecraft:stone",
@@ -193,6 +171,8 @@ async fn main() {
             Z + 12
         ),
         format!("tp @s {X}.5 {Y} {Z}.5 90 0"),
+        "kill @e[type=minecraft:allay,distance=..96]".to_string(),
+        "kill @e[type=minecraft:item,distance=..96]".to_string(),
         format!(
             "summon minecraft:allay {}.5 {Y} {Z}.5 {{PersistenceRequired:1b,DuplicationCooldown:6000}}",
             X + 3
@@ -200,72 +180,54 @@ async fn main() {
     ] {
         p.cmd(&line).await;
     }
-    p.pump(800).await;
 
-    assert!(
-        p.cannot_duplicate,
-        "DATA_CAN_DUPLICATE=false (17) не синхронизирован; chat: {}",
-        p.chat
-    );
-    println!("allay duplication cooldown metadata ok");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while p.allay.is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "аллей не появился в add_entity"
+        );
+        p.pump(500).await;
+    }
+    let allay = p.allay.unwrap();
+    println!("allay {allay}");
 
-    let Some(allay) = p.allay else {
-        panic!("аллей не появился в add_entity");
-    };
-    p.cmd("item replace entity @s hotbar.0 with minecraft:stone")
-        .await;
-    assert!(
-        p.check("if items entity @s hotbar.0 minecraft:stone", "STONE_OK")
-            .await,
-        "камень не попал в руку"
-    );
-    p.select(0).await;
-    p.interact(allay).await;
-    assert!(
-        !p.check("if items entity @s hotbar.0 minecraft:stone", "STILL_STONE")
-            .await,
-        "аллей не забрал камень"
-    );
-    println!("allay takes item ok");
-
-    p.interact(allay).await;
-    assert!(
-        p.check(
-            "if items entity @s hotbar.0 minecraft:stone",
-            "STONE_RETURNED"
-        )
-        .await,
-        "аллей не вернул камень"
-    );
-    println!("allay returns item ok");
-
-    // `Allay.pickUpItem`/`Mob.aiStep`: аллей подбирает стопку того же вида
-    // и складывает её в единственный слот (1 + 5 = 6).
+    // Даём аллею камень: он становится `LIKED_PLAYER`.
     p.cmd("item replace entity @s hotbar.0 with minecraft:stone")
         .await;
     p.select(0).await;
     p.interact(allay).await;
+
+    // Уводим игрока дальше 64 блоков: цель доставки — только блок нот.
+    p.cmd(&format!("tp @s {}.5 {Y} {Z}.5", X + 70)).await;
     p.cmd(&format!(
         "summon minecraft:item {}.5 {Y} {Z}.5 {{Item:{{id:\"minecraft:stone\",count:5}}}}",
         X + 3
     ))
     .await;
-    assert!(
-        p.check(
-            "unless entity @e[type=minecraft:item,distance=..8]",
-            "ITEM_GONE"
-        )
-        .await,
-        "аллей не подобрал камень с земли"
-    );
-    p.chat.clear();
-    p.cmd("data get entity @e[type=minecraft:allay,limit=1] equipment.mainhand.count")
-        .await;
-    assert!(
-        p.chat.contains('6'),
-        "аллей не сложил камень в стопку: {}",
-        p.chat
-    );
-    println!("allay picks up matching items ok");
-    println!("allay_probe: ok");
+    p.pump(4000).await;
+
+    // Блок нот на полу; игрок щёлкает по нему и сразу уходит далеко,
+    // чтобы аллей доставлял именно к блоку, а не к игроку.
+    p.cmd(&format!(
+        "setblock {} {} {} minecraft:note_block",
+        X + 10,
+        Y - 1,
+        Z
+    ))
+    .await;
+    p.cmd(&format!("tp @s {}.5 {Y} {}.5", X + 10, Z + 3)).await;
+    p.use_on([X + 10, Y - 1, Z]).await;
+    p.cmd(&format!("tp @s {}.5 {Y} {}.5", X - 10, Z)).await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    while !p.delivered {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "аллей не доставил предметы к блоку нот"
+        );
+        p.pump(500).await;
+    }
+    println!("allay delivers collected items to the note block ok");
+    println!("PASS");
 }

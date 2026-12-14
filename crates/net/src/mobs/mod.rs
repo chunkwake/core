@@ -2694,6 +2694,14 @@ pub struct Mob {
     pub allay_dancing: bool,
     pub allay_can_duplicate: bool,
     pub allay_duplication_cooldown: i64,
+    /// `Allay` `LIKED_PLAYER`: игрок, давший предмет; цель доставки.
+    pub allay_liked: Option<u128>,
+    /// `Allay.VibrationUser`: блок нот, услышанный в радиусе
+    /// `MAX_NOTEBLOCK_DISTANCE`; цель доставки на 30 секунд.
+    pub allay_note_block: Option<[i32; 3]>,
+    pub allay_note_block_until: u32,
+    /// `AllayAi.GoAndGiveItemsToTarget`: 3 секунды до следующего подбора.
+    pub allay_throw_cooldown: i32,
     /// `AgeableMob`/`Tadpole`: `AgeLocked` — золотой одуванчик остановил рост.
     pub age_locked: bool,
     /// `AgeableMob`: кулдаун золотого одуванчика — 40 тиков на моба.
@@ -3027,6 +3035,10 @@ impl Mob {
             allay_dancing: false,
             allay_can_duplicate: true,
             allay_duplication_cooldown: 0,
+            allay_liked: None,
+            allay_note_block: None,
+            allay_note_block_until: 0,
+            allay_throw_cooldown: 0,
             age_locked: false,
             age_lock_cooldown: 0,
             camel_dash: false,
@@ -4857,6 +4869,15 @@ fn strider_suffocating(m: &Mob, w: &World) -> bool {
     };
     !(warm(feet) || warm([feet[0], feet[1] - 1, feet[2]]))
 }
+
+/// `Allay.MAX_NOTEBLOCK_DISTANCE`: квадрат радиуса слышимости блока нот.
+pub const ALLAY_NOTE_DISTANCE_SQ: f64 = 1024.0;
+/// `Allay.VibrationUser`: сколько тиков аллей помнит услышанный блок нот.
+pub const ALLAY_NOTE_TICKS: u32 = 600;
+/// `Allay.THROW_SOUND_PITCHES`: питчи звука броска.
+pub const ALLAY_THROW_PITCHES: [f32; 11] = [
+    0.375, 0.5625, 0.625, 0.75, 1.0, 1.125, 1.25, 1.5, 1.875, 2.0, 2.25,
+];
 
 /// `Strider`: 1 HP раз в 10 тиков под водой или дождём.
 pub const STRIDER_WET_DAMAGE_TICKS: i32 = 10;

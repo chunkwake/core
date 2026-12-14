@@ -98,6 +98,8 @@ pub enum Out {
     GoatHornBreak,
     /// `Allay`: подобрать предмет с земли (id сущности).
     AllayPickup(i32),
+    /// `AllayAi.GoAndGiveItemsToTarget`: throw collected items at the target.
+    AllayThrow([f64; 3]),
     /// `GoatAi`: звук подготовки/удара тарана.
     GoatSound(&'static str),
     /// `Frog.DATA_TONGUE_TARGET_ID`: цель языка (UUID) или сброс.
@@ -458,6 +460,8 @@ pub enum Goal {
     StriderLava { target: Option<[i32; 3]> },
     /// `Allay`: летит к предмету того же вида, что держит.
     AllayPickup { target: Option<i32>, to: [f64; 3] },
+    /// `AllayAi.GoAndGiveItemsToTarget`: нести собранное к игроку/блоку нот.
+    AllayDeliver { to: [f64; 3] },
     /// `Panda`: сидеть, лежать на спине или кататься.
     PandaIdle { action: u8, time: i32 },
     /// `Panda.PandaSneezeGoal`: младенец чихает.
@@ -689,6 +693,7 @@ impl Goal {
             | Goal::AvoidPlayer { .. }
             | Goal::AvoidKin { .. }
             | Goal::AllayPickup { .. }
+            | Goal::AllayDeliver { .. }
             | Goal::LlamaCaravan { .. }
             | Goal::StriderLava { .. } => MOVE,
             Goal::OcelotAttack { .. }
@@ -720,6 +725,7 @@ impl Goal {
                 | Goal::GoatRam { .. }
                 | Goal::GoatLongJump { .. }
                 | Goal::AllayPickup { .. }
+                | Goal::AllayDeliver { .. }
                 | Goal::RandomStand { .. }
                 | Goal::PandaIdle { .. }
                 | Goal::PandaSneeze
@@ -1301,6 +1307,29 @@ fn target_continue(tg: &mut TargetState, must_see: bool, m: &mut Mob, c: &mut Ct
     true
 }
 
+/// `Allay.getLikedPlayer` + услышанный блок нот: ближайшая цель доставки.
+/// Блок нот важнее игрока и живёт `ALLAY_NOTE_TICKS` тиков.
+fn allay_target(m: &Mob, c: &Ctx) -> Option<[f64; 3]> {
+    if let Some(pos) = m.allay_note_block
+        && i64::from(m.tick_count) < i64::from(m.allay_note_block_until)
+    {
+        // `BlockPosTracker(noteBlock.above())`: центр пространства над блоком.
+        let target = [
+            f64::from(pos[0]) + 0.5,
+            f64::from(pos[1]) + 1.0,
+            f64::from(pos[2]) + 0.5,
+        ];
+        if dist2(target, m.pos) <= super::ALLAY_NOTE_DISTANCE_SQ {
+            return Some(target);
+        }
+    }
+    let liked = m.allay_liked?;
+    c.s.players
+        .iter()
+        .find(|p| p.uuid == liked && dist2(p.pos, m.pos) <= 64.0 * 64.0)
+        .map(|p| p.pos)
+}
+
 fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
     match g {
         Goal::Float => deep_water(m, c.w),
@@ -1832,9 +1861,28 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *target = Some(p);
             true
         }
+        // `AllayAi.GoAndGiveItemsToTarget`: собранное сверх предмета в руке
+        // несём к блоку нот или к игроку, давшему предмет.
+        Goal::AllayDeliver { to } => {
+            if m.species != Species::Allay || m.allay_dancing || m.allay_throw_cooldown > 0 {
+                return false;
+            }
+            if !m.equipment[0].is_some_and(|s| s.count > 1) {
+                return false;
+            }
+            let Some(target) = allay_target(m, c) else {
+                return false;
+            };
+            *to = target;
+            true
+        }
         // `Allay`: ищет предмет того же вида, что держит, в 16 блоках.
         Goal::AllayPickup { target, to } => {
-            if m.species != Species::Allay || m.allay_dancing || !c.s.mob_griefing {
+            if m.species != Species::Allay
+                || m.allay_dancing
+                || m.allay_throw_cooldown > 0
+                || !c.s.mob_griefing
+            {
                 return false;
             }
             let Some(wanted) = m.equipment[0] else {
@@ -2280,6 +2328,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             m.equipment[0].is_some_and(|s| s.count < 64)
                 && target.is_some_and(|id| c.s.items.iter().any(|g| g.id == id))
         }
+        Goal::AllayDeliver { .. } => can_use(g, m, c),
         Goal::RangedBow(_) => m.target.is_some() || !m.nav.is_done(),
         Goal::LlamaSpit { .. } => m.target.is_some(),
         Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
@@ -2607,6 +2656,7 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::CubeFloat
         | Goal::CubeRandomDir { .. }
         | Goal::CubeKeepJumping
+        | Goal::AllayDeliver { .. }
         | Goal::Patrol { .. } => {}
     }
 }
@@ -2768,6 +2818,7 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *target = None;
             m.nav.stop();
         }
+        Goal::AllayDeliver { .. } => m.nav.stop(),
         Goal::Float
         | Goal::Panic { .. }
         | Goal::LookAround { .. }
@@ -2837,6 +2888,29 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         // `GoToWantedItem`: летит к предмету; подбор — в `Mob.aiStep`
         // (`ITEM_PICKUP_REACH` = (1,1,1) вокруг хитбокса).
+        // `AllayAi.GoAndGiveItemsToTarget`: у цели ближе 3 блоков бросаем
+        // собранное (в руке остаётся исходный предмет), затем 3 секунды
+        // не подбираем новые предметы.
+        Goal::AllayDeliver { to } => {
+            if m.allay_throw_cooldown > 0 {
+                m.nav.stop();
+                return;
+            }
+            let Some(target) = allay_target(m, c) else {
+                m.nav.stop();
+                return;
+            };
+            *to = target;
+            if dist2(target, m.pos) <= 9.0 {
+                if m.equipment[0].is_some_and(|s| s.count > 1) {
+                    m.allay_throw_cooldown = 60;
+                    m.out.push(Out::AllayThrow(target));
+                }
+                m.nav.stop();
+            } else {
+                move_to(m, c, target, 1, 1.0);
+            }
+        }
         Goal::AllayPickup { target, to } => {
             let Some(gid) = *target else {
                 return;
@@ -5188,15 +5262,16 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (0, Goal::Float),
+                    (1, Goal::AllayDeliver { to: [0.0; 3] }),
                     (
-                        1,
+                        2,
                         Goal::AllayPickup {
                             target: None,
                             to: [0.0; 3],
                         },
                     ),
                     (
-                        2,
+                        3,
                         Goal::Stroll {
                             speed: 1.0,
                             interval: 60,
@@ -5206,7 +5281,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         },
                     ),
                     (
-                        3,
+                        4,
                         Goal::LookAtPlayer {
                             range: 8.0,
                             at: None,
@@ -5214,7 +5289,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         },
                     ),
                     (
-                        4,
+                        5,
                         Goal::LookAround {
                             rel: [0.0; 2],
                             time: 0,
@@ -5433,6 +5508,7 @@ mod tests {
                             Goal::TurtleGoHome { .. } => "turtle_go_home",
                             Goal::TurtleTravel { .. } => "turtle_travel",
                             Goal::AllayPickup { .. } => "allay_pickup",
+                            Goal::AllayDeliver { .. } => "allay_deliver",
                             Goal::StriderLava { .. } => "strider_lava",
                             Goal::LlamaSpit { .. } => "llama_spit",
                             Goal::LlamaCaravan { .. } => "llama_caravan",
@@ -5609,10 +5685,11 @@ mod tests {
             pri(Species::Allay),
             [
                 (0, "float"),
-                (1, "allay_pickup"),
-                (2, "stroll"),
-                (3, "look"),
-                (4, "around")
+                (1, "allay_deliver"),
+                (2, "allay_pickup"),
+                (3, "stroll"),
+                (4, "look"),
+                (5, "around")
             ]
         );
         assert_eq!(
@@ -6168,6 +6245,122 @@ mod tests {
         assert!(!check(stack(64), true, false).0);
         assert!(!check(stack(1), false, false).0);
         assert!(!check(stack(1), true, true).0);
+    }
+
+    #[test]
+    fn allay_delivers_to_note_block_and_liked_player() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: 0,
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let run = |m: &mut Mob, players: &[Prey]| {
+            let mut rnd = || 0.5;
+            let mut s = Senses {
+                players,
+                rand: &mut rnd,
+                prey: &[],
+                tempters: &[],
+                kin: &[],
+                items: &[],
+                trusted_hurts: &[],
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            let mut g = Goal::AllayDeliver { to: [0.0; 3] };
+            let ok = can_use(&mut g, m, &mut c);
+            if ok {
+                tick(&mut g, m, &mut c);
+            }
+            (ok, g)
+        };
+        let stack = |count| Some(chunkwake_protocol::inventory::Stack::new(1, count));
+        let player = Prey {
+            uuid: 7,
+            pos: [3.5, 64.0, 0.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        };
+
+        // `GoAndGiveItemsToTarget`: собранное сверх одного предмета летит
+        // в игрока, который дал предмет, если он в 64 блоках.
+        let mut m = Mob::new(Species::Allay, [0.5, 64.0, 0.5], 1);
+        m.equipment[0] = stack(4);
+        m.allay_liked = Some(7);
+        let (ok, g) = run(&mut m, &[player]);
+        assert!(ok);
+        assert_eq!(
+            g,
+            Goal::AllayDeliver {
+                to: [3.5, 64.0, 0.5]
+            }
+        );
+        assert_eq!(m.out, vec![Out::AllayThrow([3.5, 64.0, 0.5])]);
+        assert_eq!(m.allay_throw_cooldown, 60);
+
+        // Услышанный блок нот важнее игрока и берётся центром блока.
+        let mut m = Mob::new(Species::Allay, [0.5, 64.0, 0.5], 1);
+        m.equipment[0] = stack(3);
+        m.allay_liked = Some(7);
+        m.allay_note_block = Some([0, 64, 2]);
+        m.allay_note_block_until = 600;
+        let (ok, g) = run(&mut m, &[player]);
+        assert!(ok);
+        assert_eq!(
+            g,
+            Goal::AllayDeliver {
+                to: [0.5, 65.0, 2.5]
+            }
+        );
+        assert_eq!(m.out, vec![Out::AllayThrow([0.5, 65.0, 2.5])]);
+
+        // Нет собранного сверх предмета в руке, идёт танец или кулдаун —
+        // доставка не начинается.
+        let mut m = Mob::new(Species::Allay, [0.5, 64.0, 0.5], 1);
+        m.equipment[0] = stack(1);
+        m.allay_liked = Some(7);
+        assert!(!run(&mut m, &[player]).0);
+        let mut m = Mob::new(Species::Allay, [0.5, 64.0, 0.5], 1);
+        m.equipment[0] = stack(3);
+        m.allay_liked = Some(7);
+        m.allay_dancing = true;
+        assert!(!run(&mut m, &[player]).0);
+        let mut m = Mob::new(Species::Allay, [0.5, 64.0, 0.5], 1);
+        m.equipment[0] = stack(3);
+        m.allay_liked = Some(7);
+        m.allay_throw_cooldown = 1;
+        assert!(!run(&mut m, &[player]).0);
+
+        // Просроченный блок нот забыт, а игрок дальше 64 блоков не цель.
+        let mut m = Mob::new(Species::Allay, [0.5, 64.0, 0.5], 1);
+        m.equipment[0] = stack(3);
+        m.allay_liked = Some(7);
+        m.allay_note_block = Some([0, 64, 2]);
+        m.allay_note_block_until = 0;
+        assert!(!run(&mut m, &[]).0);
+        let far = Prey {
+            pos: [80.5, 64.0, 0.5],
+            ..player
+        };
+        let mut m = Mob::new(Species::Allay, [0.5, 64.0, 0.5], 1);
+        m.equipment[0] = stack(3);
+        m.allay_liked = Some(7);
+        assert!(!run(&mut m, &[far]).0);
     }
 
     #[test]

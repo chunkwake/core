@@ -2215,6 +2215,16 @@ impl PlayPlan {
                                     let dz = e.mob.pos[2] - f64::from(j[2]);
                                     dx * dx + dy * dy + dz * dz <= 256.0
                                 });
+                                e.mob.allay_throw_cooldown =
+                                    (e.mob.allay_throw_cooldown - 1).max(0);
+                                // `Allay.VibrationUser`: фокус на блоке нот
+                                // живёт 30 секунд после последнего звука.
+                                if e.mob.allay_note_block.is_some()
+                                    && i64::from(e.mob.tick_count)
+                                        >= i64::from(e.mob.allay_note_block_until)
+                                {
+                                    e.mob.allay_note_block = None;
+                                }
                                 if e.mob.allay_duplication_cooldown > 0 {
                                     e.mob.allay_duplication_cooldown -= 1;
                                     e.mob.allay_can_duplicate = false;
@@ -7276,6 +7286,13 @@ impl PlayPlan {
             if m.alive() && m.species == Species::Allay {
                 let at = m.pos;
                 let held = m.equipment[0].take();
+                if held.is_some() {
+                    // `Allay.mobInteract`: забрали предмет — забываем
+                    // `LIKED_PLAYER` и блок нот, аллей снова просто гуляет.
+                    m.allay_liked = None;
+                    m.allay_note_block = None;
+                    m.allay_throw_cooldown = 0;
+                }
                 drop(mobs);
                 if let Some(st) = held {
                     if let Some(left) = inv.add_stack(st, st.count)
@@ -7449,6 +7466,10 @@ impl PlayPlan {
                 Act::AllayDuplicate(m.pos)
             } else if m.species == Species::Allay && m.equipment[0].is_none() {
                 m.equipment[0] = Some(Stack { count: 1, ..stack });
+                // `Allay.setLikedPlayer` через `LIKED_PLAYER`: аллей несёт
+                // собранное этому игроку, пока предмет не заберут.
+                m.allay_liked = Some(uuid.as_u128());
+                m.allay_note_block = None;
                 Act::AllayGive(m.pos)
             } else if m.species == Species::Panda && m.panda_flag(crate::mobs::PANDA_ON_BACK) {
                 m.set_panda_flag(crate::mobs::PANDA_ON_BACK, false);
@@ -8906,6 +8927,52 @@ impl PlayPlan {
                             play::block_update(self.ids.block_update, at, state as i32),
                         );
                     }
+                }
+                // `AllayAi.GoAndGiveItemsToTarget`: бросаем всё, кроме
+                // предмета в руке, в сторону блока нот или игрока.
+                Out::AllayThrow(target) => {
+                    let (pos, thrown) = {
+                        let mut mobs = self.sim().mobs.lock().unwrap();
+                        let Some(e) = mobs.get_mut(&id) else {
+                            continue;
+                        };
+                        if e.mob.species != Species::Allay {
+                            continue;
+                        }
+                        let Some(held) = e.mob.equipment[0] else {
+                            continue;
+                        };
+                        if held.count <= 1 {
+                            continue;
+                        }
+                        e.mob.equipment[0] = Some(Stack { count: 1, ..held });
+                        (
+                            e.mob.pos,
+                            Stack {
+                                count: held.count - 1,
+                                ..held
+                            },
+                        )
+                    };
+                    let d = [target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]];
+                    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1.0e-4);
+                    self.drop_item(
+                        [pos[0], pos[1] + 0.5, pos[2]],
+                        [d[0] / len * 0.5, d[1] / len * 0.5 + 0.1, d[2] / len * 0.5],
+                        thrown,
+                        Duration::from_millis(500),
+                    );
+                    let pitch = crate::mobs::ALLAY_THROW_PITCHES
+                        [rand::random::<usize>() % crate::mobs::ALLAY_THROW_PITCHES.len()];
+                    self.play_sound(
+                        None,
+                        "minecraft:entity.allay.item_thrown",
+                        crate::sounds::NEUTRAL,
+                        pos,
+                        0.25,
+                        pitch,
+                    );
+                    self.refresh_mob(id);
                 }
                 // `Allay.pickUpItem` → `InventoryCarrier.pickUpItem`: стопка
                 // того же вида уходит в единственный слот (до max stack),

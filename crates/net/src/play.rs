@@ -32078,6 +32078,7 @@ impl PlayPlan {
             crate::redstone::NOTE_VOLUME,
             pitch,
         );
+        self.alert_allays_note(pos);
         // Частица ноты — только у настраиваемых инструментов.
         if kind.tunable() {
             let (at, delta) = crate::redstone::note_particle(note, pos);
@@ -32098,6 +32099,41 @@ impl PlayPlan {
             }
         }
         true
+    }
+
+    /// `Allay.VibrationUser`: аллей с `LIKED_PLAYER`, услышавший блок нот
+    /// ближе `MAX_NOTEBLOCK_DISTANCE`, несёт собранное к этому блоку 30 с.
+    /// Пока фокус активен, другие блоки нот его не перебивают.
+    fn alert_allays_note(&self, pos: [i32; 3]) {
+        let center = [
+            f64::from(pos[0]) + 0.5,
+            f64::from(pos[1]) + 0.5,
+            f64::from(pos[2]) + 0.5,
+        ];
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        for e in mobs.values_mut() {
+            let m = &mut e.mob;
+            if m.species != crate::mobs::Species::Allay
+                || !m.alive()
+                || m.allay_dancing
+                || m.allay_liked.is_none()
+            {
+                continue;
+            }
+            if m.allay_note_block.is_some_and(|b| b != pos)
+                && i64::from(m.tick_count) < i64::from(m.allay_note_block_until)
+            {
+                continue;
+            }
+            let dx = m.pos[0] - center[0];
+            let dy = m.pos[1] - center[1];
+            let dz = m.pos[2] - center[2];
+            if dx * dx + dy * dy + dz * dz > crate::mobs::ALLAY_NOTE_DISTANCE_SQ {
+                continue;
+            }
+            m.allay_note_block = Some(pos);
+            m.allay_note_block_until = m.tick_count.wrapping_add(crate::mobs::ALLAY_NOTE_TICKS);
+        }
     }
 
     /// `SkullBlockEntity.applyImplicitComponents`: `note_block_sound` и
