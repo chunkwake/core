@@ -1079,6 +1079,33 @@ impl PlayPlan {
         );
     }
 
+    /// `Strider.boost`/`ItemBasedSteering.boost`: взбадривает страйдера
+    /// грибом на палке. Возвращает `false`, если буст уже идёт.
+    pub(super) fn strider_boost(&self, uuid: Uuid) -> bool {
+        let id = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some((&id, e)) = mobs
+                .iter_mut()
+                .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))
+            else {
+                return false;
+            };
+            if e.mob.species != Species::Strider
+                || !e.mob.horse_saddle
+                || e.mob.is_baby()
+                || e.mob.strider_boosting
+            {
+                return false;
+            }
+            e.mob.strider_boosting = true;
+            e.mob.strider_boost_time = 0;
+            e.mob.strider_boost = mb::strider_boost_total(rand::random());
+            id
+        };
+        self.refresh_mob_meta(id);
+        true
+    }
+
     /// `Camel.stopJumping`: отпускание прыжка верхом запускает DASH.
     pub(super) fn camel_stop_jump(&self, uuid: Uuid) {
         let (id, pos) = {
@@ -2231,6 +2258,19 @@ impl PlayPlan {
                                 } else {
                                     e.mob.allay_can_duplicate = true;
                                 }
+                            }
+                            // `Strider.tickRidden` → `ItemBasedSteering.tickBoost`.
+                            if species == Species::Strider
+                                && e.rider.is_some()
+                                && e.mob.strider_boosting
+                            {
+                                let (boosting, time) = mb::strider_boost_step(
+                                    true,
+                                    e.mob.strider_boost_time,
+                                    e.mob.strider_boost,
+                                );
+                                e.mob.strider_boosting = boosting;
+                                e.mob.strider_boost_time = time;
                             }
                             // `OfferFlowerGoal` + `IronGolem.offerFlower`.
                             if species == Species::IronGolem && e.mob.alive() {

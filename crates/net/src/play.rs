@@ -12667,6 +12667,27 @@ impl PlayPlan {
         stack.damage >= max
     }
 
+    /// `ItemStack.hurtAndBreak`: износ на `amount` с учётом Unbreaking.
+    /// `true`, если прочности не осталось.
+    fn wear_many(&self, stack: &mut Stack, amount: i32) -> bool {
+        let max = self
+            .survival
+            .items
+            .get(stack.item as usize)
+            .map_or(0, |i| i.max_damage);
+        if max <= 0 || amount <= 0 {
+            return false;
+        }
+        let unbreaking =
+            chunkwake_protocol::components::stack_level(stack.extra, "minecraft:unbreaking");
+        if unbreaking != 0 && !rand::random::<u32>().is_multiple_of(unbreaking as u32 + 1) {
+            return false;
+        }
+        let (damage, broken) = worn_damage(stack.damage, amount, max);
+        stack.damage = damage;
+        broken
+    }
+
     fn break_in_hand(&self, entity: i32, offhand: bool) {
         let event = if offhand {
             chunkwake_protocol::inventory::ENTITY_EVENT_BREAK_OFFHAND
@@ -21771,6 +21792,38 @@ impl PlayPlan {
                             let item = self.item_name(stack.item);
                             // Пока группа остывает, правый клик ничего не делает.
                             if self.item_use_blocked(uuid, stack.item, stack.extra) {
+                                conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence))
+                                    .await?;
+                                continue;
+                            }
+                            // `FoodOnAStickItem.use` (`WarpedFungusOnAStickItem`):
+                            // буст страйдера и износ 7, при поломке — удочка.
+                            if item == "minecraft:warped_fungus_on_a_stick"
+                                && login.spawn.game_mode != 3
+                                && self.strider_boost(uuid)
+                            {
+                                eating = None;
+                                drinking = None;
+                                drawing = None;
+                                if login.spawn.game_mode != 1 {
+                                    let mut worn = stack;
+                                    let broken = self
+                                        .wear_many(&mut worn, crate::mobs::STRIDER_BOOST_DAMAGE);
+                                    state.inv.slots[slot] = if broken {
+                                        self.item_id("minecraft:fishing_rod")
+                                            .map(|id| Stack::new(id, 1))
+                                    } else {
+                                        Some(worn)
+                                    };
+                                    self.send_slots(conn, &mut state.inv, &[slot]).await?;
+                                }
+                                self.reset_after_use(
+                                    me.entity_id,
+                                    uuid,
+                                    hand,
+                                    state,
+                                    &mut swing,
+                                );
                                 conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence))
                                     .await?;
                                 continue;
@@ -36386,6 +36439,16 @@ fn equip_component_replaces_the_item_slot() {
     }
 }
 
+/// `ItemStack.hurtAndBreak`: прибавляет износ, не выходя за `max`.
+/// Возвращает новый `damage` и признак поломки.
+fn worn_damage(damage: i32, amount: i32, max: i32) -> (i32, bool) {
+    if max <= 0 || amount <= 0 {
+        return (damage, false);
+    }
+    let next = damage.saturating_add(amount);
+    (next.min(max), next >= max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -36408,6 +36471,13 @@ mod tests {
     /// Слоты динамических миров — общий статический реестр процесса: тесты,
     /// которые их занимают, не должны идти параллельно.
     static CUSTOM_SLOTS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn item_damage_accumulates_and_breaks_at_max() {
+        assert_eq!(super::worn_damage(0, 7, 25), (7, false));
+        assert_eq!(super::worn_damage(20, 7, 25), (25, true));
+        assert_eq!(super::worn_damage(5, 7, 0), (5, false));
+    }
 
     #[test]
     fn global_sound_sits_on_the_player_or_thirty_two_blocks_toward_it() {

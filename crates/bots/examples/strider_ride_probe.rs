@@ -4,8 +4,34 @@
 //! `strider_ride_probe <addr> <packets.json>`
 use chunkwake_bots::{Client, Event, Ids};
 use chunkwake_data::packets::{Direction, PacketTable, State};
-use chunkwake_protocol::Writer;
+use chunkwake_protocol::{Reader, Writer};
 use std::time::Duration;
+
+/// `set_entity_data`: DATA_BOOST_TIME (18, VarInt).
+fn take_boost(c: &mut Client, cb_meta: i32, strider: i32) -> Option<i32> {
+    for (id, body) in std::mem::take(&mut c.captured_by) {
+        if id != cb_meta {
+            continue;
+        }
+        let mut r = Reader::new(&body);
+        let (Ok(entity), Ok(count)) = (r.var_int(), r.var_int()) else {
+            continue;
+        };
+        if entity != strider || count <= 0 {
+            continue;
+        }
+        let (Ok(index), Ok(kind)) = (r.var_int(), r.var_int()) else {
+            continue;
+        };
+        if index == 18
+            && kind == 1
+            && let Ok(v) = r.var_int()
+        {
+            return Some(v);
+        }
+    }
+    None
+}
 
 async fn wait<T>(c: &mut Client, secs: u64, mut f: impl FnMut(&Event) -> Option<T>) -> Option<T> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
@@ -45,9 +71,13 @@ async fn main() {
         .as_i64()
         .unwrap() as i32;
 
+    let cb_meta = table
+        .id(State::Play, Direction::Clientbound, "set_entity_data")
+        .unwrap();
     let mut c = Client::connect(&a[1], "rider", ids, 777, "26.3")
         .await
         .unwrap();
+    c.capture_also = vec![cb_meta];
     let spawn = wait(&mut c, 30, |e| match e {
         Event::Position(p) => Some(*p),
         _ => None,
@@ -117,6 +147,48 @@ async fn main() {
     .await
     .expect("strider did not accept the rider");
     println!("passengers {riders:?}");
+
+    // `FoodOnAStickItem.use`: гриб на палке взбадривает страйдера и
+    // синхронизирует DATA_BOOST_TIME (140..980).
+    c.send_raw(&command(
+        sb("chat_command"),
+        "item replace entity @s hotbar.0 with minecraft:warped_fungus_on_a_stick",
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let mut carried = Writer::new();
+    carried.var_int(sb("set_carried_item")).u16(0);
+    c.send_raw(&carried.buf).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let mut use_item = Writer::new();
+    use_item
+        .var_int(sb("use_item"))
+        .var_int(0)
+        .var_int(1)
+        .f32(0.0)
+        .f32(0.0);
+    c.send_raw(&use_item.buf).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let boost = loop {
+        if let Some(v) = take_boost(&mut c, cb_meta, strider) {
+            break Some(v);
+        }
+        match tokio::time::timeout_at(deadline, c.next_event()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                eprintln!("event error while waiting for boost: {e}");
+                break None;
+            }
+            Err(_) => break None,
+        }
+    }
+    .expect("DATA_BOOST_TIME not synced");
+    assert!(
+        (140..=980).contains(&boost),
+        "boost time {boost} out of range"
+    );
+    println!("boost {boost}");
 
     let input = |flags: u8| {
         let mut w = Writer::new();

@@ -2682,6 +2682,9 @@ pub struct Mob {
     /// `Strider.DATA_BOOST_TIME`/`DATA_SUFFOCATING`.
     pub strider_boost: i32,
     pub strider_suffocating: bool,
+    /// `ItemBasedSteering`: локальный отсчёт бума и признак активного бума.
+    pub strider_boost_time: i32,
+    pub strider_boosting: bool,
     /// `Strider`: тики под водой/дождём до следующего урона (1 HP / 10 тиков).
     pub strider_wet_ticks: i32,
     /// `Turtle.HAS_EGG`/`LAYING_EGG`, дом и счётчик кладки.
@@ -3027,6 +3030,8 @@ impl Mob {
             sniffer_explored: Vec::new(),
             strider_boost: 0,
             strider_suffocating: false,
+            strider_boost_time: 0,
+            strider_boosting: false,
             strider_wet_ticks: 0,
             turtle_has_egg: false,
             turtle_laying: false,
@@ -4878,6 +4883,26 @@ pub const ALLAY_NOTE_TICKS: u32 = 600;
 pub const ALLAY_THROW_PITCHES: [f32; 11] = [
     0.375, 0.5625, 0.625, 0.75, 1.0, 1.125, 1.25, 1.5, 1.875, 2.0, 2.25,
 ];
+
+/// `ItemBasedSteering`: 140..980 тиков бума, `DATA_BOOST_TIME`.
+pub const STRIDER_BOOST_MIN: i32 = 140;
+pub const STRIDER_BOOST_MAX: i32 = 980;
+/// `FoodOnAStickItem`: износ гриба на палке за один буст.
+pub const STRIDER_BOOST_DAMAGE: i32 = 7;
+
+/// `ItemBasedSteering.boost`: `140 + random.nextInt(841)`.
+pub fn strider_boost_total(roll: u32) -> i32 {
+    STRIDER_BOOST_MIN + (roll % 841) as i32
+}
+
+/// `ItemBasedSteering.tickBoost`: счётчик идёт, пока не превысит длительность.
+pub fn strider_boost_step(boosting: bool, time: i32, total: i32) -> (bool, i32) {
+    if !boosting {
+        return (false, time);
+    }
+    let time = time.saturating_add(1);
+    (time <= total, time)
+}
 
 /// `Strider`: 1 HP раз в 10 тиков под водой или дождём.
 pub const STRIDER_WET_DAMAGE_TICKS: i32 = 10;
@@ -9952,6 +9977,16 @@ mod tests {
             min_y: -64,
         };
         assert!(strider_suffocating(&m, &cold));
+    }
+
+    #[test]
+    fn strider_boost_roll_and_tick() {
+        assert_eq!(strider_boost_total(0), STRIDER_BOOST_MIN);
+        assert_eq!(strider_boost_total(840), STRIDER_BOOST_MAX);
+        assert_eq!(strider_boost_total(841), STRIDER_BOOST_MIN);
+        assert_eq!(strider_boost_step(false, 5, 140), (false, 5));
+        assert_eq!(strider_boost_step(true, 0, 140), (true, 1));
+        assert_eq!(strider_boost_step(true, 140, 140), (false, 141));
     }
 
     #[test]
