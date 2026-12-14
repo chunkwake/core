@@ -606,6 +606,9 @@ pub struct Connection {
     cipher: Option<StreamCipher>,
     /// Закодированные, ещё не отправленные кадры (шифруются при `flush`).
     out: Vec<u8>,
+    /// Сколько байт `out` уже записано в сокет. Переживает отмену `flush`
+    /// (таймаут у вызывающего), поэтому повторная запись не дублирует кадры.
+    out_pos: usize,
     /// Начало `out`, записанное до включения шифрования: уходит открытым.
     plain: usize,
     /// Сколько байт уже ушло в сокет: по разнице видно объём записи.
@@ -718,6 +721,7 @@ impl Connection {
             codec: FrameCodec::default(),
             cipher: None,
             out: Vec::new(),
+            out_pos: 0,
             plain: 0,
             written_bytes: 0,
             via: None,
@@ -893,28 +897,45 @@ impl Connection {
     }
 
     /// Шифрует буфер на месте и пишет его целиком.
+    ///
+    /// Отмена этой функции (таймаут у вызывающего, `select!`) не ломает
+    /// соединение: прогресс записи хранится в `out_pos`, buffer не чистится
+    /// и повторно не шифруется. Раньше отмена после шифрования оставляла
+    /// зашифрованные байты в `out`, и следующая запись отправляла их повторно
+    /// уже зашифрованными — поток разъезжался, сервер молча переставал
+    /// разбирать команды.
     pub async fn flush(&mut self) -> Result<(), NetError> {
         if self.via.is_some() {
             // Что переводчик отправил сам (по таймеру) — с этой же записью.
             self.translate(translate::Dir::Clientbound, None)?;
         }
-        if self.out.is_empty() {
+        if self.out_pos >= self.out.len() {
+            self.out.clear();
+            self.out_pos = 0;
+            self.plain = 0;
             return Ok(());
         }
         if let Some(c) = &mut self.cipher {
             c.encrypt(&mut self.out[self.plain..]);
         }
-        let written = self.out.len() as u64;
-        let res = tokio::time::timeout(WRITE_TIMEOUT, self.stream.write_all(&self.out))
-            .await
-            .map_err(|_| NetError::Timeout);
+        self.plain = self.out.len();
+        while self.out_pos < self.out.len() {
+            let n =
+                tokio::time::timeout(WRITE_TIMEOUT, self.stream.write(&self.out[self.out_pos..]))
+                    .await
+                    .map_err(|_| NetError::Timeout)??;
+            if n == 0 {
+                return Err(NetError::Io(std::io::ErrorKind::WriteZero.into()));
+            }
+            self.out_pos += n;
+            self.written_bytes += n as u64;
+        }
         self.out.clear();
+        self.out_pos = 0;
         self.plain = 0;
         if self.out.capacity() > OUT_MAX_KEEP {
             self.out.shrink_to(OUT_KEEP);
         }
-        res??;
-        self.written_bytes += written;
         Ok(())
     }
 }
@@ -1032,6 +1053,53 @@ mod admission_tests {
         assert!(
             server.reserve_pending_ip(ip),
             "после входа место снова свободно"
+        );
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    async fn read_until_eof(mut stream: tokio::net::TcpStream) -> Vec<u8> {
+        let mut got = Vec::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = stream.read(&mut buf).await.unwrap();
+            if n == 0 {
+                return got;
+            }
+            got.extend_from_slice(&buf[..n]);
+        }
+    }
+
+    /// Отменённый `flush` (таймаут вызывающего) не должен повторно слать уже
+    /// записанные байты: прогресс живёт в `out_pos`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_flush_resumes_without_duplicating_bytes() {
+        let payload: Vec<u8> = (0..256 * 1024u32).map(|i| (i % 251) as u8).collect();
+        let half = payload.len() / 2;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let reader = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            read_until_eof(stream).await
+        });
+        let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut conn = Connection::new(stream);
+        conn.out.extend_from_slice(&payload);
+        // Состояние после отменённой записи: первая половина уже в сокете.
+        conn.out_pos = half;
+        conn.plain = payload.len();
+        conn.flush().await.unwrap();
+        assert_eq!(conn.written_bytes, (payload.len() - half) as u64);
+        drop(conn);
+        let got = reader.await.unwrap();
+        assert_eq!(
+            got,
+            &payload[half..],
+            "повторный flush не должен дублировать записанные байты"
         );
     }
 }
