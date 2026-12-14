@@ -61,7 +61,12 @@ fn pickup_better(slot: usize, new: (f32, f32, f32), old: Option<(f32, f32, f32)>
 
 /// `Zombie.registerGoals`: дополнительные цели-мобы.
 fn zombie_prey_target(species: Species) -> bool {
-    matches!(species, Species::IronGolem | Species::Turtle)
+    species == Species::IronGolem
+}
+
+/// `Turtle.BABY_ON_LAND_SELECTOR`: детёныш черепахи не в воде.
+fn zombie_turtle_target(m: &Mob) -> bool {
+    m.species == Species::Turtle && m.is_baby() && !m.in_water
 }
 
 /// `Spider.SpiderEffectsGroupData.setRandomEffect`: `nextInt(5)`, 0–1 speed.
@@ -2034,6 +2039,18 @@ impl PlayPlan {
                     sprinting: false,
                 }));
                 list.extend(targets(zombie_prey_target, false));
+                // `NearestAttackableTargetGoal<Turtle>` с `BABY_ON_LAND_SELECTOR`.
+                list.extend(
+                    mobs.values()
+                        .filter(|e| e.mob.alive() && zombie_turtle_target(&e.mob))
+                        .map(|e| mb::Prey {
+                            uuid: e.mob.uuid,
+                            pos: e.mob.pos,
+                            swimming: false,
+                            gold: false,
+                            sprinting: false,
+                        }),
+                );
                 list
             } else {
                 Vec::new()
@@ -13501,11 +13518,22 @@ mod tests {
     }
 
     #[test]
-    fn zombie_prey_includes_golems_and_turtles() {
+    fn zombie_prey_includes_golems_and_baby_turtles_on_land() {
         assert!(zombie_prey_target(Species::IronGolem));
-        assert!(zombie_prey_target(Species::Turtle));
         assert!(!zombie_prey_target(Species::Cow));
         assert!(!zombie_prey_target(Species::Zombie));
+
+        let mut turtle = crate::mobs::Mob::new(Species::Turtle, [0.5, 64.0, 0.5], 1);
+        assert!(!zombie_turtle_target(&turtle), "adults are ignored");
+        turtle.age = crate::mobs::BABY_AGE;
+        assert!(zombie_turtle_target(&turtle));
+        turtle.in_water = true;
+        assert!(
+            !zombie_turtle_target(&turtle),
+            "turtles in water are ignored"
+        );
+        let cow = crate::mobs::Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+        assert!(!zombie_turtle_target(&cow));
     }
 
     #[test]
