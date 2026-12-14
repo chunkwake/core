@@ -4101,6 +4101,128 @@ fn non_overworld_ticks_blocks_once_per_server_tick() {
 }
 
 #[test]
+fn frogspawn_hatches_tadpoles_by_scheduled_tick() {
+    let Some(plan) = world() else {
+        return;
+    };
+    // Игрок рядом: без него `Mob.checkDespawn` убирает головастиков сразу
+    // после вылупления.
+    plan.present_player(chunkwake_net::Uuid::from_u128(95), "Ada");
+    // Икра над водой: `FrogspawnBlock.canSurvive` требует воду (или
+    // `#supports_frogspawn`) под собой и отсутствие жидкости в своей клетке.
+    let stone = run(&plan, "setblock 8 63 8 minecraft:stone");
+    assert!(stone.contains("commands.setblock.success"), "{stone}");
+    let water = run(&plan, "setblock 8 64 8 minecraft:water");
+    assert!(water.contains("commands.setblock.success"), "{water}");
+    let spawn = run(&plan, "setblock 8 65 8 minecraft:frogspawn");
+    assert!(spawn.contains("commands.setblock.success"), "{spawn}");
+
+    // Задержка вылупления — `nextInt(3600, 12000)`: 12000 тиков хватает
+    // с запасом. Ловим головастиков сразу после тика икры, пока их не
+    // успело убрать исчезновение или рост.
+    let mut hatched = false;
+    for _ in 0..121 {
+        for _ in 0..100 {
+            plan.tick_once();
+        }
+        let tadpoles = run(
+            &plan,
+            "execute if entity @e[type=minecraft:tadpole] run say tadpole",
+        );
+        if tadpoles.contains("tadpole") {
+            hatched = true;
+            break;
+        }
+    }
+    assert!(hatched, "икра не вылупилась за 12000 тиков");
+    let air = run(
+        &plan,
+        "execute if block 8 65 8 minecraft:frogspawn run say spawn",
+    );
+    assert!(!air.contains("spawn"), "икра должна исчезнуть: {air}");
+    let air = run(&plan, "execute if block 8 65 8 minecraft:air run say air");
+    assert!(
+        air.contains("air"),
+        "на месте икры должен быть воздух: {air}"
+    );
+    let water = run(
+        &plan,
+        "execute if block 8 64 8 minecraft:water run say water",
+    );
+    assert!(water.contains("water"), "вода под икрой пропала: {water}");
+    let all = run(
+        &plan,
+        "execute if entity @e[type=minecraft:tadpole] run say tadpole",
+    );
+    let near = run(
+        &plan,
+        "execute positioned 8 64 8 if entity @e[type=minecraft:tadpole,distance=..16] run say tadpole",
+    );
+    assert!(
+        all.contains("tadpole") || near.contains("tadpole"),
+        "головастики не появились: all={all} near={near}"
+    );
+}
+
+#[test]
+fn frog_breeding_lays_frogspawn_and_hatches_tadpoles() {
+    let Some(plan) = world() else {
+        return;
+    };
+    plan.present_player(chunkwake_net::Uuid::from_u128(94), "Ada");
+    // Вода в полу: `TryLaySpawnOnFluidNearLand` ищет её в соседней клетке
+    // от `blockPosition().below()`, икра ставится на клетку выше воды.
+    let _ = run(&plan, "setblock 7 63 8 minecraft:stone");
+    let _ = run(&plan, "setblock 7 63 9 minecraft:stone");
+    let water = run(&plan, "setblock 8 63 8 minecraft:water");
+    assert!(water.contains("commands.setblock.success"), "{water}");
+    let _ = run(&plan, "setblock 8 64 8 minecraft:air");
+    let frog_a = run(
+        &plan,
+        "summon minecraft:frog 7.5 64 8.5 {PersistenceRequired:1b,InLove:600}",
+    );
+    assert!(frog_a.contains("commands.summon.success"), "{frog_a}");
+    let frog_b = run(
+        &plan,
+        "summon minecraft:frog 7.5 64 9.5 {PersistenceRequired:1b,InLove:600}",
+    );
+    assert!(frog_b.contains("commands.summon.success"), "{frog_b}");
+
+    // Пара сводится, беременная лягушка мечет икру в пруд.
+    let mut laid = false;
+    for _ in 0..60 {
+        for _ in 0..10 {
+            plan.tick_once();
+        }
+        let spawn = run(
+            &plan,
+            "execute if block 8 64 8 minecraft:frogspawn run say spawn",
+        );
+        if spawn.contains("spawn") {
+            laid = true;
+            break;
+        }
+    }
+    assert!(laid, "лягушки не отложили икру");
+
+    let mut hatched = false;
+    for _ in 0..121 {
+        for _ in 0..100 {
+            plan.tick_once();
+        }
+        let tadpoles = run(
+            &plan,
+            "execute if entity @e[type=minecraft:tadpole] run say tadpole",
+        );
+        if tadpoles.contains("tadpole") {
+            hatched = true;
+            break;
+        }
+    }
+    assert!(hatched, "икра после размножения не вылупилась");
+}
+
+#[test]
 fn place_template_builds_a_real_structure() {
     let plan = world!();
     let y = plan.spawn_point()[1].floor() as i32;

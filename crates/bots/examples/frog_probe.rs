@@ -1,4 +1,4 @@
-//! Лягушка: `DATA_VARIANT_ID` (18, FROG_VARIANT/29), `DATA_TONGUE_TARGET_ID`
+//! Лягушка: `DATA_VARIANT_ID` (18, FROG_VARIANT/28), `DATA_TONGUE_TARGET_ID`
 //! (19, OPTIONAL_UNSIGNED_INT/19) и поедание мелкого слизня.
 //!
 //! `frog_probe <addr> <packets.json>`
@@ -50,10 +50,10 @@ impl Probe {
     fn drain(&mut self) {
         for (id, body) in std::mem::take(&mut self.c.captured_by) {
             if id == self.cb_meta {
-                if body.windows(3).any(|w| w == [18, 29, 1]) {
+                if body.windows(3).any(|w| w == [18, 28, 1]) {
                     self.warm = true;
                 }
-                if self.warm && body.windows(3).any(|w| w == [18, 29, 2]) {
+                if self.warm && body.windows(3).any(|w| w == [18, 28, 2]) {
                     self.cold = true;
                 }
                 // OPTIONAL_UNSIGNED_INT: 19, сериализатор 19, id+1 != 0.
@@ -171,7 +171,7 @@ async fn main() {
     }
     p.pump(800).await;
 
-    assert!(p.warm, "FROG_VARIANT=warm (18/29) не синхронизирован");
+    assert!(p.warm, "FROG_VARIANT=warm (18/28) не синхронизирован");
     println!("frog variant metadata ok");
 
     p.cold = false;

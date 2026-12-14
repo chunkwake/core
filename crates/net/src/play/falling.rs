@@ -84,6 +84,7 @@ impl PlayPlan {
         let min_y = self.min_y();
         let dim = self.active_dim();
         let mut placed = Vec::new();
+        let mut broken = Vec::new();
         let mut gone = Vec::new();
         let mut moves = Vec::new();
         {
@@ -96,6 +97,14 @@ impl PlayPlan {
                 let next_y = fb.pos[1] + fb.vel[1];
                 let bx = fb.pos[0].floor() as i32;
                 let bz = fb.pos[2].floor() as i32;
+                // `FrogspawnBlock.entityInside`: падающий блок ломает икру.
+                let cell = [bx, fb.pos[1].floor() as i32, bz];
+                if self
+                    .block(cell)
+                    .is_some_and(|s| self.state_name(s) == "minecraft:frogspawn")
+                {
+                    broken.push(cell);
+                }
                 let mut support = None;
                 let mut y = fb.pos[1].floor() as i32;
                 while y >= min_y {
@@ -134,6 +143,11 @@ impl PlayPlan {
         }
         for (pos, state) in placed {
             self.set_block(pos, state);
+        }
+        if let Some(air) = self.survival.block_defaults.get("minecraft:air").copied() {
+            for pos in broken {
+                self.set_block(pos, air);
+            }
         }
         for (id, pos) in moves {
             self.hub.send_in(

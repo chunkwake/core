@@ -298,6 +298,25 @@ pub fn frog_variant_for_biome(cold: bool, warm: bool) -> u8 {
     }
 }
 
+/// `FrogspawnBlock.DEFAULT_MIN/MAX_HATCH_TICK_DELAY`.
+pub const FROGSPAWN_MIN_HATCH: u64 = 3600;
+pub const FROGSPAWN_MAX_HATCH: u64 = 12000;
+
+/// `FrogspawnBlock.getFrogspawnHatchDelay`: `nextInt(3600, 12000)`.
+pub fn frogspawn_hatch_delay(roll: u64) -> u64 {
+    FROGSPAWN_MIN_HATCH + roll % (FROGSPAWN_MAX_HATCH - FROGSPAWN_MIN_HATCH)
+}
+
+/// `FrogspawnBlock.spawnTadpoles`: `nextInt(2, 6)` — 2..=5 штук.
+pub fn frogspawn_tadpole_count(roll: u32) -> i32 {
+    2 + (roll % 4) as i32
+}
+
+/// `FrogspawnBlock.getRandomTadpolePositionOffset`: `clamp(nextDouble, 0.2, 0.8)`.
+pub fn frogspawn_offset(next_double: f64) -> f64 {
+    next_double.clamp(0.2, 0.8)
+}
+
 /// `Panda.Gene`: `normal`, `lazy`, `worried`, `playful`, `brown`, `weak`,
 /// `aggressive`.
 pub const PANDA_NORMAL: u8 = 0;
@@ -2674,6 +2693,8 @@ pub struct Mob {
     /// `Frog.DATA_VARIANT_ID` и `DATA_TONGUE_TARGET_ID` (-1 — нет цели).
     pub frog_variant: u8,
     pub frog_tongue_target: i32,
+    /// `Frog`: `MemoryModuleType.IS_PREGNANT` после размножения.
+    pub frog_pregnant: bool,
     /// `Sniffer.DATA_STATE`/`DATA_DROP_SEED_AT_TICK`.
     pub sniffer_state: u8,
     pub sniffer_seed_tick: i32,
@@ -3025,6 +3046,7 @@ impl Mob {
             panda_eat: 0,
             frog_variant: FROG_TEMPERATE,
             frog_tongue_target: -1,
+            frog_pregnant: false,
             sniffer_state: SNIFFER_IDLING,
             sniffer_seed_tick: 0,
             sniffer_explored: Vec::new(),
@@ -6652,6 +6674,22 @@ mod tests {
         assert!(horse_tameable(Species::Horse));
         assert!(horse_tameable(Species::Llama));
         assert!(!horse_tameable(Species::SkeletonHorse));
+    }
+
+    #[test]
+    fn frogspawn_hatch_delay_tadpoles_and_offset_match_vanilla() {
+        // `nextInt(3600, 12000)`.
+        assert_eq!(frogspawn_hatch_delay(0), 3600);
+        assert_eq!(frogspawn_hatch_delay(8399), 11999);
+        assert_eq!(frogspawn_hatch_delay(8400), 3600);
+        // `nextInt(2, 6)`.
+        assert_eq!(frogspawn_tadpole_count(0), 2);
+        assert_eq!(frogspawn_tadpole_count(3), 5);
+        assert_eq!(frogspawn_tadpole_count(4), 2);
+        // `clamp(nextDouble, 0.2, 0.8)`.
+        assert_eq!(frogspawn_offset(0.0), 0.2);
+        assert_eq!(frogspawn_offset(0.5), 0.5);
+        assert_eq!(frogspawn_offset(1.0), 0.8);
     }
 
     #[test]

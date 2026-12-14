@@ -5491,6 +5491,23 @@ impl PlayPlan {
         } else if fire_old {
             self.sim().redstone_ticks.lock().unwrap().remove([x, y, z]);
         }
+        // `FrogspawnBlock.onPlace`: случайная задержка вылупления; если опора
+        // уже не подходит, тик через 1 проверит и уберёт икру. Снятая икра
+        // больше не ждёт своего тика: в ванили запись `LevelChunkTicks` для
+        // неё отсеивается по типу блока, а у нас очередь ключуется позицией.
+        let frogspawn = self.state_name(state) == "minecraft:frogspawn";
+        let was_frogspawn = self.state_name(old) == "minecraft:frogspawn";
+        if frogspawn {
+            let delay = if self.frogspawn_survives([x, y, z]) {
+                crate::mobs::frogspawn_hatch_delay(rand::random())
+            } else {
+                1
+            };
+            self.enqueue_tick([x, y, z], delay, true);
+        } else if was_frogspawn {
+            self.sim().redstone_ticks.lock().unwrap().remove([x, y, z]);
+            self.mark_work();
+        }
         for (d, n) in neighbours.iter().enumerate() {
             let Some(n) = *n else { continue };
             let next = crate::redstone::step([x, y, z], d);
@@ -5499,6 +5516,14 @@ impl PlayPlan {
             }
             if self.is_kind(n, kinds::LEAVES) {
                 self.leaves_shape(next, n, state);
+            }
+            // `FrogspawnBlock.updateShape`: соседняя икра проверяет опору
+            // в ближайшем тике и ломается, если воды больше нет.
+            if self
+                .block(next)
+                .is_some_and(|s| self.state_name(s) == "minecraft:frogspawn")
+            {
+                self.schedule(next, 1);
             }
         }
         // `FarmlandBlock.updateShape(Direction.UP)`: солидный блок сверху
@@ -18408,6 +18433,7 @@ impl PlayPlan {
         self.tick_falling_blocks();
         self.tick_lightning();
         self.tick_mobs();
+        self.tick_pregnant_frogs();
         self.tick_minecarts();
         self.tick_boats();
         self.tick_leashes();
@@ -28388,6 +28414,16 @@ impl PlayPlan {
             return;
         }
         let name = self.state_name(state).to_owned();
+        // `FrogspawnBlock.tick`: без воды под икрой — сломать, иначе вылупить
+        // 2–5 головастиков со звуком `block.frogspawn.hatch`.
+        if name == "minecraft:frogspawn" {
+            if self.frogspawn_survives(pos) {
+                self.hatch_frogspawn(pos);
+            } else if let Some(air) = self.survival.block_defaults.get("minecraft:air").copied() {
+                self.set_block(pos, air);
+            }
+            return;
+        }
         // `FarmlandBlock.tick`: солидный блок сверху — вернуть базовый блок.
         if name == "minecraft:farmland" {
             let above = [pos[0], pos[1] + 1, pos[2]];

@@ -5011,6 +5011,119 @@ impl PlayPlan {
         }
     }
 
+    /// `FrogAi.TryLaySpawnOnFluidNearLand`: беременная лягушка на земле
+    /// ставит икру в соседнюю воду, если сверху свободно.
+    pub(super) fn tick_pregnant_frogs(&self) {
+        let frogs: Vec<([f64; 3], i32)> = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.iter()
+                .filter(|(_, e)| {
+                    e.mob.alive()
+                        && e.mob.species == Species::Frog
+                        && e.mob.frog_pregnant
+                        && e.mob.on_ground
+                        && !e.mob.in_water
+                })
+                .map(|(&id, e)| (e.mob.pos, id))
+                .collect()
+        };
+        if frogs.is_empty() {
+            return;
+        }
+        let Some(&spawn) = self.survival.block_defaults.get("minecraft:frogspawn") else {
+            return;
+        };
+        let feet = |p: [f64; 3]| {
+            [
+                p[0].floor() as i32,
+                p[1].floor() as i32,
+                p[2].floor() as i32,
+            ]
+        };
+        for (pos, id) in frogs {
+            let below = feet(pos);
+            let below = [below[0], below[1] - 1, below[2]];
+            for [dx, dz] in [[0, -1], [1, 0], [0, 1], [-1, 0]] {
+                let water = [below[0] + dx, below[1], below[2] + dz];
+                if !self.block(water).is_some_and(|s| self.water_at(Some(s))) {
+                    continue;
+                }
+                let site = [water[0], water[1] + 1, water[2]];
+                if !self.block(site).is_some_and(|s| {
+                    matches!(
+                        self.state_name(s),
+                        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+                    )
+                }) {
+                    continue;
+                }
+                self.set_block(site, spawn);
+                self.play_sound(
+                    None,
+                    "minecraft:entity.frog.lay_spawn",
+                    crate::sounds::BLOCKS,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                self.emit_vibration(pos, "minecraft:block_place");
+                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+                    e.mob.frog_pregnant = false;
+                }
+                break;
+            }
+        }
+    }
+
+    /// `FrogspawnBlock.canSurvive`/`mayPlaceOn`.
+    pub(super) fn frogspawn_survives(&self, pos: [i32; 3]) -> bool {
+        let below = [pos[0], pos[1] - 1, pos[2]];
+        let below_ok = self.block(below).is_some_and(|s| {
+            self.water_at(Some(s))
+                || self
+                    .survival
+                    .block_tags
+                    .get("minecraft:supports_frogspawn")
+                    .is_some_and(|t| t.contains(self.state_name(s)))
+        });
+        let fluid_free = self
+            .block(pos)
+            .is_none_or(|s| crate::fluids::state_fluid(&self.survival.placement, s).is_none());
+        below_ok && fluid_free
+    }
+
+    /// `FrogspawnBlock.hatchFrogspawn`: 2–5 головастиков и звук.
+    pub(super) fn hatch_frogspawn(&self, pos: [i32; 3]) {
+        let air = self.survival.block_defaults.get("minecraft:air").copied();
+        if let Some(air) = air {
+            self.set_block(pos, air);
+        }
+        self.play_sound(
+            None,
+            "minecraft:block.frogspawn.hatch",
+            crate::sounds::BLOCKS,
+            [
+                f64::from(pos[0]) + 0.5,
+                f64::from(pos[1]) + 0.5,
+                f64::from(pos[2]) + 0.5,
+            ],
+            1.0,
+            1.0,
+        );
+        let count = crate::mobs::frogspawn_tadpole_count(rand::random());
+        for _ in 0..count {
+            let at = [
+                f64::from(pos[0]) + crate::mobs::frogspawn_offset(rand::random()),
+                f64::from(pos[1]) - 0.5,
+                f64::from(pos[2]) + crate::mobs::frogspawn_offset(rand::random()),
+            ];
+            let yaw = 1.0 + (rand::random::<u32>() % 360) as f32;
+            self.spawn_mob_with(Species::Tadpole, at, yaw, false, Some("BREEDING"), |m| {
+                m.persistent = true
+            });
+        }
+    }
+
     /// Лут и опыт умершего моба (`LivingEntity.dropAllDeathLoot`).
     /// `CopperGolem`: поставить статую на месте голема и выронить предмет.
     fn golem_statue(&self, m: &Mob) {
@@ -8803,10 +8916,17 @@ impl PlayPlan {
                         if let Some(e) = mobs.get_mut(&k) {
                             e.mob.love = 0;
                             e.mob.age = 6000;
+                            // `Frog.spawnChildFromBreeding`: ребёнок не спавнится,
+                            // лягушка получает `IS_PREGNANT` и позже мечет икру.
+                            if k == id && e.mob.species == Species::Frog {
+                                e.mob.frog_pregnant = true;
+                            }
                             at.get_or_insert((e.mob.species, e.mob.pos));
                         }
                     }
-                    if let Some((species, pos)) = at {
+                    if let Some((species, pos)) = at
+                        && species != Species::Frog
+                    {
                         births.push((species, pos, id, partner, cause));
                     }
                 }
