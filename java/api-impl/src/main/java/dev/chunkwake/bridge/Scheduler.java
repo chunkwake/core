@@ -164,8 +164,8 @@ final class Scheduler {
             self[0] = schedule(p, () -> c.accept(self[0]), true, d, per);
             return;
         }
-        // Async body can start before schedule() returns. Create the task first,
-        // publish it to the consumer, and only then submit the async runner.
+        // Асинхронное тело может начаться до возврата schedule(). Создаём
+        // задачу, публикуем её потребителю и только потом запускаем async-runner.
         if (p == null || !p.isEnabled()) {
             throw new IllegalArgumentException("Plugin attempted to register task while disabled");
         }

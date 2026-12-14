@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
 pub const DEFAULT_PROPERTIES: &str = "\
-# Chunkwake server properties
+# Настройки сервера Chunkwake
 server-ip=127.0.0.1
 server-port=25565
 enable-status=true
@@ -21,7 +21,7 @@ vanilla-jar=
 java-path=java
 generated-dir=generated
 log-level=info
-# World and gameplay settings are stored for future versions of Chunkwake.
+# Настройки мира и игры сохраняются для будущих версий Chunkwake.
 level-name=world
 level-seed=
 level-type=minecraft:flat
@@ -30,7 +30,7 @@ view-distance=8
 simulation-distance=6
 # Сжатие чанков в регионах: deflate (как у ванили), lz4 или none.
 region-file-compression=deflate
-# auto chooses low below 2 GiB available RAM or on at most two cores.
+# auto выбирает low при менее 2 ГиБ доступной памяти или не более двух ядрах.
 memory-profile=auto
 gamemode=survival
 difficulty=easy

@@ -1,4 +1,4 @@
-//! HTML presentation of the machine-readable lab report. Charting loads from a pinned CDN.
+//! HTML-представление машинного отчёта лаборатории. Графики грузятся с закреплённого CDN.
 
 use super::Report;
 use serde::Serialize;

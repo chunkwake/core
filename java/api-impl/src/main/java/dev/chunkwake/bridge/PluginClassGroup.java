@@ -34,8 +34,9 @@ final class PluginClassGroup implements PluginClassLoaderGroup {
     public Class<?> getClassByName(String name, boolean resolve, ConfiguredPluginClassLoader requester) {
         PluginMeta meta = requester.getConfiguration();
         List<ConfiguredPluginClassLoader> ordered = new ArrayList<>(loaders.size());
-        // Paper-like resolution: declared depend/softdepend order decides which
-        // provider wins when two plugins expose the same class (WorldEdit/FAWE).
+        // Разрешение как в Paper: объявленный порядок depend/softdepend решает,
+        // чей провайдер победит, если два плагина отдают один класс
+        // (WorldEdit/FAWE).
         for (String dependency : meta.getPluginDependencies()) {
             addMatching(dependency, ordered, requester);
         }
@@ -66,9 +67,9 @@ final class PluginClassGroup implements PluginClassLoaderGroup {
 
     private void addMatching(String dependency, List<ConfiguredPluginClassLoader> ordered,
             ConfiguredPluginClassLoader requester) {
-        // Exact plugin name first. Only then providers/aliases: FastAsyncWorldEdit
-        // provides "WorldEdit", but WorldEdit's own loader must win when both
-        // are declared dependencies.
+        // Сначала точное имя плагина, потом провайдеры и алиасы:
+        // FastAsyncWorldEdit предоставляет "WorldEdit", но при объявлении обоих
+        // зависимостей должен победить загрузчик самого WorldEdit.
         for (ConfiguredPluginClassLoader loader : loaders) {
             if (loader == requester || ordered.contains(loader)) {
                 continue;

@@ -729,7 +729,8 @@ impl ServerVars {
         weather.thunder = thunder;
     }
 
-    /// Advance the weather cycle; return a new state only when clients must be updated.
+    /// Продвигает цикл погоды; новое состояние возвращается только когда его
+    /// нужно отправить клиентам.
     pub fn tick_weather(&self) -> Option<Weather> {
         if !self.flag("advance_weather") {
             return None;
@@ -745,7 +746,7 @@ impl ServerVars {
                 weather.thunder_ticks = 0;
             }
         } else if weather.rain_ticks == 0 && weather.thunder_ticks == 0 {
-            // New world, or the first tick after forced clear weather.
+            // Новый мир или первый тик после принудительной ясной погоды.
             weather.rain_ticks = 12_000 + rand::random::<i64>().rem_euclid(168_001);
             weather.thunder_ticks = 12_000 + rand::random::<i64>().rem_euclid(168_001);
         } else {

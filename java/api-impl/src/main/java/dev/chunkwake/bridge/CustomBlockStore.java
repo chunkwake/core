@@ -9,7 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 
 /**
- * Persistence for CraftEngine custom block placements.
+ * Хранилище custom-блоков CraftEngine.
  *
  * <p>CraftEngine пишет custom-состояния в Java-оверлей NMS-мира; Rust-ядро
  * о них не знает. Чтобы блоки переживали рестарт (как на Paper), храним

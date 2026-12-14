@@ -433,7 +433,7 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
     public void setTime(long time) {
         long normalized = Math.floorMod(time, 24_000L);
         request("settime " + normalized);
-        // Bukkit CraftWorld#setTime also advances the full game-time view.
+        // CraftWorld#setTime в Bukkit также двигает полное игровое время.
         request("setgametime " + normalized);
     }
 

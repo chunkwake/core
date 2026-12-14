@@ -859,7 +859,7 @@ final class ProtocolBridge {
                     new java.io.ByteArrayInputStream(data, pos[0], data.length - pos[0]));
             int actionBits = in.readUnsignedByte();
             if ((actionBits & 2) != 0) {
-                // INITIALIZE_CHAT: chat session data is not modelled yet; pass through.
+                // INITIALIZE_CHAT: данные чат-сессии пока не моделируются, пропускаем как есть.
                 Bridge.log(2, "protocol: player_info init-chat passthrough");
                 return data;
             }

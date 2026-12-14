@@ -1,4 +1,4 @@
-//! Isolated end-to-end and comparative runs against the same vanilla jar.
+//! Изолированные сквозные и сравнительные прогоны с одним и тем же ванильным jar.
 
 use chunkwake_bots::{Client, Event, Ids, status};
 use chunkwake_data::packets::PacketTable;
@@ -493,7 +493,7 @@ async fn execute() -> Result<(), String> {
                 Ok(_) => {
                     progress.update(Some(server), "Ready; running client workload");
                     let table_path = generated_cache.join(VERSION).join("reports/packets.json");
-                    // First Chunkwake start generates the shared protocol table.
+                    // Первый запуск Chunkwake создаёт общую таблицу протокола.
                     match PacketTable::load(&table_path)
                         .map_err(|e| e.to_string())
                         .and_then(|table| Ids::load(&table))
@@ -556,7 +556,7 @@ async fn execute() -> Result<(), String> {
             let _ = fs::copy(dir.join("server.log"), &log_path);
             if profile.is_none() && !run.cases.is_empty() {
                 progress.update(Some(server), "Restarting to check saved player state");
-                // A new process validates that player state survives the shutdown.
+                // Новый процесс проверяет, что состояние игрока пережило остановку.
                 let port = free_port()?;
                 write_config(
                     &dir,
@@ -1766,7 +1766,7 @@ async fn benchmark(
                 }
             }
             let started = Instant::now();
-            // Vanilla 26.3 rejects more than one position packet in a server tick.
+            // Ваниль 26.3 отклоняет больше одного пакета позиции за тик сервера.
             let mut tick = tokio::time::interval(Duration::from_millis(if profile == BenchProfile::JoinBurst { 1000 } else { 100 }));
             tick.tick().await;
             let mut angle = i as f64;

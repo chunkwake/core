@@ -73,15 +73,16 @@ public class BlockState extends BlockBehaviour.BlockStateBase {
     }
 
     /**
-     * CraftEngine injects an {@code immutableBlockState} field into a generated
-     * BlockState subclass and intercepts this method. The return type must stay
-     * Object: CE's ImmutableBlockState is not a BlockState subclass.
+     * CraftEngine добавляет поле {@code immutableBlockState} в сгенерированный
+     * подкласс BlockState и перехватывает этот метод. Тип возврата должен
+     * оставаться Object: ImmutableBlockState у CraftEngine не наследует
+     * BlockState.
      */
     public Object blockState() {
         return this;
     }
 
-    /** Companion accessor for CE's immutable-state probe. */
+    /** Парный аксессор для проверки неизменяемого состояния CraftEngine. */
     public net.minecraft.core.Holder<Block> owner() {
         return new net.minecraft.core.Holder.Reference<>(this.block);
     }

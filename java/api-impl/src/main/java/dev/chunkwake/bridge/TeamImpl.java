@@ -28,7 +28,7 @@ import org.bukkit.scoreboard.Team;
  * <p>Rust уже хранит команды для дружественного огня (`/team`), но пакетов
  * {@code set_player_team} в протоколе Rust нет. Поэтому здесь команда живёт
  * только в Java и клиенту не отправляется: префиксы/цвета не видны в игре,
- * а членство не влияет на урон Rust. Это честно отмечено в фич-матрице.
+ * а членство не влияет на урон Rust. Это отмечено в фич-матрице.
  */
 final class TeamImpl implements Team {
     private final ScoreboardImpl scoreboard;

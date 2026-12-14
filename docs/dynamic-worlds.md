@@ -91,20 +91,22 @@ BEHAVIOR persist mode=check block=STONE
 
 ## Ограничения
 
-- Поддерживается независимый **сид** шумового мира: тот же тип и
-  `noise_settings`, что у базового оверворлда. `WorldCreator.environment()` и
-  `WorldCreator.type()` не меняют тип динамического мира: слот наследует
-  измерение/шаблон оверворлда. Создать в обычном мире отдельный flat-мир или
-  мир Ада/Края через `WorldCreator` пока нельзя.
-- `WorldCreator.generatorSettings()` и кастомный `ChunkGenerator` не
-  применяются: используется `noise_settings` базового уровня.
+- Сид задаётся `WorldCreator.seed()`; без него выводится стабильный FNV-1a
+  из имени. У каждого динамического мира свои чанки, генератор и `DimState`.
+- `WorldCreator.environment()` выбирает измерение (`NORMAL`, `NETHER`,
+  `THE_END`): у мира свои `dimension_type`, шаблон, `min_y`, sea level и
+  coordinate scale. `WorldCreator.type()` поддерживает `FLAT`,
+  `LARGE_BIOMES`, `AMPLIFIED` и `SINGLE_BIOME_SURFACE`;
+  `generatorSettings` задаёт JSON слоёв flat-мира или `noise_settings`.
+- Кастомный `ChunkGenerator` не применяется: генератор строится из
+  `noise_settings`/`generatorSettings` базового уровня.
 - `World.getSeed()` возвращает сид динамического мира, но скопированный в
   каталог мира `level.dat` по-прежнему содержит сид базового мира (нужен для
   Multiverse/BlueMap). Плагины, читающие `level.dat` напрямую, увидят чужой сид.
-- Мир не восстанавливается автоматически после перезапуска сервера: его
-  должен снова создать плагин (например, Multiverse). При повторном создании
-  с тем же именем производный сид совпадает, поэтому сохранённые чанки
-  остаются на месте.
+- Динамические миры восстанавливаются после старта по
+  `data/chunkwake_worlds.json` (имя, сид, окружение, тип,
+  `generatorSettings`) до `onEnable` плагинов. Если файла нет, мир нужно
+  создать заново.
 - Persistence работает для загруженных чанков: регионы пишутся под
   `minecraft:<name>`, читаются при `getChunkAt`/`loadchunk` и при первом
   `getBlockAt`. Полного `level.dat`/spawn/entity-состояния пока нет.

@@ -5,7 +5,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
-/** Reorders root NBT keys to the order emitted by Paper's ItemStack.CODEC. */
+/** Переставляет ключи корневого NBT в порядок, который выдаёт ItemStack.CODEC в Paper. */
 final class NbtOrder {
     private NbtOrder() {
     }
@@ -50,7 +50,7 @@ final class NbtOrder {
             out.write(0);
             return out.toByteArray();
         } catch (RuntimeException error) {
-            // Unknown NBT shape: keep the original bytes.
+            // Неизвестная форма NBT: оставляем исходные байты.
             return nbt;
         }
     }

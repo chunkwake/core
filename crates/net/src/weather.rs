@@ -1,4 +1,4 @@
-//! Weather properties from the biome data pack.
+//! Свойства погоды из датапака биомов.
 
 use std::path::Path;
 

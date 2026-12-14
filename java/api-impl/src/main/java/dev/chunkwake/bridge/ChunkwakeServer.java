@@ -360,12 +360,12 @@ final class ChunkwakeServer {
         // Как на Paper: реестры ванили подняты до первого класса плагина.
         VanillaBootstrap.await();
         List<JavaPlugin> loaded = new ArrayList<>();
-        // Two-phase loading, as Paper/CraftBukkit: first create and register
-        // every plugin class loader in the shared group, then resolve
-        // dependencies and create main classes in dependency order. Without
-        // the first phase a plugin cannot see classes of a plugin that comes
-        // later in the order (CustomDiscs implements a PacketEvents
-        // interface, PacketEvents is loaded after it alphabetically).
+        // Двухфазная загрузка, как в Paper/CraftBukkit: сначала создать и
+        // зарегистрировать загрузчик каждого плагина в общей группе, затем
+        // разрешить зависимости и создать главные классы в порядке зависимостей.
+        // Без первой фазы плагин не видит классы плагина, который идёт позже
+        // (CustomDiscs реализует интерфейс PacketEvents, а PacketEvents
+        // загружается после него по алфавиту).
         java.util.Set<String> loadedNames = new java.util.HashSet<>(plugins.plugins.keySet());
         List<PluginLoader> loaders = new ArrayList<>(order.size());
         int skipped = 0;
@@ -527,10 +527,10 @@ final class ChunkwakeServer {
     }
 
     /**
-     * Paper exposes the whole vanilla command tree through
-     * {@code Server.getCommandMap()}. Chunkwake executes the tree in Rust, so
-     * register API-visible stubs for names that are not already provided by a
-     * plugin. Dispatch remains handled by the Rust command layer.
+     * Paper отдаёт всё ванильное дерево команд через
+     * {@code Server.getCommandMap()}. Chunkwake исполняет дерево в Rust,
+     * поэтому регистрирует видимые API-заглушки для имён, которые ещё не занял
+     * плагин. Диспетчеризация остаётся в командном слое Rust.
      */
     private void registerVanillaCommandNames() {
         try (var in = ChunkwakeServer.class.getResourceAsStream("/vanilla-command-names.txt")) {
@@ -550,8 +550,8 @@ final class ChunkwakeServer {
         } catch (java.io.IOException ignored) {
             Bridge.log(2, "vanilla command names unavailable");
         }
-        // Paper/Bukkit aliases that are part of CraftCommandMap but not of the
-        // Mojang command report.
+        // Алиасы Paper/Bukkit, которые есть в CraftCommandMap, но отсутствуют
+        // в отчёте команд Mojang.
         java.util.Map<String, org.bukkit.command.Command> known = commands.getKnownCommands();
         for (String name : java.util.List.of(
                 "minecraft:version", "paper", "paper:mspt", "reload", "restart",

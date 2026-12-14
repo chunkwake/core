@@ -1,6 +1,6 @@
-//! Repro: go to the Nether through a portal built by commands, then build an
-//! empty frame there and light it with flint and steel. Prints block updates
-//! inside the frame.
+//! Воспроизведение: пройти в Нижний мир через портал, построенный командами,
+//! собрать там пустую рамку и поджечь её огнивом. Печатает обновления блоков
+//! внутри рамки.
 use chunkwake_bots::{Client, Event, Ids};
 use chunkwake_data::packets::{Direction, PacketTable, State};
 use chunkwake_protocol::Writer;

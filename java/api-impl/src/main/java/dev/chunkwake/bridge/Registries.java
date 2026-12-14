@@ -316,9 +316,10 @@ public final class Registries implements RegistryAccess {
     }
 
     /**
-     * CraftLegacy removes legacy constants from {@code Material.values()}.
-     * The legacy fields remain for {@code valueOf}/{@code fromLegacy}, but
-     * plugins iterating values must see the same 1815 modern entries as Paper.
+     * CraftLegacy убирает устаревшие константы из {@code Material.values()}.
+     * Поля остаются для {@code valueOf}/{@code fromLegacy}, но плагины,
+     * перебирающие values(), должны видеть те же 1815 современных записей, что
+     * и в Paper.
      */
     private static void trimLegacyMaterials() {
         try {
@@ -330,7 +331,7 @@ public final class Registries implements RegistryAccess {
                     .toArray(org.bukkit.Material[]::new);
             values.set(null, modern);
         } catch (Throwable direct) {
-            // Java 17+ forbids Field.set on static final enum $VALUES.
+            // Java 17+ запрещает Field.set для статического final-массива $VALUES у enum.
             try {
                 Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
                 java.lang.reflect.Field theUnsafe = unsafeClass.getDeclaredField("theUnsafe");

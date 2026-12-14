@@ -1,4 +1,6 @@
-# Fixed-tick differential: Paper vs Chunkwake
+# Сравнение фиксированного тика: Paper и Chunkwake
+
+> Исторический прогон 25.11.2026. После него код менялся.
 
 Сценарий: `FixedDiffProbe` в `ChunkwakeTest` включается через
 `CHUNKWAKE_FIXED_DIFF=1`. Чанки удерживаются plugin chunk tickets, все проверки

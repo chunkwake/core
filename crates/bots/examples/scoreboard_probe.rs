@@ -1,8 +1,8 @@
-//! Sidebar/scoreboard packets from the Bukkit scoreboard API.
+//! Пакеты сайдбара и счёта из Bukkit scoreboard API.
 //!
-//! Server plugin mode: `BEHAVIOR_SCOREBOARD=1` (BehaviorProbe creates an
-//! objective, sidebar display and two scores after the player joins).
-//! Run: `scoreboard_probe <addr> <packets.json>`.
+//! Режим серверного плагина: `BEHAVIOR_SCOREBOARD=1` (BehaviorProbe создаёт
+//! цель, сайдбар и два счёта после входа игрока).
+//! Запуск: `scoreboard_probe <addr> <packets.json>`.
 
 use chunkwake_bots::{Client, Event, Ids};
 use chunkwake_data::packets::{Direction, PacketTable, State};

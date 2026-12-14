@@ -1,4 +1,4 @@
-//! Interactive front end for the lab. The same Args are used by the headless CLI.
+//! Интерактивный интерфейс лаборатории. Headless-CLI использует те же `Args`.
 use super::{Args, BenchProfile, Mode, default_java};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crossterm::execute;

@@ -1,4 +1,4 @@
-//! Unbounded legacy load generator using the shared protocol client.
+//! Старый генератор нагрузки без ограничения по числу ботов на общем клиенте.
 use chunkwake_bots::{Client, Ids};
 use chunkwake_data::packets::PacketTable;
 use std::sync::Arc;

@@ -715,7 +715,7 @@ async fn fetch_json<T: serde::de::DeserializeOwned>(
     if !head.starts_with("HTTP/1.1 200") {
         // 401 означает именно то, что написано: токен не тот или не задан.
         let hint = if head.starts_with("HTTP/1.1 401") {
-            "; set metrics-token in server.properties"
+            "; задайте metrics-token в server.properties"
         } else {
             ""
         };

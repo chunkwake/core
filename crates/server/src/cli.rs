@@ -456,7 +456,7 @@ async fn top(
     }
 }
 
-/// Checks the draft settings without writing them or starting the server.
+/// Проверяет черновик настроек, ничего не записывая и не запуская сервер.
 pub fn diagnose(props: &Properties, dir: &Path) -> Vec<Diagnostic> {
     let mut issues = Vec::new();
     // Данные игры: встроенный архив, готовый кэш или — в сборке без бандла —

@@ -1,5 +1,5 @@
-//! Repro: teleport into the Nether at a given point by command, wait for the
-//! chunks around it to generate, then save the world.
+//! Воспроизведение: телепортироваться в Нижний мир в заданную точку командой,
+//! дождаться генерации чанков вокруг неё и сохранить мир.
 //!
 //! `nether_visit <addr> <generated-dir> <name> <x> <y> <z> [secs]`
 use chunkwake_bots::{Client, Event, Ids};

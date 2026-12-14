@@ -1,4 +1,4 @@
-//! Offline snapshots and guarded recovery of server state.
+//! Офлайн-снимки состояния сервера и восстановление с проверками.
 
 use crate::config::Properties;
 use sha2::{Digest, Sha256};

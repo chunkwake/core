@@ -1,21 +1,26 @@
-# Differential vanilla behaviour: Paper vs Chunkwake
+# Сравнение ванильного поведения: Paper и Chunkwake
 
-Both servers loaded the same `ChunkwakeTest` plugin and ran its built-in Bukkit/API observations. Volatile lines (timestamps, classloaders, world UUIDs, scheduler counters, per-tick region tasks) are omitted. Independent scheduler callbacks are compared as a sorted set.
+> Исторический прогон на указанных сборках. После него код менялся.
 
-- Paper observations: **18**
-- Chunkwake observations: **18**
-- Diff lines: **0**
+Оба сервера загружали один и тот же плагин `ChunkwakeTest` и выполняли его
+наблюдения через Bukkit API. Нестабильные строки (время, загрузчики классов,
+UUID миров, счётчики планировщика, задачи регионов на тик) исключены.
+Независимые колбэки планировщика сравниваются как отсортированное множество.
 
-Raw logs: `benchmarks/vanilla-diff/paper.txt` and `benchmarks/vanilla-diff/chunkwake.txt`.
+- Наблюдений Paper: **18**
+- Наблюдений Chunkwake: **18**
+- Строк с отличиями: **0**
 
-## Unified diff
+Сырые логи: `benchmarks/vanilla-diff/paper.txt` и `benchmarks/vanilla-diff/chunkwake.txt`.
+
+## Единый diff
 
 ```diff
 ```
 
-## Interpretation
+## Толкование
 
-All extracted observations matched on this run. This is still a
-**finite** onEnable API probe: it covers Bukkit/Paper/Folia values
-and scheduler callbacks, not arbitrary plugin behaviour.
+Все извлечённые наблюдения совпали в этом прогоне. Это по-прежнему
+**конечная** проверка API при `onEnable`: она покрывает значения
+Bukkit/Paper/Folia и колбэки планировщика, но не произвольное поведение плагинов.
 

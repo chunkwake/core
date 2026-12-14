@@ -1,0 +1,131 @@
+# Мобы
+
+Состояние на 10.12.2026. Источник — `crates/net/src/mobs`, `crates/net/src/play/mobs.rs`,
+`crates/net/src/play/villagers.rs` и [фич-матрица](feature-matrix.md). Это не
+описание ванили по вики: ниже только то, что есть в коде.
+
+## Кратко
+
+- В `Species::ALL` **83 вида**; для каждого есть запись атрибутов в `BUILTIN`.
+- Базовые животные (корова, свинья, овца, курица) и боссы (дракон, визер) —
+  готовы.
+- Враждебные и мирные/нейтральные семейства — **частично**: базовое поведение
+  играется, отдельные виды, варианты и цели ещё не доведены.
+- Жители и странствующий торговец — отдельная подсистема в
+  `play/villagers.rs`, их нет в `Species::ALL`.
+- `Illusioner` в `Species::ALL` отсутствует.
+- Общие системы — спавн, исчезновение, pathfinding, экипировка, размножение,
+  NBT и плагинный API — работают для видов, у которых есть поведение; у
+  отдельных записей вроде `Giant` есть только данные и спавн.
+
+## Где что лежит
+
+| Файл | Что внутри |
+|---|---|
+| `crates/net/src/mobs/mod.rs` | `Species`, атрибуты, размеры, звуки, лут, NBT, спавн, исчезновение |
+| `crates/net/src/mobs/goals.rs` | цели и селекторы: ходьба, атака, паника, взгляд, двери, сон |
+| `crates/net/src/mobs/path.rs` | A*, `WalkNodeEvaluator`, вода, полёт, амфибии |
+| `crates/net/src/play/mobs.rs` | спавн в мире, урон, смерть, лут, экипировка, события плагинов |
+| `crates/net/src/play/villagers.rs` | жители, профессии, торговля, слухи, рейды, мозг |
+| `java/api-impl/.../MobImpl.java` | Bukkit-обёртки мобов и `Tameable` |
+
+## Состав `Species::ALL`
+
+| Группа | Виды | Статус |
+|---|---|---|
+| Базовые животные | `Cow`, `Pig`, `Sheep`, `Chicken` | готово |
+| Боссы | `EnderDragon`, `Wither` | готово |
+| Враждебные и нейтральные | `Zombie`, `ZombieVillager`, `Creeper`, `Skeleton`, `Spider`, `Slime`, `Drowned`, `Piglin`, `Phantom`, `Pillager`, `Vindicator`, `Evoker`, `Vex`, `Witch`, `Ravager`, `Warden`, `Blaze`, `WitherSkeleton`, `MagmaCube`, `Guardian`, `ZombifiedPiglin`, `Enderman`, `Ghast`, `Shulker`, `Husk`, `Stray`, `CaveSpider`, `Silverfish`, `Endermite`, `ElderGuardian`, `Hoglin`, `Zoglin`, `PiglinBrute`, `Bogged`, `Breeze`, `Creaking`, `Giant`, `ZombieHorse`, `Parched` | частично |
+| Мирные, нейтральные и водные | `Wolf`, `Cod`, `IronGolem`, `SnowGolem`, `CopperGolem`, `Parrot`, `Cat`, `Bat`, `Salmon`, `GlowSquid`, `Bee`, `Squid`, `Dolphin`, `TropicalFish`, `Pufferfish`, `Axolotl`, `Donkey`, `Mooshroom`, `Rabbit`, `PolarBear`, `Armadillo`, `Ocelot`, `Fox`, `Goat`, `Panda`, `Frog`, `Sniffer`, `Strider`, `Turtle`, `Allay`, `Tadpole`, `Camel`, `Horse`, `Mule`, `SkeletonHorse`, `Llama`, `TraderLlama` | частично |
+| Неживое | `EndCrystal` | сущность, не моб |
+| Отдельно | `Villager`, `WanderingTrader` | частично, вне `Species::ALL` |
+| Нет в реестре | `Illusioner` | нет |
+
+## Что уже работает
+
+### Общее для всех видов
+
+- Атрибуты, размеры, звуки и таблицы лута из `reports/entities.csv`.
+- Спавн по тику (`NaturalSpawner`), лимиты, свет, поверхность, биомные веса.
+- Исчезновение (`Mob.checkDespawn`): 128 блоков, 32 блока после 600 тиков,
+  шанс 1/800; именованные и призванные плагином мобы остаются.
+- Экипировка: шанс брони, материал, чары, `drop_chances`, `equipment` в NBT.
+- Размножение, детёныши, возраст, `Age`/`AgeLocked` и еда.
+- NBT: загрузка и сохранение в `entities/*.mca`.
+- Плагины: `World.spawnEntity`, `getEntities`, `getLivingEntities`,
+  `getNearbyEntities`, `Mob`, `Tameable`, `Projectile`, `ExperienceOrb`,
+  события удара, смерти, спавна, размножения и стрижки.
+- Босс-бары, рейды, достижения и статистика, связанные с мобами.
+
+### Базовые животные
+
+Корова, свинья, овца и курица: физика, паника, еда в руке, прогулки, удар,
+дроп, опыт, размножение, стрижка, молоко, яйца и яйцо призыва. Это самые
+полные виды в реестре.
+
+### Боссы
+
+- **EnderDragon:** полёт по кругу, фазы, дыхание, кристаллы, лечение, смерть,
+  возрождение, босс-бар, лут и события.
+- **Wither:** ритуал, полёт, черепа, босс-бар, взрыв при смерти, роза визера.
+
+### Враждебные: что уже есть
+
+- Зомби, крипер, скелет, паук и слизень: базовый AI, атака, урон, лут, опыт.
+- `Drowned`, husk, stray, bogged, parched: варианты, экипировка, эффекты.
+- Пиглины, хоглины, зоглины и зомби-пиглины: поведение Нижнего мира.
+- Разбойники, ведьма, опустошитель, векс и фантом: рейды и бой.
+- Страж, древний страж, шалкер, гаст, всполох, магмовый куб.
+- Хранитель: скалк, тьма и sonic boom.
+- Breeze, creaking, bogged и parched: новые виды 26.3.
+
+### Мирные и нейтральные: что уже есть
+
+- Волк, кот, оцелот, лиса, панда, белый медведь, кролик, броненосец, коза,
+  нюхач, страйдер, черепаха, аллей, головастик и лягушка.
+- Лошадь, осёл, мул, скелет-лошадь, лама, торговец-лама и верблюд.
+- Кошка: приручение, ошейник и цвет ошейника.
+- Лиса: варианты, сон, побег от волков и медведей, ягоды и предметы.
+- Лама: сила, варианты, караван и исчезновение торговца.
+- Скелет-лошадь: ловушка и экипировка.
+- Странствующий торговец: сделки, `DespawnDelay`, `WanderTarget`.
+
+## Известные пробелы
+
+- **Illusioner** отсутствует в `Species::ALL`.
+- **Giant** есть в реестре, но отдельного полноценного AI у него нет.
+- Враждебные мобы в целом — частично: не все виды и варианты доведены до
+  ванильного поведения.
+- Мирные и нейтральные — частично: остаются отдельные варианты и цели.
+  Например, бурая грибная корова, поедание морковных грядок кроликом,
+  слабая/агрессивная панда и часть редких вариантов.
+- Жители и рейды — частично: мозг жителя, профессии, слухи, пополнение
+  сделок и волны рейда ещё не покрыты полностью.
+- Полной поведенческой parity для всех 83 видов нет; статус вида смотрите в
+  [фич-матрице](feature-matrix.md).
+
+## Проверки
+
+Основные живые пробы:
+
+- `passive_mobs_probe`, `mob_path_probe`, `mob_holes_probe`, `mob_potions_probe`
+- `night_probe`, `zombie_equipment_probe`
+- `dragon_probe`, `dragon_phases_probe`, `wither_probe`
+- `warden_probe`, `warden_sonic_probe`
+- `villager_probe`, `villager_schedule_probe`, `villager_breed_probe`,
+  `villager_golem_probe`
+- `raid_groups_probe`, `raid_captain_probe`, `vex_raid_mounts_probe`
+- `fox_probe`, `fox_sleep_probe`, `fox_avoid_probe`, `fox_berries_probe`,
+  `fox_item_probe`
+- `cat_collar_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,
+  `panda_probe`, `frog_probe`, `turtle_probe`, `sniffer_probe`, `allay_probe`
+- `horse_probe`, `skeleton_horse_probe`, `llama_probe`, `camel_probe`,
+  `wandering_trader_probe`
+
+Юнит-тесты лежат в `mobs/mod.rs`, `mobs/goals.rs` и `mobs/path.rs`.
+
+## Связанные документы
+
+- [Фич-матрица](feature-matrix.md) — построчный статус механик.
+- [Команды](commands.md) — `/summon`, `/data`, `/execute`, селекторы.
+- [Этапы](milestones.md) — место мобов в M5/M7.

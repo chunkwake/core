@@ -1,4 +1,4 @@
-//! Live terminal feedback shared by headless runs and the interactive dashboard.
+//! Живой прогресс в терминале для headless-прогонов и интерактивной панели.
 
 use super::Mode;
 use crossterm::execute;

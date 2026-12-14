@@ -1,4 +1,7 @@
-# Paper 26.3 vs Chunkwake: p99 MSPT и TPS (plugin-driven A/B, 25.11.2026)
+# Paper 26.3 и Chunkwake: p99 MSPT и TPS (A/B под нагрузкой плагина, 25.11.2026)
+
+> Исторический замер на конкретном release-бинаре. Не текущая гарантия
+> производительности на произвольных мирах и плагинах.
 
 Строгий A/B на финальном release-бинаре Chunkwake `d095970` (block-ticking
 ring `FullChunkStatus.BLOCK_TICKING`, ожидание `lent`-столбцов в плоском мире,

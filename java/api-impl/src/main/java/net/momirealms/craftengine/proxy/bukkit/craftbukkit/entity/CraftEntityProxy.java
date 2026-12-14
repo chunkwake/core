@@ -1,12 +1,12 @@
 package net.momirealms.craftengine.proxy.bukkit.craftbukkit.entity;
 
 /**
- * Compatibility shim for CraftEngine's reflection proxy. CraftEngine normally
- * generates this interface implementation with ASM and expects a concrete
- * {@code org.bukkit.craftbukkit.entity.CraftEntity} class with an {@code entity}
- * field. Chunkwake exposes Bukkit entities through an interface instead, so the
- * generated field getter cannot bind. This implementation keeps the same public
- * contract and dispatches through the Bukkit/NMS bridge.
+ * Совместимость с reflection-прокси CraftEngine. Обычно CraftEngine
+ * генерирует реализацию этого интерфейса через ASM и ожидает конкретный класс
+ * {@code org.bukkit.craftbukkit.entity.CraftEntity} с полем {@code entity}.
+ * Chunkwake отдаёт сущности Bukkit через интерфейс, поэтому сгенерированный
+ * геттер поля не привязывается. Эта реализация сохраняет публичный контракт и
+ * работает через мост Bukkit/NMS.
  */
 public interface CraftEntityProxy {
     CraftEntityProxy INSTANCE = new CraftEntityProxy() {
@@ -38,7 +38,7 @@ public interface CraftEntityProxy {
                 field.setAccessible(true);
                 field.set(entity, value);
             } catch (ReflectiveOperationException ignored) {
-                // Bukkit entity implementation without a mutable handle.
+                // Реализация сущности Bukkit без изменяемого handle.
             }
         }
 

@@ -1,4 +1,6 @@
-# CraftEngine parity: Paper vs Chunkwake
+# Паритет CraftEngine: Paper и Chunkwake
+
+> Исторический прогон на CraftEngine 26.9.2 и Chunkwake `d095970`.
 
 Один и тот же `CEProbe`/`CEStateProbe` и CraftEngine 26.9.2 на Paper 26.3
 и Chunkwake `d095970`, чистые `plugins/CEProbe` (без старого `placed.flag`).
@@ -7,11 +9,11 @@
 отладочные dump-строки, identity hash, сгенерированный proxy-класс и
 `place-first` (зависит от того, стоял ли блок в мире до прогона).
 
-- Paper observations: **28**
-- Chunkwake observations: **28**
-- Mismatches: **0**
+- Наблюдений Paper: **28**
+- Наблюдений Chunkwake: **28**
+- Расхождений: **0**
 
-## Mismatches
+## Расхождения
 
 Нет: все ключевые наблюдения совпали после нормализации.
 

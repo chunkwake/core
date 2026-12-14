@@ -7,8 +7,8 @@ import org.bukkit.Material;
  * CraftBukkit-совместимый {@code CraftItemStack}.
  *
  * <p>CraftEngine проверяет {@code instanceof CraftItemStack} и читает поле
- * {@code handle}. Поэтому это не просто утилита, а реальный наследник
- * {@link org.bukkit.inventory.ItemStack} с NMS-зеркалом.
+ * {@code handle}. Поэтому класс наследует
+ * {@link org.bukkit.inventory.ItemStack} и хранит NMS-зеркало.
  */
 public class CraftItemStack extends org.bukkit.inventory.ItemStack {
     public ItemStack handle;

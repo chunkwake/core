@@ -1,6 +1,6 @@
-//! Rules shared by farmland hydration and landing on farmland.
+//! Общие правила полива грядок и приземления на них.
 
-/// Water may hydrate farmland from four blocks away at its level or one above.
+/// Вода увлажняет грядку с четырёх блоков на своём уровне или на один выше.
 pub fn hydrated(pos: [i32; 3], raining: bool, mut water: impl FnMut([i32; 3]) -> bool) -> bool {
     if raining {
         return true;
@@ -17,7 +17,7 @@ pub fn hydrated(pos: [i32; 3], raining: bool, mut water: impl FnMut([i32; 3]) ->
     false
 }
 
-/// Vanilla's landing chance rises from zero at half a block to certainty at 1.5.
+/// Шанс вытаптывания у ванили растёт с нуля на половине блока до единицы на 1,5.
 pub fn trample_chance(fall: f64) -> f64 {
     (fall - 0.5).clamp(0.0, 1.0)
 }

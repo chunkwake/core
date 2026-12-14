@@ -1,6 +1,6 @@
-//! Repro: build a nether portal around the bot by commands, go through it,
-//! step out and back in on the other side, and log respawns, positions and
-//! chunk counts.
+//! Воспроизведение: построить портал в Нижний мир вокруг бота командами,
+//! пройти через него, выйти и вернуться с другой стороны; пишет респауны,
+//! позиции и число чанков.
 use chunkwake_bots::{Client, Event, Ids};
 use chunkwake_data::packets::{Direction, PacketTable, State};
 use chunkwake_protocol::Writer;

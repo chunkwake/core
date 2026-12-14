@@ -1,4 +1,6 @@
-# Console-command parity: real plugins
+# Паритет консольных команд: реальные плагины
+
+> Исторический прогон на Chunkwake `d095970`.
 
 Один и тот же набор плагинов на Paper 26.3 и Chunkwake `d095970`:
 WorldEdit, Multiverse-Core, PlaceholderAPI, Chunky, BlueMap, ViaVersion,

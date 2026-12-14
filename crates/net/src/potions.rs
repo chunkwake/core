@@ -50,12 +50,13 @@ pub fn effects(name: &str) -> &'static [Brew] {
         .map_or(&[], |(_, e)| *e)
 }
 
-/// InstantaneousMobEffect.applyInstantenousEffect rounds the scaled amount.
+/// `InstantaneousMobEffect.applyInstantenousEffect` округляет
+/// масштабированную величину.
 pub fn splash_instant_amount(amount: f32, strength: f64) -> f32 {
     (amount * strength.clamp(0.0, 1.0) as f32 + 0.5).floor()
 }
 
-/// A directly hit entity receives full strength regardless of its center offset.
+/// Прямое попадание даёт полную силу независимо от смещения центра.
 pub fn splash_strength(distance: f64, direct_hit: bool) -> f64 {
     if direct_hit {
         1.0

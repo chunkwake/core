@@ -8,7 +8,7 @@ public interface WorldVersion {
 
     int protocolVersion();
 
-    /** Paper 26.3: resource/data pack format for the current version. */
+    /** Paper 26.3: формат ресурсов и датапаков текущей версии. */
     default net.minecraft.server.packs.metadata.pack.PackFormat packVersion(
             net.minecraft.server.packs.PackType type) {
         return type == net.minecraft.server.packs.PackType.SERVER_DATA
