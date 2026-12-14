@@ -1,5 +1,5 @@
 //! Оцелот: `Ocelot.DATA_TRUSTING` (индекс 18, `BOOLEAN`) из NBT `Trusting`,
-//! охота на кур и сохранение доверия.
+//! охота на кур и детёнышей черепах на суше и сохранение доверия.
 //!
 //! `ocelot_probe <addr> <packets.json>`
 use chunkwake_bots::{Client, Ids};
@@ -49,11 +49,11 @@ impl Probe {
     fn drain(&mut self) {
         for (id, body) in std::mem::take(&mut self.c.captured_by) {
             if id == self.cb_meta {
-                // `Ocelot.DATA_TRUSTING`: индекс 18, сериализатор 8 (BOOLEAN).
-                if body.windows(3).any(|w| w == [18, 8, 1]) {
+                // `Ocelot.DATA_TRUSTING`: индекс 18, сериализатор 10 (BOOLEAN).
+                if body.windows(3).any(|w| w == [18, 10, 1]) {
                     self.trusting = true;
                 }
-                if body.windows(3).any(|w| w == [18, 8, 0]) {
+                if body.windows(3).any(|w| w == [18, 10, 0]) {
                     self.not_trusting = true;
                 }
             } else if id == self.cb_chat {
@@ -207,5 +207,40 @@ async fn main() {
     };
     assert!(gone, "оцелот не убил курицу за 20 с");
     println!("ocelot hunts chicken ok");
+
+    // Детёныш черепахи на суше — вторая цель оцелота
+    // (`Turtle.BABY_ON_LAND_SELECTOR`).
+    p.cmd("kill @e[type=minecraft:ocelot,distance=..96]").await;
+    p.cmd("kill @e[type=minecraft:turtle,distance=..96]").await;
+    p.cmd(&format!(
+        "summon minecraft:ocelot {}.5 {Y} {Z}.5 {{PersistenceRequired:1b,Trusting:1b}}",
+        X + 3
+    ))
+    .await;
+    p.cmd(&format!(
+        "summon minecraft:turtle {}.5 {Y} {Z}.5 {{Age:-24000,PersistenceRequired:1b}}",
+        X + 7
+    ))
+    .await;
+    p.pump(800).await;
+
+    let mut waited = 0;
+    let gone = loop {
+        if p.check(
+            "unless entity @e[type=minecraft:turtle,distance=..12]",
+            "TURTLE_GONE",
+        )
+        .await
+        {
+            break true;
+        }
+        waited += 750;
+        if waited >= 20_000 {
+            break false;
+        }
+        p.pump(500).await;
+    };
+    assert!(gone, "оцелот не убил детёныша черепахи за 20 с");
+    println!("ocelot hunts baby turtle on land ok");
     println!("ocelot_probe: ok");
 }

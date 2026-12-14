@@ -175,6 +175,10 @@ pub const INVULNERABLE: u8 = 20;
 pub const DEATH_TICKS: u16 = 20;
 /// `EnderDragon.DEATH_TICKS`: смерть длится 200 тиков, дракон поднимается.
 pub const DRAGON_DEATH_TICKS: u16 = 200;
+/// `PiglinAi`: `ADMIRING_ITEM` ставится с истечением 119 тиков, затем бартер.
+pub const PIGLIN_ADMIRE_TICKS: i32 = 119;
+/// `PiglinAi.wasHurtBy`: `ADMIRING_DISABLED` после удара — 400 тиков.
+pub const PIGLIN_ADMIRE_DISABLED_TICKS: i32 = 400;
 /// Отбрасывание от удара игрока (`knockback`).
 pub const KNOCKBACK: f64 = 0.4;
 /// Детёныш растёт 20 минут (`AgeableMob.BABY_START_AGE`).
@@ -2633,6 +2637,11 @@ pub struct Mob {
     pub hoglin_overworld_time: i32,
     /// `IsImmuneToZombification`: хоглин или пиглин не превращается вне Ада.
     pub immune_to_zombification: bool,
+    /// `PiglinAi`: оставшиеся тики любования золотом (`ADMIRING_ITEM`);
+    /// по истечении — бартер (`Out::PiglinBarter`).
+    pub piglin_admiring: i32,
+    /// `ADMIRING_DISABLED`: после удара игроком любование недоступно.
+    pub piglin_admiring_disabled: i32,
     /// `SilverfishWakeUpFriendsGoal`: задержка перед поиском заражённых блоков.
     pub silverfish_wake: i32,
     /// Пора разбудить сородичей (обрабатывает слой мира).
@@ -3005,6 +3014,8 @@ impl Mob {
             endermite_life: 0,
             hoglin_overworld_time: 0,
             immune_to_zombification: false,
+            piglin_admiring: 0,
+            piglin_admiring_disabled: 0,
             silverfish_wake: 0,
             silverfish_wake_ready: false,
             husk_water_time: 0,
@@ -5412,6 +5423,17 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             m.silverfish_wake_ready = true;
         }
     }
+    // `PiglinAi`: `ADMIRING_ITEM` истекает через 119 тиков — бартер;
+    // `ADMIRING_DISABLED` от удара держится 400 тиков.
+    if m.species == Species::Piglin {
+        m.piglin_admiring_disabled = m.piglin_admiring_disabled.saturating_sub(1);
+        if m.piglin_admiring > 0 {
+            m.piglin_admiring -= 1;
+            if m.piglin_admiring == 0 {
+                m.out.push(Out::PiglinBarter);
+            }
+        }
+    }
     // `Shulker.updatePeekAmount`: 0.05 за тик к raw/100.
     if m.species == Species::Shulker {
         let target = f32::from(m.shulker_peek) * 0.01;
@@ -5551,6 +5573,12 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         m.zza = 0.0;
         m.xxa = 0.0;
         m.vel = [0.0; 3];
+    } else if m.species == Species::Piglin && m.piglin_admiring > 0 {
+        // `ADMIRING_ITEM`: пиглин стоит с золотом в левой руке и не воюет.
+        m.zza = 0.0;
+        m.xxa = 0.0;
+        m.nav.stop();
+        m.target = None;
     } else {
         server_ai_step(m, w, s);
     }
@@ -5976,6 +6004,9 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     m.last_damage_source = Some((m.tick_count, src.from.is_some()));
     if let Some(a) = src.attacker {
         m.last_hurt_by = Some((a, m.tick_count));
+        if m.species == Species::Piglin && dealt > 0.0 {
+            m.piglin_admiring_disabled = PIGLIN_ADMIRE_DISABLED_TICKS;
+        }
         // `Zombie.hurtServer`: на сложной сложности зомби может позвать
         // подкрепление; саму проверку уровня делает обработчик `Out`.
         if dealt > 0.0
@@ -8792,6 +8823,49 @@ mod tests {
         let _ = hurt(&mut m, 1.0, Source::at([0.0, 64.0, 0.0], None), 0.0);
         assert_eq!(m.silverfish_wake, 20);
         assert!(!m.silverfish_wake_ready);
+    }
+
+    /// `PiglinAi`: 119 тиков любования золотом заканчиваются бартером,
+    /// а удар с обидчиком отключает любование на 400 тиков.
+    #[test]
+    fn piglin_admire_timer_barters_and_hurt_disables_admiring() {
+        let (shape, water) = flat_world(&floor);
+        let w = World {
+            shape: &*shape,
+            water: &*water,
+            cell: None,
+            info: None,
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
+        m.on_ground = true;
+        m.piglin_admiring = 2;
+        let mut rnd = || 0.5;
+        let mut s = Senses {
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            sight: &always_visible,
+            difficulty: 2,
+            entity_id: 1,
+            bright_outside: false,
+            mob_griefing: false,
+            jump_boost: None,
+            items: &[],
+            trusted_hurts: &[],
+        };
+        tick(&mut m, &w, &mut s);
+        assert_eq!(m.piglin_admiring, 1);
+        assert!(!m.out.iter().any(|o| matches!(o, Out::PiglinBarter)));
+        tick(&mut m, &w, &mut s);
+        assert_eq!(m.piglin_admiring, 0);
+        assert!(m.out.iter().any(|o| matches!(o, Out::PiglinBarter)));
+
+        let mut m = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
+        let _ = hurt(&mut m, 1.0, Source::at([0.0, 64.0, 0.0], Some(7)), 0.0);
+        assert_eq!(m.piglin_admiring_disabled, PIGLIN_ADMIRE_DISABLED_TICKS);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Триггер `player_interacted_with_entity`: пиглин и золото
-//! (`nether/distract_piglin`).
+//! (`nether/distract_piglin`), затем бартер после любования.
 //!
 //! `adv_interact_probe <addr> <packets.json> <registries.json>`
 use chunkwake_bots::{Client, Event, Ids};
@@ -18,7 +18,10 @@ struct Probe {
     sb_select: i32,
     cb_add_entity: i32,
     piglin_type: i32,
+    item_type: i32,
     piglin: Option<i32>,
+    /// После взаимодействия с пиглином появился предмет бартера.
+    barter: bool,
     adv: HashMap<String, Vec<String>>,
 }
 
@@ -42,6 +45,8 @@ impl Probe {
             };
             if ty == self.piglin_type {
                 self.piglin = Some(entity);
+            } else if ty == self.item_type {
+                self.barter = true;
             }
         }
     }
@@ -117,6 +122,9 @@ async fn main() {
     let piglin_type = reg["minecraft:entity_type"]["entries"]["minecraft:piglin"]["protocol_id"]
         .as_i64()
         .unwrap() as i32;
+    let item_type = reg["minecraft:entity_type"]["entries"]["minecraft:item"]["protocol_id"]
+        .as_i64()
+        .unwrap() as i32;
     let ids = Ids::load(&table).unwrap();
     let sb = |n| table.id(State::Play, Direction::Serverbound, n).unwrap();
     let cb = |n| table.id(State::Play, Direction::Clientbound, n).unwrap();
@@ -132,7 +140,9 @@ async fn main() {
         sb_select: sb("set_carried_item"),
         cb_add_entity,
         piglin_type,
+        item_type,
         piglin: None,
+        barter: false,
         adv: HashMap::new(),
     };
     p.pump(2000).await;
@@ -142,6 +152,7 @@ async fn main() {
         "gamemode survival".into(),
         "effect clear @s".into(),
         "clear @s".into(),
+        "kill @e[type=!minecraft:player,distance=..32]".into(),
         "time set noon".into(),
         // Площадка и место для пиглина.
         "fill 36 99 4 44 99 12 minecraft:stone".into(),
@@ -173,17 +184,39 @@ async fn main() {
     );
     println!("gold armor skipped ok");
 
-    // Снимаем броню, даём ещё золото и взаимодействуем снова.
+    // Снимаем броню и берём нового пиглина (первый ещё любуется золотом,
+    // поэтому `canAdmire` для него ложно, как в ванили).
     p.cmd("clear @s minecraft:golden_helmet").await;
+    p.cmd("kill @e[type=minecraft:piglin,distance=..32]").await;
+    p.cmd("kill @e[type=minecraft:item,distance=..32]").await;
     p.cmd("item replace entity @s hotbar.0 with minecraft:gold_ingot 4")
         .await;
+    p.piglin = None;
+    p.barter = false;
+    p.cmd(&format!(
+        "summon minecraft:piglin {} {} {}",
+        PIGLIN[0], PIGLIN[1], PIGLIN[2]
+    ))
+    .await;
     p.select(0).await;
+    p.pump(800).await;
+    let piglin = p.piglin.expect("второй add_entity пиглина не пришёл");
     p.interact(piglin).await;
-    p.pump(400).await;
     assert!(
         p.done(),
         "player_interacted_with_entity не сработал: {:?}",
         p.adv.get(ADV)
     );
     println!("distract_piglin ok");
+
+    // Через 119 тиков любования (`ADMIRING_ITEM`) пиглин бросает предмет
+    // из `gameplay/piglin_bartering`.
+    for _ in 0..24 {
+        if p.barter {
+            break;
+        }
+        p.pump(500).await;
+    }
+    assert!(p.barter, "пиглин не бросил бартер после любования");
+    println!("piglin barter ok");
 }

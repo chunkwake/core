@@ -81,7 +81,7 @@ pub struct TradeDef {
     pub stew: Vec<(String, IntProvider)>,
     /// `double_trade_price_enchantments` (имена зачарований).
     pub double_price: Vec<String>,
-    /// Модификатор не поддержан (например, карты исследователя).
+    /// Модификатор не поддержан (неизвестный тип или параметры).
     pub unsupported: bool,
 }
 

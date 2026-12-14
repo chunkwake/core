@@ -25426,6 +25426,47 @@ impl PlayPlan {
             .collect()
     }
 
+    /// `ChunkGenerator.findNearestMapStructure`: радиус `search_radius` чанков
+    /// по квадрату вокруг чанка точки (`SectionPos.blockToSectionCoord`).
+    fn map_structure_in_search_radius(origin: [i32; 3], pos: [i32; 3], search_radius: i32) -> bool {
+        if search_radius < 0 {
+            return false;
+        }
+        let dx = (pos[0].div_euclid(16) - origin[0].div_euclid(16)).abs();
+        let dz = (pos[2].div_euclid(16) - origin[2].div_euclid(16)).abs();
+        dx.max(dz) <= search_radius
+    }
+
+    /// `ExplorationMapFunction`: `claimStructureAt` при `skip_existing_chunks`
+    /// и поиск ближайшей структуры тега в радиусе `search_radius` чанков без
+    /// уже отмеченных на картах. Позицию вызывающий отмечает сам после
+    /// успешного создания карты.
+    fn exploration_map_structure(
+        &self,
+        destination: &str,
+        origin: [i32; 3],
+        search_radius: i32,
+        skip_existing: bool,
+    ) -> Option<[i32; 3]> {
+        let mut excluded = if skip_existing {
+            self.claimed_structures()
+        } else {
+            HashSet::new()
+        };
+        // `ExplorationMapFunction.claimStructureAt`: структура, в которой лежит
+        // сундук/житель, тоже помечается (если у неё есть ссылка), иначе карта
+        // может повести в неё же.
+        if skip_existing && let Some(claimed) = self.structure_start_at(destination, origin) {
+            excluded.insert(claimed);
+            self.claim_map_structure(claimed);
+        }
+        let pos = self.locate_structure_excluding(destination, origin, &excluded)?;
+        if !Self::map_structure_in_search_radius(origin, pos, search_radius) {
+            return None;
+        }
+        Some(pos)
+    }
+
     /// `ExplorationMapFunction.run`: карта к ближайшей структуре тега и значок
     /// `+`. `None` — структура не найдена (у лут-функции `on_fail: discard`).
     fn loot_extra(&self, drop: &crate::loot::LootDrop, origin: Option<[i32; 3]>) -> Option<u32> {
@@ -25433,28 +25474,12 @@ impl PlayPlan {
             return Some(0);
         };
         let origin = origin?;
-        let mut excluded = if spec.skip_existing {
-            self.claimed_structures()
-        } else {
-            HashSet::new()
-        };
-        // `ExplorationMapFunction.claimStructureAt`: структура, в которой лежит
-        // сундук, тоже помечается (если у неё есть ссылка), иначе карта может
-        // повести в неё же.
-        if spec.skip_existing
-            && let Some(claimed) = self.structure_start_at(&spec.destination, origin)
-        {
-            excluded.insert(claimed);
-            self.claim_map_structure(claimed);
-        }
-        let pos = self.locate_structure_excluding(&spec.destination, origin, &excluded)?;
-        // `findNearestMapStructure` ищет в радиусе `search_radius` чанков.
-        let reach = i64::from(spec.search_radius.max(0)) * 16;
-        let dx = i64::from(pos[0]) - i64::from(origin[0]);
-        let dz = i64::from(pos[2]) - i64::from(origin[2]);
-        if dx.abs().max(dz.abs()) > reach {
-            return None;
-        }
+        let pos = self.exploration_map_structure(
+            &spec.destination,
+            origin,
+            spec.search_radius,
+            spec.skip_existing,
+        )?;
         let decoration = *self.survival.map_decorations.get(&spec.decoration)?;
         let map_id = self.create_map(pos[0], pos[2], spec.zoom, true, true);
         self.add_map_target(map_id, decoration, pos[0], pos[2], "+");
@@ -37936,5 +37961,24 @@ mod tests {
         assert_eq!(dynamic_world_args("world -42"), ("world", Some(-42)));
         assert_eq!(derived_seed("world"), derived_seed("world"));
         assert_ne!(derived_seed("world"), derived_seed("other"));
+    }
+
+    #[test]
+    fn exploration_map_search_radius_counts_chunks_from_origin() {
+        // `findNearestMapStructure` ищет в квадрате `search_radius` чанков
+        // вокруг чанка точки, а не в блоках от её координаты.
+        let f = super::PlayPlan::map_structure_in_search_radius;
+        assert!(f([0, 64, 0], [0, 64, 0], 0));
+        assert!(f([0, 64, 0], [15, 64, -16], 1));
+        assert!(!f([0, 64, 0], [32, 64, 0], 1));
+        // Точка в конце чанка: соседний чанк в -16 блоков входит в радиус 1.
+        assert!(f([15, 64, 15], [-1, 64, 0], 1));
+        assert!(f([15, 64, 15], [-16, 64, 0], 1));
+        assert!(f([15, 64, 15], [-32, 64, 0], 2));
+        assert!(!f([15, 64, 15], [-32, 64, 0], 1));
+        assert!(f([0, 64, 0], [800, 64, -800], 50));
+        assert!(f([0, 64, 0], [801, 64, 0], 50));
+        assert!(!f([0, 64, 0], [816, 64, 0], 50));
+        assert!(!f([0, 64, 0], [0, 64, 0], -1));
     }
 }

@@ -152,6 +152,8 @@ pub enum Out {
         count: i32,
         mouth: bool,
     },
+    /// `PiglinAi.stopHoldingOffHandItem`: бартер по истечении любования.
+    PiglinBarter,
 }
 
 /// Сородич рядом: для `BreedGoal`, `FollowParentGoal` и `AvoidEntityGoal`.
@@ -4492,8 +4494,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![nearest(1, false)]),
             );
         }
-        // `Blaze`: `BlazeAttackGoal` и полёт; пока ближний бой и обычное
-        // блуждание, как у прочих монстров.
+        // `Blaze`: залпы малых огненных шаров ведёт `blaze_ai_step`
+        // (`BlazeAttackGoal`), в селекторе — ближний бой и прогулка.
         Species::Blaze => {
             return (
                 Selector::new(vec![
@@ -4533,8 +4535,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true)]),
             );
         }
-        // `Enderman`: нейтрален, пока его не ударят; отдельной цели по
-        // взгляду пока нет.
+        // `Enderman`: нейтрален, пока его не ударят; провокация взглядом
+        // игрока обрабатывается в `play` (`enderman`-логика).
         Species::Enderman => {
             return (
                 Selector::new(vec![
@@ -4651,7 +4653,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             );
         }
         // Летучая мышь и пчела: движение отдельной строкой.
-        // `Guardian`: `RandomSwimGoal` и преследование цели; луча пока нет.
+        // `Guardian`: `RandomSwimGoal` и преследование цели; луч ведёт
+        // `guardian_ai_step` (`GuardianAttackGoal`).
         Species::Guardian | Species::ElderGuardian => {
             return (
                 Selector::new(vec![
@@ -4691,7 +4694,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         // `Piglin`/`Wolf`: для проб и взаимодействия достаточно прогулки.
         // `PiglinAi` (упрощённо): нападает на игроков без золота — арбалетом
         // (`CrossbowAttack`) или вблизи (`MeleeAttack`, 20 тиков), за обиду —
-        // всей группой. Бартер, восхищение золотом и охота на хоглинов — нет.
+        // всей группой. Взаимодействие с золотом (любование и бартер) —
+        // в `play/mobs.rs`; охота на хоглинов не реализована.
         Species::Piglin => {
             return (
                 Selector::new(vec![
@@ -4722,7 +4726,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         // `Ocelot.registerGoals` + `reassessTrustingGoals`: приманка рыбой
         // (3), убегание от игрока без доверия (4), прыжок (7), своя атака (8),
         // размножение (9), прогулка (10), взгляд (11). Цель — курица и
-        // детёныш черепахи (черепахи в `Species` пока нет).
+        // детёныш черепахи на суше (`Turtle.BABY_ON_LAND_SELECTOR`).
         Species::Ocelot => {
             return (
                 Selector::new(vec![

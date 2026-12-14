@@ -7974,10 +7974,20 @@ impl PlayPlan {
                         .push(crate::survival::Effect::plain(*strength, amp, time));
                 }
                 Act::Cure(m.pos)
-            } else if m.species == Species::Piglin && !m.is_baby() && name == "minecraft:gold_ingot"
+            } else if m.species == Species::Piglin
+                && !m.is_baby()
+                && name == "minecraft:gold_ingot"
+                && m.piglin_admiring == 0
+                && m.piglin_admiring_disabled == 0
+                && m.item(1).is_none()
             {
                 // `PiglinAi.mobInteract` → `canAdmire`: взрослый пиглин
-                // забирает золото и любуется им.
+                // берёт золото в левую руку и любуется им (`ADMIRING_ITEM`),
+                // через 119 тиков — бартер.
+                m.piglin_admiring = crate::mobs::PIGLIN_ADMIRE_TICKS;
+                m.set_item(1, Some(Stack { count: 1, ..stack }));
+                m.nav.stop();
+                m.target = None;
                 Act::Admire(m.pos)
             } else {
                 return None;
@@ -8380,6 +8390,20 @@ impl PlayPlan {
                     1.0,
                     1.0,
                 );
+                if let Some(gold) = self
+                    .sim()
+                    .mobs
+                    .lock()
+                    .unwrap()
+                    .get(&target)
+                    .and_then(|e| e.mob.item(1))
+                {
+                    self.hub.send_about(
+                        target,
+                        play::set_equipment(self.ids.set_equipment, target, &[(5, Some(gold))]),
+                    );
+                }
+                self.refresh_mob(target);
             }
             Act::MooshroomStew(pos, effect) => {
                 self.play_sound(
@@ -9548,6 +9572,7 @@ impl PlayPlan {
                     self.mob_guardian_target(id, target.map(Uuid::from_u128))
                 }
                 Out::GuardianBeam { target } => self.mob_guardian_beam(id, Uuid::from_u128(target)),
+                Out::PiglinBarter => self.mob_piglin_barter(id),
                 Out::ShootSkull { target } => self.mob_shoot_skull(id, Uuid::from_u128(target)),
                 Out::DragonBreath { target } => self.spawn_dragon_breath(Uuid::from_u128(target)),
                 Out::DragonBreathAt(pos) => self.spawn_dragon_breath_cloud(pos),
@@ -12897,6 +12922,95 @@ impl PlayPlan {
                 0,
             ),
         );
+    }
+
+    /// `PiglinAi.stopHoldingOffHandItem`: взрослый пиглин отдаёт золото —
+    /// очищает левую руку и бросает добычу `gameplay/piglin_bartering` в
+    /// сторону ближайшего игрока (или случайной точки рядом).
+    fn mob_piglin_barter(&self, id: i32) {
+        let Some((pos, eye)) = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|e| (e.mob.pos, e.mob.eye()))
+        else {
+            return;
+        };
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            if let Some(e) = mobs.get_mut(&id) {
+                e.mob.set_item(1, None);
+            }
+        }
+        self.hub.send_about(
+            id,
+            play::set_equipment(self.ids.set_equipment, id, &[(5, None)]),
+        );
+        let no_prop = |_: &str| None;
+        let ctx = crate::loot::Ctx {
+            prop: &no_prop,
+            table: "minecraft:gameplay/piglin_bartering",
+            block: "",
+            tool: None,
+            level: &|_| 0,
+            entity: None,
+            killed_by_player: false,
+            smelt: &|_| None,
+        };
+        let drops = self.roll_with_modifiers(&ctx, None, None, &mut rand::thread_rng());
+        let origin = pos.map(|v| v.floor() as i32);
+        let player = {
+            let dim = self.active_dim();
+            let players = self.hub.players.lock().unwrap();
+            players
+                .values()
+                .filter(|p| p.collects && p.dimension == dim)
+                .map(|p| {
+                    let target = [p.pos[0], p.pos[1] + 1.0, p.pos[2]];
+                    let d = (p.pos[0] - pos[0]).powi(2)
+                        + (p.pos[1] - pos[1]).powi(2)
+                        + (p.pos[2] - pos[2]).powi(2);
+                    (target, d)
+                })
+                .filter(|(_, d)| *d <= 16.0 * 16.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(target, _)| target)
+        };
+        for drop in drops {
+            let Some(item) = self.item_id(&drop.name) else {
+                continue;
+            };
+            let Some(extra) = self.loot_extra(&drop, Some(origin)) else {
+                continue;
+            };
+            let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
+            stack.damage = drop.damage;
+            stack.extra = super::commands::loot_cmd::combine_extra(drop.extra, extra);
+            let target = player.unwrap_or_else(|| {
+                [
+                    pos[0] + (rand::random::<f64>() - 0.5) * 2.0,
+                    pos[1] + 1.0,
+                    pos[2] + (rand::random::<f64>() - 0.5) * 2.0,
+                ]
+            });
+            let delta = [target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]];
+            let len = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2])
+                .sqrt()
+                .max(1e-4);
+            let vel = [
+                delta[0] / len * 0.3,
+                delta[1] / len * 0.3,
+                delta[2] / len * 0.3,
+            ];
+            self.drop_item(
+                [pos[0], eye[1] - 0.3, pos[2]],
+                vel,
+                stack,
+                items::BLOCK_DELAY,
+            );
+        }
     }
 
     /// `Slime.remove` у умершего больше 1: 2–4 детей вдвое меньше

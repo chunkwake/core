@@ -2511,15 +2511,21 @@ impl PlayPlan {
             }
             decorated = true;
         }
-        // `ExplorationMapFunction`: ближайшая структура тега, карта с
-        // `map_id` и значком `+` нужного типа (`map_decoration_type`).
+        // `ExplorationMapFunction`: ближайшая структура тега в радиусе
+        // `search_radius` чанков с пропуском отмеченных (`skip_existing`),
+        // карта с `map_id` и значком `+` нужного типа (`map_decoration_type`).
         if let Some(spec) = &def.exploration {
             let origin = [
                 origin[0].floor() as i32,
                 origin[1].floor() as i32,
                 origin[2].floor() as i32,
             ];
-            let pos = self.locate_structure(&spec.destination, origin)?;
+            let pos = self.exploration_map_structure(
+                &spec.destination,
+                origin,
+                spec.search_radius,
+                spec.skip_existing,
+            )?;
             let decoration = *self.survival.map_decorations.get(&spec.decoration)?;
             let map_id = self.create_map(pos[0], pos[2], spec.zoom, true, true);
             self.add_map_target(map_id, decoration, pos[0], pos[2], "+");
