@@ -902,6 +902,59 @@ impl PlayPlan {
         })
     }
 
+    /// `AbstractHorse.inventory`: слоты седла (0) и брони (1).
+    pub(super) fn mob_mount_equipment(&self, id: i32) -> [Option<Stack>; 2] {
+        let saddle = self.item_id("minecraft:saddle");
+        let mobs = self.sim().mobs.lock().unwrap();
+        let Some(e) = mobs.get(&id) else {
+            return [None, None];
+        };
+        let saddle = if e.mob.horse_saddle {
+            saddle.map(|item| Stack::new(item, 1))
+        } else {
+            None
+        };
+        // `HorseInventoryMenu$2.isActive`: слот брони активен только у
+        // `#minecraft:can_wear_horse_armor` и у лам (ковёр).
+        let body = if crate::mobs::mount_supports_body_armor(e.mob.species) {
+            e.mob.body_armor
+        } else {
+            None
+        };
+        [saddle, body]
+    }
+
+    /// Синхронизация слотов 0..2 из `HorseInventoryMenu` в моба.
+    pub(super) fn set_mob_mount_equipment(&self, id: i32, slots: &[Option<Stack>]) {
+        let (old_saddle, old_armor, species) = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get(&id) else {
+                return;
+            };
+            (e.mob.horse_saddle, e.mob.body_armor, e.mob.species)
+        };
+        let saddle = slots.first().copied().flatten();
+        let armor_supported = crate::mobs::mount_supports_body_armor(species);
+        let armor = slots.get(1).copied().flatten().filter(|_| armor_supported);
+        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+            e.mob.horse_saddle = saddle.is_some();
+            if armor_supported {
+                e.mob.body_armor = armor;
+            }
+        }
+        let mut worn = Vec::new();
+        if saddle.is_some() != old_saddle {
+            worn.push((7, saddle.map(|s| Stack { count: 1, ..s })));
+        }
+        if armor != old_armor {
+            worn.push((6, armor.map(|s| Stack { count: 1, ..s })));
+        }
+        if !worn.is_empty() {
+            self.hub
+                .send_about(id, play::set_equipment(self.ids.set_equipment, id, &worn));
+        }
+    }
+
     /// `Entity.getDisplayName` для заголовка `InventoryOpenEvent`.
     pub(super) fn mob_mount_title(&self, id: i32) -> serde_json::Value {
         let mobs = self.sim().mobs.lock().unwrap();
@@ -5152,22 +5205,14 @@ impl PlayPlan {
         }
         // `AbstractHorse.dropEquipment`: седло и броня лежат в инвентаре
         // и выпадают всегда.
-        if matches!(
-            m.species,
-            Species::Horse
-                | Species::Donkey
-                | Species::Mule
-                | Species::SkeletonHorse
-                | Species::Strider
-        ) && m.horse_saddle
+        if crate::mobs::mount_can_equip_saddle(m.species)
+            && m.horse_saddle
             && let Some(saddle) = self.item_id("minecraft:saddle")
         {
             drops.push(Stack::new(saddle, 1));
         }
-        if matches!(
-            m.species,
-            Species::Horse | Species::ZombieHorse | Species::Llama | Species::TraderLlama
-        ) && let Some(armor) = m.body_armor
+        if crate::mobs::mount_supports_body_armor(m.species)
+            && let Some(armor) = m.body_armor
         {
             drops.push(armor);
         }
@@ -7299,25 +7344,36 @@ impl PlayPlan {
         {
             self.emit_vibration(pos, "minecraft:entity_interact");
         }
+        // `AbstractHorse.openCustomInventoryScreen`: инвентарь открывается
+        // на Shift+ПКМ ещё до обработки предмета в руке.
+        {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let m = &mobs.get(&target)?.mob;
+            if m.alive()
+                && matches!(
+                    m.species,
+                    Species::Horse
+                        | Species::SkeletonHorse
+                        | Species::ZombieHorse
+                        | Species::Donkey
+                        | Species::Mule
+                        | Species::Llama
+                        | Species::TraderLlama
+                        | Species::Camel
+                )
+                && (m.tamed || m.species == Species::Camel)
+                && !m.is_baby()
+                && sneaking
+            {
+                return Some(MobUse::Mount);
+            }
+        }
         if inv.slots[slot].is_none() {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let entry = mobs.get_mut(&target)?;
             let rider = entry.rider;
             let rear = entry.rear_rider;
             let m = &mut entry.mob;
-            // `AbstractHorse.openCustomInventoryScreen`: приседание на
-            // приручённом взрослом животном открывает его инвентарь.
-            if m.alive()
-                && matches!(
-                    m.species,
-                    Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
-                )
-                && m.tamed
-                && !m.is_baby()
-                && sneaking
-            {
-                return Some(MobUse::Mount);
-            }
             // `AbstractHorse.mobInteract`: пустая рука на дикой взрослой
             // лошади сажает игрока для приручения (`RunAroundLikeCrazy`).
             if m.alive()
@@ -7433,7 +7489,7 @@ impl PlayPlan {
             /// `Allay.mobInteract`: дублирование за аметистовый осколок.
             AllayDuplicate([f64; 3]),
             /// `AbstractHorse`/`Strider`: надеть седло (`EquipmentSlot.SADDLE`).
-            HorseSaddle([f64; 3], bool),
+            HorseSaddle([f64; 3], &'static str),
             /// `AbstractHorse`: надеть лошадиную броню (`EquipmentSlot.BODY`).
             HorseArmor([f64; 3]),
             /// `AgeableMob`: золотой одуванчик заморозил/разморозил рост.
@@ -7488,25 +7544,25 @@ impl PlayPlan {
                     _ => "minecraft:entity.donkey.chest",
                 };
                 Act::Chest(m.pos, sound)
-            } else if matches!(
-                m.species,
-                Species::Horse
-                    | Species::Donkey
-                    | Species::Mule
-                    | Species::SkeletonHorse
-                    | Species::Strider
-            ) && name == "minecraft:saddle"
-                && (m.tamed || m.species == Species::Strider)
+            } else if crate::mobs::mount_can_equip_saddle(m.species)
+                && name == "minecraft:saddle"
+                && (m.tamed
+                    || matches!(
+                        m.species,
+                        Species::Strider | Species::Camel | Species::ZombieHorse
+                    ))
                 && !m.is_baby()
                 && !m.horse_saddle
             {
                 m.horse_saddle = true;
-                Act::HorseSaddle(m.pos, m.species == Species::Strider)
-            } else if ((matches!(m.species, Species::Horse | Species::ZombieHorse)
-                && name.ends_with("_horse_armor"))
-                || (matches!(m.species, Species::Llama | Species::TraderLlama)
-                    && m.tamed
-                    && name.ends_with("_carpet")))
+                let sound = match m.species {
+                    Species::Strider => "minecraft:entity.strider.saddle",
+                    Species::Camel => "minecraft:entity.camel.saddle",
+                    _ => "minecraft:entity.horse.saddle",
+                };
+                Act::HorseSaddle(m.pos, sound)
+            } else if crate::mobs::mount_armor_acceptable(m.species, &name)
+                && (m.tamed || matches!(m.species, Species::Horse | Species::ZombieHorse))
                 && !m.is_baby()
                 && m.body_armor.is_none()
             {
@@ -7912,22 +7968,11 @@ impl PlayPlan {
                 }
                 self.refresh_mob(target);
             }
-            Act::HorseSaddle(pos, strider) => {
+            Act::HorseSaddle(pos, sound) => {
                 if !creative {
                     inv.consume_at(slot);
                 }
-                self.play_sound(
-                    None,
-                    if strider {
-                        "minecraft:entity.strider.saddle"
-                    } else {
-                        "minecraft:entity.horse.saddle"
-                    },
-                    crate::sounds::NEUTRAL,
-                    pos,
-                    0.8,
-                    1.0,
-                );
+                self.play_sound(None, sound, crate::sounds::NEUTRAL, pos, 0.8, 1.0);
                 if let Some(saddle) = self.item_id("minecraft:saddle") {
                     self.hub.send_about(
                         target,

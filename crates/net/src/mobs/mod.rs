@@ -5643,6 +5643,39 @@ pub fn horse_inherit(mother: (u8, u8), father: (u8, u8), rolls: [u32; 4]) -> (u8
     (variant, markings)
 }
 
+/// `#minecraft:can_equip_saddle` для видов, у которых есть слот седла в
+/// `HorseInventoryMenu` (`Pig` надевает седло без GUI и здесь не участвует).
+pub fn mount_can_equip_saddle(species: Species) -> bool {
+    matches!(
+        species,
+        Species::Horse
+            | Species::SkeletonHorse
+            | Species::ZombieHorse
+            | Species::Donkey
+            | Species::Mule
+            | Species::Strider
+            | Species::Camel
+    )
+}
+
+/// `HorseInventoryMenu$2.isActive`: слот брони тела активен у
+/// `#minecraft:can_wear_horse_armor` и у лам (там ковёр).
+pub fn mount_supports_body_armor(species: Species) -> bool {
+    matches!(
+        species,
+        Species::Horse | Species::ZombieHorse | Species::Llama | Species::TraderLlama
+    )
+}
+
+/// `HorseInventoryMenu` слот 1: `HorseArmorSlot`/`LlamaArmorSlot.mayPlace`.
+pub fn mount_armor_acceptable(species: Species, item: &str) -> bool {
+    match species {
+        Species::Horse | Species::ZombieHorse => item.ends_with("_horse_armor"),
+        Species::Llama | Species::TraderLlama => item.ends_with("_carpet"),
+        _ => false,
+    }
+}
+
 pub fn horse_can_be_ridden(species: Species, tamed: bool, saddle: bool, baby: bool) -> bool {
     !baby
         && (tamed
@@ -6617,6 +6650,40 @@ mod tests {
         assert!(horse_tameable(Species::Horse));
         assert!(horse_tameable(Species::Llama));
         assert!(!horse_tameable(Species::SkeletonHorse));
+    }
+
+    #[test]
+    fn mount_equipment_slots_follow_entity_tags() {
+        // `#minecraft:can_equip_saddle`.
+        assert!(mount_can_equip_saddle(Species::Horse));
+        assert!(mount_can_equip_saddle(Species::ZombieHorse));
+        assert!(mount_can_equip_saddle(Species::Camel));
+        assert!(mount_can_equip_saddle(Species::Strider));
+        assert!(!mount_can_equip_saddle(Species::Llama));
+        assert!(!mount_can_equip_saddle(Species::Cow));
+        // `#minecraft:can_wear_horse_armor` + ковёр ламы.
+        assert!(mount_supports_body_armor(Species::Horse));
+        assert!(mount_supports_body_armor(Species::ZombieHorse));
+        assert!(mount_supports_body_armor(Species::Llama));
+        assert!(!mount_supports_body_armor(Species::Camel));
+        assert!(!mount_supports_body_armor(Species::SkeletonHorse));
+        assert!(mount_armor_acceptable(
+            Species::Horse,
+            "minecraft:iron_horse_armor"
+        ));
+        assert!(!mount_armor_acceptable(
+            Species::Horse,
+            "minecraft:red_carpet"
+        ));
+        assert!(!mount_armor_acceptable(
+            Species::Camel,
+            "minecraft:iron_horse_armor"
+        ));
+        assert!(mount_armor_acceptable(
+            Species::Llama,
+            "minecraft:red_carpet"
+        ));
+        assert!(!mount_armor_acceptable(Species::Llama, "minecraft:saddle"));
     }
 
     #[test]

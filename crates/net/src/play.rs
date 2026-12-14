@@ -26186,8 +26186,29 @@ impl PlayPlan {
             ),
             _ => false,
         };
+        // `HorseInventoryMenu` слот 1: броня тела только у видов из
+        // `#minecraft:can_wear_horse_armor`, у лам — ковёр.
+        let mount_species = window
+            .as_ref()
+            .filter(|w| matches!(w.kind, Kind::Mount(_)))
+            .and_then(|w| mount_of(w.pos))
+            .and_then(|id| {
+                self.sim()
+                    .mobs
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .map(|e| e.mob.species)
+            });
+        let mount_armor = move |item: i32| {
+            mount_species.is_some_and(|species| {
+                crate::mobs::mount_armor_acceptable(species, self.item_name(item))
+            })
+        };
         let rules = click::Rules {
             max_stack: &max,
+            mount_saddle: self.item_id("minecraft:saddle"),
+            mount_armor: Some(&mount_armor),
             equip: &equip,
             smeltable: &smeltable,
             fuel: &fuel,
@@ -26425,6 +26446,7 @@ impl PlayPlan {
                     // `HorseInventoryMenu` слоты 2.. — это `AbstractHorse.inventory`.
                     if let Some(id) = mount_of(w.pos) {
                         self.set_mob_mount_slots(id, &w.slots[2..]);
+                        self.set_mob_mount_equipment(id, &w.slots[..2]);
                     }
                 }
                 if kind == Kind::EnderChest && w.slots[..] != view[..n] {
@@ -27067,6 +27089,7 @@ impl PlayPlan {
                 Kind::Mount(_) => {
                     if let Some(id) = mount_of(w.pos) {
                         self.set_mob_mount_slots(id, &w.slots[2..]);
+                        self.set_mob_mount_equipment(id, &w.slots[..2]);
                     }
                 }
                 Kind::EnderChest => {
@@ -27136,7 +27159,8 @@ impl PlayPlan {
                 .collect(),
             Kind::EnderChest => w.slots.clone(),
             Kind::Mount(columns) => {
-                let mut slots = vec![None; 2];
+                let mut slots = mount_of(w.pos)
+                    .map_or_else(|| vec![None; 2], |id| self.mob_mount_equipment(id).to_vec());
                 if columns > 0
                     && let Some(id) = mount_of(w.pos)
                 {

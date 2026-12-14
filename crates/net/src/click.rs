@@ -147,6 +147,10 @@ impl Kind {
 /// Свойства предметов, нужные кликам.
 pub struct Rules<'a> {
     pub max_stack: &'a dyn Fn(i32) -> i32,
+    /// `HorseInventoryMenu` слот седла (0): предмет должен быть седлом.
+    pub mount_saddle: Option<i32>,
+    /// `HorseInventoryMenu` слот брони (1): лошадиная броня или ковёр ламы.
+    pub mount_armor: Option<&'a dyn Fn(i32) -> bool>,
     pub equip: &'a dyn Fn(i32, u32) -> Option<&'static str>,
     /// Для печи: есть ли рецепт и топливо ли это (`isFuel`), ведро ли.
     pub smeltable: &'a dyn Fn(i32) -> bool,
@@ -224,6 +228,7 @@ impl Menu<'_> {
         let enchant_item = self.kind == Kind::Enchanting && slot == 0;
         let grind_input = self.kind == Kind::Grindstone && slot < 2;
         if self.kind.armor(slot).is_some()
+            || matches!(self.kind, Kind::Mount(_)) && slot < 2
             || bucket_fuel
             || enchant_item
             || grind_input
@@ -240,10 +245,13 @@ impl Menu<'_> {
         if self.kind.output() == Some(slot) {
             return false;
         }
-        // `HorseInventoryMenu`: слоты седла и брони ведёт экипировка животного,
-        // а не контейнер; осёл броню не носит, седло пока не поддержано.
+        // `HorseInventoryMenu`: слот 0 — только седло, слот 1 — броня тела
+        // (`#minecraft:can_wear_horse_armor`) или ковёр ламы.
         if matches!(self.kind, Kind::Mount(_)) && slot < 2 {
-            return false;
+            return match slot {
+                0 => self.rules.mount_saddle == Some(s.item),
+                _ => self.rules.mount_armor.is_some_and(|ok| ok(s.item)),
+            };
         }
         if self.kind == Kind::Stonecutter && slot == 0 {
             return (self.rules.smeltable)(s.item);
@@ -556,12 +564,20 @@ impl Menu<'_> {
                 }
             }
             Kind::Mount(_) => {
-                // `AbstractMountInventoryMenu.quickMoveStack`: экипировка
-                // (0, 1) не участвует, только слоты сундука.
+                // `AbstractMountInventoryMenu.quickMoveStack`: из игрока
+                // сначала броня (1), затем седло (0), затем контейнер.
                 if i < inv {
                     self.move_to(&mut s, inv..end, true);
-                } else {
-                    self.move_to(&mut s, 2..inv, false);
+                } else if self.slots[1].is_none() && self.may_place(1, &s) {
+                    self.move_to(&mut s, 1..2, false);
+                } else if self.slots[0].is_none() && self.may_place(0, &s) {
+                    self.move_to(&mut s, 0..1, false);
+                } else if !self.move_to(&mut s, 2..inv, false) {
+                    if i < hotbar {
+                        self.move_to(&mut s, hotbar..end, false);
+                    } else {
+                        self.move_to(&mut s, inv..hotbar, false);
+                    }
                 }
             }
             Kind::Furnace => {
@@ -867,6 +883,8 @@ mod tests {
         let mut drag = Drag::default();
         let rules = Rules {
             max_stack: &|_| 64,
+            mount_saddle: None,
+            mount_armor: None,
             equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
@@ -907,6 +925,8 @@ mod tests {
         let mut drag = Drag::default();
         let rules = Rules {
             max_stack: &|_| 64,
+            mount_saddle: None,
+            mount_armor: None,
             equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
@@ -958,6 +978,8 @@ mod tests {
         let mut drag = Drag::default();
         let rules = Rules {
             max_stack: &|_| 64,
+            mount_saddle: None,
+            mount_armor: None,
             equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
@@ -1010,6 +1032,8 @@ mod tests {
         let mut craft = |_: &mut [Slot]| taken = true;
         let rules = Rules {
             max_stack: &|_| 64,
+            mount_saddle: None,
+            mount_armor: None,
             equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
@@ -1053,6 +1077,8 @@ mod tests {
         let mut drag = Drag::default();
         let rules = Rules {
             max_stack: &|_| 64,
+            mount_saddle: None,
+            mount_armor: None,
             equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
@@ -1106,8 +1132,11 @@ mod tests {
         let max = |item: i32| if item == 9 { 1 } else { 64 };
         let equip = |item: i32, _: u32| (item == 9).then_some("head");
         let fuel = |item: i32| item == 7;
+        let mount_armor = |item: i32| item == 12;
         let rules = Rules {
             max_stack: &max,
+            mount_saddle: Some(11),
+            mount_armor: Some(&mount_armor),
             equip: &equip,
             smeltable: &|item| item == 1,
             fuel: &fuel,
@@ -1147,6 +1176,8 @@ mod tests {
         let mut carried = None;
         let rules = Rules {
             max_stack: &|_| 64,
+            mount_saddle: None,
+            mount_armor: None,
             equip: &|_, _| None,
             smeltable: &|item| item == 1,
             fuel: &|_| false,
@@ -1313,24 +1344,59 @@ mod tests {
             (Kind::Mount(5).inventory_start(), Kind::Mount(5).size()),
             (17, 53)
         );
-        // Седло и броня животного не принимают предметы из контейнера.
+        // Слот 0 принимает только седло, слот 1 — только броню тела.
         let mut slots = vec![None; Kind::Mount(5).size()];
         let mut carried = st(3, 2);
         run(Kind::Mount(5), &mut slots, &mut carried, &[(0, 0, PICKUP)]);
         assert_eq!((slots[0], carried), (None, st(3, 2)));
+        carried = st(11, 1);
+        run(Kind::Mount(5), &mut slots, &mut carried, &[(0, 0, PICKUP)]);
+        assert_eq!((slots[0], carried), (st(11, 1), None));
+        carried = st(12, 1);
+        run(Kind::Mount(5), &mut slots, &mut carried, &[(0, 0, PICKUP)]);
+        assert_eq!((slots[0], carried), (st(11, 1), st(12, 1)));
+        run(Kind::Mount(5), &mut slots, &mut carried, &[(1, 0, PICKUP)]);
+        assert_eq!((slots[1], carried), (st(12, 1), None));
+        // Сундук (2..) принимает любой предмет.
+        carried = st(3, 2);
         run(Kind::Mount(5), &mut slots, &mut carried, &[(2, 0, PICKUP)]);
         assert_eq!((slots[2], carried), (st(3, 2), None));
-        // Shift-клик из инвентаря игрока кладёт в сундук, минуя 0 и 1.
+        // Shift-клик из инвентаря: броня в 1, седло в 0, остальное в сундук.
         let mut slots = vec![None; Kind::Mount(5).size()];
         slots[17] = st(4, 1);
+        slots[18] = st(11, 1);
+        slots[19] = st(12, 1);
+        slots[20] = st(11, 1);
         run(
             Kind::Mount(5),
             &mut slots,
             &mut carried,
-            &[(17, 0, QUICK_MOVE)],
+            &[
+                (17, 0, QUICK_MOVE),
+                (18, 0, QUICK_MOVE),
+                (19, 0, QUICK_MOVE),
+                (20, 0, QUICK_MOVE),
+            ],
         );
-        assert_eq!((slots[17], slots[2]), (None, st(4, 1)));
-        assert_eq!((slots[0], slots[1]), (None, None));
+        assert_eq!((slots[0], slots[1]), (st(11, 1), st(12, 1)));
+        assert_eq!((slots[2], slots[3]), (st(4, 1), st(11, 1)));
+        assert_eq!((slots[17], slots[18]), (None, None));
+    }
+
+    #[test]
+    fn mount_without_chest_equips_saddle_and_armor_by_shift_click() {
+        let mut slots = vec![None; Kind::Mount(0).size()];
+        slots[2] = st(11, 1);
+        slots[3] = st(12, 1);
+        let mut carried = None;
+        run(
+            Kind::Mount(0),
+            &mut slots,
+            &mut carried,
+            &[(2, 0, QUICK_MOVE), (3, 0, QUICK_MOVE)],
+        );
+        assert_eq!((slots[0], slots[1]), (st(11, 1), st(12, 1)));
+        assert_eq!((slots[2], slots[3]), (None, None));
     }
 
     #[test]
@@ -1371,6 +1437,8 @@ mod tests {
         let mut drag = Drag::default();
         let rules = Rules {
             max_stack: &|_| 64,
+            mount_saddle: None,
+            mount_armor: None,
             equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
@@ -1419,6 +1487,8 @@ mod tests {
         let mut drag = Drag::default();
         let rules = Rules {
             max_stack: &|_| 64,
+            mount_saddle: None,
+            mount_armor: None,
             equip: &|_, _| None,
             smeltable: &|_| false,
             fuel: &|_| false,
