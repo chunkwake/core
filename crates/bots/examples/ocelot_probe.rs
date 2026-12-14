@@ -49,11 +49,11 @@ impl Probe {
     fn drain(&mut self) {
         for (id, body) in std::mem::take(&mut self.c.captured_by) {
             if id == self.cb_meta {
-                // `Ocelot.DATA_TRUSTING`: индекс 18, сериализатор 10 (BOOLEAN).
-                if body.windows(3).any(|w| w == [18, 10, 1]) {
+                // `Ocelot.DATA_TRUSTING`: индекс 18, сериализатор 8 (BOOLEAN).
+                if body.windows(3).any(|w| w == [18, 8, 1]) {
                     self.trusting = true;
                 }
-                if body.windows(3).any(|w| w == [18, 10, 0]) {
+                if body.windows(3).any(|w| w == [18, 8, 0]) {
                     self.not_trusting = true;
                 }
             } else if id == self.cb_chat {

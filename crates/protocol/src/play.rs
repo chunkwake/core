@@ -1232,9 +1232,64 @@ mod move_tests {
     use super::*;
 
     #[test]
-    fn pose_metadata_uses_serializer_21() {
+    fn pose_metadata_uses_serializer_20() {
         let p = entity_meta(0x10, 7, &[(6, Meta::Pose(2))]);
-        assert_eq!(p, [0x10, 7, 1, 6, 21, 2]);
+        assert_eq!(p, [0x10, 7, 1, 6, 20, 2]);
+    }
+
+    #[test]
+    fn metadata_serializers_match_vanilla_26_3_ids() {
+        // `EntityDataSerializers` порядок регистрации: BYTE(0), INT(1),
+        // LONG(2), FLOAT(3), STRING(4), COMPONENT(5), OPTIONAL_COMPONENT(6),
+        // ITEM_STACK(7), BOOLEAN(8), ROTATIONS(9), BLOCK_POS(10),
+        // OPTIONAL_BLOCK_POS(11), DIRECTION(12), OPTIONAL_LIVING_ENTITY_REFERENCE(13),
+        // BLOCK_STATE(14), OPTIONAL_BLOCK_STATE(15), PARTICLE(16), PARTICLES(17),
+        // VILLAGER_DATA(18), OPTIONAL_UNSIGNED_INT(19), POSE(20), ...
+        // FROG_VARIANT(27), SNIFFER_STATE(35), ARMADILLO_STATE(36),
+        // COPPER_GOLEM_STATE(37), WEATHERING_COPPER_STATE(38), VECTOR3(39), QUATERNION(40).
+        let ids = |field: Meta| {
+            let p = entity_meta(0, 5, &[(1, field)]);
+            let mut r = Reader::new(&p);
+            let _ = r.var_int();
+            let _ = r.var_int();
+            let _ = r.var_int();
+            let _ = r.var_int();
+            r.var_int().unwrap()
+        };
+        assert_eq!(ids(Meta::Bool(true)), 8);
+        assert_eq!(ids(Meta::Particle(1)), 16);
+        assert_eq!(
+            ids(Meta::Particles {
+                particle: 1,
+                colors: vec![]
+            }),
+            17
+        );
+        assert_eq!(ids(Meta::Pose(1)), 20);
+        assert_eq!(ids(Meta::FrogVariant(1)), 27);
+        assert_eq!(ids(Meta::SnifferState(1)), 35);
+        assert_eq!(ids(Meta::ArmadilloState(1)), 36);
+        assert_eq!(ids(Meta::GolemState(1)), 37);
+        assert_eq!(ids(Meta::WeatheringState(1)), 38);
+        assert_eq!(ids(Meta::Vector3([0.0; 3])), 39);
+        assert_eq!(ids(Meta::Quaternion([0.0; 4])), 40);
+        // `mob_data`: BOOLEAN для детёныша и `custom_name_visible`.
+        let data = mob_data(0, 5, 20.0, Some(true), None, Some(&serde_json::json!("x")));
+        assert!(
+            data.windows(3).any(|w| w == [16, 8, 1]),
+            "baby serializer: {data:?}"
+        );
+        assert!(
+            data.ends_with(&[3, 8, 1]),
+            "custom_name_visible serializer: {data:?}"
+        );
+        let sleeping = crate::inventory::set_entity_sleeping(0, 5, None);
+        assert!(sleeping.windows(2).any(|w| w == [6, 20]), "{sleeping:?}");
+        let boat = crate::inventory::boat_data(0, 5, 0, 0, 0.0, (true, false));
+        assert!(boat.windows(3).any(|w| w == [11, 8, 1]), "{boat:?}");
+        assert!(boat.windows(3).any(|w| w == [12, 8, 0]), "{boat:?}");
+        let cart = crate::inventory::furnace_cart_fuel(0, 5, true);
+        assert!(cart.windows(3).any(|w| w == [13, 8, 1]), "{cart:?}");
     }
 
     #[test]
@@ -2084,7 +2139,7 @@ pub fn mob_data(
     w.var_int(id).var_int(entity_id).var_int(count);
     w.var_int(9).var_int(3).f32(health);
     if let Some(baby) = baby {
-        w.var_int(16).var_int(10).bool(baby);
+        w.var_int(16).var_int(8).bool(baby);
     }
     if let Some(wool) = wool {
         w.var_int(18).var_int(0).u8(wool);
@@ -2092,7 +2147,7 @@ pub fn mob_data(
     if let Some(name) = name {
         w.var_int(2).var_int(6).bool(true);
         crate::text::write_component(&mut w, name);
-        w.var_int(3).var_int(10).bool(true);
+        w.var_int(3).var_int(8).bool(true);
     }
     w.buf
 }
@@ -2192,7 +2247,7 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                 w.var_int(index).var_int(3).f32(*v);
             }
             Meta::Bool(b) => {
-                w.var_int(index).var_int(10).bool(*b);
+                w.var_int(index).var_int(8).bool(*b);
             }
             Meta::String(s) => {
                 w.var_int(index).var_int(4).string(s);
@@ -2218,7 +2273,7 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                 }
             }
             Meta::Particle(particle) => {
-                w.var_int(index).var_int(17).var_int(*particle);
+                w.var_int(index).var_int(16).var_int(*particle);
             }
             Meta::VillagerData {
                 kind,
@@ -2241,7 +2296,7 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                 w.var_int(index).var_int(36).var_int(i32::from(*v));
             }
             Meta::FrogVariant(v) => {
-                w.var_int(index).var_int(28).var_int(i32::from(*v));
+                w.var_int(index).var_int(27).var_int(i32::from(*v));
             }
             Meta::SnifferState(v) => {
                 w.var_int(index).var_int(35).var_int(i32::from(*v));
@@ -2278,7 +2333,7 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
                 }
             }
             Meta::Pose(pose) => {
-                w.var_int(index).var_int(21).var_int(i32::from(*pose));
+                w.var_int(index).var_int(20).var_int(i32::from(*pose));
             }
             Meta::OptBlockState(state) => {
                 w.var_int(index).var_int(15);
@@ -2515,7 +2570,7 @@ mod copper_golem_meta_tests {
         assert!(r.remaining().is_empty());
     }
 
-    /// `Frog`: FROG_VARIANT (28) и OPTIONAL_UNSIGNED_INT (19).
+    /// `Frog`: FROG_VARIANT (27) и OPTIONAL_UNSIGNED_INT (19).
     #[test]
     fn frog_meta_serializers() {
         let packet = entity_meta(
@@ -2528,7 +2583,7 @@ mod copper_golem_meta_tests {
         assert_eq!(r.var_int().unwrap(), 5);
         assert_eq!(r.var_int().unwrap(), 2);
         assert_eq!(r.var_int().unwrap(), 18);
-        assert_eq!(r.var_int().unwrap(), 28);
+        assert_eq!(r.var_int().unwrap(), 27);
         assert_eq!(r.var_int().unwrap(), 2);
         assert_eq!(r.var_int().unwrap(), 19);
         assert_eq!(r.var_int().unwrap(), 19);

@@ -2646,7 +2646,7 @@ pub fn set_entity_sleeping(id: i32, entity_id: i32, bed: Option<[i32; 3]>) -> Ve
         .var_int(entity_id)
         .var_int(2)
         .var_int(6)
-        .var_int(21)
+        .var_int(20)
         .var_int(if bed.is_some() { 2 } else { 0 })
         .var_int(14)
         .var_int(11)
@@ -2736,8 +2736,8 @@ pub fn boat_data(
     w.var_int(8).var_int(1).var_int(hurt);
     w.var_int(9).var_int(1).var_int(hurt_dir);
     w.var_int(10).var_int(3).f32(damage);
-    w.var_int(11).var_int(10).bool(paddles.0);
-    w.var_int(12).var_int(10).bool(paddles.1);
+    w.var_int(11).var_int(8).bool(paddles.0);
+    w.var_int(12).var_int(8).bool(paddles.1);
     w.buf
 }
 
@@ -2792,7 +2792,7 @@ pub fn furnace_cart_fuel(id: i32, entity_id: i32, lit: bool) -> Vec<u8> {
         .var_int(entity_id)
         .var_int(1)
         .var_int(13)
-        .var_int(10)
+        .var_int(8)
         .bool(lit);
     w.buf
 }
@@ -2845,7 +2845,7 @@ mod tests {
         assert_eq!(r.var_int().unwrap(), 7);
         assert_eq!(r.var_int().unwrap(), 2);
         assert_eq!(r.var_int().unwrap(), 6);
-        assert_eq!(r.var_int().unwrap(), 21);
+        assert_eq!(r.var_int().unwrap(), 20);
         assert_eq!(r.var_int().unwrap(), 2);
         assert_eq!(r.var_int().unwrap(), 14);
         assert_eq!(r.var_int().unwrap(), 11);
@@ -2859,7 +2859,7 @@ mod tests {
         assert_eq!(r.var_int().unwrap(), 7);
         assert_eq!(r.var_int().unwrap(), 2);
         assert_eq!(r.var_int().unwrap(), 6);
-        assert_eq!(r.var_int().unwrap(), 21);
+        assert_eq!(r.var_int().unwrap(), 20);
         assert_eq!(r.var_int().unwrap(), 0);
         assert_eq!(r.var_int().unwrap(), 14);
         assert_eq!(r.var_int().unwrap(), 11);
