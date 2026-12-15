@@ -2180,10 +2180,34 @@ impl PlayPlan {
                     }
                 }
                 crate::mobs::Species::Cat => {
+                    root.insert("Tame".into(), Tag::Byte(i8::from(entry.mob.tamed)));
+                    root.insert("Sitting".into(), Tag::Byte(i8::from(entry.mob.sitting)));
                     root.insert(
-                        "CollarColor".into(),
-                        Tag::Int(i32::from(entry.mob.cat_collar)),
+                        "variant".into(),
+                        Tag::String(format!(
+                            "minecraft:{}",
+                            crate::mobs::cat_variant_name(entry.mob.cat_variant)
+                        )),
                     );
+                    root.insert(
+                        "sound_variant".into(),
+                        Tag::String(format!(
+                            "minecraft:{}",
+                            crate::mobs::cat_sound_variant_name(entry.mob.cat_sound_variant)
+                        )),
+                    );
+                    root.insert("CollarColor".into(), Tag::Byte(entry.mob.cat_collar as i8));
+                    if let Some(owner) = entry.mob.owner {
+                        root.insert(
+                            "Owner".into(),
+                            Tag::IntArray(
+                                (0..4)
+                                    .rev()
+                                    .map(|i| (owner >> (32 * i)) as u32 as i32)
+                                    .collect(),
+                            ),
+                        );
+                    }
                 }
                 crate::mobs::Species::CopperGolem => {
                     root.insert(
@@ -2210,6 +2234,40 @@ impl PlayPlan {
                 crate::mobs::Species::Wolf => {
                     root.insert("Tame".into(), Tag::Byte(i8::from(entry.mob.tamed)));
                     root.insert("Sitting".into(), Tag::Byte(i8::from(entry.mob.sitting)));
+                    root.insert(
+                        "variant".into(),
+                        Tag::String(format!(
+                            "minecraft:{}",
+                            crate::mobs::wolf_variant_name(entry.mob.wolf_variant)
+                        )),
+                    );
+                    root.insert(
+                        "sound_variant".into(),
+                        Tag::String(format!(
+                            "minecraft:{}",
+                            crate::mobs::wolf_sound_variant_name(entry.mob.wolf_sound_variant)
+                        )),
+                    );
+                    root.insert("CollarColor".into(), Tag::Byte(entry.mob.wolf_collar as i8));
+                    if let Some(owner) = entry.mob.owner {
+                        root.insert(
+                            "Owner".into(),
+                            Tag::IntArray(
+                                (0..4)
+                                    .rev()
+                                    .map(|i| (owner >> (32 * i)) as u32 as i32)
+                                    .collect(),
+                            ),
+                        );
+                    }
+                }
+                crate::mobs::Species::Parrot => {
+                    root.insert("Tame".into(), Tag::Byte(i8::from(entry.mob.tamed)));
+                    root.insert("Sitting".into(), Tag::Byte(i8::from(entry.mob.sitting)));
+                    root.insert(
+                        "Variant".into(),
+                        Tag::Int(i32::from(entry.mob.parrot_variant)),
+                    );
                     if let Some(owner) = entry.mob.owner {
                         root.insert(
                             "Owner".into(),
@@ -3767,6 +3825,10 @@ fn is_live_key(key: &str) -> bool {
             | "AttackTick"
             | "StunTick"
             | "RoarTick"
+            | "variant"
+            | "sound_variant"
+            | "Variant"
+            | "CollarColor"
     )
 }
 

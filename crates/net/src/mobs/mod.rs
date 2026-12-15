@@ -302,6 +302,318 @@ pub fn frog_variant_for_biome(cold: bool, warm: bool) -> u8 {
     }
 }
 
+/// `CatVariant` (реестр `minecraft:cat_variant`, алфавитные сетевые ID).
+pub const CAT_VARIANT_ALL_BLACK: u8 = 0;
+pub const CAT_VARIANT_BLACK: u8 = 1;
+pub const CAT_VARIANT_BRITISH_SHORTHAIR: u8 = 2;
+pub const CAT_VARIANT_CALICO: u8 = 3;
+pub const CAT_VARIANT_JELLIE: u8 = 4;
+pub const CAT_VARIANT_PERSIAN: u8 = 5;
+pub const CAT_VARIANT_RAGDOLL: u8 = 6;
+pub const CAT_VARIANT_RED: u8 = 7;
+pub const CAT_VARIANT_SIAMESE: u8 = 8;
+pub const CAT_VARIANT_TABBY: u8 = 9;
+pub const CAT_VARIANT_WHITE: u8 = 10;
+
+pub fn cat_variant_name(variant: u8) -> &'static str {
+    match variant {
+        CAT_VARIANT_ALL_BLACK => "all_black",
+        CAT_VARIANT_BLACK => "black",
+        CAT_VARIANT_BRITISH_SHORTHAIR => "british_shorthair",
+        CAT_VARIANT_CALICO => "calico",
+        CAT_VARIANT_JELLIE => "jellie",
+        CAT_VARIANT_PERSIAN => "persian",
+        CAT_VARIANT_RAGDOLL => "ragdoll",
+        CAT_VARIANT_RED => "red",
+        CAT_VARIANT_SIAMESE => "siamese",
+        CAT_VARIANT_TABBY => "tabby",
+        CAT_VARIANT_WHITE => "white",
+        _ => "tabby",
+    }
+}
+
+pub fn cat_variant_from_name(name: &str) -> Option<u8> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "all_black" => CAT_VARIANT_ALL_BLACK,
+        "black" => CAT_VARIANT_BLACK,
+        "british_shorthair" => CAT_VARIANT_BRITISH_SHORTHAIR,
+        "calico" => CAT_VARIANT_CALICO,
+        "jellie" => CAT_VARIANT_JELLIE,
+        "persian" => CAT_VARIANT_PERSIAN,
+        "ragdoll" => CAT_VARIANT_RAGDOLL,
+        "red" => CAT_VARIANT_RED,
+        "siamese" => CAT_VARIANT_SIAMESE,
+        "tabby" => CAT_VARIANT_TABBY,
+        "white" => CAT_VARIANT_WHITE,
+        _ => return None,
+    })
+}
+
+/// `Level.getMoonBrightness() >= 0.9`: только фаза полной луны (0).
+pub fn cat_moon_bright(day_time: i64) -> bool {
+    day_time.div_euclid(24000).rem_euclid(8) == 0
+}
+
+/// `Cat.selectVariantToSpawn`: `all_black` в структуре `#cats_spawn_as_black`
+/// (приоритет 1) или при яркой луне (приоритет 0, общий пул из 11 вариантов),
+/// иначе равновероятный выбор из 10 обычных вариантов.
+pub fn cat_variant_for_spawn(roll: u32, moon_bright: bool, black_structure: bool) -> u8 {
+    if black_structure {
+        return CAT_VARIANT_ALL_BLACK;
+    }
+    if moon_bright {
+        (roll % 11) as u8
+    } else {
+        1 + (roll % 10) as u8
+    }
+}
+
+/// `CatSoundVariant`: `classic`/`royal`.
+pub const CAT_SOUND_CLASSIC: u8 = 0;
+pub const CAT_SOUND_ROYAL: u8 = 1;
+
+pub fn cat_sound_variant_name(variant: u8) -> &'static str {
+    if variant == CAT_SOUND_ROYAL {
+        "royal"
+    } else {
+        "classic"
+    }
+}
+
+pub fn cat_sound_variant_from_name(name: &str) -> Option<u8> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "classic" => CAT_SOUND_CLASSIC,
+        "royal" => CAT_SOUND_ROYAL,
+        _ => return None,
+    })
+}
+
+pub fn cat_random_sound_variant(roll: u32) -> u8 {
+    (roll % 2) as u8
+}
+
+/// Имя звука кошки по `CatSoundVariant` и возрасту. У котят всегда
+/// `entity.baby_cat.*`, у взрослого royal — `entity.cat_royal.*`.
+pub fn cat_sound_name(sound_variant: u8, baby: bool, kind: &str) -> String {
+    if baby {
+        format!("minecraft:entity.baby_cat.{kind}")
+    } else if sound_variant == CAT_SOUND_ROYAL {
+        format!("minecraft:entity.cat_royal.{kind}")
+    } else {
+        format!("minecraft:entity.cat.{kind}")
+    }
+}
+
+/// `Cat.getAmbientSound`: ручная — `stray_ambient`; приручённая в любви —
+/// `purr`, иначе 1/4 `purreow`, остальное `ambient`.
+pub fn cat_ambient_kind(tamed: bool, in_love: bool, roll: u32) -> &'static str {
+    if !tamed {
+        "stray_ambient"
+    } else if in_love {
+        "purr"
+    } else if roll.is_multiple_of(4) {
+        "purreow"
+    } else {
+        "ambient"
+    }
+}
+
+/// `WolfVariant` (реестр `minecraft:wolf_variant`, алфавитные сетевые ID).
+pub const WOLF_VARIANT_ASHEN: u8 = 0;
+pub const WOLF_VARIANT_BLACK: u8 = 1;
+pub const WOLF_VARIANT_CHESTNUT: u8 = 2;
+pub const WOLF_VARIANT_PALE: u8 = 3;
+pub const WOLF_VARIANT_RUSTY: u8 = 4;
+pub const WOLF_VARIANT_SNOWY: u8 = 5;
+pub const WOLF_VARIANT_SPOTTED: u8 = 6;
+pub const WOLF_VARIANT_STRIPED: u8 = 7;
+pub const WOLF_VARIANT_WOODS: u8 = 8;
+
+pub fn wolf_variant_name(variant: u8) -> &'static str {
+    match variant {
+        WOLF_VARIANT_ASHEN => "ashen",
+        WOLF_VARIANT_BLACK => "black",
+        WOLF_VARIANT_CHESTNUT => "chestnut",
+        WOLF_VARIANT_PALE => "pale",
+        WOLF_VARIANT_RUSTY => "rusty",
+        WOLF_VARIANT_SNOWY => "snowy",
+        WOLF_VARIANT_SPOTTED => "spotted",
+        WOLF_VARIANT_STRIPED => "striped",
+        WOLF_VARIANT_WOODS => "woods",
+        _ => "pale",
+    }
+}
+
+pub fn wolf_variant_from_name(name: &str) -> Option<u8> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "ashen" => WOLF_VARIANT_ASHEN,
+        "black" => WOLF_VARIANT_BLACK,
+        "chestnut" => WOLF_VARIANT_CHESTNUT,
+        "pale" => WOLF_VARIANT_PALE,
+        "rusty" => WOLF_VARIANT_RUSTY,
+        "snowy" => WOLF_VARIANT_SNOWY,
+        "spotted" => WOLF_VARIANT_SPOTTED,
+        "striped" => WOLF_VARIANT_STRIPED,
+        "woods" => WOLF_VARIANT_WOODS,
+        _ => return None,
+    })
+}
+
+/// `Wolf.selectVariantToSpawn`: биомные теги с приоритетом 1, иначе `pale`.
+pub fn wolf_variant_for_spawn(
+    biome: Option<&str>,
+    is_jungle: bool,
+    is_savanna: bool,
+    is_badlands: bool,
+) -> u8 {
+    let biome = biome.map(|b| b.strip_prefix("minecraft:").unwrap_or(b));
+    match biome {
+        Some("snowy_taiga") => WOLF_VARIANT_ASHEN,
+        Some("old_growth_pine_taiga") => WOLF_VARIANT_BLACK,
+        Some("old_growth_spruce_taiga") => WOLF_VARIANT_CHESTNUT,
+        Some("grove") => WOLF_VARIANT_SNOWY,
+        Some("forest") => WOLF_VARIANT_WOODS,
+        _ if is_jungle => WOLF_VARIANT_RUSTY,
+        _ if is_savanna => WOLF_VARIANT_SPOTTED,
+        _ if is_badlands => WOLF_VARIANT_STRIPED,
+        _ => WOLF_VARIANT_PALE,
+    }
+}
+
+/// `WolfSoundVariant`: сетевые ID в алфавитном порядке реестра.
+pub const WOLF_SOUND_ANGRY: u8 = 0;
+pub const WOLF_SOUND_BIG: u8 = 1;
+pub const WOLF_SOUND_CLASSIC: u8 = 2;
+pub const WOLF_SOUND_CUTE: u8 = 3;
+pub const WOLF_SOUND_GRUMPY: u8 = 4;
+pub const WOLF_SOUND_PUGLIN: u8 = 5;
+pub const WOLF_SOUND_SAD: u8 = 6;
+
+pub fn wolf_sound_variant_name(variant: u8) -> &'static str {
+    match variant {
+        WOLF_SOUND_ANGRY => "angry",
+        WOLF_SOUND_BIG => "big",
+        WOLF_SOUND_CLASSIC => "classic",
+        WOLF_SOUND_CUTE => "cute",
+        WOLF_SOUND_GRUMPY => "grumpy",
+        WOLF_SOUND_PUGLIN => "puglin",
+        WOLF_SOUND_SAD => "sad",
+        _ => "classic",
+    }
+}
+
+pub fn wolf_sound_variant_from_name(name: &str) -> Option<u8> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "angry" => WOLF_SOUND_ANGRY,
+        "big" => WOLF_SOUND_BIG,
+        "classic" => WOLF_SOUND_CLASSIC,
+        "cute" => WOLF_SOUND_CUTE,
+        "grumpy" => WOLF_SOUND_GRUMPY,
+        "puglin" => WOLF_SOUND_PUGLIN,
+        "sad" => WOLF_SOUND_SAD,
+        _ => return None,
+    })
+}
+
+pub fn wolf_random_sound_variant(roll: u32) -> u8 {
+    (roll % 7) as u8
+}
+
+/// Имя звука волка: у котят `entity.baby_wolf.*`, у взрослых `step` всегда
+/// общий `entity.wolf.step`, остальные — по `WolfSoundVariant`.
+pub fn wolf_sound_name(sound_variant: u8, baby: bool, kind: &str) -> String {
+    if baby {
+        return format!("minecraft:entity.baby_wolf.{kind}");
+    }
+    if kind == "step" {
+        return "minecraft:entity.wolf.step".to_owned();
+    }
+    let variant = if sound_variant <= WOLF_SOUND_SAD {
+        sound_variant
+    } else {
+        WOLF_SOUND_CLASSIC
+    };
+    if variant == WOLF_SOUND_CLASSIC {
+        format!("minecraft:entity.wolf.{kind}")
+    } else {
+        format!(
+            "minecraft:entity.wolf_{}.{kind}",
+            wolf_sound_variant_name(variant)
+        )
+    }
+}
+
+/// `Parrot.Variant`: `red_blue`, `blue`, `green`, `yellow_blue`, `gray`.
+pub const PARROT_VARIANT_RED_BLUE: u8 = 0;
+pub const PARROT_VARIANT_BLUE: u8 = 1;
+pub const PARROT_VARIANT_GREEN: u8 = 2;
+pub const PARROT_VARIANT_YELLOW_BLUE: u8 = 3;
+pub const PARROT_VARIANT_GRAY: u8 = 4;
+
+pub fn parrot_variant_name(variant: u8) -> &'static str {
+    match variant {
+        PARROT_VARIANT_RED_BLUE => "red_blue",
+        PARROT_VARIANT_BLUE => "blue",
+        PARROT_VARIANT_GREEN => "green",
+        PARROT_VARIANT_YELLOW_BLUE => "yellow_blue",
+        PARROT_VARIANT_GRAY => "gray",
+        _ => "red_blue",
+    }
+}
+
+pub fn parrot_variant_from_name(name: &str) -> Option<u8> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "red_blue" => PARROT_VARIANT_RED_BLUE,
+        "blue" => PARROT_VARIANT_BLUE,
+        "green" => PARROT_VARIANT_GREEN,
+        "yellow_blue" => PARROT_VARIANT_YELLOW_BLUE,
+        "gray" => PARROT_VARIANT_GRAY,
+        _ => return None,
+    })
+}
+
+/// `Parrot.Variant.byId`: отрицательные → `red_blue`, больше 4 → `gray`.
+pub fn parrot_variant_by_id(id: i32) -> u8 {
+    if id < 0 {
+        PARROT_VARIANT_RED_BLUE
+    } else if id > 4 {
+        PARROT_VARIANT_GRAY
+    } else {
+        id as u8
+    }
+}
+
+pub fn parrot_random_variant(roll: u32) -> u8 {
+    (roll % 5) as u8
+}
+
+/// `Animal.getMixedColor` для ошейников: рецепт двух красителей, иначе
+/// 50/50 один из родителей. `roll` — `nextInt(2)` для случая без рецепта.
+pub fn breed_collar_color(first: u8, second: u8, roll: u32) -> u8 {
+    let pair = if first <= second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let mixed = match pair {
+        (0, 7) => Some(8),    // white + gray -> light_gray
+        (0, 11) => Some(3),   // white + blue -> light_blue
+        (0, 13) => Some(5),   // white + green -> lime
+        (0, 14) => Some(6),   // white + red -> pink
+        (0, 15) => Some(7),   // white + black -> gray
+        (4, 14) => Some(1),   // yellow + red -> orange
+        (6, 10) => Some(2),   // pink + purple -> magenta
+        (11, 13) => Some(9),  // blue + green -> cyan
+        (11, 14) => Some(10), // blue + red -> purple
+        _ => None,
+    };
+    mixed.unwrap_or(if roll.is_multiple_of(2) {
+        first
+    } else {
+        second
+    })
+}
+
 /// `FrogspawnBlock.DEFAULT_MIN/MAX_HATCH_TICK_DELAY`.
 pub const FROGSPAWN_MIN_HATCH: u64 = 3600;
 pub const FROGSPAWN_MAX_HATCH: u64 = 12000;
@@ -2814,8 +3126,16 @@ pub struct Mob {
     pub horse_jump: f64,
     /// `AbstractHorse`: седло (`EquipmentSlot.SADDLE`) и броня (`BODY`).
     pub horse_saddle: bool,
-    /// `Cat.DATA_COLLAR_COLOR` (DyeColor id).
+    /// `Cat`: вариант (`cat_variant`), звуковой вариант и ошейник.
+    pub cat_variant: u8,
+    pub cat_sound_variant: u8,
     pub cat_collar: u8,
+    /// `Wolf`: вариант (`wolf_variant`), звуковой вариант и ошейник.
+    pub wolf_variant: u8,
+    pub wolf_sound_variant: u8,
+    pub wolf_collar: u8,
+    /// `Parrot.Variant` (0..=4).
+    pub parrot_variant: u8,
     /// `Fox.SleepGoal` countdown.
     pub fox_sleep_countdown: i32,
     /// `Fox.ticksSinceEaten`: еда в пасти съедается на 560/600 тиках.
@@ -3171,7 +3491,13 @@ impl Mob {
             horse_speed,
             horse_jump,
             horse_saddle: false,
+            cat_variant: CAT_VARIANT_BLACK,
+            cat_sound_variant: CAT_SOUND_CLASSIC,
             cat_collar: 14,
+            wolf_variant: WOLF_VARIANT_PALE,
+            wolf_sound_variant: WOLF_SOUND_CLASSIC,
+            wolf_collar: 14,
+            parrot_variant: PARROT_VARIANT_RED_BLUE,
             fox_sleep_countdown: rand::random::<u32>() as i32 % 140,
             fox_ticks_since_eaten: 0,
             more_carrot_ticks: 0,
@@ -3632,6 +3958,20 @@ impl Mob {
 
     /// Звук `kind` (`hurt`, `death`): у маленького слизня — `<kind>_small`.
     pub fn sound(&self, kind: &str) -> String {
+        // `Cat`: звуковой вариант (`classic`/`royal`), у котят `baby_cat`.
+        // `Cat.getAmbientSound` выбирает purr/purreow/ambient/stray_ambient.
+        if self.species == Species::Cat {
+            let kind = if kind == "ambient" {
+                cat_ambient_kind(self.tamed, self.love > 0, rand::random::<u32>())
+            } else {
+                kind
+            };
+            return cat_sound_name(self.cat_sound_variant, self.is_baby(), kind);
+        }
+        // `Wolf`: звуковой вариант; у котят `baby_wolf`, взрослый шаг общий.
+        if self.species == Species::Wolf {
+            return wolf_sound_name(self.wolf_sound_variant, self.is_baby(), kind);
+        }
         // `Panda.getAmbientSound`: у aggressive/worried свои ambient-звуки.
         if self.species == Species::Panda && kind == "ambient" {
             return match self.panda_main_gene {
@@ -7178,6 +7518,164 @@ mod tests {
         }
         assert!(roared, "рёв должен сработать на 10-м тике RoarTick");
         assert_eq!(m.ravager_roar_tick, 10);
+    }
+
+    #[test]
+    fn pet_variants_sounds_and_spawn_match_vanilla() {
+        for name in [
+            "all_black",
+            "black",
+            "british_shorthair",
+            "calico",
+            "jellie",
+            "persian",
+            "ragdoll",
+            "red",
+            "siamese",
+            "tabby",
+            "white",
+        ] {
+            let id = cat_variant_from_name(name).unwrap();
+            assert_eq!(cat_variant_name(id), name);
+            assert_eq!(
+                cat_variant_from_name(&format!("minecraft:{name}")),
+                Some(id)
+            );
+        }
+        assert_eq!(cat_variant_from_name("nope"), None);
+        assert_eq!(cat_variant_for_spawn(0, false, true), CAT_VARIANT_ALL_BLACK);
+        assert_eq!(cat_variant_for_spawn(0, false, false), CAT_VARIANT_BLACK);
+        assert_eq!(cat_variant_for_spawn(9, false, false), CAT_VARIANT_WHITE);
+        assert_eq!(cat_variant_for_spawn(10, false, false), CAT_VARIANT_BLACK);
+        assert_eq!(cat_variant_for_spawn(10, true, false), CAT_VARIANT_WHITE);
+        assert!(cat_moon_bright(0));
+        assert!(!cat_moon_bright(24000));
+        assert!(cat_moon_bright(24000 * 8));
+        assert_eq!(cat_sound_variant_from_name("royal"), Some(CAT_SOUND_ROYAL));
+        assert_eq!(
+            cat_sound_variant_from_name("classic"),
+            Some(CAT_SOUND_CLASSIC)
+        );
+        assert_eq!(cat_sound_variant_from_name("other"), None);
+        assert_eq!(
+            cat_sound_name(CAT_SOUND_CLASSIC, false, "hurt"),
+            "minecraft:entity.cat.hurt"
+        );
+        assert_eq!(
+            cat_sound_name(CAT_SOUND_ROYAL, false, "hurt"),
+            "minecraft:entity.cat_royal.hurt"
+        );
+        assert_eq!(
+            cat_sound_name(CAT_SOUND_ROYAL, true, "hurt"),
+            "minecraft:entity.baby_cat.hurt"
+        );
+        assert_eq!(cat_ambient_kind(false, false, 0), "stray_ambient");
+        assert_eq!(cat_ambient_kind(true, true, 1), "purr");
+        assert_eq!(cat_ambient_kind(true, false, 0), "purreow");
+        assert_eq!(cat_ambient_kind(true, false, 1), "ambient");
+
+        for name in [
+            "ashen", "black", "chestnut", "pale", "rusty", "snowy", "spotted", "striped", "woods",
+        ] {
+            let id = wolf_variant_from_name(name).unwrap();
+            assert_eq!(wolf_variant_name(id), name);
+            assert_eq!(
+                wolf_variant_from_name(&format!("minecraft:{name}")),
+                Some(id)
+            );
+        }
+        assert_eq!(wolf_variant_from_name("nope"), None);
+        assert_eq!(
+            wolf_variant_for_spawn(Some("minecraft:snowy_taiga"), false, false, false),
+            WOLF_VARIANT_ASHEN
+        );
+        assert_eq!(
+            wolf_variant_for_spawn(Some("old_growth_pine_taiga"), false, false, false),
+            WOLF_VARIANT_BLACK
+        );
+        assert_eq!(
+            wolf_variant_for_spawn(Some("old_growth_spruce_taiga"), false, false, false),
+            WOLF_VARIANT_CHESTNUT
+        );
+        assert_eq!(
+            wolf_variant_for_spawn(Some("grove"), false, false, false),
+            WOLF_VARIANT_SNOWY
+        );
+        assert_eq!(
+            wolf_variant_for_spawn(Some("forest"), false, false, false),
+            WOLF_VARIANT_WOODS
+        );
+        assert_eq!(
+            wolf_variant_for_spawn(Some("plains"), true, false, false),
+            WOLF_VARIANT_RUSTY
+        );
+        assert_eq!(
+            wolf_variant_for_spawn(None, false, true, false),
+            WOLF_VARIANT_SPOTTED
+        );
+        assert_eq!(
+            wolf_variant_for_spawn(None, false, false, true),
+            WOLF_VARIANT_STRIPED
+        );
+        assert_eq!(
+            wolf_variant_for_spawn(Some("minecraft:plains"), false, false, false),
+            WOLF_VARIANT_PALE
+        );
+        for name in ["angry", "big", "classic", "cute", "grumpy", "puglin", "sad"] {
+            let id = wolf_sound_variant_from_name(name).unwrap();
+            assert_eq!(wolf_sound_variant_name(id), name);
+            assert_eq!(
+                wolf_sound_variant_from_name(&format!("minecraft:{name}")),
+                Some(id)
+            );
+        }
+        assert_eq!(wolf_sound_variant_from_name("nope"), None);
+        assert_eq!(wolf_random_sound_variant(9), 2);
+        assert_eq!(
+            wolf_sound_name(WOLF_SOUND_CLASSIC, false, "ambient"),
+            "minecraft:entity.wolf.ambient"
+        );
+        assert_eq!(
+            wolf_sound_name(WOLF_SOUND_PUGLIN, false, "ambient"),
+            "minecraft:entity.wolf_puglin.ambient"
+        );
+        assert_eq!(
+            wolf_sound_name(WOLF_SOUND_PUGLIN, false, "step"),
+            "minecraft:entity.wolf.step"
+        );
+        assert_eq!(
+            wolf_sound_name(WOLF_SOUND_PUGLIN, true, "step"),
+            "minecraft:entity.baby_wolf.step"
+        );
+        assert_eq!(
+            wolf_sound_name(99, false, "hurt"),
+            "minecraft:entity.wolf.hurt"
+        );
+
+        assert_eq!(
+            parrot_variant_from_name("minecraft:yellow_blue"),
+            Some(PARROT_VARIANT_YELLOW_BLUE)
+        );
+        for (id, name) in [
+            (0, "red_blue"),
+            (1, "blue"),
+            (2, "green"),
+            (3, "yellow_blue"),
+            (4, "gray"),
+        ] {
+            assert_eq!(parrot_variant_name(id), name);
+        }
+        assert_eq!(parrot_variant_from_name("nope"), None);
+        assert_eq!(parrot_variant_by_id(-1), PARROT_VARIANT_RED_BLUE);
+        assert_eq!(parrot_variant_by_id(9), PARROT_VARIANT_GRAY);
+        assert_eq!(parrot_random_variant(6), 1);
+
+        assert_eq!(breed_collar_color(14, 11, 0), 10); // red + blue -> purple
+        assert_eq!(breed_collar_color(0, 15, 0), 7); // white + black -> gray
+        assert_eq!(breed_collar_color(0, 13, 0), 5); // white + green -> lime
+        assert_eq!(breed_collar_color(4, 14, 0), 1); // yellow + red -> orange
+        assert_eq!(breed_collar_color(3, 5, 0), 3); // нет рецепта -> 50/50
+        assert_eq!(breed_collar_color(3, 5, 1), 5);
     }
 
     #[test]

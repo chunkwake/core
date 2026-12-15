@@ -292,8 +292,18 @@ struct MobMeta {
     /// `Llama.DATA_STRENGTH_ID` (20) и `DATA_VARIANT_ID` (21).
     llama_strength: u8,
     llama_variant: u8,
-    /// `Cat.DATA_COLLAR_COLOR` (23).
+    /// `Cat.DATA_VARIANT_ID` (20), `DATA_COLLAR_COLOR` (23),
+    /// `DATA_SOUND_VARIANT_ID` (24).
+    cat_variant: u8,
+    cat_sound_variant: u8,
     cat_collar: u8,
+    /// `Wolf.DATA_COLLAR_COLOR` (21), `DATA_VARIANT_ID` (23),
+    /// `DATA_SOUND_VARIANT_ID` (24).
+    wolf_collar: u8,
+    wolf_variant: u8,
+    wolf_sound_variant: u8,
+    /// `Parrot.DATA_VARIANT_ID` (20, INT).
+    parrot_variant: u8,
 }
 
 impl Default for MobMeta {
@@ -363,7 +373,13 @@ impl Default for MobMeta {
             horse_variant: 0,
             llama_strength: 0,
             llama_variant: 0,
+            cat_variant: crate::mobs::CAT_VARIANT_BLACK,
+            cat_sound_variant: crate::mobs::CAT_SOUND_CLASSIC,
             cat_collar: 14,
+            wolf_collar: 14,
+            wolf_variant: crate::mobs::WOLF_VARIANT_PALE,
+            wolf_sound_variant: crate::mobs::WOLF_SOUND_CLASSIC,
+            parrot_variant: crate::mobs::PARROT_VARIANT_RED_BLUE,
         }
     }
 }
@@ -437,7 +453,13 @@ impl MobMeta {
             horse_variant: i32::from(m.horse_variant) | (i32::from(m.horse_markings) << 8),
             llama_strength: m.llama_strength,
             llama_variant: m.llama_variant,
+            cat_variant: m.cat_variant,
+            cat_sound_variant: m.cat_sound_variant,
             cat_collar: m.cat_collar,
+            wolf_collar: m.wolf_collar,
+            wolf_variant: m.wolf_variant,
+            wolf_sound_variant: m.wolf_sound_variant,
+            parrot_variant: m.parrot_variant,
         }
     }
 
@@ -525,12 +547,40 @@ impl MobMeta {
                 out.push((17, Meta::Int(self.guardian_target)));
             }
             // `TamableAnimal.DATA_FLAGS_ID`: 18, бит 1 — сидит, бит 4 — приручён.
-            Species::Wolf | Species::Cat | Species::Parrot => {
+            Species::Cat => {
                 if old.is_none_or(|m| m.tame_flags != self.tame_flags) {
                     out.push((18, Meta::Byte(self.tame_flags)));
                 }
-                if species == Species::Cat && old.is_none_or(|m| m.cat_collar != self.cat_collar) {
+                if old.is_none_or(|m| m.cat_variant != self.cat_variant) {
+                    out.push((20, Meta::CatVariant(self.cat_variant)));
+                }
+                if old.is_none_or(|m| m.cat_collar != self.cat_collar) {
                     out.push((23, Meta::Int(i32::from(self.cat_collar))));
+                }
+                if old.is_none_or(|m| m.cat_sound_variant != self.cat_sound_variant) {
+                    out.push((24, Meta::CatSoundVariant(self.cat_sound_variant)));
+                }
+            }
+            Species::Wolf => {
+                if old.is_none_or(|m| m.tame_flags != self.tame_flags) {
+                    out.push((18, Meta::Byte(self.tame_flags)));
+                }
+                if old.is_none_or(|m| m.wolf_collar != self.wolf_collar) {
+                    out.push((21, Meta::Int(i32::from(self.wolf_collar))));
+                }
+                if old.is_none_or(|m| m.wolf_variant != self.wolf_variant) {
+                    out.push((23, Meta::WolfVariant(self.wolf_variant)));
+                }
+                if old.is_none_or(|m| m.wolf_sound_variant != self.wolf_sound_variant) {
+                    out.push((24, Meta::WolfSoundVariant(self.wolf_sound_variant)));
+                }
+            }
+            Species::Parrot => {
+                if old.is_none_or(|m| m.tame_flags != self.tame_flags) {
+                    out.push((18, Meta::Byte(self.tame_flags)));
+                }
+                if old.is_none_or(|m| m.parrot_variant != self.parrot_variant) {
+                    out.push((20, Meta::Int(i32::from(self.parrot_variant))));
                 }
             }
             // `Enderman.DATA_CARRY_STATE`: 16 после полей `Mob`.
@@ -1503,6 +1553,54 @@ impl PlayPlan {
                 rand::random::<u8>() % 16,
                 rand::random::<u8>() % 16,
             );
+        }
+        // `Cat.finalizeSpawn`: вариант по структуре/луне и случайный
+        // звуковой вариант (`classic`/`royal`).
+        if finalize && species == Species::Cat {
+            let at = [
+                pos[0].floor() as i32,
+                pos[1].floor() as i32,
+                pos[2].floor() as i32,
+            ];
+            let black_structure = self.structures_full_at_fn().is_some_and(|full| {
+                full(at)
+                    .iter()
+                    .any(|name| name == "minecraft:swamp_hut" || name == "swamp_hut")
+            });
+            m.cat_variant = mb::cat_variant_for_spawn(
+                rand::random(),
+                mb::cat_moon_bright(self.day_time.load(Ordering::Relaxed)),
+                black_structure,
+            );
+            m.cat_sound_variant = mb::cat_random_sound_variant(rand::random());
+        }
+        // `Wolf.finalizeSpawn`: вариант по биому и случайный звуковой вариант.
+        if finalize && species == Species::Wolf {
+            let at = [
+                pos[0].floor() as i32,
+                pos[1].floor() as i32,
+                pos[2].floor() as i32,
+            ];
+            let biome = self.biome_name_at(at);
+            let tag = |name: &str| {
+                biome.as_ref().is_some_and(|b| {
+                    self.survival
+                        .biome_tags
+                        .get(name)
+                        .is_some_and(|set| set.contains(b))
+                })
+            };
+            m.wolf_variant = mb::wolf_variant_for_spawn(
+                biome.as_deref(),
+                tag("minecraft:is_jungle"),
+                tag("minecraft:is_savanna"),
+                tag("minecraft:is_badlands"),
+            );
+            m.wolf_sound_variant = mb::wolf_random_sound_variant(rand::random());
+        }
+        // `Parrot.finalizeSpawn`: случайный цвет 0..=4.
+        if finalize && species == Species::Parrot {
+            m.parrot_variant = mb::parrot_random_variant(rand::random());
         }
         // `Zombie.finalizeSpawn`: шанс ломать двери `specialMultiplier × 0.1`.
         if finalize
@@ -3940,8 +4038,9 @@ impl PlayPlan {
                                 e.ambient -= 1;
                                 if e.ambient <= 0 {
                                     e.ambient = 80 + rand::random::<i32>().rem_euclid(120);
+                                    let ambient = m.sound("ambient");
                                     sounds.push((
-                                        format!("{}.ambient", species.sound()),
+                                        ambient,
                                         m.pos,
                                         species.volume(),
                                         m.is_baby(),
@@ -6260,12 +6359,48 @@ impl PlayPlan {
         if let Some(Tag::Byte(sitting)) = nbt.get("Sitting") {
             m.sitting = *sitting != 0;
         }
-        if m.species == Species::Cat
-            && let Some(collar) = nbt
+        if m.species == Species::Cat {
+            if let Some(Tag::String(variant)) = nbt.get("variant")
+                && let Some(id) = mb::cat_variant_from_name(variant)
+            {
+                m.cat_variant = id;
+            }
+            if let Some(Tag::String(variant)) = nbt.get("sound_variant")
+                && let Some(id) = mb::cat_sound_variant_from_name(variant)
+            {
+                m.cat_sound_variant = id;
+            }
+            if let Some(collar) = nbt
                 .get("CollarColor")
                 .and_then(crate::play::commands::snbt::number)
+            {
+                m.cat_collar = collar.clamp(0.0, 15.0) as u8;
+            }
+        }
+        if m.species == Species::Wolf {
+            if let Some(Tag::String(variant)) = nbt.get("variant")
+                && let Some(id) = mb::wolf_variant_from_name(variant)
+            {
+                m.wolf_variant = id;
+            }
+            if let Some(Tag::String(variant)) = nbt.get("sound_variant")
+                && let Some(id) = mb::wolf_sound_variant_from_name(variant)
+            {
+                m.wolf_sound_variant = id;
+            }
+            if let Some(collar) = nbt
+                .get("CollarColor")
+                .and_then(crate::play::commands::snbt::number)
+            {
+                m.wolf_collar = collar.clamp(0.0, 15.0) as u8;
+            }
+        }
+        if m.species == Species::Parrot
+            && let Some(variant) = nbt
+                .get("Variant")
+                .and_then(crate::play::commands::snbt::number)
         {
-            m.cat_collar = collar.clamp(0.0, 15.0) as u8;
+            m.parrot_variant = mb::parrot_variant_by_id(variant as i32);
         }
         if matches!(
             m.species,
@@ -7948,6 +8083,14 @@ impl PlayPlan {
             .is_some_and(|tag| tag.contains(name))
     }
 
+    /// `ItemTags.WOLF_COLLAR_DYES`: краситель ошейника волка.
+    fn wolf_collar_dye(&self, name: &str) -> bool {
+        self.survival
+            .item_tags
+            .get("minecraft:wolf_collar_dyes")
+            .is_some_and(|tag| tag.contains(name))
+    }
+
     /// `SuspiciousEffectHolder`: цветок → эффект подозрительного супа.
     fn suspicious_stew_effect(&self, item: &str) -> Option<(i32, i32)> {
         let (effect, duration) = match item {
@@ -8117,7 +8260,7 @@ impl PlayPlan {
             Admire([f64; 3]),
             Tame(bool, Species),
             Sit,
-            FeedCat([f64; 3]),
+            FeedCat(String, [f64; 3]),
             FeedWolf([f64; 3]),
             FishBucket(&'static str, &'static str, [f64; 3]),
             EquipBody,
@@ -8442,6 +8585,28 @@ impl PlayPlan {
                 let unit = (max as f32 * 0.125) as i32;
                 armor.damage = (armor.damage - unit).max(0);
                 Act::RepairBody(m.pos)
+            } else if m.species == Species::Wolf
+                && m.tamed
+                && m.owner == Some(uuid.as_u128())
+                && self.wolf_collar_dye(&name)
+            {
+                // `Wolf.mobInteract`: краситель меняет ошейник владельца.
+                let color = name
+                    .strip_prefix("minecraft:")
+                    .and_then(|n| n.strip_suffix("_dye"))
+                    .and_then(|c| {
+                        chunkwake_protocol::components::DYE_COLORS
+                            .iter()
+                            .position(|d| *d == c)
+                    })
+                    .map(|c| c as u8);
+                let color = color?;
+                if color == m.wolf_collar {
+                    return None;
+                }
+                m.wolf_collar = color;
+                m.persistent = true;
+                Act::Dye(m.pos)
             } else if m.species == Species::Wolf && !m.is_baby() && name == "minecraft:bone" {
                 // `Wolf.mobInteract` → `tryToTame`: кость тратится всегда,
                 // приручение - с шансом 1/3.
@@ -8487,7 +8652,8 @@ impl PlayPlan {
                     }
                     if m.health < m.max_health() {
                         m.health = (m.health + 1.0).min(m.max_health());
-                        Act::FeedCat(m.pos)
+                        let eat = m.sound("eat");
+                        Act::FeedCat(eat, m.pos)
                     } else {
                         m.sitting = !m.sitting;
                         Act::Sit
@@ -9000,18 +9166,11 @@ impl PlayPlan {
             Act::Sit => {
                 self.refresh_mob_meta(target);
             }
-            Act::FeedCat(pos) => {
+            Act::FeedCat(sound, pos) => {
                 if !creative {
                     inv.consume_at(slot);
                 }
-                self.play_sound(
-                    None,
-                    "minecraft:entity.cat.eat",
-                    crate::sounds::NEUTRAL,
-                    pos,
-                    1.0,
-                    1.0,
-                );
+                self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
                 self.refresh_mob_meta(target);
             }
             Act::FeedWolf(pos) => {
@@ -10632,6 +10791,48 @@ impl PlayPlan {
             } else {
                 None
             };
+            // `Cat`/`Wolf`/`Parrot.getBreedOffspring`: вариант от случайного
+            // родителя; у кошки/волка ещё смешивается цвет ошейника и
+            // наследуется владелец.
+            let cat_genes = if species == Species::Cat {
+                let mobs = self.sim().mobs.lock().unwrap();
+                let get = |id: i32| {
+                    mobs.get(&id).map(|e| {
+                        (
+                            e.mob.cat_variant,
+                            e.mob.cat_collar,
+                            e.mob.tamed,
+                            e.mob.owner,
+                        )
+                    })
+                };
+                Some((get(mother), get(father)))
+            } else {
+                None
+            };
+            let wolf_genes = if species == Species::Wolf {
+                let mobs = self.sim().mobs.lock().unwrap();
+                let get = |id: i32| {
+                    mobs.get(&id).map(|e| {
+                        (
+                            e.mob.wolf_variant,
+                            e.mob.wolf_collar,
+                            e.mob.tamed,
+                            e.mob.owner,
+                        )
+                    })
+                };
+                Some((get(mother), get(father)))
+            } else {
+                None
+            };
+            let parrot_genes = if species == Species::Parrot {
+                let mobs = self.sim().mobs.lock().unwrap();
+                let get = |id: i32| mobs.get(&id).map(|e| e.mob.parrot_variant);
+                Some((get(mother), get(father)))
+            } else {
+                None
+            };
             let Some(child) = self.spawn_mob(species, pos, 0.0, true, Some("BREEDING")) else {
                 continue;
             };
@@ -10654,6 +10855,34 @@ impl PlayPlan {
             }
             if horse_born {
                 self.refresh_mob(child);
+            }
+            if let Some((Some(m), Some(f))) = cat_genes {
+                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
+                    e.mob.cat_variant = if rand::random::<bool>() { m.0 } else { f.0 };
+                    if m.2 || f.2 {
+                        e.mob.tamed = true;
+                        e.mob.owner = m.3.or(f.3);
+                        e.mob.cat_collar = mb::breed_collar_color(m.1, f.1, rand::random());
+                    }
+                }
+                self.refresh_mob_meta(child);
+            }
+            if let Some((Some(m), Some(f))) = wolf_genes {
+                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
+                    e.mob.wolf_variant = if rand::random::<bool>() { m.0 } else { f.0 };
+                    if m.2 || f.2 {
+                        e.mob.tamed = true;
+                        e.mob.owner = m.3.or(f.3);
+                        e.mob.wolf_collar = mb::breed_collar_color(m.1, f.1, rand::random());
+                    }
+                }
+                self.refresh_mob_meta(child);
+            }
+            if let Some((Some(m), Some(f))) = parrot_genes {
+                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
+                    e.mob.parrot_variant = if rand::random::<bool>() { m } else { f };
+                }
+                self.refresh_mob_meta(child);
             }
             if let Some((Some(m), Some(f))) = panda_genes
                 && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child)
@@ -11105,7 +11334,39 @@ pub(super) fn mob_to_nbt_with_blocks(
             c.insert("Tame".into(), Tag::Byte(i8::from(m.tamed)));
             c.insert("Sitting".into(), Tag::Byte(i8::from(m.sitting)));
             if m.species == Species::Cat {
-                c.insert("CollarColor".into(), Tag::Int(i32::from(m.cat_collar)));
+                c.insert(
+                    "variant".into(),
+                    Tag::String(format!(
+                        "minecraft:{}",
+                        crate::mobs::cat_variant_name(m.cat_variant)
+                    )),
+                );
+                c.insert(
+                    "sound_variant".into(),
+                    Tag::String(format!(
+                        "minecraft:{}",
+                        crate::mobs::cat_sound_variant_name(m.cat_sound_variant)
+                    )),
+                );
+                c.insert("CollarColor".into(), Tag::Byte(m.cat_collar as i8));
+            } else if m.species == Species::Wolf {
+                c.insert(
+                    "variant".into(),
+                    Tag::String(format!(
+                        "minecraft:{}",
+                        crate::mobs::wolf_variant_name(m.wolf_variant)
+                    )),
+                );
+                c.insert(
+                    "sound_variant".into(),
+                    Tag::String(format!(
+                        "minecraft:{}",
+                        crate::mobs::wolf_sound_variant_name(m.wolf_sound_variant)
+                    )),
+                );
+                c.insert("CollarColor".into(), Tag::Byte(m.wolf_collar as i8));
+            } else {
+                c.insert("Variant".into(), Tag::Int(i32::from(m.parrot_variant)));
             }
             if let Some(owner) = m.owner {
                 c.insert(
@@ -11705,12 +11966,48 @@ pub(super) fn mob_from_nbt_with_blocks(
     ) {
         m.tamed = byte("Tame").is_some_and(|b| b != 0);
         m.sitting = byte("Sitting").is_some_and(|b| b != 0);
-        if species == Species::Cat
-            && let Some(collar) = c
+        if species == Species::Cat {
+            if let Some(Tag::String(variant)) = c.get("variant")
+                && let Some(id) = crate::mobs::cat_variant_from_name(variant)
+            {
+                m.cat_variant = id;
+            }
+            if let Some(Tag::String(variant)) = c.get("sound_variant")
+                && let Some(id) = crate::mobs::cat_sound_variant_from_name(variant)
+            {
+                m.cat_sound_variant = id;
+            }
+            if let Some(collar) = c
                 .get("CollarColor")
                 .and_then(crate::play::commands::snbt::number)
+            {
+                m.cat_collar = collar.clamp(0.0, 15.0) as u8;
+            }
+        }
+        if species == Species::Wolf {
+            if let Some(Tag::String(variant)) = c.get("variant")
+                && let Some(id) = crate::mobs::wolf_variant_from_name(variant)
+            {
+                m.wolf_variant = id;
+            }
+            if let Some(Tag::String(variant)) = c.get("sound_variant")
+                && let Some(id) = crate::mobs::wolf_sound_variant_from_name(variant)
+            {
+                m.wolf_sound_variant = id;
+            }
+            if let Some(collar) = c
+                .get("CollarColor")
+                .and_then(crate::play::commands::snbt::number)
+            {
+                m.wolf_collar = collar.clamp(0.0, 15.0) as u8;
+            }
+        }
+        if species == Species::Parrot
+            && let Some(variant) = c
+                .get("Variant")
+                .and_then(crate::play::commands::snbt::number)
         {
-            m.cat_collar = collar.clamp(0.0, 15.0) as u8;
+            m.parrot_variant = crate::mobs::parrot_variant_by_id(variant as i32);
         }
         if let Some(Tag::IntArray(a)) = c.get("Owner")
             && a.len() == 4
@@ -15751,7 +16048,7 @@ mod tests {
             vec![(23, play::Meta::Int(5))]
         );
         let nbt = mob_to_nbt(&m, &std::collections::HashMap::new(), &[]);
-        assert_eq!(nbt.get("CollarColor"), Some(&Tag::Int(5)));
+        assert_eq!(nbt.get("CollarColor"), Some(&Tag::Byte(5)));
         let back = mob_from_nbt(
             &nbt,
             &std::collections::HashMap::new(),
@@ -15759,6 +16056,135 @@ mod tests {
         )
         .unwrap();
         assert_eq!(back.cat_collar, 5);
+    }
+
+    #[test]
+    fn cat_variant_and_sound_metadata_and_nbt() {
+        use crate::mobs::{CAT_SOUND_ROYAL, CAT_VARIANT_JELLIE};
+        let mut m = Mob::new(Species::Cat, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        let old = MobMeta::of(&m);
+        m.cat_variant = CAT_VARIANT_JELLIE;
+        m.cat_sound_variant = CAT_SOUND_ROYAL;
+        m.cat_collar = 5;
+        let fields = MobMeta::of(&m).fields(m.species, Some(old));
+        assert!(fields.contains(&(20, play::Meta::CatVariant(CAT_VARIANT_JELLIE))));
+        assert!(fields.contains(&(23, play::Meta::Int(5))));
+        assert!(fields.contains(&(24, play::Meta::CatSoundVariant(CAT_SOUND_ROYAL))));
+        let nbt = mob_to_nbt(&m, &std::collections::HashMap::new(), &[]);
+        assert_eq!(
+            nbt.get("variant"),
+            Some(&Tag::String("minecraft:jellie".into()))
+        );
+        assert_eq!(
+            nbt.get("sound_variant"),
+            Some(&Tag::String("minecraft:royal".into()))
+        );
+        assert_eq!(nbt.get("CollarColor"), Some(&Tag::Byte(5)));
+        let back = mob_from_nbt(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(back.cat_variant, CAT_VARIANT_JELLIE);
+        assert_eq!(back.cat_sound_variant, CAT_SOUND_ROYAL);
+        assert_eq!(back.cat_collar, 5);
+    }
+
+    #[test]
+    fn wolf_variant_sound_and_collar_metadata_and_nbt() {
+        use crate::mobs::{WOLF_SOUND_PUGLIN, WOLF_VARIANT_STRIPED};
+        let mut m = Mob::new(Species::Wolf, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        let old = MobMeta::of(&m);
+        m.tamed = true;
+        m.wolf_variant = WOLF_VARIANT_STRIPED;
+        m.wolf_sound_variant = WOLF_SOUND_PUGLIN;
+        m.wolf_collar = 3;
+        let fields = MobMeta::of(&m).fields(m.species, Some(old));
+        assert!(fields.contains(&(18, play::Meta::Byte(4))));
+        assert!(fields.contains(&(21, play::Meta::Int(3))));
+        assert!(fields.contains(&(23, play::Meta::WolfVariant(WOLF_VARIANT_STRIPED))));
+        assert!(fields.contains(&(24, play::Meta::WolfSoundVariant(WOLF_SOUND_PUGLIN))));
+        let nbt = mob_to_nbt(&m, &std::collections::HashMap::new(), &[]);
+        assert_eq!(
+            nbt.get("variant"),
+            Some(&Tag::String("minecraft:striped".into()))
+        );
+        assert_eq!(
+            nbt.get("sound_variant"),
+            Some(&Tag::String("minecraft:puglin".into()))
+        );
+        assert_eq!(nbt.get("CollarColor"), Some(&Tag::Byte(3)));
+        let back = mob_from_nbt(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(back.wolf_variant, WOLF_VARIANT_STRIPED);
+        assert_eq!(back.wolf_sound_variant, WOLF_SOUND_PUGLIN);
+        assert_eq!(back.wolf_collar, 3);
+    }
+
+    #[test]
+    fn parrot_variant_metadata_and_nbt() {
+        use crate::mobs::PARROT_VARIANT_YELLOW_BLUE;
+        let mut m = Mob::new(Species::Parrot, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        let old = MobMeta::of(&m);
+        m.parrot_variant = PARROT_VARIANT_YELLOW_BLUE;
+        let fields = MobMeta::of(&m).fields(m.species, Some(old));
+        assert!(fields.contains(&(20, play::Meta::Int(3))));
+        let nbt = mob_to_nbt(&m, &std::collections::HashMap::new(), &[]);
+        assert_eq!(nbt.get("Variant"), Some(&Tag::Int(3)));
+        let back = mob_from_nbt(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(back.parrot_variant, PARROT_VARIANT_YELLOW_BLUE);
+    }
+
+    #[test]
+    fn pet_sounds_follow_variants_and_age() {
+        use crate::mobs::{CAT_SOUND_ROYAL, WOLF_SOUND_CLASSIC, WOLF_SOUND_PUGLIN};
+        let mut cat = Mob::new(Species::Cat, [0.5, 64.0, 0.5], 1);
+        cat.tamed = true;
+        cat.love = 1;
+        assert_eq!(cat.sound("ambient"), "minecraft:entity.cat.purr");
+        assert_eq!(cat.sound("hurt"), "minecraft:entity.cat.hurt");
+        cat.cat_sound_variant = CAT_SOUND_ROYAL;
+        assert_eq!(cat.sound("hurt"), "minecraft:entity.cat_royal.hurt");
+        assert_eq!(cat.sound("eat"), "minecraft:entity.cat_royal.eat");
+        cat.age = crate::mobs::BABY_AGE;
+        assert_eq!(cat.sound("hurt"), "minecraft:entity.baby_cat.hurt");
+        let mut wolf = Mob::new(Species::Wolf, [0.5, 64.0, 0.5], 1);
+        assert_eq!(wolf.sound("ambient"), "minecraft:entity.wolf.ambient");
+        wolf.wolf_sound_variant = WOLF_SOUND_PUGLIN;
+        assert_eq!(
+            wolf.sound("ambient"),
+            "minecraft:entity.wolf_puglin.ambient"
+        );
+        assert_eq!(wolf.sound("step"), "minecraft:entity.wolf.step");
+        wolf.wolf_sound_variant = WOLF_SOUND_CLASSIC;
+        assert_eq!(wolf.sound("hurt"), "minecraft:entity.wolf.hurt");
+        wolf.age = crate::mobs::BABY_AGE;
+        assert_eq!(wolf.sound("hurt"), "minecraft:entity.baby_wolf.hurt");
     }
 
     #[test]

@@ -1266,6 +1266,10 @@ mod move_tests {
             17
         );
         assert_eq!(ids(Meta::Pose(1)), 20);
+        assert_eq!(ids(Meta::CatVariant(1)), 21);
+        assert_eq!(ids(Meta::CatSoundVariant(1)), 22);
+        assert_eq!(ids(Meta::WolfVariant(1)), 25);
+        assert_eq!(ids(Meta::WolfSoundVariant(1)), 26);
         assert_eq!(ids(Meta::FrogVariant(1)), 27);
         assert_eq!(ids(Meta::SnifferState(1)), 35);
         assert_eq!(ids(Meta::ArmadilloState(1)), 36);
@@ -2197,8 +2201,16 @@ pub enum Meta {
     /// `EntityDataSerializers.OPTIONAL_LIVING_ENTITY_REFERENCE` (id 13):
     /// флаг и UUID цели.
     OptUuid(Option<u128>),
-    /// `EntityDataSerializers.FROG_VARIANT` (id 28): VarInt.
+    /// `EntityDataSerializers.FROG_VARIANT` (id 27): VarInt.
     FrogVariant(u8),
+    /// `EntityDataSerializers.CAT_VARIANT` (id 21): VarInt ID реестра.
+    CatVariant(u8),
+    /// `EntityDataSerializers.CAT_SOUND_VARIANT` (id 22): VarInt ID реестра.
+    CatSoundVariant(u8),
+    /// `EntityDataSerializers.WOLF_VARIANT` (id 25): VarInt ID реестра.
+    WolfVariant(u8),
+    /// `EntityDataSerializers.WOLF_SOUND_VARIANT` (id 26): VarInt ID реестра.
+    WolfSoundVariant(u8),
     /// `EntityDataSerializers.SNIFFER_STATE` (id 35): VarInt.
     SnifferState(u8),
     /// `EntityDataSerializers.LONG` (id 2): VarLong.
@@ -2297,6 +2309,18 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
             }
             Meta::FrogVariant(v) => {
                 w.var_int(index).var_int(27).var_int(i32::from(*v));
+            }
+            Meta::CatVariant(v) => {
+                w.var_int(index).var_int(21).var_int(i32::from(*v));
+            }
+            Meta::CatSoundVariant(v) => {
+                w.var_int(index).var_int(22).var_int(i32::from(*v));
+            }
+            Meta::WolfVariant(v) => {
+                w.var_int(index).var_int(25).var_int(i32::from(*v));
+            }
+            Meta::WolfSoundVariant(v) => {
+                w.var_int(index).var_int(26).var_int(i32::from(*v));
             }
             Meta::SnifferState(v) => {
                 w.var_int(index).var_int(35).var_int(i32::from(*v));

@@ -84,7 +84,8 @@
 - Волк, кот, оцелот, лиса, панда, белый медведь, кролик, броненосец, коза,
   нюхач, страйдер, черепаха, аллей, головастик и лягушка.
 - Лошадь, осёл, мул, скелет-лошадь, лама, торговец-лама и верблюд.
-- Кошка: приручение, ошейник и цвет ошейника.
+- Кошка, волк и попугай: приручение, ошейники, варианты (включая звуковые
+  варианты кошки и волка), звуки по варианту и возрасту.
 - Лиса: варианты, сон, побег от волков и медведей, ягоды и предметы.
 - Лама: сила, варианты, караван и исчезновение торговца.
 - Скелет-лошадь: ловушка и экипировка.
@@ -117,7 +118,7 @@
 - `raid_groups_probe`, `raid_captain_probe`, `vex_raid_mounts_probe`
 - `fox_probe`, `fox_sleep_probe`, `fox_avoid_probe`, `fox_berries_probe`,
   `fox_item_probe`
-- `cat_collar_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,
+- `cat_collar_probe`, `pet_variants_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,
   `panda_probe`, `frog_probe`, `frogspawn_probe`, `turtle_probe`, `sniffer_probe`, `allay_probe`
 - `horse_probe`, `skeleton_horse_probe`, `llama_probe`, `camel_probe`,
   `wandering_trader_probe`
