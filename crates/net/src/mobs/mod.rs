@@ -4499,6 +4499,28 @@ fn blaze_ai_step(m: &mut Mob, s: &Senses) {
     }
 }
 
+/// `SnowGolem.aiStep`: четыре позиции снежного следа —
+/// `floor(x + (±1)·0.25)`, `floor(y)`, `floor(z + (±1)·0.25)`.
+pub fn snow_golem_trail_positions(pos: [f64; 3]) -> [[i32; 3]; 4] {
+    let y = pos[1].floor() as i32;
+    let mut out = [[0; 3]; 4];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let dx = ((i % 2 * 2) as i32 - 1) as f64 * 0.25;
+        let dz = ((i / 2 % 2 * 2) as i32 - 1) as f64 * 0.25;
+        *slot = [
+            (pos[0] + dx).floor() as i32,
+            y,
+            (pos[2] + dz).floor() as i32,
+        ];
+    }
+    out
+}
+
+/// `SnowGolem.aiStep`: тает при базовой температуре биома > 1.0 или в воде/дожде.
+pub fn snow_golem_melts(temperature: f64, wet: bool) -> bool {
+    temperature > 1.0 || wet
+}
+
 /// `SnowGolem`: `RangedAttackGoal` — снежок раз в 20 тиков, дистанция 10,
 /// скорость 1.25; `seeTime < 5` или дальше 10 блоков — идти к цели.
 fn snow_golem_ai_step(m: &mut Mob, s: &Senses) {
@@ -6811,6 +6833,24 @@ mod tests {
         assert!(m.has_pumpkin);
         assert_eq!(m.snowball_time, -1);
         assert_eq!(m.snowball_seen, 0);
+    }
+
+    #[test]
+    fn snow_golem_trail_positions_use_quarter_offsets() {
+        let p = snow_golem_trail_positions([10.5, 64.0, 3.5]);
+        assert_eq!(p, [[10, 64, 3], [10, 64, 3], [10, 64, 3], [10, 64, 3]]);
+        // Дробная часть меняет floor при сдвиге на ±0.25.
+        let p = snow_golem_trail_positions([10.2, 64.9, 3.8]);
+        assert_eq!(p, [[9, 64, 3], [10, 64, 3], [9, 64, 4], [10, 64, 4]]);
+    }
+
+    #[test]
+    fn snow_golem_melts_in_hot_or_wet_biomes() {
+        assert!(snow_golem_melts(1.01, false));
+        assert!(snow_golem_melts(0.0, true));
+        assert!(snow_golem_melts(2.0, true));
+        assert!(!snow_golem_melts(1.0, false));
+        assert!(!snow_golem_melts(0.0, false));
     }
 
     #[test]

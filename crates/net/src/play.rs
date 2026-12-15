@@ -1102,6 +1102,25 @@ impl WorldView<'_> {
         Some(layer.get(i))
     }
 
+    /// ID биома в клетке (`Level.getBiome`): 4×4×4 ячейка секции.
+    pub(crate) fn biome_at(&self, [x, y, z]: [i32; 3]) -> Option<u32> {
+        let ry = y - self.min_y;
+        if ry < 0 {
+            return None;
+        }
+        let column = self
+            .columns
+            .get(&(x >> 4, z >> 4))
+            .map(|(column, _)| column)
+            .or_else(|| self.flat.then_some(self.template))?;
+        let section = column.sections.get(ry as usize / 16)?;
+        Some(section.biome_at(
+            (x & 15) as usize / 4,
+            (ry as usize % 16) / 4,
+            (z & 15) as usize / 4,
+        ))
+    }
+
     /// Состояние блока; `y` — мировая координата. `None` — вне мира по
     /// высоте или чанк ещё не загружен (у шума).
     pub fn block(&self, [x, y, z]: [i32; 3]) -> Option<u32> {
@@ -14831,21 +14850,7 @@ impl PlayPlan {
                 let name = self.state_name(sample.top_state);
                 let snows = weather.precipitation_at(sample.top, sea_level)
                     == crate::weather::Precipitation::Snow;
-                // `SnowLayerBlock.canSurvive`: теги `cannot_support_snow_layer`
-                // и `support_override_snow_layer`, иначе полная верхняя грань.
-                let below_name = self.state_name(sample.below_state);
-                let survives = if matches!(
-                    below_name,
-                    "minecraft:ice" | "minecraft:packed_ice" | "minecraft:barrier"
-                ) {
-                    false
-                } else {
-                    matches!(
-                        below_name,
-                        "minecraft:honey_block" | "minecraft:soul_sand" | "minecraft:mud"
-                    ) || below_name == "minecraft:snow"
-                        || self.survival.placement.sturdy(sample.below_state, 1)
-                };
+                let survives = self.snow_survives_on(sample.below_state);
                 let can_place = (name == "minecraft:snow" || name.ends_with(":air")) && survives;
                 if snows && sample.top_light < 10 && can_place {
                     if name == "minecraft:snow" {
@@ -14963,6 +14968,24 @@ impl PlayPlan {
         })
     }
 
+    /// `SnowLayerBlock.canSurvive`: теги `cannot_support_snow_layer`
+    /// и `support_override_snow_layer`, иначе полная верхняя грань.
+    pub(super) fn snow_survives_on(&self, below: u32) -> bool {
+        let below_name = self.state_name(below);
+        if matches!(
+            below_name,
+            "minecraft:ice" | "minecraft:packed_ice" | "minecraft:barrier"
+        ) {
+            false
+        } else {
+            matches!(
+                below_name,
+                "minecraft:honey_block" | "minecraft:soul_sand" | "minecraft:mud"
+            ) || below_name == "minecraft:snow"
+                || self.survival.placement.sturdy(below, 1)
+        }
+    }
+
     /// `Level.isRainingAt`: небо видно (`canSeeSky`) и в биоме именно дождь.
     fn raining_at(&self, [x, y, z]: [i32; 3]) -> bool {
         let Some(sky) = self.with_world(|w| w.sky_light_at([x, y, z])) else {
@@ -14971,23 +14994,7 @@ impl PlayPlan {
         if sky < 15 {
             return false;
         }
-        let biome = self.with_world(|w| {
-            let ry = y - w.min_y;
-            if ry < 0 {
-                return None;
-            }
-            let column = w
-                .columns
-                .get(&(x >> 4, z >> 4))
-                .map(|(column, _)| column)
-                .or_else(|| w.flat.then_some(w.template))?;
-            let section = column.sections.get(ry as usize / 16)?;
-            Some(section.biome_at(
-                (x & 15) as usize / 4,
-                (ry as usize % 16) / 4,
-                (z & 15) as usize / 4,
-            ))
-        });
+        let biome = self.with_world(|w| w.biome_at([x, y, z]));
         biome.is_some_and(|biome| {
             self.survival
                 .weather_biomes
