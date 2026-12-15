@@ -332,6 +332,13 @@ pub enum Goal {
         parent: Option<i32>,
         recalc: i32,
     },
+    /// `FollowOwnerGoal`: идёт за владельцем (start=10, stop=2) и
+    /// телепортируется при расстоянии больше 12.
+    FollowOwner {
+        speed: f64,
+        recalc: i32,
+        teleport_cooldown: i32,
+    },
     /// `RandomStrollGoal` / `WaterAvoidingRandomStrollGoal` (`avoid_water`) /
     /// `RandomSwimmingGoal` (`swim`).
     Stroll {
@@ -687,6 +694,7 @@ impl Goal {
             Goal::Panic { .. } | Goal::Stroll { .. } => MOVE,
             Goal::Breed { .. } | Goal::Tempt { .. } | Goal::Melee(_) => MOVE | LOOK,
             Goal::FollowParent { .. } => 0,
+            Goal::FollowOwner { .. } => MOVE | LOOK,
             Goal::LookAtPlayer { .. } => LOOK,
             Goal::LookAround { .. } => MOVE | LOOK,
             Goal::EatBlock { .. } => MOVE | LOOK | JUMP,
@@ -1432,6 +1440,14 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 _ => false,
             }
         }
+        Goal::FollowOwner { .. } => {
+            if !m.tamed || m.sitting {
+                return false;
+            }
+            m.owner
+                .and_then(|o| c.player(o))
+                .is_some_and(|p| dist2(m.pos, p.pos) >= 100.0)
+        }
         Goal::Stroll {
             interval,
             avoid_water,
@@ -1949,6 +1965,9 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         // `NearestAttackableTargetGoal` оцелота: `mustSee = false`.
         Goal::NearestPrey { interval, see, tg } => {
+            if m.species == Species::Wolf && m.tamed {
+                return false;
+            }
             if *interval > 0 && c.next_int(*interval) != 0 {
                 return false;
             }
@@ -1974,8 +1993,8 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             }
             let range = m.species.follow_range();
             let Some(h) = c.s.trusted_hurts.iter().find(|h| {
-                m.fox_trusts(h.trusted)
-                    && !m.fox_trusts(h.attacker.uuid)
+                m.protects_trusted(h.trusted)
+                    && !m.protects_trusted(h.attacker.uuid)
                     && h.at != *timestamp
                     && combat_ok(m, c, &h.attacker, range, false)
             }) else {
@@ -2263,6 +2282,13 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     (9.0..=256.0).contains(&d)
                 })
         }
+        Goal::FollowOwner { .. } => {
+            m.tamed
+                && !m.sitting
+                && m.owner
+                    .and_then(|o| c.player(o))
+                    .is_some_and(|p| dist2(m.pos, p.pos) > 4.0)
+        }
         Goal::LookAtPlayer { range, at, time } => at
             .and_then(|u| c.player(u))
             .is_some_and(|p| dist2(m.pos, p.pos) <= *range * *range && *time > 0),
@@ -2459,6 +2485,14 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         // `LlamaFollowCaravanGoal.joinCaravan` уже случился в `canUse`.
         Goal::LlamaCaravan { dist_check, .. } => *dist_check = 0,
         Goal::FollowParent { recalc, .. } => *recalc = 0,
+        Goal::FollowOwner {
+            recalc,
+            teleport_cooldown,
+            ..
+        } => {
+            *recalc = 0;
+            *teleport_cooldown = 0;
+        }
         Goal::Stroll { speed, to, .. } => {
             let (speed, to) = (*speed, *to);
             move_to(m, c, to, 1, speed);
@@ -2573,9 +2607,11 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::DefendTrusted { target, tg, .. } => {
             m.target = *target;
             tg.unseen = 0;
-            m.set_fox_flag(super::FOX_DEFENDING, true);
-            m.set_fox_flag(super::FOX_SLEEPING, false);
-            m.out.push(Out::FoxAggro);
+            if m.species == Species::Fox {
+                m.set_fox_flag(super::FOX_DEFENDING, true);
+                m.set_fox_flag(super::FOX_SLEEPING, false);
+                m.out.push(Out::FoxAggro);
+            }
         }
         Goal::TraderDefend { target, tg, .. } => {
             m.target = *target;
@@ -2780,6 +2816,7 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             *calm_down = reduced(100);
         }
         Goal::FollowParent { parent, .. } => *parent = None,
+        Goal::FollowOwner { .. } => m.nav.stop(),
         Goal::Stroll { .. } => m.nav.stop(),
         Goal::LookAtPlayer { at, .. } => *at = None,
         Goal::EatBlock { tick } => {
@@ -3081,6 +3118,35 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 if let Some(k) = parent.and_then(|id| c.kin(id)) {
                     move_to(m, c, k.pos, 1, *speed);
                 }
+            }
+        }
+        Goal::FollowOwner {
+            speed,
+            recalc,
+            teleport_cooldown,
+        } => {
+            let Some(owner) = m.owner.and_then(|o| c.player(o)) else {
+                return;
+            };
+            let d2 = dist2(m.pos, owner.pos);
+            if d2 > 144.0 {
+                *teleport_cooldown -= 1;
+                if *teleport_cooldown <= 0 {
+                    m.wolf_teleport_to = Some(owner.uuid);
+                    *teleport_cooldown = 10;
+                }
+                m.nav.stop();
+                return;
+            }
+            *teleport_cooldown = 0;
+            if d2 > 4.0 {
+                *recalc -= 1;
+                if *recalc <= 0 {
+                    *recalc = reduced(10);
+                    move_to(m, c, owner.pos, 2, *speed);
+                }
+            } else {
+                m.nav.stop();
             }
         }
         Goal::LookAtPlayer { at, time, .. } => {
@@ -4737,6 +4803,67 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
+        // `Wolf.registerGoals`: Float, MeleeAttackGoal(1.0, true),
+        // FollowOwnerGoal(1.0, 10, 2), прогулка 1.0, взгляд 8; цели —
+        // защита владельца, HurtBy, охота (у не приручённых) и размножение.
+        Species::Wolf => {
+            let mut attack = Melee::new(1.0, false);
+            attack.follow = true;
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    (3, Goal::Melee(Box::new(attack))),
+                    (
+                        5,
+                        Goal::FollowOwner {
+                            speed: 1.0,
+                            recalc: 0,
+                            teleport_cooldown: 0,
+                        },
+                    ),
+                    (
+                        6,
+                        Goal::Breed {
+                            speed: 1.0,
+                            partner: None,
+                            love_time: 0,
+                        },
+                    ),
+                    (
+                        7,
+                        Goal::Tempt {
+                            speed: info.tempt_speed,
+                            calm_down: 0,
+                            player: None,
+                            can_scare: false,
+                            anchor: None,
+                        },
+                    ),
+                    stroll_at(8, 1.0),
+                    look(10, 8.0),
+                    around(10),
+                ]),
+                Selector::new(vec![
+                    (
+                        1,
+                        Goal::DefendTrusted {
+                            target: None,
+                            timestamp: 0,
+                            tg: TargetState::default(),
+                        },
+                    ),
+                    hurt_by(3, true),
+                    (
+                        4,
+                        Goal::NearestPrey {
+                            interval: reduced(10),
+                            see: false,
+                            tg: TargetState::default(),
+                        },
+                    ),
+                ]),
+            );
+        }
         // `SnowGolem.registerGoals`: снежки, прогулка, взгляд; цели — `Enemy`
         // (в `Senses::prey` переданы враждебные мобы).
         Species::SnowGolem => {
@@ -4777,8 +4904,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 ]),
             );
         }
-        Species::Wolf
-        | Species::Phantom
+        Species::Phantom
         | Species::Wither
         | Species::CopperGolem
         | Species::EnderDragon

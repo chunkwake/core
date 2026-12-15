@@ -2368,6 +2368,27 @@ impl Species {
             Species::PolarBear => matches!(item, "cod" | "salmon"),
             Species::Armadillo => item == "spider_eye",
             Species::Ocelot => matches!(item, "cod" | "salmon"),
+            Species::Wolf => matches!(
+                item,
+                "beef"
+                    | "chicken"
+                    | "cooked_beef"
+                    | "cooked_chicken"
+                    | "cooked_mutton"
+                    | "cooked_porkchop"
+                    | "cooked_rabbit"
+                    | "mutton"
+                    | "porkchop"
+                    | "rabbit"
+                    | "rotten_flesh"
+                    | "cod"
+                    | "cooked_cod"
+                    | "salmon"
+                    | "cooked_salmon"
+                    | "tropical_fish"
+                    | "pufferfish"
+                    | "rabbit_stew"
+            ),
             Species::Fox => matches!(item, "sweet_berries" | "glow_berries"),
             Species::Goat => item == "wheat",
             Species::Panda => item == "bamboo",
@@ -2562,6 +2583,8 @@ pub struct Mob {
     /// `TameableAnimal.isTame` (`Tame` в NBT); владелец - UUID игрока.
     pub tamed: bool,
     pub owner: Option<u128>,
+    /// `FollowOwnerGoal.tryTeleportToOwner`: владелец, к которому надо прыгнуть.
+    pub wolf_teleport_to: Option<u128>,
     /// Навигация по пути (`GroundPathNavigation`).
     pub nav: Navigation,
     /// `MoveControl`.
@@ -3016,6 +3039,7 @@ impl Mob {
             horizontal_collision: false,
             tamed: false,
             owner: None,
+            wolf_teleport_to: None,
             // `Ghast` — `FlyingMob`, `Shulker` висит на блоке: не падают.
             no_gravity: matches!(species, Species::Ghast | Species::Shulker),
             weather_state: WeatherState::Unaffected,
@@ -3329,6 +3353,15 @@ impl Mob {
     /// `Fox.trusts`.
     pub fn fox_trusts(&self, uuid: u128) -> bool {
         self.species == Species::Fox && self.fox_trusted.contains(&Some(uuid))
+    }
+
+    /// Кого защищает питомец: лиса — доверенных игроков, волк — владельца.
+    pub fn protects_trusted(&self, uuid: u128) -> bool {
+        match self.species {
+            Species::Fox => self.fox_trusts(uuid),
+            Species::Wolf => self.tamed && self.owner == Some(uuid),
+            _ => false,
+        }
     }
 
     /// `Fox.addTrustedEntity`: не больше двух, старые вытесняются.
@@ -6881,6 +6914,21 @@ mod tests {
         assert!(snow_golem_melts(2.0, true));
         assert!(!snow_golem_melts(1.0, false));
         assert!(!snow_golem_melts(0.0, false));
+    }
+
+    #[test]
+    fn wolf_food_and_owner_protection() {
+        assert!(Species::Wolf.is_food("minecraft:beef"));
+        assert!(Species::Wolf.is_food("minecraft:cooked_cod"));
+        assert!(Species::Wolf.is_food("minecraft:rotten_flesh"));
+        assert!(!Species::Wolf.is_food("minecraft:bone"));
+        assert!(!Species::Wolf.is_food("minecraft:wheat"));
+        let mut wolf = Mob::new(Species::Wolf, [0.5, 64.0, 0.5], 1);
+        assert!(!wolf.protects_trusted(42));
+        wolf.tamed = true;
+        wolf.owner = Some(42);
+        assert!(wolf.protects_trusted(42));
+        assert!(!wolf.protects_trusted(7));
     }
 
     #[test]

@@ -1979,9 +1979,10 @@ impl PlayPlan {
                 mut has_zombie,
                 mut has_snow_golem,
                 mut has_iron_golem,
+                mut has_wolf,
             ) = (
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             );
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
@@ -2009,6 +2010,7 @@ impl PlayPlan {
                     }
                     Species::SnowGolem => has_snow_golem = true,
                     Species::IronGolem => has_iron_golem = true,
+                    Species::Wolf => has_wolf = true,
                     _ => {}
                 }
                 if !e.mob.alive() {
@@ -2077,6 +2079,27 @@ impl PlayPlan {
                     |s| s.category() == mb::Category::Monster && s != Species::Creeper,
                     false,
                 )
+            } else {
+                Vec::new()
+            };
+            // `Wolf`: дичь — овцы, кролики, лисы и детёныши черепах на суше.
+            let wolf_prey: Vec<mb::Prey> = if has_wolf {
+                let mut list = targets(
+                    |s| matches!(s, Species::Sheep | Species::Rabbit | Species::Fox),
+                    false,
+                );
+                list.extend(
+                    mobs.values()
+                        .filter(|e| e.mob.alive() && turtle_baby_on_land(&e.mob))
+                        .map(|e| mb::Prey {
+                            uuid: e.mob.uuid,
+                            pos: e.mob.pos,
+                            swimming: false,
+                            gold: false,
+                            sprinting: false,
+                        }),
+                );
+                list
             } else {
                 Vec::new()
             };
@@ -2832,7 +2855,9 @@ impl PlayPlan {
                             let mut senses = mb::Senses {
                                 players: &watchers,
                                 rand: &mut rand,
-                                prey: if species == Species::IronGolem {
+                                prey: if species == Species::Wolf {
+                                    &wolf_prey[..]
+                                } else if species == Species::IronGolem {
                                     &golem_prey[..]
                                 } else if species == Species::SnowGolem {
                                     &snow_prey[..]
@@ -2974,6 +2999,42 @@ impl PlayPlan {
                             if e.mob.discard {
                                 despawned.push(id);
                                 continue;
+                            }
+                            // `FollowOwnerGoal.tryTeleportToOwner`: волк
+                            // переносится к владельцу, если тот дальше 12 блоков.
+                            if species == Species::Wolf
+                                && let Some(owner) = e.mob.wolf_teleport_to.take()
+                                && let Some(p) = watchers.iter().find(|p| p.uuid == owner).copied()
+                            {
+                                let air = |q: [i32; 3]| {
+                                    w.block(q)
+                                        .is_some_and(|s| self.state_name(s).ends_with(":air"))
+                                };
+                                let mut spot = None;
+                                for _ in 0..10 {
+                                    let x = (p.pos[0] + (rand() * 2.0 - 1.0) * 3.0).floor() as i32;
+                                    let y = (p.pos[1] + (rand() * 2.0 - 1.0)).floor() as i32;
+                                    let z = (p.pos[2] + (rand() * 2.0 - 1.0) * 3.0).floor() as i32;
+                                    let floor = [x, y - 1, z];
+                                    if air([x, y, z])
+                                        && air([x, y + 1, z])
+                                        && w.block(floor)
+                                            .is_some_and(|s| self.survival.placement.sturdy(s, 1))
+                                    {
+                                        spot = Some([
+                                            f64::from(x) + 0.5,
+                                            f64::from(y),
+                                            f64::from(z) + 0.5,
+                                        ]);
+                                        break;
+                                    }
+                                }
+                                if let Some(pos) = spot {
+                                    e.mob.pos = pos;
+                                    e.mob.vel = [0.0; 3];
+                                    e.mob.on_ground = true;
+                                    e.mob.nav.stop();
+                                }
                             }
                             // `EvokerSummonSpellGoal`: каст 100 тиков, затем 3 vexes
                             // с ограниченным сроком жизни (600..2400 тиков).
@@ -7910,6 +7971,7 @@ impl PlayPlan {
             Tame(bool, Species),
             Sit,
             FeedCat([f64; 3]),
+            FeedWolf([f64; 3]),
             FishBucket(&'static str, &'static str, [f64; 3]),
             EquipBody,
             RepairBody([f64; 3]),
@@ -8246,6 +8308,29 @@ impl PlayPlan {
                     m.sitting = true;
                 }
                 Act::Tame(tamed, Species::Wolf)
+            } else if m.species == Species::Wolf
+                && self
+                    .survival
+                    .item_tags
+                    .get("minecraft:wolf_food")
+                    .is_some_and(|tag| tag.contains(&name))
+            {
+                if !m.tamed {
+                    return None;
+                }
+                if m.health < m.max_health() {
+                    m.health = (m.health + 4.0).min(m.max_health());
+                    Act::FeedWolf(m.pos)
+                } else if m.is_baby() {
+                    m.age = feed_baby(m.age);
+                    Act::Grow
+                } else if m.age == 0 && m.love == 0 {
+                    m.love = 600;
+                    self.love_cause.lock().unwrap().insert(target, uuid);
+                    Act::Love
+                } else {
+                    return None;
+                }
             } else if m.species == Species::Cat && !m.is_baby() && self.cat_food(&name) {
                 // `Cat.mobInteract`: приручение `#minecraft:cat_food` с шансом
                 // 1/3; владелец лечит кошку или переключает «сидеть».
@@ -8781,6 +8866,20 @@ impl PlayPlan {
                     1.0,
                 );
                 self.refresh_mob_meta(target);
+            }
+            Act::FeedWolf(pos) => {
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                self.play_sound(
+                    None,
+                    "minecraft:entity.generic.eat",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                self.refresh_mob(target);
             }
             Act::Admire(pos) => {
                 if !creative {
