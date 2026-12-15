@@ -68,6 +68,9 @@ jobs:
           echo "rust: $rust, java: $java"
 
   rust:
+    permissions:
+      contents: read
+      actions: read
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest

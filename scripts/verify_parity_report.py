@@ -46,6 +46,27 @@ def verify_statuses(section, expected):
             raise ValueError(f'regression without previous coverage: {key}')
 
 
+def verify_history(report, history, baseline, capture):
+    if history.get('version') != VERSION or not history.get('commit'):
+        raise ValueError('invalid previous snapshot')
+    for section, prior in ((report, history), (report['live'], history['live'])):
+        if section.get('previous_commit') != prior.get('commit') or prior.get('commit') != history['commit']:
+            raise ValueError('wrong previous commit')
+        keys = set(prior['coverage'])
+        added = sorted(section['observations'].keys() - keys)
+        coverage = section['coverage']
+        if (not keys or len(keys) != len(prior['coverage']) or not keys <= section['observations'].keys()
+                or coverage['previous'] != len(keys) or coverage['added'] != added
+                or not prior['cases'].keys() <= keys):
+            raise ValueError('coverage differs from previous snapshot')
+    expected = classify(report['observations'], baseline, history['cases'], history['coverage'])
+    if expected != report['status']:
+        raise ValueError('static statuses differ from history replay')
+    live = compare_live(capture, report['observations'], baseline, history['live'])
+    if live['status'] != report['live']['status']:
+        raise ValueError('NBT statuses differ from history replay')
+
+
 def verify(directory, sha):
     report = load(directory / 'report.json')
     if not sha or report.get('commit') != sha or report.get('version') != VERSION:
@@ -94,12 +115,23 @@ def verify(directory, sha):
     capture_java = capture.get('java', capture.get('runtime', {}).get('java'))
     if live.get('java') != capture_java:
         raise ValueError('Vanilla Java runtime differs from captured artifact')
-    previous = report.get('previous_commit') or 'none'
+    snapshot = directory / 'previous.json'
+    if snapshot.exists() or any(section['coverage']['previous'] is not None or section.get('previous_commit')
+                                for section in (report, live)):
+        if not snapshot.is_file():
+            raise ValueError('missing previous snapshot')
+        verify_history(report, load(snapshot), baseline, capture)
+        previous = report['previous_commit'] + ' (replayed)'
+        regressions = f"{report['counts'].get('regression', 0)} static, {live['counts'].get('regression', 0)} NBT"
+    else:
+        previous = 'none'
+        regressions = 'no history'
     return (f'Artifact verified: {sha}, {len(statuses)} observations, {len(inputs)} mob scenarios, '
             f"{len(live['status'])} NBT comparisons. Previous: {previous}, "
             f"coverage: {coverage['previous']} -> {coverage['observed']}, "
-            f"regressions: {report['counts'].get('regression', 0)} static, "
-            f"{live['counts'].get('regression', 0)} NBT.")
+            f"NBT: {live['coverage']['previous']} -> {len(live['status'])}, "
+            f"known: {report['counts'].get('known', 0)} static, {live['counts'].get('known', 0)} NBT, "
+            f"regressions: {regressions}.")
 
 
 if __name__ == '__main__':

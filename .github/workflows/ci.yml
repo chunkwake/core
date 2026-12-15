@@ -71,6 +71,9 @@ jobs:
           echo "тесты: $tests, релиз: $release"
 
   rust:
+    permissions:
+      contents: read
+      actions: read
     needs: flags
     if: needs.flags.outputs.tests == 'true'
     strategy:

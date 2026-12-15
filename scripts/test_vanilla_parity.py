@@ -180,6 +180,7 @@ class ParityTest(unittest.TestCase):
                 fresh_ref.write_text(json.dumps(fresh_capture), encoding='utf8')
                 (fresh_dir / 'live.log').write_text(original_log, encoding='utf8')
                 args[args.index('--live-reference') + 1] = str(fresh_ref)
+                shutil.copy(history, Path(tmp) / 'previous.json')
                 self.assertEqual(parity.main(), 0)
                 fresh_report = parity.load(Path(tmp) / 'report.json')
                 self.assertEqual(fresh_report['live']['capture_source'], 'fresh capture')
@@ -197,6 +198,53 @@ class ParityTest(unittest.TestCase):
                 live_report = parity.load(Path(tmp) / 'report.json')['live']
                 self.assertEqual(live_report['status']['live/cow/grow/1'], 'unverified')
                 self.assertEqual(history.read_bytes(), before)
+
+    def test_artifact_replays_previous_snapshot(self):
+        root = Path(__file__).resolve().parents[1]
+        trace = parity.mob_cases([])
+        checks = {key: [value, value] for key, value in trace.items()}
+        key = 'mob/cow/cooldown_love/1'
+        pair = parity.load(parity.BASE)['known'][key]
+        checks[key] = pair
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            base = directory / 'baseline.json'
+            base.write_text(json.dumps(dict(version=parity.VERSION, known={key: pair}, fixed=[], required=[])))
+            reference = directory / 'live.json'
+            shutil.copy(root / 'benchmarks/vanilla-live-26.3.json', reference)
+            shutil.copy(root / 'benchmarks/vanilla-live-26.3.txt', directory)
+            history = directory / 'last.json'
+            snapshot = directory / 'previous.json'
+            args = ['test', '--data', tmp, '--probe', 'unused', '--out', tmp,
+                    '--history', str(history), '--live-reference', str(reference)]
+            with patch('sys.argv', args), patch('builtins.print'), patch.object(parity, 'BASE', base), \
+                    patch.object(verify_parity_report, 'BASE', base), patch.dict(os.environ, GITHUB_SHA='first'), \
+                    patch.object(parity, 'observe', return_value=(checks, [], {})):
+                self.assertEqual(parity.main(), 0)
+                self.assertIn('no history', verify_parity_report.verify(directory, 'first'))
+                saved = parity.load(history)
+                os.environ['GITHUB_SHA'] = 'second'
+                self.assertEqual(parity.main(), 0)
+                with self.assertRaisesRegex(ValueError, 'missing previous snapshot'):
+                    verify_parity_report.verify(directory, 'second')
+                snapshot.write_text(json.dumps(saved))
+                self.assertIn('Previous: first (replayed)', verify_parity_report.verify(directory, 'second'))
+                for reason, change in [
+                    ('wrong previous commit', lambda h: h.update(commit='other')),
+                    ('coverage differs', lambda h: h['coverage'].append('missing')),
+                    ('static statuses differ', lambda h: h['cases'].pop(key)),
+                    ('NBT statuses differ', lambda h: h['live']['cases'].clear()),
+                ]:
+                    altered = json.loads(json.dumps(saved))
+                    change(altered)
+                    snapshot.write_text(json.dumps(altered))
+                    with self.assertRaisesRegex(ValueError, reason):
+                        verify_parity_report.verify(directory, 'second')
+                shutil.copy(history, snapshot)
+                checks['mob/cow/grow/1'][1] = '-5,true,0,false'
+                os.environ['GITHUB_SHA'] = 'third'
+                self.assertEqual(parity.main(), 1)
+                self.assertIn('regressions: 1 static, 1 NBT', verify_parity_report.verify(directory, 'third'))
 
     def test_action_artifact_layout_replays_saved_live_log(self):
         root = Path(__file__).resolve().parents[1]
