@@ -292,11 +292,13 @@ struct MobMeta {
     /// `Llama.DATA_STRENGTH_ID` (20) и `DATA_VARIANT_ID` (21).
     llama_strength: u8,
     llama_variant: u8,
-    /// `Cat.DATA_VARIANT_ID` (20), `DATA_COLLAR_COLOR` (23),
-    /// `DATA_SOUND_VARIANT_ID` (24).
+    /// `Cat.DATA_VARIANT_ID` (20), `IS_LYING` (21), `RELAX_STATE_ONE` (22),
+    /// `DATA_COLLAR_COLOR` (23), `DATA_SOUND_VARIANT_ID` (24).
     cat_variant: u8,
     cat_sound_variant: u8,
     cat_collar: u8,
+    cat_lying: bool,
+    cat_relaxed: bool,
     /// `Wolf.DATA_COLLAR_COLOR` (21), `DATA_VARIANT_ID` (23),
     /// `DATA_SOUND_VARIANT_ID` (24).
     wolf_collar: u8,
@@ -385,6 +387,8 @@ impl Default for MobMeta {
             cat_variant: crate::mobs::CAT_VARIANT_BLACK,
             cat_sound_variant: crate::mobs::CAT_SOUND_CLASSIC,
             cat_collar: 14,
+            cat_lying: false,
+            cat_relaxed: false,
             wolf_collar: 14,
             wolf_variant: crate::mobs::WOLF_VARIANT_PALE,
             wolf_sound_variant: crate::mobs::WOLF_SOUND_CLASSIC,
@@ -471,6 +475,8 @@ impl MobMeta {
             cat_variant: m.cat_variant,
             cat_sound_variant: m.cat_sound_variant,
             cat_collar: m.cat_collar,
+            cat_lying: m.cat_lying,
+            cat_relaxed: m.cat_relaxed,
             wolf_collar: m.wolf_collar,
             wolf_variant: m.wolf_variant,
             wolf_sound_variant: m.wolf_sound_variant,
@@ -574,6 +580,12 @@ impl MobMeta {
                 }
                 if old.is_none_or(|m| m.cat_variant != self.cat_variant) {
                     out.push((20, Meta::CatVariant(self.cat_variant)));
+                }
+                if old.is_none_or(|m| m.cat_lying != self.cat_lying) {
+                    out.push((21, Meta::Bool(self.cat_lying)));
+                }
+                if old.is_none_or(|m| m.cat_relaxed != self.cat_relaxed) {
+                    out.push((22, Meta::Bool(self.cat_relaxed)));
                 }
                 if old.is_none_or(|m| m.cat_collar != self.cat_collar) {
                     out.push((23, Meta::Int(i32::from(self.cat_collar))));
@@ -1981,6 +1993,18 @@ impl PlayPlan {
                 })
                 .collect()
         };
+        // Спящие владельцы для `CatRelaxOnOwnerGoal` (голова кровати + позиция).
+        let sleeping_owners: FastMap<u128, ([f64; 3], [i32; 3])> = {
+            let players = self.hub.players.lock().unwrap();
+            players
+                .values()
+                .filter(|p| p.dimension == dim)
+                .filter_map(|p| {
+                    p.sleeping
+                        .map(|head| (p.entry.uuid.as_u128(), (p.pos, head)))
+                })
+                .collect()
+        };
         // Кого приманивает еда — по видам, один проход на вид за тик, а не на моба.
         let mut food_by_species: Vec<Vec<mb::Temper>> = vec![Vec::new(); mb::Species::ALL.len()];
         {
@@ -2156,6 +2180,11 @@ impl PlayPlan {
             // зависит от числа живых кристаллов Края.
             let mut alive_crystals = 0i32;
             let mut iron_golem_uuids: FastSet<u128> = FastSet::default();
+            let lying_cats: Vec<(u128, [f64; 3])> = mobs
+                .values()
+                .filter(|e| e.mob.species == Species::Cat && (e.mob.cat_lying || e.mob.cat_relaxed))
+                .map(|e| (e.mob.uuid, e.mob.pos))
+                .collect();
             let (
                 mut has_dragon,
                 mut has_axolotl,
@@ -3192,6 +3221,60 @@ impl PlayPlan {
                             if species == Species::Hoglin && e.mob.tick_count.is_multiple_of(10) {
                                 e.mob.flee_from = self.nearest_hoglin_repellent(w, e.mob.pos);
                             }
+                            // `CatRelaxOnOwnerGoal.canUse`: спящий владелец в 10
+                            // блоках, его кровать/блок из `#cats_can_lie_on`,
+                            // место не занято другой лежащей/отдыхающей кошкой.
+                            if species == Species::Cat {
+                                let mut relax = None;
+                                if e.mob.tamed
+                                    && !e.mob.sitting
+                                    && let Some(owner) = e.mob.owner
+                                    && let Some(&(owner_pos, head)) = sleeping_owners.get(&owner)
+                                    && mb::dist2(e.mob.pos, owner_pos) <= 100.0
+                                    && let Some(state) = w.block(head)
+                                {
+                                    let name = self.state_name(state);
+                                    if self
+                                        .survival
+                                        .block_tags
+                                        .get("minecraft:cats_can_lie_on")
+                                        .is_some_and(|tag| tag.contains(name))
+                                    {
+                                        let goal = if name.ends_with("_bed") {
+                                            self.survival.placement.partner(state).map(|off| {
+                                                [
+                                                    head[0] + off[0],
+                                                    head[1] + off[1],
+                                                    head[2] + off[2],
+                                                ]
+                                            })
+                                        } else {
+                                            Some(head)
+                                        };
+                                        if let Some(goal) = goal {
+                                            let gx = f64::from(goal[0]) + 0.5;
+                                            let gy = f64::from(goal[1]);
+                                            let gz = f64::from(goal[2]) + 0.5;
+                                            let occupied = lying_cats.iter().any(|(uuid, pos)| {
+                                                *uuid != e.mob.uuid
+                                                    && (pos[0] - gx).abs() <= 2.3
+                                                    && (pos[1] - gy).abs() <= 2.0
+                                                    && (pos[2] - gz).abs() <= 2.3
+                                            });
+                                            if !occupied {
+                                                relax = Some((goal, owner_pos));
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some((goal, owner_pos)) = relax {
+                                    e.mob.cat_relax_target = Some(goal);
+                                    e.mob.cat_relax_owner_pos = Some(owner_pos);
+                                } else {
+                                    e.mob.cat_relax_target = None;
+                                    e.mob.cat_relax_owner_pos = None;
+                                }
+                            }
                             let was_grounded = e.mob.on_ground;
                             let old_pos = e.mob.pos;
                             let old_y = e.mob.pos[1];
@@ -4164,6 +4247,21 @@ impl PlayPlan {
                                     m.sound("beg_for_food"),
                                     m.pos,
                                     1.0,
+                                    1.0,
+                                    sound_source(species),
+                                ));
+                            }
+                            // `Cat.handleLieDown`: лежащая/отдыхающая кошка
+                            // урчит раз в 5 тиков с громкостью 0.6 ± 0.4.
+                            if species == Species::Cat
+                                && (m.cat_lying || m.cat_relaxed)
+                                && m.tick_count.is_multiple_of(5)
+                            {
+                                let diff = rand::random::<f32>() - rand::random::<f32>();
+                                exact_sounds.push((
+                                    m.sound("purr"),
+                                    m.pos,
+                                    0.6 + 0.4 * diff,
                                     1.0,
                                     sound_source(species),
                                 ));
@@ -16486,6 +16584,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(back.cat_collar, 5);
+    }
+
+    #[test]
+    fn cat_lying_and_relaxed_metadata_are_synced() {
+        let mut m = Mob::new(Species::Cat, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&m)
+                .fields(m.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        let old = MobMeta::of(&m);
+        m.cat_relaxed = true;
+        let fields = MobMeta::of(&m).fields(m.species, Some(old));
+        assert!(fields.contains(&(22, play::Meta::Bool(true))));
+        let old = MobMeta::of(&m);
+        m.cat_relaxed = false;
+        m.cat_lying = true;
+        let fields = MobMeta::of(&m).fields(m.species, Some(old));
+        assert!(fields.contains(&(21, play::Meta::Bool(true))));
+        assert!(fields.contains(&(22, play::Meta::Bool(false))));
     }
 
     #[test]

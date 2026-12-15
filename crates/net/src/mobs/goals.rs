@@ -424,6 +424,9 @@ pub enum Goal {
     LlamaCaravan { speed: f64, dist_check: i32 },
     /// `RangedCrossbowAttackGoal`.
     RangedCrossbow(Box<RangedCrossbow>),
+    /// `Cat.CatRelaxOnOwnerGoal`: прирученная кошка отдыхает у спящего
+    /// владельца на кровати/блоке `#minecraft:cats_can_lie_on`.
+    CatRelax,
     /// `Raider.HoldGroundAttackGoal`: вне рейда в патруле не подходит к цели
     /// ближе `sqrt(radius_sqr)`, зовёт союзников в 8 блоках.
     HoldGround { radius_sqr: f64 },
@@ -746,6 +749,7 @@ impl Goal {
             | Goal::TurtleTravel { .. } => MOVE | LOOK,
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) | Goal::LlamaSpit { .. } => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
+            Goal::CatRelax => MOVE | LOOK,
             Goal::HoldGround { .. } => MOVE | LOOK,
             Goal::RestrictSun | Goal::PandaSneeze | Goal::RandomStand { .. } => 0,
             Goal::Leap { .. } => JUMP | MOVE,
@@ -1755,6 +1759,13 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         // `isValidTarget && isHoldingCrossbow`: оружие в главной руке.
         Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
+        Goal::CatRelax => {
+            m.species == Species::Cat
+                && m.tamed
+                && !m.sitting
+                && m.cat_relax_target.is_some()
+                && m.cat_relax_owner_pos.is_some()
+        }
         Goal::HoldGround { .. } => hold_ground_eligible(m, c.s.players),
         Goal::Patrol { cooldown_until, .. } => patrol_can_use(m, *cooldown_until),
         // Голова пуста: шлемов у мобов пока нет.
@@ -1792,6 +1803,9 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         } => {
             let range = *range;
             if m.species == Species::Ocelot && m.ocelot_trusting {
+                return false;
+            }
+            if m.species == Species::Cat && m.tamed {
                 return false;
             }
             let Some(p) =
@@ -2500,9 +2514,11 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             can_use(g, m, c)
         }
         // `Goal.canContinueToUse` по умолчанию — снова `canUse`.
-        Goal::Float | Goal::Swell { .. } | Goal::RestrictSun | Goal::HoldGround { .. } => {
-            can_use(g, m, c)
-        }
+        Goal::Float
+        | Goal::Swell { .. }
+        | Goal::RestrictSun
+        | Goal::HoldGround { .. }
+        | Goal::CatRelax => can_use(g, m, c),
     }
 }
 
@@ -2826,6 +2842,18 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 });
             }
         }
+        // `CatRelaxOnOwnerGoal.start`: кошка перестаёт сидеть и идёт к цели.
+        Goal::CatRelax => {
+            m.sitting = false;
+            if let Some(target) = m.cat_relax_target {
+                let goal = [
+                    f64::from(target[0]) + 0.5,
+                    f64::from(target[1]),
+                    f64::from(target[2]) + 0.5,
+                ];
+                move_to(m, c, goal, 0, 1.1);
+            }
+        }
         Goal::Tempt { player, anchor, .. } => *anchor = *player,
     }
 }
@@ -2984,6 +3012,13 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 });
                 m.aggressive = true;
             }
+        }
+        // `CatRelaxOnOwnerGoal.stop`: сбросить позу и таймер.
+        Goal::CatRelax => {
+            m.cat_lying = false;
+            m.cat_relaxed = false;
+            m.cat_relax_ticks = 0;
+            m.nav.stop();
         }
         Goal::RestrictSun => m.nav.avoid_sun = false,
         Goal::BreakDoor(g) => {
@@ -3593,6 +3628,7 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             cooldown_until,
         } => patrol_tick(*speed, *leader_speed, cooldown_until, m, c),
         Goal::HoldGround { radius_sqr } => hold_ground_tick(*radius_sqr, m, c),
+        Goal::CatRelax => cat_relax_tick(m, c),
         Goal::CubeFloat => {
             if c.next_float() < 0.8 {
                 m.jump = true;
@@ -3731,6 +3767,37 @@ fn patrol() -> Goal {
         speed: 0.7,
         leader_speed: 0.595,
         cooldown_until: 0,
+    }
+}
+
+/// `CatRelaxOnOwnerGoal.tick`: идти к кровати/блоку владельца; в 2.5
+/// (квадрат расстояния) 16 тиков лежать, до этого — relaxed и смотреть на
+/// владельца; вдали снова встать.
+fn cat_relax_tick(m: &mut Mob, c: &mut Ctx) {
+    let Some(target) = m.cat_relax_target else {
+        return;
+    };
+    let goal = [
+        f64::from(target[0]) + 0.5,
+        f64::from(target[1]),
+        f64::from(target[2]) + 0.5,
+    ];
+    move_to(m, c, goal, 0, 1.1);
+    let Some(owner) = m.cat_relax_owner_pos else {
+        return;
+    };
+    if dist2(m.pos, owner) < 2.5 {
+        m.cat_relax_ticks += 1;
+        if m.cat_relax_ticks > 16 {
+            m.cat_lying = true;
+            m.cat_relaxed = false;
+        } else {
+            m.look_ctl
+                .set([owner[0], owner[1] + 1.6, owner[2]], 45.0, 45.0);
+            m.cat_relaxed = true;
+        }
+    } else {
+        m.cat_lying = false;
     }
 }
 
@@ -5844,6 +5911,20 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             },
         ),
     ];
+    if species == Species::Cat {
+        // `CatRelaxOnOwnerGoal` (3) и `CatAvoidEntityGoal` для неприрученных (4).
+        goals.push((3, Goal::CatRelax));
+        goals.push((
+            4,
+            Goal::AvoidPlayer {
+                walk: 0.8,
+                sprint: 1.33,
+                range: 16.0,
+                from: [0.0; 3],
+                to: [0.0; 3],
+            },
+        ));
+    }
     if sheep {
         goals.push((5, Goal::EatBlock { tick: 0 }));
     }
@@ -5938,6 +6019,7 @@ mod tests {
                             Goal::LlamaCaravan { .. } => "llama_caravan",
                             Goal::Leap { .. } => "leap",
                             Goal::HoldGround { .. } => "hold_ground",
+                            Goal::CatRelax => "cat_relax",
                             Goal::CubeFloat => "cube_float",
                             Goal::CubeAttack { .. } => "cube_attack",
                             Goal::CubeRandomDir { .. } => "cube_direction",
@@ -7941,5 +8023,110 @@ mod tests {
                 attacking: true
             }]
         );
+    }
+
+    /// `CatRelaxOnOwnerGoal` и `CatAvoidEntityGoal`: неприрученная кошка
+    /// избегает игрока, прирученная отдыхает и ложится у спящего владельца.
+    #[test]
+    fn cat_relax_and_stray_avoid_match_vanilla() {
+        let (goals, _) = for_species(Species::Cat);
+        assert!(
+            goals
+                .goals
+                .iter()
+                .any(|g| { g.priority == 3 && matches!(g.goal, Goal::CatRelax) })
+        );
+        assert!(
+            goals
+                .goals
+                .iter()
+                .any(|g| { g.priority == 4 && matches!(g.goal, Goal::AvoidPlayer { .. }) })
+        );
+
+        let player = Prey {
+            uuid: 7,
+            pos: [0.5, 64.0, 5.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        };
+        fn with_ctx(m: &mut Mob, player: Prey, run: impl FnOnce(&mut Mob, &mut Ctx)) {
+            let shape = |_: [i32; 3]| crate::mobs::FULL;
+            let water = |_: [i32; 3]| false;
+            let cell = |_: [i32; 3]| path::Cell {
+                kind: path::PathType::Open,
+                flags: path::Cell::AIR | path::Cell::LAND,
+            };
+            let w = World {
+                shape: &shape,
+                water: &water,
+                cell: Some(&cell),
+                info: None,
+                min_y: -64,
+            };
+            let sight = |_: [f64; 3], _: [f64; 3]| true;
+            let players = [player];
+            let mut rnd = || 0.0;
+            let mut s = Senses {
+                players: &players,
+                rand: &mut rnd,
+                prey: &players,
+                tempters: &[],
+                kin: &[],
+                items: &[],
+                trusted_hurts: &[],
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            run(m, &mut c);
+        }
+
+        let mut cat = Mob::new(Species::Cat, [0.5, 64.0, 0.5], 1);
+        let mut avoid = Goal::AvoidPlayer {
+            walk: 0.8,
+            sprint: 1.33,
+            range: 16.0,
+            from: [0.0; 3],
+            to: [0.0; 3],
+        };
+        with_ctx(&mut cat, player, |m, c| {
+            assert!(can_use(&mut avoid, m, c));
+        });
+        cat.tamed = true;
+        with_ctx(&mut cat, player, |m, c| {
+            assert!(!can_use(&mut avoid, m, c));
+        });
+
+        let mut relax = Goal::CatRelax;
+        with_ctx(&mut cat, player, |m, _| {
+            m.cat_relax_target = Some([0, 64, 0]);
+            m.cat_relax_owner_pos = Some([0.5, 64.0, 0.5]);
+        });
+        with_ctx(&mut cat, player, |m, c| {
+            assert!(can_use(&mut relax, m, c));
+        });
+        for _ in 0..16 {
+            with_ctx(&mut cat, player, |m, c| {
+                cat_relax_tick(m, c);
+            });
+        }
+        assert!(cat.cat_relaxed);
+        assert!(!cat.cat_lying);
+        with_ctx(&mut cat, player, |m, c| {
+            cat_relax_tick(m, c);
+        });
+        assert!(cat.cat_lying);
+        assert!(!cat.cat_relaxed);
+        with_ctx(&mut cat, player, |m, c| {
+            stop(&mut relax, m, c);
+        });
+        assert!(!cat.cat_lying);
+        assert!(!cat.cat_relaxed);
+        assert_eq!(cat.cat_relax_ticks, 0);
     }
 }
