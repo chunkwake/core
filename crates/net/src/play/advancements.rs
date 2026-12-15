@@ -1873,6 +1873,38 @@ impl PlayPlan {
         });
     }
 
+    /// `PickedUpItemTrigger` для `thrown_item_picked_up_by_entity`:
+    /// сущность подобрала предмет, выброшенный игроком `owner`.
+    pub(crate) fn advancement_thrown_item_picked_up_by_entity(
+        &self,
+        owner: Uuid,
+        entity: &str,
+        baby: bool,
+        item: Option<&str>,
+    ) {
+        let Some((slots, selected)) = self
+            .live
+            .lock()
+            .unwrap()
+            .get(&owner)
+            .map(|l| (l.slots, l.selected))
+        else {
+            return;
+        };
+        self.advancement_run(owner, "minecraft:thrown_item_picked_up_by_entity", |c| {
+            let entity_ok =
+                c.entities.is_empty() || c.entities.iter().any(|w| self.entity_matches(w, entity));
+            let baby_ok = c.entity_baby.is_none_or(|want| want == baby);
+            let item_ok = c.items.is_empty()
+                || item.is_some_and(|name| c.items.iter().any(|w| self.item_matches(w, name)));
+            entity_ok
+                && baby_ok
+                && item_ok
+                && !c.player_pred_unsupported
+                && self.player_pred_ok(c, &slots, selected, None)
+        });
+    }
+
     /// `ItemPredicate`: предметы и точное значение `minecraft:damage`.
     fn item_pred_matches(&self, pred: &ItemPred, name: &str, damage: i32) -> bool {
         (pred.items.is_empty() || pred.items.iter().any(|w| self.item_matches(w, name)))

@@ -12972,7 +12972,96 @@ impl PlayPlan {
         else {
             return;
         };
-        if delay > 0 || stack.count != 1 {
+        if delay > 0 {
+            return;
+        }
+        let item_name = self.item_name(stack.item).to_owned();
+        let piglin = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|e| e.mob.piglin_wants_item(&item_name));
+        if piglin {
+            // `PiglinAi.pickUpItem`: слиток берётся по одному, кладётся в
+            // левую руку и запускает любование (119 тиков до бартера).
+            if !self.vars.flag("mob_griefing") {
+                return;
+            }
+            let taken_owner = {
+                let mut dropped = self.sim().dropped.lock().unwrap();
+                let Some(d) = dropped.get_mut(&item_id) else {
+                    return;
+                };
+                if d.pickup_delay > 0 {
+                    return;
+                }
+                let owner = d.owner;
+                if d.stack.count > 1 {
+                    d.stack.count -= 1;
+                    let rest = d.stack;
+                    self.hub.send_about(
+                        item_id,
+                        chunkwake_protocol::inventory::set_entity_item(
+                            self.ids.set_entity_data,
+                            item_id,
+                            Some(rest),
+                        ),
+                    );
+                } else {
+                    dropped.remove(&item_id);
+                    self.hub.remove_tracked(&[item_id]);
+                }
+                owner
+            };
+            let pos = {
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                let Some(e) = mobs.get_mut(&id) else {
+                    return;
+                };
+                e.mob.set_item(1, Some(Stack { count: 1, ..stack }));
+                e.mob.piglin_admiring = crate::mobs::PIGLIN_ADMIRE_TICKS;
+                e.mob.nav.stop();
+                e.mob.target = None;
+                e.mob.pos
+            };
+            let one = Stack { count: 1, ..stack };
+            self.hub.send_about(
+                item_id,
+                chunkwake_protocol::inventory::take_item_entity(
+                    self.ids.take_item_entity,
+                    item_id,
+                    id,
+                    1,
+                ),
+            );
+            self.hub.send_about(
+                id,
+                play::set_equipment(self.ids.set_equipment, id, &[(5, Some(one))]),
+            );
+            self.play_sound(
+                None,
+                "minecraft:entity.piglin.admiring_item",
+                crate::sounds::NEUTRAL,
+                pos,
+                1.0,
+                1.0,
+            );
+            self.refresh_mob(id);
+            self.mark_drops_dirty();
+            self.mark_work();
+            if let Some(owner) = taken_owner {
+                self.advancement_thrown_item_picked_up_by_entity(
+                    Uuid::from_u128(owner),
+                    "minecraft:piglin",
+                    false,
+                    Some(&item_name),
+                );
+            }
+            return;
+        }
+        if stack.count != 1 {
             return;
         }
         let Some(info) = self.survival.items.get(stack.item as usize) else {

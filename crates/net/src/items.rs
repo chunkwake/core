@@ -17,6 +17,8 @@ pub struct Dropped {
     /// `ItemEntity.age`: тиков с появления; на 6000 предмет исчезает. Стоит
     /// вместе с чанком вне симуляции, как у ванили.
     pub age: u32,
+    /// `ItemEntity.getOwner()`: игрок, выбросивший предмет (UUID как u128).
+    pub owner: Option<u128>,
 }
 
 impl Dropped {
@@ -28,6 +30,7 @@ impl Dropped {
             stack,
             pickup_delay: delay.as_millis().div_ceil(50).min(u128::from(u32::MAX)) as u32,
             age: 0,
+            owner: None,
         }
     }
 

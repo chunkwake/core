@@ -11033,12 +11033,15 @@ impl PlayPlan {
         let name = self.item_name(stack.item).to_owned();
         self.award_stat(uuid, "minecraft:dropped", &name, stack.count);
         self.award_stat(uuid, "minecraft:custom", "minecraft:drop", 1);
-        self.drop_item(
+        let id = self.drop_item(
             items::throw_origin(feet),
             items::throw_velocity(yaw, pitch, rand::random()),
             stack,
             items::THROW_DELAY,
         );
+        if let Some(d) = self.sim().dropped.lock().unwrap().get_mut(&id) {
+            d.owner = Some(uuid.as_u128());
+        }
     }
 
     fn track_drops(&self, out: &mut Vec<Tracked>) {

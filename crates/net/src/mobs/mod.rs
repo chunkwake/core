@@ -3028,7 +3028,11 @@ impl Mob {
             can_break_doors: false,
             can_pick_up_loot: matches!(
                 species,
-                Species::Zombie | Species::Husk | Species::Drowned | Species::ZombieVillager
+                Species::Zombie
+                    | Species::Husk
+                    | Species::Drowned
+                    | Species::ZombieVillager
+                    | Species::Piglin
             ),
             pickup_cooldown: 0,
             no_ai: false,
@@ -3362,6 +3366,19 @@ impl Mob {
             Species::Wolf => self.tamed && self.owner == Some(uuid),
             _ => false,
         }
+    }
+
+    /// `PiglinAi.wantsToPickup`: золотой слиток подбирается только взрослым
+    /// пиглином с пустой левой рукой, не во время любования и не при
+    /// заблокированном любовании с активной целью боя.
+    pub fn piglin_wants_item(&self, item: &str) -> bool {
+        self.species == Species::Piglin
+            && self.alive()
+            && !self.is_baby()
+            && item == "minecraft:gold_ingot"
+            && self.item(1).is_none()
+            && self.piglin_admiring == 0
+            && !(self.piglin_admiring_disabled > 0 && self.target.is_some())
     }
 
     /// `Fox.addTrustedEntity`: не больше двух, старые вытесняются.
@@ -6931,6 +6948,28 @@ mod tests {
         wolf.owner = Some(42);
         assert!(wolf.protects_trusted(42));
         assert!(!wolf.protects_trusted(7));
+    }
+
+    #[test]
+    fn piglin_pickup_wants_gold_ingot_when_offhand_free() {
+        let mut m = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
+        assert!(m.piglin_wants_item("minecraft:gold_ingot"));
+        assert!(!m.piglin_wants_item("minecraft:bone"));
+        m.age = BABY_AGE;
+        assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
+        m.age = 0;
+        m.set_item(1, Some(Stack::new(1, 1)));
+        assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
+        m.set_item(1, None);
+        m.piglin_admiring = PIGLIN_ADMIRE_TICKS;
+        assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
+        m.piglin_admiring = 0;
+        m.piglin_admiring_disabled = PIGLIN_ADMIRE_DISABLED_TICKS;
+        assert!(m.piglin_wants_item("minecraft:gold_ingot"));
+        m.target = Some(7);
+        assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
+        let zombie = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+        assert!(!zombie.piglin_wants_item("minecraft:gold_ingot"));
     }
 
     #[test]
