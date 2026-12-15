@@ -2040,6 +2040,8 @@ impl PlayPlan {
         let mut gone = Vec::new();
         let mut statues = Vec::new();
         let mut sounds = Vec::new();
+        // Звуки с точной ванильной высотой (`Parrot.imitateNearby`, `Cat.begForFood`).
+        let mut exact_sounds: Vec<(String, [f64; 3], f32, f32, i32)> = Vec::new();
         // `RunAroundLikeCrazyGoal`: кого сбросить с дикой лошади в этом тике.
         let mut bucks: Vec<(Uuid, [f64; 3], f32)> = Vec::new();
         // `ElderGuardian.customServerAiStep`: кому наложить усталость.
@@ -2497,6 +2499,15 @@ impl PlayPlan {
             } else {
                 Vec::new()
             };
+            // `Parrot.imitateNearby`: цели из `MOB_SOUND_MAP` в этом мире.
+            let parrot_targets: Vec<([f64; 3], (f64, f64), &'static str)> = mobs
+                .values()
+                .filter(|e| e.mob.alive())
+                .filter_map(|e| {
+                    mb::parrot_imitation_sound(e.mob.species)
+                        .map(|sound| (e.mob.pos, e.mob.size(), sound))
+                })
+                .collect();
             // Один замок мира на всю фазу: коробки коллизий читаются тысячами раз.
             self.with_world(|w| {
                 // Мобы считаются кусками на пуле тика (`crate::par`): каждый
@@ -2516,6 +2527,7 @@ impl PlayPlan {
                         let mut gone = Vec::new();
                         let mut statues = Vec::new();
                         let mut sounds = Vec::new();
+                        let mut exact_sounds = Vec::new();
                         let mut bucks = Vec::new();
                         let mut darkness = Vec::new();
                         let mut elder_curses = Vec::new();
@@ -4121,18 +4133,77 @@ impl PlayPlan {
                                 continue;
                             }
                             let m = &e.mob;
+                            // `Cat.mobTick`: неприрученная кошка выпрашивает еду
+                            // каждые 100 тиков, пока работает `CatTemptGoal`.
+                            if mb::cat_begs_for_food(
+                                species,
+                                m.tamed,
+                                m.tick_count,
+                                m.goals.running(|g| {
+                                    matches!(g, crate::mobs::goals::Goal::Tempt { .. })
+                                }),
+                            ) {
+                                exact_sounds.push((
+                                    m.sound("beg_for_food"),
+                                    m.pos,
+                                    1.0,
+                                    1.0,
+                                    sound_source(species),
+                                ));
+                            }
+                            // `Parrot.aiStep` → `imitateNearby`: раз в 400 тиков с
+                            // шансом 1/2 повторяет звук случайного моба в 20 блоках.
+                            if species == Species::Parrot
+                                && m.alive()
+                                && mb::parrot_imitation_roll(
+                                    rand::random::<u32>(),
+                                    rand::random::<u32>(),
+                                )
+                            {
+                                let candidates: Vec<_> = parrot_targets
+                                    .iter()
+                                    .filter(|(pos, size, _)| {
+                                        mb::parrot_target_in_range(m.pos, m.size(), *pos, *size)
+                                    })
+                                    .collect();
+                                if !candidates.is_empty() {
+                                    let pick = candidates
+                                        [(rand::random::<u32>() as usize) % candidates.len()];
+                                    exact_sounds.push((
+                                        pick.2.to_owned(),
+                                        m.pos,
+                                        0.7,
+                                        mb::parrot_imitation_pitch(
+                                            rand::random::<f32>(),
+                                            rand::random::<f32>(),
+                                        ),
+                                        sound_source(species),
+                                    ));
+                                }
+                            }
                             if m.alive() && species.info().ambient {
                                 e.ambient -= 1;
                                 if e.ambient <= 0 {
                                     e.ambient = 80 + rand::random::<i32>().rem_euclid(120);
-                                    let ambient = m.sound("ambient");
-                                    sounds.push((
-                                        ambient,
-                                        m.pos,
-                                        species.volume(),
-                                        m.is_baby(),
-                                        sound_source(species),
-                                    ));
+                                    let ambient = if species == Species::Parrot {
+                                        mb::parrot_ambient_sound(
+                                            peaceful,
+                                            rand::random::<u32>(),
+                                            rand::random::<u32>(),
+                                        )
+                                        .map(str::to_owned)
+                                    } else {
+                                        Some(m.sound("ambient"))
+                                    };
+                                    if let Some(ambient) = ambient {
+                                        sounds.push((
+                                            ambient,
+                                            m.pos,
+                                            species.volume(),
+                                            m.is_baby(),
+                                            sound_source(species),
+                                        ));
+                                    }
                                 }
                             }
                             let q = play::quantize(m.pos);
@@ -4192,6 +4263,7 @@ impl PlayPlan {
                             gift_poppies,
                             enderman_blocks,
                             elder_curses,
+                            exact_sounds,
                         )
                     })
                 };
@@ -4229,6 +4301,7 @@ impl PlayPlan {
                     gift_poppies.extend(part.14);
                     enderman_blocks.extend(part.15);
                     elder_curses.extend(part.16);
+                    exact_sounds.extend(part.17);
                 }
             });
             for (id, old) in targets_before {
@@ -4413,6 +4486,9 @@ impl PlayPlan {
         }
         for (name, pos, vol, baby, source) in sounds {
             self.play_sound(None, &name, source, pos, vol, mob_pitch(baby));
+        }
+        for (name, pos, vol, pitch, source) in exact_sounds {
+            self.play_sound(None, &name, source, pos, vol, pitch);
         }
         // `ElderGuardian`: усталость III на 5 минут и вспышка у клиента.
         if !elder_curses.is_empty()

@@ -1416,6 +1416,10 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::Tempt {
             calm_down, player, ..
         } => {
+            // `CatTemptGoal.canUse`: только неприрученная кошка.
+            if m.species == Species::Cat && m.tamed {
+                return false;
+            }
             if *calm_down > 0 {
                 *calm_down -= 1;
                 return false;
@@ -5755,7 +5759,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 speed: info.tempt_speed,
                 calm_down: 0,
                 player: None,
-                can_scare: false,
+                // `CatTemptGoal`: `canScare = true` (до выбора конкретного игрока).
+                can_scare: species == Species::Cat,
                 anchor: None,
             },
         ),
@@ -7729,5 +7734,24 @@ mod tests {
                 assert!(can_continue(g, m, c), "{species:?}");
             });
         }
+        // `CatTemptGoal`: у кошки Tempt с canScare, только пока она не приручена.
+        let (cat_goals, _) = for_species(Species::Cat);
+        assert!(cat_goals.goals.iter().any(|g| matches!(
+            g.goal,
+            Goal::Tempt {
+                can_scare: true,
+                ..
+            }
+        )));
+        let mut cat = Mob::new(Species::Cat, [0.5, 64.0, 0.5], 1);
+        let mut cat_tempt = make();
+        step(&mut cat_tempt, &mut cat, temper, false, |g, m, c| {
+            assert!(can_use(g, m, c));
+            start(g, m, c);
+        });
+        cat.tamed = true;
+        step(&mut cat_tempt, &mut cat, temper, false, |g, m, c| {
+            assert!(!can_use(g, m, c));
+        });
     }
 }

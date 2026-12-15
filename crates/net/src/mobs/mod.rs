@@ -587,6 +587,138 @@ pub fn parrot_random_variant(roll: u32) -> u8 {
     (roll % 5) as u8
 }
 
+/// `Parrot.MOB_SOUND_MAP` для 26.3: цель (`EntityType` short name) → звук
+/// имитации. `happy_ghast` намеренно пустой (`IntentionallyEmpty`), но входит
+/// в таблицу, чтобы вероятность случайной ambient-имитации совпадала с ванилью.
+const PARROT_IMITATIONS: &[(&str, &str)] = &[
+    ("blaze", "minecraft:entity.parrot.imitate.blaze"),
+    ("bogged", "minecraft:entity.parrot.imitate.bogged"),
+    ("breeze", "minecraft:entity.parrot.imitate.breeze"),
+    ("camel_husk", "minecraft:entity.parrot.imitate.camel_husk"),
+    ("cave_spider", "minecraft:entity.parrot.imitate.spider"),
+    ("creaking", "minecraft:entity.parrot.imitate.creaking"),
+    ("creeper", "minecraft:entity.parrot.imitate.creeper"),
+    ("drowned", "minecraft:entity.parrot.imitate.drowned"),
+    (
+        "elder_guardian",
+        "minecraft:entity.parrot.imitate.elder_guardian",
+    ),
+    (
+        "ender_dragon",
+        "minecraft:entity.parrot.imitate.ender_dragon",
+    ),
+    ("endermite", "minecraft:entity.parrot.imitate.endermite"),
+    ("evoker", "minecraft:entity.parrot.imitate.evoker"),
+    ("ghast", "minecraft:entity.parrot.imitate.ghast"),
+    ("happy_ghast", ""),
+    ("guardian", "minecraft:entity.parrot.imitate.guardian"),
+    ("hoglin", "minecraft:entity.parrot.imitate.hoglin"),
+    ("husk", "minecraft:entity.parrot.imitate.husk"),
+    ("illusioner", "minecraft:entity.parrot.imitate.illusioner"),
+    ("magma_cube", "minecraft:entity.parrot.imitate.magma_cube"),
+    ("parched", "minecraft:entity.parrot.imitate.parched"),
+    ("phantom", "minecraft:entity.parrot.imitate.phantom"),
+    ("piglin", "minecraft:entity.parrot.imitate.piglin"),
+    (
+        "piglin_brute",
+        "minecraft:entity.parrot.imitate.piglin_brute",
+    ),
+    ("pillager", "minecraft:entity.parrot.imitate.pillager"),
+    ("ravager", "minecraft:entity.parrot.imitate.ravager"),
+    ("shulker", "minecraft:entity.parrot.imitate.shulker"),
+    ("silverfish", "minecraft:entity.parrot.imitate.silverfish"),
+    ("skeleton", "minecraft:entity.parrot.imitate.skeleton"),
+    ("slime", "minecraft:entity.parrot.imitate.slime"),
+    ("spider", "minecraft:entity.parrot.imitate.spider"),
+    ("stray", "minecraft:entity.parrot.imitate.stray"),
+    ("vex", "minecraft:entity.parrot.imitate.vex"),
+    ("vindicator", "minecraft:entity.parrot.imitate.vindicator"),
+    ("warden", "minecraft:entity.parrot.imitate.warden"),
+    ("witch", "minecraft:entity.parrot.imitate.witch"),
+    ("wither", "minecraft:entity.parrot.imitate.wither"),
+    (
+        "wither_skeleton",
+        "minecraft:entity.parrot.imitate.wither_skeleton",
+    ),
+    ("zoglin", "minecraft:entity.parrot.imitate.zoglin"),
+    ("zombie", "minecraft:entity.parrot.imitate.zombie"),
+    (
+        "zombie_horse",
+        "minecraft:entity.parrot.imitate.zombie_horse",
+    ),
+    (
+        "zombie_nautilus",
+        "minecraft:entity.parrot.imitate.zombie_nautilus",
+    ),
+    (
+        "zombie_villager",
+        "minecraft:entity.parrot.imitate.zombie_villager",
+    ),
+];
+
+/// `Parrot.MOB_SOUND_MAP.get(target.getType())`; `None`, если вида нет в карте.
+pub fn parrot_imitation_sound(target: Species) -> Option<&'static str> {
+    let name = target.short();
+    PARROT_IMITATIONS
+        .iter()
+        .find(|(kind, _)| *kind == name)
+        .map(|(_, sound)| *sound)
+        .filter(|sound| !sound.is_empty())
+}
+
+/// Случайная ambient-имитация: `MOB_SOUND_MAP.values()[nextInt(size)]`.
+pub fn parrot_ambient_imitation(roll: u32) -> Option<&'static str> {
+    let sound = PARROT_IMITATIONS[(roll as usize) % PARROT_IMITATIONS.len()].1;
+    (!sound.is_empty()).then_some(sound)
+}
+
+/// `Parrot.getAmbientSound`: вне мирной сложности с шансом 1/1000 —
+/// случайная имитация, иначе `entity.parrot.ambient`.
+pub fn parrot_ambient_sound(
+    peaceful: bool,
+    chance_roll: u32,
+    pick_roll: u32,
+) -> Option<&'static str> {
+    if !peaceful && chance_roll.is_multiple_of(1000) {
+        parrot_ambient_imitation(pick_roll)
+    } else {
+        Some("minecraft:entity.parrot.ambient")
+    }
+}
+
+/// `Parrot.aiStep`: раз в 400 тиков, затем ещё с шансом 1/2.
+pub fn parrot_imitation_roll(interval_roll: u32, half_roll: u32) -> bool {
+    interval_roll.is_multiple_of(400) && half_roll.is_multiple_of(2)
+}
+
+/// `Parrot.imitateNearby`: `AABB.inflate(20)` пересекает рамку цели.
+pub fn parrot_target_in_range(
+    parrot_pos: [f64; 3],
+    parrot_size: (f64, f64),
+    target_pos: [f64; 3],
+    target_size: (f64, f64),
+) -> bool {
+    let (pw, ph) = parrot_size;
+    let (tw, th) = target_size;
+    parrot_pos[0] + pw / 2.0 + 20.0 >= target_pos[0] - tw / 2.0
+        && target_pos[0] + tw / 2.0 + 20.0 >= parrot_pos[0] - pw / 2.0
+        && parrot_pos[1] + ph + 20.0 >= target_pos[1]
+        && target_pos[1] + th + 20.0 >= parrot_pos[1]
+        && parrot_pos[2] + pw / 2.0 + 20.0 >= target_pos[2] - tw / 2.0
+        && target_pos[2] + tw / 2.0 + 20.0 >= parrot_pos[2] - pw / 2.0
+}
+
+/// `Parrot.getImitatedSound` pitch: `(nextFloat() - nextFloat()) * 0.2 + 1.0`.
+pub fn parrot_imitation_pitch(first: f32, second: f32) -> f32 {
+    (first - second) * 0.2 + 1.0
+}
+
+/// `Cat.mobTick`: неприрученная кошка выпрашивает еду каждые 100 тиков,
+/// пока активна `CatTemptGoal` (Tempt с `canScare`).
+pub fn cat_begs_for_food(species: Species, tamed: bool, tick_count: u32, tempting: bool) -> bool {
+    species == Species::Cat && !tamed && tick_count.is_multiple_of(100) && tempting
+}
+
 /// `CowVariant`, `PigVariant`, `ChickenVariant` (реестры `minecraft:*_variant`,
 /// алфавитные ID: `cold` 0, `temperate` 1, `warm` 2).
 pub const COW_VARIANT_COLD: u8 = 0;
@@ -2926,6 +3058,9 @@ impl Species {
                 item,
                 "golden_carrot" | "golden_apple" | "enchanted_golden_apple"
             )
+        } else if self == Species::Cat {
+            // `CatTemptGoal`: тег `#minecraft:cat_food`.
+            matches!(item, "cod" | "salmon")
         } else {
             self.is_food(item)
         }
@@ -7995,6 +8130,104 @@ mod tests {
         assert!(parrot_tame_roll(10));
         assert!(!parrot_tame_roll(19));
         assert!(parrot_tame_roll(20));
+    }
+
+    #[test]
+    fn parrot_imitation_and_cat_begging_match_vanilla() {
+        assert_eq!(PARROT_IMITATIONS.len(), 42);
+        assert_eq!(
+            parrot_imitation_sound(Species::Creeper),
+            Some("minecraft:entity.parrot.imitate.creeper")
+        );
+        assert_eq!(
+            parrot_imitation_sound(Species::CaveSpider),
+            Some("minecraft:entity.parrot.imitate.spider")
+        );
+        assert_eq!(
+            parrot_imitation_sound(Species::ZombieVillager),
+            Some("minecraft:entity.parrot.imitate.zombie_villager")
+        );
+        assert_eq!(
+            parrot_imitation_sound(Species::Zoglin),
+            Some("minecraft:entity.parrot.imitate.zoglin")
+        );
+        assert_eq!(parrot_imitation_sound(Species::Enderman), None);
+        assert_eq!(parrot_imitation_sound(Species::Parrot), None);
+
+        // `MOB_SOUND_MAP.values()`: happy_ghast намеренно пустой (индекс 13).
+        assert_eq!(
+            parrot_ambient_imitation(0),
+            Some("minecraft:entity.parrot.imitate.blaze")
+        );
+        assert_eq!(
+            parrot_ambient_imitation(42),
+            Some("minecraft:entity.parrot.imitate.blaze")
+        );
+        assert_eq!(parrot_ambient_imitation(13), None);
+        assert_eq!(
+            parrot_ambient_sound(false, 0, 0),
+            Some("minecraft:entity.parrot.imitate.blaze")
+        );
+        assert_eq!(
+            parrot_ambient_sound(false, 1, 0),
+            Some("minecraft:entity.parrot.ambient")
+        );
+        assert_eq!(
+            parrot_ambient_sound(true, 0, 0),
+            Some("minecraft:entity.parrot.ambient")
+        );
+        assert!(parrot_imitation_roll(400, 2));
+        assert!(!parrot_imitation_roll(400, 1));
+        assert!(!parrot_imitation_roll(399, 2));
+        assert_eq!(parrot_imitation_pitch(1.0, 0.0), 1.2);
+        assert!((parrot_imitation_pitch(0.0, 1.0) - 0.8).abs() < 1e-6);
+
+        // `AABB.inflate(20)`: 0.5 + 0.5 + 20 по X/Z, высоты рамок по Y.
+        let parrot_pos = [0.5, 64.0, 0.5];
+        let parrot_size = (0.5, 0.9);
+        let target_size = (0.6, 1.9);
+        assert!(parrot_target_in_range(
+            parrot_pos,
+            parrot_size,
+            [20.8, 64.0, 0.5],
+            target_size
+        ));
+        assert!(!parrot_target_in_range(
+            parrot_pos,
+            parrot_size,
+            [21.5, 64.0, 0.5],
+            target_size
+        ));
+        assert!(!parrot_target_in_range(
+            parrot_pos,
+            parrot_size,
+            [0.5, 85.0, 0.5],
+            target_size
+        ));
+
+        // `CatTemptGoal`: еда — только `#minecraft:cat_food`, цель — только
+        // неприрученная кошка; `Cat.mobTick` выпрашивает каждые 100 тиков.
+        assert!(Species::Cat.is_tempted("minecraft:cod"));
+        assert!(Species::Cat.is_tempted("minecraft:salmon"));
+        assert!(!Species::Cat.is_tempted("minecraft:wheat"));
+        assert_eq!(
+            cat_sound_name(CAT_SOUND_CLASSIC, false, "beg_for_food"),
+            "minecraft:entity.cat.beg_for_food"
+        );
+        assert_eq!(
+            cat_sound_name(CAT_SOUND_ROYAL, false, "beg_for_food"),
+            "minecraft:entity.cat_royal.beg_for_food"
+        );
+        assert_eq!(
+            cat_sound_name(CAT_SOUND_ROYAL, true, "beg_for_food"),
+            "minecraft:entity.baby_cat.beg_for_food"
+        );
+        assert!(cat_begs_for_food(Species::Cat, false, 100, true));
+        assert!(cat_begs_for_food(Species::Cat, false, 200, true));
+        assert!(!cat_begs_for_food(Species::Cat, false, 99, true));
+        assert!(!cat_begs_for_food(Species::Cat, true, 100, true));
+        assert!(!cat_begs_for_food(Species::Cat, false, 100, false));
+        assert!(!cat_begs_for_food(Species::Ocelot, false, 100, true));
     }
 
     #[test]
