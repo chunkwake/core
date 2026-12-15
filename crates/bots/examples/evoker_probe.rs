@@ -117,19 +117,20 @@ async fn main() {
     p.pump(1500).await;
 
     let setup = [
-        "difficulty peaceful".to_string(),
+        "difficulty easy".to_string(),
         "gamemode survival".to_string(),
         "effect clear @s".to_string(),
         "clear @s".to_string(),
         "kill @e[type=!minecraft:player,distance=..64]".to_string(),
         "time set noon".to_string(),
+        "gamerule mobGriefing true".to_string(),
         "effect give @s minecraft:resistance 999 4 true".to_string(),
         format!(
             "fill {} {} {} {} {} {} minecraft:stone",
             X - 4,
             Y - 1,
             Z - 6,
-            X + 36,
+            X + 60,
             Y - 1,
             Z + 6
         ),
@@ -137,14 +138,14 @@ async fn main() {
             "fill {} {Y} {} {} {} {} minecraft:air",
             X - 4,
             Z - 6,
-            X + 36,
+            X + 60,
             Y + 4,
             Z + 6
         ),
         "kill @e[type=minecraft:sheep]".to_string(),
         "kill @e[type=minecraft:evoker]".to_string(),
         "kill @e[type=minecraft:vex]".to_string(),
-        format!("tp @s {}.5 {Y} {}.5 90 0", X + 30, Z),
+        format!("tp @s {}.5 {Y} {}.5 90 0", X + 55, Z),
         format!(
             "summon minecraft:sheep {}.5 {Y} {}.5 {{Color:11b,NoAI:1b,PersistenceRequired:1b}}",
             X + 4,
@@ -157,16 +158,19 @@ async fn main() {
     }
 
     // Wololo: игрок в 30 блоках, цели боя нет; синяя овца превращается в красную.
+    let query = format!(
+        "data get entity @e[type=minecraft:sheep,x={}.5,y={Y},z={}.5,distance=..4,limit=1]",
+        X + 4,
+        Z + 4
+    );
     p.chat.clear();
-    p.cmd("data get entity @e[type=minecraft:sheep,limit=1]")
-        .await;
+    p.cmd(&query).await;
     assert!(p.chat.contains("Color:11b"), "овца не синяя: {}", p.chat);
     let start = Instant::now();
     while !p.chat.contains("Color:14b") && start.elapsed() < Duration::from_secs(10) {
         p.pump(250).await;
         p.chat.clear();
-        p.cmd("data get entity @e[type=minecraft:sheep,limit=1]")
-            .await;
+        p.cmd(&query).await;
     }
     assert!(
         p.chat.contains("Color:14b"),
