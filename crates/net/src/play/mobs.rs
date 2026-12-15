@@ -5943,6 +5943,14 @@ impl PlayPlan {
                 m.armadillo_scute_time = time as i32;
             }
         }
+        if m.species == Species::Sheep {
+            if let Some(Tag::Byte(color)) = nbt.get("Color") {
+                m.color = (*color as u8) & 15;
+            }
+            if let Some(Tag::Byte(sheared)) = nbt.get("Sheared") {
+                m.sheared = *sheared != 0;
+            }
+        }
         if m.species == Species::Ocelot
             && let Some(Tag::Byte(trusting)) = nbt.get("Trusting")
         {
