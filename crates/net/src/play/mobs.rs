@@ -2005,6 +2005,17 @@ impl PlayPlan {
                 })
                 .collect()
         };
+        // Открытые контейнеры: `CatSitOnBlockGoal` не садится на сундук с
+        // наблюдателями (`ChestBlockEntity.getViewerCount() > 0`).
+        let viewed_chests: FastSet<[i32; 3]> = self
+            .sim()
+            .open_blocks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, viewers)| !viewers.is_empty())
+            .map(|(&p, _)| p)
+            .collect();
         // Кого приманивает еда — по видам, один проход на вид за тик, а не на моба.
         let mut food_by_species: Vec<Vec<mb::Temper>> = vec![Vec::new(); mb::Species::ALL.len()];
         {
@@ -3273,6 +3284,100 @@ impl PlayPlan {
                                 } else {
                                     e.mob.cat_relax_target = None;
                                     e.mob.cat_relax_owner_pos = None;
+                                }
+                            }
+                            // `CatSitOnBlockGoal` и `CatLieOnBlockGoal`: поиск
+                            // подходящего блока в радиусе 8 и проверка цели.
+                            if species == Species::Cat && e.mob.tamed && !e.mob.sitting {
+                                let air = |q: [i32; 3]| {
+                                    w.block(q)
+                                        .is_some_and(|s| self.state_name(s).ends_with(":air"))
+                                };
+                                let sit_ok = |p: [i32; 3]| -> bool {
+                                    if !air([p[0], p[1] + 1, p[2]]) {
+                                        return false;
+                                    }
+                                    let Some(state) = w.block(p) else {
+                                        return false;
+                                    };
+                                    let name = self.state_name(state);
+                                    let tag = self
+                                        .survival
+                                        .block_tags
+                                        .get("minecraft:cats_can_sit_on")
+                                        .is_some_and(|t| t.contains(name));
+                                    if !tag
+                                        && name != "minecraft:chest"
+                                        && name != "minecraft:furnace"
+                                        && !name.ends_with("_bed")
+                                    {
+                                        return false;
+                                    }
+                                    if name == "minecraft:chest" {
+                                        return !viewed_chests.contains(&p);
+                                    }
+                                    if name == "minecraft:furnace" {
+                                        return self.survival.placement.prop(state, "lit")
+                                            == Some("true");
+                                    }
+                                    if name.ends_with("_bed") {
+                                        return self.survival.placement.prop(state, "part")
+                                            != Some("head");
+                                    }
+                                    true
+                                };
+                                let lie_ok = |p: [i32; 3]| -> bool {
+                                    if !air([p[0], p[1] + 1, p[2]]) {
+                                        return false;
+                                    }
+                                    let Some(state) = w.block(p) else {
+                                        return false;
+                                    };
+                                    let name = self.state_name(state);
+                                    self.survival
+                                        .block_tags
+                                        .get("minecraft:cats_can_lie_on")
+                                        .is_some_and(|t| t.contains(name))
+                                        || name.ends_with("_bed")
+                                };
+                                let base = [
+                                    e.mob.pos[0].floor() as i32,
+                                    e.mob.pos[1].floor() as i32,
+                                    e.mob.pos[2].floor() as i32,
+                                ];
+                                if let Some(target) = e.mob.cat_sit_target
+                                    && !sit_ok(target)
+                                {
+                                    e.mob.cat_sit_target = None;
+                                    e.mob.cat_sit_next = e.mob.tick_count.saturating_add(120);
+                                }
+                                if let Some(target) = e.mob.cat_lie_target
+                                    && !lie_ok(target)
+                                {
+                                    e.mob.cat_lie_target = None;
+                                    e.mob.cat_lying = false;
+                                    e.mob.cat_lie_next = e.mob.tick_count.saturating_add(40);
+                                }
+                                if e.mob.cat_relax_target.is_none() {
+                                    if e.mob.cat_sit_target.is_none()
+                                        && e.mob.tick_count >= e.mob.cat_sit_next
+                                    {
+                                        e.mob.cat_sit_target = Self::cat_find_block(base, &sit_ok);
+                                        if e.mob.cat_sit_target.is_none() {
+                                            e.mob.cat_sit_next =
+                                                e.mob.tick_count.saturating_add(120);
+                                        }
+                                    }
+                                    if e.mob.cat_lie_target.is_none()
+                                        && !e.mob.cat_lying
+                                        && e.mob.tick_count >= e.mob.cat_lie_next
+                                    {
+                                        e.mob.cat_lie_target = Self::cat_find_block(base, &lie_ok);
+                                        if e.mob.cat_lie_target.is_none() {
+                                            e.mob.cat_lie_next =
+                                                e.mob.tick_count.saturating_add(40);
+                                        }
+                                    }
                                 }
                             }
                             let was_grounded = e.mob.on_ground;
@@ -14956,6 +15061,28 @@ impl PlayPlan {
                 c.persistent = persistent;
             });
         }
+    }
+
+    /// `MoveToTargetPosGoal`: ближайший подходящий блок в ±8 XZ и Y-2..+6.
+    fn cat_find_block(base: [i32; 3], valid: &impl Fn([i32; 3]) -> bool) -> Option<[i32; 3]> {
+        let mut best = None;
+        let mut best_d = i64::MAX;
+        for dx in -8..=8 {
+            for dz in -8..=8 {
+                if dx * dx + dz * dz > 64 {
+                    continue;
+                }
+                for dy in -2..=6 {
+                    let p = [base[0] + dx, base[1] + dy, base[2] + dz];
+                    let d = i64::from(dx * dx) + i64::from(dz * dz) + i64::from(dy.abs()) * 4;
+                    if d < best_d && valid(p) {
+                        best_d = d;
+                        best = Some(p);
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// `LongDistancePatrolGoal.tick`: лидер передаёт точку спутникам в 16

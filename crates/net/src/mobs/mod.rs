@@ -3452,6 +3452,11 @@ pub struct Mob {
     pub cat_relax_ticks: i32,
     pub cat_relax_target: Option<[i32; 3]>,
     pub cat_relax_owner_pos: Option<[f64; 3]>,
+    /// `CatSitOnBlockGoal` и `CatLieOnBlockGoal`: цель и пауза до поиска.
+    pub cat_sit_target: Option<[i32; 3]>,
+    pub cat_sit_next: u32,
+    pub cat_lie_target: Option<[i32; 3]>,
+    pub cat_lie_next: u32,
     /// `Wolf`: вариант (`wolf_variant`), звуковой вариант и ошейник.
     pub wolf_variant: u8,
     pub wolf_sound_variant: u8,
@@ -3832,6 +3837,10 @@ impl Mob {
             cat_relax_ticks: 0,
             cat_relax_target: None,
             cat_relax_owner_pos: None,
+            cat_sit_target: None,
+            cat_sit_next: 0,
+            cat_lie_target: None,
+            cat_lie_next: 0,
             wolf_variant: WOLF_VARIANT_PALE,
             wolf_sound_variant: WOLF_SOUND_CLASSIC,
             wolf_collar: 14,
