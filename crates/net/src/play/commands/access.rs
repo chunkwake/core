@@ -2226,6 +2226,57 @@ impl PlayPlan {
                     root.insert("Color".into(), Tag::Byte(entry.mob.color as i8));
                     root.insert("Sheared".into(), Tag::Byte(i8::from(entry.mob.sheared)));
                 }
+                crate::mobs::Species::Cow => {
+                    root.insert(
+                        "variant".into(),
+                        Tag::String(format!(
+                            "minecraft:{}",
+                            crate::mobs::cow_variant_name(entry.mob.cow_variant)
+                        )),
+                    );
+                    root.insert(
+                        "sound_variant".into(),
+                        Tag::String(format!(
+                            "minecraft:{}",
+                            crate::mobs::cow_sound_variant_name(entry.mob.cow_sound_variant)
+                        )),
+                    );
+                }
+                crate::mobs::Species::Pig => {
+                    root.insert(
+                        "variant".into(),
+                        Tag::String(format!(
+                            "minecraft:{}",
+                            crate::mobs::pig_variant_name(entry.mob.pig_variant)
+                        )),
+                    );
+                    root.insert(
+                        "sound_variant".into(),
+                        Tag::String(format!(
+                            "minecraft:{}",
+                            crate::mobs::pig_sound_variant_name(entry.mob.pig_sound_variant)
+                        )),
+                    );
+                }
+                crate::mobs::Species::Chicken => {
+                    root.insert("EggLayTime".into(), Tag::Int(entry.mob.egg_time));
+                    root.insert(
+                        "variant".into(),
+                        Tag::String(format!(
+                            "minecraft:{}",
+                            crate::mobs::chicken_variant_name(entry.mob.chicken_variant)
+                        )),
+                    );
+                    root.insert(
+                        "sound_variant".into(),
+                        Tag::String(format!(
+                            "minecraft:{}",
+                            crate::mobs::chicken_sound_variant_name(
+                                entry.mob.chicken_sound_variant
+                            )
+                        )),
+                    );
+                }
                 crate::mobs::Species::Ravager => {
                     root.insert("AttackTick".into(), Tag::Int(entry.mob.ravager_attack_tick));
                     root.insert("StunTick".into(), Tag::Int(entry.mob.ravager_stun_tick));

@@ -304,6 +304,15 @@ struct MobMeta {
     wolf_sound_variant: u8,
     /// `Parrot.DATA_VARIANT_ID` (20, INT).
     parrot_variant: u8,
+    /// `Cow.DATA_VARIANT_ID`/`DATA_SOUND_VARIANT_ID` (18/19).
+    cow_variant: u8,
+    cow_sound_variant: u8,
+    /// `Pig.DATA_VARIANT_ID`/`DATA_SOUND_VARIANT_ID` (19/20).
+    pig_variant: u8,
+    pig_sound_variant: u8,
+    /// `Chicken.DATA_VARIANT_ID`/`DATA_SOUND_VARIANT_ID` (18/19).
+    chicken_variant: u8,
+    chicken_sound_variant: u8,
 }
 
 impl Default for MobMeta {
@@ -380,6 +389,12 @@ impl Default for MobMeta {
             wolf_variant: crate::mobs::WOLF_VARIANT_PALE,
             wolf_sound_variant: crate::mobs::WOLF_SOUND_CLASSIC,
             parrot_variant: crate::mobs::PARROT_VARIANT_RED_BLUE,
+            cow_variant: crate::mobs::COW_VARIANT_TEMPERATE,
+            cow_sound_variant: crate::mobs::COW_SOUND_CLASSIC,
+            pig_variant: crate::mobs::PIG_VARIANT_TEMPERATE,
+            pig_sound_variant: crate::mobs::PIG_SOUND_CLASSIC,
+            chicken_variant: crate::mobs::CHICKEN_VARIANT_TEMPERATE,
+            chicken_sound_variant: crate::mobs::CHICKEN_SOUND_CLASSIC,
         }
     }
 }
@@ -460,6 +475,12 @@ impl MobMeta {
             wolf_variant: m.wolf_variant,
             wolf_sound_variant: m.wolf_sound_variant,
             parrot_variant: m.parrot_variant,
+            cow_variant: m.cow_variant,
+            cow_sound_variant: m.cow_sound_variant,
+            pig_variant: m.pig_variant,
+            pig_sound_variant: m.pig_sound_variant,
+            chicken_variant: m.chicken_variant,
+            chicken_sound_variant: m.chicken_sound_variant,
         }
     }
 
@@ -581,6 +602,36 @@ impl MobMeta {
                 }
                 if old.is_none_or(|m| m.parrot_variant != self.parrot_variant) {
                     out.push((20, Meta::Int(i32::from(self.parrot_variant))));
+                }
+            }
+            // `Cow`: вариант (18, COW_VARIANT/23), звуковой вариант
+            // (19, COW_SOUND_VARIANT/24).
+            Species::Cow => {
+                if old.is_none_or(|m| m.cow_variant != self.cow_variant) {
+                    out.push((18, Meta::CowVariant(self.cow_variant)));
+                }
+                if old.is_none_or(|m| m.cow_sound_variant != self.cow_sound_variant) {
+                    out.push((19, Meta::CowSoundVariant(self.cow_sound_variant)));
+                }
+            }
+            // `Pig`: DATA_BOOST_TIME (18) не синхронизируется, вариант —
+            // 19 (PIG_VARIANT/28), звуковой вариант — 20 (PIG_SOUND_VARIANT/29).
+            Species::Pig => {
+                if old.is_none_or(|m| m.pig_variant != self.pig_variant) {
+                    out.push((19, Meta::PigVariant(self.pig_variant)));
+                }
+                if old.is_none_or(|m| m.pig_sound_variant != self.pig_sound_variant) {
+                    out.push((20, Meta::PigSoundVariant(self.pig_sound_variant)));
+                }
+            }
+            // `Chicken`: вариант (18, CHICKEN_VARIANT/30), звуковой вариант
+            // (19, CHICKEN_SOUND_VARIANT/31).
+            Species::Chicken => {
+                if old.is_none_or(|m| m.chicken_variant != self.chicken_variant) {
+                    out.push((18, Meta::ChickenVariant(self.chicken_variant)));
+                }
+                if old.is_none_or(|m| m.chicken_sound_variant != self.chicken_sound_variant) {
+                    out.push((19, Meta::ChickenSoundVariant(self.chicken_sound_variant)));
                 }
             }
             // `Enderman.DATA_CARRY_STATE`: 16 после полей `Mob`.
@@ -1601,6 +1652,42 @@ impl PlayPlan {
         // `Parrot.finalizeSpawn`: случайный цвет 0..=4.
         if finalize && species == Species::Parrot {
             m.parrot_variant = mb::parrot_random_variant(rand::random());
+        }
+        // `Cow`/`Pig`/`Chicken.finalizeSpawn`: вариант по тегам биома и
+        // случайный звуковой вариант.
+        if finalize && matches!(species, Species::Cow | Species::Pig | Species::Chicken) {
+            let at = [
+                pos[0].floor() as i32,
+                pos[1].floor() as i32,
+                pos[2].floor() as i32,
+            ];
+            let biome = self.biome_name_at(at);
+            let tag = |name: &str| {
+                biome.as_ref().is_some_and(|b| {
+                    self.survival
+                        .biome_tags
+                        .get(name)
+                        .is_some_and(|set| set.contains(b))
+                })
+            };
+            let variant = mb::farm_variant_for_biome(
+                tag("minecraft:spawns_cold_variant_farm_animals"),
+                tag("minecraft:spawns_warm_variant_farm_animals"),
+            );
+            match species {
+                Species::Cow => {
+                    m.cow_variant = variant;
+                    m.cow_sound_variant = mb::cow_random_sound_variant(rand::random());
+                }
+                Species::Pig => {
+                    m.pig_variant = variant;
+                    m.pig_sound_variant = mb::pig_random_sound_variant(rand::random());
+                }
+                _ => {
+                    m.chicken_variant = variant;
+                    m.chicken_sound_variant = mb::chicken_random_sound_variant(rand::random());
+                }
+            }
         }
         // `Zombie.finalizeSpawn`: шанс ломать двери `specialMultiplier × 0.1`.
         if finalize
@@ -6402,6 +6489,46 @@ impl PlayPlan {
         {
             m.parrot_variant = mb::parrot_variant_by_id(variant as i32);
         }
+        if matches!(m.species, Species::Cow | Species::Pig | Species::Chicken) {
+            if let Some(Tag::String(variant)) = nbt.get("variant") {
+                match m.species {
+                    Species::Cow => {
+                        if let Some(id) = mb::cow_variant_from_name(variant) {
+                            m.cow_variant = id;
+                        }
+                    }
+                    Species::Pig => {
+                        if let Some(id) = mb::pig_variant_from_name(variant) {
+                            m.pig_variant = id;
+                        }
+                    }
+                    _ => {
+                        if let Some(id) = mb::chicken_variant_from_name(variant) {
+                            m.chicken_variant = id;
+                        }
+                    }
+                }
+            }
+            if let Some(Tag::String(sound)) = nbt.get("sound_variant") {
+                match m.species {
+                    Species::Cow => {
+                        if let Some(id) = mb::cow_sound_variant_from_name(sound) {
+                            m.cow_sound_variant = id;
+                        }
+                    }
+                    Species::Pig => {
+                        if let Some(id) = mb::pig_sound_variant_from_name(sound) {
+                            m.pig_sound_variant = id;
+                        }
+                    }
+                    _ => {
+                        if let Some(id) = mb::chicken_sound_variant_from_name(sound) {
+                            m.chicken_sound_variant = id;
+                        }
+                    }
+                }
+            }
+        }
         if matches!(
             m.species,
             Species::Donkey | Species::Mule | Species::Llama | Species::TraderLlama
@@ -8249,8 +8376,8 @@ impl PlayPlan {
             return None;
         }
         enum Act {
-            Love,
-            Grow,
+            Love(Option<(String, [f64; 3])>),
+            Grow(Option<(String, [f64; 3])>),
             Shear([f64; 3], u8),
             ShearBogged([f64; 3]),
             Milk([f64; 3], &'static str),
@@ -8395,11 +8522,11 @@ impl PlayPlan {
             } else if m.species == Species::Panda && m.species.is_food(&name) {
                 if m.is_baby() {
                     m.age = feed_baby(m.age);
-                    Act::Grow
+                    Act::Grow(None)
                 } else if m.age == 0 && m.love == 0 {
                     m.love = 600;
                     self.love_cause.lock().unwrap().insert(target, uuid);
-                    Act::Love
+                    Act::Love(None)
                 } else if !m.panda_flag(crate::mobs::PANDA_SITTING)
                     && !self.standing_in_water(m.pos)
                 {
@@ -8457,14 +8584,17 @@ impl PlayPlan {
                 }
                 Act::PoisonParrot(m.pos)
             } else if m.species.is_food(&name) {
+                // `Animal.playEatingSound`: у свиньи звук еды зависит от
+                // звукового варианта и возраста.
+                let eat = (m.species == Species::Pig).then(|| (m.sound("eat"), m.pos));
                 if m.is_baby() {
                     m.age = feed_baby(m.age);
-                    Act::Grow
+                    Act::Grow(eat)
                 } else if m.age == 0 && m.love == 0 {
                     m.love = 600;
                     // `Animal.setInLove(player)`: запоминаем, кто покормил.
                     self.love_cause.lock().unwrap().insert(target, uuid);
-                    Act::Love
+                    Act::Love(eat)
                 } else {
                     return None;
                 }
@@ -8635,11 +8765,11 @@ impl PlayPlan {
                     Act::FeedWolf(m.pos)
                 } else if m.is_baby() {
                     m.age = feed_baby(m.age);
-                    Act::Grow
+                    Act::Grow(None)
                 } else if m.age == 0 && m.love == 0 {
                     m.love = 600;
                     self.love_cause.lock().unwrap().insert(target, uuid);
-                    Act::Love
+                    Act::Love(None)
                 } else {
                     return None;
                 }
@@ -8759,13 +8889,22 @@ impl PlayPlan {
         let mut slots = vec![slot];
         let mut remove = None;
         match act {
-            Act::Love | Act::Grow => {
+            Act::Love(eat) => {
                 if !creative {
                     inv.consume_at(slot);
                 }
-                if matches!(act, Act::Love) {
-                    self.hub
-                        .send_about(target, inv::entity_event(self.ids.entity_event, target, 18));
+                self.hub
+                    .send_about(target, inv::entity_event(self.ids.entity_event, target, 18));
+                if let Some((sound, pos)) = eat {
+                    self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
+                }
+            }
+            Act::Grow(eat) => {
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                if let Some((sound, pos)) = eat {
+                    self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
                 }
             }
             Act::PandaEat(pos) => {
@@ -10833,6 +10972,21 @@ impl PlayPlan {
             } else {
                 None
             };
+            // `Cow`/`Pig`/`Chicken.getBreedOffspring`: вариант от случайного
+            // родителя.
+            let farm_genes = if matches!(species, Species::Cow | Species::Pig | Species::Chicken) {
+                let mobs = self.sim().mobs.lock().unwrap();
+                let get = |id: i32| {
+                    mobs.get(&id).map(|e| match species {
+                        Species::Cow => e.mob.cow_variant,
+                        Species::Pig => e.mob.pig_variant,
+                        _ => e.mob.chicken_variant,
+                    })
+                };
+                Some((get(mother), get(father)))
+            } else {
+                None
+            };
             let Some(child) = self.spawn_mob(species, pos, 0.0, true, Some("BREEDING")) else {
                 continue;
             };
@@ -10881,6 +11035,17 @@ impl PlayPlan {
             if let Some((Some(m), Some(f))) = parrot_genes {
                 if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
                     e.mob.parrot_variant = if rand::random::<bool>() { m } else { f };
+                }
+                self.refresh_mob_meta(child);
+            }
+            if let Some((Some(m), Some(f))) = farm_genes {
+                if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&child) {
+                    let variant = if rand::random::<bool>() { m } else { f };
+                    match species {
+                        Species::Cow => e.mob.cow_variant = variant,
+                        Species::Pig => e.mob.pig_variant = variant,
+                        _ => e.mob.chicken_variant = variant,
+                    }
                 }
                 self.refresh_mob_meta(child);
             }
@@ -11230,8 +11395,54 @@ pub(super) fn mob_to_nbt_with_blocks(
             c.insert("Sheared".into(), Tag::Byte(i8::from(m.sheared)));
             c.insert("Color".into(), Tag::Byte(m.color as i8));
         }
+        Species::Cow => {
+            c.insert(
+                "variant".into(),
+                Tag::String(format!(
+                    "minecraft:{}",
+                    crate::mobs::cow_variant_name(m.cow_variant)
+                )),
+            );
+            c.insert(
+                "sound_variant".into(),
+                Tag::String(format!(
+                    "minecraft:{}",
+                    crate::mobs::cow_sound_variant_name(m.cow_sound_variant)
+                )),
+            );
+        }
+        Species::Pig => {
+            c.insert(
+                "variant".into(),
+                Tag::String(format!(
+                    "minecraft:{}",
+                    crate::mobs::pig_variant_name(m.pig_variant)
+                )),
+            );
+            c.insert(
+                "sound_variant".into(),
+                Tag::String(format!(
+                    "minecraft:{}",
+                    crate::mobs::pig_sound_variant_name(m.pig_sound_variant)
+                )),
+            );
+        }
         Species::Chicken => {
             c.insert("EggLayTime".into(), Tag::Int(m.egg_time));
+            c.insert(
+                "variant".into(),
+                Tag::String(format!(
+                    "minecraft:{}",
+                    crate::mobs::chicken_variant_name(m.chicken_variant)
+                )),
+            );
+            c.insert(
+                "sound_variant".into(),
+                Tag::String(format!(
+                    "minecraft:{}",
+                    crate::mobs::chicken_sound_variant_name(m.chicken_sound_variant)
+                )),
+            );
         }
         Species::TropicalFish => {
             c.insert("Variant".into(), Tag::Int(m.tropical_variant));
@@ -12013,6 +12224,46 @@ pub(super) fn mob_from_nbt_with_blocks(
             && a.len() == 4
         {
             m.owner = Some(a.iter().fold(0u128, |acc, &v| acc << 32 | v as u32 as u128));
+        }
+    }
+    if matches!(species, Species::Cow | Species::Pig | Species::Chicken) {
+        if let Some(Tag::String(variant)) = c.get("variant") {
+            match species {
+                Species::Cow => {
+                    if let Some(id) = crate::mobs::cow_variant_from_name(variant) {
+                        m.cow_variant = id;
+                    }
+                }
+                Species::Pig => {
+                    if let Some(id) = crate::mobs::pig_variant_from_name(variant) {
+                        m.pig_variant = id;
+                    }
+                }
+                _ => {
+                    if let Some(id) = crate::mobs::chicken_variant_from_name(variant) {
+                        m.chicken_variant = id;
+                    }
+                }
+            }
+        }
+        if let Some(Tag::String(sound)) = c.get("sound_variant") {
+            match species {
+                Species::Cow => {
+                    if let Some(id) = crate::mobs::cow_sound_variant_from_name(sound) {
+                        m.cow_sound_variant = id;
+                    }
+                }
+                Species::Pig => {
+                    if let Some(id) = crate::mobs::pig_sound_variant_from_name(sound) {
+                        m.pig_sound_variant = id;
+                    }
+                }
+                _ => {
+                    if let Some(id) = crate::mobs::chicken_sound_variant_from_name(sound) {
+                        m.chicken_sound_variant = id;
+                    }
+                }
+            }
         }
     }
     if let Some(Tag::String(n)) = c.get("CustomName") {
@@ -16158,6 +16409,107 @@ mod tests {
         )
         .unwrap();
         assert_eq!(back.parrot_variant, PARROT_VARIANT_YELLOW_BLUE);
+    }
+
+    #[test]
+    fn farm_animal_variant_and_sound_metadata_and_nbt() {
+        use crate::mobs::{
+            CHICKEN_SOUND_PICKY, CHICKEN_VARIANT_COLD, COW_SOUND_MOODY, COW_VARIANT_COLD,
+            PIG_SOUND_MINI, PIG_VARIANT_WARM,
+        };
+        // `Cow`: индексы 18/19, сериализаторы 23/24.
+        let mut cow = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&cow)
+                .fields(cow.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        let old = MobMeta::of(&cow);
+        cow.cow_variant = COW_VARIANT_COLD;
+        cow.cow_sound_variant = COW_SOUND_MOODY;
+        let fields = MobMeta::of(&cow).fields(cow.species, Some(old));
+        assert!(fields.contains(&(18, play::Meta::CowVariant(COW_VARIANT_COLD))));
+        assert!(fields.contains(&(19, play::Meta::CowSoundVariant(COW_SOUND_MOODY))));
+        let nbt = mob_to_nbt(&cow, &std::collections::HashMap::new(), &[]);
+        assert_eq!(
+            nbt.get("variant"),
+            Some(&Tag::String("minecraft:cold".into()))
+        );
+        assert_eq!(
+            nbt.get("sound_variant"),
+            Some(&Tag::String("minecraft:moody".into()))
+        );
+        let back = mob_from_nbt(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(back.cow_variant, COW_VARIANT_COLD);
+        assert_eq!(back.cow_sound_variant, COW_SOUND_MOODY);
+
+        // `Pig`: индексы 19/20, сериализаторы 28/29.
+        let mut pig = Mob::new(Species::Pig, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&pig)
+                .fields(pig.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        let old = MobMeta::of(&pig);
+        pig.pig_variant = PIG_VARIANT_WARM;
+        pig.pig_sound_variant = PIG_SOUND_MINI;
+        let fields = MobMeta::of(&pig).fields(pig.species, Some(old));
+        assert!(fields.contains(&(19, play::Meta::PigVariant(PIG_VARIANT_WARM))));
+        assert!(fields.contains(&(20, play::Meta::PigSoundVariant(PIG_SOUND_MINI))));
+        let nbt = mob_to_nbt(&pig, &std::collections::HashMap::new(), &[]);
+        assert_eq!(
+            nbt.get("variant"),
+            Some(&Tag::String("minecraft:warm".into()))
+        );
+        assert_eq!(
+            nbt.get("sound_variant"),
+            Some(&Tag::String("minecraft:mini".into()))
+        );
+        let back = mob_from_nbt(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(back.pig_variant, PIG_VARIANT_WARM);
+        assert_eq!(back.pig_sound_variant, PIG_SOUND_MINI);
+
+        // `Chicken`: индексы 18/19, сериализаторы 30/31.
+        let mut chicken = Mob::new(Species::Chicken, [0.5, 64.0, 0.5], 1);
+        assert!(
+            MobMeta::of(&chicken)
+                .fields(chicken.species, Some(MobMeta::default()))
+                .is_empty()
+        );
+        let old = MobMeta::of(&chicken);
+        chicken.chicken_variant = CHICKEN_VARIANT_COLD;
+        chicken.chicken_sound_variant = CHICKEN_SOUND_PICKY;
+        let fields = MobMeta::of(&chicken).fields(chicken.species, Some(old));
+        assert!(fields.contains(&(18, play::Meta::ChickenVariant(CHICKEN_VARIANT_COLD))));
+        assert!(fields.contains(&(19, play::Meta::ChickenSoundVariant(CHICKEN_SOUND_PICKY))));
+        let nbt = mob_to_nbt(&chicken, &std::collections::HashMap::new(), &[]);
+        assert_eq!(
+            nbt.get("variant"),
+            Some(&Tag::String("minecraft:cold".into()))
+        );
+        assert_eq!(
+            nbt.get("sound_variant"),
+            Some(&Tag::String("minecraft:picky".into()))
+        );
+        assert_eq!(nbt.get("EggLayTime"), Some(&Tag::Int(6000)));
+        let back = mob_from_nbt(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(back.chicken_variant, CHICKEN_VARIANT_COLD);
+        assert_eq!(back.chicken_sound_variant, CHICKEN_SOUND_PICKY);
     }
 
     #[test]

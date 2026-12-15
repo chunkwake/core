@@ -1268,9 +1268,15 @@ mod move_tests {
         assert_eq!(ids(Meta::Pose(1)), 20);
         assert_eq!(ids(Meta::CatVariant(1)), 21);
         assert_eq!(ids(Meta::CatSoundVariant(1)), 22);
+        assert_eq!(ids(Meta::CowVariant(1)), 23);
+        assert_eq!(ids(Meta::CowSoundVariant(1)), 24);
         assert_eq!(ids(Meta::WolfVariant(1)), 25);
         assert_eq!(ids(Meta::WolfSoundVariant(1)), 26);
         assert_eq!(ids(Meta::FrogVariant(1)), 27);
+        assert_eq!(ids(Meta::PigVariant(1)), 28);
+        assert_eq!(ids(Meta::PigSoundVariant(1)), 29);
+        assert_eq!(ids(Meta::ChickenVariant(1)), 30);
+        assert_eq!(ids(Meta::ChickenSoundVariant(1)), 31);
         assert_eq!(ids(Meta::SnifferState(1)), 35);
         assert_eq!(ids(Meta::ArmadilloState(1)), 36);
         assert_eq!(ids(Meta::GolemState(1)), 37);
@@ -2207,10 +2213,22 @@ pub enum Meta {
     CatVariant(u8),
     /// `EntityDataSerializers.CAT_SOUND_VARIANT` (id 22): VarInt ID реестра.
     CatSoundVariant(u8),
+    /// `EntityDataSerializers.COW_VARIANT` (id 23): VarInt ID реестра.
+    CowVariant(u8),
+    /// `EntityDataSerializers.COW_SOUND_VARIANT` (id 24): VarInt ID реестра.
+    CowSoundVariant(u8),
     /// `EntityDataSerializers.WOLF_VARIANT` (id 25): VarInt ID реестра.
     WolfVariant(u8),
     /// `EntityDataSerializers.WOLF_SOUND_VARIANT` (id 26): VarInt ID реестра.
     WolfSoundVariant(u8),
+    /// `EntityDataSerializers.PIG_VARIANT` (id 28): VarInt ID реестра.
+    PigVariant(u8),
+    /// `EntityDataSerializers.PIG_SOUND_VARIANT` (id 29): VarInt ID реестра.
+    PigSoundVariant(u8),
+    /// `EntityDataSerializers.CHICKEN_VARIANT` (id 30): VarInt ID реестра.
+    ChickenVariant(u8),
+    /// `EntityDataSerializers.CHICKEN_SOUND_VARIANT` (id 31): VarInt ID реестра.
+    ChickenSoundVariant(u8),
     /// `EntityDataSerializers.SNIFFER_STATE` (id 35): VarInt.
     SnifferState(u8),
     /// `EntityDataSerializers.LONG` (id 2): VarLong.
@@ -2316,11 +2334,29 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
             Meta::CatSoundVariant(v) => {
                 w.var_int(index).var_int(22).var_int(i32::from(*v));
             }
+            Meta::CowVariant(v) => {
+                w.var_int(index).var_int(23).var_int(i32::from(*v));
+            }
+            Meta::CowSoundVariant(v) => {
+                w.var_int(index).var_int(24).var_int(i32::from(*v));
+            }
             Meta::WolfVariant(v) => {
                 w.var_int(index).var_int(25).var_int(i32::from(*v));
             }
             Meta::WolfSoundVariant(v) => {
                 w.var_int(index).var_int(26).var_int(i32::from(*v));
+            }
+            Meta::PigVariant(v) => {
+                w.var_int(index).var_int(28).var_int(i32::from(*v));
+            }
+            Meta::PigSoundVariant(v) => {
+                w.var_int(index).var_int(29).var_int(i32::from(*v));
+            }
+            Meta::ChickenVariant(v) => {
+                w.var_int(index).var_int(30).var_int(i32::from(*v));
+            }
+            Meta::ChickenSoundVariant(v) => {
+                w.var_int(index).var_int(31).var_int(i32::from(*v));
             }
             Meta::SnifferState(v) => {
                 w.var_int(index).var_int(35).var_int(i32::from(*v));

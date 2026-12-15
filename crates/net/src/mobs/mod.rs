@@ -587,6 +587,187 @@ pub fn parrot_random_variant(roll: u32) -> u8 {
     (roll % 5) as u8
 }
 
+/// `CowVariant`, `PigVariant`, `ChickenVariant` (реестры `minecraft:*_variant`,
+/// алфавитные ID: `cold` 0, `temperate` 1, `warm` 2).
+pub const COW_VARIANT_COLD: u8 = 0;
+pub const COW_VARIANT_TEMPERATE: u8 = 1;
+pub const COW_VARIANT_WARM: u8 = 2;
+pub const PIG_VARIANT_COLD: u8 = 0;
+pub const PIG_VARIANT_TEMPERATE: u8 = 1;
+pub const PIG_VARIANT_WARM: u8 = 2;
+pub const CHICKEN_VARIANT_COLD: u8 = 0;
+pub const CHICKEN_VARIANT_TEMPERATE: u8 = 1;
+pub const CHICKEN_VARIANT_WARM: u8 = 2;
+
+/// `VariantUtils.selectVariantToSpawn` для 26.3: холодный тег важнее
+/// тёплого, иначе `temperate`.
+pub fn farm_variant_for_biome(cold: bool, warm: bool) -> u8 {
+    if cold {
+        COW_VARIANT_COLD
+    } else if warm {
+        COW_VARIANT_WARM
+    } else {
+        COW_VARIANT_TEMPERATE
+    }
+}
+
+fn farm_variant_from_name(name: &str) -> Option<u8> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "cold" => COW_VARIANT_COLD,
+        "temperate" => COW_VARIANT_TEMPERATE,
+        "warm" => COW_VARIANT_WARM,
+        _ => return None,
+    })
+}
+
+fn farm_variant_name(variant: u8) -> &'static str {
+    match variant {
+        COW_VARIANT_COLD => "cold",
+        COW_VARIANT_TEMPERATE => "temperate",
+        COW_VARIANT_WARM => "warm",
+        _ => "temperate",
+    }
+}
+
+pub fn cow_variant_name(variant: u8) -> &'static str {
+    farm_variant_name(variant)
+}
+
+pub fn cow_variant_from_name(name: &str) -> Option<u8> {
+    farm_variant_from_name(name)
+}
+
+pub fn pig_variant_name(variant: u8) -> &'static str {
+    farm_variant_name(variant)
+}
+
+pub fn pig_variant_from_name(name: &str) -> Option<u8> {
+    farm_variant_from_name(name)
+}
+
+pub fn chicken_variant_name(variant: u8) -> &'static str {
+    farm_variant_name(variant)
+}
+
+pub fn chicken_variant_from_name(name: &str) -> Option<u8> {
+    farm_variant_from_name(name)
+}
+
+/// `CowSoundVariant` (реестр `minecraft:cow_sound_variant`).
+pub const COW_SOUND_CLASSIC: u8 = 0;
+pub const COW_SOUND_MOODY: u8 = 1;
+
+pub fn cow_sound_variant_name(variant: u8) -> &'static str {
+    match variant {
+        COW_SOUND_MOODY => "moody",
+        _ => "classic",
+    }
+}
+
+pub fn cow_sound_variant_from_name(name: &str) -> Option<u8> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "classic" => COW_SOUND_CLASSIC,
+        "moody" => COW_SOUND_MOODY,
+        _ => return None,
+    })
+}
+
+pub fn cow_random_sound_variant(roll: u32) -> u8 {
+    (roll % 2) as u8
+}
+
+/// Имя звука коровы: `entity.cow.*` или `entity.cow_moody.*`; детёныши
+/// используют тот же звуковой вариант (в `cow_sound_variant` нет baby-ветки).
+pub fn cow_sound_name(sound_variant: u8, _baby: bool, kind: &str) -> String {
+    if sound_variant == COW_SOUND_MOODY {
+        format!("minecraft:entity.cow_moody.{kind}")
+    } else {
+        format!("minecraft:entity.cow.{kind}")
+    }
+}
+
+/// `PigSoundVariant` (реестр `minecraft:pig_sound_variant`).
+pub const PIG_SOUND_BIG: u8 = 0;
+pub const PIG_SOUND_CLASSIC: u8 = 1;
+pub const PIG_SOUND_MINI: u8 = 2;
+
+pub fn pig_sound_variant_name(variant: u8) -> &'static str {
+    match variant {
+        PIG_SOUND_BIG => "big",
+        PIG_SOUND_CLASSIC => "classic",
+        PIG_SOUND_MINI => "mini",
+        _ => "classic",
+    }
+}
+
+pub fn pig_sound_variant_from_name(name: &str) -> Option<u8> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "big" => PIG_SOUND_BIG,
+        "classic" => PIG_SOUND_CLASSIC,
+        "mini" => PIG_SOUND_MINI,
+        _ => return None,
+    })
+}
+
+pub fn pig_random_sound_variant(roll: u32) -> u8 {
+    (roll % 3) as u8
+}
+
+/// Имя звука свиньи: у детёныша всегда `entity.baby_pig.*`, взрослый шаг
+/// общий `entity.pig.step`, остальные звуки — по `PigSoundVariant`.
+pub fn pig_sound_name(sound_variant: u8, baby: bool, kind: &str) -> String {
+    if baby {
+        return format!("minecraft:entity.baby_pig.{kind}");
+    }
+    if kind == "step" {
+        return "minecraft:entity.pig.step".to_owned();
+    }
+    match sound_variant {
+        PIG_SOUND_BIG => format!("minecraft:entity.pig_big.{kind}"),
+        PIG_SOUND_MINI => format!("minecraft:entity.pig_mini.{kind}"),
+        _ => format!("minecraft:entity.pig.{kind}"),
+    }
+}
+
+/// `ChickenSoundVariant` (реестр `minecraft:chicken_sound_variant`).
+pub const CHICKEN_SOUND_CLASSIC: u8 = 0;
+pub const CHICKEN_SOUND_PICKY: u8 = 1;
+
+pub fn chicken_sound_variant_name(variant: u8) -> &'static str {
+    match variant {
+        CHICKEN_SOUND_PICKY => "picky",
+        _ => "classic",
+    }
+}
+
+pub fn chicken_sound_variant_from_name(name: &str) -> Option<u8> {
+    Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "classic" => CHICKEN_SOUND_CLASSIC,
+        "picky" => CHICKEN_SOUND_PICKY,
+        _ => return None,
+    })
+}
+
+pub fn chicken_random_sound_variant(roll: u32) -> u8 {
+    (roll % 2) as u8
+}
+
+/// Имя звука курицы: у детёныша `entity.baby_chicken.*`, взрослый шаг
+/// общий `entity.chicken.step`, остальные звуки — по `ChickenSoundVariant`.
+pub fn chicken_sound_name(sound_variant: u8, baby: bool, kind: &str) -> String {
+    if baby {
+        return format!("minecraft:entity.baby_chicken.{kind}");
+    }
+    if kind == "step" {
+        return "minecraft:entity.chicken.step".to_owned();
+    }
+    if sound_variant == CHICKEN_SOUND_PICKY {
+        format!("minecraft:entity.chicken_picky.{kind}")
+    } else {
+        format!("minecraft:entity.chicken.{kind}")
+    }
+}
+
 /// `Animal.getMixedColor` для ошейников: рецепт двух красителей, иначе
 /// 50/50 один из родителей. `roll` — `nextInt(2)` для случая без рецепта.
 pub fn breed_collar_color(first: u8, second: u8, roll: u32) -> u8 {
@@ -3136,6 +3317,13 @@ pub struct Mob {
     pub wolf_collar: u8,
     /// `Parrot.Variant` (0..=4).
     pub parrot_variant: u8,
+    /// `Cow`/`Pig`/`Chicken`: биомный вариант и звуковой вариант.
+    pub cow_variant: u8,
+    pub cow_sound_variant: u8,
+    pub pig_variant: u8,
+    pub pig_sound_variant: u8,
+    pub chicken_variant: u8,
+    pub chicken_sound_variant: u8,
     /// `Fox.SleepGoal` countdown.
     pub fox_sleep_countdown: i32,
     /// `Fox.ticksSinceEaten`: еда в пасти съедается на 560/600 тиках.
@@ -3498,6 +3686,12 @@ impl Mob {
             wolf_sound_variant: WOLF_SOUND_CLASSIC,
             wolf_collar: 14,
             parrot_variant: PARROT_VARIANT_RED_BLUE,
+            cow_variant: COW_VARIANT_TEMPERATE,
+            cow_sound_variant: COW_SOUND_CLASSIC,
+            pig_variant: PIG_VARIANT_TEMPERATE,
+            pig_sound_variant: PIG_SOUND_CLASSIC,
+            chicken_variant: CHICKEN_VARIANT_TEMPERATE,
+            chicken_sound_variant: CHICKEN_SOUND_CLASSIC,
             fox_sleep_countdown: rand::random::<u32>() as i32 % 140,
             fox_ticks_since_eaten: 0,
             more_carrot_ticks: 0,
@@ -3971,6 +4165,16 @@ impl Mob {
         // `Wolf`: звуковой вариант; у котят `baby_wolf`, взрослый шаг общий.
         if self.species == Species::Wolf {
             return wolf_sound_name(self.wolf_sound_variant, self.is_baby(), kind);
+        }
+        // `Cow`/`Pig`/`Chicken`: звук зависит от звукового варианта и возраста.
+        if self.species == Species::Cow {
+            return cow_sound_name(self.cow_sound_variant, self.is_baby(), kind);
+        }
+        if self.species == Species::Pig {
+            return pig_sound_name(self.pig_sound_variant, self.is_baby(), kind);
+        }
+        if self.species == Species::Chicken {
+            return chicken_sound_name(self.chicken_sound_variant, self.is_baby(), kind);
         }
         // `Panda.getAmbientSound`: у aggressive/worried свои ambient-звуки.
         if self.species == Species::Panda && kind == "ambient" {
@@ -7426,6 +7630,77 @@ mod tests {
         wolf.owner = Some(42);
         assert!(wolf.protects_trusted(42));
         assert!(!wolf.protects_trusted(7));
+    }
+
+    #[test]
+    fn farm_animal_variants_and_sounds_match_vanilla() {
+        use crate::mobs::{
+            CHICKEN_SOUND_CLASSIC, CHICKEN_SOUND_PICKY, CHICKEN_VARIANT_COLD,
+            CHICKEN_VARIANT_TEMPERATE, COW_SOUND_CLASSIC, COW_SOUND_MOODY, COW_VARIANT_COLD,
+            COW_VARIANT_TEMPERATE, COW_VARIANT_WARM, PIG_SOUND_BIG, PIG_SOUND_CLASSIC,
+            PIG_SOUND_MINI, PIG_VARIANT_COLD, PIG_VARIANT_TEMPERATE, PIG_VARIANT_WARM,
+        };
+        assert_eq!(farm_variant_for_biome(true, true), COW_VARIANT_COLD);
+        assert_eq!(farm_variant_for_biome(false, true), COW_VARIANT_WARM);
+        assert_eq!(farm_variant_for_biome(false, false), COW_VARIANT_TEMPERATE);
+        assert_eq!(cow_variant_name(COW_VARIANT_COLD), "cold");
+        assert_eq!(cow_variant_name(COW_VARIANT_WARM), "warm");
+        assert_eq!(
+            cow_variant_from_name("minecraft:temperate"),
+            Some(COW_VARIANT_TEMPERATE)
+        );
+        assert_eq!(pig_variant_name(PIG_VARIANT_WARM), "warm");
+        assert_eq!(pig_variant_from_name("cold"), Some(PIG_VARIANT_COLD));
+        assert_eq!(chicken_variant_name(CHICKEN_VARIANT_COLD), "cold");
+        assert_eq!(
+            chicken_variant_from_name("minecraft:temperate"),
+            Some(CHICKEN_VARIANT_TEMPERATE)
+        );
+        assert_eq!(cow_sound_variant_from_name("moody"), Some(COW_SOUND_MOODY));
+        assert_eq!(pig_sound_variant_from_name("mini"), Some(PIG_SOUND_MINI));
+        assert_eq!(
+            chicken_sound_variant_from_name("picky"),
+            Some(CHICKEN_SOUND_PICKY)
+        );
+        assert_eq!(cow_random_sound_variant(1), COW_SOUND_MOODY);
+        assert_eq!(pig_random_sound_variant(5), PIG_SOUND_MINI);
+        assert_eq!(chicken_random_sound_variant(3), CHICKEN_SOUND_PICKY);
+
+        let mut cow = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+        assert_eq!(cow.cow_variant, COW_VARIANT_TEMPERATE);
+        assert_eq!(cow.cow_sound_variant, COW_SOUND_CLASSIC);
+        assert_eq!(cow.sound("ambient"), "minecraft:entity.cow.ambient");
+        assert_eq!(cow.sound("step"), "minecraft:entity.cow.step");
+        cow.cow_sound_variant = COW_SOUND_MOODY;
+        assert_eq!(cow.sound("hurt"), "minecraft:entity.cow_moody.hurt");
+        cow.age = BABY_AGE;
+        assert_eq!(cow.sound("death"), "minecraft:entity.cow_moody.death");
+
+        let mut pig = Mob::new(Species::Pig, [0.5, 64.0, 0.5], 1);
+        assert_eq!(pig.pig_variant, PIG_VARIANT_TEMPERATE);
+        assert_eq!(pig.pig_sound_variant, PIG_SOUND_CLASSIC);
+        assert_eq!(pig.sound("ambient"), "minecraft:entity.pig.ambient");
+        pig.pig_sound_variant = PIG_SOUND_BIG;
+        assert_eq!(pig.sound("eat"), "minecraft:entity.pig_big.eat");
+        assert_eq!(pig.sound("step"), "minecraft:entity.pig.step");
+        pig.pig_sound_variant = PIG_SOUND_MINI;
+        assert_eq!(pig.sound("hurt"), "minecraft:entity.pig_mini.hurt");
+        pig.age = BABY_AGE;
+        assert_eq!(pig.sound("ambient"), "minecraft:entity.baby_pig.ambient");
+        assert_eq!(pig.sound("eat"), "minecraft:entity.baby_pig.eat");
+
+        let mut chicken = Mob::new(Species::Chicken, [0.5, 64.0, 0.5], 1);
+        assert_eq!(chicken.chicken_variant, CHICKEN_VARIANT_TEMPERATE);
+        assert_eq!(chicken.chicken_sound_variant, CHICKEN_SOUND_CLASSIC);
+        assert_eq!(chicken.sound("ambient"), "minecraft:entity.chicken.ambient");
+        chicken.chicken_sound_variant = CHICKEN_SOUND_PICKY;
+        assert_eq!(
+            chicken.sound("death"),
+            "minecraft:entity.chicken_picky.death"
+        );
+        assert_eq!(chicken.sound("step"), "minecraft:entity.chicken.step");
+        chicken.age = BABY_AGE;
+        assert_eq!(chicken.sound("hurt"), "minecraft:entity.baby_chicken.hurt");
     }
 
     #[test]
