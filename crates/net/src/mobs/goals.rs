@@ -66,6 +66,11 @@ pub enum Out {
     Pickup { item: i32 },
     /// `LongDistancePatrolGoal.tick`: лидер передал спутникам точку пути.
     PatrolTarget([i32; 3]),
+    /// `Raider.HoldGroundAttackGoal.shoutTargeting`: союзники в 8 блоках
+    /// получают цель (и флаг агрессии при остановке).
+    RaiderShout { target: u128, attacking: bool },
+    /// `HoldGroundAttackGoal.tick`: случайный ambient-звук разбойника.
+    RaiderAmbient,
     /// `BlazeAttackGoal`: малый огненный шар в цель.
     BlazeFireball { target: u128 },
     /// `Ghast.GhastShootFireballGoal`: звук `entity.ghast.warn` (1015).
@@ -419,7 +424,10 @@ pub enum Goal {
     LlamaCaravan { speed: f64, dist_check: i32 },
     /// `RangedCrossbowAttackGoal`.
     RangedCrossbow(Box<RangedCrossbow>),
-    /// `PatrollingMonster.LongDistancePatrolGoal`: скорость спутника,
+    /// `Raider.HoldGroundAttackGoal`: вне рейда в патруле не подходит к цели
+    /// ближе `sqrt(radius_sqr)`, зовёт союзников в 8 блоках.
+    HoldGround { radius_sqr: f64 },
+    /// `Robber`... `PatrollingMonster.LongDistancePatrolGoal`: скорость спутника,
     /// скорость лидера и `cooldownUntil` (по `tick_count` моба).
     Patrol {
         speed: f64,
@@ -738,6 +746,7 @@ impl Goal {
             | Goal::TurtleTravel { .. } => MOVE | LOOK,
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) | Goal::LlamaSpit { .. } => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
+            Goal::HoldGround { .. } => MOVE | LOOK,
             Goal::RestrictSun | Goal::PandaSneeze | Goal::RandomStand { .. } => 0,
             Goal::Leap { .. } => JUMP | MOVE,
             Goal::CubeFloat | Goal::CubeKeepJumping => JUMP | MOVE,
@@ -769,6 +778,7 @@ impl Goal {
                 | Goal::RangedBow(_)
                 | Goal::RangedCrossbow(_)
                 | Goal::LlamaSpit { .. }
+                | Goal::HoldGround { .. }
                 | Goal::CubeFloat
                 | Goal::CubeAttack { .. }
                 | Goal::BreakDoor(_)
@@ -1745,6 +1755,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         // `isValidTarget && isHoldingCrossbow`: оружие в главной руке.
         Goal::RangedCrossbow(_) => m.target.is_some() && super::holds_crossbow(m),
+        Goal::HoldGround { .. } => hold_ground_eligible(m, c.s.players),
         Goal::Patrol { cooldown_until, .. } => patrol_can_use(m, *cooldown_until),
         // Голова пуста: шлемов у мобов пока нет.
         Goal::RestrictSun => c.s.bright_outside,
@@ -2489,7 +2500,9 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             can_use(g, m, c)
         }
         // `Goal.canContinueToUse` по умолчанию — снова `canUse`.
-        Goal::Float | Goal::Swell { .. } | Goal::RestrictSun => can_use(g, m, c),
+        Goal::Float | Goal::Swell { .. } | Goal::RestrictSun | Goal::HoldGround { .. } => {
+            can_use(g, m, c)
+        }
     }
 }
 
@@ -2801,6 +2814,18 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::AllayDeliver { .. }
         | Goal::AllayFollow { .. }
         | Goal::Patrol { .. } => {}
+        // `HoldGroundAttackGoal.start`: `setNoActionTime(0)`, стоп
+        // навигации и крик союзникам в 8 блоках.
+        Goal::HoldGround { .. } => {
+            m.no_action = 0;
+            m.nav.stop();
+            if let Some(target) = m.target {
+                m.out.push(Out::RaiderShout {
+                    target,
+                    attacking: false,
+                });
+            }
+        }
         Goal::Tempt { player, anchor, .. } => *anchor = *player,
     }
 }
@@ -2947,6 +2972,18 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.target = None;
             g.see_time = 0;
             m.using_item = None;
+        }
+        // `HoldGroundAttackGoal.stop`: снова крик союзникам, те и сам
+        // разбойник переходят в агрессивное состояние.
+        Goal::HoldGround { .. } => {
+            m.nav.stop();
+            if let Some(target) = m.target {
+                m.out.push(Out::RaiderShout {
+                    target,
+                    attacking: true,
+                });
+                m.aggressive = true;
+            }
         }
         Goal::RestrictSun => m.nav.avoid_sun = false,
         Goal::BreakDoor(g) => {
@@ -3555,6 +3592,7 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             leader_speed,
             cooldown_until,
         } => patrol_tick(*speed, *leader_speed, cooldown_until, m, c),
+        Goal::HoldGround { radius_sqr } => hold_ground_tick(*radius_sqr, m, c),
         Goal::CubeFloat => {
             if c.next_float() < 0.8 {
                 m.jump = true;
@@ -3693,6 +3731,37 @@ fn patrol() -> Goal {
         speed: 0.7,
         leader_speed: 0.595,
         cooldown_until: 0,
+    }
+}
+
+/// `Raider.HoldGroundAttackGoal.canUse`: патрульный разбойник вне рейда с
+/// целью, ещё не агрессивный, и обидчик не игрок.
+fn hold_ground_eligible(m: &Mob, players: &[Prey]) -> bool {
+    m.species.is_raider()
+        && m.patrolling
+        && m.raider_raid_id.is_none()
+        && m.target.is_some()
+        && !m.aggressive
+        && m.last_hurt_by
+            .is_none_or(|(uuid, _)| !players.iter().any(|p| p.uuid == uuid))
+}
+
+/// `Raider.HoldGroundAttackGoal.tick`: держать дистанцию 10 блоков, смотреть
+/// на цель и изредка подавать ambient-звук; в 10 блоках — перейти в атаку.
+fn hold_ground_tick(radius_sqr: f64, m: &mut Mob, c: &mut Ctx) {
+    let Some(target) = m.target else {
+        return;
+    };
+    let Some(p) = c.player(target).or_else(|| c.prey(target)) else {
+        return;
+    };
+    if dist2(m.pos, p.pos) > radius_sqr {
+        m.look_ctl.set(p.eye(), 30.0, 30.0);
+        if c.next_int(50) == 0 {
+            m.out.push(Out::RaiderAmbient);
+        }
+    } else {
+        m.aggressive = true;
     }
 }
 
@@ -4011,6 +4080,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(
                     vec![
                         (1, Goal::Float),
+                        (2, Goal::HoldGround { radius_sqr: 100.0 }),
                         (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                         (4, patrol()),
                         stroll_at(7, 0.5),
@@ -4531,6 +4601,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (0, Goal::Float),
+                    (2, Goal::HoldGround { radius_sqr: 100.0 }),
                     (3, Goal::RangedCrossbow(Box::new(RangedCrossbow::new(1.0)))),
                     (4, patrol()),
                     stroll_at(8, 0.6),
@@ -5866,6 +5937,7 @@ mod tests {
                             Goal::LlamaSpit { .. } => "llama_spit",
                             Goal::LlamaCaravan { .. } => "llama_caravan",
                             Goal::Leap { .. } => "leap",
+                            Goal::HoldGround { .. } => "hold_ground",
                             Goal::CubeFloat => "cube_float",
                             Goal::CubeAttack { .. } => "cube_attack",
                             Goal::CubeRandomDir { .. } => "cube_direction",
@@ -7753,5 +7825,121 @@ mod tests {
         step(&mut cat_tempt, &mut cat, temper, false, |g, m, c| {
             assert!(!can_use(g, m, c));
         });
+    }
+
+    /// `Raider.HoldGroundAttackGoal`: патрульный вне рейда держит дистанцию
+    /// 10 блоков, зовёт союзников в 8 блоках и атакует только вплотную.
+    #[test]
+    fn raider_hold_ground_goal_matches_vanilla() {
+        let (pillager, _) = for_species(Species::Pillager);
+        assert!(pillager.goals.iter().any(|g| {
+            g.priority == 2
+                && matches!(g.goal, Goal::HoldGround { radius_sqr } if (radius_sqr - 100.0).abs() < f64::EPSILON)
+        }));
+        let (vindicator, _) = for_species(Species::Vindicator);
+        assert!(vindicator.goals.iter().any(|g| {
+            g.priority == 2
+                && matches!(g.goal, Goal::HoldGround { radius_sqr } if (radius_sqr - 100.0).abs() < f64::EPSILON)
+        }));
+
+        let player = Prey {
+            uuid: 7,
+            pos: [0.5, 64.0, 15.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        };
+        let mut m = Mob::new(Species::Pillager, [0.5, 64.0, 0.5], 1);
+        assert!(!hold_ground_eligible(&m, &[player]));
+        m.patrolling = true;
+        assert!(!hold_ground_eligible(&m, &[player]));
+        m.target = Some(7);
+        assert!(hold_ground_eligible(&m, &[player]));
+        m.raider_raid_id = Some(42);
+        assert!(!hold_ground_eligible(&m, &[player]));
+        m.raider_raid_id = None;
+        m.aggressive = true;
+        assert!(!hold_ground_eligible(&m, &[player]));
+        m.aggressive = false;
+        m.last_hurt_by = Some((7, 1));
+        assert!(!hold_ground_eligible(&m, &[player]));
+        m.last_hurt_by = Some((99, 1));
+        assert!(hold_ground_eligible(&m, &[player]));
+        m.last_hurt_by = None;
+
+        fn with_ctx(
+            m: &mut Mob,
+            g: &mut Goal,
+            player: Prey,
+            run: impl FnOnce(&mut Mob, &mut Goal, &mut Ctx),
+        ) {
+            let shape = |_: [i32; 3]| crate::mobs::FULL;
+            let water = |_: [i32; 3]| false;
+            let cell = |_: [i32; 3]| path::Cell {
+                kind: path::PathType::Open,
+                flags: path::Cell::AIR | path::Cell::LAND,
+            };
+            let w = World {
+                shape: &shape,
+                water: &water,
+                cell: Some(&cell),
+                info: None,
+                min_y: -64,
+            };
+            let sight = |_: [f64; 3], _: [f64; 3]| true;
+            let players = [player];
+            let mut rnd = || 0.0;
+            let mut s = Senses {
+                players: &players,
+                rand: &mut rnd,
+                prey: &players,
+                tempters: &[],
+                kin: &[],
+                items: &[],
+                trusted_hurts: &[],
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            run(m, g, &mut c);
+        }
+        let mut g = Goal::HoldGround { radius_sqr: 100.0 };
+        m.no_action = 123;
+        with_ctx(&mut m, &mut g, player, |m, g, c| {
+            start(g, m, c);
+        });
+        assert_eq!(m.no_action, 0);
+        assert!(m.out.contains(&Out::RaiderShout {
+            target: 7,
+            attacking: false
+        }));
+        m.out.clear();
+        with_ctx(&mut m, &mut g, player, |m, g, c| {
+            super::tick(g, m, c);
+        });
+        assert!(!m.aggressive);
+        assert_eq!(m.out, vec![Out::RaiderAmbient]);
+
+        let close = Prey {
+            pos: [0.5, 64.0, 5.5],
+            ..player
+        };
+        m.out.clear();
+        with_ctx(&mut m, &mut g, close, |m, g, c| {
+            super::tick(g, m, c);
+            assert!(m.aggressive);
+            stop(g, m, c);
+        });
+        assert_eq!(
+            m.out,
+            vec![Out::RaiderShout {
+                target: 7,
+                attacking: true
+            }]
+        );
     }
 }

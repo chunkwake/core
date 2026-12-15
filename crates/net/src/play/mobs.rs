@@ -1717,6 +1717,8 @@ impl PlayPlan {
         // разбойник с шансом 6% становится капитаном; спавн `PATROL` ставит
         // `patrolling`. Капитан носит зловещее знамя (шанс дропа 2.0).
         if finalize && species.is_raider() {
+            // `Pillager`/`Vindicator`/... `finalizeSpawn`: `setCanJoinRaid(true)`.
+            m.raider_can_join = true;
             if !matches!(reason, Some("PATROL" | "RAID" | "STRUCTURE"))
                 && mb::can_be_patrol_leader(species)
                 && rand::random::<f32>() < 0.06
@@ -2153,6 +2155,7 @@ impl PlayPlan {
             // `DragonHoldingPatternPhase.findNewTarget`: шанс посадки и атаки
             // зависит от числа живых кристаллов Края.
             let mut alive_crystals = 0i32;
+            let mut iron_golem_uuids: FastSet<u128> = FastSet::default();
             let (
                 mut has_dragon,
                 mut has_axolotl,
@@ -2207,6 +2210,9 @@ impl PlayPlan {
                 }
                 if !e.mob.alive() {
                     continue;
+                }
+                if species == Species::IronGolem {
+                    iron_golem_uuids.insert(e.mob.uuid);
                 }
                 // `Armadillo.isScaredBy` смотрит на `#minecraft:undead`; нежить
                 // попадает в общий снапшот соседей и не мешает `BreedGoal`
@@ -3192,6 +3198,17 @@ impl PlayPlan {
                             e.mob.on_fire = e.environment.burning > 0;
                             let prev_target = e.mob.target;
                             let removed = mb::tick(&mut e.mob, &world, &mut senses);
+                            // `Raider.updateNoActionTime`: в активном рейде с целью
+                            // игрок/железный голем таймер простоя сбрасывается.
+                            if species.is_raider()
+                                && raiders.contains(&e.mob.uuid)
+                                && e.mob.target.is_some_and(|t| {
+                                    watchers.iter().any(|p| p.uuid == t)
+                                        || iron_golem_uuids.contains(&t)
+                                })
+                            {
+                                e.mob.no_action = 0;
+                            }
                             if let Some(hive) = e.mob.enter_hive.take() {
                                 self.bee_enter_hive(hive, &e.mob);
                                 despawned.push(id);
@@ -6564,6 +6581,23 @@ impl PlayPlan {
                 .and_then(crate::play::commands::snbt::number)
         {
             m.parrot_variant = mb::parrot_variant_by_id(variant as i32);
+        }
+        if m.species.is_raider() {
+            if let Some(Tag::Int(wave)) = nbt.get("Wave") {
+                m.raider_wave = *wave;
+            }
+            if let Some(Tag::Byte(can_join)) = nbt.get("CanJoinRaid") {
+                m.raider_can_join = *can_join != 0;
+            }
+            if let Some(Tag::Int(raid_id)) = nbt.get("RaidId") {
+                m.raider_raid_id = Some(*raid_id);
+            }
+            if let Some(Tag::Byte(patrolling)) = nbt.get("Patrolling") {
+                m.patrolling = *patrolling != 0;
+            }
+            if let Some(Tag::Byte(leader)) = nbt.get("PatrolLeader") {
+                m.patrol_leader = *leader != 0;
+            }
         }
         if matches!(m.species, Species::Cow | Species::Pig | Species::Chicken) {
             if let Some(Tag::String(variant)) = nbt.get("variant") {
@@ -10060,6 +10094,8 @@ impl PlayPlan {
                 // `LongDistancePatrolGoal.tick`: спутники лидера в 16 блоках
                 // (`getBoundingBox().inflate(16)`) получают его точку пути.
                 Out::PatrolTarget(to) => self.share_patrol_target(id, to),
+                Out::RaiderShout { target, attacking } => self.raider_shout(id, target, attacking),
+                Out::RaiderAmbient => self.raider_ambient(id),
                 Out::BlazeFireball { target } => {
                     self.mob_blaze_fireball(id, Uuid::from_u128(target))
                 }
@@ -11392,13 +11428,18 @@ pub(super) fn mob_to_nbt_with_blocks(
     if let Some(leash) = &m.leash {
         c.insert("leash".into(), crate::leash::to_nbt(leash));
     }
-    // `PatrollingMonster.addAdditionalSaveData`.
+    // `PatrollingMonster.addAdditionalSaveData` + `Raider.addAdditionalSaveData`.
     if m.species.is_raider() {
         if let Some(t) = m.patrol_target {
             c.insert("patrol_target".into(), Tag::IntArray(t.to_vec()));
         }
         c.insert("PatrolLeader".into(), Tag::Byte(i8::from(m.patrol_leader)));
         c.insert("Patrolling".into(), Tag::Byte(i8::from(m.patrolling)));
+        c.insert("Wave".into(), Tag::Int(m.raider_wave));
+        c.insert("CanJoinRaid".into(), Tag::Byte(i8::from(m.raider_can_join)));
+        if let Some(raid_id) = m.raider_raid_id {
+            c.insert("RaidId".into(), Tag::Int(raid_id));
+        }
     }
     match m.species {
         Species::ZombieVillager => {
@@ -12145,6 +12186,9 @@ pub(super) fn mob_from_nbt_with_blocks(
         }
         m.patrol_leader = byte("PatrolLeader").is_some_and(|b| b != 0);
         m.patrolling = byte("Patrolling").is_some_and(|b| b != 0);
+        m.raider_wave = int("Wave").unwrap_or(0);
+        m.raider_can_join = byte("CanJoinRaid").is_some_and(|b| b != 0);
+        m.raider_raid_id = int("RaidId");
     }
     // Зомби: детёныш навсегда (`IsBaby`), возраста у него нет.
     if matches!(
@@ -14843,6 +14887,65 @@ impl PlayPlan {
         }
     }
 
+    /// `Raider.HoldGroundAttackGoal.shoutTargeting`: союзники-разбойники в
+    /// `boundingBox.inflate(8)` получают цель (и флаг агрессии при остановке).
+    fn raider_shout(&self, id: i32, target: u128, attacking: bool) {
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        let Some((pos, (w, h), species)) = mobs
+            .get(&id)
+            .map(|e| (e.mob.pos, e.mob.size(), e.mob.species))
+        else {
+            return;
+        };
+        if !species.is_raider() {
+            return;
+        }
+        let mut allies = Vec::new();
+        for (&other, e) in mobs.iter() {
+            if other == id || !e.mob.alive() || !e.mob.species.is_raider() {
+                continue;
+            }
+            let (ow, oh) = e.mob.size();
+            if (e.mob.pos[0] - pos[0]).abs() <= 8.0 + w / 2.0 + ow / 2.0
+                && e.mob.pos[1] <= pos[1] + h + 8.0
+                && e.mob.pos[1] + oh >= pos[1] - 8.0
+                && (e.mob.pos[2] - pos[2]).abs() <= 8.0 + w / 2.0 + ow / 2.0
+            {
+                allies.push(other);
+            }
+        }
+        for other in allies {
+            if let Some(e) = mobs.get_mut(&other) {
+                e.mob.target = Some(target);
+                if attacking {
+                    e.mob.aggressive = true;
+                }
+            }
+        }
+    }
+
+    /// `HoldGroundAttackGoal.tick`: `Mob.playAmbientSound`.
+    fn raider_ambient(&self, id: i32) {
+        let info = self.sim().mobs.lock().unwrap().get(&id).map(|e| {
+            (
+                e.mob.pos,
+                e.mob.sound("ambient"),
+                e.mob.is_baby(),
+                e.mob.volume(),
+            )
+        });
+        if let Some((pos, sound, baby, volume)) = info {
+            self.play_sound(
+                None,
+                &sound,
+                crate::sounds::HOSTILE,
+                pos,
+                volume,
+                mob_pitch(baby),
+            );
+        }
+    }
+
     fn mob_strike(
         &self,
         species: Species,
@@ -16485,6 +16588,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(back.parrot_variant, PARROT_VARIANT_YELLOW_BLUE);
+    }
+
+    #[test]
+    fn raider_nbt_keeps_wave_can_join_and_raid_id() {
+        let mut m = Mob::new(Species::Pillager, [0.5, 64.0, 0.5], 7);
+        m.patrol_leader = true;
+        m.patrolling = true;
+        m.patrol_target = Some([10, 64, -3]);
+        m.raider_wave = 3;
+        m.raider_can_join = true;
+        m.raider_raid_id = Some(42);
+        let nbt = mob_to_nbt(&m, &std::collections::HashMap::new(), &[]);
+        assert_eq!(nbt.get("Wave"), Some(&Tag::Int(3)));
+        assert_eq!(nbt.get("CanJoinRaid"), Some(&Tag::Byte(1)));
+        assert_eq!(nbt.get("RaidId"), Some(&Tag::Int(42)));
+        assert_eq!(nbt.get("PatrolLeader"), Some(&Tag::Byte(1)));
+        assert_eq!(nbt.get("Patrolling"), Some(&Tag::Byte(1)));
+        let back = mob_from_nbt(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(back.raider_wave, 3);
+        assert!(back.raider_can_join);
+        assert_eq!(back.raider_raid_id, Some(42));
+        assert!(back.patrol_leader);
+        assert!(back.patrolling);
+        assert_eq!(back.patrol_target, Some([10, 64, -3]));
+
+        let fresh = Mob::new(Species::Vindicator, [0.5, 64.0, 0.5], 8);
+        let nbt = mob_to_nbt(&fresh, &std::collections::HashMap::new(), &[]);
+        assert_eq!(nbt.get("Wave"), Some(&Tag::Int(0)));
+        assert_eq!(nbt.get("CanJoinRaid"), Some(&Tag::Byte(0)));
+        assert_eq!(nbt.get("RaidId"), None);
     }
 
     #[test]

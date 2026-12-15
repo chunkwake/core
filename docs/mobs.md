@@ -78,6 +78,9 @@
 - Страж, древний страж, шалкер, гаст, всполох, магмовый куб.
 - Хранитель: скалк, тьма и sonic boom.
 - Breeze, creaking, bogged и parched: новые виды 26.3.
+- Разбойники: патрульные держат цель (`HoldGroundAttackGoal`), сбрасывают
+  простой в активном рейде и присоединяются к нему (`CanJoinRaid`, `Wave`,
+  `RaidId` в NBT).
 
 ### Мирные и нейтральные: что уже есть
 
@@ -121,7 +124,8 @@
 - `warden_probe`, `warden_sonic_probe`
 - `villager_probe`, `villager_schedule_probe`, `villager_breed_probe`,
   `villager_golem_probe`
-- `raid_groups_probe`, `raid_captain_probe`, `vex_raid_mounts_probe`
+- `raid_groups_probe`, `raid_captain_probe`, `vex_raid_mounts_probe`,
+  `raider_behavior_probe`
 - `fox_probe`, `fox_sleep_probe`, `fox_avoid_probe`, `fox_berries_probe`,
   `fox_item_probe`
 - `cat_collar_probe`, `pet_variants_probe`, `farm_variants_probe`, `mob_sounds_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,

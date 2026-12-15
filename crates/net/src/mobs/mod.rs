@@ -3564,6 +3564,10 @@ pub struct Mob {
     pub patrol_leader: bool,
     /// `PatrollingMonster.patrolTarget`.
     pub patrol_target: Option<[i32; 3]>,
+    /// `Raider`: `Wave`, `CanJoinRaid`, `RaidId` (NBT).
+    pub raider_wave: i32,
+    pub raider_can_join: bool,
+    pub raider_raid_id: Option<i32>,
     /// `Witch`: кулдаун лечения союзников (`RangedAttackGoal`, 60 тиков).
     pub witch_heal_cooldown: u32,
     /// `Witch.RangedAttackGoal(1.0, 60, 10.0)`: задержка броска.
@@ -3893,6 +3897,9 @@ impl Mob {
             patrolling: false,
             patrol_leader: false,
             patrol_target: None,
+            raider_wave: 0,
+            raider_can_join: false,
+            raider_raid_id: None,
             witch_heal_cooldown: 0,
             witch_attack_time: -1,
             witch_drink_time: 0,

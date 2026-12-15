@@ -2277,10 +2277,53 @@ impl PlayPlan {
                         )),
                     );
                 }
+                crate::mobs::Species::Pillager
+                | crate::mobs::Species::Vindicator
+                | crate::mobs::Species::Evoker
+                | crate::mobs::Species::Witch => {
+                    root.insert(
+                        "PatrolLeader".into(),
+                        Tag::Byte(i8::from(entry.mob.patrol_leader)),
+                    );
+                    root.insert(
+                        "Patrolling".into(),
+                        Tag::Byte(i8::from(entry.mob.patrolling)),
+                    );
+                    if let Some(t) = entry.mob.patrol_target {
+                        root.insert("patrol_target".into(), Tag::IntArray(t.to_vec()));
+                    }
+                    root.insert("Wave".into(), Tag::Int(entry.mob.raider_wave));
+                    root.insert(
+                        "CanJoinRaid".into(),
+                        Tag::Byte(i8::from(entry.mob.raider_can_join)),
+                    );
+                    if let Some(raid_id) = entry.mob.raider_raid_id {
+                        root.insert("RaidId".into(), Tag::Int(raid_id));
+                    }
+                }
                 crate::mobs::Species::Ravager => {
                     root.insert("AttackTick".into(), Tag::Int(entry.mob.ravager_attack_tick));
                     root.insert("StunTick".into(), Tag::Int(entry.mob.ravager_stun_tick));
                     root.insert("RoarTick".into(), Tag::Int(entry.mob.ravager_roar_tick));
+                    root.insert(
+                        "PatrolLeader".into(),
+                        Tag::Byte(i8::from(entry.mob.patrol_leader)),
+                    );
+                    root.insert(
+                        "Patrolling".into(),
+                        Tag::Byte(i8::from(entry.mob.patrolling)),
+                    );
+                    if let Some(t) = entry.mob.patrol_target {
+                        root.insert("patrol_target".into(), Tag::IntArray(t.to_vec()));
+                    }
+                    root.insert("Wave".into(), Tag::Int(entry.mob.raider_wave));
+                    root.insert(
+                        "CanJoinRaid".into(),
+                        Tag::Byte(i8::from(entry.mob.raider_can_join)),
+                    );
+                    if let Some(raid_id) = entry.mob.raider_raid_id {
+                        root.insert("RaidId".into(), Tag::Int(raid_id));
+                    }
                 }
                 crate::mobs::Species::Wolf => {
                     root.insert("Tame".into(), Tag::Byte(i8::from(entry.mob.tamed)));
@@ -3880,6 +3923,12 @@ fn is_live_key(key: &str) -> bool {
             | "sound_variant"
             | "Variant"
             | "CollarColor"
+            | "PatrolLeader"
+            | "Patrolling"
+            | "patrol_target"
+            | "Wave"
+            | "CanJoinRaid"
+            | "RaidId"
     )
 }
 

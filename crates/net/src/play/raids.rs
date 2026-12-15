@@ -65,6 +65,16 @@ fn patrol_time_ok(game_time: i64) -> bool {
     game_time >= 120_000
 }
 
+/// `Raider.aiStep`: условия попытки вступить в существующий рейд.
+fn raider_join_ready(can_join: bool, has_raid: bool, tick_count: i32, no_action: i32) -> bool {
+    can_join && !has_raid && no_action <= 2400 && tick_count.rem_euclid(20) == 0
+}
+
+/// `Raids.getNearbyRaid(pos, 96)`: текущий рейд в 96 блоках.
+fn raid_join_in_range(center: [f64; 3], pos: [f64; 3]) -> bool {
+    dist2(center, pos) < 96.0 * 96.0
+}
+
 /// `Raid.updateRaiders`: нужно ли убрать разбойника из учёта рейда.
 #[allow(clippy::too_many_arguments)]
 fn raid_raider_should_remove(
@@ -138,6 +148,8 @@ const RAIDER_KINDS: [RaiderKind; 5] = [
 
 /// Активный рейд (центр деревни, волна, живые разбойники).
 pub(super) struct Raid {
+    /// `Raid.getId`: совпадает с NBT `RaidId` разбойников.
+    pub id: i32,
     pub dim: Dimension,
     pub center: [f64; 3],
     /// `groupsSpawned`.
@@ -318,6 +330,7 @@ impl PlayPlan {
             return;
         }
         let raid = Raid {
+            id: self.next_entity_id.fetch_add(1, Ordering::Relaxed),
             dim: Dimension::Overworld,
             center,
             groups: 0,
@@ -355,6 +368,7 @@ impl PlayPlan {
     /// Возвращает UUID разбойников и суммарное здоровье волны.
     fn raid_spawn_group(
         &self,
+        raid_id: i32,
         center: [f64; 3],
         group_number: i32,
         bonus_group: bool,
@@ -389,7 +403,13 @@ impl PlayPlan {
                     f64::from(ground),
                     center[2] + angle.sin() * 6.0,
                 ];
-                if let Some(id) = self.spawn_mob(kind.species(), pos, 0.0f32, false, Some("RAID")) {
+                if let Some(id) =
+                    self.spawn_mob_with(kind.species(), pos, 0.0f32, false, Some("RAID"), |m| {
+                        m.raider_wave = group_number;
+                        m.raider_can_join = true;
+                        m.raider_raid_id = Some(raid_id);
+                    })
+                {
                     // `Raid.spawnGroup`: на раввагера сажаем наездника —
                     // пиллагера на Normal-волне (5) или эвокера/виндикатора
                     // на Hard (7+).
@@ -397,12 +417,17 @@ impl PlayPlan {
                         let rider = ravager_rider(group_number, ravagers);
                         ravagers += 1;
                         if let Some(species) = rider
-                            && let Some(rider_id) = self.spawn_mob(
+                            && let Some(rider_id) = self.spawn_mob_with(
                                 species,
                                 [pos[0], pos[1] + 1.6, pos[2]],
                                 0.0f32,
                                 false,
                                 Some("RAID"),
+                                |m| {
+                                    m.raider_wave = group_number;
+                                    m.raider_can_join = true;
+                                    m.raider_raid_id = Some(raid_id);
+                                },
                             )
                         {
                             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -792,15 +817,17 @@ impl PlayPlan {
                 return;
             }
             #[allow(clippy::type_complexity)]
-            let (alive, raider_health, raider_info): (
+            let (alive, raider_health, raider_info, joinable): (
                 HashSet<u128>,
                 HashMap<u128, f32>,
                 HashMap<u128, ([f64; 3], i32, i32)>,
+                Vec<(u128, [f64; 3], f32, i32, i32)>,
             ) = {
                 let mobs = self.sim().mobs.lock().unwrap();
                 let mut alive = HashSet::new();
                 let mut health = HashMap::new();
                 let mut info = HashMap::new();
+                let mut joinable = Vec::new();
                 for entry in mobs.values() {
                     if entry.mob.alive() {
                         alive.insert(entry.mob.uuid);
@@ -813,9 +840,21 @@ impl PlayPlan {
                                 entry.mob.no_action as i32,
                             ),
                         );
+                        if entry.mob.species.is_raider()
+                            && entry.mob.raider_can_join
+                            && entry.mob.raider_raid_id.is_none()
+                        {
+                            joinable.push((
+                                entry.mob.uuid,
+                                entry.mob.pos,
+                                entry.mob.health,
+                                entry.mob.tick_count as i32,
+                                entry.mob.no_action as i32,
+                            ));
+                        }
                     }
                 }
-                (alive, health, info)
+                (alive, health, info, joinable)
             };
             let other_dim: HashSet<u128> = {
                 let mut out = HashSet::new();
@@ -838,9 +877,42 @@ impl PlayPlan {
                 .iter()
                 .map(|(uuid, l)| (*uuid, l.pos, l.dimension))
                 .collect();
+            // `Raider.aiStep`: раз в 20 тиков разбойник вне рейда с правом
+            // вступить (`CanJoinRaid`, `noActionTime <= 2400`) присоединяется к
+            // активному рейду в 96 блоках и попадает в текущую волну.
+            let mut joined = Vec::new();
+            {
+                let mut raids = self.raids.lock().unwrap();
+                for &(uuid, pos, health, tick_count, no_action) in &joinable {
+                    if !raider_join_ready(true, false, tick_count, no_action) {
+                        continue;
+                    }
+                    if let Some(raid) = raids.iter_mut().find(|r| {
+                        r.celebration == 0
+                            && r.groups > 0
+                            && r.ticks < RAID_TIMEOUT_TICKS
+                            && raid_join_in_range(r.center, pos)
+                    }) && !raid.raiders.contains(&uuid)
+                    {
+                        raid.raiders.push(uuid);
+                        raid.wave_health += health;
+                        joined.push((uuid, raid.id, raid.groups));
+                    }
+                }
+            }
+            if !joined.is_empty() {
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                for (uuid, raid_id, wave) in joined {
+                    if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == uuid) {
+                        e.mob.raider_raid_id = Some(raid_id);
+                        e.mob.raider_wave = wave;
+                    }
+                }
+            }
             let mut spawn = Vec::new();
             let mut heroes = Vec::new();
             let mut packets: Vec<(Uuid, Vec<u8>)> = Vec::new();
+            let mut cleared_raiders: Vec<u128> = Vec::new();
             {
                 let mut raids = self.raids.lock().unwrap();
                 let mut i = 0;
@@ -848,6 +920,7 @@ impl PlayPlan {
                     let raid = &mut raids[i];
                     raid.ticks += 1;
                     if raid.ticks >= RAID_TIMEOUT_TICKS {
+                        cleared_raiders.extend(raid.raiders.iter().copied());
                         for uuid in raid.bar_players.drain() {
                             packets.push((
                                 uuid,
@@ -895,6 +968,7 @@ impl PlayPlan {
                     for uuid in remove_raiders {
                         raid.raiders.retain(|u| *u != uuid);
                         raid.ticks_outside.remove(&uuid);
+                        cleared_raiders.push(uuid);
                     }
                     let alive_health: f32 = raid
                         .raiders
@@ -908,6 +982,7 @@ impl PlayPlan {
                         // Бар «победа» ещё 600 тиков, затем снять.
                         raid.celebration += 1;
                         if raid.celebration >= MAX_CELEBRATION_TICKS {
+                            cleared_raiders.extend(raid.raiders.iter().copied());
                             for uuid in raid.bar_players.drain() {
                                 packets.push((
                                     uuid,
@@ -973,7 +1048,7 @@ impl PlayPlan {
                             || (raid.groups == raid.num_groups && raid.omen_level > 1))
                     {
                         let bonus_group = raid.groups >= raid.num_groups;
-                        spawn.push((i, raid.center, raid.groups + 1, bonus_group));
+                        spawn.push((i, raid.id, raid.center, raid.groups + 1, bonus_group));
                     }
 
                     // Победа: финальная волна зачищена, 40 тиков паузы.
@@ -1065,13 +1140,22 @@ impl PlayPlan {
                     i += 1;
                 }
             }
+            if !cleared_raiders.is_empty() {
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                for e in mobs.values_mut() {
+                    if cleared_raiders.contains(&e.mob.uuid) {
+                        e.mob.raider_raid_id = None;
+                        e.mob.raider_wave = 0;
+                    }
+                }
+            }
             // `Raid.spawnGroup` — уже без удержания замка.
             let spawn: Vec<_> = spawn
                 .into_iter()
                 .filter(|(index, ..)| *index < self.raids.lock().unwrap().len())
                 .collect();
-            for (index, center, group, bonus) in spawn {
-                let (raiders, health) = self.raid_spawn_group(center, group, bonus);
+            for (index, raid_id, center, group, bonus) in spawn {
+                let (raiders, health) = self.raid_spawn_group(raid_id, center, group, bonus);
                 if let Some(raid) = self.raids.lock().unwrap().get_mut(index) {
                     raid.groups = group;
                     raid.raiders = raiders;
@@ -1187,6 +1271,7 @@ mod tests {
     #[test]
     fn raid_bar_progress_is_health_fraction() {
         let mut r = Raid {
+            id: 1,
             dim: Dimension::Overworld,
             center: [0.0; 3],
             groups: 1,
@@ -1236,6 +1321,19 @@ mod tests {
         assert_eq!(patrol_member_count(3), 4);
         assert!(!patrol_time_ok(119_999));
         assert!(patrol_time_ok(120_000));
+    }
+
+    #[test]
+    fn raider_join_existing_raid_conditions_match_vanilla() {
+        assert!(raider_join_ready(true, false, 20, 0));
+        assert!(raider_join_ready(true, false, 0, 2400));
+        assert!(!raider_join_ready(false, false, 20, 0));
+        assert!(!raider_join_ready(true, true, 20, 0));
+        assert!(!raider_join_ready(true, false, 21, 0));
+        assert!(!raider_join_ready(true, false, 20, 2401));
+        let center = [0.0, 64.0, 0.0];
+        assert!(raid_join_in_range(center, [95.9, 64.0, 0.0]));
+        assert!(!raid_join_in_range(center, [96.0, 64.0, 0.0]));
     }
 
     #[test]
