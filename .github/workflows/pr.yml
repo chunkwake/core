@@ -55,7 +55,7 @@ jobs:
 
           rust=false
           java=false
-          if grep -qE '^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/pr\.yml$)' <<< "$files"; then rust=true; fi
+          if grep -qE '^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/|\.github/actions/vanilla-parity/|\.github/scripts/|scripts/(vanilla_parity|vanilla_live|parity_regions|verify_parity_report|test_vanilla_parity)\.py$|scripts/parity-26\.3\.json$|benchmarks/vanilla-live-26\.3\.(json|txt)$)' <<< "$files"; then rust=true; fi
           if grep -qE '^(java/|\.github/workflows/pr\.yml$)' <<< "$files"; then java=true; fi
           # Мост собирается из Rust тоже (`crates/bridge`): правка там трогает обе стороны.
           if grep -qE '^crates/bridge/' <<< "$files"; then java=true; fi
@@ -111,6 +111,7 @@ jobs:
         run: bash ./.github/scripts/fetch-vanilla-jar.sh "$MC_VERSION"
 
       - run: cargo clippy --workspace --all-targets -- -D warnings
+        id: vanilla_build
 
       - name: Test with vanilla data
         shell: bash
@@ -123,7 +124,15 @@ jobs:
               break
             fi
           done
+          if [ -z "${CHUNKWAKE_DATA:-}" ]; then
+            echo "::warning::Нет данных ванили $MC_VERSION. Часть сверок будет пропущена."
+          fi
           cargo test --workspace
+
+      - name: Vanilla parity report
+        if: ${{ !cancelled() && steps.vanilla_build.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/vanilla-parity
 
   java:
     needs: changes

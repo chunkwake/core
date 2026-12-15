@@ -1,0 +1,32 @@
+фичи: перенесено 171 из 171
+     398  наше deepslate[axis=y]      ваниль clay
+     283  наше deepslate[axis=y]      ваниль moss_block
+     129  наше moss_block             ваниль deepslate[axis=y]
+     123  наше air                    ваниль short_grass
+     122  наше oak_planks             ваниль granite
+      83  наше oak_planks             ваниль stone
+      80  наше water[level=0]         ваниль seagrass
+      65  наше air                    ваниль moss_carpet
+      61  наше deepslate[axis=y]      ваниль water[level=0]
+      54  наше oak_planks             ваниль andesite
+      52  наше oak_planks             ваниль deepslate[axis=y]
+      37  наше water[level=0]         ваниль tall_seagrass[half=lower]
+      37  наше water[level=0]         ваниль tall_seagrass[half=upper]
+      32  наше oak_fence[east=false,north=false,south=false,waterlogged=false,west=false] ваниль oak_fence[east=false,north=true,south=false,waterlogged=false,west=false]
+      32  наше oak_fence[east=false,north=false,south=false,waterlogged=false,west=false] ваниль oak_fence[east=false,north=false,south=true,waterlogged=false,west=false]
+      29  наше tuff                   ваниль moss_block
+      25  наше tuff                   ваниль clay
+      22  наше air                    ваниль tall_grass[half=upper]
+      22  наше air                    ваниль tall_grass[half=lower]
+      16  наше air                    ваниль water[level=0]
+      14  наше cave_vines_plant[berries=false] ваниль air
+      13  наше air                    ваниль azalea
+      11  наше cave_air               ваниль cobweb
+      10  наше moss_block             ваниль tuff
+       9  наше oak_planks             ваниль tuff
+       9  наше deepslate[axis=y]      ваниль deepslate_diamond_ore
+       8  наше clay                   ваниль moss_block
+       8  наше air                    ваниль flowering_azalea
+       8  наше deepslate_diamond_ore  ваниль clay
+       7  наше cave_vines_plant[berries=true] ваниль air
+блоков расходится 1933 в 4 чанках, клеток биомов 0

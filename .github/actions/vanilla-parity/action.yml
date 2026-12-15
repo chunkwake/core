@@ -1,0 +1,87 @@
+name: Vanilla parity
+description: Reuse the Rust job's vanilla data and test build for a diagnostic report
+inputs:
+  refresh-mobs:
+    description: Capture fresh Vanilla NBT with explicit EULA acceptance
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@v4
+      continue-on-error: true
+      with:
+        path: target/parity-history/last.json
+        key: parity-v1-${{ env.MC_VERSION }}-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          parity-v1-${{ env.MC_VERSION }}-${{ github.ref }}-
+    - name: Observe Chunkwake and compare with vanilla
+      id: comparison
+      shell: bash
+      env:
+        CHUNKWAKE_JAR: ${{ github.workspace }}/server.jar
+        CHUNKWAKE_API_BUNDLE: none
+        REFRESH_MOBS: ${{ inputs.refresh-mobs }}
+      run: |
+        set -euo pipefail
+        data="target/vanilla-cache/$MC_VERSION"
+        if [[ -f "generated/$MC_VERSION/reports/packets.json" ]]; then
+          data="generated/$MC_VERSION"
+        fi
+        python3 -m unittest discover -s scripts -p 'test_vanilla_parity.py'
+        cargo build --locked -p chunkwake-net --example parity_observe
+        mkdir -p target/parity
+        reference="benchmarks/vanilla-live-$MC_VERSION.json"
+        if [[ "$REFRESH_MOBS" == true ]]; then
+          reference=target/parity/live.json
+          python3 scripts/vanilla_live.py --jar "$CHUNKWAKE_JAR" --out target/parity --accept-vanilla-eula || echo '::warning::Vanilla capture failed'
+        else
+          cp "$reference" target/parity/live.json
+          cp "benchmarks/vanilla-live-$MC_VERSION.txt" "target/parity/vanilla-live-$MC_VERSION.txt"
+        fi
+        python3 scripts/vanilla_parity.py --data "$data" --probe target/debug/examples/parity_observe \
+          --history target/parity-history/last.json --live-reference "$reference"
+    - name: Publish diagnostic summary
+      if: always()
+      shell: bash
+      run: |
+        if [[ -f target/parity/summary.md ]]; then
+          cat target/parity/summary.md >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo '## Vanilla parity: UNVERIFIED (no report)' >> "$GITHUB_STEP_SUMMARY"
+        fi
+        if [[ '${{ steps.comparison.outcome }}' != success ]]; then
+          echo '::warning::Vanilla parity: differences or incomplete run; see summary.'
+        fi
+    - uses: actions/upload-artifact@v7
+      id: upload
+      if: always()
+      with:
+        name: vanilla-parity-${{ github.run_attempt }}
+        path: target/parity/
+        retention-days: 14
+        if-no-files-found: error
+    - uses: actions/download-artifact@v5
+      id: download
+      if: always() && steps.upload.outcome == 'success'
+      with:
+        name: vanilla-parity-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/parity-replay
+    - name: Verify published report
+      id: verify
+      if: always()
+      shell: bash
+      run: |
+        set -euo pipefail
+        trap 'echo "Artifact verification: UNVERIFIED" >> "$GITHUB_STEP_SUMMARY"' ERR
+        test '${{ steps.download.outcome }}' = success
+        cmp target/parity/report.json "$RUNNER_TEMP/parity-replay/report.json"
+        cmp target/parity/summary.md "$RUNNER_TEMP/parity-replay/summary.md"
+        verified=$(python3 scripts/verify_parity_report.py "$RUNNER_TEMP/parity-replay" "$GITHUB_SHA")
+        echo "$verified" >> "$GITHUB_STEP_SUMMARY"
+        echo "::notice title=Vanilla parity::$verified"
+    - uses: actions/cache/save@v4
+      if: always() && steps.verify.outcome == 'success' && hashFiles('target/parity-history/last.json') != ''
+      continue-on-error: true
+      with:
+        path: target/parity-history/last.json
+        key: parity-v1-${{ env.MC_VERSION }}-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}

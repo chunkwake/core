@@ -12,6 +12,7 @@
 | [running.md](running.md) | установка, служба, логи, бэкапы, настройки |
 | [observability.md](observability.md) | `/top`, дашборд, Prometheus и профиль тика |
 | [lab.md](lab.md) | сравнение с ванилью и нагрузочные прогоны |
+| [vanilla-parity.md](vanilla-parity.md) | автоматическая сверка 26.3, известные отличия и границы покрытия |
 | [perf.md](perf.md) | исторические замеры CPU, памяти и диска |
 | [dynamic-worlds.md](dynamic-worlds.md) | `WorldCreator`, Multiverse и динамические миры |
 | [gate-restored.md](gate-restored.md) | plugin gate от 25.11.2026 |

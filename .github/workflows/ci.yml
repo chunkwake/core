@@ -5,6 +5,11 @@ on:
   push:
     branches: ["ver/**"]
   workflow_dispatch:
+    inputs:
+      refresh_vanilla_mobs:
+        description: 'Capture fresh mob NBT from server.jar (I accept the Minecraft EULA)'
+        type: boolean
+        default: false
 
 env:
   # Версия, под которую собран сервер (`crates/server/src/lib.rs`).
@@ -115,6 +120,7 @@ jobs:
       # API плагинов сюда не встраивается: `cargo test` и clippy не должны
       # тащить 33 МБ jar'ов и требовать Gradle. Встраивает только job `release`.
       - name: Build test binaries
+        id: vanilla_build
         run: cargo test --workspace --no-run
         env:
           CHUNKWAKE_JAR: ${{ github.workspace }}/server.jar
@@ -144,9 +150,16 @@ jobs:
             fi
           done
           if [ -z "${CHUNKWAKE_DATA:-}" ]; then
-            echo "кэш данных не собрался, тесты идут без сверок"
+            echo "::warning::Нет данных ванили $MC_VERSION. Часть сверок будет пропущена."
           fi
           cargo test --workspace
+
+      - name: Vanilla parity report
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.vanilla_build.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/vanilla-parity
+        with:
+          refresh-mobs: ${{ inputs.refresh_vanilla_mobs || 'false' }}
 
   # Параллельно с `rust`, а не после: правки в Java-части, README или скриптах
   # не должны ждать полного прогона тестов, чтобы выпустить бинарники. Связь

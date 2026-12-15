@@ -1,0 +1,44 @@
+{
+  "version": "26.3",
+  "status": "captured",
+  "observations": {
+    "live/cow/grow/0": "-2,0",
+    "live/cow/locked/0": "-2,0",
+    "live/cow/cooldown/0": "2,0",
+    "live/cow/love/0": "0,2",
+    "live/cow/cooldown_love/0": "2,5",
+    "live/endermite/expire/0": "2398",
+    "live/endermite/persistent/0": "2398",
+    "live/cow/grow/1": "-1,0",
+    "live/cow/locked/1": "-2,0",
+    "live/cow/cooldown/1": "1,0",
+    "live/cow/love/1": "0,1",
+    "live/cow/cooldown_love/1": "1,0",
+    "live/endermite/expire/1": "2399",
+    "live/endermite/persistent/1": "2398",
+    "live/cow/grow/2": "0,0",
+    "live/cow/locked/2": "-2,0",
+    "live/cow/cooldown/2": "0,0",
+    "live/cow/love/2": "0,0",
+    "live/cow/cooldown_love/2": "0,0",
+    "live/endermite/expire/2": "removed",
+    "live/endermite/persistent/2": "2398",
+    "live/cow/grow/3": "0,0",
+    "live/cow/locked/3": "-2,0",
+    "live/cow/cooldown/3": "0,0",
+    "live/cow/love/3": "0,0",
+    "live/cow/cooldown_love/3": "0,0",
+    "live/endermite/persistent/3": "2398"
+  },
+  "server": {
+    "version": "26.3",
+    "sha256": "a362163eec5d1612d520772bc16e5b39c09e3b234fdc045f56bf544284ee8ae6",
+    "source": "Mojang 26.3 distribution; embedded server byte-for-byte matched official server JAR"
+  },
+  "runtime": {
+    "java": "Zulu 25.0.2",
+    "max_heap": "1 GiB",
+    "scope": "loopback disposable world; frozen ticks; 7 mobs; 27 NBT observations"
+  },
+  "log": "vanilla-live-26.3.txt"
+}
