@@ -141,7 +141,7 @@ async fn main() {
             Y + 4,
             Z + 6
         ),
-        format!("tp @s {}.5 {Y} {}.5 90 20", X + 1, Z),
+        format!("tp @s {}.5 {Y} {}.5 90 80", X + 1, Z),
         "kill @e[type=minecraft:piglin]".to_string(),
         "kill @e[type=minecraft:item]".to_string(),
         format!("advancement revoke @s only {ADV}"),
