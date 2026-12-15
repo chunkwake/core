@@ -2771,6 +2771,33 @@ mod tests {
     }
 
     #[test]
+    fn distract_piglin_data_parses_supported() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/release/generated/26.3/data/minecraft/advancement/nether/distract_piglin.json");
+        if !file.exists() {
+            return;
+        }
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let def = parse_advancement("minecraft:nether/distract_piglin", &json).unwrap();
+        assert_eq!(def.criteria.len(), 2);
+        for c in &def.criteria {
+            assert!(!c.player_pred_unsupported, "{}: unsupported", c.name);
+            assert_eq!(c.entity_baby, Some(false));
+            assert_eq!(c.entities, vec!["minecraft:piglin".to_owned()]);
+            assert!(c.player_pred.is_some());
+        }
+        assert_eq!(
+            def.criteria[0].items,
+            vec!["#minecraft:piglin_loved".to_owned()]
+        );
+        assert_eq!(
+            def.criteria[1].items,
+            vec!["minecraft:gold_ingot".to_owned()]
+        );
+    }
+
+    #[test]
     fn entity_pred_equipment_unknown_component_is_unsupported() {
         let json = serde_json::json!({
             "criteria": {

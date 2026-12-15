@@ -5571,7 +5571,9 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     // `PiglinAi`: `ADMIRING_ITEM` истекает через 119 тиков — бартер;
     // `ADMIRING_DISABLED` от удара держится 400 тиков.
     if m.species == Species::Piglin {
-        m.piglin_admiring_disabled = m.piglin_admiring_disabled.saturating_sub(1);
+        if m.piglin_admiring_disabled > 0 {
+            m.piglin_admiring_disabled -= 1;
+        }
         if m.piglin_admiring > 0 {
             m.piglin_admiring -= 1;
             if m.piglin_admiring == 0 {
@@ -9104,6 +9106,11 @@ mod tests {
         let mut m = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
         let _ = hurt(&mut m, 1.0, Source::at([0.0, 64.0, 0.0], Some(7)), 0.0);
         assert_eq!(m.piglin_admiring_disabled, PIGLIN_ADMIRE_DISABLED_TICKS);
+        // Без удара счётчик остаётся 0, а не уходит в минус.
+        let mut fresh = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
+        tick(&mut fresh, &w, &mut s);
+        tick(&mut fresh, &w, &mut s);
+        assert_eq!(fresh.piglin_admiring_disabled, 0);
     }
 
     #[test]
