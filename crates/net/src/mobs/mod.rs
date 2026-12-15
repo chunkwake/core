@@ -2890,6 +2890,12 @@ pub struct Mob {
     pub patrol_target: Option<[i32; 3]>,
     /// `Witch`: кулдаун лечения союзников (`RangedAttackGoal`, 60 тиков).
     pub witch_heal_cooldown: u32,
+    /// `Witch.RangedAttackGoal(1.0, 60, 10.0)`: задержка броска.
+    pub witch_attack_time: i32,
+    /// `Witch.usingTime`: тики питья зелья (0 — не пьёт).
+    pub witch_drink_time: i32,
+    /// Какое зелье пьёт: 1 лечение, 2 огнестойкость, 3 скорость, 4 подводное дыхание.
+    pub witch_drink_kind: u8,
     /// `DropChances` по тем же слотам; > 1 — предмет сохраняется всегда.
     pub drop_chances: [f32; 6],
     /// Множитель скорости от `Speed`/`Slowness` (пересчитывается в тике).
@@ -3189,6 +3195,9 @@ impl Mob {
             patrol_leader: false,
             patrol_target: None,
             witch_heal_cooldown: 0,
+            witch_attack_time: -1,
+            witch_drink_time: 0,
+            witch_drink_kind: 0,
             nav: navigation_for(species),
             move_ctl: MoveControl::default(),
             move_speed: 0.0,
@@ -4519,6 +4528,27 @@ pub fn snow_golem_trail_positions(pos: [f64; 3]) -> [[i32; 3]; 4] {
 /// `SnowGolem.aiStep`: тает при базовой температуре биома > 1.0 или в воде/дожде.
 pub fn snow_golem_melts(temperature: f64, wet: bool) -> bool {
     temperature > 1.0 || wet
+}
+
+/// `Witch.performRangedAttack`: выбор атакующего splash-зелья.
+/// `distance` — горизонтальная дистанция до цели; `roll` — `nextFloat()`.
+pub fn witch_attack_potion(
+    distance: f64,
+    target_health: f32,
+    poisoned: bool,
+    slowed: bool,
+    weakened: bool,
+    roll: f64,
+) -> &'static str {
+    if distance >= 8.0 && !slowed {
+        "minecraft:slowness"
+    } else if target_health >= 8.0 && !poisoned {
+        "minecraft:poison"
+    } else if distance <= 3.0 && !weakened && roll < 0.25 {
+        "minecraft:weakness"
+    } else {
+        "minecraft:harming"
+    }
 }
 
 /// `SnowGolem`: `RangedAttackGoal` — снежок раз в 20 тиков, дистанция 10,
@@ -6851,6 +6881,41 @@ mod tests {
         assert!(snow_golem_melts(2.0, true));
         assert!(!snow_golem_melts(1.0, false));
         assert!(!snow_golem_melts(0.0, false));
+    }
+
+    #[test]
+    fn witch_attack_potion_follows_vanilla_order() {
+        // Slowness (dist >= 8) проверяется раньше Poison и остальных.
+        assert_eq!(
+            witch_attack_potion(8.0, 20.0, false, false, false, 0.0),
+            "minecraft:slowness"
+        );
+        assert_eq!(
+            witch_attack_potion(12.0, 20.0, false, true, false, 0.0),
+            "minecraft:poison"
+        );
+        // Ниже 8 блоков и здоровье >= 8 без яда — Poison.
+        assert_eq!(
+            witch_attack_potion(4.0, 8.0, false, false, false, 0.9),
+            "minecraft:poison"
+        );
+        // Здоровье < 8: слабость в 3 блоках с шансом 25%, иначе Harming.
+        assert_eq!(
+            witch_attack_potion(2.0, 7.0, false, false, false, 0.2),
+            "minecraft:weakness"
+        );
+        assert_eq!(
+            witch_attack_potion(2.0, 7.0, false, false, false, 0.3),
+            "minecraft:harming"
+        );
+        assert_eq!(
+            witch_attack_potion(2.0, 7.0, false, false, true, 0.1),
+            "minecraft:harming"
+        );
+        assert_eq!(
+            witch_attack_potion(5.0, 7.0, false, false, false, 0.0),
+            "minecraft:harming"
+        );
     }
 
     #[test]

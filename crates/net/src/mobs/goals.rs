@@ -156,6 +156,8 @@ pub enum Out {
     PiglinBarter,
     /// `SnowGolem.performRangedAttack`: снежок в цель.
     Snowball { target: u128 },
+    /// `Witch.performRangedAttack`: splash-зелье в цель.
+    WitchThrow { target: u128, potion: &'static str },
 }
 
 /// Сородич рядом: для `BreedGoal`, `FollowParentGoal` и `AvoidEntityGoal`.
@@ -4721,6 +4723,20 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
+        // `Witch.registerGoals`: `Float`, `RangedAttackGoal(1.0, 60, 10)`
+        // (бросок — в `play/mobs.rs`), прогулка 1.0, взгляд 8, цели — обидчик
+        // и ближайший игрок.
+        Species::Witch => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    stroll_at(2, 1.0),
+                    look(3, 8.0),
+                    around(3),
+                ]),
+                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
         // `SnowGolem.registerGoals`: снежки, прогулка, взгляд; цели — `Enemy`
         // (в `Senses::prey` переданы враждебные мобы).
         Species::SnowGolem => {
@@ -4763,7 +4779,6 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         }
         Species::Wolf
         | Species::Phantom
-        | Species::Witch
         | Species::Wither
         | Species::CopperGolem
         | Species::EnderDragon

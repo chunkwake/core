@@ -237,6 +237,8 @@ struct MobMeta {
     snow_pumpkin: bool,
     /// `IronGolem.DATA_FLAGS_ID` (16, BYTE, бит 1 — создан игроком).
     iron_golem_created: bool,
+    /// `Witch.DATA_USING_ITEM` (17 после флага Raider — пьёт зелье).
+    witch_using_item: bool,
     /// `Skeleton.DATA_STRAY_CONVERSION_ID` (16): идёт превращение в зимогора.
     stray_converting: bool,
     /// `Zombie.DATA_DROWNED_CONVERSION_ID` (18): идёт превращение в утопленника.
@@ -325,6 +327,7 @@ impl Default for MobMeta {
             sheared: false,
             snow_pumpkin: true,
             iron_golem_created: false,
+            witch_using_item: false,
             stray_converting: false,
             drowned_converting: false,
             pose: 0,
@@ -395,6 +398,7 @@ impl MobMeta {
             sheared: m.sheared,
             snow_pumpkin: m.has_pumpkin,
             iron_golem_created: m.player_created,
+            witch_using_item: m.witch_drink_time > 0,
             stray_converting: m.husk_conversion_time >= 0,
             drowned_converting: m.husk_conversion_time >= 0,
             pose: m.pose,
@@ -553,6 +557,10 @@ impl MobMeta {
                 if old.is_none_or(|m| m.iron_golem_created != self.iron_golem_created) =>
             {
                 out.push((16, Meta::Byte(u8::from(self.iron_golem_created))));
+            }
+            // `Witch.DATA_USING_ITEM`: 17 после флага Raider (16).
+            Species::Witch if old.is_none_or(|m| m.witch_using_item != self.witch_using_item) => {
+                out.push((17, Meta::Bool(self.witch_using_item)));
             }
             // `PolarBear.DATA_STANDING_ID`: 18 после полей `AgeableMob` (16–17).
             Species::PolarBear
@@ -1925,6 +1933,13 @@ impl PlayPlan {
                     l.last_hurt_by
                         .map(|attacker| (uuid.as_u128(), attacker, l.last_hurt_by_at))
                 })
+                .collect()
+        };
+        // `Witch.performRangedAttack`: здоровье и эффекты цели-игрока.
+        let player_status: Vec<(u128, f32, Vec<crate::survival::Effect>)> = {
+            let live = self.live.lock().unwrap();
+            live.iter()
+                .map(|(uuid, l)| (uuid.as_u128(), l.health, l.effects.clone()))
                 .collect()
         };
         {
@@ -3370,6 +3385,159 @@ impl PlayPlan {
                                         ],
                                         "minecraft:block_place",
                                     ));
+                                }
+                            }
+                            // `Witch.aiStep` + `RangedAttackGoal`: питьё защитных зелий
+                            // и броски splash-зелий раз в 60 тиков.
+                            if species == Species::Witch && e.mob.alive() && !e.mob.no_ai {
+                                if e.mob.witch_drink_time > 0 {
+                                    e.mob.witch_drink_time -= 1;
+                                    if e.mob.witch_drink_time == 0 {
+                                        match e.mob.witch_drink_kind {
+                                            1 => {
+                                                e.mob.health =
+                                                    (e.mob.health + 4.0).min(e.mob.max_health());
+                                                packets.push((
+                                                    id,
+                                                    play::mob_data(
+                                                        self.ids.set_entity_data,
+                                                        id,
+                                                        e.mob.health,
+                                                        None,
+                                                        None,
+                                                        None,
+                                                    ),
+                                                ));
+                                            }
+                                            2 => {
+                                                if let Some(&effect) = self
+                                                    .survival
+                                                    .effects
+                                                    .get("minecraft:fire_resistance")
+                                                {
+                                                    e.mob.add_effect(
+                                                        crate::survival::Effect::plain(
+                                                            effect, 0, 3600,
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                            3 => {
+                                                if let Some(&effect) =
+                                                    self.survival.effects.get("minecraft:speed")
+                                                {
+                                                    e.mob.add_effect(
+                                                        crate::survival::Effect::plain(
+                                                            effect, 0, 3600,
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                            4 => {
+                                                if let Some(&effect) = self
+                                                    .survival
+                                                    .effects
+                                                    .get("minecraft:water_breathing")
+                                                {
+                                                    e.mob.add_effect(
+                                                        crate::survival::Effect::plain(
+                                                            effect, 0, 3600,
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        e.mob.witch_drink_kind = 0;
+                                    }
+                                } else {
+                                    let target_prey = e.mob.target.and_then(|t| {
+                                        watchers.iter().find(|p| p.uuid == t).copied()
+                                    });
+                                    let target_dist2 = target_prey
+                                        .map_or(f64::INFINITY, |p| mb::dist2(p.pos, e.mob.pos));
+                                    let has_effect = |m: &mb::Mob, name: &str| {
+                                        self.survival
+                                            .effects
+                                            .get(name)
+                                            .is_some_and(|id| m.effects.iter().any(|x| x.id == *id))
+                                    };
+                                    let mut kind = 0u8;
+                                    if rand() < 0.15
+                                        && view.submerged
+                                        && !has_effect(&e.mob, "minecraft:water_breathing")
+                                    {
+                                        kind = 4;
+                                    } else if rand() < 0.15
+                                        && (e.mob.on_fire || e.environment.burning > 0)
+                                        && !has_effect(&e.mob, "minecraft:fire_resistance")
+                                    {
+                                        kind = 2;
+                                    } else if rand() < 0.05 && e.mob.health < e.mob.max_health() {
+                                        kind = 1;
+                                    } else if rand() < 0.5
+                                        && target_prey.is_some()
+                                        && !has_effect(&e.mob, "minecraft:speed")
+                                        && target_dist2 > 121.0
+                                    {
+                                        kind = 3;
+                                    }
+                                    if kind != 0 {
+                                        e.mob.witch_drink_time = 32;
+                                        e.mob.witch_drink_kind = kind;
+                                        sounds.push((
+                                            "minecraft:entity.witch.drink".to_owned(),
+                                            e.mob.pos,
+                                            1.0,
+                                            false,
+                                            crate::sounds::HOSTILE,
+                                        ));
+                                        vibrations.push((e.mob.pos, "minecraft:drink"));
+                                    } else if let Some((target, p)) = e.mob.target.zip(target_prey)
+                                    {
+                                        let target_eye =
+                                            [p.pos[0], p.pos[1] + mb::PLAYER_EYE, p.pos[2]];
+                                        let eye = e.mob.eye();
+                                        let see = self.clear_line(w, eye, target_eye);
+                                        let dx = p.pos[0] - e.mob.pos[0];
+                                        let dz = p.pos[2] - e.mob.pos[2];
+                                        let dist = (dx * dx + dz * dz).sqrt();
+                                        e.mob.witch_attack_time -= 1;
+                                        if e.mob.witch_attack_time == 0 {
+                                            if see {
+                                                let (health, effects) = match player_status
+                                                    .iter()
+                                                    .find(|(id, _, _)| *id == target)
+                                                {
+                                                    Some((_, h, e)) => (*h, e.as_slice()),
+                                                    None => (20.0, &[][..]),
+                                                };
+                                                let target_has = |name: &str| {
+                                                    self.survival.effects.get(name).is_some_and(
+                                                        |id| effects.iter().any(|e| e.id == *id),
+                                                    )
+                                                };
+                                                let potion = mb::witch_attack_potion(
+                                                    dist,
+                                                    health,
+                                                    target_has("minecraft:poison"),
+                                                    target_has("minecraft:slowness"),
+                                                    target_has("minecraft:weakness"),
+                                                    rand(),
+                                                );
+                                                e.mob.out.push(mb::goals::Out::WitchThrow {
+                                                    target,
+                                                    potion,
+                                                });
+                                                e.mob.witch_attack_time = 60;
+                                            }
+                                        } else if e.mob.witch_attack_time < 0 {
+                                            let f = (dist / 10.0).clamp(0.1, 1.0);
+                                            e.mob.witch_attack_time = (f * 60.0) as i32;
+                                        }
+                                    } else {
+                                        e.mob.witch_attack_time = -1;
+                                    }
                                 }
                             }
                             let pulse = e.environment.step(view, server_ticks, false);
@@ -9810,6 +9978,9 @@ impl PlayPlan {
                 Out::GuardianBeam { target } => self.mob_guardian_beam(id, Uuid::from_u128(target)),
                 Out::PiglinBarter => self.mob_piglin_barter(id),
                 Out::Snowball { target } => self.mob_snowball(id, Uuid::from_u128(target)),
+                Out::WitchThrow { target, potion } => {
+                    self.mob_witch_throw(id, Uuid::from_u128(target), potion);
+                }
                 Out::ShootSkull { target } => self.mob_shoot_skull(id, Uuid::from_u128(target)),
                 Out::DragonBreath { target } => self.spawn_dragon_breath(Uuid::from_u128(target)),
                 Out::DragonBreathAt(pos) => self.spawn_dragon_breath_cloud(pos),
@@ -13199,6 +13370,79 @@ impl PlayPlan {
         );
     }
 
+    /// `Witch.performRangedAttack`: splash-зелье из глаз (`shoot` 0.75/8.0),
+    /// звук `entity.witch.throw`.
+    fn mob_witch_throw(&self, id: i32, target: Uuid, potion_name: &'static str) {
+        let Some((eye, uuid)) = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|e| (e.mob.eye(), e.mob.uuid))
+        else {
+            return;
+        };
+        let target_eye = {
+            let players = self.hub.players.lock().unwrap();
+            if let Some(p) = players.get(&target) {
+                [p.pos[0], p.pos[1] + mb::PLAYER_EYE, p.pos[2]]
+            } else {
+                drop(players);
+                match self
+                    .sim()
+                    .mobs
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .find(|e| e.mob.uuid == target.as_u128())
+                {
+                    Some(e) => e.mob.eye(),
+                    None => return,
+                }
+            }
+        };
+        let Some(potion) = chunkwake_protocol::components::potion_id(potion_name) else {
+            return;
+        };
+        let contents = crate::potions::Contents {
+            potion: Some(potion),
+            effects: Vec::new(),
+        };
+        let mut extra = (*chunkwake_protocol::components::get(0)).clone();
+        extra.raw = Some(crate::potions::contents_patch(
+            &contents,
+            self.survival.potion_component,
+        ));
+        let extra = chunkwake_protocol::components::intern(extra);
+        let from = [eye[0], eye[1] - 0.1, eye[2]];
+        let dir = [
+            target_eye[0] - from[0],
+            target_eye[1] - 1.1 - from[1],
+            target_eye[2] - from[2],
+        ];
+        let vel = crate::arrows::shoot(
+            dir,
+            0.75,
+            8.0,
+            [rand::random(), rand::random(), rand::random()],
+        );
+        let mut shot = crate::arrows::Arrow::flight(from, vel, true);
+        shot.thrown_kind = Some(crate::arrows::ThrownKind::Potion);
+        shot.potion_extra = extra;
+        shot.owner = Some(Uuid::from_u128(uuid));
+        shot.left_owner = false;
+        self.launch(self.survival.potion_entity_type, shot);
+        self.play_sound(
+            None,
+            "minecraft:entity.witch.throw",
+            crate::sounds::HOSTILE,
+            eye,
+            1.0,
+            0.8 + rand::random::<f32>() * 0.4,
+        );
+    }
+
     /// `GuardianAttackGoal`: 1 урон (3 на сложной) после 80 тиков луча.
     fn mob_guardian_beam(&self, id: i32, target: Uuid) {
         let Some((from, elder)) = self
@@ -14323,6 +14567,27 @@ mod tests {
         )
         .unwrap();
         assert!(back.player_created);
+    }
+
+    #[test]
+    fn witch_using_item_metadata_is_synced() {
+        let mut m = Mob::new(Species::Witch, [0.5, 64.0, 0.5], 1);
+        let idle = MobMeta::of(&m);
+        assert!(!idle.witch_using_item);
+        m.witch_drink_time = 32;
+        let drinking = MobMeta::of(&m);
+        assert!(drinking.witch_using_item);
+        assert!(
+            drinking
+                .fields(Species::Witch, Some(idle))
+                .contains(&(17, play::Meta::Bool(true)))
+        );
+        m.witch_drink_time = 0;
+        assert!(
+            MobMeta::of(&m)
+                .fields(Species::Witch, Some(drinking))
+                .contains(&(17, play::Meta::Bool(false)))
+        );
     }
 
     #[test]
