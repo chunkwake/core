@@ -52,6 +52,8 @@ pub enum ThrownKind {
     WindCharge,
     /// `LlamaSpit`: снаряд ламы, 1 урон, гаснет в воде и о блоках.
     LlamaSpit,
+    /// `EvokerFangs`: статичная сущность-клык, бьёт `magic` через warmup.
+    Fangs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,6 +156,7 @@ impl Arrow {
             Some(ThrownKind::ShulkerBullet) => "minecraft:shulker_bullet",
             Some(ThrownKind::WindCharge) => "minecraft:wind_charge",
             Some(ThrownKind::LlamaSpit) => "minecraft:llama_spit",
+            Some(ThrownKind::Fangs) => "minecraft:evoker_fangs",
             None => "minecraft:arrow",
         }
     }

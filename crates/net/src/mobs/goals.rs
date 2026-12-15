@@ -156,6 +156,10 @@ pub enum Out {
     PiglinBarter,
     /// `SnowGolem.performRangedAttack`: снежок в цель.
     Snowball { target: u128 },
+    /// `Evoker.EvokerAttackSpellGoal`: клык в точке с задержкой warmup.
+    EvokerFang { pos: [f64; 3], warmup: u16 },
+    /// `Evoker.EvokerWololoSpellGoal`: синяя овца становится красной.
+    EvokerWololo { target: u128 },
     /// `Witch.performRangedAttack`: splash-зелье в цель.
     WitchThrow { target: u128, potion: &'static str },
 }

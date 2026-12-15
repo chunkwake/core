@@ -11763,6 +11763,9 @@ impl PlayPlan {
         let mut arrow_effects: Vec<(Uuid, (i32, i32, i32), i32)> = Vec::new();
         let mut mob_arrow_effects: Vec<(i32, (i32, i32, i32), i32)> = Vec::new();
         let mut hurt_mobs = Vec::new();
+        // `EvokerFangs`: попадания клыков по игрокам и мобам в момент атаки.
+        let mut fang_players: Vec<(Uuid, [f64; 3])> = Vec::new();
+        let mut fang_mobs: Vec<(i32, [f64; 3], Option<Uuid>)> = Vec::new();
         // Вернувшиеся трезубцы: позиция для клиента и предмет для дропа.
         let mut trident_syncs: Vec<(i32, [f64; 3], [f64; 3])> = Vec::new();
         let mut trident_returns: Vec<(i32, Option<Stack>, [f64; 3], bool)> = Vec::new();
@@ -11775,6 +11778,44 @@ impl PlayPlan {
                 for (&id, a) in arrows.iter_mut() {
                     // Стрела в нетикающем чанке висит в воздухе, как и в ванили.
                     if !simulated.is_empty() && !simulated.contains(&chunk_of(a.pos)) {
+                        continue;
+                    }
+                    // `EvokerFangs.tick`: статичный клык ждёт warmup, бьёт
+                    // `magic` 6 и исчезает через ATTACK_DURATION (20 тиков).
+                    if a.thrown_kind == Some(ar::ThrownKind::Fangs) {
+                        a.age += 1;
+                        let warmup = u32::from(a.life).max(1);
+                        if a.age == warmup {
+                            let pos = a.pos;
+                            for (uuid, feet) in &alive {
+                                if a.owner == Some(*uuid) {
+                                    continue;
+                                }
+                                if (feet[0] - pos[0]).abs() <= 0.7
+                                    && (feet[2] - pos[2]).abs() <= 0.7
+                                    && feet[1] >= pos[1] - 0.5
+                                    && feet[1] <= pos[1] + 1.2
+                                {
+                                    fang_players.push((*uuid, pos));
+                                }
+                            }
+                            for (uuid, feet, size, mob_id) in &mob_targets {
+                                if a.owner.map(|u| u.as_u128()) == Some(*uuid) {
+                                    continue;
+                                }
+                                let half = 0.7 + size.0 / 2.0;
+                                if (feet[0] - pos[0]).abs() <= half
+                                    && (feet[2] - pos[2]).abs() <= half
+                                    && feet[1] >= pos[1] - 0.5
+                                    && feet[1] <= pos[1] + 1.5 + size.1
+                                {
+                                    fang_mobs.push((*mob_id, pos, a.owner));
+                                }
+                            }
+                        }
+                        if a.age >= warmup + 20 {
+                            gone.push(id);
+                        }
                         continue;
                     }
                     if a.thrown_kind == Some(ar::ThrownKind::Pearl)
@@ -12286,7 +12327,8 @@ impl PlayPlan {
                 | ar::ThrownKind::LargeFireball
                 | ar::ThrownKind::WindCharge
                 | ar::ThrownKind::ShulkerBullet
-                | ar::ThrownKind::LlamaSpit => {}
+                | ar::ThrownKind::LlamaSpit
+                | ar::ThrownKind::Fangs => {}
             }
         }
         for (kind, pos, owner, _) in special_blocks {
@@ -12369,6 +12411,38 @@ impl PlayPlan {
                     ),
                 ]
             }));
+        for (uuid, pos) in fang_players {
+            self.push_control(uuid, Control::Hurt(6.0, Cause::Magic, Some(pos), 0.0, 0));
+        }
+        if !fang_mobs.is_empty() {
+            let mut hits = Vec::new();
+            {
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                for (mob_id, at, owner) in fang_mobs {
+                    if let Some(e) = mobs.get_mut(&mob_id)
+                        && let Some(died) = crate::mobs::hurt(
+                            &mut e.mob,
+                            6.0,
+                            crate::mobs::Source::at(at, owner.map(|u| u.as_u128())),
+                            0.0,
+                        )
+                    {
+                        hits.push((mob_id, died));
+                    }
+                }
+            }
+            for (mob_id, died) in hits {
+                self.hub.send_about(
+                    mob_id,
+                    play::hurt_animation(self.ids.hurt_animation, mob_id, 0.0),
+                );
+                if died {
+                    self.hub
+                        .send_about(mob_id, inv::entity_event(self.ids.entity_event, mob_id, 3));
+                }
+                self.refresh_mob(mob_id);
+            }
+        }
         for ((uuid, entity), d, punch, vel, owner, pos, _) in hurt {
             // Стрела моба: урон `arrow` со стрелком-не-игроком растёт со сложностью.
             let shooter = owner.and_then(|o| {

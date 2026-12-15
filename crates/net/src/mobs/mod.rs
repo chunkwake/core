@@ -2876,8 +2876,14 @@ pub struct Mob {
     pub sonic_target: Option<u128>,
     /// `Evoker`: оставшиеся тики каста (100 — призыв vexes).
     pub spell_cast: u32,
-    /// `Evoker`: кулдаун между кастами (340 тиков).
+    /// `Evoker`: кулдаун призыва vexes (340 тиков).
     pub spell_cooldown: u32,
+    /// `Evoker`: текущее заклинание (1 — vexes, 2 — fangs, 3 — wololo).
+    pub evoker_spell: u8,
+    /// `Evoker`: кулдаун атаки клыками (60 тиков).
+    pub evoker_fang_cooldown: u32,
+    /// `Evoker`: кулдаун wololo (140 тиков).
+    pub evoker_wololo_cooldown: u32,
     /// `Vex.setLimitedLife`: оставшиеся тики жизни, 0 — без ограничения.
     pub limited_life: i32,
     /// `Vex`: срок жизни истёк — удалить без лута (`discard`).
@@ -3205,6 +3211,9 @@ impl Mob {
             sonic_target: None,
             spell_cast: 0,
             spell_cooldown: 0,
+            evoker_spell: 0,
+            evoker_fang_cooldown: 0,
+            evoker_wololo_cooldown: 0,
             limited_life: 0,
             discard: false,
             offer_flower: 0,
@@ -4578,6 +4587,42 @@ pub fn snow_golem_trail_positions(pos: [f64; 3]) -> [[i32; 3]; 4] {
 /// `SnowGolem.aiStep`: тает при базовой температуре биома > 1.0 или в воде/дожде.
 pub fn snow_golem_melts(temperature: f64, wet: bool) -> bool {
     temperature > 1.0 || wet
+}
+
+/// `Evoker.EvokerAttackSpellGoal.conjureFangs`: при цели ближе 3 блоков —
+/// 5 клыков внутренним кольцом (r=1.5) и 8 внешним (r=2.5), иначе 5 клыков
+/// линией к цели с шагом 1.25. Возвращает позиции и задержки появления.
+pub fn evoker_fang_layout(caster: [f64; 3], target: [f64; 3]) -> Vec<([f64; 3], u16)> {
+    let dx = target[0] - caster[0];
+    let dz = target[2] - caster[2];
+    let angle = dz.atan2(dx);
+    let y = caster[1].floor();
+    let mut out = Vec::new();
+    if dx * dx + dz * dz < 9.0 {
+        for i in 0..5 {
+            let a = angle + i as f64 * std::f64::consts::PI * 0.4;
+            out.push((
+                [caster[0] + a.cos() * 1.5, y, caster[2] + a.sin() * 1.5],
+                20,
+            ));
+        }
+        for i in 0..8 {
+            let a = angle + i as f64 * std::f64::consts::PI + std::f64::consts::FRAC_PI_4;
+            out.push((
+                [caster[0] + a.cos() * 2.5, y, caster[2] + a.sin() * 2.5],
+                30,
+            ));
+        }
+    } else {
+        for i in 0..5 {
+            let d = 1.25 * (i as f64 + 1.0);
+            out.push((
+                [caster[0] + angle.cos() * d, y, caster[2] + angle.sin() * d],
+                20 + i as u16 * 2,
+            ));
+        }
+    }
+    out
 }
 
 /// `Witch.performRangedAttack`: выбор атакующего splash-зелья.
@@ -6970,6 +7015,30 @@ mod tests {
         assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
         let zombie = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
         assert!(!zombie.piglin_wants_item("minecraft:gold_ingot"));
+    }
+
+    #[test]
+    fn evoker_fang_layout_line_and_rings() {
+        let line = evoker_fang_layout([0.0, 64.0, 0.0], [10.0, 64.0, 0.0]);
+        assert_eq!(line.len(), 5);
+        for (i, (pos, warmup)) in line.iter().enumerate() {
+            let d = 1.25 * (i as f64 + 1.0);
+            assert!((pos[0] - d).abs() < 1e-9);
+            assert!((pos[2]).abs() < 1e-9);
+            assert_eq!(*warmup, 20 + i as u16 * 2);
+        }
+        let ring = evoker_fang_layout([0.0, 64.0, 0.0], [1.0, 64.0, 0.0]);
+        assert_eq!(ring.len(), 13);
+        for (pos, warmup) in ring.iter().take(5) {
+            let r = (pos[0] * pos[0] + pos[2] * pos[2]).sqrt();
+            assert!((r - 1.5).abs() < 1e-9);
+            assert_eq!(*warmup, 20);
+        }
+        for (pos, warmup) in ring.iter().skip(5) {
+            let r = (pos[0] * pos[0] + pos[2] * pos[2]).sqrt();
+            assert!((r - 2.5).abs() < 1e-9);
+            assert_eq!(*warmup, 30);
+        }
     }
 
     #[test]

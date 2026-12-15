@@ -1961,6 +1961,8 @@ impl PlayPlan {
             let mut vex_positions: Vec<[f64; 3]> = Vec::new();
             // `OfferFlowerGoal`: кандидаты `#candidate_for_iron_golem_gift`.
             let mut copper_golems: Vec<(u128, [f64; 3], bool)> = Vec::new();
+            // `EvokerWololoSpellGoal`: синие овцы в 16 блоках для превращения.
+            let mut blue_sheep: Vec<(u128, [f64; 3])> = Vec::new();
             // `DragonHoldingPatternPhase.findNewTarget`: шанс посадки и атаки
             // зависит от числа живых кристаллов Края.
             let mut alive_crystals = 0i32;
@@ -2011,6 +2013,9 @@ impl PlayPlan {
                     Species::SnowGolem => has_snow_golem = true,
                     Species::IronGolem => has_iron_golem = true,
                     Species::Wolf => has_wolf = true,
+                    Species::Sheep if e.mob.alive() && e.mob.color == 11 => {
+                        blue_sheep.push((e.mob.uuid, e.mob.pos));
+                    }
                     _ => {}
                 }
                 if !e.mob.alive() {
@@ -3036,43 +3041,141 @@ impl PlayPlan {
                                     e.mob.nav.stop();
                                 }
                             }
-                            // `EvokerSummonSpellGoal`: каст 100 тиков, затем 3 vexes
-                            // с ограниченным сроком жизни (600..2400 тиков).
+                            // `Evoker`: приоритет призыва vexes (4), затем
+                            // `EvokerAttackSpellGoal` (5) и `EvokerWololoSpellGoal` (6).
                             if species == Species::Evoker && e.mob.alive() {
                                 e.mob.spell_cooldown = e.mob.spell_cooldown.saturating_sub(1);
+                                e.mob.evoker_fang_cooldown =
+                                    e.mob.evoker_fang_cooldown.saturating_sub(1);
+                                e.mob.evoker_wololo_cooldown =
+                                    e.mob.evoker_wololo_cooldown.saturating_sub(1);
                                 if e.mob.spell_cast > 0 {
                                     e.mob.spell_cast -= 1;
                                     if e.mob.spell_cast == 0 {
-                                        let near = vex_positions
-                                            .iter()
-                                            .filter(|p| mb::dist2(**p, e.mob.pos) <= 16.0 * 16.0)
-                                            .count();
-                                        if near < (rand::random::<u32>() % 8 + 1) as usize {
-                                            for _ in 0..3 {
-                                                let ox = i32::try_from(rand::random::<u32>() % 5)
-                                                    .unwrap_or(0)
-                                                    - 2;
-                                                let oz = i32::try_from(rand::random::<u32>() % 5)
-                                                    .unwrap_or(0)
-                                                    - 2;
-                                                vex_summons.push([
-                                                    e.mob.pos[0] + f64::from(ox),
-                                                    e.mob.pos[1] + 1.0,
-                                                    e.mob.pos[2] + f64::from(oz),
-                                                ]);
+                                        match e.mob.evoker_spell {
+                                            1 => {
+                                                let near = vex_positions
+                                                    .iter()
+                                                    .filter(|p| {
+                                                        mb::dist2(**p, e.mob.pos) <= 16.0 * 16.0
+                                                    })
+                                                    .count();
+                                                if near < (rand::random::<u32>() % 8 + 1) as usize {
+                                                    for _ in 0..3 {
+                                                        let ox = i32::try_from(
+                                                            rand::random::<u32>() % 5,
+                                                        )
+                                                        .unwrap_or(0)
+                                                            - 2;
+                                                        let oz = i32::try_from(
+                                                            rand::random::<u32>() % 5,
+                                                        )
+                                                        .unwrap_or(0)
+                                                            - 2;
+                                                        vex_summons.push([
+                                                            e.mob.pos[0] + f64::from(ox),
+                                                            e.mob.pos[1] + 1.0,
+                                                            e.mob.pos[2] + f64::from(oz),
+                                                        ]);
+                                                    }
+                                                }
                                             }
+                                            2 => {
+                                                if let Some(p) = e.mob.target.and_then(|t| {
+                                                    watchers.iter().find(|p| p.uuid == t).copied()
+                                                }) {
+                                                    for (pos, warmup) in
+                                                        mb::evoker_fang_layout(e.mob.pos, p.pos)
+                                                    {
+                                                        e.mob.out.push(
+                                                            mb::goals::Out::EvokerFang {
+                                                                pos,
+                                                                warmup,
+                                                            },
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            3 => {
+                                                let eye = e.mob.eye();
+                                                let best = blue_sheep
+                                                    .iter()
+                                                    .filter(|(_, pos)| {
+                                                        mb::dist2(*pos, e.mob.pos) <= 16.0 * 16.0
+                                                            && sight(
+                                                                eye,
+                                                                [pos[0], pos[1] + 0.8, pos[2]],
+                                                            )
+                                                    })
+                                                    .min_by(|a, b| {
+                                                        mb::dist2(a.1, e.mob.pos)
+                                                            .total_cmp(&mb::dist2(b.1, e.mob.pos))
+                                                    })
+                                                    .map(|(uuid, _)| *uuid);
+                                                if let Some(target) = best {
+                                                    e.mob.out.push(mb::goals::Out::EvokerWololo {
+                                                        target,
+                                                    });
+                                                }
+                                            }
+                                            _ => {}
                                         }
+                                        e.mob.evoker_spell = 0;
+                                        sounds.push((
+                                            "minecraft:entity.evoker.cast_spell".to_owned(),
+                                            e.mob.eye(),
+                                            1.0,
+                                            false,
+                                            crate::sounds::HOSTILE,
+                                        ));
                                     }
-                                } else if e.mob.spell_cooldown == 0 && e.mob.target.is_some() {
+                                } else if e.mob.target.is_some() && e.mob.spell_cooldown == 0 {
+                                    e.mob.evoker_spell = 1;
                                     e.mob.spell_cast = 100;
                                     e.mob.spell_cooldown = 340;
+                                    e.mob.nav.stop();
                                     sounds.push((
                                         "minecraft:entity.evoker.prepare_summon".to_owned(),
-                                        e.mob.pos,
+                                        e.mob.eye(),
                                         1.0,
                                         false,
                                         crate::sounds::HOSTILE,
                                     ));
+                                } else if e.mob.target.is_some() && e.mob.evoker_fang_cooldown == 0
+                                {
+                                    e.mob.evoker_spell = 2;
+                                    e.mob.spell_cast = 40;
+                                    e.mob.evoker_fang_cooldown = 60;
+                                    e.mob.nav.stop();
+                                    sounds.push((
+                                        "minecraft:entity.evoker.prepare_attack".to_owned(),
+                                        e.mob.eye(),
+                                        1.0,
+                                        false,
+                                        crate::sounds::HOSTILE,
+                                    ));
+                                } else if e.mob.target.is_none()
+                                    && e.mob.evoker_wololo_cooldown == 0
+                                    && mob_griefing
+                                {
+                                    let eye = e.mob.eye();
+                                    let has_target = blue_sheep.iter().any(|(_, pos)| {
+                                        mb::dist2(*pos, e.mob.pos) <= 16.0 * 16.0
+                                            && sight(eye, [pos[0], pos[1] + 0.8, pos[2]])
+                                    });
+                                    if has_target {
+                                        e.mob.evoker_spell = 3;
+                                        e.mob.spell_cast = 40;
+                                        e.mob.evoker_wololo_cooldown = 140;
+                                        e.mob.nav.stop();
+                                        sounds.push((
+                                            "minecraft:entity.evoker.prepare_wololo".to_owned(),
+                                            eye,
+                                            1.0,
+                                            false,
+                                            crate::sounds::HOSTILE,
+                                        ));
+                                    }
                                 }
                             }
                             // `Warden.customServerAiStep` + `SonicBoom`.
@@ -10077,6 +10180,8 @@ impl PlayPlan {
                 Out::GuardianBeam { target } => self.mob_guardian_beam(id, Uuid::from_u128(target)),
                 Out::PiglinBarter => self.mob_piglin_barter(id),
                 Out::Snowball { target } => self.mob_snowball(id, Uuid::from_u128(target)),
+                Out::EvokerFang { pos, warmup } => self.mob_evoker_fang(id, pos, warmup),
+                Out::EvokerWololo { target } => self.mob_evoker_wololo(target),
                 Out::WitchThrow { target, potion } => {
                     self.mob_witch_throw(id, Uuid::from_u128(target), potion);
                 }
@@ -13556,6 +13661,48 @@ impl PlayPlan {
             1.0,
             0.4 / (rand::random::<f32>() * 0.4 + 0.8),
         );
+    }
+
+    /// `Evoker.EvokerAttackSpellGoal`: спавн статичного клыка
+    /// `minecraft:evoker_fangs`; урон и исчезновение ведёт `tick_arrows`.
+    fn mob_evoker_fang(&self, id: i32, pos: [f64; 3], warmup: u16) {
+        let uuid = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.uuid);
+        let Some(ty) = self
+            .survival
+            .entity_types
+            .get("minecraft:evoker_fangs")
+            .copied()
+        else {
+            return;
+        };
+        let mut shot = crate::arrows::Arrow::flight(pos, [0.0; 3], true);
+        shot.thrown_kind = Some(crate::arrows::ThrownKind::Fangs);
+        shot.entity = Some("minecraft:evoker_fangs");
+        shot.life = warmup.max(1);
+        shot.owner = uuid.map(Uuid::from_u128);
+        shot.left_owner = false;
+        self.launch(ty, shot);
+    }
+
+    /// `Evoker.EvokerWololoSpellGoal`: синяя овца становится красной.
+    fn mob_evoker_wololo(&self, target: u128) {
+        let mob_id = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            mobs.iter_mut()
+                .find(|(_, e)| {
+                    e.mob.uuid == target
+                        && e.mob.alive()
+                        && e.mob.species == Species::Sheep
+                        && e.mob.color == 11
+                })
+                .map(|(&id, e)| {
+                    e.mob.color = 14;
+                    id
+                })
+        };
+        if let Some(id) = mob_id {
+            self.refresh_mob(id);
+        }
     }
 
     /// `Witch.performRangedAttack`: splash-зелье из глаз (`shoot` 0.75/8.0),
