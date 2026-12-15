@@ -235,6 +235,8 @@ struct MobMeta {
     sheared: bool,
     /// `SnowGolem.DATA_PUMPKIN_ID` (16, BYTE, бит 16).
     snow_pumpkin: bool,
+    /// `IronGolem.DATA_FLAGS_ID` (16, BYTE, бит 1 — создан игроком).
+    iron_golem_created: bool,
     /// `Skeleton.DATA_STRAY_CONVERSION_ID` (16): идёт превращение в зимогора.
     stray_converting: bool,
     /// `Zombie.DATA_DROWNED_CONVERSION_ID` (18): идёт превращение в утопленника.
@@ -322,6 +324,7 @@ impl Default for MobMeta {
             creaking_active: false,
             sheared: false,
             snow_pumpkin: true,
+            iron_golem_created: false,
             stray_converting: false,
             drowned_converting: false,
             pose: 0,
@@ -391,6 +394,7 @@ impl MobMeta {
             creaking_active: m.target.is_some(),
             sheared: m.sheared,
             snow_pumpkin: m.has_pumpkin,
+            iron_golem_created: m.player_created,
             stray_converting: m.husk_conversion_time >= 0,
             drowned_converting: m.husk_conversion_time >= 0,
             pose: m.pose,
@@ -544,6 +548,11 @@ impl MobMeta {
             // `SnowGolem.DATA_PUMPKIN_ID`: индекс 16, BYTE, бит 0x10.
             Species::SnowGolem if old.is_none_or(|m| m.snow_pumpkin != self.snow_pumpkin) => {
                 out.push((16, Meta::Byte(if self.snow_pumpkin { 16 } else { 0 })));
+            }
+            Species::IronGolem
+                if old.is_none_or(|m| m.iron_golem_created != self.iron_golem_created) =>
+            {
+                out.push((16, Meta::Byte(u8::from(self.iron_golem_created))));
             }
             // `PolarBear.DATA_STANDING_ID`: 18 после полей `AgeableMob` (16–17).
             Species::PolarBear
@@ -1954,9 +1963,10 @@ impl PlayPlan {
                 mut has_frog,
                 mut has_zombie,
                 mut has_snow_golem,
+                mut has_iron_golem,
             ) = (
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false,
+                false, false,
             );
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
@@ -1983,6 +1993,7 @@ impl PlayPlan {
                         has_zombie = true;
                     }
                     Species::SnowGolem => has_snow_golem = true,
+                    Species::IronGolem => has_iron_golem = true,
                     _ => {}
                 }
                 if !e.mob.alive() {
@@ -2042,6 +2053,15 @@ impl PlayPlan {
             // враждебные мобы (`Category::Monster`).
             let snow_prey: Vec<mb::Prey> = if has_snow_golem {
                 targets(|s| s.category() == mb::Category::Monster, false)
+            } else {
+                Vec::new()
+            };
+            // `IronGolem`: `NearestAttackableTargetGoal<Mob>` `Enemy && !Creeper`.
+            let golem_prey: Vec<mb::Prey> = if has_iron_golem {
+                targets(
+                    |s| s.category() == mb::Category::Monster && s != Species::Creeper,
+                    false,
+                )
             } else {
                 Vec::new()
             };
@@ -2797,7 +2817,9 @@ impl PlayPlan {
                             let mut senses = mb::Senses {
                                 players: &watchers,
                                 rand: &mut rand,
-                                prey: if species == Species::SnowGolem {
+                                prey: if species == Species::IronGolem {
+                                    &golem_prey[..]
+                                } else if species == Species::SnowGolem {
                                     &snow_prey[..]
                                 } else if species == Species::Axolotl {
                                     &hunt[..]
@@ -3404,13 +3426,34 @@ impl PlayPlan {
                                 }
                             }
                             if let Some(target) = e.mob.strike.take() {
+                                let damage = if species == Species::IronGolem {
+                                    mb::iron_golem_attack_damage(
+                                        e.mob.attack_damage(),
+                                        rand::random(),
+                                    )
+                                } else {
+                                    e.mob.attack_damage()
+                                };
                                 strikes.push((
                                     species,
                                     e.mob.uuid,
                                     Uuid::from_u128(target),
                                     e.mob.pos,
-                                    e.mob.attack_damage(),
+                                    damage,
                                 ));
+                                if species == Species::IronGolem {
+                                    packets.push((
+                                        id,
+                                        inv::entity_event(self.ids.entity_event, id, 4),
+                                    ));
+                                    sounds.push((
+                                        "minecraft:entity.iron_golem.attack".to_owned(),
+                                        e.mob.pos,
+                                        1.0,
+                                        false,
+                                        crate::sounds::HOSTILE,
+                                    ));
+                                }
                             }
                             // `Slime.playerTouch` вызывается для каждого игрока,
                             // чья раздутая рамка пересекла слизня.
@@ -7654,6 +7697,8 @@ impl PlayPlan {
             PoisonParrot([f64; 3]),
             /// `SnowGolem.shear`: срезать тыкву с головы.
             ShearSnowGolem([f64; 3]),
+            /// `IronGolem.mobInteract`: железный слиток лечит на 25 HP.
+            RepairIronGolem([f64; 3]),
         }
         let act = {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -7848,6 +7893,12 @@ impl PlayPlan {
             {
                 m.has_pumpkin = false;
                 Act::ShearSnowGolem(m.eye())
+            } else if m.species == Species::IronGolem
+                && name == "minecraft:iron_ingot"
+                && m.health < m.max_health()
+            {
+                m.health = (m.health + 25.0).min(m.max_health());
+                Act::RepairIronGolem(m.pos)
             } else if name == "minecraft:shears"
                 && m.species == Species::Sheep
                 && !m.sheared
@@ -8149,6 +8200,20 @@ impl PlayPlan {
                 }
                 self.emit_vibration(pos, "minecraft:shear");
                 self.refresh_mob_meta(target);
+            }
+            Act::RepairIronGolem(pos) => {
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                self.play_sound(
+                    Some(uuid),
+                    "minecraft:entity.iron_golem.repair",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                self.refresh_mob(target);
             }
             Act::Ignite(pos, charge) => {
                 let sound = if charge {
@@ -10612,6 +10677,13 @@ pub(super) fn mob_to_nbt_with_blocks(
         Species::SnowGolem => {
             c.insert("Pumpkin".into(), Tag::Byte(i8::from(m.has_pumpkin)));
         }
+        // `IronGolem.addAdditionalSaveData`: `PlayerCreated`.
+        Species::IronGolem => {
+            c.insert(
+                "PlayerCreated".into(),
+                Tag::Byte(i8::from(m.player_created)),
+            );
+        }
         // `Camel.addAdditionalSaveData`: `LastPoseTick`.
         Species::Camel => {
             c.insert("LastPoseTick".into(), Tag::Long(m.camel_last_pose_tick));
@@ -10884,6 +10956,9 @@ pub(super) fn mob_from_nbt_with_blocks(
     }
     if species == Species::SnowGolem {
         m.has_pumpkin = byte("Pumpkin").unwrap_or(1) != 0;
+    }
+    if species == Species::IronGolem {
+        m.player_created = byte("PlayerCreated").is_some_and(|b| b != 0);
     }
     if species == Species::Camel {
         m.camel_last_pose_tick = match c.get("LastPoseTick") {
@@ -14136,6 +14211,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(back.carried_block, Some(2));
+    }
+
+    #[test]
+    fn iron_golem_player_created_metadata_and_nbt() {
+        let mut m = Mob::new(Species::IronGolem, [0.5, 64.0, 0.5], 1);
+        let normal = MobMeta::of(&m);
+        assert!(!normal.iron_golem_created);
+        m.player_created = true;
+        let created = MobMeta::of(&m);
+        assert!(
+            created
+                .fields(Species::IronGolem, Some(normal))
+                .contains(&(16, play::Meta::Byte(1)))
+        );
+        m.player_created = false;
+        assert!(
+            MobMeta::of(&m)
+                .fields(Species::IronGolem, Some(created))
+                .contains(&(16, play::Meta::Byte(0)))
+        );
+
+        m.player_created = true;
+        let nbt = mob_to_nbt_with_blocks(&m, &std::collections::HashMap::new(), &[], &[]);
+        assert_eq!(nbt.get("PlayerCreated"), Some(&Tag::Byte(1)));
+        let back = mob_from_nbt_with_blocks(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert!(back.player_created);
     }
 
     #[test]

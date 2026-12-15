@@ -1288,16 +1288,23 @@ fn goat_ram_cooldown(m: &Mob, c: &mut Ctx) -> i32 {
 }
 
 /// `TargetGoal.canContinueToUse`.
+fn target_prey(m: &Mob, c: &Ctx, uuid: u128) -> Option<Prey> {
+    c.prey(uuid).or_else(|| {
+        let player_ok = match m.species {
+            Species::Llama | Species::TraderLlama => true,
+            Species::IronGolem => !m.player_created,
+            _ => false,
+        };
+        player_ok.then(|| c.player(uuid)).flatten()
+    })
+}
+
 fn target_continue(tg: &mut TargetState, must_see: bool, m: &mut Mob, c: &mut Ctx) -> bool {
     let Some(uuid) = m.target.or(tg.target_mob) else {
         return false;
     };
     // `canAttack`: игрок жив и не в творческом.
-    let Some(p) = c.prey(uuid).or_else(|| {
-        matches!(m.species, Species::Llama | Species::TraderLlama)
-            .then(|| c.player(uuid))
-            .flatten()
-    }) else {
+    let Some(p) = target_prey(m, c, uuid) else {
         return false;
     };
     let range = m.species.follow_range();
@@ -1585,11 +1592,18 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             if m.species == Species::Piglin && (super::holds_crossbow(m) || m.is_baby()) {
                 return false;
             }
+            // `IronGolem.canAttack`: созданный игроком голем не бьёт игроков.
+            if m.species == Species::IronGolem
+                && m.player_created
+                && m.target.is_some_and(|t| c.player(t).is_some())
+            {
+                return false;
+            }
             if i64::from(m.tick_count) - g.last_can_use < 20 {
                 return false;
             }
             g.last_can_use = i64::from(m.tick_count);
-            let Some(p) = m.target.and_then(|t| c.prey(t)) else {
+            let Some(p) = m.target.and_then(|t| target_prey(m, c, t)) else {
                 return false;
             };
             let water = super::in_water(m, c.w);
@@ -1631,10 +1645,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 return false;
             };
             // `HURT_BY_TARGETING` без дальности и взгляда: лишь бы можно было бить.
-            stamp != *timestamp
-                && (c.prey(attacker).is_some()
-                    || (matches!(m.species, Species::Llama | Species::TraderLlama)
-                        && c.player(attacker).is_some()))
+            stamp != *timestamp && target_prey(m, c, attacker).is_some()
         }
         Goal::Swell { .. } => {
             m.swell_dir > 0
@@ -2291,7 +2302,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 return false;
             }
             // Творческий и наблюдатель — не добыча. Без `follow` — пока не дошли.
-            m.target.and_then(|t| c.prey(t)).is_some() && (g.follow || !m.nav.is_done())
+            m.target.and_then(|t| target_prey(m, c, t)).is_some() && (g.follow || !m.nav.is_done())
         }
         Goal::PandaIdle { time, .. } => *time > 0 && m.target.is_none(),
         Goal::PandaSneeze => false,
@@ -2779,7 +2790,7 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::Melee(_) => {
             // Творческий или наблюдатель — цель сбрасывается.
-            if m.target.is_some_and(|t| c.prey(t).is_none()) {
+            if m.target.is_some_and(|t| target_prey(m, c, t).is_none()) {
                 m.target = None;
             }
             m.aggressive = false;
@@ -3807,7 +3818,7 @@ fn crossbow_tick(g: &mut RangedCrossbow, m: &mut Mob, c: &mut Ctx) {
 
 /// `MeleeAttackGoal.tick` (+ `ZombieAttackGoal.tick`).
 fn melee_tick(g: &mut Melee, m: &mut Mob, c: &mut Ctx) {
-    if let Some(p) = m.target.and_then(|t| c.prey(t)) {
+    if let Some(p) = m.target.and_then(|t| target_prey(m, c, t)) {
         m.look_ctl.set(p.eye(), 30.0, 30.0);
         g.recalc = (g.recalc - 1).max(0);
         if (g.follow || c.sees(m, &p))
@@ -4725,8 +4736,32 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 )]),
             );
         }
+        // `IronGolem.registerGoals`: `MeleeAttackGoal(1.0, true)`, прогулка
+        // 0.6, взгляд; цели — обидчик и `Enemy && !Creeper`.
+        Species::IronGolem => {
+            let mut attack = Melee::new(1.0, false);
+            attack.follow = true;
+            return (
+                Selector::new(vec![
+                    (1, Goal::Melee(Box::new(attack))),
+                    stroll_at(4, 0.6),
+                    look(7, 6.0),
+                    around(8),
+                ]),
+                Selector::new(vec![
+                    hurt_by(2, false),
+                    (
+                        3,
+                        Goal::NearestPrey {
+                            interval: reduced(5),
+                            see: false,
+                            tg: TargetState::default(),
+                        },
+                    ),
+                ]),
+            );
+        }
         Species::Wolf
-        | Species::IronGolem
         | Species::Phantom
         | Species::Witch
         | Species::Wither

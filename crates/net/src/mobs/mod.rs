@@ -326,6 +326,16 @@ pub fn parrot_tame_roll(roll: u32) -> bool {
     roll.is_multiple_of(10)
 }
 
+/// `IronGolem.doHurtTarget`: `attackDamage / 2 + nextInt((int)attackDamage)`.
+pub fn iron_golem_attack_damage(base: f32, roll: u32) -> f32 {
+    let n = base as i32;
+    if n > 0 {
+        base / 2.0 + (roll % n as u32) as f32
+    } else {
+        base
+    }
+}
+
 /// `CreakingHeartBlockEntity.serverTick`: пауза между попытками сердца —
 /// `ticker = 20 + nextInt(5)`.
 pub fn creaking_heart_interval(roll: u32) -> i64 {
@@ -2642,6 +2652,8 @@ pub struct Mob {
     pub hoglin_overworld_time: i32,
     /// `IsImmuneToZombification`: хоглин или пиглин не превращается вне Ада.
     pub immune_to_zombification: bool,
+    /// `IronGolem.DATA_FLAGS_ID` (16, бит 0) — создан игроком.
+    pub player_created: bool,
     /// `SnowGolem.DATA_PUMPKIN_ID`: тыква на голове (по умолчанию есть).
     pub has_pumpkin: bool,
     /// `RangedAttackGoal` снежного голема: задержка и тики видимости.
@@ -3024,6 +3036,7 @@ impl Mob {
             endermite_life: 0,
             hoglin_overworld_time: 0,
             immune_to_zombification: false,
+            player_created: false,
             has_pumpkin: true,
             snowball_time: -1,
             snowball_seen: 0,
@@ -6782,6 +6795,14 @@ mod tests {
         assert_eq!(frogspawn_offset(0.0), 0.2);
         assert_eq!(frogspawn_offset(0.5), 0.5);
         assert_eq!(frogspawn_offset(1.0), 0.8);
+    }
+
+    #[test]
+    fn iron_golem_damage_is_half_plus_random() {
+        assert_eq!(iron_golem_attack_damage(15.0, 0), 7.5);
+        assert_eq!(iron_golem_attack_damage(15.0, 14), 21.5);
+        assert_eq!(iron_golem_attack_damage(15.0, 15), 7.5);
+        assert_eq!(iron_golem_attack_damage(0.0, 5), 0.0);
     }
 
     #[test]

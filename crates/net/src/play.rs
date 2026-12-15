@@ -5985,12 +5985,13 @@ impl PlayPlan {
         }
         let pos = [x as f64 + 0.5, f64::from(bottom[1]) + 0.05, z as f64 + 0.5];
         if self
-            .spawn_mob(
+            .spawn_mob_with(
                 crate::mobs::Species::IronGolem,
                 pos,
                 0.0,
                 false,
                 Some("TRIGGERED"),
+                |m| m.player_created = true,
             )
             .is_none()
         {
