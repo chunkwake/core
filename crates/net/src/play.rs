@@ -395,6 +395,10 @@ pub struct PlayPlan {
     /// тик последнего удара и его сила. Общая на все измерения: в ванили
     /// это поле `ServerPlayer`, а не мира.
     mob_hits: Mutex<FastMap<Uuid, (i64, f32)>>,
+    /// Удар раввагера по игроку: цель → (UUID атакующего, тик игры).
+    /// Щит обрабатывается в сессии защищающегося асинхронно; по этому следу
+    /// вызывается `Ravager.blockedByItem` (`StunTick` и отбрасывание).
+    mob_strikes: Mutex<FastMap<Uuid, (u128, i64)>>,
     /// Клиент ещё не загрузился (`!hasClientLoaded`): игровой тик, до
     /// которого игрок неуязвим, `i64::MAX` — экран смерти до респауна.
     /// Общая на все измерения: `clientLoadedTimeoutTimer` живёт в соединении.
@@ -4806,6 +4810,7 @@ impl PlayPlan {
             state_cache: Mutex::new(FastMap::default()),
             controls: Mutex::new(FastMap::default()),
             mob_hits: Mutex::new(FastMap::default()),
+            mob_strikes: Mutex::new(FastMap::default()),
             client_loading: Mutex::new(ClientLoading::default()),
             painting_variants,
             shutting_down: AtomicBool::new(false),
@@ -10434,6 +10439,7 @@ impl PlayPlan {
         // (`i64::MAX` никогда не истекает).
         self.client_loading.lock().unwrap().remove(uuid);
         self.mob_hits.lock().unwrap().remove(&uuid);
+        self.mob_strikes.lock().unwrap().remove(&uuid);
         // Срок кулдауна портала без игрока никого не ограничивает (в ванили
         // `portalCooldown` живёт в сущности игрока и не сохраняется).
         self.portal_cooldown.lock().unwrap().remove(&uuid);
@@ -19257,6 +19263,11 @@ impl PlayPlan {
                         Control::Hurt(d, cause, origin, disable, breach) => {
                             if !state.vitals.dead && matches!(login.spawn.game_mode, 0 | 2) {
                                 self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d, cause, origin, disable, breach).await?;
+                            }
+                            // Удар раввагера обработан (в том числе щитом);
+                            // не оставляем след для следующих попаданий.
+                            if matches!(cause, Cause::Mob("minecraft:ravager")) {
+                                self.mob_strikes.lock().unwrap().remove(&uuid);
                             }
                         }
                         Control::Ignite(ticks) => {
@@ -35584,6 +35595,9 @@ impl PlayPlan {
                     ),
                 );
             }
+        }
+        if matches!(cause, Cause::Mob("minecraft:ravager")) {
+            self.ravager_blocked_by_item(me.entry.uuid);
         }
         Ok(blocked)
     }

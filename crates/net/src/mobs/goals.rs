@@ -162,6 +162,12 @@ pub enum Out {
     EvokerWololo { target: u128 },
     /// `Witch.performRangedAttack`: splash-зелье в цель.
     WitchThrow { target: u128, potion: &'static str },
+    /// `Ravager.post_tick`: `StunTick` истёк — звук рёва и `RoarTick = 20`.
+    RavagerRoarStart,
+    /// `Ravager.post_tick`: `RoarTick == 10` — урон и отбрасывание в 4 блоках.
+    RavagerRoar,
+    /// `Ravager.stunEffect`: частица `ENTITY_EFFECT` у головы.
+    RavagerStunParticle,
 }
 
 /// Сородич рядом: для `BreedGoal`, `FollowParentGoal` и `AvoidEntityGoal`.
@@ -906,6 +912,9 @@ impl Ctx<'_, '_, '_, '_, '_> {
 
     /// `Mob.hasLineOfSight`: от глаз до глаз.
     fn sees(&self, m: &Mob, p: &Prey) -> bool {
+        if m.species == Species::Ravager && (m.ravager_stun_tick > 0 || m.ravager_roar_tick > 0) {
+            return false;
+        }
         (self.s.sight)(m.eye(), p.eye())
     }
 }
@@ -3992,8 +4001,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
-        // `Vindicator`/`Ravager`: ближний бой; топор/таран без отдельной логики.
-        Species::Vindicator | Species::Ravager => {
+        // `Vindicator`: ближний бой; топор без отдельной логики.
+        Species::Vindicator => {
             return (
                 Selector::new(
                     vec![
@@ -4001,6 +4010,27 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                         (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                         (4, patrol()),
                         stroll_at(7, 0.5),
+                        look(8, 8.0),
+                        around(8),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
+        // `Ravager`: `MeleeAttackGoal(1.0, true)`, ходит со скоростью 0.4;
+        // удар/стан/рёв делают его неподвижным.
+        Species::Ravager => {
+            let mut melee = Melee::new(1.0, false);
+            melee.follow = true;
+            return (
+                Selector::new(
+                    vec![
+                        (1, Goal::Float),
+                        (3, Goal::Melee(Box::new(melee))),
+                        (4, patrol()),
+                        stroll_at(7, 0.4),
                         look(8, 8.0),
                         around(8),
                     ]

@@ -3866,6 +3866,22 @@ impl PlayPlan {
                                         crate::sounds::HOSTILE,
                                     ));
                                 }
+                                // `Ravager.doHurtTarget`: `attackTick = 10`,
+                                // событие 4 и звук удара.
+                                if species == Species::Ravager {
+                                    e.mob.ravager_attack_tick = 10;
+                                    packets.push((
+                                        id,
+                                        inv::entity_event(self.ids.entity_event, id, 4),
+                                    ));
+                                    sounds.push((
+                                        "minecraft:entity.ravager.attack".to_owned(),
+                                        e.mob.pos,
+                                        1.0,
+                                        false,
+                                        crate::sounds::HOSTILE,
+                                    ));
+                                }
                             }
                             // `Slime.playerTouch` вызывается для каждого игрока,
                             // чья раздутая рамка пересекла слизня.
@@ -5949,6 +5965,26 @@ impl PlayPlan {
             }
             if let Some(Tag::Byte(sheared)) = nbt.get("Sheared") {
                 m.sheared = *sheared != 0;
+            }
+        }
+        if m.species == Species::Ravager {
+            if let Some(v) = nbt
+                .get("AttackTick")
+                .and_then(crate::play::commands::snbt::number)
+            {
+                m.ravager_attack_tick = v as i32;
+            }
+            if let Some(v) = nbt
+                .get("StunTick")
+                .and_then(crate::play::commands::snbt::number)
+            {
+                m.ravager_stun_tick = v as i32;
+            }
+            if let Some(v) = nbt
+                .get("RoarTick")
+                .and_then(crate::play::commands::snbt::number)
+            {
+                m.ravager_roar_tick = v as i32;
             }
         }
         if m.species == Species::Ocelot
@@ -10193,6 +10229,22 @@ impl PlayPlan {
                 Out::WitchThrow { target, potion } => {
                     self.mob_witch_throw(id, Uuid::from_u128(target), potion);
                 }
+                // `Ravager.post_tick`: стан кончился — звук рёва.
+                Out::RavagerRoarStart => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        self.play_sound(
+                            None,
+                            "minecraft:entity.ravager.roar",
+                            crate::sounds::HOSTILE,
+                            pos,
+                            1.0,
+                            1.0,
+                        );
+                    }
+                }
+                Out::RavagerRoar => self.mob_ravager_roar(id),
+                Out::RavagerStunParticle => self.mob_ravager_stun_particle(id),
                 Out::ShootSkull { target } => self.mob_shoot_skull(id, Uuid::from_u128(target)),
                 Out::DragonBreath { target } => self.spawn_dragon_breath(Uuid::from_u128(target)),
                 Out::DragonBreathAt(pos) => self.spawn_dragon_breath_cloud(pos),
@@ -11225,6 +11277,12 @@ pub(super) fn mob_to_nbt_with_blocks(
                 Tag::Byte(i8::from(m.fox_flag(crate::mobs::FOX_CROUCHING))),
             );
         }
+        // `Ravager.addAdditionalSaveData`: таймеры атаки, стана и рёва.
+        Species::Ravager => {
+            c.insert("AttackTick".into(), Tag::Int(m.ravager_attack_tick));
+            c.insert("StunTick".into(), Tag::Int(m.ravager_stun_tick));
+            c.insert("RoarTick".into(), Tag::Int(m.ravager_roar_tick));
+        }
         _ => {}
     }
     if !m.effects.is_empty() {
@@ -11422,6 +11480,11 @@ pub(super) fn mob_from_nbt_with_blocks(
     }
     if species == Species::IronGolem {
         m.player_created = byte("PlayerCreated").is_some_and(|b| b != 0);
+    }
+    if species == Species::Ravager {
+        m.ravager_attack_tick = int("AttackTick").unwrap_or(0);
+        m.ravager_stun_tick = int("StunTick").unwrap_or(0);
+        m.ravager_roar_tick = int("RoarTick").unwrap_or(0);
     }
     if species == Species::Camel {
         m.camel_last_pose_tick = match c.get("LastPoseTick") {
@@ -13713,6 +13776,205 @@ impl PlayPlan {
         }
     }
 
+    /// `Ravager.stunEffect`: раз в 6 тиков частица `ENTITY_EFFECT` у головы.
+    fn mob_ravager_stun_particle(&self, id: i32) {
+        let Some((pos, size)) = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .filter(|e| e.mob.species == Species::Ravager && e.mob.alive())
+            .map(|e| (e.mob.pos, e.mob.size()))
+        else {
+            return;
+        };
+        let Some(particle) = self.particle_id("minecraft:entity_effect") else {
+            return;
+        };
+        let mut body = chunkwake_protocol::Writer::new();
+        body.i32(0xFF7F_8392u32 as i32).f32(1.0);
+        let x = pos[0] + (rand::random::<f64>() - 0.5) * size.0 * 0.5;
+        let z = pos[2] + (rand::random::<f64>() - 0.5) * size.0 * 0.5;
+        let y = pos[1] + size.1 * 0.85;
+        self.hub.send(
+            None,
+            play::level_particles_with(
+                self.ids.level_particles,
+                particle,
+                Some(&body.buf),
+                false,
+                [x, y, z],
+                [0.0; 3],
+                0.0,
+                1,
+            ),
+        );
+    }
+
+    /// `Ravager.roar`: живое в рамке, раздутой на 4, кроме раввагеров;
+    /// не-иллагеры (кроме stand с выключенным griefing) получают 6 урона,
+    /// все не-игроки — сильное отбрасывание; событие 69 и `ENTITY_ACTION`.
+    fn mob_ravager_roar(&self, id: i32) {
+        let Some((ravager_uuid, rav_pos, rav_size)) =
+            self.sim().mobs.lock().unwrap().get(&id).and_then(|e| {
+                (e.mob.species == Species::Ravager && e.mob.alive())
+                    .then(|| (e.mob.uuid, e.mob.pos, e.mob.size()))
+            })
+        else {
+            return;
+        };
+        let dim = self.active_dim();
+        let targets: Vec<Uuid> = {
+            let players = self.hub.players.lock().unwrap();
+            players
+                .values()
+                .filter(|p| {
+                    p.dimension == dim
+                        && p.collects
+                        && mb::ravager_roar_hits(rav_pos, rav_size, p.pos, mb::PLAYER_SIZE)
+                })
+                .map(|p| p.entry.uuid)
+                .collect()
+        };
+        for uuid in targets {
+            let _ = self.push_control(
+                uuid,
+                Control::Hurt(6.0, Cause::Mob("minecraft:ravager"), Some(rav_pos), 0.0, 0),
+            );
+        }
+        let mut hurt_anims = Vec::new();
+        let mut refreshes = Vec::new();
+        let mut sounds = Vec::new();
+        let mut vibrations = Vec::new();
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            for (&other, e) in mobs.iter_mut() {
+                let m = &mut e.mob;
+                if other == id
+                    || m.uuid == ravager_uuid
+                    || m.species == Species::Ravager
+                    || !m.alive()
+                {
+                    continue;
+                }
+                if !mb::ravager_roar_hits(rav_pos, rav_size, m.pos, m.size()) {
+                    continue;
+                }
+                if !mb::ravager_is_illager(m.species)
+                    && let Some(died) =
+                        mb::hurt(m, 6.0, mb::Source::at(rav_pos, Some(ravager_uuid)), 0.0)
+                {
+                    hurt_anims.push(other);
+                    refreshes.push(other);
+                    sounds.push((
+                        m.sound(if died { "death" } else { "hurt" }),
+                        m.pos,
+                        m.volume(),
+                        m.is_baby(),
+                        sound_source(m.species),
+                    ));
+                    vibrations.push((
+                        m.pos,
+                        if died {
+                            "minecraft:entity_die"
+                        } else {
+                            "minecraft:entity_damage"
+                        },
+                    ));
+                }
+                let impulse = mb::ravager_strong_knockback(rav_pos, m.pos);
+                m.vel[0] += impulse[0];
+                m.vel[1] += impulse[1];
+                m.vel[2] += impulse[2];
+            }
+        }
+        for id in hurt_anims {
+            self.hub
+                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+        }
+        for id in refreshes {
+            self.refresh_mob(id);
+        }
+        for (name, pos, vol, baby, source) in sounds {
+            self.play_sound(None, &name, source, pos, vol, mob_pitch(baby));
+        }
+        for (pos, event) in vibrations {
+            self.emit_vibration(pos, event);
+        }
+        self.hub
+            .send_about(id, inv::entity_event(self.ids.entity_event, id, 69));
+        self.emit_vibration(rav_pos, "minecraft:entity_action");
+    }
+
+    /// `Ravager.blockedByItem`: удар по поднятому щиту. Если `RoarTick == 0`,
+    /// с шансом 1/2 оглушает на 40 тиков (звук, событие 39, толчок), иначе
+    /// сильно отбрасывает защищающегося.
+    pub(super) fn ravager_blocked_by_item(&self, defender: Uuid) {
+        let now = self.game_time.load(Ordering::Relaxed);
+        let Some((attacker, at)) = self.mob_strikes.lock().unwrap().remove(&defender) else {
+            return;
+        };
+        if now.wrapping_sub(at) > 10 {
+            return;
+        }
+        let (mob_id, pos, stunned) = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some((&id, e)) = mobs.iter_mut().find(|(_, e)| {
+                e.mob.species == Species::Ravager && e.mob.uuid == attacker && e.mob.alive()
+            }) else {
+                return;
+            };
+            if e.mob.ravager_roar_tick > 0 {
+                return;
+            }
+            if rand::random::<f64>() < 0.5 {
+                e.mob.ravager_stun_tick = 40;
+                (id, e.mob.pos, true)
+            } else {
+                (id, e.mob.pos, false)
+            }
+        };
+        let defender_info = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get(&defender)
+            .map(|p| (p.entity_id, p.pos));
+        if stunned {
+            self.play_sound(
+                None,
+                "minecraft:entity.ravager.stunned",
+                crate::sounds::HOSTILE,
+                pos,
+                1.0,
+                1.0,
+            );
+            self.hub
+                .send_about(mob_id, inv::entity_event(self.ids.entity_event, mob_id, 39));
+            if let Some((entity, dpos)) = defender_info {
+                let dx = dpos[0] - pos[0];
+                let dz = dpos[2] - pos[2];
+                let len = (dx * dx + dz * dz).sqrt();
+                if len > 1e-4 {
+                    // `defender.push(this)`: небольшой толчок от раввагера.
+                    let vel = [dx / len * 0.05, 0.0, dz / len * 0.05];
+                    self.hub.send(
+                        None,
+                        play::set_entity_motion(self.ids.set_entity_motion, entity, vel),
+                    );
+                }
+            }
+        } else if let Some((entity, dpos)) = defender_info {
+            let impulse = mb::ravager_strong_knockback(pos, dpos);
+            self.hub.send(
+                None,
+                play::set_entity_motion(self.ids.set_entity_motion, entity, impulse),
+            );
+        }
+    }
+
     /// `Witch.performRangedAttack`: splash-зелье из глаз (`shoot` 0.75/8.0),
     /// звук `entity.witch.throw`.
     fn mob_witch_throw(&self, id: i32, target: Uuid, potion_name: &'static str) {
@@ -14053,10 +14315,22 @@ impl PlayPlan {
         if !self.client_loaded(target) {
             return;
         }
+        // Запоминаем удар раввагера: сессия защищающегося вызовет
+        // `Ravager.blockedByItem`, если удар заблокирует щит.
+        if species == Species::Ravager {
+            let now = self.game_time.load(Ordering::Relaxed);
+            self.mob_strikes
+                .lock()
+                .unwrap()
+                .insert(target, (attacker.as_u128(), now));
+        }
         if !self.push_control(
             target,
             Control::Hurt(damage, Cause::Mob(species.name()), Some(from), 0.0, 0),
         ) {
+            if species == Species::Ravager {
+                self.mob_strikes.lock().unwrap().remove(&target);
+            }
             return;
         }
         if let Some(l) = self.live.lock().unwrap().get_mut(&target) {
@@ -14910,6 +15184,28 @@ mod tests {
         )
         .unwrap();
         assert!(back.player_created);
+    }
+
+    #[test]
+    fn ravager_nbt_ticks_roundtrip() {
+        let mut m = Mob::new(Species::Ravager, [0.5, 64.0, 0.5], 1);
+        m.ravager_attack_tick = 7;
+        m.ravager_stun_tick = 40;
+        m.ravager_roar_tick = 20;
+        let nbt = mob_to_nbt_with_blocks(&m, &std::collections::HashMap::new(), &[], &[]);
+        assert_eq!(nbt.get("AttackTick"), Some(&Tag::Int(7)));
+        assert_eq!(nbt.get("StunTick"), Some(&Tag::Int(40)));
+        assert_eq!(nbt.get("RoarTick"), Some(&Tag::Int(20)));
+        let back = mob_from_nbt_with_blocks(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(back.ravager_attack_tick, 7);
+        assert_eq!(back.ravager_stun_tick, 40);
+        assert_eq!(back.ravager_roar_tick, 20);
     }
 
     #[test]

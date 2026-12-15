@@ -2884,6 +2884,10 @@ pub struct Mob {
     pub evoker_fang_cooldown: u32,
     /// `Evoker`: кулдаун wololo (140 тиков).
     pub evoker_wololo_cooldown: u32,
+    /// `Ravager.AttackTick`/`StunTick`/`RoarTick` (NBT и анимации).
+    pub ravager_attack_tick: i32,
+    pub ravager_stun_tick: i32,
+    pub ravager_roar_tick: i32,
     /// `Vex.setLimitedLife`: оставшиеся тики жизни, 0 — без ограничения.
     pub limited_life: i32,
     /// `Vex`: срок жизни истёк — удалить без лута (`discard`).
@@ -3214,6 +3218,9 @@ impl Mob {
             evoker_spell: 0,
             evoker_fang_cooldown: 0,
             evoker_wololo_cooldown: 0,
+            ravager_attack_tick: 0,
+            ravager_stun_tick: 0,
+            ravager_roar_tick: 0,
             limited_life: 0,
             discard: false,
             offer_flower: 0,
@@ -4646,6 +4653,75 @@ pub fn witch_attack_potion(
     }
 }
 
+/// `Ravager.strongKnockback`: импульс от разорвагера к цели
+/// `(dx / d · 4, 0.2, dz / d · 4)`, где `d = max(dx² + dz², 0.001)`.
+pub fn ravager_strong_knockback(rav_pos: [f64; 3], target_pos: [f64; 3]) -> [f64; 3] {
+    let dx = target_pos[0] - rav_pos[0];
+    let dz = target_pos[2] - rav_pos[2];
+    let d = (dx * dx + dz * dz).max(0.001);
+    [dx / d * 4.0, 0.2, dz / d * 4.0]
+}
+
+/// `Ravager.roar`: пересечение рамки цели с AABB разорвагера, раздутым на 4.
+pub fn ravager_roar_hits(
+    rav_pos: [f64; 3],
+    rav_size: (f64, f64),
+    pos: [f64; 3],
+    size: (f64, f64),
+) -> bool {
+    let (rw, rh) = rav_size;
+    let (w, h) = size;
+    let min_x = rav_pos[0] - rw / 2.0 - 4.0;
+    let max_x = rav_pos[0] + rw / 2.0 + 4.0;
+    let min_z = rav_pos[2] - rw / 2.0 - 4.0;
+    let max_z = rav_pos[2] + rw / 2.0 + 4.0;
+    let min_y = rav_pos[1] - 4.0;
+    let max_y = rav_pos[1] + rh + 4.0;
+    pos[0] + w / 2.0 >= min_x
+        && pos[0] - w / 2.0 <= max_x
+        && pos[2] + w / 2.0 >= min_z
+        && pos[2] - w / 2.0 <= max_z
+        && pos[1] + h >= min_y
+        && pos[1] <= max_y
+}
+
+/// `#minecraft:illager`: `AbstractIllager` не получает урон от рёва раввагера
+/// (нормально отбрасывается). Ведьма — `Raider`, не `AbstractIllager`.
+pub fn ravager_is_illager(species: Species) -> bool {
+    matches!(
+        species,
+        Species::Vindicator | Species::Pillager | Species::Evoker
+    )
+}
+
+/// `Ravager.post_tick`: таймеры `AttackTick`/`StunTick`/`RoarTick`,
+/// рёв на 10-м тике `RoarTick` и звук окончания стана.
+fn ravager_tick(m: &mut Mob) {
+    if m.species != Species::Ravager || !m.alive() {
+        return;
+    }
+    if m.ravager_roar_tick > 0 {
+        m.ravager_roar_tick -= 1;
+        if m.ravager_roar_tick == 10 {
+            m.out.push(Out::RavagerRoar);
+        }
+    }
+    if m.ravager_attack_tick > 0 {
+        m.ravager_attack_tick -= 1;
+    }
+    if m.ravager_stun_tick > 0 {
+        m.ravager_stun_tick -= 1;
+        // `Ravager.stunEffect`: частица `ENTITY_EFFECT` раз в 6 тиков.
+        if rand::random::<u32>().is_multiple_of(6) {
+            m.out.push(Out::RavagerStunParticle);
+        }
+        if m.ravager_stun_tick == 0 {
+            m.out.push(Out::RavagerRoarStart);
+            m.ravager_roar_tick = 20;
+        }
+    }
+}
+
 /// `SnowGolem`: `RangedAttackGoal` — снежок раз в 20 тиков, дистанция 10,
 /// скорость 1.25; `seeTime < 5` или дальше 10 блоков — идти к цели.
 fn snow_golem_ai_step(m: &mut Mob, s: &Senses) {
@@ -5215,6 +5291,20 @@ fn strider_float(m: &mut Mob, w: &World) {
 fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     // `Mob.isEffectiveAi`: без целей, навигации и LookControl.
     if m.no_ai || m.ridden {
+        return;
+    }
+    // `Ravager.isImmobile`: во время удара, стана и рёва не двигается и
+    // не атакует (скорость 0 в ванильном `aiStep`).
+    if m.species == Species::Ravager
+        && (m.ravager_attack_tick > 0 || m.ravager_stun_tick > 0 || m.ravager_roar_tick > 0)
+    {
+        m.nav.stop();
+        m.move_ctl.op = path::MoveOp::Wait;
+        m.move_ctl.speed = 0.0;
+        m.move_ctl.strafe_fwd = 0.0;
+        m.move_ctl.strafe_right = 0.0;
+        m.zza = 0.0;
+        m.xxa = 0.0;
         return;
     }
     if m.species == Species::Strider {
@@ -5790,6 +5880,9 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         m.target = None;
     } else {
         server_ai_step(m, w, s);
+    }
+    if m.species == Species::Ravager {
+        ravager_tick(m);
     }
     // `Rabbit.aiStep`: `moreCarrotTicks -= nextInt(3)` до нуля.
     if m.species == Species::Rabbit && m.alive() && m.more_carrot_ticks > 0 {
@@ -7039,6 +7132,52 @@ mod tests {
             assert!((r - 2.5).abs() < 1e-9);
             assert_eq!(*warmup, 30);
         }
+    }
+
+    #[test]
+    fn ravager_roar_and_timers_match_vanilla() {
+        let kb = ravager_strong_knockback([0.0, 64.0, 0.0], [1.0, 64.0, 0.0]);
+        assert!((kb[0] - 4.0).abs() < 1e-9);
+        assert!((kb[1] - 0.2).abs() < 1e-9);
+        assert!(kb[2].abs() < 1e-9);
+        let kb = ravager_strong_knockback([0.0, 64.0, 0.0], [2.0, 64.0, 0.0]);
+        assert!((kb[0] - 2.0).abs() < 1e-9);
+        let zero = ravager_strong_knockback([0.0, 64.0, 0.0], [0.0, 64.0, 0.0]);
+        assert_eq!(zero, [0.0, 0.2, 0.0]);
+        // Рамка раввагера 1.95×2.2, раздутая на 4: до 4.975 по XZ.
+        assert!(ravager_roar_hits(
+            [0.0, 64.0, 0.0],
+            (1.95, 2.2),
+            [4.9, 64.0, 0.0],
+            (0.6, 1.8)
+        ));
+        assert!(!ravager_roar_hits(
+            [0.0, 64.0, 0.0],
+            (1.95, 2.2),
+            [5.5, 64.0, 0.0],
+            (0.6, 1.8)
+        ));
+        assert!(ravager_is_illager(Species::Vindicator));
+        assert!(ravager_is_illager(Species::Pillager));
+        assert!(ravager_is_illager(Species::Evoker));
+        assert!(!ravager_is_illager(Species::Witch));
+        assert!(!ravager_is_illager(Species::Ravager));
+
+        let mut m = Mob::new(Species::Ravager, [0.5, 64.0, 0.5], 1);
+        m.ravager_stun_tick = 1;
+        m.out.clear();
+        ravager_tick(&mut m);
+        assert_eq!(m.ravager_stun_tick, 0);
+        assert_eq!(m.ravager_roar_tick, 20);
+        assert!(m.out.contains(&goals::Out::RavagerRoarStart));
+        let mut roared = false;
+        for _ in 0..10 {
+            m.out.clear();
+            ravager_tick(&mut m);
+            roared |= m.out.contains(&goals::Out::RavagerRoar);
+        }
+        assert!(roared, "рёв должен сработать на 10-м тике RoarTick");
+        assert_eq!(m.ravager_roar_tick, 10);
     }
 
     #[test]

@@ -2202,6 +2202,11 @@ impl PlayPlan {
                     root.insert("Color".into(), Tag::Byte(entry.mob.color as i8));
                     root.insert("Sheared".into(), Tag::Byte(i8::from(entry.mob.sheared)));
                 }
+                crate::mobs::Species::Ravager => {
+                    root.insert("AttackTick".into(), Tag::Int(entry.mob.ravager_attack_tick));
+                    root.insert("StunTick".into(), Tag::Int(entry.mob.ravager_stun_tick));
+                    root.insert("RoarTick".into(), Tag::Int(entry.mob.ravager_roar_tick));
+                }
                 crate::mobs::Species::Wolf => {
                     root.insert("Tame".into(), Tag::Byte(i8::from(entry.mob.tamed)));
                     root.insert("Sitting".into(), Tag::Byte(i8::from(entry.mob.sitting)));
@@ -3759,6 +3764,9 @@ fn is_live_key(key: &str) -> bool {
             | "EggLayTime"
             | "Size"
             | "wasOnGround"
+            | "AttackTick"
+            | "StunTick"
+            | "RoarTick"
     )
 }
 
