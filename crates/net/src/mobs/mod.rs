@@ -3350,6 +3350,8 @@ pub struct Mob {
     pub piglin_hunted_recently: u32,
     /// `Hoglin.cannotBeHunted` (NBT `CannotBeHunted`).
     pub hoglin_cannot_be_hunted: bool,
+    /// `Vindicator.isJohnny` (имя `Johnny` или NBT `Johnny`): бьёт всех живых.
+    pub vindicator_johnny: bool,
     /// `SilverfishWakeUpFriendsGoal`: задержка перед поиском заражённых блоков.
     pub silverfish_wake: i32,
     /// Пора разбудить сородичей (обрабатывает слой мира).
@@ -3804,6 +3806,7 @@ impl Mob {
             piglin_cannot_hunt: false,
             piglin_hunted_recently: 0,
             hoglin_cannot_be_hunted: false,
+            vindicator_johnny: false,
             silverfish_wake: 0,
             silverfish_wake_ready: false,
             husk_water_time: 0,
@@ -4556,6 +4559,8 @@ pub enum PreyKind {
     IronGolem,
     Hoglin,
     Other,
+    /// `Vindicator` Johnnny: любая живая цель.
+    Any,
 }
 
 /// Игрок, которого монстр может выбрать целью.

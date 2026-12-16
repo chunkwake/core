@@ -2185,10 +2185,17 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             let cube_y = matches!(m.species, Species::Slime | Species::MagmaCube)
                 && *kind == PreyKind::Player;
             let piglin_player = m.species == Species::Piglin && *kind == PreyKind::Player;
+            // `StartHuntingHoglin` / `SpiderTargetGoal` / `Vindicator` Johnny:
+            // при выборе вида из общего пула фильтр по `PreyKind`.
+            let johnny_any = m.species == Species::Vindicator && *kind == PreyKind::Any;
+            if johnny_any && !m.vindicator_johnny {
+                return false;
+            }
             tg.target_mob =
                 c.s.prey
                     .iter()
-                    .filter(|p| p.kind == *kind)
+                    .filter(|p| *kind == PreyKind::Any || p.kind == *kind)
+                    .filter(|p| !johnny_any || p.uuid != m.uuid)
                     .filter(|p| !piglin_player || (!p.gold && !m.is_baby()))
                     .filter(|p| !cube_y || (p.pos[1] - m.pos[1]).abs() <= 4.0)
                     .filter(|p| combat_ok(m, c, p, range, *see))
@@ -4832,6 +4839,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     of_kind(2, PreyKind::Player, true, false, 60),
                     of_kind(3, PreyKind::Villager, true, false, 60),
                     of_kind(3, PreyKind::IronGolem, true, false, 60),
+                    of_kind(4, PreyKind::Any, true, false, 60),
                 ]),
             );
         }
@@ -7218,6 +7226,7 @@ mod tests {
                 (2, PreyKind::Player, true, false, 60),
                 (3, PreyKind::Villager, true, false, 60),
                 (3, PreyKind::IronGolem, true, false, 60),
+                (4, PreyKind::Any, true, false, 60),
             ]
         );
         assert_eq!(

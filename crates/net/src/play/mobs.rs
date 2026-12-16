@@ -2667,6 +2667,37 @@ impl PlayPlan {
             } else {
                 Vec::new()
             };
+            // `VindicatorJohnnyAttackGoal`: любая живая цель.
+            let johnny_prey: Vec<mb::Prey> = if mobs.values().any(|e| {
+                e.mob.alive() && e.mob.species == Species::Vindicator && e.mob.vindicator_johnny
+            }) {
+                let mut list = prey.clone();
+                list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
+                    kind: crate::mobs::PreyKind::Villager,
+                    uuid,
+                    pos,
+                    swimming: false,
+                    gold: false,
+                    sprinting: false,
+                }));
+                list.extend(targets(|s| s == Species::IronGolem, false).into_iter().map(
+                    |mut p| {
+                        p.kind = crate::mobs::PreyKind::IronGolem;
+                        p
+                    },
+                ));
+                list.extend(mobs.values().filter(|e| e.mob.alive()).map(|e| mb::Prey {
+                    kind: crate::mobs::PreyKind::Other,
+                    uuid: e.mob.uuid,
+                    pos: e.mob.pos,
+                    swimming: false,
+                    gold: false,
+                    sprinting: false,
+                }));
+                list
+            } else {
+                Vec::new()
+            };
             let resolve_prey = |attacker: u128| -> Option<mb::Prey> {
                 if let Some(p) = watchers.iter().find(|p| p.uuid == attacker) {
                     return Some(*p);
@@ -3355,10 +3386,15 @@ impl PlayPlan {
                                         | Species::ZombieVillager
                                 ) {
                                     &zombie_prey[..]
+                                } else if species == Species::Vindicator {
+                                    if e.mob.vindicator_johnny {
+                                        &johnny_prey[..]
+                                    } else {
+                                        &hostile_prey[..]
+                                    }
                                 } else if matches!(
                                     species,
                                     Species::Pillager
-                                        | Species::Vindicator
                                         | Species::Evoker
                                         | Species::Illusioner
                                         | Species::Ravager
@@ -6784,6 +6820,14 @@ impl PlayPlan {
         if let Some(name) = nbt.get("CustomName") {
             m.custom_name = Some(custom_name_text(name));
         }
+        if m.species == Species::Vindicator {
+            if let Some(Tag::Byte(johnny)) = nbt.get("Johnny") {
+                m.vindicator_johnny = *johnny != 0;
+            }
+            if m.custom_name.as_deref() == Some("Johnny") {
+                m.vindicator_johnny = true;
+            }
+        }
         if let Some(Tag::Byte(baby)) = nbt.get("IsBaby") {
             m.age = if *baby != 0 { mb::BABY_AGE } else { 0 };
         }
@@ -9371,6 +9415,9 @@ impl PlayPlan {
                 let json = extra.custom_name.as_deref()?;
                 let text = tag_name(json)?;
                 m.custom_name = Some(text);
+                if m.species == Species::Vindicator && m.custom_name.as_deref() == Some("Johnny") {
+                    m.vindicator_johnny = true;
+                }
                 m.persistent = true;
                 Act::Name(m.pos)
             } else if m.species == Species::Creeper
@@ -12034,6 +12081,9 @@ pub(super) fn mob_to_nbt_with_blocks(
         if let Some(raid_id) = m.raider_raid_id {
             c.insert("RaidId".into(), Tag::Int(raid_id));
         }
+        if m.species == Species::Vindicator && m.vindicator_johnny {
+            c.insert("Johnny".into(), Tag::Byte(1));
+        }
     }
     // `SpellcasterIllager.addAdditionalSaveData`: `SpellTicks`.
     if matches!(m.species, Species::Evoker | Species::Illusioner) {
@@ -13005,6 +13055,14 @@ pub(super) fn mob_from_nbt_with_blocks(
     }
     if let Some(Tag::String(n)) = c.get("CustomName") {
         m.custom_name = Some(n.clone());
+        if m.species == Species::Vindicator && n == "Johnny" {
+            m.vindicator_johnny = true;
+        }
+    }
+    if m.species == Species::Vindicator
+        && let Some(Tag::Byte(johnny)) = c.get("Johnny")
+    {
+        m.vindicator_johnny = *johnny != 0;
     }
     if let Some(Tag::List(list)) = c.get("active_effects") {
         for tag in list {
@@ -13967,6 +14025,11 @@ impl PlayPlan {
                         Some("name") => {
                             let name = f[3..].join(" ");
                             m.custom_name = (!name.is_empty()).then_some(name);
+                            if m.species == Species::Vindicator
+                                && m.custom_name.as_deref() == Some("Johnny")
+                            {
+                                m.vindicator_johnny = true;
+                            }
                         }
                         Some("tamed") => {
                             m.tamed = f.get(3) == Some(&"1");
