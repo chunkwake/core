@@ -165,6 +165,10 @@ pub enum Out {
     EvokerFang { pos: [f64; 3], warmup: u16 },
     /// `Evoker.EvokerWololoSpellGoal`: синяя овца становится красной.
     EvokerWololo { target: u128 },
+    /// `Illusioner.IllusionerMirrorSpellGoal`: невидимость на 1200 тиков.
+    IllusionerMirror,
+    /// `Illusioner.IllusionerBlindnessSpellGoal`: слепота 400 тиков на цель.
+    IllusionerBlindness { target: u128 },
     /// `Witch.performRangedAttack`: splash-зелье в цель.
     WitchThrow { target: u128, potion: &'static str },
     /// `Ravager.post_tick`: `StunTick` истёк — звук рёва и `RoarTick = 20`.
@@ -325,6 +329,8 @@ pub enum AvoidKind {
     Cat,
     /// `Creeper.registerGoals`: `AvoidEntityGoal<Ocelot>`.
     Ocelot,
+    /// `Evoker`/`Illusioner`: `AvoidEntityGoal<Creaking>`.
+    Creaking,
 }
 
 /// Цель и её состояние.
@@ -332,6 +338,9 @@ pub enum AvoidKind {
 pub enum Goal {
     /// `FloatGoal`.
     Float,
+    /// `SpellcasterIllager.SpellcasterCastingSpellGoal`: пока идёт каст, стоит
+    /// и смотрит на цель (`MOVE | LOOK`).
+    Spellcast,
     /// `PanicGoal`.
     Panic { speed: f64, to: [f64; 3] },
     /// `BreedGoal`.
@@ -630,6 +639,8 @@ impl Melee {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RangedBow {
     pub speed: f64,
+    /// `attackIntervalMin`; `None` — ванильный `bow_interval(difficulty)`.
+    pub fixed_interval: Option<i32>,
     pub attack_time: i32,
     pub see_time: i32,
     pub strafing_time: i32,
@@ -641,11 +652,20 @@ impl RangedBow {
     pub fn new(speed: f64) -> Self {
         Self {
             speed,
+            fixed_interval: None,
             attack_time: -1,
             see_time: 0,
             strafing_time: -1,
             clockwise: false,
             backwards: false,
+        }
+    }
+
+    /// `RangedBowAttackGoal(mob, speed, attackIntervalMin, attackRadius)`.
+    pub fn with_interval(speed: f64, interval: i32) -> Self {
+        Self {
+            fixed_interval: Some(interval),
+            ..Self::new(speed)
         }
     }
 }
@@ -738,6 +758,7 @@ impl Goal {
     pub fn flags(&self) -> u8 {
         match self {
             Goal::Float => JUMP,
+            Goal::Spellcast => MOVE | LOOK,
             Goal::Panic { .. } | Goal::Stroll { .. } => MOVE,
             Goal::Breed { .. } | Goal::Tempt { .. } | Goal::Melee(_) => MOVE | LOOK,
             Goal::FollowParent { .. } => 0,
@@ -818,6 +839,7 @@ impl Goal {
                 | Goal::CubeFloat
                 | Goal::CubeAttack { .. }
                 | Goal::BreakDoor(_)
+                | Goal::Spellcast
         )
     }
 }
@@ -1454,6 +1476,7 @@ fn allay_target(m: &Mob, c: &Ctx) -> Option<[f64; 3]> {
 fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
     match g {
         Goal::Float => deep_water(m, c.w),
+        Goal::Spellcast => m.spell_cast > 0,
         Goal::Panic { to, .. } => {
             if !should_panic(m) {
                 return false;
@@ -1941,6 +1964,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 AvoidKind::PolarBear => Species::PolarBear,
                 AvoidKind::Cat => Species::Cat,
                 AvoidKind::Ocelot => Species::Ocelot,
+                AvoidKind::Creaking => Species::Creaking,
             };
             let range = *range;
             let Some(k) =
@@ -2109,9 +2133,17 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             }
             let range = m.species.follow_range();
             let eye = m.eye();
+            let illager_player_goal =
+                matches!(m.species, Species::Evoker | Species::Illusioner) && *see;
+            let illager_prey_goal =
+                matches!(m.species, Species::Evoker | Species::Illusioner) && !*see;
             tg.target_mob =
                 c.s.prey
                     .iter()
+                    // `Illusioner`: игрок — с проверкой видимости (`mustSee`),
+                    // житель и железный голем — без неё.
+                    .filter(|p| !illager_player_goal || c.player(p.uuid).is_some())
+                    .filter(|p| !illager_prey_goal || c.player(p.uuid).is_none())
                     .filter(|p| combat_ok(m, c, p, range, *see))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
@@ -2378,6 +2410,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
 
 fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
     match g {
+        Goal::Spellcast => m.spell_cast > 0,
         Goal::Panic { .. } | Goal::Stroll { .. } => !m.nav.is_done(),
         // `LlamaFollowCaravanGoal.canContinueToUse`: голова жива, цепочка
         // заканчивается поводком; дальше 26 блоков лама ускоряется.
@@ -2648,6 +2681,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
 
 fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
     match g {
+        Goal::Spellcast => m.nav.stop(),
         Goal::Panic { speed, to } => {
             let (speed, to) = (*speed, *to);
             move_to(m, c, to, 1, speed);
@@ -3232,6 +3266,7 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::RaidCelebration => m.raider_celebrating = false,
         Goal::Float
+        | Goal::Spellcast
         | Goal::Panic { .. }
         | Goal::LookAround { .. }
         | Goal::AvoidPlayer { .. }
@@ -3252,6 +3287,11 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
 
 fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
     match g {
+        Goal::Spellcast => {
+            if let Some(p) = m.target.and_then(|t| c.prey(t).or_else(|| c.player(t))) {
+                m.look_ctl.set(p.eye(), 30.0, 30.0);
+            }
+        }
         Goal::Float => {
             if c.next_float() < 0.8 {
                 m.jump = true;
@@ -3960,7 +4000,9 @@ fn bow_tick(g: &mut RangedBow, m: &mut Mob, c: &mut Ctx) {
                 target: p.uuid,
                 power: bow_power(ticks),
             });
-            g.attack_time = bow_interval(c.s.difficulty);
+            g.attack_time = g
+                .fixed_interval
+                .unwrap_or_else(|| bow_interval(c.s.difficulty));
         }
     } else {
         g.attack_time -= 1;
@@ -4148,6 +4190,7 @@ fn patrol_tick(speed: f64, leader_speed: f64, cooldown_until: &mut u32, m: &mut 
             .iter()
             .filter(|k| {
                 k.id != me
+                    && k.species.is_raider()
                     && (k.pos[0] - m.pos[0]).abs() <= reach
                     && (k.pos[2] - m.pos[2]).abs() <= reach
                     && k.pos[1] <= m.pos[1] + h + 16.0
@@ -4518,12 +4561,35 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(
                     vec![
+                        (0, Goal::Float),
                         (1, Goal::ObtainBanner { item: None }),
+                        (1, Goal::Spellcast),
+                        (
+                            2,
+                            Goal::AvoidPlayer {
+                                walk: 0.6,
+                                sprint: 1.0,
+                                range: 8.0,
+                                from: [0.0; 3],
+                                to: [0.0; 3],
+                            },
+                        ),
                         (
                             3,
                             Goal::RaidPathfind {
                                 speed: 1.0,
                                 next_recruit: 0,
+                            },
+                        ),
+                        (
+                            3,
+                            Goal::AvoidKin {
+                                walk: 0.6,
+                                sprint: 1.0,
+                                range: 8.0,
+                                kind: AvoidKind::Creaking,
+                                from: [0.0; 3],
+                                to: [0.0; 3],
                             },
                         ),
                         (4, patrol()),
@@ -4544,7 +4610,99 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     .into_iter()
                     .collect(),
                 ),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    (
+                        2,
+                        Goal::NearestPrey {
+                            interval: reduced(10),
+                            see: true,
+                            tg: TargetState {
+                                unseen_memory: 300,
+                                ..TargetState::default()
+                            },
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::NearestPrey {
+                            interval: reduced(10),
+                            see: false,
+                            tg: TargetState::default(),
+                        },
+                    ),
+                ]),
+            );
+        }
+        // `Illusioner.registerGoals`: лук, зеркало и слепота, боится крикинга.
+        Species::Illusioner => {
+            return (
+                Selector::new(vec![
+                    (0, Goal::Float),
+                    (1, Goal::ObtainBanner { item: None }),
+                    (1, Goal::Spellcast),
+                    (
+                        3,
+                        Goal::RaidPathfind {
+                            speed: 1.0,
+                            next_recruit: 0,
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::AvoidKin {
+                            walk: 1.0,
+                            sprint: 1.2,
+                            range: 8.0,
+                            kind: AvoidKind::Creaking,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
+                    (4, patrol()),
+                    (
+                        4,
+                        Goal::RaidMoveVillage {
+                            speed: 1.05,
+                            poi: None,
+                            visited: Vec::new(),
+                            stuck: false,
+                        },
+                    ),
+                    (5, Goal::RaidCelebration),
+                    (
+                        6,
+                        Goal::RangedBow(Box::new(RangedBow::with_interval(0.5, 20))),
+                    ),
+                    stroll_at(8, 0.6),
+                    look(9, 3.0),
+                    around(10),
+                ]),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    (
+                        2,
+                        Goal::NearestPrey {
+                            interval: reduced(10),
+                            see: true,
+                            tg: TargetState {
+                                unseen_memory: 300,
+                                ..TargetState::default()
+                            },
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::NearestPrey {
+                            interval: reduced(10),
+                            see: false,
+                            tg: TargetState {
+                                unseen_memory: 300,
+                                ..TargetState::default()
+                            },
+                        },
+                    ),
+                ]),
             );
         }
         // `Vindicator`: ближний бой; топор без отдельной логики.
@@ -6477,7 +6635,9 @@ mod tests {
                                 AvoidKind::PolarBear => "avoid_polar_bear",
                                 AvoidKind::Cat => "avoid_cat",
                                 AvoidKind::Ocelot => "avoid_ocelot",
+                                AvoidKind::Creaking => "avoid_creaking",
                             },
+                            Goal::Spellcast => "spellcast",
                             Goal::NearestPrey { .. } => "nearest_prey",
                             Goal::DefendTrusted { .. } => "defend_trusted",
                             Goal::TraderDefend { .. } => "trader_defend",
@@ -6809,6 +6969,90 @@ mod tests {
                 (2, "cube_attack")
             ]
         );
+    }
+
+    /// Иллюзионист и эвокер: лук, каст, избегание крикинга и цели на игрока,
+    /// жителей и железного голема.
+    #[test]
+    fn spellcaster_illager_goals_match_vanilla() {
+        let (goals, targets) = for_species(Species::Illusioner);
+        assert!(
+            goals
+                .goals
+                .iter()
+                .any(|g| { g.priority == 1 && g.goal == Goal::Spellcast })
+        );
+        assert!(goals.goals.iter().any(|g| {
+            g.priority == 3
+                && matches!(
+                    &g.goal,
+                    Goal::AvoidKin {
+                        kind: AvoidKind::Creaking,
+                        ..
+                    }
+                )
+        }));
+        assert!(goals.goals.iter().any(|g| {
+            g.priority == 6
+                && matches!(
+                    &g.goal,
+                    Goal::RangedBow(b)
+                        if b.speed == 0.5 && b.fixed_interval == Some(20)
+                )
+        }));
+        let prey: Vec<_> = targets
+            .goals
+            .iter()
+            .filter_map(|g| match &g.goal {
+                Goal::NearestPrey { see, tg, .. } => Some((g.priority, *see, tg.unseen_memory)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prey, vec![(2, true, 300), (3, false, 300)]);
+
+        let (evoker, evoker_targets) = for_species(Species::Evoker);
+        assert!(
+            evoker
+                .goals
+                .iter()
+                .any(|g| { g.priority == 0 && matches!(&g.goal, Goal::Float) })
+        );
+        assert!(
+            evoker
+                .goals
+                .iter()
+                .any(|g| { g.priority == 1 && matches!(&g.goal, Goal::Spellcast) })
+        );
+        assert!(
+            evoker
+                .goals
+                .iter()
+                .any(|g| { g.priority == 2 && matches!(&g.goal, Goal::AvoidPlayer { .. }) })
+        );
+        assert!(evoker.goals.iter().any(|g| {
+            g.priority == 3
+                && matches!(
+                    &g.goal,
+                    Goal::AvoidKin {
+                        kind: AvoidKind::Creaking,
+                        ..
+                    }
+                )
+        }));
+        assert!(evoker_targets.goals.iter().any(|g| {
+            g.priority == 2
+                && matches!(
+                    &g.goal,
+                    Goal::NearestPrey {
+                        see: true,
+                        tg: TargetState {
+                            unseen_memory: 300,
+                            ..
+                        },
+                        ..
+                    }
+                )
+        }));
     }
 
     #[test]
@@ -8519,6 +8763,7 @@ mod tests {
             Species::Pillager,
             Species::Vindicator,
             Species::Evoker,
+            Species::Illusioner,
             Species::Witch,
             Species::Ravager,
         ] {

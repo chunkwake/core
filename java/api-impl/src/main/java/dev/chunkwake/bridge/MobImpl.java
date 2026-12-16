@@ -82,7 +82,7 @@ final class MobImpl {
     private static final String[] SPECIES = {
         "cow", "pig", "sheep", "chicken", "zombie", "creeper", "skeleton",
         "spider", "slime", "drowned", "piglin", "wolf", "cod", "iron_golem",
-        "phantom", "pillager", "vindicator", "evoker", "vex", "witch",
+        "phantom", "pillager", "vindicator", "evoker", "illusioner", "vex", "witch",
         "ravager", "wither", "snow_golem", "copper_golem", "ender_dragon",
         "parrot", "warden", "cat", "bat", "salmon", "glow_squid",
         "bee", "squid", "dolphin", "tropical_fish", "pufferfish",

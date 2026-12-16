@@ -196,9 +196,13 @@ fn other_villager_on_door(
 fn villager_hostile_range(species: crate::mobs::Species) -> Option<f64> {
     use crate::mobs::Species;
     Some(match species {
-        Species::Zombie | Species::ZombieVillager | Species::Drowned | Species::Vex => 8.0,
-        Species::Vindicator => 10.0,
-        Species::Evoker | Species::Ravager => 12.0,
+        Species::Zombie
+        | Species::ZombieVillager
+        | Species::Drowned
+        | Species::Husk
+        | Species::Vex => 8.0,
+        Species::Vindicator | Species::Zoglin => 10.0,
+        Species::Evoker | Species::Illusioner | Species::Ravager => 12.0,
         Species::Pillager => 15.0,
         _ => return None,
     })
@@ -571,6 +575,7 @@ fn trader_avoids(species: crate::mobs::Species) -> bool {
             | Species::Pillager
             | Species::Vindicator
             | Species::Evoker
+            | Species::Illusioner
             | Species::Ravager
             | Species::Vex
     )
@@ -10937,7 +10942,10 @@ mod tests {
         assert_eq!(villager_hostile_range(Species::Vex), Some(8.0));
         assert_eq!(villager_hostile_range(Species::Vindicator), Some(10.0));
         assert_eq!(villager_hostile_range(Species::Evoker), Some(12.0));
+        assert_eq!(villager_hostile_range(Species::Illusioner), Some(12.0));
         assert_eq!(villager_hostile_range(Species::Ravager), Some(12.0));
+        assert_eq!(villager_hostile_range(Species::Husk), Some(8.0));
+        assert_eq!(villager_hostile_range(Species::Zoglin), Some(10.0));
         assert_eq!(villager_hostile_range(Species::Pillager), Some(15.0));
         // Не из таблицы — не угроза (крипер и скелет жителей не пугают).
         assert_eq!(villager_hostile_range(Species::Creeper), None);

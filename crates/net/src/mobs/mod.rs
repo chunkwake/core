@@ -1280,6 +1280,7 @@ pub enum Species {
     Pillager,
     Vindicator,
     Evoker,
+    Illusioner,
     Vex,
     Witch,
     Ravager,
@@ -1416,7 +1417,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 83] = [
+const BUILTIN: [SpeciesInfo; 84] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1677,6 +1678,21 @@ const BUILTIN: [SpeciesInfo; 83] = [
             "minecraft:evoker",
             "minecraft:entity.evoker",
             "minecraft:entities/evoker",
+        )
+    },
+    // `Illusioner`: 32 HP, скорость 0.5, follow_range 18, лук и заклинания.
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.6, 1.95),
+        eye_height: 1.6575,
+        max_health: 32.0,
+        speed: 0.5,
+        follow_range: 18.0,
+        attack_damage: 2.0,
+        ..base(
+            "minecraft:illusioner",
+            "minecraft:entity.illusioner",
+            "minecraft:entities/illusioner",
         )
     },
     SpeciesInfo {
@@ -2693,7 +2709,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 83] = [
+    pub const ALL: [Species; 84] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -2713,6 +2729,7 @@ impl Species {
         Species::Pillager,
         Species::Vindicator,
         Species::Evoker,
+        Species::Illusioner,
         Species::Vex,
         Species::Witch,
         Species::Ravager,
@@ -2792,6 +2809,7 @@ impl Species {
             Species::Pillager
                 | Species::Vindicator
                 | Species::Evoker
+                | Species::Illusioner
                 | Species::Witch
                 | Species::Ravager
         )
@@ -3541,16 +3559,23 @@ pub struct Mob {
     pub sonic_charge: u32,
     /// `Warden`: цель, по которой заряжен sonic boom.
     pub sonic_target: Option<u128>,
-    /// `Evoker`: оставшиеся тики каста (100 — призыв vexes).
+    /// `SpellcasterIllager`: оставшиеся тики каста (Evoker/Illusioner).
     pub spell_cast: u32,
     /// `Evoker`: кулдаун призыва vexes (340 тиков).
     pub spell_cooldown: u32,
-    /// `Evoker`: текущее заклинание (1 — vexes, 2 — fangs, 3 — wololo).
+    /// `SpellcasterIllager`: текущее заклинание (Evoker: 1 vexes, 2 fangs,
+    /// 3 wololo; Illusioner: 4 зеркало, 5 слепота).
     pub evoker_spell: u8,
     /// `Evoker`: кулдаун атаки клыками (60 тиков).
     pub evoker_fang_cooldown: u32,
     /// `Evoker`: кулдаун wololo (140 тиков).
     pub evoker_wololo_cooldown: u32,
+    /// `Illusioner`: кулдаун зеркала (340 тиков).
+    pub illusioner_mirror_cooldown: u32,
+    /// `Illusioner`: кулдаун слепоты (180 тиков).
+    pub illusioner_blindness_cooldown: u32,
+    /// `Illusioner.BlindnessSpellGoal.lastTargetId`: цель последней слепоты.
+    pub illusioner_blind_target: Option<u128>,
     /// `Ravager.AttackTick`/`StunTick`/`RoarTick` (NBT и анимации).
     pub ravager_attack_tick: i32,
     pub ravager_stun_tick: i32,
@@ -3924,6 +3949,9 @@ impl Mob {
             evoker_spell: 0,
             evoker_fang_cooldown: 0,
             evoker_wololo_cooldown: 0,
+            illusioner_mirror_cooldown: 0,
+            illusioner_blindness_cooldown: 0,
+            illusioner_blind_target: None,
             ravager_attack_tick: 0,
             ravager_stun_tick: 0,
             ravager_roar_tick: 0,
@@ -4374,6 +4402,10 @@ impl Mob {
             return chicken_sound_name(self.chicken_sound_variant, self.is_baby(), kind);
         }
         // `Panda.getAmbientSound`: у aggressive/worried свои ambient-звуки.
+        // `Illusioner.getCelebrateSound`: праздник звучит как ambient.
+        if self.species == Species::Illusioner && kind == "celebrate" {
+            return "minecraft:entity.illusioner.ambient".to_owned();
+        }
         if self.species == Species::Panda && kind == "ambient" {
             return match self.panda_main_gene {
                 PANDA_AGGRESSIVE => "minecraft:entity.panda.aggressive_ambient".to_owned(),
@@ -5433,7 +5465,7 @@ pub fn ravager_roar_hits(
 pub fn ravager_is_illager(species: Species) -> bool {
     matches!(
         species,
-        Species::Vindicator | Species::Pillager | Species::Evoker
+        Species::Vindicator | Species::Pillager | Species::Evoker | Species::Illusioner
     )
 }
 
@@ -8559,6 +8591,7 @@ mod tests {
             Species::Pillager,
             Species::Vindicator,
             Species::Evoker,
+            Species::Illusioner,
             Species::Witch,
             Species::Ravager,
         ] {
@@ -8575,6 +8608,28 @@ mod tests {
         assert_eq!(Species::Warden.max_health(), 500.0);
         assert_eq!(Species::Warden.size(), (0.9, 2.9));
         assert_eq!(Species::Warden.attack_damage(), 30.0);
+    }
+
+    #[test]
+    fn illusioner_species_matches_vanilla() {
+        assert_eq!(
+            Species::from_name("minecraft:illusioner"),
+            Some(Species::Illusioner)
+        );
+        assert_eq!(Species::Illusioner.name(), "minecraft:illusioner");
+        assert_eq!(Species::Illusioner.category(), Category::Monster);
+        assert_eq!(Species::Illusioner.max_health(), 32.0);
+        assert_eq!(Species::Illusioner.speed(), 0.5);
+        assert_eq!(Species::Illusioner.follow_range(), 18.0);
+        assert_eq!(Species::Illusioner.size(), (0.6, 1.95));
+        assert_eq!(Species::Illusioner.eye_height(), 1.6575);
+        assert_eq!(Species::Illusioner.loot(), "minecraft:entities/illusioner");
+        assert!(Species::Illusioner.is_raider());
+        assert!(ravager_is_illager(Species::Illusioner));
+        let mut m = Mob::new(Species::Illusioner, [0.5, 64.0, 0.5], 1);
+        assert_eq!(m.sound("celebrate"), "minecraft:entity.illusioner.ambient");
+        m.raider_celebrating = true;
+        assert!(m.raider_celebrating);
     }
 
     #[test]

@@ -1,19 +1,18 @@
 # Мобы
 
-Состояние на 10.12.2026. Источник — `crates/net/src/mobs`, `crates/net/src/play/mobs.rs`,
+Состояние на 16.12.2026. Источник — `crates/net/src/mobs`, `crates/net/src/play/mobs.rs`,
 `crates/net/src/play/villagers.rs` и [фич-матрица](feature-matrix.md). Это не
 описание ванили по вики: ниже только то, что есть в коде.
 
 ## Кратко
 
-- В `Species::ALL` **83 вида**; для каждого есть запись атрибутов в `BUILTIN`.
+- В `Species::ALL` **84 вида**; для каждого есть запись атрибутов в `BUILTIN`.
 - Базовые животные (корова, свинья, овца, курица) и боссы (дракон, визер) —
   готовы.
 - Враждебные и мирные/нейтральные семейства — **частично**: базовое поведение
   играется, отдельные виды, варианты и цели ещё не доведены.
 - Жители и странствующий торговец — отдельная подсистема в
   `play/villagers.rs`, их нет в `Species::ALL`.
-- `Illusioner` в `Species::ALL` отсутствует.
 - Общие системы — спавн, исчезновение, pathfinding, экипировка, размножение,
   NBT и плагинный API — работают для видов, у которых есть поведение; у
   отдельных записей вроде `Giant` есть только данные и спавн.
@@ -35,7 +34,7 @@
 |---|---|---|
 | Базовые животные | `Cow`, `Pig`, `Sheep`, `Chicken` | готово |
 | Боссы | `EnderDragon`, `Wither` | готово |
-| Враждебные и нейтральные | `Zombie`, `ZombieVillager`, `Creeper`, `Skeleton`, `Spider`, `Slime`, `Drowned`, `Piglin`, `Phantom`, `Pillager`, `Vindicator`, `Evoker`, `Vex`, `Witch`, `Ravager`, `Warden`, `Blaze`, `WitherSkeleton`, `MagmaCube`, `Guardian`, `ZombifiedPiglin`, `Enderman`, `Ghast`, `Shulker`, `Husk`, `Stray`, `CaveSpider`, `Silverfish`, `Endermite`, `ElderGuardian`, `Hoglin`, `Zoglin`, `PiglinBrute`, `Bogged`, `Breeze`, `Creaking`, `Giant`, `ZombieHorse`, `Parched` | частично |
+| Враждебные и нейтральные | `Zombie`, `ZombieVillager`, `Creeper`, `Skeleton`, `Spider`, `Slime`, `Drowned`, `Piglin`, `Phantom`, `Pillager`, `Vindicator`, `Evoker`, `Illusioner`, `Vex`, `Witch`, `Ravager`, `Warden`, `Blaze`, `WitherSkeleton`, `MagmaCube`, `Guardian`, `ZombifiedPiglin`, `Enderman`, `Ghast`, `Shulker`, `Husk`, `Stray`, `CaveSpider`, `Silverfish`, `Endermite`, `ElderGuardian`, `Hoglin`, `Zoglin`, `PiglinBrute`, `Bogged`, `Breeze`, `Creaking`, `Giant`, `ZombieHorse`, `Parched` | частично |
 | Мирные, нейтральные и водные | `Wolf`, `Cod`, `IronGolem`, `SnowGolem`, `CopperGolem`, `Parrot`, `Cat`, `Bat`, `Salmon`, `GlowSquid`, `Bee`, `Squid`, `Dolphin`, `TropicalFish`, `Pufferfish`, `Axolotl`, `Donkey`, `Mooshroom`, `Rabbit`, `PolarBear`, `Armadillo`, `Ocelot`, `Fox`, `Goat`, `Panda`, `Frog`, `Sniffer`, `Strider`, `Turtle`, `Allay`, `Tadpole`, `Camel`, `Horse`, `Mule`, `SkeletonHorse`, `Llama`, `TraderLlama` | частично |
 | Неживое | `EndCrystal` | сущность, не моб |
 | Отдельно | `Villager`, `WanderingTrader` | частично, вне `Species::ALL` |
@@ -75,6 +74,10 @@
 - `Drowned`, husk, stray, bogged, parched: варианты, экипировка, эффекты.
 - Пиглины, хоглины, зоглины и зомби-пиглины: поведение Нижнего мира.
 - Разбойники, ведьма, опустошитель, векс и фантом: рейды и бой.
+- Иллюзионист: лук, зеркало (невидимость 1200 тиков), слепота на Hard,
+  избегание крикинга, `DATA_SPELL_CASTING_ID` (17) и `SpellTicks`; у эвокера
+  и иллюзиониста цели — игрок, житель и железный голем, у обоих избегание
+  крикинга; эффекты мобов синхронизируются клиентам.
 - Страж, древний страж, шалкер, гаст, всполох, магмовый куб.
 - Хранитель: скалк, тьма и sonic boom.
 - Breeze, creaking, bogged и parched: новые виды 26.3.
@@ -109,7 +112,6 @@
 
 ## Известные пробелы
 
-- **Illusioner** отсутствует в `Species::ALL`.
 - **Giant** есть в реестре, но отдельного полноценного AI у него нет.
 - Враждебные мобы в целом — частично: не все виды и варианты доведены до
   ванильного поведения.
@@ -132,7 +134,7 @@
 - `villager_probe`, `villager_schedule_probe`, `villager_breed_probe`,
   `villager_golem_probe`
 - `raid_groups_probe`, `raid_captain_probe`, `vex_raid_mounts_probe`,
-  `raider_behavior_probe`, `raider_raid_goals_probe`
+  `raider_behavior_probe`, `raider_raid_goals_probe`, `illusioner_probe`
 - `fox_probe`, `fox_sleep_probe`, `fox_avoid_probe`, `fox_berries_probe`,
   `fox_item_probe`
 - `cat_collar_probe`, `pet_variants_probe`, `farm_variants_probe`, `mob_sounds_probe`, `cat_behavior_probe`, `cat_blocks_probe`, `cat_gift_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,

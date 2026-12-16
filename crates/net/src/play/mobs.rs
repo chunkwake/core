@@ -167,6 +167,8 @@ pub(super) struct MobEntry {
     pub mob: Mob,
     /// Последние `DATA_EFFECT_PARTICLES`/`DATA_EFFECT_AMBIENCE_ID`.
     effect_meta: (Vec<i32>, bool),
+    /// Разосланные активные эффекты `(id, amplifier, flags)`.
+    sent_effects: Vec<(i32, u8, u8)>,
     /// Последняя разосланная позиция (квантованная) и повороты.
     sent: [i64; 3],
     sent_rot: (f32, f32, f32),
@@ -248,6 +250,8 @@ struct MobMeta {
     iron_golem_created: bool,
     /// `Raider.IS_CELEBRATING` (16, BOOLEAN).
     raider_celebrating: bool,
+    /// `SpellcasterIllager.DATA_SPELL_CASTING_ID` (17, BYTE): id заклинания.
+    spell_casting: u8,
     /// `Witch.DATA_USING_ITEM` (17 после флага Raider — пьёт зелье).
     witch_using_item: bool,
     /// `Skeleton.DATA_STRAY_CONVERSION_ID` (16): идёт превращение в зимогора.
@@ -360,6 +364,7 @@ impl Default for MobMeta {
             snow_pumpkin: true,
             iron_golem_created: false,
             raider_celebrating: false,
+            spell_casting: 0,
             witch_using_item: false,
             stray_converting: false,
             drowned_converting: false,
@@ -446,6 +451,13 @@ impl MobMeta {
             snow_pumpkin: m.has_pumpkin,
             iron_golem_created: m.player_created,
             raider_celebrating: m.raider_celebrating,
+            spell_casting: if matches!(m.species, Species::Evoker | Species::Illusioner)
+                && m.spell_cast > 0
+            {
+                m.evoker_spell
+            } else {
+                0
+            },
             witch_using_item: m.witch_drink_time > 0,
             stray_converting: m.husk_conversion_time >= 0,
             drowned_converting: m.husk_conversion_time >= 0,
@@ -513,6 +525,12 @@ impl MobMeta {
             && old.is_none_or(|m| m.raider_celebrating != self.raider_celebrating)
         {
             out.push((16, Meta::Bool(self.raider_celebrating)));
+        }
+        // `SpellcasterIllager.DATA_SPELL_CASTING_ID`: 17 сразу после флага Raider.
+        if matches!(species, Species::Evoker | Species::Illusioner)
+            && old.is_none_or(|m| m.spell_casting != self.spell_casting)
+        {
+            out.push((17, Meta::Byte(self.spell_casting)));
         }
         match species {
             // `MushroomCow.DATA_TYPE` после `AgeableMob` (16): 17.
@@ -883,6 +901,11 @@ impl MobMeta {
 
 impl MobEntry {
     fn new(mob: Mob) -> Self {
+        let sent_effects = mob
+            .effects
+            .iter()
+            .map(|fx| (fx.id, fx.amplifier, fx.flags()))
+            .collect();
         Self {
             meta: MobMeta::of(&mob),
             sent: play::quantize(mob.pos),
@@ -900,6 +923,7 @@ impl MobEntry {
             fall: 0.0,
             aggressive: false,
             effect_meta: (Vec::new(), false),
+            sent_effects,
             tags: Vec::new(),
             pdc: None,
         }
@@ -1404,6 +1428,17 @@ impl PlayPlan {
         if !meta.is_empty() {
             out.push(play::entity_meta(self.ids.set_entity_data, id, &meta));
         }
+        // `ClientboundUpdateMobEffectPacket` для активных эффектов моба.
+        for fx in &m.effects {
+            out.push(chunkwake_protocol::inventory::update_mob_effect(
+                self.ids.update_mob_effect,
+                id,
+                fx.id,
+                fx.amplifier as i32,
+                fx.duration,
+                fx.flags(),
+            ));
+        }
         // `DATA_EFFECT_PARTICLES`/`DATA_EFFECT_AMBIENCE_ID`: клиент рисует
         // частицы эффектов сам по метаданным.
         let (colors, ambient) = self.effect_particles(&m.effects);
@@ -1459,6 +1494,8 @@ impl PlayPlan {
         match m.species {
             // `Pillager.populateDefaultEquipmentSlots`: арбалет.
             Species::Pillager => gear.push((0, "minecraft:crossbow")),
+            // `Illusioner.finalizeSpawn`: лук в главной руке.
+            Species::Illusioner => gear.push((0, "minecraft:bow")),
             // `Piglin.finalizeSpawn`/`populateDefaultEquipmentSlots`: взрослому
             // арбалет (½) или золотое копьё (1/10 остального) / меч, и каждая
             // золотая броня с шансом 0.1.
@@ -2313,6 +2350,10 @@ impl PlayPlan {
                 } else if species.is_raider() && !raiders.contains(&e.mob.uuid) {
                     patrollers.push(e.mob.kin(id));
                 }
+                if species == Species::Creaking {
+                    // `AvoidEntityGoal<Creaking>` у эвокера и иллюзиониста.
+                    patrollers.push(e.mob.kin(id));
+                }
                 match species {
                     Species::Vex => vex_positions.push(e.mob.pos),
                     Species::CopperGolem => copper_golems.push((e.mob.uuid, e.mob.pos, true)),
@@ -2453,6 +2494,7 @@ impl PlayPlan {
                                 | Species::Pillager
                                 | Species::Vindicator
                                 | Species::Evoker
+                                | Species::Illusioner
                         )
                     },
                     false,
@@ -2539,6 +2581,24 @@ impl PlayPlan {
             let brute_prey: Vec<mb::Prey> = if has_brute {
                 let mut list = prey.clone();
                 list.extend(targets(mb::piglin_brute_target, false));
+                list
+            } else {
+                Vec::new()
+            };
+            // `Evoker`/`Illusioner`: жители и железные големы — тоже цели
+            // (`NearestAttackableTargetGoal`), кроме игроков из `prey`.
+            let illager_prey: Vec<mb::Prey> = if mobs.values().any(|e| {
+                e.mob.alive() && matches!(e.mob.species, Species::Evoker | Species::Illusioner)
+            }) {
+                let mut list = prey.clone();
+                list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
+                    uuid,
+                    pos,
+                    swimming: false,
+                    gold: false,
+                    sprinting: false,
+                }));
+                list.extend(targets(|s| s == Species::IronGolem, false));
                 list
             } else {
                 Vec::new()
@@ -3230,6 +3290,8 @@ impl PlayPlan {
                                         | Species::ZombieVillager
                                 ) {
                                     &zombie_prey[..]
+                                } else if matches!(species, Species::Evoker | Species::Illusioner) {
+                                    &illager_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
@@ -3679,6 +3741,81 @@ impl PlayPlan {
                                         sounds.push((
                                             "minecraft:entity.evoker.prepare_wololo".to_owned(),
                                             eye,
+                                            1.0,
+                                            false,
+                                            crate::sounds::HOSTILE,
+                                        ));
+                                    }
+                                }
+                            }
+                            // `Illusioner`: зеркало (4) → невидимость 1200 тиков,
+                            // слепота (5) на сложной сложности; каст 20 тиков,
+                            // кулдауны 340/180, приоритет зеркала выше.
+                            if species == Species::Illusioner && e.mob.alive() {
+                                e.mob.illusioner_mirror_cooldown =
+                                    e.mob.illusioner_mirror_cooldown.saturating_sub(1);
+                                e.mob.illusioner_blindness_cooldown =
+                                    e.mob.illusioner_blindness_cooldown.saturating_sub(1);
+                                if e.mob.spell_cast > 0 {
+                                    e.mob.spell_cast -= 1;
+                                    if e.mob.spell_cast == 0 {
+                                        match e.mob.evoker_spell {
+                                            4 => e.mob.out.push(mb::goals::Out::IllusionerMirror),
+                                            5 => {
+                                                if let Some(t) = e.mob.target {
+                                                    e.mob.out.push(
+                                                        mb::goals::Out::IllusionerBlindness {
+                                                            target: t,
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        if e.mob.evoker_spell != 0 {
+                                            sounds.push((
+                                                "minecraft:entity.illusioner.cast_spell".to_owned(),
+                                                e.mob.eye(),
+                                                1.0,
+                                                false,
+                                                crate::sounds::HOSTILE,
+                                            ));
+                                        }
+                                        e.mob.evoker_spell = 0;
+                                    }
+                                } else if let Some(t) = e.mob.target {
+                                    let invisible = self
+                                        .survival
+                                        .effects
+                                        .get("minecraft:invisibility")
+                                        .is_some_and(|id| {
+                                            e.mob.effects.iter().any(|fx| fx.id == *id)
+                                        });
+                                    if !invisible && e.mob.illusioner_mirror_cooldown == 0 {
+                                        e.mob.evoker_spell = 4;
+                                        e.mob.spell_cast = 20;
+                                        e.mob.illusioner_mirror_cooldown = 340;
+                                        e.mob.nav.stop();
+                                        sounds.push((
+                                            "minecraft:entity.illusioner.prepare_mirror".to_owned(),
+                                            e.mob.eye(),
+                                            1.0,
+                                            false,
+                                            crate::sounds::HOSTILE,
+                                        ));
+                                    } else if difficulty == 3
+                                        && e.mob.illusioner_blindness_cooldown == 0
+                                        && e.mob.illusioner_blind_target != Some(t)
+                                    {
+                                        e.mob.evoker_spell = 5;
+                                        e.mob.spell_cast = 20;
+                                        e.mob.illusioner_blindness_cooldown = 180;
+                                        e.mob.illusioner_blind_target = Some(t);
+                                        e.mob.nav.stop();
+                                        sounds.push((
+                                            "minecraft:entity.illusioner.prepare_blindness"
+                                                .to_owned(),
+                                            e.mob.eye(),
                                             1.0,
                                             false,
                                             crate::sounds::HOSTILE,
@@ -4404,6 +4541,43 @@ impl PlayPlan {
                             }
                             if !e.mob.out.is_empty() {
                                 outs.extend(e.mob.out.drain(..).map(|o| (id, o)));
+                            }
+                            let current_effects: Vec<(i32, u8, u8)> = e
+                                .mob
+                                .effects
+                                .iter()
+                                .map(|fx| (fx.id, fx.amplifier, fx.flags()))
+                                .collect();
+                            if current_effects != e.sent_effects {
+                                for fx in &e.mob.effects {
+                                    let key = (fx.id, fx.amplifier, fx.flags());
+                                    if !e.sent_effects.contains(&key) {
+                                        packets.push((
+                                            id,
+                                            chunkwake_protocol::inventory::update_mob_effect(
+                                                self.ids.update_mob_effect,
+                                                id,
+                                                fx.id,
+                                                i32::from(fx.amplifier),
+                                                fx.duration,
+                                                fx.flags(),
+                                            ),
+                                        ));
+                                    }
+                                }
+                                for &(old_id, _, _) in &e.sent_effects {
+                                    if !e.mob.effects.iter().any(|fx| fx.id == old_id) {
+                                        packets.push((
+                                            id,
+                                            chunkwake_protocol::inventory::remove_mob_effect(
+                                                self.ids.remove_mob_effect,
+                                                id,
+                                                old_id,
+                                            ),
+                                        ));
+                                    }
+                                }
+                                e.sent_effects = current_effects;
                             }
                             let meta = MobMeta::of(&e.mob);
                             if meta != e.meta {
@@ -10951,6 +11125,8 @@ impl PlayPlan {
                 Out::Snowball { target } => self.mob_snowball(id, Uuid::from_u128(target)),
                 Out::EvokerFang { pos, warmup } => self.mob_evoker_fang(id, pos, warmup),
                 Out::EvokerWololo { target } => self.mob_evoker_wololo(target),
+                Out::IllusionerMirror => self.mob_illusioner_mirror(id),
+                Out::IllusionerBlindness { target } => self.mob_illusioner_blindness(target),
                 Out::WitchThrow { target, potion } => {
                     self.mob_witch_throw(id, Uuid::from_u128(target), potion);
                 }
@@ -11756,6 +11932,13 @@ pub(super) fn mob_to_nbt_with_blocks(
             c.insert("RaidId".into(), Tag::Int(raid_id));
         }
     }
+    // `SpellcasterIllager.addAdditionalSaveData`: `SpellTicks`.
+    if matches!(m.species, Species::Evoker | Species::Illusioner) {
+        c.insert(
+            "SpellTicks".into(),
+            Tag::Int(i32::try_from(m.spell_cast).unwrap_or(i32::MAX)),
+        );
+    }
     match m.species {
         Species::ZombieVillager => {
             c.insert("IsBaby".into(), Tag::Byte(i8::from(m.is_baby())));
@@ -12504,6 +12687,10 @@ pub(super) fn mob_from_nbt_with_blocks(
         m.raider_wave = int("Wave").unwrap_or(0);
         m.raider_can_join = byte("CanJoinRaid").is_some_and(|b| b != 0);
         m.raider_raid_id = int("RaidId");
+    }
+    if matches!(species, Species::Evoker | Species::Illusioner) {
+        m.spell_cast = int("SpellTicks").unwrap_or(0).max(0) as u32;
+        m.evoker_spell = 0;
     }
     // Зомби: детёныш навсегда (`IsBaby`), возраста у него нет.
     if matches!(
@@ -14756,6 +14943,48 @@ impl PlayPlan {
         };
         if let Some(id) = mob_id {
             self.refresh_mob(id);
+        }
+    }
+
+    /// `Illusioner.IllusionerMirrorSpellGoal`: невидимость 1200 тиков.
+    fn mob_illusioner_mirror(&self, id: i32) {
+        let Some(&effect) = self.survival.effects.get("minecraft:invisibility") else {
+            return;
+        };
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        let Some(e) = mobs.get_mut(&id) else {
+            return;
+        };
+        if e.mob.species == Species::Illusioner && e.mob.alive() {
+            e.mob
+                .add_effect(crate::survival::Effect::plain(effect, 0, 1200));
+        }
+    }
+
+    /// `Illusioner.IllusionerBlindnessSpellGoal`: слепота на 400 тиков.
+    fn mob_illusioner_blindness(&self, target: u128) {
+        let Some(&effect) = self.survival.effects.get("minecraft:blindness") else {
+            return;
+        };
+        let uuid = Uuid::from_u128(target);
+        if self.hub.players.lock().unwrap().contains_key(&uuid) {
+            let _ = self.push_control(
+                uuid,
+                Control::Effect {
+                    effect: crate::survival::Effect::plain(effect, 0, 400),
+                    force: false,
+                    command: false,
+                },
+            );
+            return;
+        }
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        if let Some(e) = mobs
+            .values_mut()
+            .find(|e| e.mob.uuid == target && e.mob.alive())
+        {
+            e.mob
+                .add_effect(crate::survival::Effect::plain(effect, 0, 400));
         }
     }
 
@@ -17407,11 +17636,38 @@ mod tests {
     }
 
     #[test]
+    fn spellcaster_metadata_is_index_17_byte() {
+        for (species, spell) in [(Species::Evoker, 1u8), (Species::Illusioner, 4u8)] {
+            let mut m = Mob::new(species, [0.5, 64.0, 0.5], 1);
+            let idle = MobMeta::of(&m);
+            m.spell_cast = 20;
+            m.evoker_spell = spell;
+            let fields = MobMeta::of(&m).fields(species, Some(idle));
+            assert!(
+                fields.contains(&(17, play::Meta::Byte(spell))),
+                "{species:?}: {fields:?}"
+            );
+            let casting = MobMeta::of(&m);
+            m.spell_cast = 0;
+            let done = MobMeta::of(&m).fields(species, Some(casting));
+            assert!(
+                done.contains(&(17, play::Meta::Byte(0))),
+                "{species:?}: {done:?}"
+            );
+        }
+        let mut evoker = Mob::new(Species::Evoker, [0.5, 64.0, 0.5], 1);
+        evoker.spell_cast = 20;
+        evoker.evoker_spell = 0;
+        assert_eq!(MobMeta::of(&evoker).spell_casting, 0);
+    }
+
+    #[test]
     fn raider_celebrating_metadata_is_index_16_bool() {
         for species in [
             Species::Pillager,
             Species::Vindicator,
             Species::Evoker,
+            Species::Illusioner,
             Species::Witch,
             Species::Ravager,
         ] {

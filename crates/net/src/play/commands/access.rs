@@ -2280,6 +2280,7 @@ impl PlayPlan {
                 crate::mobs::Species::Pillager
                 | crate::mobs::Species::Vindicator
                 | crate::mobs::Species::Evoker
+                | crate::mobs::Species::Illusioner
                 | crate::mobs::Species::Witch => {
                     root.insert(
                         "PatrolLeader".into(),
