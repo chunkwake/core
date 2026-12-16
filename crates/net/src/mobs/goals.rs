@@ -173,6 +173,8 @@ pub enum Out {
     RavagerRoar,
     /// `Ravager.stunEffect`: частица `ENTITY_EFFECT` у головы.
     RavagerStunParticle,
+    /// `CatRelaxOnOwnerGoal.stop`: утренний подарок после полного сна владельца.
+    CatMorningGift,
 }
 
 /// Сородич рядом: для `BreedGoal`, `FollowParentGoal` и `AvoidEntityGoal`.
@@ -3049,11 +3051,17 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 m.aggressive = true;
             }
         }
-        // `CatRelaxOnOwnerGoal.stop`: сбросить позу и таймер.
+        // `CatRelaxOnOwnerGoal.stop`: сбросить позу и таймер; если владелец
+        // проспал 100 тиков — утренний подарок.
         Goal::CatRelax => {
             m.cat_lying = false;
             m.cat_relaxed = false;
             m.cat_relax_ticks = 0;
+            let gift = m.cat_relax_owner_slept;
+            m.cat_relax_owner_slept = false;
+            if gift {
+                m.out.push(Out::CatMorningGift);
+            }
             m.nav.stop();
         }
         Goal::CatSitOnBlock => {
@@ -8236,6 +8244,15 @@ mod tests {
         assert!(!cat.cat_lying);
         assert!(!cat.cat_relaxed);
         assert_eq!(cat.cat_relax_ticks, 0);
+        assert!(cat.out.is_empty());
+
+        // Владелец проспал полные 100 тиков — на остановке подарок.
+        cat.cat_relax_owner_slept = true;
+        with_ctx(&mut cat, player, |m, c| {
+            stop(&mut relax, m, c);
+        });
+        assert!(!cat.cat_relax_owner_slept);
+        assert!(cat.out.iter().any(|o| matches!(o, Out::CatMorningGift)));
 
         // `CatSitOnBlockGoal`: дошла до блока — села, цель сброшена.
         let mut sit_goal = Goal::CatSitOnBlock;

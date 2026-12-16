@@ -719,6 +719,17 @@ pub fn cat_begs_for_food(species: Species, tamed: bool, tick_count: u32, temptin
     species == Species::Cat && !tamed && tick_count.is_multiple_of(100) && tempting
 }
 
+/// `Player.FULL_SLEEP_TICKS`: столько тиков во сне нужно владельцу, чтобы
+/// кошка утром принесла подарок (`CatRelaxOnOwnerGoal.stop`).
+pub const FULL_SLEEP_TICKS: i32 = 100;
+
+/// `EnvironmentAttributes.GAMEPLAY_CAT_WAKING_UP_GIFT_CHANCE` из
+/// `timeline/day.json`: 0.7 с 23667 тиков до 362 следующего дня, иначе 0.
+pub fn cat_waking_up_gift_chance(day_time: i64) -> f32 {
+    let t = day_time.rem_euclid(24_000);
+    if (362..23_667).contains(&t) { 0.0 } else { 0.7 }
+}
+
 /// `CowVariant`, `PigVariant`, `ChickenVariant` (реестры `minecraft:*_variant`,
 /// алфавитные ID: `cold` 0, `temperate` 1, `warm` 2).
 pub const COW_VARIANT_COLD: u8 = 0;
@@ -3452,6 +3463,8 @@ pub struct Mob {
     pub cat_relax_ticks: i32,
     pub cat_relax_target: Option<[i32; 3]>,
     pub cat_relax_owner_pos: Option<[f64; 3]>,
+    /// Владелец проспал `FULL_SLEEP_TICKS` — на остановке `CatRelax` подарок.
+    pub cat_relax_owner_slept: bool,
     /// `CatSitOnBlockGoal` и `CatLieOnBlockGoal`: цель и пауза до поиска.
     pub cat_sit_target: Option<[i32; 3]>,
     pub cat_sit_next: u32,
@@ -3837,6 +3850,7 @@ impl Mob {
             cat_relax_ticks: 0,
             cat_relax_target: None,
             cat_relax_owner_pos: None,
+            cat_relax_owner_slept: false,
             cat_sit_target: None,
             cat_sit_next: 0,
             cat_lie_target: None,
@@ -8255,6 +8269,19 @@ mod tests {
         assert!(!cat_begs_for_food(Species::Cat, true, 100, true));
         assert!(!cat_begs_for_food(Species::Cat, false, 100, false));
         assert!(!cat_begs_for_food(Species::Ocelot, false, 100, true));
+    }
+
+    #[test]
+    fn cat_morning_gift_chance_matches_day_timeline() {
+        assert_eq!(cat_waking_up_gift_chance(0), 0.7);
+        assert_eq!(cat_waking_up_gift_chance(361), 0.7);
+        assert_eq!(cat_waking_up_gift_chance(362), 0.0);
+        assert_eq!(cat_waking_up_gift_chance(1000), 0.0);
+        assert_eq!(cat_waking_up_gift_chance(23_666), 0.0);
+        assert_eq!(cat_waking_up_gift_chance(23_667), 0.7);
+        assert_eq!(cat_waking_up_gift_chance(23_999), 0.7);
+        assert_eq!(cat_waking_up_gift_chance(24_000 + 361), 0.7);
+        assert_eq!(cat_waking_up_gift_chance(24_000 + 362), 0.0);
     }
 
     #[test]

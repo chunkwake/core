@@ -1474,6 +1474,8 @@ struct Online {
     gliding: bool,
     burning: bool,
     sleeping: Option<[i32; 3]>,
+    /// `Player.sleepCounter`: тиков во сне (до `FULL_SLEEP_TICKS`).
+    sleep_timer: i32,
     /// Основная рука (`HumanoidArm`) и части скина из `client_information`.
     model: [u8; 2],
     /// Запрошенная клиентом дальность обзора (`requestedViewDistance`).
@@ -6805,6 +6807,7 @@ impl PlayPlan {
             gliding: false,
             burning: false,
             sleeping: None,
+            sleep_timer: 0,
             model: [
                 ClientInfo::DEFAULT.main_hand,
                 ClientInfo::DEFAULT.skin_parts,
@@ -9745,6 +9748,7 @@ impl PlayPlan {
         self.set_bed_occupied(head, true);
         if let Some(player) = self.hub.players.lock().unwrap().get_mut(&uuid) {
             player.sleeping = Some(head);
+            player.sleep_timer = 0;
             self.hub.send(
                 None,
                 chunkwake_protocol::inventory::set_entity_sleeping(
@@ -9812,6 +9816,19 @@ impl PlayPlan {
         let sleepers: Vec<_> = self.sleepers.lock().unwrap().keys().copied().collect();
         if sleepers.is_empty() {
             return;
+        }
+        // `Player.tick`: пока игрок спит, `sleepCounter` растёт до 100 и
+        // держится до пробуждения (кошка проверяет его в `CatRelax.stop`).
+        {
+            let mut players = self.hub.players.lock().unwrap();
+            for p in players.values_mut() {
+                if p.sleeping.is_some() {
+                    p.sleep_timer = p
+                        .sleep_timer
+                        .saturating_add(1)
+                        .min(crate::mobs::FULL_SLEEP_TICKS);
+                }
+            }
         }
         let day = self.day_time.load(Ordering::Relaxed);
         if !(12_541..23_458).contains(&day) {
@@ -10362,6 +10379,7 @@ impl PlayPlan {
             gliding: false,
             burning: false,
             sleeping: None,
+            sleep_timer: 0,
             model: [player.client.main_hand, player.client.skin_parts],
             view_distance: player.client.view_distance,
             text_filtering: player.client.text_filtering,

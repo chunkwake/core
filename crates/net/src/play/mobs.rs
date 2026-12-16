@@ -1993,18 +1993,24 @@ impl PlayPlan {
                 })
                 .collect()
         };
-        // Спящие владельцы для `CatRelaxOnOwnerGoal` (голова кровати + позиция).
-        let sleeping_owners: FastMap<u128, ([f64; 3], [i32; 3])> = {
+        // Спящие владельцы для `CatRelaxOnOwnerGoal` (позиция, голова кровати)
+        // и таймеры сна всех игроков этого измерения.
+        let sleeping_owners: FastMap<u128, ([f64; 3], [i32; 3])>;
+        let sleep_timers: FastMap<u128, i32>;
+        {
             let players = self.hub.players.lock().unwrap();
-            players
-                .values()
-                .filter(|p| p.dimension == dim)
-                .filter_map(|p| {
-                    p.sleeping
-                        .map(|head| (p.entry.uuid.as_u128(), (p.pos, head)))
-                })
-                .collect()
-        };
+            let mut sleeping = FastMap::default();
+            let mut timers = FastMap::default();
+            for p in players.values().filter(|p| p.dimension == dim) {
+                let uuid = p.entry.uuid.as_u128();
+                timers.insert(uuid, p.sleep_timer);
+                if let Some(head) = p.sleeping {
+                    sleeping.insert(uuid, (p.pos, head));
+                }
+            }
+            sleeping_owners = sleeping;
+            sleep_timers = timers;
+        }
         // Открытые контейнеры: `CatSitOnBlockGoal` не садится на сундук с
         // наблюдателями (`ChestBlockEntity.getViewerCount() > 0`).
         let viewed_chests: FastSet<[i32; 3]> = self
@@ -3236,6 +3242,7 @@ impl PlayPlan {
                             // блоках, его кровать/блок из `#cats_can_lie_on`,
                             // место не занято другой лежащей/отдыхающей кошкой.
                             if species == Species::Cat {
+                                let had_relax = e.mob.cat_relax_target.is_some();
                                 let mut relax = None;
                                 if e.mob.tamed
                                     && !e.mob.sitting
@@ -3284,6 +3291,18 @@ impl PlayPlan {
                                 } else {
                                     e.mob.cat_relax_target = None;
                                     e.mob.cat_relax_owner_pos = None;
+                                }
+                                // `CatRelaxOnOwnerGoal.stop` смотрит
+                                // `owner.getSleepTimer() >= 100`: держим признак
+                                // последнего активного отдыха, пока цель не снята.
+                                if had_relax || e.mob.cat_relax_target.is_some() {
+                                    e.mob.cat_relax_owner_slept = e.mob.owner.is_some_and(|o| {
+                                        sleep_timers
+                                            .get(&o)
+                                            .is_some_and(|&t| t >= mb::FULL_SLEEP_TICKS)
+                                    });
+                                } else {
+                                    e.mob.cat_relax_owner_slept = false;
                                 }
                             }
                             // `CatSitOnBlockGoal` и `CatLieOnBlockGoal`: поиск
@@ -10294,6 +10313,9 @@ impl PlayPlan {
                     self.zombie_reinforcements(id, Uuid::from_u128(attacker))
                 }
                 Out::Pickup { item } => self.mob_pickup(id, item),
+                // `CatRelaxOnOwnerGoal.stop`: утренний подарок из
+                // `gameplay/cat_morning_gift` после случайного телепорта.
+                Out::CatMorningGift => self.cat_morning_gift(id),
                 // `LongDistancePatrolGoal.tick`: спутники лидера в 16 блоках
                 // (`getBoundingBox().inflate(16)`) получают его точку пути.
                 Out::PatrolTarget(to) => self.share_patrol_target(id, to),
@@ -14954,6 +14976,225 @@ impl PlayPlan {
                 0,
             ),
         );
+    }
+
+    /// `CatRelaxOnOwnerGoal.giveMorningGift`: случайный телепорт в кубе
+    /// 11×5×11 вокруг держателя поводка (или самой кошки) в свободное место
+    /// и дроп из `minecraft:gameplay/cat_morning_gift` перед кошкой.
+    fn cat_morning_gift(&self, id: i32) {
+        let chance = mb::cat_waking_up_gift_chance(self.day_time.load(Ordering::Relaxed));
+        if rand::random::<f32>() >= chance {
+            return;
+        }
+        let cat = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.get(&id).map(|e| {
+                (
+                    e.mob.pos,
+                    e.mob.yaw,
+                    e.mob.size(),
+                    e.mob.uuid,
+                    e.mob.leash.map(|l| l.holder),
+                )
+            })
+        };
+        let Some((mut pos, yaw, (width, height), uuid, leash)) = cat else {
+            return;
+        };
+        // Центр телепорта — блок держателя поводка, иначе блок кошки.
+        let origin = match leash {
+            Some(crate::leash::LeashHolder::Knot(block)) => Some(block),
+            Some(crate::leash::LeashHolder::Entity(holder)) => {
+                let player_pos = self.hub.players.lock().unwrap().get(&holder).map(|p| p.pos);
+                if let Some(p) = player_pos {
+                    Some(p.map(|v| v.floor() as i32))
+                } else {
+                    let mobs = self.sim().mobs.lock().unwrap();
+                    mobs.values()
+                        .find(|e| e.mob.uuid == holder.as_u128())
+                        .map(|e| e.mob.pos.map(|v| v.floor() as i32))
+                }
+            }
+            None => None,
+        }
+        .unwrap_or_else(|| pos.map(|v| v.floor() as i32));
+
+        let mut rng = rand::thread_rng();
+        let target = [
+            f64::from(origin[0] + rand::Rng::gen_range(&mut rng, 0..11) - 5),
+            f64::from(origin[1] + rand::Rng::gen_range(&mut rng, 0..5) - 2),
+            f64::from(origin[2] + rand::Rng::gen_range(&mut rng, 0..11) - 5),
+        ];
+        drop(rng);
+        if let Some(new_pos) = self.cat_gift_teleport_target(target, uuid, width, height) {
+            pos = new_pos;
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            if let Some(e) = mobs.get_mut(&id) {
+                e.mob.pos = new_pos;
+                e.mob.nav.stop();
+            }
+        }
+        let cat_block = pos.map(|v| v.floor() as i32);
+        let body_yaw = f64::from(yaw).to_radians();
+        let drop_pos = [
+            f64::from(cat_block[0]) - body_yaw.sin(),
+            f64::from(cat_block[1]),
+            f64::from(cat_block[2]) + body_yaw.cos(),
+        ];
+        let no_prop = |_: &str| None;
+        let ctx = crate::loot::Ctx {
+            prop: &no_prop,
+            table: "minecraft:gameplay/cat_morning_gift",
+            block: "",
+            tool: None,
+            level: &|_| 0,
+            entity: None,
+            killed_by_player: false,
+            smelt: &|_| None,
+        };
+        let drops = self.roll_with_modifiers(&ctx, None, None, &mut rand::thread_rng());
+        for drop in drops {
+            let Some(item) = self.item_id(&drop.name) else {
+                continue;
+            };
+            let Some(extra) = self.loot_extra(&drop, Some(cat_block)) else {
+                continue;
+            };
+            let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
+            stack.damage = drop.damage;
+            stack.extra = super::commands::loot_cmd::combine_extra(drop.extra, extra);
+            let vel = [
+                rand::random::<f64>() * 0.2 - 0.1,
+                0.2,
+                rand::random::<f64>() * 0.2 - 0.1,
+            ];
+            self.drop_item(drop_pos, vel, stack, Duration::ZERO);
+        }
+    }
+
+    /// `LivingEntity.randomTeleport(x, y, z, false, cat_does_not_teleport_to)`:
+    /// граница мира, поиск опоры вниз по `#entities_can_teleport_to`, пустое
+    /// место без жидкостей и сущностей и запрет `#cat_does_not_teleport_to`.
+    fn cat_gift_teleport_target(
+        &self,
+        target: [f64; 3],
+        self_uuid: u128,
+        width: f64,
+        height: f64,
+    ) -> Option<[f64; 3]> {
+        let now = self.game_time.load(Ordering::Relaxed);
+        let border = self.border_at(now);
+        let half = (border.size_at(now) / 2.0).min(commands::state::BORDER_MAX_CENTER);
+        let min_x = (border.center_x - half).max(-commands::state::BORDER_MAX_CENTER);
+        let max_x = (border.center_x + half).min(commands::state::BORDER_MAX_CENTER);
+        let min_z = (border.center_z - half).max(-commands::state::BORDER_MAX_CENTER);
+        let max_z = (border.center_z + half).min(commands::state::BORDER_MAX_CENTER);
+        let eps = 1.0e-5_f64;
+        let x = target[0].clamp(min_x + eps, max_x - eps);
+        let z = target[2].clamp(min_z + eps, max_z - eps);
+        let block_x = x.floor() as i32;
+        let block_z = z.floor() as i32;
+        let min_y = self.min_y();
+        let max_y = min_y + self.template().height() as i32 - 1;
+        let mut block_y = target[1].floor() as i32;
+        let _ = self.block([block_x, block_y.clamp(min_y, max_y), block_z])?;
+        let mut y = target[1];
+        let entities_can_teleport_to = self
+            .survival
+            .block_tags
+            .get("minecraft:entities_can_teleport_to");
+        let ground = loop {
+            if block_y <= min_y {
+                return None;
+            }
+            block_y -= 1;
+            let state = self.block([block_x, block_y, block_z])?;
+            if entities_can_teleport_to.is_some_and(|tag| tag.contains(self.state_name(state))) {
+                break state;
+            }
+            y -= 1.0;
+        };
+        let forbidden = self
+            .survival
+            .block_tags
+            .get("minecraft:cat_does_not_teleport_to");
+        if forbidden.is_some_and(|tag| tag.contains(self.state_name(ground))) {
+            return None;
+        }
+        let min = [x - width / 2.0, y, z - width / 2.0];
+        let max = [x + width / 2.0, y + height, z + width / 2.0];
+        let bx0 = min[0].floor() as i32;
+        let by0 = min[1].floor() as i32;
+        let bz0 = min[2].floor() as i32;
+        let bx1 = (max[0] - 1.0e-7).floor() as i32;
+        let by1 = (max[1] - 1.0e-7).floor() as i32;
+        let bz1 = (max[2] - 1.0e-7).floor() as i32;
+        for bx in bx0..=bx1 {
+            for by in by0..=by1 {
+                for bz in bz0..=bz1 {
+                    let p = [bx, by, bz];
+                    let state = self.block(p)?;
+                    if forbidden.is_some_and(|tag| tag.contains(self.state_name(state))) {
+                        return None;
+                    }
+                    let liquid = self.water_at(Some(state))
+                        || crate::fluids::state_fluid(&self.survival.placement, state)
+                            .is_some_and(|f| f.kind == crate::fluids::Kind::Lava);
+                    if liquid {
+                        return None;
+                    }
+                    for b in self.shape_at(Some(state), p) {
+                        let bx_lo = f64::from(bx) + b[0];
+                        let by_lo = f64::from(by) + b[1];
+                        let bz_lo = f64::from(bz) + b[2];
+                        let bx_hi = f64::from(bx) + b[3];
+                        let by_hi = f64::from(by) + b[4];
+                        let bz_hi = f64::from(bz) + b[5];
+                        if bx_lo < max[0] - eps
+                            && bx_hi > min[0] + eps
+                            && by_lo < max[1] - eps
+                            && by_hi > min[1] + eps
+                            && bz_lo < max[2] - eps
+                            && bz_hi > min[2] + eps
+                        {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        let overlaps = |pos: [f64; 3], w: f64, h: f64| -> bool {
+            min[0] < pos[0] + w / 2.0
+                && max[0] > pos[0] - w / 2.0
+                && min[1] < pos[1] + h
+                && max[1] > pos[1]
+                && min[2] < pos[2] + w / 2.0
+                && max[2] > pos[2] - w / 2.0
+        };
+        {
+            let dim = self.active_dim();
+            let players = self.hub.players.lock().unwrap();
+            for p in players.values() {
+                if p.dimension == dim
+                    && p.entry.uuid.as_u128() != self_uuid
+                    && overlaps(p.pos, 0.6, 1.8)
+                {
+                    return None;
+                }
+            }
+        }
+        {
+            let mobs = self.sim().mobs.lock().unwrap();
+            for e in mobs.values() {
+                if e.mob.uuid != self_uuid && e.mob.alive() {
+                    let (w, h) = e.mob.size();
+                    if overlaps(e.mob.pos, w, h) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some([x, y, z])
     }
 
     /// `PiglinAi.stopHoldingOffHandItem`: взрослый пиглин отдаёт золото —

@@ -97,8 +97,9 @@
   звуковые варианты, звуки по возрасту и наследование варианта при размножении.
 - Кошка 26.3: синхронизированные `IS_LYING`/`RELAX_STATE_ONE`, отдых у
   спящего владельца на кровати с мурчанием, побег неприрученной кошки от
-  игрока в 16 блоках, лежание на кровати и сидение на сундуке/печи/ноге
-  кровати.
+  игрока в 16 блоках, лежание на кровати, сидение на сундуке/печи/ноге
+  кровати и утренний подарок из `gameplay/cat_morning_gift` после полного
+  сна владельца.
 - Лиса: варианты, сон, побег от волков и медведей, ягоды и предметы.
 - Лама: сила, варианты, караван и исчезновение торговца.
 - Скелет-лошадь: ловушка и экипировка.
@@ -132,7 +133,7 @@
   `raider_behavior_probe`
 - `fox_probe`, `fox_sleep_probe`, `fox_avoid_probe`, `fox_berries_probe`,
   `fox_item_probe`
-- `cat_collar_probe`, `pet_variants_probe`, `farm_variants_probe`, `mob_sounds_probe`, `cat_behavior_probe`, `cat_blocks_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,
+- `cat_collar_probe`, `pet_variants_probe`, `farm_variants_probe`, `mob_sounds_probe`, `cat_behavior_probe`, `cat_blocks_probe`, `cat_gift_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,
   `panda_probe`, `frog_probe`, `frogspawn_probe`, `turtle_probe`, `sniffer_probe`, `allay_probe`
 - `horse_probe`, `skeleton_horse_probe`, `llama_probe`, `camel_probe`,
   `wandering_trader_probe`
