@@ -3344,6 +3344,12 @@ pub struct Mob {
     pub piglin_admiring: i32,
     /// `ADMIRING_DISABLED`: после удара игроком любование недоступно.
     pub piglin_admiring_disabled: i32,
+    /// `Piglin.cannotHunt` (NBT `CannotHunt`).
+    pub piglin_cannot_hunt: bool,
+    /// `PiglinAi.HUNTED_RECENTLY`: тики до следующей охоты на хоглина.
+    pub piglin_hunted_recently: u32,
+    /// `Hoglin.cannotBeHunted` (NBT `CannotBeHunted`).
+    pub hoglin_cannot_be_hunted: bool,
     /// `SilverfishWakeUpFriendsGoal`: задержка перед поиском заражённых блоков.
     pub silverfish_wake: i32,
     /// Пора разбудить сородичей (обрабатывает слой мира).
@@ -3795,6 +3801,9 @@ impl Mob {
             snowball_seen: 0,
             piglin_admiring: 0,
             piglin_admiring_disabled: 0,
+            piglin_cannot_hunt: false,
+            piglin_hunted_recently: 0,
+            hoglin_cannot_be_hunted: false,
             silverfish_wake: 0,
             silverfish_wake_ready: false,
             husk_water_time: 0,
@@ -4199,6 +4208,7 @@ impl Mob {
             caravan_tail: self.caravan_tail.is_some(),
             armadillo_scared: self.species == Species::Armadillo
                 && self.armadillo_state == ARMADILLO_SCARED,
+            hunted_recently: self.piglin_hunted_recently > 0,
         }
     }
 
@@ -4544,6 +4554,7 @@ pub enum PreyKind {
     Player,
     Villager,
     IronGolem,
+    Hoglin,
     Other,
 }
 
@@ -6511,6 +6522,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     // `PiglinAi`: `ADMIRING_ITEM` истекает через 119 тиков — бартер;
     // `ADMIRING_DISABLED` от удара держится 400 тиков.
     if m.species == Species::Piglin {
+        m.piglin_hunted_recently = m.piglin_hunted_recently.saturating_sub(1);
         if m.piglin_admiring_disabled > 0 {
             m.piglin_admiring_disabled -= 1;
         }
@@ -8542,6 +8554,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let kin = [Kin {
+            hunted_recently: false,
             armadillo_scared: false,
             id: 2,
             species: Species::Zombie,

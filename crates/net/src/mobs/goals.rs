@@ -159,6 +159,9 @@ pub enum Out {
     },
     /// `PiglinAi.stopHoldingOffHandItem`: бартер по истечении любования.
     PiglinBarter,
+    /// `PiglinAi.broadcastAngerTarget`: соседние взрослые пиглины тоже
+    /// начинают охоту на хоглина.
+    PiglinHunt { target: u128 },
     /// `SnowGolem.performRangedAttack`: снежок в цель.
     Snowball { target: u128 },
     /// `Evoker.EvokerAttackSpellGoal`: клык в точке с задержкой warmup.
@@ -206,6 +209,8 @@ pub struct Kin {
     pub caravan_tail: bool,
     /// `Armadillo.isScared()`: паук не боится свернувшегося броненосца.
     pub armadillo_scared: bool,
+    /// `PiglinAi.huntedRecently`: взрослый пиглин уже недавно охотился.
+    pub hunted_recently: bool,
 }
 
 /// Клетка для случайных точек прогулки (`getWalkTargetValue`) и еды овцы.
@@ -515,6 +520,8 @@ pub enum Goal {
         day_neutral: bool,
         tg: TargetState,
     },
+    /// `StartHuntingHoglin`: взрослый пиглин начинает охоту на хоглина.
+    HuntHoglin { tg: TargetState },
     /// `Fox.DefendTrustedTargetGoal`: атакует обидчика доверенного игрока.
     DefendTrusted {
         target: Option<u128>,
@@ -788,6 +795,7 @@ impl Goal {
             | Goal::HurtBy { .. }
             | Goal::NearestPrey { .. }
             | Goal::NearestOfKind { .. }
+            | Goal::HuntHoglin { .. }
             | Goal::DefendTrusted { .. }
             | Goal::TraderDefend { .. } => TARGET,
             Goal::Swell { .. }
@@ -2176,12 +2184,44 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             // `Slime`/`MagmaCube`: игрок не дальше 4 блоков по высоте.
             let cube_y = matches!(m.species, Species::Slime | Species::MagmaCube)
                 && *kind == PreyKind::Player;
+            let piglin_player = m.species == Species::Piglin && *kind == PreyKind::Player;
             tg.target_mob =
                 c.s.prey
                     .iter()
                     .filter(|p| p.kind == *kind)
+                    .filter(|p| !piglin_player || (!p.gold && !m.is_baby()))
                     .filter(|p| !cube_y || (p.pos[1] - m.pos[1]).abs() <= 4.0)
                     .filter(|p| combat_ok(m, c, p, range, *see))
+                    .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
+                    .map(|p| p.uuid);
+            tg.target_mob.is_some()
+        }
+        Goal::HuntHoglin { tg } => {
+            if m.species != Species::Piglin
+                || m.is_baby()
+                || m.piglin_cannot_hunt
+                || m.piglin_hunted_recently > 0
+            {
+                return false;
+            }
+            // `StartHuntingHoglin`: не охотиться, если взрослый сородич уже
+            // недавно охотился.
+            if c.s.kin.iter().any(|k| {
+                k.id != c.s.entity_id
+                    && k.species == Species::Piglin
+                    && k.age >= 0
+                    && k.hunted_recently
+                    && dist2(k.pos, m.pos) <= 16.0 * 16.0
+            }) {
+                return false;
+            }
+            let range = m.species.follow_range();
+            let eye = m.eye();
+            tg.target_mob =
+                c.s.prey
+                    .iter()
+                    .filter(|p| p.kind == PreyKind::Hoglin)
+                    .filter(|p| combat_ok(m, c, p, range, true))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
             tg.target_mob.is_some()
@@ -2571,6 +2611,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::NearestPrey { see, tg, .. } => target_continue(tg, *see, m, c),
         Goal::NearestOfKind { see, tg, .. } => target_continue(tg, *see, m, c),
+        Goal::HuntHoglin { tg } => target_continue(tg, true, m, c),
         Goal::DefendTrusted { tg, .. } => target_continue(tg, false, m, c),
         Goal::TraderDefend { tg, .. } => target_continue(tg, false, m, c),
         Goal::AvoidPlayer { .. } => {
@@ -2848,6 +2889,14 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::NearestOfKind { tg, .. } => {
             m.target = tg.target_mob;
             tg.unseen = 0;
+        }
+        Goal::HuntHoglin { tg } => {
+            m.target = tg.target_mob;
+            tg.unseen = 0;
+            m.piglin_hunted_recently = 600 + c.next_int(1801) as u32;
+            if let Some(target) = tg.target_mob {
+                m.out.push(Out::PiglinHunt { target });
+            }
         }
         // `Fox.DefendTrustedTargetGoal.start`: рычит, встаёт и защищает.
         Goal::DefendTrusted { target, tg, .. } => {
@@ -3144,7 +3193,8 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::NearestPlayer { tg, .. }
         | Goal::HurtBy { tg, .. }
         | Goal::NearestPrey { tg, .. }
-        | Goal::NearestOfKind { tg, .. } => {
+        | Goal::NearestOfKind { tg, .. }
+        | Goal::HuntHoglin { tg } => {
             m.target = None;
             tg.target_mob = None;
         }
@@ -3951,6 +4001,7 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::HurtBy { .. }
         | Goal::NearestPrey { .. }
         | Goal::NearestOfKind { .. }
+        | Goal::HuntHoglin { .. }
         | Goal::DefendTrusted { .. }
         | Goal::TraderDefend { .. }
         | Goal::RestrictSun
@@ -5646,11 +5697,9 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         Species::Bat | Species::Bee => {
             return (Selector::default(), Selector::default());
         }
-        // `Piglin`/`Wolf`: для проб и взаимодействия достаточно прогулки.
-        // `PiglinAi` (упрощённо): нападает на игроков без золота — арбалетом
-        // (`CrossbowAttack`) или вблизи (`MeleeAttack`, 20 тиков), за обиду —
-        // всей группой. Взаимодействие с золотом (любование и бартер) —
-        // в `play/mobs.rs`; охота на хоглинов не реализована.
+        // `PiglinAi`: нападает на игроков без золота и охотится на взрослых
+        // хоглинов (кроме `CannotHunt`/`HUNTED_RECENTLY`); золото и бартер —
+        // в `play/mobs.rs`.
         Species::Piglin => {
             return (
                 Selector::new(vec![
@@ -5660,7 +5709,16 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     stroll_at(8, 0.6),
                     look(9, 8.0),
                 ]),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    of_kind(2, PreyKind::Player, true, false, 60),
+                    (
+                        3,
+                        Goal::HuntHoglin {
+                            tg: TargetState::default(),
+                        },
+                    ),
+                ]),
             );
         }
         // `Witch.registerGoals`: `Float`, `RangedAttackGoal(1.0, 60, 10)`
@@ -7194,6 +7252,17 @@ mod tests {
                 (3, PreyKind::IronGolem, true, false, 60),
             ]
         );
+        assert_eq!(
+            kinds(Species::Piglin),
+            vec![(2, PreyKind::Player, true, false, 60)]
+        );
+        assert!(
+            for_species(Species::Piglin)
+                .1
+                .goals
+                .iter()
+                .any(|g| g.priority == 3 && matches!(&g.goal, Goal::HuntHoglin { .. }))
+        );
     }
 
     #[test]
@@ -7360,6 +7429,7 @@ mod tests {
             min_y: -64,
         };
         let llama = |id: i32, x: f64, leashed: bool, head: Option<i32>, tail: bool| Kin {
+            hunted_recently: false,
             armadillo_scared: false,
             id,
             species: Species::Llama,
@@ -8359,6 +8429,7 @@ mod tests {
         for tamed in [false, true] {
             let mut m = Mob::new(Species::Fox, [0.5, 64.0, 0.5], 1);
             let kin = [Kin {
+                hunted_recently: false,
                 armadillo_scared: false,
                 id: 2,
                 species: Species::Wolf,
@@ -8419,6 +8490,7 @@ mod tests {
         for tamed in [false, true] {
             let mut m = Mob::new(Species::Skeleton, [0.5, 64.0, 0.5], 1);
             let kin = [Kin {
+                hunted_recently: false,
                 armadillo_scared: false,
                 id: 2,
                 species: Species::Wolf,
@@ -8491,6 +8563,7 @@ mod tests {
         ] {
             let mut m = Mob::new(Species::Creeper, [0.5, 64.0, 0.5], 1);
             let kin = [Kin {
+                hunted_recently: false,
                 armadillo_scared: false,
                 id: 2,
                 species,

@@ -1798,6 +1798,11 @@ impl PlayPlan {
             }
         }
         setup(&mut m);
+        // `Piglin.finalizeSpawn` -> `PiglinAi.initMemories`: ближайшая охота
+        // на хоглина не раньше 30–120 секунд.
+        if finalize && species == Species::Piglin {
+            m.piglin_hunted_recently = 600 + rand::random::<u32>() % 1801;
+        }
         // `Spider.finalizeSpawn`: на сложной сложности шанс
         // `0.1 × specialMultiplier` (1.5) даёт один эффект навсегда.
         if finalize
@@ -2356,6 +2361,10 @@ impl PlayPlan {
                     // `AvoidEntityGoal<Creaking>` у эвокера и иллюзиониста.
                     patrollers.push(e.mob.kin(id));
                 }
+                if species == Species::Piglin {
+                    // `PiglinAi.HUNTED_RECENTLY` у соседних взрослых пиглинов.
+                    kin.push(e.mob.kin(id));
+                }
                 match species {
                     Species::Vex => vex_positions.push(e.mob.pos),
                     Species::CopperGolem => copper_golems.push((e.mob.uuid, e.mob.pos, true)),
@@ -2627,6 +2636,33 @@ impl PlayPlan {
                         p
                     },
                 ));
+                list
+            } else {
+                Vec::new()
+            };
+            // `PiglinAi`: игроки и взрослые способные к охоте хоглины.
+            let piglin_prey: Vec<mb::Prey> = if mobs
+                .values()
+                .any(|e| e.mob.alive() && e.mob.species == Species::Piglin)
+            {
+                let mut list = prey.clone();
+                list.extend(
+                    mobs.values()
+                        .filter(|e| {
+                            e.mob.alive()
+                                && e.mob.species == Species::Hoglin
+                                && !e.mob.is_baby()
+                                && !e.mob.hoglin_cannot_be_hunted
+                        })
+                        .map(|e| mb::Prey {
+                            kind: crate::mobs::PreyKind::Hoglin,
+                            uuid: e.mob.uuid,
+                            pos: e.mob.pos,
+                            swimming: false,
+                            gold: false,
+                            sprinting: false,
+                        }),
+                );
                 list
             } else {
                 Vec::new()
@@ -3332,6 +3368,8 @@ impl PlayPlan {
                                         | Species::MagmaCube
                                 ) {
                                     &hostile_prey[..]
+                                } else if species == Species::Piglin {
+                                    &piglin_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
@@ -3343,7 +3381,10 @@ impl PlayPlan {
                                 tempters: &food_by_species[species as usize][..],
                                 kin: if species.is_raider() {
                                     &patrollers[..]
-                                } else if matches!(species, Species::Spider | Species::CaveSpider) {
+                                } else if matches!(
+                                    species,
+                                    Species::Spider | Species::CaveSpider | Species::Piglin
+                                ) {
                                     &kin[..]
                                 } else if monster
                                     && species != Species::Hoglin
@@ -6760,6 +6801,16 @@ impl PlayPlan {
         }
         if let Some(Tag::Byte(no_gravity)) = nbt.get("NoGravity") {
             m.no_gravity = *no_gravity != 0;
+        }
+        if m.species == Species::Piglin
+            && let Some(Tag::Byte(cannot_hunt)) = nbt.get("CannotHunt")
+        {
+            m.piglin_cannot_hunt = *cannot_hunt != 0;
+        }
+        if m.species == Species::Hoglin
+            && let Some(Tag::Byte(cannot_be_hunted)) = nbt.get("CannotBeHunted")
+        {
+            m.hoglin_cannot_be_hunted = *cannot_be_hunted != 0;
         }
         if m.species == Species::Armadillo {
             if let Some(Tag::String(state)) = nbt.get("state") {
@@ -11173,6 +11224,7 @@ impl PlayPlan {
                 }
                 Out::GuardianBeam { target } => self.mob_guardian_beam(id, Uuid::from_u128(target)),
                 Out::PiglinBarter => self.mob_piglin_barter(id),
+                Out::PiglinHunt { target } => self.mob_piglin_hunt(id, target),
                 Out::Snowball { target } => self.mob_snowball(id, Uuid::from_u128(target)),
                 Out::EvokerFang { pos, warmup } => self.mob_evoker_fang(id, pos, warmup),
                 Out::EvokerWololo { target } => self.mob_evoker_wololo(target),
@@ -12287,6 +12339,12 @@ pub(super) fn mob_to_nbt_with_blocks(
             if m.immune_to_zombification {
                 c.insert("IsImmuneToZombification".into(), Tag::Byte(1));
             }
+            if m.species == Species::Piglin && m.piglin_cannot_hunt {
+                c.insert("CannotHunt".into(), Tag::Byte(1));
+            }
+            if m.species == Species::Hoglin && m.hoglin_cannot_be_hunted {
+                c.insert("CannotBeHunted".into(), Tag::Byte(1));
+            }
         }
         Species::Bogged => {
             c.insert("sheared".into(), Tag::Byte(i8::from(m.sheared)));
@@ -12595,6 +12653,12 @@ pub(super) fn mob_from_nbt_with_blocks(
     ) {
         m.hoglin_overworld_time = int("TimeInOverworld").unwrap_or(0).max(0);
         m.immune_to_zombification = byte("IsImmuneToZombification").is_some_and(|b| b != 0);
+        if species == Species::Piglin {
+            m.piglin_cannot_hunt = byte("CannotHunt").is_some_and(|b| b != 0);
+        }
+        if species == Species::Hoglin {
+            m.hoglin_cannot_be_hunted = byte("CannotBeHunted").is_some_and(|b| b != 0);
+        }
     }
     if species == Species::Creaking
         && let Some(Tag::IntArray(a)) = c.get("home_pos")
@@ -15597,6 +15661,36 @@ impl PlayPlan {
     /// `PiglinAi.stopHoldingOffHandItem`: взрослый пиглин отдаёт золото —
     /// очищает левую руку и бросает добычу `gameplay/piglin_bartering` в
     /// сторону ближайшего игрока (или случайной точки рядом).
+    /// `PiglinAi.broadcastAngerTarget`: взрослые пиглины в 16 блоках тоже
+    /// получают цель и `HUNTED_RECENTLY`.
+    fn mob_piglin_hunt(&self, id: i32, target: u128) {
+        let Some((pos, caller)) = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|e| (e.mob.pos, e.mob.uuid))
+        else {
+            return;
+        };
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        for e in mobs.values_mut() {
+            if e.mob.alive()
+                && e.mob.species == Species::Piglin
+                && !e.mob.is_baby()
+                && e.mob.uuid != caller
+                && mb::dist2(e.mob.pos, pos) <= 16.0 * 16.0
+            {
+                e.mob.target = Some(target);
+                e.mob.piglin_hunted_recently = e
+                    .mob
+                    .piglin_hunted_recently
+                    .max(600 + rand::random::<u32>() % 1801);
+            }
+        }
+    }
+
     fn mob_piglin_barter(&self, id: i32) {
         let Some((pos, eye)) = self
             .sim()

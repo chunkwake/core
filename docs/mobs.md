@@ -72,7 +72,9 @@
 
 - Зомби, крипер, скелет, паук и слизень: базовый AI, атака, урон, лут, опыт.
 - `Drowned`, husk, stray, bogged, parched: варианты, экипировка, эффекты.
-- Пиглины, хоглины, зоглины и зомби-пиглины: поведение Нижнего мира.
+- Пиглины, хоглины, зоглины и зомби-пиглины: поведение Нижнего мира;
+  пиглин охотится на взрослых хоглинов с `HUNTED_RECENTLY` (30–120 с),
+  созывает сородичей в 16 блоках, уважает `CannotHunt`/`CannotBeHunted`.
 - Разбойники, ведьма, опустошитель, векс и фантом: рейды и бой.
 - Иллюзионист: лук, зеркало (невидимость 1200 тиков), слепота на Hard,
   избегание крикинга, `DATA_SPELL_CASTING_ID` (17) и `SpellTicks`; у эвокера
@@ -138,7 +140,7 @@
   `villager_golem_probe`
 - `raid_groups_probe`, `raid_captain_probe`, `vex_raid_mounts_probe`,
   `raider_behavior_probe`, `raider_raid_goals_probe`, `illusioner_probe`,
-  `hostile_prey_probe`
+  `hostile_prey_probe`, `piglin_hunt_probe`
 - `fox_probe`, `fox_sleep_probe`, `fox_avoid_probe`, `fox_berries_probe`,
   `fox_item_probe`
 - `cat_collar_probe`, `pet_variants_probe`, `farm_variants_probe`, `mob_sounds_probe`, `cat_behavior_probe`, `cat_blocks_probe`, `cat_gift_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,
