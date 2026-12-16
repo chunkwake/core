@@ -61,9 +61,13 @@ impl Probe {
                     self.pillagers.entry(entity).or_insert(0.0);
                 }
             } else if id == self.cb_meta {
-                let Ok(entity) = r.var_int() else { continue };
-                while let Ok(index) = r.u8() {
-                    let Ok(kind) = r.var_int() else { break };
+                let (Ok(entity), Ok(count)) = (r.var_int(), r.var_int()) else {
+                    continue;
+                };
+                for _ in 0..count {
+                    let (Ok(index), Ok(kind)) = (r.var_int(), r.var_int()) else {
+                        break;
+                    };
                     match kind {
                         0 => {
                             if r.u8().is_err() {
@@ -188,18 +192,17 @@ impl Probe {
         self.pump(1100).await;
     }
 
-    /// Один телепорт к лидеру и серия ударов топором (иначе каждый
-    /// телепорт включает load-gate и удары теряются).
+    /// Телепорт к лидеру перед каждым ударом и серия ударов топором: теперь
+    /// лидер может идти к дому (`RaiderMoveThroughVillageGoal`).
     async fn kill(&mut self, target: i32) {
-        let Some(pos) = self.mobs.get(&target).copied() else {
-            return;
-        };
-        self.cmd(&format!("tp @s {:.2} {:.2} {:.2}", pos[0], pos[1], pos[2]))
-            .await;
-        self.pump(400).await;
-        self.c.confirm_loaded().await.unwrap();
-        self.pump(300).await;
-        for _ in 0..8 {
+        for _ in 0..16 {
+            let Some(pos) = self.mobs.get(&target).copied() else {
+                return;
+            };
+            self.cmd(&format!("tp @s {:.2} {:.2} {:.2}", pos[0], pos[1], pos[2]))
+                .await;
+            self.pump(100).await;
+            self.c.confirm_loaded().await.unwrap();
             self.hit(target).await;
             if !self.mobs.contains_key(&target) {
                 break;
@@ -322,10 +325,11 @@ async fn main() {
     p.c.confirm_loaded().await.unwrap();
     p.cmd("effect give @s minecraft:bad_omen 600 0").await;
 
-    // Первая волна Hard (4+ пиллагера) и её лидер со знаменем.
+    // Первая волна Hard (4+ пиллагера) и её лидер со знаменем. Ждём и
+    // `add_entity`, и пакет экипировки со знаменем.
     for _ in 0..160 {
         p.pump(250).await;
-        if p.leader.is_some() {
+        if p.leader.is_some_and(|id| p.mobs.contains_key(&id)) {
             break;
         }
     }
@@ -346,7 +350,12 @@ async fn main() {
             break;
         }
     }
-    let (amplifier, duration) = p.bad_omen.expect("за убийство капитана не выдан Bad Omen");
+    let Some((amplifier, duration)) = p.bad_omen else {
+        panic!(
+            "за убийство капитана не выдан Bad Omen: leader={leader} mobs={:?}",
+            p.mobs.get(&leader)
+        );
+    };
     assert_eq!(amplifier, 0, "у Bad Omen капитана должно быть усиление 0");
     assert!(
         duration > 119_000,
@@ -425,8 +434,10 @@ async fn main() {
     assert!(p.witch_throw, "ведьма не бросила зелье лечения");
     assert!(
         p.witch_health >= 6.0,
-        "пиллагер не вылечен: HP {}",
-        p.witch_health
+        "пиллагер не вылечен: HP {} (id {:?}, pillagers {:?})",
+        p.witch_health,
+        p.witch_pillager,
+        p.pillagers
     );
     println!("witch heal ok (pillager HP {})", p.witch_health);
     println!("raid_captain_probe: ok");

@@ -15,6 +15,15 @@ type VillagerSnapshot = (Vec<(u128, [f64; 3])>, Vec<(u128, u128, i64)>);
 /// заставлять сервер крутить цикл на произвольное число сущностей.
 const MAX_SLIME_SPLIT: i32 = 128;
 
+/// `Raid.getOminousBannerInstance`: белое знамя с именем
+/// `block.minecraft.ominous_banner` (сравнение по компоненту имени).
+fn ominous_banner_stack(stack: &Stack) -> bool {
+    chunkwake_protocol::components::get(stack.extra)
+        .custom_name
+        .as_deref()
+        .is_some_and(|name| name.contains("block.minecraft.ominous_banner"))
+}
+
 /// `ConversionType.convertCommon` (`SINGLE`): что новый моб берёт у старого —
 /// имя, `persistenceRequired`, `NoAI`, `NoGravity`, скорость и эффекты.
 fn copy_conversion(old: &Mob, m: &mut Mob) {
@@ -237,6 +246,8 @@ struct MobMeta {
     snow_pumpkin: bool,
     /// `IronGolem.DATA_FLAGS_ID` (16, BYTE, бит 1 — создан игроком).
     iron_golem_created: bool,
+    /// `Raider.IS_CELEBRATING` (16, BOOLEAN).
+    raider_celebrating: bool,
     /// `Witch.DATA_USING_ITEM` (17 после флага Raider — пьёт зелье).
     witch_using_item: bool,
     /// `Skeleton.DATA_STRAY_CONVERSION_ID` (16): идёт превращение в зимогора.
@@ -348,6 +359,7 @@ impl Default for MobMeta {
             sheared: false,
             snow_pumpkin: true,
             iron_golem_created: false,
+            raider_celebrating: false,
             witch_using_item: false,
             stray_converting: false,
             drowned_converting: false,
@@ -433,6 +445,7 @@ impl MobMeta {
             sheared: m.sheared,
             snow_pumpkin: m.has_pumpkin,
             iron_golem_created: m.player_created,
+            raider_celebrating: m.raider_celebrating,
             witch_using_item: m.witch_drink_time > 0,
             stray_converting: m.husk_conversion_time >= 0,
             drowned_converting: m.husk_conversion_time >= 0,
@@ -495,6 +508,12 @@ impl MobMeta {
         use play::Meta;
         let mut out = Vec::new();
         let changed = |f: fn(&Self) -> bool| old.is_none_or(|o| f(&o) != f(&self));
+        // `Raider.IS_CELEBRATING`: 16 после полей `Mob`/`LivingEntity`.
+        if species.is_raider()
+            && old.is_none_or(|m| m.raider_celebrating != self.raider_celebrating)
+        {
+            out.push((16, Meta::Bool(self.raider_celebrating)));
+        }
         match species {
             // `MushroomCow.DATA_TYPE` после `AgeableMob` (16): 17.
             Species::Mooshroom if old.is_none_or(|o| o.mooshroom_brown != self.mooshroom_brown) => {
@@ -2055,13 +2074,35 @@ impl PlayPlan {
             hands.iter().map(|h| (h.2, h.0, h.4, h.5, h.6)).collect();
         let peaceful = self.difficulty() == Difficulty::Peaceful;
         // `Raider.getCurrentRaid`: разбойники идущих рейдов не исчезают.
-        let raiders: FastSet<u128> = self
-            .raids
-            .lock()
-            .unwrap()
-            .iter()
-            .flat_map(|r| r.raiders.iter().copied())
-            .collect();
+        // Снимок рейдов: активен/не окончен, поражение и центр для целей.
+        let raiders: FastSet<u128>;
+        let raid_snaps: FastMap<i32, (bool, bool, [f64; 3])>;
+        {
+            let raids = self.raids.lock().unwrap();
+            let mut all = FastSet::default();
+            let mut snaps = FastMap::default();
+            for r in raids.iter() {
+                all.extend(r.raiders.iter().copied());
+                snaps.insert(r.id, (r.celebration == 0 && !r.loss, r.loss, r.center));
+            }
+            raiders = all;
+            raid_snaps = snaps;
+        }
+        // Домашние POI деревни для `RaiderMoveThroughVillageGoal`.
+        let raid_homes: Vec<[i32; 3]> = if raid_snaps.is_empty() {
+            Vec::new()
+        } else {
+            let map = self.dim_state().pois.lock().unwrap();
+            let mut homes = Vec::new();
+            for list in map.values() {
+                for (pos, kind) in list {
+                    if *kind == "minecraft:home" {
+                        homes.push(*pos);
+                    }
+                }
+            }
+            homes
+        };
         let difficulty = self.difficulty().id();
         let mob_griefing = self.vars.flag("mob_griefing");
         // Правила и ID эффектов не меняются за тик: каждый `vars.flag` — замок
@@ -2142,6 +2183,7 @@ impl PlayPlan {
             .copied()
             .collect();
         // `Fox.FoxSearchForItemsGoal`: снимок предметов на земле до тика.
+        let white_banner = self.item_id("minecraft:white_banner");
         let items: Vec<mb::GroundItem> = {
             let dropped = self.sim().dropped.lock().unwrap();
             dropped
@@ -2152,6 +2194,9 @@ impl PlayPlan {
                     item: d.stack.item,
                     count: d.stack.count,
                     pickup_delay: d.pickup_delay,
+                    ominous_banner: white_banner == Some(d.stack.item)
+                        && d.stack.count == 1
+                        && ominous_banner_stack(&d.stack),
                 })
                 .collect()
         };
@@ -2551,6 +2596,15 @@ impl PlayPlan {
             } else {
                 Vec::new()
             };
+            // Живые капитаны текущих волн: `ObtainRaidLeaderBannerGoal`.
+            let raid_leaders: FastSet<(i32, i32)> = if raid_snaps.is_empty() {
+                FastSet::default()
+            } else {
+                mobs.values()
+                    .filter(|e| e.mob.alive() && e.mob.raid_leader)
+                    .filter_map(|e| Some((e.mob.raider_raid_id?, e.mob.raider_wave)))
+                    .collect()
+            };
             // `Parrot.imitateNearby`: цели из `MOB_SOUND_MAP` в этом мире.
             let parrot_targets: Vec<([f64; 3], (f64, f64), &'static str)> = mobs
                 .values()
@@ -2599,6 +2653,7 @@ impl PlayPlan {
                             if !awake(e.mob.pos) {
                                 continue;
                             }
+                            e.mob.passenger = e.vehicle.is_some();
                             // `Entity.rideTick`: в транспорте моб не думает и не идёт,
                             // позицию ему каждый тик ставит лодка.
                             if let Some(vehicle) = e.vehicle {
@@ -2612,6 +2667,38 @@ impl PlayPlan {
                                 continue;
                             }
                             let species = e.mob.species;
+                            if species.is_raider() {
+                                let raid = e
+                                    .mob
+                                    .raider_raid_id
+                                    .and_then(|id| raid_snaps.get(&id).copied());
+                                if let Some((ongoing, lost, center)) = raid {
+                                    let raid_id = e.mob.raider_raid_id.unwrap_or(0);
+                                    let block = [
+                                        e.mob.pos[0].floor() as i32,
+                                        e.mob.pos[1].floor() as i32,
+                                        e.mob.pos[2].floor() as i32,
+                                    ];
+                                    let in_village = mb::raid_home_near(&raid_homes, block, 32);
+                                    e.mob.raider_raid_ongoing = ongoing;
+                                    e.mob.raider_raid_lost = lost;
+                                    e.mob.raider_raid_calling = ongoing && !in_village;
+                                    e.mob.raider_raid_center = Some(center);
+                                    e.mob.raider_raid_has_leader =
+                                        raid_leaders.contains(&(raid_id, e.mob.raider_wave));
+                                    e.mob.raid_homes.clear();
+                                    if ongoing {
+                                        e.mob.raid_homes.extend_from_slice(&raid_homes);
+                                    }
+                                } else {
+                                    e.mob.raider_raid_ongoing = false;
+                                    e.mob.raider_raid_lost = false;
+                                    e.mob.raider_raid_calling = false;
+                                    e.mob.raider_raid_center = None;
+                                    e.mob.raider_raid_has_leader = false;
+                                    e.mob.raid_homes.clear();
+                                }
+                            }
                             // `RunAroundLikeCrazyGoal`: под всадником дикая
                             // лошадь раз в два тика (2%) сравнивает Temper с
                             // порогом: приручение (сердца) или брыкание.
@@ -10321,6 +10408,9 @@ impl PlayPlan {
                 Out::PatrolTarget(to) => self.share_patrol_target(id, to),
                 Out::RaiderShout { target, attacking } => self.raider_shout(id, target, attacking),
                 Out::RaiderAmbient => self.raider_ambient(id),
+                Out::RaidRecruit => self.raid_recruit(id),
+                Out::RaiderCelebrate => self.raider_celebrate(id),
+                Out::RaidBannerPickup(item) => self.raid_banner_pickup(id, item),
                 Out::BlazeFireball { target } => {
                     self.mob_blaze_fireball(id, Uuid::from_u128(target))
                 }
@@ -15412,6 +15502,211 @@ impl PlayPlan {
         }
     }
 
+    /// `RaiderCelebration.tick`: `makeSound(getCelebrateSound())`.
+    fn raider_celebrate(&self, id: i32) {
+        let info = self.sim().mobs.lock().unwrap().get(&id).map(|e| {
+            (
+                e.mob.pos,
+                e.mob.sound("celebrate"),
+                e.mob.is_baby(),
+                e.mob.volume(),
+            )
+        });
+        if let Some((pos, sound, baby, volume)) = info {
+            self.play_sound(
+                None,
+                &sound,
+                crate::sounds::HOSTILE,
+                pos,
+                volume,
+                mob_pitch(baby),
+            );
+        }
+    }
+
+    /// `PathfindToRaidGoal.tick`: зов соседних разбойников в текущую волну
+    /// (`getBoundingBox().inflate(16)`), если они ещё не в активном рейде.
+    fn raid_recruit(&self, id: i32) {
+        let Some((pos, (w, h), raid_id)) = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|e| (e.mob.pos, e.mob.size(), e.mob.raider_raid_id))
+        else {
+            return;
+        };
+        let Some(raid_id) = raid_id else { return };
+        let (wave, active) = {
+            let raids = self.raids.lock().unwrap();
+            let Some(raid) = raids.iter().find(|r| r.id == raid_id) else {
+                return;
+            };
+            if raid.celebration != 0 || raid.loss {
+                return;
+            }
+            (
+                raid.groups,
+                raids.iter().map(|r| r.id).collect::<FastSet<i32>>(),
+            )
+        };
+        let candidates: Vec<(i32, u128, f32)> = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.iter()
+                .filter_map(|(&cid, e)| {
+                    let m = &e.mob;
+                    if cid == id
+                        || !m.alive()
+                        || !m.species.is_raider()
+                        || !m.raider_can_join
+                        || m.raider_raid_id.is_some_and(|r| active.contains(&r))
+                    {
+                        return None;
+                    }
+                    let (cw, ch) = m.size();
+                    let p = m.pos;
+                    ((p[0] - pos[0]).abs() <= 16.0 + (w + cw) / 2.0
+                        && (p[2] - pos[2]).abs() <= 16.0 + (w + cw) / 2.0
+                        && p[1] <= pos[1] + h + 16.0
+                        && p[1] + ch >= pos[1] - 16.0)
+                        .then_some((cid, m.uuid, m.health))
+                })
+                .collect()
+        };
+        if candidates.is_empty() {
+            return;
+        }
+        let mut joined = Vec::new();
+        {
+            let mut raids = self.raids.lock().unwrap();
+            if let Some(raid) = raids
+                .iter_mut()
+                .find(|r| r.id == raid_id && r.celebration == 0 && !r.loss)
+            {
+                for (cid, uuid, health) in candidates {
+                    if raid.raiders.contains(&uuid) {
+                        continue;
+                    }
+                    raid.raiders.push(uuid);
+                    raid.wave_health += health;
+                    raid.ticks_outside.remove(&uuid);
+                    joined.push((cid, uuid));
+                }
+            }
+        }
+        if joined.is_empty() {
+            return;
+        }
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        for (cid, _uuid) in joined {
+            if let Some(e) = mobs.get_mut(&cid) {
+                e.mob.raider_raid_id = Some(raid_id);
+                e.mob.raider_wave = wave;
+                e.mob.raider_can_join = true;
+            }
+        }
+    }
+
+    /// `Raider.pickUpItem`: поднять знамя капитана рейда, надеть на голову и
+    /// стать капитаном текущей волны, если его ещё нет.
+    fn raid_banner_pickup(&self, id: i32, item_id: i32) {
+        let Some((stack, _)) = self
+            .sim()
+            .dropped
+            .lock()
+            .unwrap()
+            .get(&item_id)
+            .map(|d| (d.stack, d.pickup_delay))
+        else {
+            return;
+        };
+        let Some(white) = self.item_id("minecraft:white_banner") else {
+            return;
+        };
+        if stack.item != white || stack.count != 1 || !ominous_banner_stack(&stack) {
+            return;
+        }
+        let info = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get(&id) else { return };
+            let m = &e.mob;
+            if !m.alive() || !mb::can_be_patrol_leader(m.species) {
+                return;
+            }
+            let Some(raid_id) = m.raider_raid_id else {
+                return;
+            };
+            let wave = m.raider_wave;
+            if mobs.values().any(|o| {
+                o.mob.uuid != m.uuid
+                    && o.mob.alive()
+                    && o.mob.raid_leader
+                    && o.mob.raider_raid_id == Some(raid_id)
+                    && o.mob.raider_wave == wave
+            }) {
+                return;
+            }
+            (raid_id, m.drop_chances[5])
+        };
+        let ongoing = self
+            .raids
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.id == info.0 && r.celebration == 0 && !r.loss);
+        if !ongoing {
+            return;
+        }
+        {
+            let mut dropped = self.sim().dropped.lock().unwrap();
+            let Some(d) = dropped.get(&item_id) else {
+                return;
+            };
+            if d.pickup_delay > 0
+                || d.stack.count != 1
+                || d.stack.item != stack.item
+                || d.stack.extra != stack.extra
+            {
+                return;
+            }
+            dropped.remove(&item_id);
+        }
+        self.hub.send_about(
+            item_id,
+            inv::take_item_entity(self.ids.take_item_entity, item_id, id, 1),
+        );
+        self.hub.remove_tracked(&[item_id]);
+        self.mark_drops_dirty();
+        self.mark_work();
+        let (old_head, pos) = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get_mut(&id) else { return };
+            let old = e.mob.equipment[5].replace(stack);
+            e.mob.drop_chances[5] = 2.0;
+            e.mob.raid_leader = true;
+            e.mob.patrol_leader = true;
+            e.mob.patrolling = true;
+            e.mob.nav.stop();
+            (old, e.mob.pos)
+        };
+        if let Some(old) = old_head
+            && (rand::random::<f32>() - 0.1).max(0.0) < info.1
+        {
+            let vel = [
+                (rand::random::<f64>() - 0.5) * 0.2,
+                0.2,
+                (rand::random::<f64>() - 0.5) * 0.2,
+            ];
+            self.drop_item([pos[0], pos[1] + 0.5, pos[2]], vel, old, items::BLOCK_DELAY);
+        }
+        self.hub.send_about(
+            id,
+            play::set_equipment(self.ids.set_equipment, id, &[(4, Some(stack))]),
+        );
+        self.refresh_mob(id);
+    }
+
     fn mob_strike(
         &self,
         species: Species,
@@ -17109,6 +17404,38 @@ mod tests {
         assert_eq!(nbt.get("Wave"), Some(&Tag::Int(0)));
         assert_eq!(nbt.get("CanJoinRaid"), Some(&Tag::Byte(0)));
         assert_eq!(nbt.get("RaidId"), None);
+    }
+
+    #[test]
+    fn raider_celebrating_metadata_is_index_16_bool() {
+        for species in [
+            Species::Pillager,
+            Species::Vindicator,
+            Species::Evoker,
+            Species::Witch,
+            Species::Ravager,
+        ] {
+            let mut m = Mob::new(species, [0.5, 64.0, 0.5], 1);
+            let old = MobMeta::of(&m);
+            assert!(
+                MobMeta::of(&m)
+                    .fields(species, Some(MobMeta::default()))
+                    .is_empty()
+            );
+            m.raider_celebrating = true;
+            let fields = MobMeta::of(&m).fields(species, Some(old));
+            assert!(
+                fields.contains(&(16, play::Meta::Bool(true))),
+                "{species:?}: {fields:?}"
+            );
+        }
+        let cat = Mob::new(Species::Cat, [0.5, 64.0, 0.5], 1);
+        assert!(
+            !MobMeta::of(&cat)
+                .fields(Species::Cat, Some(MobMeta::default()))
+                .iter()
+                .any(|(i, meta)| *i == 16 && matches!(meta, play::Meta::Bool(_)))
+        );
     }
 
     #[test]

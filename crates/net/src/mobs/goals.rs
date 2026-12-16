@@ -175,6 +175,12 @@ pub enum Out {
     RavagerStunParticle,
     /// `CatRelaxOnOwnerGoal.stop`: утренний подарок после полного сна владельца.
     CatMorningGift,
+    /// `PathfindToRaidGoal.tick`: позвать соседних разбойников в текущую волну.
+    RaidRecruit,
+    /// `RaiderCelebration.tick`: победный/пораженческий звук разбойника.
+    RaiderCelebrate,
+    /// `Raider.pickUpItem`: поднять знамя капитана рейда (`item` — id предмета).
+    RaidBannerPickup(i32),
 }
 
 /// Сородич рядом: для `BreedGoal`, `FollowParentGoal` и `AvoidEntityGoal`.
@@ -443,6 +449,20 @@ pub enum Goal {
         leader_speed: f64,
         cooldown_until: u32,
     },
+    /// `Raider.ObtainRaidLeaderBannerGoal`: идёт к выпавшему знамени капитана.
+    ObtainBanner { item: Option<i32> },
+    /// `PathfindToRaidGoal`: вне деревни идёт к центру активного рейда и
+    /// каждые 20 тиков зовёт соседних разбойников.
+    RaidPathfind { speed: f64, next_recruit: u32 },
+    /// `Raider.RaiderMoveThroughVillageGoal`: во время рейда обходит дома.
+    RaidMoveVillage {
+        speed: f64,
+        poi: Option<[i32; 3]>,
+        visited: Vec<[i32; 3]>,
+        stuck: bool,
+    },
+    /// `Raider.RaiderCelebration`: праздник после поражения рейда.
+    RaidCelebration,
     /// `RestrictSunGoal`: путь обрезается у неба.
     RestrictSun,
     /// `FleeSunGoal`.
@@ -755,6 +775,10 @@ impl Goal {
             | Goal::TurtleTravel { .. } => MOVE | LOOK,
             Goal::RangedBow(_) | Goal::RangedCrossbow(_) | Goal::LlamaSpit { .. } => MOVE | LOOK,
             Goal::Patrol { .. } => MOVE,
+            Goal::ObtainBanner { .. }
+            | Goal::RaidPathfind { .. }
+            | Goal::RaidMoveVillage { .. }
+            | Goal::RaidCelebration => MOVE,
             Goal::CatRelax | Goal::CatSitOnBlock | Goal::CatLieOnBlock => MOVE | LOOK,
             Goal::HoldGround { .. } => MOVE | LOOK,
             Goal::RestrictSun | Goal::PandaSneeze | Goal::RandomStand { .. } => 0,
@@ -1221,6 +1245,36 @@ fn pos_away(m: &Mob, c: &mut Ctx, h: i32, v: i32, from: [f64; 3]) -> Option<[f64
         }
         let y = c.next_int(2 * v + 1) - v;
         let p = toward(m, [dx.floor() as i32, y, dz.floor() as i32]);
+        (!outside(c, p) && stable(c, p) && !has_malus(m, c, p)).then_some(p)
+    })
+}
+
+/// `DefaultRandomPos.getPosTowards`: 10 точек в ±h/v в секторе ±max_xz
+/// радиан от направления к точке; лучшая по `getWalkTargetValue`.
+fn pos_towards(
+    m: &Mob,
+    c: &mut Ctx,
+    h: i32,
+    v: i32,
+    towards: [f64; 3],
+    max_xz_radians_from_dir: f64,
+) -> Option<[f64; 3]> {
+    let dir = [
+        towards[0] - m.pos[0],
+        towards[1] - m.pos[1],
+        towards[2] - m.pos[2],
+    ];
+    generate(m, c, |m, c| {
+        let y_radians_center = dir[2].atan2(dir[0]) - std::f64::consts::FRAC_PI_2;
+        let y_radians = (2.0 * c.next_double() - 1.0) * max_xz_radians_from_dir + y_radians_center;
+        let dist = c.next_double().sqrt() * f64::from(h) * std::f64::consts::SQRT_2;
+        let xt = -dist * y_radians.sin();
+        let zt = dist * y_radians.cos();
+        if xt.abs() > f64::from(h) || zt.abs() > f64::from(h) {
+            return None;
+        }
+        let yt = c.next_int(2 * v + 1) - v;
+        let p = toward(m, [xt.floor() as i32, yt, zt.floor() as i32]);
         (!outside(c, p) && stable(c, p) && !has_malus(m, c, p)).then_some(p)
     })
 }
@@ -1785,6 +1839,28 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 && m.cat_lie_target.is_some()
         }
         Goal::HoldGround { .. } => hold_ground_eligible(m, c.s.players),
+        Goal::ObtainBanner { item } => {
+            if cannot_pick_up_banner(m) {
+                false
+            } else if let Some(found) = ominous_banner_near(m, c) {
+                *item = Some(found);
+                true
+            } else {
+                false
+            }
+        }
+        Goal::RaidPathfind { .. } => {
+            m.species.is_raider() && m.target.is_none() && m.raider_raid_calling
+        }
+        Goal::RaidMoveVillage {
+            poi,
+            visited,
+            stuck,
+            ..
+        } => raid_move_village_can_use(m, c, poi, visited, stuck),
+        Goal::RaidCelebration => {
+            m.species.is_raider() && m.alive() && m.target.is_none() && m.raider_raid_lost
+        }
         Goal::Patrol { cooldown_until, .. } => patrol_can_use(m, *cooldown_until),
         // Голова пуста: шлемов у мобов пока нет.
         Goal::RestrictSun => c.s.bright_outside,
@@ -2539,6 +2615,28 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::CatSitOnBlock => {
             m.species == Species::Cat && m.tamed && m.cat_sit_target.is_some() && !m.sitting
         }
+        // `ObtainRaidLeaderBannerGoal.canContinueToUse`: предмет жив, путь не
+        // закончен и капитан всё ещё нужен.
+        Goal::ObtainBanner { item } => {
+            !cannot_pick_up_banner(m)
+                && !m.nav.is_done()
+                && item.is_some_and(|id| {
+                    c.s.items
+                        .iter()
+                        .any(|i| i.id == id && i.ominous_banner && i.pickup_delay == 0)
+                })
+        }
+        // `PathfindToRaidGoal.shouldContinue`: идти, пока рейд зовёт (даже с целью).
+        Goal::RaidPathfind { .. } => m.species.is_raider() && m.raider_raid_calling,
+        Goal::RaidMoveVillage { poi, stuck, .. } => {
+            !m.nav.is_done()
+                && m.target.is_none()
+                && !*stuck
+                && poi.is_some_and(|p| !closer_to_block(m.pos, p, m.size().0 + 1.0))
+        }
+        Goal::RaidCelebration => {
+            m.species.is_raider() && m.alive() && m.target.is_none() && m.raider_raid_lost
+        }
         // `Goal.canContinueToUse` по умолчанию — снова `canUse`.
         Goal::Float
         | Goal::Swell { .. }
@@ -2855,7 +2953,8 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::CubeKeepJumping
         | Goal::AllayDeliver { .. }
         | Goal::AllayFollow { .. }
-        | Goal::Patrol { .. } => {}
+        | Goal::Patrol { .. }
+        | Goal::RaidPathfind { .. } => {}
         // `HoldGroundAttackGoal.start`: `setNoActionTime(0)`, стоп
         // навигации и крик союзникам в 8 блоках.
         Goal::HoldGround { .. } => {
@@ -2892,6 +2991,29 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 cat_move_to_block(m, c, target, 1.1);
             }
         }
+        // `ObtainRaidLeaderBannerGoal.start`: идти к знамени со скоростью 1.15.
+        Goal::ObtainBanner { item } => {
+            if let Some(pos) = item.and_then(|id| c.s.items.iter().find(|i| i.id == id)) {
+                let to = pos.pos;
+                move_to(m, c, to, 1, 1.15);
+            }
+        }
+        Goal::RaidMoveVillage {
+            speed, poi, stuck, ..
+        } => {
+            *stuck = false;
+            m.no_action = 0;
+            if let Some(p) = *poi {
+                move_to(
+                    m,
+                    c,
+                    [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])],
+                    1,
+                    *speed,
+                );
+            }
+        }
+        Goal::RaidCelebration => m.raider_celebrating = true,
         Goal::Tempt { player, anchor, .. } => *anchor = *player,
     }
 }
@@ -3098,6 +3220,17 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.nav.stop();
         }
         Goal::AllayDeliver { .. } | Goal::AllayFollow { .. } => m.nav.stop(),
+        Goal::RaidPathfind { .. } => {}
+        Goal::ObtainBanner { item } => *item = None,
+        Goal::RaidMoveVillage { poi, visited, .. } => {
+            if let Some(p) = *poi
+                && closer_to_block(m.pos, p, 1.0)
+            {
+                visited.push(p);
+            }
+            *poi = None;
+        }
+        Goal::RaidCelebration => m.raider_celebrating = false,
         Goal::Float
         | Goal::Panic { .. }
         | Goal::LookAround { .. }
@@ -3686,6 +3819,22 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             cooldown_until,
         } => patrol_tick(*speed, *leader_speed, cooldown_until, m, c),
         Goal::HoldGround { radius_sqr } => hold_ground_tick(*radius_sqr, m, c),
+        Goal::ObtainBanner { item } => obtain_banner_tick(*item, m, c),
+        Goal::RaidPathfind {
+            speed,
+            next_recruit,
+        } => raid_pathfind_tick(*speed, next_recruit, m, c),
+        Goal::RaidMoveVillage {
+            speed, poi, stuck, ..
+        } => raid_move_village_tick(*speed, *poi, stuck, m, c),
+        Goal::RaidCelebration => {
+            if c.next_int(50) == 0 {
+                m.out.push(Out::RaiderCelebrate);
+            }
+            if !m.passenger && c.next_int(25) == 0 {
+                m.jump = true;
+            }
+        }
         Goal::CatRelax => cat_relax_tick(m, c),
         Goal::CatSitOnBlock => cat_sit_tick(m, c),
         Goal::CatLieOnBlock => cat_lie_tick(m, c),
@@ -4074,6 +4223,141 @@ fn patrol_tick(speed: f64, leader_speed: f64, cooldown_until: &mut u32, m: &mut 
     }
 }
 
+/// `Raider.ALLOWED_ITEMS` / `is_ominous_banner`: белое знамя с именем
+/// `block.minecraft.ominous_banner` и без задержки подбора.
+fn is_ominous_banner_stack(stack: &super::Stack) -> bool {
+    chunkwake_protocol::components::get(stack.extra)
+        .custom_name
+        .as_deref()
+        .is_some_and(|name| name.contains("block.minecraft.ominous_banner"))
+}
+
+/// `Raider.ObtainRaidLeaderBannerGoal.cannotPickUpBanner`.
+fn cannot_pick_up_banner(m: &Mob) -> bool {
+    !super::can_be_patrol_leader(m.species)
+        || !m.raider_raid_ongoing
+        || m.raider_raid_has_leader
+        || m.equipment[5].as_ref().is_some_and(is_ominous_banner_stack)
+}
+
+/// `ObtainRaidLeaderBannerGoal.canUse`: ближайшее доступное знамя в
+/// `boundingBox.inflate(follow_range, 8, follow_range)`.
+fn ominous_banner_near(m: &Mob, c: &Ctx) -> Option<i32> {
+    let range = m.species.follow_range();
+    let (w, h) = m.size();
+    c.s.items
+        .iter()
+        .filter(|i| i.ominous_banner && i.pickup_delay == 0)
+        .filter(|i| {
+            (i.pos[0] - m.pos[0]).abs() <= range + w / 2.0 + 0.125
+                && (i.pos[2] - m.pos[2]).abs() <= range + w / 2.0 + 0.125
+                && i.pos[1] <= m.pos[1] + h + 8.0
+                && i.pos[1] + 0.25 >= m.pos[1] - 8.0
+        })
+        .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+        .map(|i| i.id)
+}
+
+/// `ObtainRaidLeaderBannerGoal.tick`: поднять знамя в 1.414 блока.
+fn obtain_banner_tick(item: Option<i32>, m: &mut Mob, c: &mut Ctx) {
+    let Some(id) = item else { return };
+    let Some(item) = c.s.items.iter().find(|i| i.id == id) else {
+        return;
+    };
+    if dist2(m.pos, item.pos) < 1.414 * 1.414 {
+        m.out.push(Out::RaidBannerPickup(id));
+    }
+}
+
+/// `PathfindToRaidGoal.tick`: раз в 20 тиков зовёт соседних разбойников,
+/// при простое навигации идёт к центру рейда (15×4, ±90°).
+fn raid_pathfind_tick(speed: f64, next_recruit: &mut u32, m: &mut Mob, c: &mut Ctx) {
+    let Some(center) = m.raider_raid_center else {
+        return;
+    };
+    if m.tick_count >= *next_recruit {
+        *next_recruit = m.tick_count.saturating_add(20);
+        m.out.push(Out::RaidRecruit);
+    }
+    if m.nav.is_done() {
+        let center = [
+            f64::from(center[0].floor() as i32) + 0.5,
+            f64::from(center[1].floor() as i32),
+            f64::from(center[2].floor() as i32) + 0.5,
+        ];
+        if let Some(dest) = pos_towards(m, c, 15, 4, center, std::f64::consts::FRAC_PI_2) {
+            move_to(m, c, dest, 1, speed);
+        }
+    }
+}
+
+/// `Raider.RaiderMoveThroughVillageGoal.canUse`: рейд активен и не окончен,
+/// нет цели и есть непосещённый дом (`minecraft:home`) в 48 блоках.
+fn raid_move_village_can_use(
+    m: &Mob,
+    c: &mut Ctx,
+    poi: &mut Option<[i32; 3]>,
+    visited: &mut Vec<[i32; 3]>,
+    stuck: &mut bool,
+) -> bool {
+    if visited.len() > 2 {
+        visited.remove(0);
+    }
+    if !m.raider_raid_ongoing || m.target.is_some() {
+        return false;
+    }
+    let base = block_of(m.pos);
+    let homes: Vec<[i32; 3]> = m
+        .raid_homes
+        .iter()
+        .copied()
+        .filter(|h| !visited.contains(h))
+        .filter(|h| {
+            let dx = i64::from(h[0] - base[0]);
+            let dy = i64::from(h[1] - base[1]);
+            let dz = i64::from(h[2] - base[2]);
+            dx * dx + dy * dy + dz * dz <= 48 * 48
+        })
+        .collect();
+    if homes.is_empty() {
+        return false;
+    }
+    let pick = c.next_int(homes.len() as i32) as usize;
+    *poi = Some(homes[pick]);
+    *stuck = false;
+    true
+}
+
+/// `Raider.RaiderMoveThroughVillageGoal.tick`: при конце пути — новая точка
+/// в 16×7 (или 8×7) в секторе ±18°/±90° к дому; иначе застревает.
+fn raid_move_village_tick(
+    speed: f64,
+    poi: Option<[i32; 3]>,
+    stuck: &mut bool,
+    m: &mut Mob,
+    c: &mut Ctx,
+) {
+    let Some(p) = poi else { return };
+    if !m.nav.is_done() {
+        return;
+    }
+    let center = [
+        f64::from(p[0]) + 0.5,
+        f64::from(p[1]),
+        f64::from(p[2]) + 0.5,
+    ];
+    let dest = match pos_towards(m, c, 16, 7, center, std::f64::consts::PI / 10.0) {
+        Some(d) => Some(d),
+        None => pos_towards(m, c, 8, 7, center, std::f64::consts::FRAC_PI_2),
+    };
+    match dest {
+        Some(dest) => {
+            move_to(m, c, dest, 1, speed);
+        }
+        None => *stuck = true,
+    }
+}
+
 /// `RangedCrossbowAttackGoal.tick`: подойти, зарядить 25 тиков, выждать
 /// `20 + nextInt(20)` и выстрелить, если цель видна.
 fn crossbow_tick(g: &mut RangedCrossbow, m: &mut Mob, c: &mut Ctx) {
@@ -4229,13 +4513,36 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
     match species {
         // `Vex`: полёт и удар — в `vex_ai_step`; цели назначает он же.
         Species::Vex => return (Selector::default(), Selector::default()),
-        // `Evoker`: выбирает цель для каста vexes, ходит как обычный житель.
+        // `Raider.registerGoals` (1/3/4/5) плюс заклинания эвокера.
         Species::Evoker => {
             return (
                 Selector::new(
-                    vec![(4, patrol()), stroll_at(7, 0.5), look(8, 8.0), around(8)]
-                        .into_iter()
-                        .collect(),
+                    vec![
+                        (1, Goal::ObtainBanner { item: None }),
+                        (
+                            3,
+                            Goal::RaidPathfind {
+                                speed: 1.0,
+                                next_recruit: 0,
+                            },
+                        ),
+                        (4, patrol()),
+                        (
+                            4,
+                            Goal::RaidMoveVillage {
+                                speed: 1.05,
+                                poi: None,
+                                visited: Vec::new(),
+                                stuck: false,
+                            },
+                        ),
+                        (5, Goal::RaidCelebration),
+                        stroll_at(7, 0.5),
+                        look(8, 8.0),
+                        around(8),
+                    ]
+                    .into_iter()
+                    .collect(),
                 ),
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
@@ -4245,10 +4552,28 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(
                     vec![
-                        (1, Goal::Float),
+                        (0, Goal::Float),
+                        (1, Goal::ObtainBanner { item: None }),
                         (2, Goal::HoldGround { radius_sqr: 100.0 }),
                         (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
+                        (
+                            3,
+                            Goal::RaidPathfind {
+                                speed: 1.0,
+                                next_recruit: 0,
+                            },
+                        ),
                         (4, patrol()),
+                        (
+                            4,
+                            Goal::RaidMoveVillage {
+                                speed: 1.05,
+                                poi: None,
+                                visited: Vec::new(),
+                                stuck: false,
+                            },
+                        ),
+                        (5, Goal::RaidCelebration),
                         stroll_at(7, 0.5),
                         look(8, 8.0),
                         around(8),
@@ -4268,8 +4593,26 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(
                     vec![
                         (1, Goal::Float),
+                        (1, Goal::ObtainBanner { item: None }),
                         (3, Goal::Melee(Box::new(melee))),
+                        (
+                            3,
+                            Goal::RaidPathfind {
+                                speed: 1.0,
+                                next_recruit: 0,
+                            },
+                        ),
                         (4, patrol()),
+                        (
+                            4,
+                            Goal::RaidMoveVillage {
+                                speed: 1.05,
+                                poi: None,
+                                visited: Vec::new(),
+                                stuck: false,
+                            },
+                        ),
+                        (5, Goal::RaidCelebration),
                         stroll_at(7, 0.4),
                         look(8, 8.0),
                         around(8),
@@ -4767,9 +5110,27 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (0, Goal::Float),
+                    (1, Goal::ObtainBanner { item: None }),
                     (2, Goal::HoldGround { radius_sqr: 100.0 }),
                     (3, Goal::RangedCrossbow(Box::new(RangedCrossbow::new(1.0)))),
+                    (
+                        3,
+                        Goal::RaidPathfind {
+                            speed: 1.0,
+                            next_recruit: 0,
+                        },
+                    ),
                     (4, patrol()),
+                    (
+                        4,
+                        Goal::RaidMoveVillage {
+                            speed: 1.05,
+                            poi: None,
+                            visited: Vec::new(),
+                            stuck: false,
+                        },
+                    ),
+                    (5, Goal::RaidCelebration),
                     stroll_at(8, 0.6),
                     look(9, 15.0),
                 ]),
@@ -5071,9 +5432,27 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (1, Goal::Float),
+                    (1, Goal::ObtainBanner { item: None }),
                     stroll_at(2, 1.0),
+                    (
+                        3,
+                        Goal::RaidPathfind {
+                            speed: 1.0,
+                            next_recruit: 0,
+                        },
+                    ),
                     look(3, 8.0),
                     around(3),
+                    (
+                        4,
+                        Goal::RaidMoveVillage {
+                            speed: 1.05,
+                            poi: None,
+                            visited: Vec::new(),
+                            stuck: false,
+                        },
+                    ),
+                    (5, Goal::RaidCelebration),
                 ]),
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
@@ -6751,6 +7130,7 @@ mod tests {
             item: 1,
             count: 1,
             pickup_delay: 0,
+            ominous_banner: false,
         }];
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         for occupied in [false, true] {
@@ -6805,6 +7185,7 @@ mod tests {
                 item: 1,
                 count: 5,
                 pickup_delay: 0,
+                ominous_banner: false,
             },
             crate::mobs::GroundItem {
                 id: 8,
@@ -6812,6 +7193,7 @@ mod tests {
                 item: 2,
                 count: 5,
                 pickup_delay: 0,
+                ominous_banner: false,
             },
         ];
         let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -8127,6 +8509,234 @@ mod tests {
                 attacking: true
             }]
         );
+    }
+
+    /// Рейдовые цели разбойников: знамя капитана, путь к рейду, обход домов
+    /// и празднование поражения с флагом `IS_CELEBRATING`.
+    #[test]
+    fn raider_raid_goals_match_vanilla() {
+        for species in [
+            Species::Pillager,
+            Species::Vindicator,
+            Species::Evoker,
+            Species::Witch,
+            Species::Ravager,
+        ] {
+            let (goals, _) = for_species(species);
+            for (prio, name) in [
+                (1, "banner"),
+                (3, "pathfind"),
+                (4, "village"),
+                (5, "celebrate"),
+            ] {
+                assert!(
+                    goals.goals.iter().any(|g| {
+                        g.priority == prio
+                            && matches!(
+                                (name, &g.goal),
+                                ("banner", Goal::ObtainBanner { .. })
+                                    | ("pathfind", Goal::RaidPathfind { .. })
+                                    | ("village", Goal::RaidMoveVillage { .. })
+                                    | ("celebrate", Goal::RaidCelebration)
+                            )
+                    }),
+                    "{species:?}: нет цели {name} на приоритете {prio}"
+                );
+            }
+        }
+
+        let items = [
+            crate::mobs::GroundItem {
+                id: 7,
+                pos: [0.5, 64.0, 2.5],
+                item: 1,
+                count: 1,
+                pickup_delay: 0,
+                ominous_banner: false,
+            },
+            crate::mobs::GroundItem {
+                id: 8,
+                pos: [0.5, 64.0, 3.5],
+                item: 2,
+                count: 1,
+                pickup_delay: 0,
+                ominous_banner: true,
+            },
+        ];
+        let homes = [[10, 64, 0], [11, 64, 0]];
+        fn with_ctx(
+            m: &mut Mob,
+            items: &[crate::mobs::GroundItem],
+            homes: &[[i32; 3]],
+            run: impl FnOnce(&mut Mob, &mut Ctx),
+        ) {
+            let shape = |_: [i32; 3]| crate::mobs::FULL;
+            let water = |_: [i32; 3]| false;
+            let cell = |_: [i32; 3]| path::Cell {
+                kind: path::PathType::Open,
+                flags: path::Cell::AIR | path::Cell::LAND,
+            };
+            let w = World {
+                shape: &shape,
+                water: &water,
+                cell: Some(&cell),
+                info: None,
+                min_y: -64,
+            };
+            let sight = |_: [f64; 3], _: [f64; 3]| true;
+            let mut rnd = || 0.0;
+            let mut s = Senses {
+                players: &[],
+                rand: &mut rnd,
+                prey: &[],
+                tempters: &[],
+                kin: &[],
+                items,
+                trusted_hurts: &[],
+                sight: &sight,
+                difficulty: 1,
+                entity_id: 1,
+                bright_outside: true,
+                mob_griefing: true,
+                jump_boost: None,
+            };
+            let mut c = Ctx { w: &w, s: &mut s };
+            let _ = homes;
+            run(m, &mut c);
+        }
+
+        // `PathfindToRaidGoal`: зов раз в 20 тиков и путь даже с целью.
+        let mut m = Mob::new(Species::Pillager, [0.5, 64.0, 0.5], 1);
+        m.raider_raid_calling = true;
+        m.raider_raid_center = Some([0.0, 64.0, 0.0]);
+        let mut g = Goal::RaidPathfind {
+            speed: 1.0,
+            next_recruit: 0,
+        };
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            assert!(can_use(&mut g, m, c));
+            start(&mut g, m, c);
+            tick(&mut g, m, c);
+        });
+        assert!(m.out.contains(&Out::RaidRecruit));
+        assert_eq!(
+            g,
+            Goal::RaidPathfind {
+                speed: 1.0,
+                next_recruit: 20
+            }
+        );
+        m.target = Some(7);
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            assert!(can_continue(&mut g, m, c), "Pathfind идёт и с целью");
+        });
+        m.raider_raid_calling = false;
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            assert!(!can_continue(&mut g, m, c));
+        });
+
+        // `RaiderMoveThroughVillageGoal`: дом в 48 блоках, посещённые не
+        // выбираются, сброс poi на остановке рядом с домом.
+        let mut m = Mob::new(Species::Vindicator, [0.5, 64.0, 0.5], 1);
+        m.raider_raid_ongoing = true;
+        m.raid_homes = homes.to_vec();
+        let mut g = Goal::RaidMoveVillage {
+            speed: 1.05,
+            poi: None,
+            visited: Vec::new(),
+            stuck: false,
+        };
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            assert!(can_use(&mut g, m, c));
+        });
+        assert!(matches!(
+            g,
+            Goal::RaidMoveVillage {
+                poi: Some([10, 64, 0]),
+                ..
+            }
+        ));
+        m.pos = [10.5, 64.0, 0.5];
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            start(&mut g, m, c);
+            stop(&mut g, m, c);
+        });
+        assert!(matches!(
+            &g,
+            Goal::RaidMoveVillage {
+                poi: None,
+                visited,
+                ..
+            } if visited == &vec![[10, 64, 0]]
+        ));
+        m.pos = [0.5, 64.0, 0.5];
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            assert!(can_use(&mut g, m, c));
+        });
+        assert!(matches!(
+            g,
+            Goal::RaidMoveVillage {
+                poi: Some([11, 64, 0]),
+                ..
+            }
+        ));
+
+        // `ObtainRaidLeaderBannerGoal`: берёт только зловещее знамя и только
+        // при активном рейде без капитана.
+        let mut m = Mob::new(Species::Pillager, [0.5, 64.0, 0.5], 1);
+        m.raider_raid_ongoing = true;
+        let mut g = Goal::ObtainBanner { item: None };
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            assert!(can_use(&mut g, m, c));
+            start(&mut g, m, c);
+        });
+        assert_eq!(g, Goal::ObtainBanner { item: Some(8) });
+        m.raider_raid_has_leader = true;
+        let mut blocked = Goal::ObtainBanner { item: None };
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            assert!(!can_use(&mut blocked, m, c));
+        });
+        m.raider_raid_has_leader = false;
+        let mut banner = chunkwake_protocol::inventory::Stack::new(1, 1);
+        banner.extra =
+            chunkwake_protocol::components::intern(chunkwake_protocol::components::Extra {
+                custom_name: Some(r#"{"translate":"block.minecraft.ominous_banner"}"#.to_owned()),
+                ..Default::default()
+            });
+        m.equipment[5] = Some(banner);
+        assert!(cannot_pick_up_banner(&m));
+        m.equipment[5] = None;
+        m.pos = [0.5, 64.0, 3.2];
+        m.out.clear();
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            tick(&mut g, m, c);
+        });
+        assert!(m.out.contains(&Out::RaidBannerPickup(8)));
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            stop(&mut g, m, c);
+        });
+        assert_eq!(g, Goal::ObtainBanner { item: None });
+
+        // `RaiderCelebration`: флаг метаданных, прыжок и звук.
+        let mut m = Mob::new(Species::Pillager, [0.5, 64.0, 0.5], 1);
+        let mut g = Goal::RaidCelebration;
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            assert!(!can_use(&mut g, m, c));
+        });
+        m.raider_raid_lost = true;
+        m.out.clear();
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            assert!(can_use(&mut g, m, c));
+            start(&mut g, m, c);
+            assert!(m.raider_celebrating);
+            tick(&mut g, m, c);
+        });
+        assert!(m.jump);
+        assert!(m.out.contains(&Out::RaiderCelebrate));
+        with_ctx(&mut m, &items, &homes, |m, c| {
+            stop(&mut g, m, c);
+        });
+        assert!(!m.raider_celebrating);
     }
 
     /// `CatRelaxOnOwnerGoal` и `CatAvoidEntityGoal`: неприрученная кошка

@@ -273,8 +273,10 @@ async fn main() {
     ))
     .await;
     p.pump(2500).await;
+    // Присоединившийся разбойник может уйти к дому (`RaiderMoveThroughVillageGoal`),
+    // поэтому берём ближайшего к игроку пиллагера без ограничения 8 блоков.
     let nbt = p
-        .query("@e[type=minecraft:pillager,distance=..8,limit=1]")
+        .query("@e[type=minecraft:pillager,sort=nearest,limit=1]")
         .await;
     assert!(
         nbt.contains("Wave:1"),

@@ -161,7 +161,7 @@ pub(super) struct Raid {
     /// UUID разбойников текущей волны.
     pub raiders: Vec<u128>,
     /// `Raider.ticksOutsideRaid` по UUID.
-    ticks_outside: HashMap<u128, u16>,
+    pub(super) ticks_outside: HashMap<u128, u16>,
     /// `raidCooldownTicks`: 300 до первой волны и между волнами.
     pub cooldown: i64,
     /// `ticksActive` (по нему же таймаут рейда).
@@ -170,6 +170,8 @@ pub(super) struct Raid {
     pub post_raid: i32,
     /// `celebrationTicks` после победы/поражения.
     pub celebration: i32,
+    /// `Raid.Status.LOSS`: деревня исчезла после первой волны.
+    pub loss: bool,
     /// `heroesOfTheVillage`: игроки, убившие разбойника.
     pub heroes: HashSet<Uuid>,
     /// UUID босс-бара (`Raid.raidBossBar`).
@@ -177,7 +179,7 @@ pub(super) struct Raid {
     /// Игроки, которым сейчас показан бар.
     bar_players: HashSet<Uuid>,
     /// Суммарное здоровье разбойников текущей волны (`totalHealth`).
-    wave_health: f32,
+    pub(super) wave_health: f32,
     /// Последний отправленный прогресс.
     bar_progress: f32,
     /// Последнее показанное число оставшихся (для имени бара).
@@ -342,6 +344,7 @@ impl PlayPlan {
             ticks: 0,
             post_raid: 0,
             celebration: 0,
+            loss: false,
             heroes: HashSet::new(),
             bar: self.raid_bar_uuid(),
             bar_players: HashSet::new(),
@@ -933,6 +936,58 @@ impl PlayPlan {
                         raids.remove(i);
                         continue;
                     }
+                    // `Raid.tick`: без деревни (`isVillage(center)`) после
+                    // первой волны — поражение и 600 тиков праздника, до
+                    // первой волны — рейд снимается.
+                    if raid.celebration == 0
+                        && !self.raid_bed_near(
+                            [
+                                raid.center[0].floor() as i32,
+                                raid.center[1].floor() as i32,
+                                raid.center[2].floor() as i32,
+                            ],
+                            32,
+                        )
+                    {
+                        if raid.groups > 0 {
+                            raid.loss = true;
+                            raid.celebration = 1;
+                            for uuid in &raid.bar_players {
+                                packets.push((
+                                    *uuid,
+                                    chunkwake_protocol::play::boss_event_name(
+                                        self.ids.boss_event,
+                                        raid.bar,
+                                        &serde_json::json!({
+                                            "translate": "event.minecraft.raid.defeat.full"
+                                        }),
+                                    ),
+                                ));
+                                packets.push((
+                                    *uuid,
+                                    chunkwake_protocol::play::boss_event_progress(
+                                        self.ids.boss_event,
+                                        raid.bar,
+                                        0.0,
+                                    ),
+                                ));
+                            }
+                            i += 1;
+                            continue;
+                        }
+                        cleared_raiders.extend(raid.raiders.iter().copied());
+                        for uuid in raid.bar_players.drain() {
+                            packets.push((
+                                uuid,
+                                chunkwake_protocol::play::boss_event_remove(
+                                    self.ids.boss_event,
+                                    raid.bar,
+                                ),
+                            ));
+                        }
+                        raids.remove(i);
+                        continue;
+                    }
                     // `Raid.updateRaiders`: разбойники дальше 112 блоков,
                     // в другом измерении, пропавшие после 600 тиков или
                     // потерявшие деревню на 30 тиков выбывают из рейда.
@@ -1283,6 +1338,7 @@ mod tests {
             ticks: 0,
             post_raid: 0,
             celebration: 0,
+            loss: false,
             heroes: HashSet::new(),
             bar: Uuid::nil(),
             bar_players: HashSet::new(),

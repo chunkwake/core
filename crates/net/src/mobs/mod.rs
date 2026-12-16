@@ -3592,6 +3592,19 @@ pub struct Mob {
     pub raider_wave: i32,
     pub raider_can_join: bool,
     pub raider_raid_id: Option<i32>,
+    /// Снимок рейда для целей разбойника: рейд активен и не окончен,
+    /// окончен поражением, центр волны, зов извне деревни, живой капитан.
+    pub raider_raid_ongoing: bool,
+    pub raider_raid_lost: bool,
+    pub raider_raid_calling: bool,
+    pub raider_raid_center: Option<[f64; 3]>,
+    pub raider_raid_has_leader: bool,
+    /// `Raider.IS_CELEBRATING` (метаданные 16, bool).
+    pub raider_celebrating: bool,
+    /// Домашние POI деревни для `RaiderMoveThroughVillageGoal`.
+    pub raid_homes: Vec<[i32; 3]>,
+    /// `Entity.isPassenger`: едет на транспорте (праздник не прыгает).
+    pub passenger: bool,
     /// `Witch`: кулдаун лечения союзников (`RangedAttackGoal`, 60 тиков).
     pub witch_heal_cooldown: u32,
     /// `Witch.RangedAttackGoal(1.0, 60, 10.0)`: задержка броска.
@@ -3934,6 +3947,14 @@ impl Mob {
             raider_wave: 0,
             raider_can_join: false,
             raider_raid_id: None,
+            raider_raid_ongoing: false,
+            raider_raid_lost: false,
+            raider_raid_calling: false,
+            raider_raid_center: None,
+            raider_raid_has_leader: false,
+            raider_celebrating: false,
+            raid_homes: Vec::new(),
+            passenger: false,
             witch_heal_cooldown: 0,
             witch_attack_time: -1,
             witch_drink_time: 0,
@@ -4440,6 +4461,8 @@ pub struct GroundItem {
     pub item: i32,
     pub count: i32,
     pub pickup_delay: u32,
+    /// Белое знамя с именем `block.minecraft.ominous_banner` (капитан рейда).
+    pub ominous_banner: bool,
 }
 
 /// `Fox.DefendTrustedTargetGoal`: доверенный игрок и его недавний обидчик.
@@ -7176,6 +7199,17 @@ pub fn bright_enough(sky: u8, block: u8) -> bool {
 /// `PatrollingMonster.canBeLeader`: ведьма и разоритель капитанами не бывают.
 pub fn can_be_patrol_leader(s: Species) -> bool {
     s.is_raider() && !matches!(s, Species::Witch | Species::Ravager)
+}
+
+/// Есть ли домашний POI (`minecraft:home`) в радиусе `radius` от точки.
+pub fn raid_home_near(homes: &[[i32; 3]], pos: [i32; 3], radius: i32) -> bool {
+    let r2 = i64::from(radius) * i64::from(radius);
+    homes.iter().any(|h| {
+        let dx = i64::from(h[0] - pos[0]);
+        let dy = i64::from(h[1] - pos[1]);
+        let dz = i64::from(h[2] - pos[2]);
+        dx * dx + dy * dy + dz * dz <= r2
+    })
 }
 
 /// `CreakingHeartBlockEntity.updateCreakingState`: без брёвен и без защитника

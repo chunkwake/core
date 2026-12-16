@@ -80,7 +80,9 @@
 - Breeze, creaking, bogged и parched: новые виды 26.3.
 - Разбойники: патрульные держат цель (`HoldGroundAttackGoal`), сбрасывают
   простой в активном рейде и присоединяются к нему (`CanJoinRaid`, `Wave`,
-  `RaidId` в NBT).
+  `RaidId` в NBT); рейдовые цели — подбор знамени капитана, путь к рейду с
+  вербовкой соседей, обход домов деревни и празднование после поражения
+  (`IS_CELEBRATING`, метаданные 16).
 
 ### Мирные и нейтральные: что уже есть
 
@@ -130,7 +132,7 @@
 - `villager_probe`, `villager_schedule_probe`, `villager_breed_probe`,
   `villager_golem_probe`
 - `raid_groups_probe`, `raid_captain_probe`, `vex_raid_mounts_probe`,
-  `raider_behavior_probe`
+  `raider_behavior_probe`, `raider_raid_goals_probe`
 - `fox_probe`, `fox_sleep_probe`, `fox_avoid_probe`, `fox_berries_probe`,
   `fox_item_probe`
 - `cat_collar_probe`, `pet_variants_probe`, `farm_variants_probe`, `mob_sounds_probe`, `cat_behavior_probe`, `cat_blocks_probe`, `cat_gift_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,
