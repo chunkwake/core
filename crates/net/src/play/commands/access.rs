@@ -1071,6 +1071,11 @@ impl PlayPlan {
     pub(crate) fn remove_entity(&self, entity_id: i32) -> bool {
         let boat = self.sim().boats.lock().unwrap().remove(&entity_id);
         let mob = self.sim().mobs.lock().unwrap().remove(&entity_id);
+        if let Some(e) = &mob
+            && e.mob.opened_chest_pos.is_some()
+        {
+            self.release_viewer(uuid::Uuid::from_u128(e.mob.uuid));
+        }
         // Моб-пассажир: убрать его из списка пассажиров лодки.
         if let Some(boat_id) = mob.as_ref().and_then(|e| e.vehicle) {
             if let Some(e) = mob.as_ref() {

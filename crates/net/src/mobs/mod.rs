@@ -3157,6 +3157,55 @@ impl WeatherState {
     }
 }
 
+/// `CopperGolemState`: задача голема в `DATA_COPPER_GOLEM_STATE` (17).
+pub const GOLEM_STATE_IDLE: u8 = 0;
+pub const GOLEM_STATE_GETTING_ITEM: u8 = 1;
+pub const GOLEM_STATE_GETTING_NO_ITEM: u8 = 2;
+pub const GOLEM_STATE_DROPPING_ITEM: u8 = 3;
+pub const GOLEM_STATE_DROPPING_NO_ITEM: u8 = 4;
+
+/// `TransportItemsBetweenContainers.TransportItemState`.
+pub const TRANSPORT_TRAVELLING: u8 = 0;
+pub const TRANSPORT_QUEUING: u8 = 1;
+pub const TRANSPORT_INTERACTING: u8 = 2;
+
+/// `TransportItemsBetweenContainers.ContainerInteractionState` (0 — нет).
+pub const TRANSPORT_INTERACT_NONE: u8 = 0;
+pub const TRANSPORT_INTERACT_PICKUP_ITEM: u8 = 1;
+pub const TRANSPORT_INTERACT_PICKUP_NO_ITEM: u8 = 2;
+pub const TRANSPORT_INTERACT_PLACE_ITEM: u8 = 3;
+pub const TRANSPORT_INTERACT_PLACE_NO_ITEM: u8 = 4;
+
+/// `TransportItemsBetweenContainers.TransportItemTarget`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransportTarget {
+    pub pos: [i32; 3],
+    /// Снимок состояния блока (`BlockState`) на момент выбора цели.
+    pub state: u32,
+}
+
+/// Отложенные операции транспорта: выполняются вне `with_world`, где
+/// разрешена запись в контейнеры и блок-сущности.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransportOp {
+    Open {
+        uuid: u128,
+        pos: [i32; 3],
+    },
+    Close {
+        uuid: u128,
+        pos: [i32; 3],
+    },
+    Save {
+        pos: [i32; 3],
+        slots: Vec<Option<Stack>>,
+    },
+    Sound {
+        sound: &'static str,
+        pos: [f64; 3],
+    },
+}
+
 /// `AgeableMob.getAgeScale`/`AbstractHorse.BABY_SCALE`.
 fn baby_scale(species: Species) -> f64 {
     match species {
@@ -3294,6 +3343,27 @@ pub struct Mob {
     pub ticks: u64,
     /// `CopperGolem`: на этом тике голем стал статуей (удаляется из мира).
     pub statue: bool,
+    /// `CopperGolem.DATA_COPPER_GOLEM_STATE` (`CopperGolemState`, 0..4).
+    pub golem_state: u8,
+    /// `CopperGolem.openedChestPos`: открытый големом сундук.
+    pub opened_chest_pos: Option<[i32; 3]>,
+    /// `TRANSPORT_ITEMS_COOLDOWN_TICKS`: `None` — памяти нет.
+    pub transport_cooldown: Option<i32>,
+    /// `VISITED_BLOCK_POSITIONS` (`6000` тиков жизни памяти): позиции и тик,
+    /// до которого память жива.
+    pub transport_visited: Option<(Vec<[i32; 3]>, u32)>,
+    /// `UNREACHABLE_TRANSPORT_BLOCK_POSITIONS`.
+    pub transport_unreachable: Option<(Vec<[i32; 3]>, u32)>,
+    /// Текущая цель `TransportItemsBetweenContainers`.
+    pub transport_target: Option<TransportTarget>,
+    /// `TransportItemState` (`TRANSPORT_*`).
+    pub transport_state: u8,
+    /// `ContainerInteractionState` (`TRANSPORT_INTERACT_*`).
+    pub transport_interaction: u8,
+    /// `ticksSinceReachingTarget`.
+    pub transport_ticks: i32,
+    /// Операции транспорта, ждущие применения вне `with_world`.
+    pub transport_ops: Vec<TransportOp>,
     /// `EnderDragon`: кулдаун контактного урона (тиков).
     pub dragon_cooldown: u8,
     /// `BlazeAttackGoal`: шаг залпа, задержка, потеря цели и флаг заряда.
@@ -3777,6 +3847,20 @@ impl Mob {
             next_weather_age: -1,
             ticks: 0,
             statue: false,
+            golem_state: GOLEM_STATE_IDLE,
+            opened_chest_pos: None,
+            transport_cooldown: if species == Species::CopperGolem {
+                Some(60 + (rand::random::<u32>() % 40) as i32)
+            } else {
+                None
+            },
+            transport_visited: None,
+            transport_unreachable: None,
+            transport_target: None,
+            transport_state: TRANSPORT_TRAVELLING,
+            transport_interaction: TRANSPORT_INTERACT_NONE,
+            transport_ticks: 0,
+            transport_ops: Vec::new(),
             dragon_cooldown: 0,
             blaze_step: 0,
             blaze_time: 0,
@@ -4194,6 +4278,13 @@ impl Mob {
     pub fn panicking(&self) -> bool {
         self.goals
             .running(|g| matches!(g, goals::Goal::Panic { .. }))
+    }
+
+    /// `TransportItemsBetweenContainers.canStillUse`: поведение транспорта
+    /// голема активно, когда нет памяти кулдауна, моб не паникует и не на
+    /// поводке.
+    pub fn transport_active(&self) -> bool {
+        self.transport_cooldown.is_none() && !self.panicking() && self.leash.is_none()
     }
 
     /// Сородич для соседей по тику ([`goals::Kin`]).
@@ -7092,6 +7183,10 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     };
     m.last_damage = amount;
     m.health = (m.health - dealt).max(0.0);
+    if m.species == Species::CopperGolem && dealt > 0.0 {
+        // `CopperGolem.actuallyHurt`: урон сбрасывает задачу в IDLE.
+        m.golem_state = GOLEM_STATE_IDLE;
+    }
     if enderman == Some(EndermanHit::Teleport) && dealt > 0.0 {
         m.enderman_teleport = true;
         m.enderman_teleport_attempts = 1;

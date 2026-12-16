@@ -1156,6 +1156,38 @@ impl WorldView<'_> {
     pub fn column(&self, cx: i32, cz: i32) -> Option<&ChunkColumn> {
         self.columns.get(&(cx, cz)).map(|e| &e.0)
     }
+
+    /// Блок-сущность из снимка мира (без второго замка `edited`).
+    pub(crate) fn block_entity_at(&self, pos: [i32; 3]) -> Option<&chunkwake_world::BlockEntity> {
+        let key = (pos[0] >> 4, pos[2] >> 4);
+        if let Some((column, _)) = self.columns.get(&key) {
+            return column.block_entities.get(&pos);
+        }
+        if self.flat {
+            return self.template.block_entities.get(&pos);
+        }
+        None
+    }
+
+    /// Обход блок-сущностей загруженного чанка (для поиска сундуков).
+    pub(crate) fn for_each_block_entity_in_chunk(
+        &self,
+        cx: i32,
+        cz: i32,
+        mut f: impl FnMut([i32; 3], &chunkwake_world::BlockEntity),
+    ) {
+        if let Some((column, _)) = self.columns.get(&(cx, cz)) {
+            for (&pos, be) in &column.block_entities {
+                f(pos, be);
+            }
+        } else if self.flat {
+            for (&pos, be) in &self.template.block_entities {
+                if pos[0] >> 4 == cx && pos[2] >> 4 == cz {
+                    f(pos, be);
+                }
+            }
+        }
+    }
 }
 
 /// Мир для пересчёта света. Плоский мир подставляет шаблон, нормальный —

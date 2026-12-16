@@ -53,19 +53,21 @@ impl Probe {
     fn drain(&mut self) {
         for (id, body) in std::mem::take(&mut self.c.captured_by) {
             if id == self.cb_meta {
-                // entity id, затем (индекс u8, сериализатор varint, значение).
+                // entity id, число полей, затем (индекс varint, сериализатор
+                // varint, значение). У смены стадии первым идёт поле 16/38.
                 let mut r = Reader::new(&body);
                 if r.var_int().is_err() {
                     continue;
                 }
-                let Ok(index) = r.u8() else { continue };
-                if index != 16 {
+                let Ok(count) = r.var_int() else { continue };
+                if count == 0 {
                     continue;
                 }
+                let Ok(index) = r.var_int() else { continue };
                 let Ok(serializer) = r.var_int() else {
                     continue;
                 };
-                if serializer == 38 && matches!(r.var_int(), Ok(1)) {
+                if index == 16 && serializer == 38 && matches!(r.var_int(), Ok(1)) {
                     self.weather_meta = true;
                 }
             } else if id == self.cb_chat {

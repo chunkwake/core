@@ -1594,24 +1594,36 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             to,
             ..
         } => {
+            // `CopperGolemAi`: `RunOne(WALK_TARGET absent && cooldown present)`
+            // — прогулка только во время памяти кулдауна и без активного пути.
+            if m.species == Species::CopperGolem
+                && (m.transport_cooldown.is_none() || !m.nav.is_done())
+            {
+                return false;
+            }
             if m.no_action >= 100 {
                 return false;
             }
             if c.next_int(reduced(*interval)) != 0 {
                 return false;
             }
+            let (h, v) = if m.species == Species::CopperGolem {
+                (2, 2)
+            } else {
+                (10, 7)
+            };
             let p = if *swim {
-                swim_pos(m, c, 10, 7)
+                swim_pos(m, c, h, v)
             } else if *avoid_water {
                 if super::in_water(m, c.w) {
-                    land_pos(m, c, 15, 7)
+                    land_pos(m, c, h + 5, v)
                 } else if c.next_float() >= 0.001 {
-                    land_pos(m, c, 10, 7)
+                    land_pos(m, c, h, v)
                 } else {
-                    default_pos(m, c, 10, 7)
+                    default_pos(m, c, h, v)
                 }
             } else {
-                default_pos(m, c, 10, 7)
+                default_pos(m, c, h, v)
             };
             match p {
                 Some(p) => {
@@ -1622,6 +1634,10 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             }
         }
         Goal::LookAtPlayer { range, at, .. } => {
+            // `CopperGolemAi`: взгляд на игрока не перекрывает транспорт.
+            if m.species == Species::CopperGolem && m.transport_active() {
+                return false;
+            }
             if c.next_float() >= 0.02 {
                 return false;
             }
@@ -2542,9 +2558,13 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .and_then(|o| c.player(o))
                     .is_some_and(|p| dist2(m.pos, p.pos) > 4.0)
         }
-        Goal::LookAtPlayer { range, at, time } => at
-            .and_then(|u| c.player(u))
-            .is_some_and(|p| dist2(m.pos, p.pos) <= *range * *range && *time > 0),
+        Goal::LookAtPlayer { range, at, time } => {
+            if m.species == Species::CopperGolem && m.transport_active() {
+                return false;
+            }
+            at.and_then(|u| c.player(u))
+                .is_some_and(|p| dist2(m.pos, p.pos) <= *range * *range && *time > 0)
+        }
         Goal::LookAround { time, .. } => *time >= 0,
         Goal::EatBlock { tick } => *tick > 0,
         Goal::RandomStand { time } => {
@@ -5862,9 +5882,26 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 ]),
             );
         }
+        // `CopperGolemAi`: `AnimalPanic(1.5)`, `SetEntityLookTargetSometimes`
+        // (игрок в 6 блоках), `RunOne` с прогулкой 1.0 (2×2) при кулдауне.
+        Species::CopperGolem => {
+            return (
+                Selector::new(vec![
+                    (
+                        1,
+                        Goal::Panic {
+                            speed: 1.5,
+                            to: [0.0; 3],
+                        },
+                    ),
+                    stroll_at(5, 1.0),
+                    look(6, 6.0),
+                ]),
+                Selector::default(),
+            );
+        }
         Species::Phantom
         | Species::Wither
-        | Species::CopperGolem
         | Species::EnderDragon
         | Species::EndCrystal
         | Species::Parrot => {

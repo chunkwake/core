@@ -115,6 +115,11 @@
 - Лама: сила, варианты, караван и исчезновение торговца.
 - Скелет-лошадь: ловушка и экипировка.
 - Странствующий торговец: сделки, `DespawnDelay`, `WanderTarget`.
+- Медный голем: переносит предметы из медных сундуков в обычные/ловушечные
+  (`TransportItemsBetweenContainers`): ожидание, взаимодействие 60 тиков,
+  звуки и метаданные задачи, очередь при открытом сундуке, память
+  посещённых/недостижимых позиций и кулдаун; пустая рука забирает предмет из
+  руки голема и бросает его игроку.
 
 ## Известные пробелы
 
@@ -148,6 +153,9 @@
   `panda_probe`, `frog_probe`, `frogspawn_probe`, `turtle_probe`, `sniffer_probe`, `allay_probe`
 - `horse_probe`, `skeleton_horse_probe`, `llama_probe`, `camel_probe`,
   `wandering_trader_probe`
+- `copper_golem_transport_probe`, `adv_copper_golem_probe`,
+  `adv_copper_golem_weather_probe`, `copper_golem_statue_probe`,
+  `adv_copper_chest_probe`
 
 Юнит-тесты лежат в `mobs/mod.rs`, `mobs/goals.rs` и `mobs/path.rs`.
 

@@ -1724,6 +1724,9 @@ pub struct Navigation {
     pub requested: Option<[i32; 3]>,
     /// `GroundPathNavigation.avoidSun` (`RestrictSunGoal`).
     pub avoid_sun: bool,
+    /// `GroundPathNavigation.canPathToTargetsBelowSurface`: транспорт
+    /// голема ищет путь к сундуку без подъёма на поверхность.
+    pub can_path_to_targets_below_surface: bool,
     /// `WallClimberNavigation` паука и `pathToPosition`.
     pub climber: bool,
     /// `GroundPathNavigation`, `WaterBoundPathNavigation` и т.д.
@@ -1861,6 +1864,13 @@ impl Navigation {
         if m.pos[1] < m.min_y as f64 || !self.can_update(m) {
             return None;
         }
+        // `GroundPathNavigation.createPath(BlockPos, int)`: `findSurfacePosition`
+        // только если не разрешено целиться ниже поверхности.
+        let target = if self.kind == NavKind::Ground && !self.can_path_to_targets_below_surface {
+            Self::surface(w, m, target)
+        } else {
+            target
+        };
         if let Some(p) = &self.path
             && !p.is_done()
             && self.target == Some(target)
@@ -1902,12 +1912,6 @@ impl Navigation {
         if self.climber {
             self.to_position = Some(p);
         }
-        // `WaterBoundPathNavigation`/`FlyingPathNavigation` не ищут поверхность.
-        let p = if self.kind == NavKind::Ground {
-            Self::surface(w, m, p)
-        } else {
-            p
-        };
         self.create_path(w, m, p, reach, follow_range)
     }
 
