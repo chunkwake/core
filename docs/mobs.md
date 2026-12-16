@@ -77,7 +77,10 @@
 - Иллюзионист: лук, зеркало (невидимость 1200 тиков), слепота на Hard,
   избегание крикинга, `DATA_SPELL_CASTING_ID` (17) и `SpellTicks`; у эвокера
   и иллюзиониста цели — игрок, житель и железный голем, у обоих избегание
-  крикинга; эффекты мобов синхронизируются клиентам.
+  крикинга; у пиллагера и виндикатора — избегание крикинга и цели на
+  жителей/големов, у паука — избегание броненосца и цель на голема, у
+  слизня/магмового куба — цель на голема; урон моба другому мобу обновляет
+  его здоровье в метаданных; эффекты мобов синхронизируются клиентам.
 - Страж, древний страж, шалкер, гаст, всполох, магмовый куб.
 - Хранитель: скалк, тьма и sonic boom.
 - Breeze, creaking, bogged и parched: новые виды 26.3.
@@ -134,7 +137,8 @@
 - `villager_probe`, `villager_schedule_probe`, `villager_breed_probe`,
   `villager_golem_probe`
 - `raid_groups_probe`, `raid_captain_probe`, `vex_raid_mounts_probe`,
-  `raider_behavior_probe`, `raider_raid_goals_probe`, `illusioner_probe`
+  `raider_behavior_probe`, `raider_raid_goals_probe`, `illusioner_probe`,
+  `hostile_prey_probe`
 - `fox_probe`, `fox_sleep_probe`, `fox_avoid_probe`, `fox_berries_probe`,
   `fox_item_probe`
 - `cat_collar_probe`, `pet_variants_probe`, `farm_variants_probe`, `mob_sounds_probe`, `cat_behavior_probe`, `cat_blocks_probe`, `cat_gift_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,

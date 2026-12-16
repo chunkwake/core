@@ -2018,6 +2018,7 @@ impl PlayPlan {
                             })
                         });
                         prey.push(mb::Prey {
+                            kind: crate::mobs::PreyKind::Player,
                             uuid: p.entry.uuid.as_u128(),
                             pos: p.pos,
                             swimming,
@@ -2100,6 +2101,7 @@ impl PlayPlan {
         let watchers: Vec<mb::Prey> = hands
             .iter()
             .map(|h| mb::Prey {
+                kind: crate::mobs::PreyKind::Player,
                 uuid: h.2,
                 pos: h.0,
                 swimming: h.3,
@@ -2388,6 +2390,7 @@ impl PlayPlan {
                 mobs.values()
                     .filter(|e| e.mob.alive() && wanted(e.mob.species))
                     .map(|e| mb::Prey {
+                        kind: crate::mobs::PreyKind::Other,
                         uuid: e.mob.uuid,
                         pos: e.mob.pos,
                         swimming,
@@ -2422,6 +2425,7 @@ impl PlayPlan {
                     mobs.values()
                         .filter(|e| e.mob.alive() && turtle_baby_on_land(&e.mob))
                         .map(|e| mb::Prey {
+                            kind: crate::mobs::PreyKind::Other,
                             uuid: e.mob.uuid,
                             pos: e.mob.pos,
                             swimming: false,
@@ -2447,6 +2451,7 @@ impl PlayPlan {
                     mobs.values()
                         .filter(|e| e.mob.alive() && turtle_baby_on_land(&e.mob))
                         .map(|e| mb::Prey {
+                            kind: crate::mobs::PreyKind::Other,
                             uuid: e.mob.uuid,
                             pos: e.mob.pos,
                             swimming: false,
@@ -2469,6 +2474,7 @@ impl PlayPlan {
                 mobs.values()
                     .filter(|e| e.mob.alive() && e.mob.species == Species::Wolf && !e.mob.tamed)
                     .map(|e| mb::Prey {
+                        kind: crate::mobs::PreyKind::Other,
                         uuid: e.mob.uuid,
                         pos: e.mob.pos,
                         swimming: false,
@@ -2508,6 +2514,7 @@ impl PlayPlan {
             let zombie_prey: Vec<mb::Prey> = if has_zombie {
                 let mut list = prey.clone();
                 list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
+                    kind: crate::mobs::PreyKind::Other,
                     uuid,
                     pos,
                     swimming: false,
@@ -2520,6 +2527,7 @@ impl PlayPlan {
                     mobs.values()
                         .filter(|e| e.mob.alive() && turtle_baby_on_land(&e.mob))
                         .map(|e| mb::Prey {
+                            kind: crate::mobs::PreyKind::Other,
                             uuid: e.mob.uuid,
                             pos: e.mob.pos,
                             swimming: false,
@@ -2552,6 +2560,7 @@ impl PlayPlan {
                 mobs.values()
                     .filter(|e| e.mob.alive() && mb::frog_can_eat(&e.mob))
                     .map(|e| mb::Prey {
+                        kind: crate::mobs::PreyKind::Other,
                         uuid: e.mob.uuid,
                         pos: e.mob.pos,
                         swimming: false,
@@ -2568,6 +2577,7 @@ impl PlayPlan {
                 let mut list = prey.clone();
                 list.extend(targets(mb::zoglin_target, false));
                 list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
+                    kind: crate::mobs::PreyKind::Other,
                     uuid,
                     pos,
                     swimming: false,
@@ -2585,20 +2595,38 @@ impl PlayPlan {
             } else {
                 Vec::new()
             };
-            // `Evoker`/`Illusioner`: жители и железные големы — тоже цели
-            // (`NearestAttackableTargetGoal`), кроме игроков из `prey`.
-            let illager_prey: Vec<mb::Prey> = if mobs.values().any(|e| {
-                e.mob.alive() && matches!(e.mob.species, Species::Evoker | Species::Illusioner)
+            // Общий список целей разбойников, пауков и слизней: игроки,
+            // жители и железные големы; `NearestOfKind` выбирает нужный вид.
+            let hostile_prey: Vec<mb::Prey> = if mobs.values().any(|e| {
+                e.mob.alive()
+                    && matches!(
+                        e.mob.species,
+                        Species::Pillager
+                            | Species::Vindicator
+                            | Species::Evoker
+                            | Species::Illusioner
+                            | Species::Ravager
+                            | Species::Spider
+                            | Species::CaveSpider
+                            | Species::Slime
+                            | Species::MagmaCube
+                    )
             }) {
                 let mut list = prey.clone();
                 list.extend(villager_points.iter().map(|&(uuid, pos)| mb::Prey {
+                    kind: crate::mobs::PreyKind::Villager,
                     uuid,
                     pos,
                     swimming: false,
                     gold: false,
                     sprinting: false,
                 }));
-                list.extend(targets(|s| s == Species::IronGolem, false));
+                list.extend(targets(|s| s == Species::IronGolem, false).into_iter().map(
+                    |mut p| {
+                        p.kind = crate::mobs::PreyKind::IronGolem;
+                        p
+                    },
+                ));
                 list
             } else {
                 Vec::new()
@@ -2611,6 +2639,7 @@ impl PlayPlan {
                     .values()
                     .find(|e| e.mob.uuid == attacker && e.mob.alive())?;
                 Some(mb::Prey {
+                    kind: crate::mobs::PreyKind::Other,
                     uuid: attacker,
                     pos: e.mob.pos,
                     swimming: false,
@@ -3290,8 +3319,19 @@ impl PlayPlan {
                                         | Species::ZombieVillager
                                 ) {
                                     &zombie_prey[..]
-                                } else if matches!(species, Species::Evoker | Species::Illusioner) {
-                                    &illager_prey[..]
+                                } else if matches!(
+                                    species,
+                                    Species::Pillager
+                                        | Species::Vindicator
+                                        | Species::Evoker
+                                        | Species::Illusioner
+                                        | Species::Ravager
+                                        | Species::Spider
+                                        | Species::CaveSpider
+                                        | Species::Slime
+                                        | Species::MagmaCube
+                                ) {
+                                    &hostile_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
@@ -3303,6 +3343,8 @@ impl PlayPlan {
                                 tempters: &food_by_species[species as usize][..],
                                 kin: if species.is_raider() {
                                     &patrollers[..]
+                                } else if matches!(species, Species::Spider | Species::CaveSpider) {
+                                    &kin[..]
                                 } else if monster
                                     && species != Species::Hoglin
                                     && species != Species::Creeper
@@ -6682,6 +6724,15 @@ impl PlayPlan {
             && u.len() == 4
         {
             m.uuid = u.iter().fold(0u128, |acc, &w| acc << 32 | w as u32 as u128);
+        }
+        if m.species.is_cube()
+            && let Some(Tag::Int(size)) = nbt.get("Size")
+        {
+            // `Slime.readAdditionalSaveData`: `setSize(Size + 1, false)`.
+            m.set_size(size.saturating_add(1), false);
+            if let Some(Tag::Byte(on_ground)) = nbt.get("wasOnGround") {
+                m.was_on_ground = *on_ground != 0;
+            }
         }
         if let Some(health) = nbt
             .get("Health")
@@ -14170,12 +14221,39 @@ impl PlayPlan {
         else {
             return;
         };
-        let Some(feet) = self.hub.players.lock().unwrap().get(&target).map(|p| p.pos) else {
+        let mut target_body = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get(&target)
+            .map(|p| (p.pos, mb::PLAYER_SIZE.1));
+        if target_body.is_none() {
+            target_body = self
+                .sim()
+                .mobs
+                .lock()
+                .unwrap()
+                .values()
+                .find(|e| e.mob.uuid == target.as_u128() && e.mob.alive())
+                .map(|e| (e.mob.pos, e.mob.size().1));
+        }
+        if target_body.is_none() {
+            target_body = self
+                .sim()
+                .villagers
+                .lock()
+                .unwrap()
+                .values()
+                .find(|v| v.uuid == target && v.health > 0.0)
+                .map(|v| (v.pos, 1.95));
+        }
+        let Some((feet, height)) = target_body else {
             return;
         };
         let from = [eye[0], eye[1] - 0.1, eye[2]];
         let dx = feet[0] - from[0];
-        let dy = feet[1] + mb::PLAYER_SIZE.1 / 3.0 - from[1];
+        let dy = feet[1] + height / 3.0 - from[1];
         let dz = feet[2] - from[2];
         let d = (dx * dx + dz * dz).sqrt();
         let difficulty = self.difficulty().id();
@@ -15994,16 +16072,20 @@ impl PlayPlan {
                             crate::mobs::Source::at(from, Some(attacker.as_u128())),
                             0.4,
                         ) {
-                            found = Some((id, e.mob.pos, dead));
+                            found = Some((id, e.mob.pos, dead, e.mob.health));
                         }
                         break;
                     }
                 }
                 found
             };
-            if let Some((id, pos, dead)) = mob_hit {
+            if let Some((id, pos, dead, health)) = mob_hit {
                 self.hub
                     .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                self.hub.send_about(
+                    id,
+                    play::mob_data(self.ids.set_entity_data, id, health, None, None, None),
+                );
                 self.emit_vibration(
                     pos,
                     if dead {

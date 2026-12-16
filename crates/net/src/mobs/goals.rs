@@ -10,7 +10,7 @@
 //! `RandomSource` в ванили; сами значения, понятно, другие.
 
 use super::path;
-use super::{Mob, Prey, Senses, Species, Temper, World, dist2};
+use super::{Mob, Prey, PreyKind, Senses, Species, Temper, World, dist2};
 
 /// `Goal.Flag`.
 pub const MOVE: u8 = 1;
@@ -204,6 +204,8 @@ pub struct Kin {
     pub caravan_head: Option<i32>,
     /// `Llama.caravanTail != null`.
     pub caravan_tail: bool,
+    /// `Armadillo.isScared()`: паук не боится свернувшегося броненосца.
+    pub armadillo_scared: bool,
 }
 
 /// Клетка для случайных точек прогулки (`getWalkTargetValue`) и еды овцы.
@@ -331,6 +333,8 @@ pub enum AvoidKind {
     Ocelot,
     /// `Evoker`/`Illusioner`: `AvoidEntityGoal<Creaking>`.
     Creaking,
+    /// `Spider`: `AvoidEntityGoal<Armadillo>`.
+    Armadillo,
 }
 
 /// Цель и её состояние.
@@ -494,11 +498,21 @@ pub enum Goal {
         from: [f64; 3],
         to: [f64; 3],
     },
-    /// `NearestAttackableTargetGoal` без обязательной видимости (оцелот:
+    /// `NearestAttackableTargetGoal<T>` без обязательной видимости (оцелот:
     /// курица и детёныш черепахи).
     NearestPrey {
         interval: i32,
         see: bool,
+        tg: TargetState,
+    },
+    /// `NearestAttackableTargetGoal<T>` с выбором вида из общего пула
+    /// (`Senses::prey`): игрок, житель или железный голем (`NearestOfKind`).
+    NearestOfKind {
+        kind: PreyKind,
+        interval: i32,
+        see: bool,
+        /// `SpiderTargetGoal`: при яркости ≥ 0.5 не ищет.
+        day_neutral: bool,
         tg: TargetState,
     },
     /// `Fox.DefendTrustedTargetGoal`: атакует обидчика доверенного игрока.
@@ -773,6 +787,7 @@ impl Goal {
             Goal::NearestPlayer { .. }
             | Goal::HurtBy { .. }
             | Goal::NearestPrey { .. }
+            | Goal::NearestOfKind { .. }
             | Goal::DefendTrusted { .. }
             | Goal::TraderDefend { .. } => TARGET,
             Goal::Swell { .. }
@@ -1965,6 +1980,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 AvoidKind::Cat => Species::Cat,
                 AvoidKind::Ocelot => Species::Ocelot,
                 AvoidKind::Creaking => Species::Creaking,
+                AvoidKind::Armadillo => Species::Armadillo,
             };
             let range = *range;
             let Some(k) =
@@ -1972,6 +1988,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .iter()
                     .filter(|k| k.species == species)
                     .filter(|k| *kind != AvoidKind::Wolf || !k.tamed)
+                    .filter(|k| *kind != AvoidKind::Armadillo || !k.armadillo_scared)
                     .filter(|k| {
                         dist2(k.pos, m.pos) <= range * range && (k.pos[1] - m.pos[1]).abs() <= 3.0
                     })
@@ -2133,17 +2150,37 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             }
             let range = m.species.follow_range();
             let eye = m.eye();
-            let illager_player_goal =
-                matches!(m.species, Species::Evoker | Species::Illusioner) && *see;
-            let illager_prey_goal =
-                matches!(m.species, Species::Evoker | Species::Illusioner) && !*see;
             tg.target_mob =
                 c.s.prey
                     .iter()
-                    // `Illusioner`: игрок — с проверкой видимости (`mustSee`),
-                    // житель и железный голем — без неё.
-                    .filter(|p| !illager_player_goal || c.player(p.uuid).is_some())
-                    .filter(|p| !illager_prey_goal || c.player(p.uuid).is_none())
+                    .filter(|p| combat_ok(m, c, p, range, *see))
+                    .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
+                    .map(|p| p.uuid);
+            tg.target_mob.is_some()
+        }
+        Goal::NearestOfKind {
+            kind,
+            interval,
+            see,
+            day_neutral,
+            tg,
+        } => {
+            if *day_neutral && mob_brightness(m, c) >= 0.5 {
+                return false;
+            }
+            if *interval > 0 && c.next_int(*interval) != 0 {
+                return false;
+            }
+            let range = m.species.follow_range();
+            let eye = m.eye();
+            // `Slime`/`MagmaCube`: игрок не дальше 4 блоков по высоте.
+            let cube_y = matches!(m.species, Species::Slime | Species::MagmaCube)
+                && *kind == PreyKind::Player;
+            tg.target_mob =
+                c.s.prey
+                    .iter()
+                    .filter(|p| p.kind == *kind)
+                    .filter(|p| !cube_y || (p.pos[1] - m.pos[1]).abs() <= 4.0)
                     .filter(|p| combat_ok(m, c, p, range, *see))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
@@ -2533,6 +2570,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         Goal::NearestPlayer { tg, .. } => target_continue(tg, true, m, c),
         Goal::HurtBy { tg, .. } => target_continue(tg, true, m, c),
         Goal::NearestPrey { see, tg, .. } => target_continue(tg, *see, m, c),
+        Goal::NearestOfKind { see, tg, .. } => target_continue(tg, *see, m, c),
         Goal::DefendTrusted { tg, .. } => target_continue(tg, false, m, c),
         Goal::TraderDefend { tg, .. } => target_continue(tg, false, m, c),
         Goal::AvoidPlayer { .. } => {
@@ -2804,6 +2842,10 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             tg.unseen = 0;
         }
         Goal::NearestPrey { tg, .. } => {
+            m.target = tg.target_mob;
+            tg.unseen = 0;
+        }
+        Goal::NearestOfKind { tg, .. } => {
             m.target = tg.target_mob;
             tg.unseen = 0;
         }
@@ -3099,7 +3141,10 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.aggressive = false;
             m.nav.stop();
         }
-        Goal::NearestPlayer { tg, .. } | Goal::HurtBy { tg, .. } | Goal::NearestPrey { tg, .. } => {
+        Goal::NearestPlayer { tg, .. }
+        | Goal::HurtBy { tg, .. }
+        | Goal::NearestPrey { tg, .. }
+        | Goal::NearestOfKind { tg, .. } => {
             m.target = None;
             tg.target_mob = None;
         }
@@ -3905,6 +3950,7 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::NearestPlayer { .. }
         | Goal::HurtBy { .. }
         | Goal::NearestPrey { .. }
+        | Goal::NearestOfKind { .. }
         | Goal::DefendTrusted { .. }
         | Goal::TraderDefend { .. }
         | Goal::RestrictSun
@@ -3948,7 +3994,7 @@ fn llama_spit_tick(attack_time: &mut i32, see_time: &mut i32, m: &mut Mob, c: &m
 }
 
 fn bow_tick(g: &mut RangedBow, m: &mut Mob, c: &mut Ctx) {
-    let Some(p) = m.target.and_then(|t| c.player(t)) else {
+    let Some(p) = m.target.and_then(|t| c.prey(t).or_else(|| c.player(t))) else {
         return;
     };
     let d2 = dist2(m.pos, p.pos);
@@ -4404,7 +4450,7 @@ fn raid_move_village_tick(
 /// `RangedCrossbowAttackGoal.tick`: подойти, зарядить 25 тиков, выждать
 /// `20 + nextInt(20)` и выстрелить, если цель видна.
 fn crossbow_tick(g: &mut RangedCrossbow, m: &mut Mob, c: &mut Ctx) {
-    let Some(p) = m.target.and_then(|t| c.player(t)) else {
+    let Some(p) = m.target.and_then(|t| c.prey(t).or_else(|| c.player(t))) else {
         return;
     };
     let see = c.sees(m, &p);
@@ -4553,6 +4599,21 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             },
         )
     };
+    let of_kind = |p, kind, see, day_neutral, unseen_memory| {
+        (
+            p,
+            Goal::NearestOfKind {
+                kind,
+                interval: reduced(10),
+                see,
+                day_neutral,
+                tg: TargetState {
+                    unseen_memory,
+                    ..TargetState::default()
+                },
+            },
+        )
+    };
     match species {
         // `Vex`: полёт и удар — в `vex_ai_step`; цели назначает он же.
         Species::Vex => return (Selector::default(), Selector::default()),
@@ -4612,25 +4673,9 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 ),
                 Selector::new(vec![
                     hurt_by(1, true),
-                    (
-                        2,
-                        Goal::NearestPrey {
-                            interval: reduced(10),
-                            see: true,
-                            tg: TargetState {
-                                unseen_memory: 300,
-                                ..TargetState::default()
-                            },
-                        },
-                    ),
-                    (
-                        3,
-                        Goal::NearestPrey {
-                            interval: reduced(10),
-                            see: false,
-                            tg: TargetState::default(),
-                        },
-                    ),
+                    of_kind(2, PreyKind::Player, true, false, 300),
+                    of_kind(3, PreyKind::Villager, false, false, 300),
+                    of_kind(3, PreyKind::IronGolem, false, false, 60),
                 ]),
             );
         }
@@ -4680,28 +4725,9 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 ]),
                 Selector::new(vec![
                     hurt_by(1, true),
-                    (
-                        2,
-                        Goal::NearestPrey {
-                            interval: reduced(10),
-                            see: true,
-                            tg: TargetState {
-                                unseen_memory: 300,
-                                ..TargetState::default()
-                            },
-                        },
-                    ),
-                    (
-                        3,
-                        Goal::NearestPrey {
-                            interval: reduced(10),
-                            see: false,
-                            tg: TargetState {
-                                unseen_memory: 300,
-                                ..TargetState::default()
-                            },
-                        },
-                    ),
+                    of_kind(2, PreyKind::Player, true, false, 300),
+                    of_kind(3, PreyKind::Villager, false, false, 300),
+                    of_kind(3, PreyKind::IronGolem, false, false, 300),
                 ]),
             );
         }
@@ -4712,6 +4738,17 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     vec![
                         (0, Goal::Float),
                         (1, Goal::ObtainBanner { item: None }),
+                        (
+                            1,
+                            Goal::AvoidKin {
+                                walk: 1.0,
+                                sprint: 1.2,
+                                range: 8.0,
+                                kind: AvoidKind::Creaking,
+                                from: [0.0; 3],
+                                to: [0.0; 3],
+                            },
+                        ),
                         (2, Goal::HoldGround { radius_sqr: 100.0 }),
                         (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
                         (
@@ -4739,7 +4776,12 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     .into_iter()
                     .collect(),
                 ),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    of_kind(2, PreyKind::Player, true, false, 60),
+                    of_kind(3, PreyKind::Villager, true, false, 60),
+                    of_kind(3, PreyKind::IronGolem, true, false, 60),
+                ]),
             );
         }
         // `Ravager`: `MeleeAttackGoal(1.0, true)`, ходит со скоростью 0.4;
@@ -4778,7 +4820,12 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     .into_iter()
                     .collect(),
                 ),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(vec![
+                    hurt_by(2, true),
+                    of_kind(3, PreyKind::Player, true, false, 60),
+                    of_kind(4, PreyKind::Villager, true, false, 60),
+                    of_kind(4, PreyKind::IronGolem, true, false, 60),
+                ]),
             );
         }
         // `Shulker`: не ходит; смотрит на игрока, атака — в `shulker_ai_step`.
@@ -5260,15 +5307,24 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![nearest(1, false), hurt_by(2, false)]),
             );
         }
-        // `AvoidEntityGoal` от волков (3) пропущен; лук в руке всегда, так что
-        // вместо ближнего боя — `RangedBowAttackGoal`.
-        // `Pillager.registerGoals` без рейдовых целей (`HoldGroundAttackGoal`)
-        // и без охоты на жителей и големов.
+        // `Pillager.registerGoals`: избегает крикинга, стреляет из арбалета;
+        // цели — игрок, житель (без требования видимости) и железный голем.
         Species::Pillager => {
             return (
                 Selector::new(vec![
                     (0, Goal::Float),
                     (1, Goal::ObtainBanner { item: None }),
+                    (
+                        1,
+                        Goal::AvoidKin {
+                            walk: 1.0,
+                            sprint: 1.2,
+                            range: 8.0,
+                            kind: AvoidKind::Creaking,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
                     (2, Goal::HoldGround { radius_sqr: 100.0 }),
                     (3, Goal::RangedCrossbow(Box::new(RangedCrossbow::new(1.0)))),
                     (
@@ -5292,7 +5348,12 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     stroll_at(8, 0.6),
                     look(9, 15.0),
                 ]),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    of_kind(2, PreyKind::Player, true, false, 60),
+                    of_kind(3, PreyKind::Villager, false, false, 60),
+                    of_kind(3, PreyKind::IronGolem, true, false, 60),
+                ]),
             );
         }
         Species::Skeleton | Species::Stray | Species::Bogged | Species::Parched => {
@@ -5327,7 +5388,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, false), nearest(2, false)]),
             );
         }
-        // `AvoidEntityGoal` от броненосцев (2) пропущен.
+        // `Spider.registerGoals`: боится не свернувшегося броненосца,
+        // цели — игрок и железный голем (днём на свету не ищет).
         Species::Spider | Species::CaveSpider => {
             let mut attack = Melee::new(1.0, false);
             attack.follow = true;
@@ -5335,6 +5397,17 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             return (
                 Selector::new(vec![
                     (1, Goal::Float),
+                    (
+                        2,
+                        Goal::AvoidKin {
+                            walk: 1.0,
+                            sprint: 1.2,
+                            range: 6.0,
+                            kind: AvoidKind::Armadillo,
+                            from: [0.0; 3],
+                            to: [0.0; 3],
+                        },
+                    ),
                     (
                         3,
                         Goal::Leap {
@@ -5347,11 +5420,15 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     look(6, 8.0),
                     around(6),
                 ]),
-                Selector::new(vec![hurt_by(1, false), nearest(2, true)]),
+                Selector::new(vec![
+                    hurt_by(1, false),
+                    of_kind(2, PreyKind::Player, true, true, 60),
+                    of_kind(3, PreyKind::IronGolem, true, true, 60),
+                ]),
             );
         }
         // `AbstractCubeMob.registerGoals` + `Slime`: атака (2) после
-        // направления и прыжков; цель — игрок, железный голем (3) пропущен.
+        // направления и прыжков; цели — игрок (не дальше 4 по Y) и голем.
         Species::Slime | Species::MagmaCube => {
             return (
                 Selector::new(vec![
@@ -5366,7 +5443,10 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     (5, Goal::CubeKeepJumping),
                     (2, Goal::CubeAttack { tired: 0 }),
                 ]),
-                Selector::new(vec![nearest(1, false)]),
+                Selector::new(vec![
+                    of_kind(1, PreyKind::Player, true, false, 60),
+                    of_kind(3, PreyKind::IronGolem, true, false, 60),
+                ]),
             );
         }
         // `Blaze`: залпы малых огненных шаров ведёт `blaze_ai_step`
@@ -6636,6 +6716,7 @@ mod tests {
                                 AvoidKind::Cat => "avoid_cat",
                                 AvoidKind::Ocelot => "avoid_ocelot",
                                 AvoidKind::Creaking => "avoid_creaking",
+                                AvoidKind::Armadillo => "avoid_armadillo",
                             },
                             Goal::Spellcast => "spellcast",
                             Goal::NearestPrey { .. } => "nearest_prey",
@@ -6953,6 +7034,7 @@ mod tests {
             pri(Species::Spider),
             [
                 (1, "float"),
+                (2, "avoid_armadillo"),
                 (3, "leap"),
                 (4, "melee"),
                 (5, "stroll"),
@@ -6973,86 +7055,145 @@ mod tests {
 
     /// Иллюзионист и эвокер: лук, каст, избегание крикинга и цели на игрока,
     /// жителей и железного голема.
+    /// Иллюзионист, эвокер, разбойники, пауки и слизни: лук, каст,
+    /// избегание крикинга/броненосца и цели на игрока, жителей и големов.
     #[test]
-    fn spellcaster_illager_goals_match_vanilla() {
-        let (goals, targets) = for_species(Species::Illusioner);
-        assert!(
-            goals
+    fn hostile_mob_goals_match_vanilla() {
+        let kinds = |s: Species| -> Vec<(u8, PreyKind, bool, bool, i32)> {
+            for_species(s)
+                .1
                 .goals
                 .iter()
-                .any(|g| { g.priority == 1 && g.goal == Goal::Spellcast })
-        );
-        assert!(goals.goals.iter().any(|g| {
-            g.priority == 3
-                && matches!(
+                .filter_map(|g| match &g.goal {
+                    Goal::NearestOfKind {
+                        kind,
+                        see,
+                        day_neutral,
+                        tg,
+                        ..
+                    } => Some((g.priority, *kind, *see, *day_neutral, tg.unseen_memory)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let avoid = |s: Species, kind: AvoidKind| {
+            for_species(s).0.goals.iter().any(|g| {
+                matches!(
                     &g.goal,
                     Goal::AvoidKin {
-                        kind: AvoidKind::Creaking,
+                        kind: k,
                         ..
-                    }
+                    } if *k == kind
                 )
-        }));
-        assert!(goals.goals.iter().any(|g| {
+            })
+        };
+
+        let (ill, ill_targets) = for_species(Species::Illusioner);
+        assert!(
+            ill.goals
+                .iter()
+                .any(|g| g.priority == 1 && g.goal == Goal::Spellcast)
+        );
+        assert!(avoid(Species::Illusioner, AvoidKind::Creaking));
+        assert!(ill.goals.iter().any(|g| {
             g.priority == 6
                 && matches!(
                     &g.goal,
-                    Goal::RangedBow(b)
-                        if b.speed == 0.5 && b.fixed_interval == Some(20)
+                    Goal::RangedBow(b) if b.speed == 0.5 && b.fixed_interval == Some(20)
                 )
         }));
-        let prey: Vec<_> = targets
-            .goals
-            .iter()
-            .filter_map(|g| match &g.goal {
-                Goal::NearestPrey { see, tg, .. } => Some((g.priority, *see, tg.unseen_memory)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(prey, vec![(2, true, 300), (3, false, 300)]);
+        assert_eq!(
+            kinds(Species::Illusioner),
+            vec![
+                (2, PreyKind::Player, true, false, 300),
+                (3, PreyKind::Villager, false, false, 300),
+                (3, PreyKind::IronGolem, false, false, 300),
+            ]
+        );
+        assert!(matches!(ill_targets.goals[0].goal, Goal::HurtBy { .. }));
 
-        let (evoker, evoker_targets) = for_species(Species::Evoker);
+        let evoker = for_species(Species::Evoker);
         assert!(
             evoker
+                .0
                 .goals
                 .iter()
-                .any(|g| { g.priority == 0 && matches!(&g.goal, Goal::Float) })
+                .any(|g| g.priority == 0 && matches!(&g.goal, Goal::Float))
         );
         assert!(
             evoker
+                .0
                 .goals
                 .iter()
-                .any(|g| { g.priority == 1 && matches!(&g.goal, Goal::Spellcast) })
+                .any(|g| g.priority == 1 && matches!(&g.goal, Goal::Spellcast))
         );
         assert!(
             evoker
+                .0
                 .goals
                 .iter()
-                .any(|g| { g.priority == 2 && matches!(&g.goal, Goal::AvoidPlayer { .. }) })
+                .any(|g| g.priority == 2 && matches!(&g.goal, Goal::AvoidPlayer { .. }))
         );
-        assert!(evoker.goals.iter().any(|g| {
-            g.priority == 3
-                && matches!(
-                    &g.goal,
-                    Goal::AvoidKin {
-                        kind: AvoidKind::Creaking,
-                        ..
-                    }
-                )
-        }));
-        assert!(evoker_targets.goals.iter().any(|g| {
-            g.priority == 2
-                && matches!(
-                    &g.goal,
-                    Goal::NearestPrey {
-                        see: true,
-                        tg: TargetState {
-                            unseen_memory: 300,
-                            ..
-                        },
-                        ..
-                    }
-                )
-        }));
+        assert!(avoid(Species::Evoker, AvoidKind::Creaking));
+        assert_eq!(
+            kinds(Species::Evoker),
+            vec![
+                (2, PreyKind::Player, true, false, 300),
+                (3, PreyKind::Villager, false, false, 300),
+                (3, PreyKind::IronGolem, false, false, 60),
+            ]
+        );
+
+        assert!(avoid(Species::Pillager, AvoidKind::Creaking));
+        assert_eq!(
+            kinds(Species::Pillager),
+            vec![
+                (2, PreyKind::Player, true, false, 60),
+                (3, PreyKind::Villager, false, false, 60),
+                (3, PreyKind::IronGolem, true, false, 60),
+            ]
+        );
+        assert!(avoid(Species::Vindicator, AvoidKind::Creaking));
+        assert_eq!(
+            kinds(Species::Vindicator),
+            vec![
+                (2, PreyKind::Player, true, false, 60),
+                (3, PreyKind::Villager, true, false, 60),
+                (3, PreyKind::IronGolem, true, false, 60),
+            ]
+        );
+        assert_eq!(
+            kinds(Species::Ravager),
+            vec![
+                (3, PreyKind::Player, true, false, 60),
+                (4, PreyKind::Villager, true, false, 60),
+                (4, PreyKind::IronGolem, true, false, 60),
+            ]
+        );
+
+        assert!(avoid(Species::Spider, AvoidKind::Armadillo));
+        assert!(avoid(Species::CaveSpider, AvoidKind::Armadillo));
+        assert_eq!(
+            kinds(Species::Spider),
+            vec![
+                (2, PreyKind::Player, true, true, 60),
+                (3, PreyKind::IronGolem, true, true, 60),
+            ]
+        );
+        assert_eq!(
+            kinds(Species::Slime),
+            vec![
+                (1, PreyKind::Player, true, false, 60),
+                (3, PreyKind::IronGolem, true, false, 60),
+            ]
+        );
+        assert_eq!(
+            kinds(Species::MagmaCube),
+            vec![
+                (1, PreyKind::Player, true, false, 60),
+                (3, PreyKind::IronGolem, true, false, 60),
+            ]
+        );
     }
 
     #[test]
@@ -7075,6 +7216,7 @@ mod tests {
         let hurts = [crate::mobs::TrustedHurt {
             trusted,
             attacker: Prey {
+                kind: crate::mobs::PreyKind::Other,
                 uuid: attacker,
                 pos: [2.5, 64.0, 0.5],
                 swimming: false,
@@ -7140,6 +7282,7 @@ mod tests {
         let hurts = [crate::mobs::TrustedHurt {
             trusted: trader,
             attacker: Prey {
+                kind: crate::mobs::PreyKind::Other,
                 uuid: attacker,
                 pos: [2.5, 64.0, 0.5],
                 swimming: false,
@@ -7217,6 +7360,7 @@ mod tests {
             min_y: -64,
         };
         let llama = |id: i32, x: f64, leashed: bool, head: Option<i32>, tail: bool| Kin {
+            armadillo_scared: false,
             id,
             species: Species::Llama,
             pos: [x, 64.0, 0.5],
@@ -7528,6 +7672,7 @@ mod tests {
         };
         let stack = |count| Some(chunkwake_protocol::inventory::Stack::new(1, count));
         let player = Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [3.5, 64.0, 0.5],
             swimming: false,
@@ -7639,6 +7784,7 @@ mod tests {
             (can_use(&mut g, m, &mut c), g)
         };
         let player = Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [20.5, 64.0, 0.5],
             swimming: false,
@@ -7652,6 +7798,7 @@ mod tests {
         assert_eq!(g, Goal::AllayFollow { to: player.pos });
 
         let close = Prey {
+            kind: crate::mobs::PreyKind::Other,
             pos: [10.5, 64.0, 0.5],
             ..player
         };
@@ -7903,6 +8050,7 @@ mod tests {
             min_y: -64,
         };
         let player = Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [3.5, 64.0, 0.5],
             swimming: false,
@@ -8211,6 +8359,7 @@ mod tests {
         for tamed in [false, true] {
             let mut m = Mob::new(Species::Fox, [0.5, 64.0, 0.5], 1);
             let kin = [Kin {
+                armadillo_scared: false,
                 id: 2,
                 species: Species::Wolf,
                 pos: [3.5, 64.0, 0.5],
@@ -8270,6 +8419,7 @@ mod tests {
         for tamed in [false, true] {
             let mut m = Mob::new(Species::Skeleton, [0.5, 64.0, 0.5], 1);
             let kin = [Kin {
+                armadillo_scared: false,
                 id: 2,
                 species: Species::Wolf,
                 pos: [3.5, 64.0, 0.5],
@@ -8341,6 +8491,7 @@ mod tests {
         ] {
             let mut m = Mob::new(Species::Creeper, [0.5, 64.0, 0.5], 1);
             let kin = [Kin {
+                armadillo_scared: false,
                 id: 2,
                 species,
                 pos: [3.5, 64.0, 0.5],
@@ -8655,6 +8806,7 @@ mod tests {
         }));
 
         let player = Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [0.5, 64.0, 15.5],
             swimming: false,
@@ -8737,6 +8889,7 @@ mod tests {
         assert_eq!(m.out, vec![Out::RaiderAmbient]);
 
         let close = Prey {
+            kind: crate::mobs::PreyKind::Other,
             pos: [0.5, 64.0, 5.5],
             ..player
         };
@@ -9015,6 +9168,7 @@ mod tests {
         );
 
         let player = Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [0.5, 64.0, 5.5],
             swimming: false,

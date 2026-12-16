@@ -4197,6 +4197,8 @@ impl Mob {
             leashed: self.leash.is_some(),
             caravan_head: self.caravan_head,
             caravan_tail: self.caravan_tail.is_some(),
+            armadillo_scared: self.species == Species::Armadillo
+                && self.armadillo_state == ARMADILLO_SCARED,
         }
     }
 
@@ -4536,6 +4538,15 @@ pub struct Temper {
     pub pitch: f32,
 }
 
+/// Вид цели в списке `Senses::prey`: `NearestOfKind` фильтрует по нему.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreyKind {
+    Player,
+    Villager,
+    IronGolem,
+    Other,
+}
+
 /// Игрок, которого монстр может выбрать целью.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Prey {
@@ -4548,6 +4559,8 @@ pub struct Prey {
     pub gold: bool,
     /// `Player.isSprinting`: спринт (броненосец пугается).
     pub sprinting: bool,
+    /// Кто это: игрок, житель, железный голем или прочий моб.
+    pub kind: PreyKind,
 }
 
 /// Номер предмета `minecraft:crossbow` в реестре сервера (`-1` — неизвестен):
@@ -6725,6 +6738,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             let touched: Vec<u128> = s
                 .prey
                 .iter()
+                .filter(|p| matches!(p.kind, PreyKind::Player | PreyKind::IronGolem))
                 .filter(|p| {
                     let pw = PLAYER_SIZE.0 / 2.0 + 1.0;
                     (p.pos[0] - m.pos[0]).abs() < pw + wd / 2.0
@@ -8528,6 +8542,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let kin = [Kin {
+            armadillo_scared: false,
             id: 2,
             species: Species::Zombie,
             pos: [3.5, 64.0, 0.5],
@@ -8845,6 +8860,7 @@ mod tests {
         let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 3);
         m.dragon_phase = DRAGON_HOLDING;
         let players = [Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [0.5, 70.0, 5.5],
             swimming: false,
@@ -9138,6 +9154,7 @@ mod tests {
         m.on_ground = true;
         let prey = [
             Prey {
+                kind: crate::mobs::PreyKind::Player,
                 uuid: 7,
                 pos: [8.5, 64.0, 8.5],
                 swimming: false,
@@ -9145,6 +9162,7 @@ mod tests {
                 sprinting: false,
             },
             Prey {
+                kind: crate::mobs::PreyKind::Player,
                 uuid: 8,
                 pos: [9.5, 64.0, 8.5],
                 swimming: false,
@@ -9655,6 +9673,7 @@ mod tests {
         let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
         m.on_ground = true;
         let prey = [Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: at,
             swimming: false,
@@ -9725,6 +9744,7 @@ mod tests {
         m.on_ground = true;
         let at = [6.5, 64.0, 0.5];
         let prey = [Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: at,
             swimming: false,
@@ -9830,6 +9850,7 @@ mod tests {
         settle(&mut m, &w);
         let at = [0.5, 64.0, 0.5];
         let prey = [Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: at,
             swimming: false,
@@ -9963,6 +9984,7 @@ mod tests {
         let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
         m.on_ground = true;
         let prey = [Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [20.5, 64.0, 0.5],
             swimming: false,
@@ -10015,6 +10037,7 @@ mod tests {
             min_y: -64,
         };
         let player = Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [10.5, 64.0, 0.5],
             swimming: false,
@@ -10852,6 +10875,7 @@ mod tests {
         };
         let mut m = Mob::new(Species::Pufferfish, [0.5, 64.5, 0.5], 1);
         let prey = [Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [0.5, 64.5, 0.5],
             swimming: false,
@@ -11050,6 +11074,7 @@ mod tests {
         };
         let mut m = Mob::new(Species::Dolphin, [0.5, 64.0, 0.5], 1);
         let swimmer = [Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [2.5, 64.0, 0.5],
             swimming: true,
@@ -11057,6 +11082,7 @@ mod tests {
             sprinting: false,
         }];
         let walker = [Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 8,
             pos: [2.5, 64.0, 0.5],
             swimming: false,
@@ -11300,6 +11326,7 @@ mod tests {
         m.on_ground = true;
         m.equipment[0] = hand;
         let prey = [Prey {
+            kind: crate::mobs::PreyKind::Player,
             uuid: 7,
             pos: at,
             swimming: false,
@@ -11631,6 +11658,7 @@ mod tests {
         m.on_ground = true;
         m.target = Some(7);
         let prey = [Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [3.5, 64.0, 0.5],
             swimming: false,
@@ -11807,6 +11835,7 @@ mod tests {
         m.target = Some(7);
         m.anger_time = 400;
         let prey = [Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [3.5, 66.0, 0.5],
             swimming: false,
@@ -12127,6 +12156,7 @@ mod tests {
         let mut m = Mob::new(Species::SkeletonHorse, [0.5, 64.0, 0.5], 1);
         m.skeleton_trap = true;
         let players = [Prey {
+            kind: crate::mobs::PreyKind::Other,
             uuid: 7,
             pos: [4.5, 64.0, 0.5],
             swimming: false,
