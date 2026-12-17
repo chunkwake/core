@@ -234,6 +234,10 @@ pub struct CellInfo {
     pub warm: bool,
     /// Блок в `#minecraft:sniffer_diggable_block` (`Sniffer.canDig`).
     pub sniffable: bool,
+    /// В клетке вода (`FluidTags.WATER`) для `Turtle.getWalkTargetValue`.
+    pub water: bool,
+    /// Под клеткой блок `#minecraft:sand` (`TurtleEggBlock.onSand`).
+    pub sand_below: bool,
 }
 
 impl Default for CellInfo {
@@ -248,6 +252,8 @@ impl Default for CellInfo {
             carrot_age: None,
             warm: false,
             sniffable: false,
+            water: false,
+            sand_below: false,
         }
     }
 }
@@ -1077,14 +1083,21 @@ fn break_door_can_use(g: &mut BreakDoor, m: &Mob, c: &Ctx) -> bool {
 
 /// `getWalkTargetValue`.
 fn walk_value(m: &Mob, c: &Ctx, p: [i32; 3]) -> f64 {
+    let info = c.info(p);
+    if m.species == Species::Turtle && !m.turtle_has_egg && info.water {
+        return 10.0;
+    }
+    if m.species == Species::Turtle && info.sand_below {
+        return 10.0;
+    }
     if m.species.is_animal() {
         if c.info([p[0], p[1] - 1, p[2]]).grass_block {
             10.0
         } else {
-            f64::from(c.info(p).brightness - 0.5)
+            f64::from(info.brightness - 0.5)
         }
     } else if m.species.is_monster() {
-        f64::from(-(c.info(p).brightness - 0.5))
+        f64::from(-(info.brightness - 0.5))
     } else {
         0.0
     }
@@ -9419,5 +9432,55 @@ mod tests {
             stop(&mut lie_goal, m, c);
         });
         assert!(!lie_cat.cat_lying);
+    }
+
+    #[test]
+    fn turtle_walk_value_prefers_water_and_sand() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell {
+            kind: path::PathType::Open,
+            flags: path::Cell::AIR | path::Cell::LAND,
+        };
+        let water_cell = [1, 64, 1];
+        let sand_cell = [2, 64, 1];
+        let info = move |p: [i32; 3]| CellInfo {
+            water: p == water_cell,
+            sand_below: p == sand_cell,
+            ..CellInfo::default()
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: Some(&info),
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut rnd = || 0.0;
+        let mut s = Senses {
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut m = Mob::new(Species::Turtle, [0.5, 64.0, 0.5], 1);
+        assert_eq!(walk_value(&m, &c, [3, 64, 1]), 0.0);
+        assert_eq!(walk_value(&m, &c, water_cell), 10.0);
+        assert_eq!(walk_value(&m, &c, sand_cell), 10.0);
+        m.turtle_has_egg = true;
+        assert_eq!(walk_value(&m, &c, water_cell), 0.0);
+        assert_eq!(walk_value(&m, &c, sand_cell), 10.0);
+        let _ = &mut c;
     }
 }

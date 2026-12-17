@@ -3045,6 +3045,13 @@ impl PlayPlan {
                                             .get("minecraft:sniffer_diggable_block")
                                             .is_some_and(|t| t.contains(self.state_name(s)))
                                     }),
+                                    water: self.water_at(state),
+                                    sand_below: w.block([c[0], c[1] - 1, c[2]]).is_some_and(|s| {
+                                        self.survival
+                                            .block_tags
+                                            .get("minecraft:sand")
+                                            .is_some_and(|t| t.contains(self.state_name(s)))
+                                    }),
                                 }
                             };
                             let world = mb::World {
