@@ -9362,7 +9362,7 @@ impl PlayPlan {
                 if m.is_baby() {
                     m.age = feed_baby(m.age);
                     Act::Grow(None)
-                } else if m.age == 0 && m.love == 0 {
+                } else if m.can_fall_in_love() {
                     m.love = 600;
                     self.love_cause.lock().unwrap().insert(target, uuid);
                     Act::Love(None)
@@ -9429,7 +9429,7 @@ impl PlayPlan {
                 if m.is_baby() {
                     m.age = feed_baby(m.age);
                     Act::Grow(eat)
-                } else if m.age == 0 && m.love == 0 {
+                } else if m.can_fall_in_love() {
                     m.love = 600;
                     // `Animal.setInLove(player)`: запоминаем, кто покормил.
                     self.love_cause.lock().unwrap().insert(target, uuid);
@@ -9608,7 +9608,7 @@ impl PlayPlan {
                 } else if m.is_baby() {
                     m.age = feed_baby(m.age);
                     Act::Grow(None)
-                } else if m.age == 0 && m.love == 0 {
+                } else if m.can_fall_in_love() {
                     m.love = 600;
                     self.love_cause.lock().unwrap().insert(target, uuid);
                     Act::Love(None)

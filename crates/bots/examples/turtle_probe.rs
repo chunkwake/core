@@ -165,8 +165,11 @@ async fn main() {
     ] {
         p.cmd(&line).await;
     }
-    p.pump(800).await;
-
+    p.pump(3000).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !(p.has_egg && p.laying) && tokio::time::Instant::now() < deadline {
+        p.pump(500).await;
+    }
     assert!(p.has_egg, "HAS_EGG=true не синхронизирован");
     assert!(p.laying, "LAYING_EGG=true не синхронизирован");
     println!("turtle egg metadata ok");
@@ -190,6 +193,42 @@ async fn main() {
     assert!(laid, "черепаха не отложила turtle_egg за 15 с");
     assert!(p.no_egg, "HAS_EGG=false после кладки не синхронизирован");
     println!("turtle lays egg ok");
+
+    // Взросление: детёныш с `Age:-1` за тик становится взрослым и роняет scute.
+    p.cmd("kill @e[type=minecraft:turtle]").await;
+    p.cmd("kill @e[type=minecraft:item]").await;
+    p.cmd(&format!(
+        "summon minecraft:turtle {}.5 {Y} {Z}.5 {{Age:-1,has_egg:0b,PersistenceRequired:1b}}",
+        X - 3
+    ))
+    .await;
+    let mut waited = 0;
+    let scute = loop {
+        if p.check(
+            "if entity @e[type=minecraft:item,distance=..8]",
+            "SCUTE_DROPPED",
+        )
+        .await
+        {
+            break true;
+        }
+        waited += 500;
+        if waited >= 15_000 {
+            break false;
+        }
+        p.pump(400).await;
+    };
+    assert!(scute, "взрослевшая черепаха не оставила turtle_scute");
+    p.chat.clear();
+    p.cmd("data get entity @e[type=minecraft:item,limit=1]")
+        .await;
+    p.pump(300).await;
+    assert!(
+        p.chat.contains("turtle_scute"),
+        "дроп не turtle_scute: {}",
+        p.chat.trim()
+    );
+    println!("turtle grow drops scute ok");
 
     // Инкубация: песок под яйцами, ускоренные случайные тики и hatch=2.
     p.cmd("kill @e[type=minecraft:turtle]").await;

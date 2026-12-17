@@ -4223,6 +4223,11 @@ impl Mob {
         self.age < 0
     }
 
+    /// `Turtle.canFallInLove`: черепаха с яйцом (`has_egg`) больше не идёт в любовь.
+    pub fn can_fall_in_love(&self) -> bool {
+        self.age == 0 && self.love == 0 && !(self.species == Species::Turtle && self.turtle_has_egg)
+    }
+
     /// `Fox.getFlag`.
     pub fn fox_flag(&self, flag: u8) -> bool {
         self.fox_flags & flag != 0
@@ -9275,6 +9280,19 @@ mod tests {
         assert!(!Species::age_crossed_adult(Species::Turtle, -2, -1));
         assert!(!Species::age_crossed_adult(Species::Turtle, 0, -1));
         assert!(!Species::age_crossed_adult(Species::Cow, -1, 0));
+    }
+
+    #[test]
+    fn turtle_with_egg_cannot_fall_in_love() {
+        let mut t = Mob::new(Species::Turtle, [0.5, 64.0, 0.5], 1);
+        assert!(t.can_fall_in_love());
+        t.turtle_has_egg = true;
+        assert!(!t.can_fall_in_love());
+        t.turtle_has_egg = false;
+        t.love = 10;
+        assert!(!t.can_fall_in_love());
+        let cow = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+        assert!(cow.can_fall_in_love());
     }
 
     #[test]
