@@ -9215,8 +9215,8 @@ impl PlayPlan {
             return None;
         }
         enum Act {
-            Love(Option<(String, [f64; 3])>),
-            Grow(Option<(String, [f64; 3])>),
+            Love(Option<(String, [f64; 3], f32, f32)>),
+            Grow(Option<(String, [f64; 3], f32, f32)>),
             Shear([f64; 3], u8),
             ShearBogged([f64; 3]),
             Milk([f64; 3], &'static str),
@@ -9423,9 +9423,9 @@ impl PlayPlan {
                 }
                 Act::PoisonParrot(m.pos)
             } else if m.species.is_food(&name) {
-                // `Animal.playEatingSound`: у свиньи звук еды зависит от
-                // звукового варианта и возраста.
-                let eat = (m.species == Species::Pig).then(|| (m.sound("eat"), m.pos));
+                // `Animal.playEatingSound`: у вида свой звук, громкость и pitch.
+                let (sound, volume, pitch) = m.eat_sound();
+                let eat = Some((sound, m.pos, volume, pitch));
                 if m.is_baby() {
                     m.age = feed_baby(m.age);
                     Act::Grow(eat)
@@ -9737,16 +9737,16 @@ impl PlayPlan {
                 }
                 self.hub
                     .send_about(target, inv::entity_event(self.ids.entity_event, target, 18));
-                if let Some((sound, pos)) = eat {
-                    self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
+                if let Some((sound, pos, volume, pitch)) = eat {
+                    self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, volume, pitch);
                 }
             }
             Act::Grow(eat) => {
                 if !creative {
                     inv.consume_at(slot);
                 }
-                if let Some((sound, pos)) = eat {
-                    self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
+                if let Some((sound, pos, volume, pitch)) = eat {
+                    self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, volume, pitch);
                 }
             }
             Act::PandaEat(pos) => {

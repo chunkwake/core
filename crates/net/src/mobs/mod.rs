@@ -4592,6 +4592,31 @@ impl Mob {
         }
     }
 
+    /// Звук поедания (`playEatingSound`): у части видов свой звук/громкость/pitch.
+    pub fn eat_sound(&self) -> (String, f32, f32) {
+        match self.species {
+            Species::Pig => (self.sound("eat"), 1.0, 1.0),
+            Species::Frog => ("minecraft:entity.frog.eat".to_owned(), 2.0, 1.0),
+            Species::Fox => ("minecraft:entity.fox.eat".to_owned(), 1.0, 1.0),
+            Species::Armadillo => ("minecraft:entity.armadillo.eat".to_owned(), 1.0, 1.0),
+            Species::Goat => (
+                if self.goat_screaming {
+                    "minecraft:entity.goat.screaming.eat".to_owned()
+                } else {
+                    "minecraft:entity.goat.eat".to_owned()
+                },
+                1.0,
+                0.8 + rand::random::<f32>() * 0.4,
+            ),
+            Species::Sniffer => (
+                "minecraft:entity.sniffer.eat".to_owned(),
+                1.0,
+                0.8 + rand::random::<f32>() * 0.4,
+            ),
+            _ => ("minecraft:entity.generic.eat".to_owned(), 1.0, 1.0),
+        }
+    }
+
     /// `AbstractCubeMob.setSize`: размер 1..127, здоровье не выше нового
     /// максимума, `heal` — полное.
     pub fn set_size(&mut self, size: i32, heal: bool) {
@@ -9213,6 +9238,26 @@ mod tests {
         assert_eq!(m.sound("hurt"), "minecraft:entity.turtle.hurt_baby");
         assert_eq!(m.sound("death"), "minecraft:entity.turtle.death_baby");
         assert_eq!(m.sound("step"), "minecraft:entity.turtle.shamble_baby");
+    }
+
+    #[test]
+    fn eat_sounds_follow_species() {
+        let frog = Mob::new(Species::Frog, [0.5, 64.0, 0.5], 1);
+        let (sound, volume, pitch) = frog.eat_sound();
+        assert_eq!(sound, "minecraft:entity.frog.eat");
+        assert_eq!((volume, pitch), (2.0, 1.0));
+        let fox = Mob::new(Species::Fox, [0.5, 64.0, 0.5], 1);
+        assert_eq!(fox.eat_sound().0, "minecraft:entity.fox.eat");
+        let sniffer = Mob::new(Species::Sniffer, [0.5, 64.0, 0.5], 1);
+        assert_eq!(sniffer.eat_sound().0, "minecraft:entity.sniffer.eat");
+        let armadillo = Mob::new(Species::Armadillo, [0.5, 64.0, 0.5], 1);
+        assert_eq!(armadillo.eat_sound().0, "minecraft:entity.armadillo.eat");
+        let mut goat = Mob::new(Species::Goat, [0.5, 64.0, 0.5], 1);
+        assert_eq!(goat.eat_sound().0, "minecraft:entity.goat.eat");
+        goat.goat_screaming = true;
+        assert_eq!(goat.eat_sound().0, "minecraft:entity.goat.screaming.eat");
+        let cow = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+        assert_eq!(cow.eat_sound().0, "minecraft:entity.generic.eat");
     }
 
     #[test]
