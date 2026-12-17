@@ -2906,6 +2906,11 @@ impl Species {
             && !matches!(self, Species::SkeletonHorse | Species::ZombieHorse)
     }
 
+    /// `Turtle.ageBoundaryReached`: момент перехода детёныша (`age < 0`) во взрослого.
+    pub fn age_crossed_adult(species: Species, old_age: i32, new_age: i32) -> bool {
+        species == Species::Turtle && old_age < 0 && new_age >= 0
+    }
+
     /// `AgeableMob.getBabyStartAge`: у сниффлета 40 минут, у остальных 20.
     pub fn baby_start_age(self) -> i32 {
         if self == Species::Sniffer {
@@ -6730,10 +6735,14 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         // `SkeletonHorse`/`ZombieHorse.canAgeUp` = false; `AgeLocked`
         // (золотой одуванчик) замораживает возраст совсем.
         if !matches!(m.species, Species::SkeletonHorse | Species::ZombieHorse) && !m.age_locked {
+            let old_age = m.age;
             if m.age < 0 {
                 m.age += 1;
             } else if m.age > 0 {
                 m.age -= 1;
+            }
+            if Species::age_crossed_adult(m.species, old_age, m.age) {
+                m.out.push(goals::Out::TurtleGrow);
             }
         }
         m.age_lock_cooldown = (m.age_lock_cooldown - 1).max(0);
@@ -9258,6 +9267,14 @@ mod tests {
         assert_eq!(goat.eat_sound().0, "minecraft:entity.goat.screaming.eat");
         let cow = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
         assert_eq!(cow.eat_sound().0, "minecraft:entity.generic.eat");
+    }
+
+    #[test]
+    fn turtle_grows_up_and_drops_scute_once() {
+        assert!(Species::age_crossed_adult(Species::Turtle, -1, 0));
+        assert!(!Species::age_crossed_adult(Species::Turtle, -2, -1));
+        assert!(!Species::age_crossed_adult(Species::Turtle, 0, -1));
+        assert!(!Species::age_crossed_adult(Species::Cow, -1, 0));
     }
 
     #[test]

@@ -93,6 +93,8 @@ pub enum Out {
     ArmadilloSound(&'static str),
     /// `Armadillo.customServerAiStep`: сброс `armadillo_scute`.
     ArmadilloScute,
+    /// `Turtle.ageBoundaryReached`: выросшая черепаха роняет `turtle_scute`.
+    TurtleGrow,
     /// `ArmadilloBallUp.tick`: `ServerLevel.broadcastEntityEvent(64)`.
     ArmadilloPeek,
     /// `Panda`: счётчик чихания стал 1 — звук `entity.panda.pre_sneeze`.

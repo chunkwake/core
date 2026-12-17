@@ -11174,6 +11174,26 @@ impl PlayPlan {
                         self.refresh_mob_meta(id);
                     }
                 }
+                Out::TurtleGrow => {
+                    if self.vars.flag("mob_drops") {
+                        let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                        if let Some(pos) = pos
+                            && let Some(scute) = self.item_id("minecraft:turtle_scute")
+                        {
+                            let vel = [
+                                (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                                rand::random::<f64>() * 0.05,
+                                (rand::random::<f64>() - rand::random::<f64>()) * 0.1,
+                            ];
+                            self.drop_item(
+                                [pos[0], pos[1] + 0.5, pos[2]],
+                                vel,
+                                Stack::new(scute, 1),
+                                items::BLOCK_DELAY,
+                            );
+                        }
+                    }
+                }
                 Out::ArmadilloScute => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
                     if let Some(pos) = pos
