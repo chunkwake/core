@@ -3017,6 +3017,24 @@ impl Species {
         self.info().tempt_speed
     }
 
+    /// `Mob.getAmbientSoundInterval` и переопределения `AbstractHorse` (400),
+    /// `Cat` (120), `Ocelot` (900), `Turtle` (200).
+    pub fn ambient_interval(self) -> i32 {
+        match self {
+            Species::Horse
+            | Species::Donkey
+            | Species::Mule
+            | Species::SkeletonHorse
+            | Species::ZombieHorse
+            | Species::Llama
+            | Species::TraderLlama => 400,
+            Species::Cat => 120,
+            Species::Ocelot => 900,
+            Species::Turtle => 200,
+            _ => 80,
+        }
+    }
+
     /// Еда (`isFood`: теги `cow_food`, `pig_food`, `sheep_food`, `chicken_food`).
     pub fn is_food(self, item: &str) -> bool {
         let item = item.strip_prefix("minecraft:").unwrap_or(item);
@@ -3385,6 +3403,8 @@ pub struct Mob {
     pub transport_ops: Vec<TransportOp>,
     /// `EnderDragon`: кулдаун контактного урона (тиков).
     pub dragon_cooldown: u8,
+    /// `Mob.ambientSoundTime`: таймер случайного ambient-звука.
+    pub ambient: i32,
     /// `BlazeAttackGoal`: шаг залпа, задержка, потеря цели и флаг заряда.
     pub blaze_step: u8,
     pub blaze_time: i32,
@@ -3882,6 +3902,7 @@ impl Mob {
             transport_ticks: 0,
             transport_ops: Vec::new(),
             dragon_cooldown: 0,
+            ambient: 0,
             blaze_step: 0,
             blaze_time: 0,
             blaze_last_seen: 0,
@@ -4526,6 +4547,17 @@ impl Mob {
         }
         if self.species == Species::Chicken {
             return chicken_sound_name(self.chicken_sound_variant, self.is_baby(), kind);
+        }
+        if self.species == Species::Turtle {
+            return match kind {
+                "hurt" if self.is_baby() => "minecraft:entity.turtle.hurt_baby".to_owned(),
+                "death" if self.is_baby() => "minecraft:entity.turtle.death_baby".to_owned(),
+                "step" if self.is_baby() => "minecraft:entity.turtle.shamble_baby".to_owned(),
+                "step" => "minecraft:entity.turtle.shamble".to_owned(),
+                "swim" => "minecraft:entity.turtle.swim".to_owned(),
+                "ambient" => "minecraft:entity.turtle.ambient_land".to_owned(),
+                _ => format!("{}.{kind}", self.species.sound()),
+            };
         }
         // `Panda.getAmbientSound`: у aggressive/worried свои ambient-звуки.
         // `Illusioner.getCelebrateSound`: праздник звучит как ambient.
@@ -7213,6 +7245,11 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     };
     m.last_damage = amount;
     m.health = (m.health - dealt).max(0.0);
+    if dealt > 0.0 {
+        // `Mob.playHurtSound` → `resetAmbientSoundTime`: таймер ambient
+        // откатывается на `-getAmbientSoundInterval()`.
+        m.ambient = -m.species.ambient_interval();
+    }
     if m.species == Species::CopperGolem && dealt > 0.0 {
         // `CopperGolem.actuallyHurt`: урон сбрасывает задачу в IDLE.
         m.golem_state = GOLEM_STATE_IDLE;
@@ -9145,6 +9182,37 @@ mod tests {
         assert!(!Species::Zombie.can_be_leashed());
         assert!(!Species::Panda.can_be_leashed());
         assert!(!Species::Turtle.can_be_leashed());
+    }
+
+    #[test]
+    fn ambient_intervals_match_vanilla() {
+        assert_eq!(Species::Cow.ambient_interval(), 80);
+        assert_eq!(Species::Horse.ambient_interval(), 400);
+        assert_eq!(Species::Donkey.ambient_interval(), 400);
+        assert_eq!(Species::Mule.ambient_interval(), 400);
+        assert_eq!(Species::Llama.ambient_interval(), 400);
+        assert_eq!(Species::TraderLlama.ambient_interval(), 400);
+        assert_eq!(Species::Cat.ambient_interval(), 120);
+        assert_eq!(Species::Ocelot.ambient_interval(), 900);
+        assert_eq!(Species::Turtle.ambient_interval(), 200);
+        let mut m = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+        assert_eq!(m.ambient, 0);
+        m.ambient = -Species::Cow.ambient_interval();
+        assert_eq!(m.ambient, -80);
+    }
+
+    #[test]
+    fn turtle_sounds_follow_age_and_land() {
+        let mut m = Mob::new(Species::Turtle, [0.5, 64.0, 0.5], 1);
+        assert_eq!(m.sound("hurt"), "minecraft:entity.turtle.hurt");
+        assert_eq!(m.sound("death"), "minecraft:entity.turtle.death");
+        assert_eq!(m.sound("step"), "minecraft:entity.turtle.shamble");
+        assert_eq!(m.sound("swim"), "minecraft:entity.turtle.swim");
+        assert_eq!(m.sound("ambient"), "minecraft:entity.turtle.ambient_land");
+        m.age = BABY_AGE;
+        assert_eq!(m.sound("hurt"), "minecraft:entity.turtle.hurt_baby");
+        assert_eq!(m.sound("death"), "minecraft:entity.turtle.death_baby");
+        assert_eq!(m.sound("step"), "minecraft:entity.turtle.shamble_baby");
     }
 
     #[test]

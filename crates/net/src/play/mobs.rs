@@ -173,8 +173,6 @@ pub(super) struct MobEntry {
     sent: [i64; 3],
     sent_rot: (f32, f32, f32),
     moves: u32,
-    /// Тики до следующего звука `ambient`.
-    ambient: i32,
     /// Убит игроком: лут с `killed_by_player` и опыт.
     /// Тип урона добивающего удара (`minecraft:arrow`, `minecraft:trident`, ...).
     killer_damage: Option<&'static str>,
@@ -912,7 +910,6 @@ impl MobEntry {
             sent_rot: (mob.yaw, mob.pitch, mob.head_yaw),
             mob,
             moves: 0,
-            ambient: 80 + rand::random::<i32>().rem_euclid(120),
             killer: None,
             killer_damage: None,
             charged_creeper_kill: false,
@@ -4757,6 +4754,45 @@ impl PlayPlan {
                                 despawned.push(id);
                                 continue;
                             }
+                            // `Mob.baseTick`: `random.nextInt(1000) < ambientSoundTime++`.
+                            let ambient_event = if e.mob.alive() && species.info().ambient {
+                                let roll = rand::random::<i32>().rem_euclid(1000);
+                                let old = e.mob.ambient;
+                                if roll < old {
+                                    e.mob.ambient = -species.ambient_interval();
+                                    let m = &e.mob;
+                                    let ambient = if species == Species::Parrot {
+                                        mb::parrot_ambient_sound(
+                                            peaceful,
+                                            rand::random::<u32>(),
+                                            rand::random::<u32>(),
+                                        )
+                                        .map(str::to_owned)
+                                    } else if species == Species::Turtle {
+                                        (!m.in_water && m.on_ground && !m.is_baby())
+                                            .then(|| m.sound("ambient"))
+                                    } else {
+                                        Some(m.sound("ambient"))
+                                    };
+                                    ambient.map(|ambient| {
+                                        (
+                                            ambient,
+                                            m.pos,
+                                            species.volume(),
+                                            m.is_baby(),
+                                            sound_source(species),
+                                        )
+                                    })
+                                } else {
+                                    e.mob.ambient = old.saturating_add(1);
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            if let Some(event) = ambient_event {
+                                sounds.push(event);
+                            }
                             let m = &e.mob;
                             // `Cat.mobTick`: неприрученная кошка выпрашивает еду
                             // каждые 100 тиков, пока работает `CatTemptGoal`.
@@ -4819,31 +4855,6 @@ impl PlayPlan {
                                         ),
                                         sound_source(species),
                                     ));
-                                }
-                            }
-                            if m.alive() && species.info().ambient {
-                                e.ambient -= 1;
-                                if e.ambient <= 0 {
-                                    e.ambient = 80 + rand::random::<i32>().rem_euclid(120);
-                                    let ambient = if species == Species::Parrot {
-                                        mb::parrot_ambient_sound(
-                                            peaceful,
-                                            rand::random::<u32>(),
-                                            rand::random::<u32>(),
-                                        )
-                                        .map(str::to_owned)
-                                    } else {
-                                        Some(m.sound("ambient"))
-                                    };
-                                    if let Some(ambient) = ambient {
-                                        sounds.push((
-                                            ambient,
-                                            m.pos,
-                                            species.volume(),
-                                            m.is_baby(),
-                                            sound_source(species),
-                                        ));
-                                    }
                                 }
                             }
                             let q = play::quantize(m.pos);
