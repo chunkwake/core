@@ -237,8 +237,9 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Файл пака, который влияет на генерацию: только `minecraft/worldgen` и
-/// его теги. Остальные данные пака сюда не попадают.
+/// Файл пака, который влияет на генерацию: `minecraft/worldgen`, его теги,
+/// `dimension_type` и описания измерений `dimension`. Остальные данные пака
+/// сюда не попадают.
 fn worldgen_path(rel: &Path) -> bool {
     let parts: Vec<String> = rel
         .components()
@@ -252,7 +253,7 @@ fn worldgen_path(rel: &Path) -> bool {
         || matches!(parts.as_slice(), [data, ns, tags, worldgen, ..]
             if data == "data" && !ns.is_empty() && tags == "tags" && worldgen == "worldgen")
         || matches!(parts.as_slice(), [data, ns, kind, ..]
-            if data == "data" && !ns.is_empty() && kind == "dimension_type")
+            if data == "data" && !ns.is_empty() && (kind == "dimension_type" || kind == "dimension"))
 }
 
 fn tag_path(rel: &Path) -> bool {
@@ -480,6 +481,10 @@ mod tests {
             &pack.join("data/custom/dimension_type/custom.json"),
             r#"{"min_y":0,"height":256}"#,
         );
+        write(
+            &pack.join("data/custom/dimension/custom.json"),
+            r#"{"type":"custom:custom"}"#,
+        );
         // Данные вне worldgen пак не накладывает.
         write(&pack.join("data/minecraft/recipe/unrelated.json"), "{}");
 
@@ -506,6 +511,10 @@ mod tests {
         assert_eq!(
             fs::read_to_string(merged.join("data/custom/dimension_type/custom.json")).unwrap(),
             r#"{"min_y":0,"height":256}"#
+        );
+        assert_eq!(
+            fs::read_to_string(merged.join("data/custom/dimension/custom.json")).unwrap(),
+            r#"{"type":"custom:custom"}"#
         );
         assert!(!merged.join("data/minecraft/recipe/unrelated.json").exists());
         assert!(!merged.join("chunkwake-derived-v2/worldgen.v1.bin").exists());

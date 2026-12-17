@@ -842,6 +842,10 @@ pub fn build_play_plan(
     ) = overworld_parts;
 
     let dimension = format!("minecraft:{DIMENSION}");
+    // Измерения, объявленные датапаком (`data/<ns>/dimension/<name>.json`),
+    // кроме трёх встроенных. Они получают свои слоты после слотов `WorldCreator`
+    // и попадают в список измерений входа и в план мира.
+    let custom_dims = level::custom_dimensions(data_dir);
 
     let login = Login {
         entity_id: 0,
@@ -853,6 +857,9 @@ pub fn build_play_plan(
             }
             if end_dim.is_some() {
                 list.push("minecraft:the_end".to_owned());
+            }
+            for custom in &custom_dims {
+                list.push(custom.key.clone());
             }
             list
         },
@@ -998,6 +1005,129 @@ pub fn build_play_plan(
             }
             if let Some(end) = end_dim.clone() {
                 list.push((chunkwake_net::play::Dimension::End, end));
+            }
+            for custom in &custom_dims {
+                let dim_type = match registries.network_id("dimension_type", &custom.dimension_type)
+                {
+                    Ok(id) => id,
+                    Err(e) => {
+                        tracing::warn!(
+                            "datapack dimension {}: dimension_type {}: {e}; пропущено",
+                            custom.key,
+                            custom.dimension_type
+                        );
+                        continue;
+                    }
+                };
+                let environment = match custom.dimension_type.as_str() {
+                    "minecraft:the_nether" => chunkwake_net::play::DynamicEnvironment::Nether,
+                    "minecraft:the_end" => chunkwake_net::play::DynamicEnvironment::End,
+                    _ => chunkwake_net::play::DynamicEnvironment::Normal,
+                };
+                let Some(dim) =
+                    chunkwake_net::play::register_pack_dimension(&custom.key, environment)
+                else {
+                    tracing::warn!("datapack dimension {}: слот недоступен", custom.key);
+                    continue;
+                };
+                let spec = match &custom.generator {
+                    level::CustomGenerator::Noise {
+                        settings,
+                        biome_source,
+                        biome,
+                    } => {
+                        let (default_block, default_fluid, fallback_biome) =
+                            level::noise_defaults(data_dir, settings);
+                        build_dimension(
+                            data_dir,
+                            level.seed,
+                            data_version,
+                            &blocks,
+                            &biome_ids,
+                            dim_type,
+                            &custom.dimension_type,
+                            settings,
+                            &default_block,
+                            &default_fluid,
+                            &fallback_biome,
+                            biome_source.as_deref(),
+                            biome.as_deref(),
+                            memory,
+                            palette.clone(),
+                        )
+                    }
+                    level::CustomGenerator::Flat(flat) => {
+                        let Some(dimension_info) = chunkwake_data::world::DimensionType::load(
+                            data_dir,
+                            &custom.dimension_type,
+                        )
+                        .ok() else {
+                            tracing::warn!(
+                                "datapack dimension {}: dimension_type {} не читается",
+                                custom.key,
+                                custom.dimension_type
+                            );
+                            continue;
+                        };
+                        let layers: Vec<(u32, usize)> = flat
+                            .layers
+                            .iter()
+                            .filter_map(|(name, count)| {
+                                blocks.default_state(name).ok().map(|s| (s as u32, *count))
+                            })
+                            .collect();
+                        if layers.is_empty() {
+                            tracing::warn!(
+                                "datapack dimension {}: flat без известных слоёв",
+                                custom.key
+                            );
+                            continue;
+                        }
+                        let flat_biome = biome_ids.get(&flat.biome).copied().unwrap_or_else(|| {
+                            biome_ids
+                                .get("minecraft:plains")
+                                .copied()
+                                .unwrap_or(biome as u32)
+                        });
+                        let sections = (dimension_info.height.div_euclid(16)).max(1) as usize;
+                        let template = ChunkColumn::flat(
+                            &layers,
+                            sections,
+                            flat_biome,
+                            block_bits,
+                            biome_bits,
+                            dimension_info.has_skylight,
+                        );
+                        let terrain_column = template.clone();
+                        let terrain: chunkwake_net::play::TerrainFn =
+                            std::sync::Arc::new(move |_, _| Some(terrain_column.clone()));
+                        Ok(Some(chunkwake_net::play::DimSpec {
+                            dimension_type: dim_type,
+                            template,
+                            terrain: Some(terrain),
+                            trim_idle: None,
+                            locate_biome: None,
+                            locate_structure: None,
+                            structures_at: None,
+                            structures_full_at: None,
+                            structure_start_at: None,
+                            void_platform: None,
+                            min_y: dimension_info.min_y,
+                            seed: level.seed,
+                        }))
+                    }
+                };
+                match spec {
+                    Ok(Some(spec)) => list.push((dim, spec)),
+                    Ok(None) => tracing::warn!(
+                        "datapack dimension {}: генератор не собрался, измерение пропущено",
+                        custom.key
+                    ),
+                    Err(e) => tracing::warn!(
+                        "datapack dimension {}: {e}; измерение пропущено",
+                        custom.key
+                    ),
+                }
             }
             // Слоты под `WorldCreator` сгруппированы по окружению: слот
             // нормального мира наследует шаблон/высоту оверворлда, адо­вый —

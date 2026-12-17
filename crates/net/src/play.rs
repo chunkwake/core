@@ -2273,6 +2273,9 @@ struct CustomWorld {
     world_type: DynamicWorldType,
     /// `generatorSettings` для записи в `chunkwake_worlds.json`.
     generator_settings: Option<&'static str>,
+    /// Измерение объявлено датапаком (`dimension/<name>.json`): не
+    /// записывается в `chunkwake_worlds.json` и не выгружается плагинами.
+    pack: bool,
 }
 
 /// Динамические миры: `None` — слот ещё не создан. Слоты сгруппированы по
@@ -2340,8 +2343,47 @@ fn reserve_custom_slot(
         world_type,
         generator_settings: generator_settings
             .map(|settings| &*Box::leak(settings.to_owned().into_boxed_str())),
+        pack: false,
     });
     Some(index as u8 + CUSTOM_FIRST)
+}
+
+/// Зарегистрировать измерение из датапака в слотах после `WorldCreator`.
+/// Возвращает `None`, если имя уже занято другим измерением или слоты
+/// кончились (`Dimension::Custom` хранит `u8`). Повторный вызов с тем же
+/// ключом возвращает тот же слот.
+pub fn register_pack_dimension(key: &str, environment: DynamicEnvironment) -> Option<Dimension> {
+    init_custom_slots();
+    let mut worlds = CUSTOM_WORLDS.lock().unwrap();
+    if let Some(index) = worlds
+        .iter()
+        .position(|world| world.is_some_and(|world| world.key == key))
+    {
+        if !worlds[index].is_some_and(|world| world.pack) {
+            return None;
+        }
+        let slot = u8::try_from(index.checked_add(CUSTOM_FIRST as usize)?).ok()?;
+        return Some(Dimension::Custom(slot));
+    }
+    let index = (CUSTOM_SLOTS..worlds.len())
+        .find(|&index| worlds[index].is_none())
+        .unwrap_or(worlds.len());
+    let slot = u8::try_from(index.checked_add(CUSTOM_FIRST as usize)?).ok()?;
+    if index >= worlds.len() {
+        worlds.resize(index + 1, None);
+    }
+    worlds[index] = Some(CustomWorld {
+        key: Box::leak(key.to_owned().into_boxed_str()),
+        environment,
+        world_type: DynamicWorldType::Normal,
+        generator_settings: None,
+        pack: true,
+    });
+    Some(Dimension::Custom(slot))
+}
+
+fn custom_is_pack(slot: u8) -> bool {
+    custom_world(slot).is_some_and(|world| world.pack)
 }
 
 /// Аргументы `createworld <имя> [сид]`. Старый формат — одно имя.
@@ -2511,6 +2553,9 @@ fn dynamic_worlds_json(dims: &FastMap<Dimension, DimState>) -> serde_json::Value
                 return None;
             }
             let world = custom_world(slot)?;
+            if world.pack {
+                return None;
+            }
             let name = world.key.strip_prefix("minecraft:").unwrap_or(world.key);
             Some(serde_json::json!({
                 "name": name,
@@ -4769,7 +4814,10 @@ impl PlayPlan {
                                 min_y: spec.min_y,
                                 seed: spec.seed,
                             },
-                            !matches!(dim, Dimension::Custom(_)),
+                            match *dim {
+                                Dimension::Custom(slot) => custom_is_pack(slot),
+                                _ => true,
+                            },
                         ),
                     );
                 }
@@ -9684,6 +9732,9 @@ impl PlayPlan {
         let Some(state) = self.dims.get(&dim) else {
             return false;
         };
+        if custom_is_pack(slot) {
+            return false;
+        }
         state.disable_custom();
         clear_custom_name(slot);
         self.save_dynamic_worlds();
@@ -37815,6 +37866,35 @@ mod tests {
         assert!(super::in_spawn(spawn, 16, [23, 64, 8]));
         assert!(!super::in_spawn(spawn, 16, [24, 64, 8]));
         assert!(!super::in_spawn(spawn, 0, [8, 64, 8]));
+    }
+
+    #[test]
+    fn pack_dimensions_get_stable_custom_slots() {
+        let _guard = CUSTOM_SLOTS_TEST
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let key = "custom:pack_dimension_test";
+        let dim = super::register_pack_dimension(key, DynamicEnvironment::Normal)
+            .expect("свободный слот после WorldCreator");
+        assert!(
+            matches!(dim, Dimension::Custom(slot) if slot as usize >= super::CUSTOM_FIRST as usize + super::CUSTOM_SLOTS)
+        );
+        assert_eq!(
+            super::register_pack_dimension(key, DynamicEnvironment::Normal),
+            Some(dim)
+        );
+        assert_eq!(Dimension::from_key(key), Some(dim));
+        let Dimension::Custom(slot) = dim else {
+            unreachable!()
+        };
+        assert!(super::custom_is_pack(slot));
+        assert_eq!(
+            super::dynamic_worlds_json(&FastMap::default())["worlds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     /// Динамические миры получают свой генератор: разные сиды — разный рельеф,

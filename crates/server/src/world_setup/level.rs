@@ -906,6 +906,186 @@ pub fn load_or_create(
     Ok(level)
 }
 
+/// Генератор измерения из `data/<ns>/dimension/<name>.json`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CustomGenerator {
+    /// `minecraft:noise`: имя `noise_settings`, необязательные inline-биомы
+    /// (`multi_noise`) или один фиксированный биом.
+    Noise {
+        settings: String,
+        biome_source: Option<String>,
+        biome: Option<String>,
+    },
+    /// `minecraft:flat`: слои и биом из `generator.settings`.
+    Flat(Flat),
+}
+
+/// Измерение, объявленное датапаком.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomDimension {
+    pub key: String,
+    pub dimension_type: String,
+    pub generator: CustomGenerator,
+}
+
+fn parse_custom_dimension(key: &str, v: &Value) -> Result<CustomDimension, String> {
+    let dimension_type = v["type"]
+        .as_str()
+        .map(namespaced)
+        .unwrap_or_else(|| "minecraft:overworld".to_owned());
+    let generator = &v["generator"];
+    let kind = generator["type"].as_str().unwrap_or("");
+    let generator = match kind {
+        "minecraft:noise" => {
+            let Value::String(settings) = &generator["settings"] else {
+                return Err(format!(
+                    "dimension {key}: inline noise settings are not supported"
+                ));
+            };
+            let settings = namespaced(settings);
+            let source = &generator["biome_source"];
+            let mut biome_source = None;
+            let mut biome = None;
+            match source["type"].as_str().unwrap_or("") {
+                "minecraft:fixed" => {
+                    biome = Some(namespaced(
+                        source["biome"].as_str().unwrap_or("minecraft:plains"),
+                    ));
+                }
+                "minecraft:multi_noise" => {
+                    if let Some(list) = source["biomes"].as_array() {
+                        biome_source = Some(biome_points_csv(list)?);
+                    }
+                }
+                "minecraft:the_end" | "minecraft:nether" | "" => {}
+                other => {
+                    return Err(format!(
+                        "dimension {key}: biome source {other} is not supported"
+                    ));
+                }
+            }
+            CustomGenerator::Noise {
+                settings,
+                biome_source,
+                biome,
+            }
+        }
+        "minecraft:flat" => {
+            let flat = flat_from_json(&generator["settings"])
+                .map_err(|e| format!("dimension {key}: {e}"))?;
+            CustomGenerator::Flat(flat)
+        }
+        other => {
+            return Err(format!(
+                "dimension {key}: generator is {other}, not minecraft:noise or minecraft:flat"
+            ));
+        }
+    };
+    Ok(CustomDimension {
+        key: key.to_owned(),
+        dimension_type,
+        generator,
+    })
+}
+
+fn collect_dimension_files(dir: &Path, prefix: &str, out: &mut Vec<(String, std::path::PathBuf)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            collect_dimension_files(&path, &format!("{prefix}{name}/"), out);
+        } else if path.extension().is_some_and(|ext| ext == "json") {
+            let stem = name.strip_suffix(".json").unwrap_or(&name);
+            out.push((format!("{prefix}{stem}"), path));
+        }
+    }
+}
+
+/// Все измерения из `data/<ns>/dimension/**/*.json` (кроме трёх встроенных),
+/// в порядке ключей. Битые или неподдерживаемые описания пропускаются с
+/// предупреждением, как в ванили при неверном кодеке.
+pub fn custom_dimensions(data_dir: &Path) -> Vec<CustomDimension> {
+    let root = data_dir.join("data");
+    let Ok(namespaces) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for ns in namespaces.flatten() {
+        if !ns.path().is_dir() {
+            continue;
+        }
+        let ns_name = ns.file_name().to_string_lossy().into_owned();
+        let dir = ns.path().join("dimension");
+        let mut local = Vec::new();
+        collect_dimension_files(&dir, "", &mut local);
+        for (path, file) in local {
+            let key = format!("{ns_name}:{path}");
+            if matches!(
+                key.as_str(),
+                "minecraft:overworld" | "minecraft:the_nether" | "minecraft:the_end"
+            ) {
+                continue;
+            }
+            files.push((key, file));
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Vec::new();
+    for (key, file) in files {
+        let parsed = std::fs::read_to_string(&file)
+            .map_err(|e| format!("dimension {key}: {e}"))
+            .and_then(|text| {
+                serde_json::from_str::<Value>(&text).map_err(|e| format!("dimension {key}: {e}"))
+            })
+            .and_then(|value| parse_custom_dimension(&key, &value));
+        match parsed {
+            Ok(dim) => out.push(dim),
+            Err(error) => tracing::warn!("{error}; измерение пропущено"),
+        }
+    }
+    out
+}
+
+/// Блок, жидкость и запасной биом по умолчанию из `noise_settings`:
+/// в ванили это `default_block`/`default_fluid` настроек, а запасной биом —
+/// `nether_wastes`/`the_end` для Ада и Края, иначе `plains`.
+pub fn noise_defaults(data_dir: &Path, settings: &str) -> (String, String, String) {
+    let name = namespaced(settings);
+    let (ns, path) = name.split_once(':').unwrap_or(("minecraft", &name));
+    let file = data_dir
+        .join("data")
+        .join(ns)
+        .join("worldgen/noise_settings")
+        .join(format!("{path}.json"));
+    let value = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or(Value::Null);
+    let block = |key: &str, fallback: &str| {
+        value[key]
+            .as_str()
+            .map(namespaced)
+            .or_else(|| {
+                value[key]
+                    .get("Name")
+                    .and_then(Value::as_str)
+                    .map(namespaced)
+            })
+            .unwrap_or_else(|| fallback.to_owned())
+    };
+    let default_block = block("default_block", "minecraft:stone");
+    let default_fluid = block("default_fluid", "minecraft:water");
+    let fallback_biome = match path.strip_prefix("minecraft:").unwrap_or(path) {
+        "nether" | "the_nether" | "nether_like" => "minecraft:nether_wastes",
+        "end" | "the_end" => "minecraft:the_end",
+        _ => "minecraft:plains",
+    };
+    (default_block, default_fluid, fallback_biome.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1089,6 +1269,98 @@ mod tests {
         };
         let (_, kind) = read_level(&level_nbt(&level, 4000, "w").unwrap()).unwrap();
         assert_eq!(kind, Some(level.kind));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn datapack_custom_dimensions_are_read() {
+        let root =
+            std::env::temp_dir().join(format!("chunkwake-custom-dims-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "data/custom/dimension/noise.json",
+            r#"{"type":"custom:dim","generator":{"type":"minecraft:noise",
+                "settings":"minecraft:overworld",
+                "biome_source":{"type":"minecraft:fixed","biome":"minecraft:plains"}}}"#,
+        );
+        write(
+            "data/custom/dimension/arena.json",
+            r#"{"type":"minecraft:overworld","generator":{"type":"minecraft:flat",
+                "settings":{"layers":[{"block":"bedrock","height":1},
+                    {"block":"minecraft:stone","height":3}],
+                    "biome":"minecraft:desert","features":true}}}"#,
+        );
+        write(
+            "data/custom/dimension/sub/nested.json",
+            r#"{"type":"minecraft:overworld","generator":{"type":"minecraft:noise",
+                "settings":"custom:noise","biome_source":{"type":"minecraft:multi_noise",
+                "biomes":[{"biome":"custom:foo","parameters":{
+                    "temperature":[0,0.2],"humidity":0.5,
+                    "continentalness":[-0.1,0.3],"erosion":[0.2,0.4],
+                    "depth":0.1,"weirdness":[-0.5,0.5],"offset":0}}]}}}"#,
+        );
+        write(
+            "data/minecraft/dimension/overworld.json",
+            r#"{"type":"minecraft:overworld","generator":{"type":"minecraft:noise",
+                "settings":"minecraft:overworld"}}"#,
+        );
+        write("data/custom/dimension/broken.json", "{not json");
+        write(
+            "data/minecraft/worldgen/noise_settings/nether.json",
+            r#"{"default_block":"minecraft:netherrack","default_fluid":"minecraft:lava"}"#,
+        );
+
+        let dims = custom_dimensions(&root);
+        let keys: Vec<&str> = dims.iter().map(|d| d.key.as_str()).collect();
+        assert_eq!(keys, ["custom:arena", "custom:noise", "custom:sub/nested"]);
+        assert_eq!(dims[0].dimension_type, "minecraft:overworld");
+        let CustomGenerator::Flat(flat) = &dims[0].generator else {
+            panic!("arena is flat");
+        };
+        assert_eq!(
+            flat.layers,
+            [
+                ("minecraft:bedrock".into(), 1),
+                ("minecraft:stone".into(), 3)
+            ]
+        );
+        assert_eq!(flat.biome, "minecraft:desert");
+        assert!(flat.features);
+        assert_eq!(
+            dims[1].generator,
+            CustomGenerator::Noise {
+                settings: "minecraft:overworld".into(),
+                biome_source: None,
+                biome: Some("minecraft:plains".into()),
+            }
+        );
+        let CustomGenerator::Noise {
+            settings,
+            biome_source,
+            ..
+        } = &dims[2].generator
+        else {
+            panic!("nested is noise");
+        };
+        assert_eq!(settings, "custom:noise");
+        assert!(
+            biome_source
+                .as_deref()
+                .is_some_and(|csv| csv.starts_with("custom:foo,0,2000,5000,5000,-1000,3000"))
+        );
+        let (block, fluid, biome) = noise_defaults(&root, "minecraft:nether");
+        assert_eq!(block, "minecraft:netherrack");
+        assert_eq!(fluid, "minecraft:lava");
+        assert_eq!(biome, "minecraft:nether_wastes");
+        let (block, fluid, biome) = noise_defaults(&root, "minecraft:overworld");
+        assert_eq!(block, "minecraft:stone");
+        assert_eq!(fluid, "minecraft:water");
+        assert_eq!(biome, "minecraft:plains");
         let _ = std::fs::remove_dir_all(root);
     }
 
