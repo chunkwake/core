@@ -244,12 +244,13 @@ impl PlayPlan {
         None
     }
 
-    /// `Entity.interact` для моба (`canBeLeashed`: не монстр).
+    /// `Entity.interact` для моба (`canBeLeashed`: не монстр, панда и
+    /// черепаха — отказ).
     fn leash_mob(&self, target: i32, player: Uuid, player_id: i32, creative: bool) -> Option<bool> {
         let (pos, current) = {
             let mobs = self.sim().mobs.lock().unwrap();
             let e = mobs.get(&target)?;
-            if !e.mob.alive() || e.mob.species.is_monster() {
+            if !e.mob.alive() || !e.mob.species.can_be_leashed() {
                 return None;
             }
             (e.mob.pos, e.mob.leash)

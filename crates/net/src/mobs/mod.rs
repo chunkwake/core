@@ -2828,6 +2828,12 @@ impl Species {
         self.category() == Category::Monster
     }
 
+    /// `Mob.canBeLeashed` (`!(this instanceof Enemy)`) и переопределения:
+    /// панду и черепаху привязать нельзя.
+    pub fn can_be_leashed(self) -> bool {
+        !self.is_monster() && !matches!(self, Species::Panda | Species::Turtle)
+    }
+
     /// `MobCategory.MISC`: големы и кристалл Края. Такой категории нет среди
     /// спавнящихся (`Category` берёт `Creature` по умолчанию), поэтому в
     /// лимит мобов (`NaturalSpawner.createState`) они не идут.
@@ -9119,6 +9125,16 @@ mod tests {
         assert_eq!(WeatherState::Exposed.previous(), WeatherState::Unaffected);
         assert_eq!(WeatherState::Weathered.previous(), WeatherState::Exposed);
         assert_eq!(WeatherState::Oxidized.previous(), WeatherState::Weathered);
+    }
+
+    #[test]
+    fn leash_rules_match_vanilla() {
+        assert!(Species::Cow.can_be_leashed());
+        assert!(Species::Wolf.can_be_leashed());
+        assert!(Species::Camel.can_be_leashed());
+        assert!(!Species::Zombie.can_be_leashed());
+        assert!(!Species::Panda.can_be_leashed());
+        assert!(!Species::Turtle.can_be_leashed());
     }
 
     #[test]
