@@ -325,6 +325,8 @@ struct MobMeta {
     /// `Pig.DATA_VARIANT_ID`/`DATA_SOUND_VARIANT_ID` (19/20).
     pig_variant: u8,
     pig_sound_variant: u8,
+    /// `Warden.CLIENT_ANGER_LEVEL` (16, INT).
+    warden_anger: i32,
     /// `Chicken.DATA_VARIANT_ID`/`DATA_SOUND_VARIANT_ID` (18/19).
     chicken_variant: u8,
     chicken_sound_variant: u8,
@@ -414,6 +416,7 @@ impl Default for MobMeta {
             pig_sound_variant: crate::mobs::PIG_SOUND_CLASSIC,
             chicken_variant: crate::mobs::CHICKEN_VARIANT_TEMPERATE,
             chicken_sound_variant: crate::mobs::CHICKEN_SOUND_CLASSIC,
+            warden_anger: 0,
         }
     }
 }
@@ -510,6 +513,7 @@ impl MobMeta {
             pig_sound_variant: m.pig_sound_variant,
             chicken_variant: m.chicken_variant,
             chicken_sound_variant: m.chicken_sound_variant,
+            warden_anger: m.warden_client_anger,
         }
     }
 
@@ -689,8 +693,10 @@ impl MobMeta {
             Species::Ghast if old.is_none_or(|m| m.ghast_charging != self.ghast_charging) => {
                 out.push((16, Meta::Bool(self.ghast_charging)));
             }
-            // `Entity.DATA_POSE` (6) — позы Breeze и `LONG_JUMPING` козы.
-            Species::Breeze | Species::Goat if old.is_none_or(|m| m.pose != self.pose) => {
+            // `Entity.DATA_POSE` (6) — позы Breeze, рык Warden и `LONG_JUMPING` козы.
+            Species::Breeze | Species::Goat | Species::Warden
+                if old.is_none_or(|m| m.pose != self.pose) =>
+            {
                 out.push((6, Meta::Pose(self.pose)));
             }
             // `Bogged.DATA_SHEARED`: 16 после полей `AbstractSkeleton`.
@@ -815,6 +821,10 @@ impl MobMeta {
                 if changed(|m| m.turtle_laying) {
                     out.push((19, Meta::Bool(self.turtle_laying)));
                 }
+            }
+            // `Warden.CLIENT_ANGER_LEVEL`: 16 после полей `Mob` (INT, 0..150).
+            Species::Warden if old.is_none_or(|m| m.warden_anger != self.warden_anger) => {
+                out.push((16, Meta::Int(self.warden_anger)));
             }
             // `Allay`: 16 — DATA_DANCING, 17 — DATA_CAN_DUPLICATE.
             Species::Allay => {
@@ -1235,7 +1245,7 @@ impl PlayPlan {
         };
         self.link_rider(uuid, Uuid::from_u128(horse_uuid));
         self.send_passengers(horse, &passengers);
-        self.emit_vibration(pos, "minecraft:entity_mount");
+        self.emit_vibration_from(pos, "minecraft:entity_mount", uuid);
         true
     }
 
@@ -1262,7 +1272,7 @@ impl PlayPlan {
         };
         self.unlink_rider(uuid);
         self.send_passengers(id, &passengers);
-        self.emit_vibration(pos, "minecraft:entity_dismount");
+        self.emit_vibration_from(pos, "minecraft:entity_dismount", uuid);
         Some(self.dismount_spot(pos, yaw))
     }
 
@@ -1995,6 +2005,7 @@ impl PlayPlan {
         mb::set_crossbow_item(self.item_id("minecraft:crossbow"));
         // Кого монстры могут атаковать: игроки этого мира не в творческом.
         let mut prey: Vec<mb::Prey> = Vec::new();
+        let mut warden_players: FastSet<u128> = FastSet::default();
         let hands: Vec<Hands> = {
             let live = self.live.lock().unwrap();
             let players = self.hub.players.lock().unwrap();
@@ -2004,6 +2015,9 @@ impl PlayPlan {
                 .map(|p| {
                     let l = live.get(&p.entry.uuid);
                     let swimming = in_water(p.pos) && l.is_some_and(|l| l.sprinting);
+                    if l.is_none_or(|l| matches!(l.game_mode, 0 | 2)) {
+                        warden_players.insert(p.entry.uuid.as_u128());
+                    }
                     if l.is_none_or(|l| l.game_mode != 1) {
                         // `#piglin_safe_armor`: любая золотая часть брони (5–8).
                         let gold = l.is_some_and(|l| {
@@ -2283,6 +2297,10 @@ impl PlayPlan {
             // зависит от числа живых кристаллов Края.
             let mut alive_crystals = 0i32;
             let mut iron_golem_uuids: FastSet<u128> = FastSet::default();
+            let has_warden = mobs
+                .values()
+                .any(|e| e.mob.species == Species::Warden && e.mob.alive());
+            let mut warden_mob_targets: FastSet<u128> = FastSet::default();
             let lying_cats: Vec<(u128, [f64; 3])> = mobs
                 .values()
                 .filter(|e| e.mob.species == Species::Cat && (e.mob.cat_lying || e.mob.cat_relaxed))
@@ -2352,6 +2370,9 @@ impl PlayPlan {
                 }
                 if !e.mob.alive() {
                     continue;
+                }
+                if has_warden && species != Species::Warden {
+                    warden_mob_targets.insert(e.mob.uuid);
                 }
                 if species == Species::IronGolem {
                     iron_golem_uuids.insert(e.mob.uuid);
@@ -3691,6 +3712,74 @@ impl PlayPlan {
                                     &sitting_cats,
                                 );
                             }
+                            if species == Species::Warden && e.mob.alive() {
+                                // `Warden.tick` → `VibrationSystem.Ticker` + `customServerAiStep`:
+                                // таймеры, затухание злости, рык и выбор цели из
+                                // `AngerManagement` (цели-селекторы у стража пусты).
+                                if e.mob.warden_vibration_cooldown > 0 {
+                                    e.mob.warden_vibration_cooldown -= 1;
+                                }
+                                if e.mob.warden_recent_projectile > 0 {
+                                    e.mob.warden_recent_projectile -= 1;
+                                }
+                                let targetable = |u: u128| {
+                                    warden_players.contains(&u) || warden_mob_targets.contains(&u)
+                                };
+                                let tick20 = (e.mob.tick_count.wrapping_add(1)).is_multiple_of(20);
+                                if tick20 {
+                                    e.mob.warden_decay_anger();
+                                }
+                                e.mob.warden_sort_anger(|u| warden_players.contains(&u));
+                                if e.mob.warden_roar_remaining > 0 {
+                                    e.mob.warden_roar_remaining -= 1;
+                                    if e.mob.warden_roar_remaining == 84 - 25 {
+                                        exact_sounds.push((
+                                            "minecraft:entity.warden.roar".to_owned(),
+                                            e.mob.pos,
+                                            3.0,
+                                            1.0,
+                                            sound_source(species),
+                                        ));
+                                    }
+                                    if e.mob.warden_roar_remaining == 0 {
+                                        let t = e.mob.warden_roar_target.take();
+                                        e.mob.pose = crate::mobs::POSE_STANDING;
+                                        if let Some(t) = t
+                                            && targetable(t)
+                                            && e.mob.warden_anger_for(t) >= 80
+                                        {
+                                            e.mob.target = Some(t);
+                                            e.mob.sonic_cooldown = 200;
+                                        }
+                                    }
+                                } else {
+                                    if let Some(t) = e.mob.target {
+                                        if !targetable(t) {
+                                            e.mob.target = None;
+                                            e.mob.warden_clear_anger(t);
+                                        } else if e.mob.warden_anger_for(t) < 80 {
+                                            e.mob.target = None;
+                                        }
+                                    }
+                                    if e.mob.target.is_none()
+                                        && let Some((top, anger)) =
+                                            e.mob.warden_top_target(targetable)
+                                        && anger >= 80
+                                    {
+                                        // `SetRoarTarget` + `Roar.start`: 84 тика
+                                        // `ROARING`, +20 злости цели, затем
+                                        // `setAttackTarget` и кулдаун sonic boom 200.
+                                        e.mob.warden_roar_target = Some(top);
+                                        e.mob.warden_roar_remaining = 84;
+                                        e.mob.pose = crate::mobs::POSE_ROARING;
+                                        e.mob.warden_increase_anger(top, 20);
+                                        e.mob.nav.stop();
+                                    }
+                                }
+                                if tick20 {
+                                    e.mob.warden_client_anger = e.mob.warden_active_anger() as i32;
+                                }
+                            }
                             let was_grounded = e.mob.on_ground;
                             let old_pos = e.mob.pos;
                             let old_y = e.mob.pos[1];
@@ -4778,6 +4867,11 @@ impl PlayPlan {
                                     } else if species == Species::Turtle {
                                         (!m.in_water && m.on_ground && !m.is_baby())
                                             .then(|| m.sound("ambient"))
+                                    } else if species == Species::Warden
+                                        && m.pose == crate::mobs::POSE_ROARING
+                                    {
+                                        // `Warden.getAmbientSound` в рыке — null.
+                                        None
                                     } else {
                                         Some(m.sound("ambient"))
                                     };
@@ -7085,6 +7179,10 @@ impl PlayPlan {
                 m.turtle_has_egg = *egg != 0;
             }
         }
+        if m.species == Species::Warden && nbt.get("anger").is_some() {
+            m.warden_anger = warden_anger_from_nbt(nbt);
+            m.warden_highest_anger = m.warden_anger.iter().map(|(_, a)| *a).max().unwrap_or(0);
+        }
         if m.species == Species::Frog
             && let Some(Tag::String(variant)) = nbt.get("variant")
         {
@@ -7747,9 +7845,9 @@ impl PlayPlan {
                 .send_about(*id, play::hurt_animation(self.ids.hurt_animation, *id, yaw));
             self.refresh_mob(*id);
             self.play_sound(None, sound, *source, *pos, *volume, mob_pitch(*baby));
-            self.emit_vibration(*pos, "minecraft:entity_damage");
+            self.emit_vibration_from(*pos, "minecraft:entity_damage", uuid);
             if *died {
-                self.emit_vibration(*pos, "minecraft:entity_die");
+                self.emit_vibration_from(*pos, "minecraft:entity_die", uuid);
                 self.hub
                     .send_about(*id, inv::entity_event(self.ids.entity_event, *id, 3));
             }
@@ -7983,9 +8081,9 @@ impl PlayPlan {
                 .send_about(*id, play::hurt_animation(self.ids.hurt_animation, *id, yaw));
             self.refresh_mob(*id);
             self.play_sound(None, sound, *source, *pos, *volume, mob_pitch(*baby));
-            self.emit_vibration(*pos, "minecraft:entity_damage");
+            self.emit_vibration_from(*pos, "minecraft:entity_damage", uuid);
             if *died {
-                self.emit_vibration(*pos, "minecraft:entity_die");
+                self.emit_vibration_from(*pos, "minecraft:entity_die", uuid);
                 self.hub
                     .send_about(*id, inv::entity_event(self.ids.entity_event, *id, 3));
             }
@@ -8384,9 +8482,9 @@ impl PlayPlan {
             self.mace_smash(target, pos, fall, target_ground);
             vitals.reset_fall(pos);
         }
-        self.emit_vibration(mpos, "minecraft:entity_damage");
+        self.emit_vibration_from(mpos, "minecraft:entity_damage", uuid);
         if died {
-            self.emit_vibration(mpos, "minecraft:entity_die");
+            self.emit_vibration_from(mpos, "minecraft:entity_die", uuid);
         }
         self.hub.send_about(
             target,
@@ -8777,9 +8875,9 @@ impl PlayPlan {
                 .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, yaw));
             self.refresh_mob(id);
             self.play_sound(None, &name, source, p, volume, mob_pitch(baby));
-            self.emit_vibration(p, "minecraft:entity_damage");
+            self.emit_vibration_from(p, "minecraft:entity_damage", uuid);
             if died {
-                self.emit_vibration(p, "minecraft:entity_die");
+                self.emit_vibration_from(p, "minecraft:entity_die", uuid);
             }
         }
         // Игроки в той же области: урон считается в их сессии.
@@ -8835,7 +8933,7 @@ impl PlayPlan {
             }
             self.hub
                 .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, yaw));
-            self.emit_vibration(at, "minecraft:entity_damage");
+            self.emit_vibration_from(at, "minecraft:entity_damage", uuid);
         }
         // Частицы `sweep_attack` перед игроком.
         if let Some(&particle) = self
@@ -9078,7 +9176,7 @@ impl PlayPlan {
             .get(&target)
             .map(|e| e.mob.pos)
         {
-            self.emit_vibration(pos, "minecraft:entity_interact");
+            self.emit_vibration_from(pos, "minecraft:entity_interact", uuid);
         }
         // `AbstractHorse.openCustomInventoryScreen`: инвентарь открывается
         // на Shift+ПКМ ещё до обработки предмета в руке.
@@ -9825,7 +9923,7 @@ impl PlayPlan {
                     let mut s = stack;
                     inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
                 }
-                self.emit_vibration(pos, "minecraft:shear");
+                self.emit_vibration_from(pos, "minecraft:shear", uuid);
                 self.refresh_mob_meta(target);
             }
             Act::RepairIronGolem(pos) => {
@@ -12129,6 +12227,54 @@ fn ints_uuid(a: &[i32]) -> Option<u128> {
     (a.len() == 4).then(|| a.iter().fold(0u128, |acc, &v| acc << 32 | v as u32 as u128))
 }
 
+/// `AngerManagement.codec`: `anger.suspects` — список `{uuid, anger}`.
+fn warden_anger_from_nbt(nbt: &Compound) -> Vec<(u128, u16)> {
+    let Some(Tag::Compound(a)) = nbt.get("anger") else {
+        return Vec::new();
+    };
+    let Some(Tag::List(list)) = a.get("suspects") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for tag in list {
+        let Tag::Compound(c) = tag else { continue };
+        let Some(uuid) = c.get("uuid").and_then(|t| match t {
+            Tag::IntArray(a) => ints_uuid(a),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let Some(anger) = c.get("anger").and_then(crate::play::commands::snbt::number) else {
+            continue;
+        };
+        let anger = anger.clamp(0.0, 150.0) as u16;
+        if anger > 0 {
+            match out.iter_mut().find(|(u, _): &&mut (u128, u16)| *u == uuid) {
+                Some((_, v)) => *v = (*v).max(anger),
+                None => out.push((uuid, anger)),
+            }
+        }
+    }
+    out
+}
+
+fn warden_anger_to_nbt(m: &Mob) -> Tag {
+    let suspects: Vec<Tag> = m
+        .warden_anger
+        .iter()
+        .filter(|(_, anger)| *anger > 0)
+        .map(|(uuid, anger)| {
+            let mut c = Compound::new();
+            c.insert("uuid".into(), Tag::IntArray(uuid_ints(*uuid)));
+            c.insert("anger".into(), Tag::Int(i32::from(*anger)));
+            Tag::Compound(c)
+        })
+        .collect();
+    let mut c = Compound::new();
+    c.insert("suspects".into(), Tag::List(suspects));
+    Tag::Compound(c)
+}
+
 pub(super) fn mob_to_nbt(
     m: &Mob,
     effects: &std::collections::HashMap<String, i32>,
@@ -12334,6 +12480,9 @@ pub(super) fn mob_to_nbt_with_blocks(
         }
         Species::TropicalFish => {
             c.insert("Variant".into(), Tag::Int(m.tropical_variant));
+        }
+        Species::Warden => {
+            c.insert("anger".into(), warden_anger_to_nbt(m));
         }
         Species::Horse
         | Species::Donkey
@@ -12882,6 +13031,10 @@ pub(super) fn mob_from_nbt_with_blocks(
             _ => Some(pos.map(|v| v.floor() as i32)),
         };
         m.turtle_has_egg = byte("has_egg").is_some_and(|b| b != 0);
+    }
+    if species == Species::Warden {
+        m.warden_anger = warden_anger_from_nbt(c);
+        m.warden_highest_anger = m.warden_anger.iter().map(|(_, a)| *a).max().unwrap_or(0);
     }
     if species == Species::Frog
         && let Some(Tag::String(variant)) = c.get("variant")
@@ -16319,6 +16472,31 @@ impl PlayPlan {
         if species == Species::Creeper {
             return;
         }
+        // `Warden.doHurtTarget`: событие 4, звук `attack_impact` (10/тон)
+        // и `SonicBoom.setCooldown(40)` до проверки неуязвимости цели.
+        if species == Species::Warden {
+            let id = {
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                mobs.iter_mut()
+                    .find(|(_, e)| e.mob.uuid == attacker.as_u128())
+                    .map(|(&id, e)| {
+                        e.mob.sonic_cooldown = 40;
+                        id
+                    })
+            };
+            if let Some(id) = id {
+                self.hub
+                    .send_about(id, inv::entity_event(self.ids.entity_event, id, 4));
+            }
+            self.play_sound(
+                None,
+                "minecraft:entity.warden.attack_impact",
+                crate::sounds::HOSTILE,
+                from,
+                10.0,
+                mob_pitch(false),
+            );
+        }
         let difficulty = self.difficulty().id();
         let mut damage = survival::mob_damage_for(self.difficulty(), attack);
         if damage <= 0.0 {
@@ -18037,6 +18215,31 @@ const TRANSPORT_SEARCH_VERTICAL: i32 = 8;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warden_anger_nbt_and_meta_match_vanilla() {
+        let mut m = Mob::new(Species::Warden, [0.5, 64.0, 0.5], 1);
+        m.warden_increase_anger(0x1234, 35);
+        m.warden_increase_anger(0x5678, 105);
+        let mut c = Compound::new();
+        c.insert("anger".into(), warden_anger_to_nbt(&m));
+        assert_eq!(warden_anger_from_nbt(&c), m.warden_anger);
+
+        assert!(
+            MobMeta::of(&m)
+                .fields(Species::Warden, Some(MobMeta::default()))
+                .is_empty()
+        );
+        m.warden_client_anger = 35;
+        assert!(
+            MobMeta::of(&m)
+                .fields(Species::Warden, Some(MobMeta::default()))
+                .contains(&(16, play::Meta::Int(35)))
+        );
+        m.pose = crate::mobs::POSE_ROARING;
+        let fields = MobMeta::of(&m).fields(Species::Warden, Some(MobMeta::default()));
+        assert!(fields.contains(&(6, play::Meta::Pose(crate::mobs::POSE_ROARING))));
+    }
 
     #[test]
     fn zombie_pickup_slots_and_comparison() {

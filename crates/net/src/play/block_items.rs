@@ -210,7 +210,11 @@ impl PlayPlan {
         }
         self.reset_honey(pos, s);
         self.release_hive_bees(pos, s, by);
-        self.emit_vibration(pos.map(|v| v as f64 + 0.5), "minecraft:shear");
+        if let Some(by) = by {
+            self.emit_vibration_from(pos.map(|v| v as f64 + 0.5), "minecraft:shear", by);
+        } else {
+            self.emit_vibration(pos.map(|v| v as f64 + 0.5), "minecraft:shear");
+        }
         true
     }
 
@@ -250,7 +254,7 @@ impl PlayPlan {
             1.0,
             1.0,
         );
-        self.emit_vibration(at.map(|v| v as f64 + 0.5), "minecraft:fluid_pickup");
+        self.emit_vibration_from(at.map(|v| v as f64 + 0.5), "minecraft:fluid_pickup", uuid);
         true
     }
 

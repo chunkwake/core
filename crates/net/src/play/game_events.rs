@@ -8,33 +8,45 @@
 //! detected when a signal is already travelling»).
 
 use super::*;
+use crate::mobs::{POSE_ROARING, Species};
 use chunkwake_protocol::Writer;
 use std::collections::HashMap;
+
+/// Ключ слушателя вибраций: блок скалка или сущность (страж).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum VibrationSensor {
+    Block([i32; 3]),
+    Entity(i32),
+}
 
 /// Ожидающая доставки вибрация (запись `GameEventListenerRegistry`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PendingVibration {
     /// Тик доставки: `game_time + distance` (1 тик на блок).
     pub at: i64,
-    pub sensor: [i32; 3],
+    pub sensor: VibrationSensor,
+    /// Позиция слушателя (центр блока или глаза стража).
+    pub sensor_pos: [f64; 3],
     pub origin: [f64; 3],
     pub frequency: i32,
+    /// `GameEvent.Context.sourceEntity` (UUID).
+    pub source: Option<u128>,
+    /// Владелец снаряда (`VibrationInfo.getProjectileOwner`).
+    pub projectile_owner: Option<u128>,
 }
 
 /// За тик сенсор получает только ближайшую из созревших вибраций.
 fn pick_nearest(due: Vec<PendingVibration>) -> Vec<PendingVibration> {
-    let mut best: HashMap<[i32; 3], PendingVibration> = HashMap::new();
+    let mut best: HashMap<VibrationSensor, PendingVibration> = HashMap::new();
     for v in due {
-        let at = center(v.sensor);
-        let d = (at[0] - v.origin[0]).powi(2)
-            + (at[1] - v.origin[1]).powi(2)
-            + (at[2] - v.origin[2]).powi(2);
+        let d = (v.sensor_pos[0] - v.origin[0]).powi(2)
+            + (v.sensor_pos[1] - v.origin[1]).powi(2)
+            + (v.sensor_pos[2] - v.origin[2]).powi(2);
         match best.get(&v.sensor) {
             Some(old) => {
-                let o = center(old.sensor);
-                let od = (o[0] - old.origin[0]).powi(2)
-                    + (o[1] - old.origin[1]).powi(2)
-                    + (o[2] - old.origin[2]).powi(2);
+                let od = (old.sensor_pos[0] - old.origin[0]).powi(2)
+                    + (old.sensor_pos[1] - old.origin[1]).powi(2)
+                    + (old.sensor_pos[2] - old.origin[2]).powi(2);
                 if d < od {
                     best.insert(v.sensor, v);
                 }
@@ -45,6 +57,11 @@ fn pick_nearest(due: Vec<PendingVibration>) -> Vec<PendingVibration> {
         }
     }
     best.into_values().collect()
+}
+
+/// `LivingEntity.getVoicePitch`: `1.0 + (random - random) * 0.2`.
+fn voice_pitch() -> f32 {
+    1.0 + (rand::random::<f32>() - rand::random::<f32>()) * 0.2
 }
 
 /// Центр блока.
@@ -154,20 +171,74 @@ impl PlayPlan {
         );
     }
 
+    /// Частица `minecraft:vibration` для сущности-слушателя
+    /// (`EntityPositionSource`: id сущности и смещение глаз).
+    fn vibration_particle_entity(&self, from: [f64; 3], entity_id: i32, y_offset: f32, ticks: i32) {
+        let Some(&particle) = self
+            .particle_types
+            .lock()
+            .unwrap()
+            .get("minecraft:vibration")
+        else {
+            return;
+        };
+        let mut body = Writer::new();
+        body.var_int(1)
+            .var_int(entity_id)
+            .f32(y_offset)
+            .var_int(ticks);
+        self.hub.send(
+            None,
+            chunkwake_protocol::play::level_particles_with(
+                self.ids.level_particles,
+                particle,
+                Some(&body.buf),
+                false,
+                from,
+                [0.0; 3],
+                0.0,
+                1,
+            ),
+        );
+    }
+
     /// `Level.gameEvent`: разослать событие слушателям. События без частоты
     /// (например `jukebox_play`/`jukebox_stop_play`) скалк-сенсоры не слышат.
     pub(super) fn emit_game_event(&self, origin: [f64; 3], event: &str) {
-        self.dispatch_vibration(origin, event);
+        self.dispatch_vibration(origin, event, None, None);
     }
 
     /// `GameEventDispatcher.post`: разложить вибрацию по секциям-регистраторам.
-    pub(super) fn dispatch_vibration(&self, origin: [f64; 3], event: &str) {
+    pub(super) fn dispatch_vibration(
+        &self,
+        origin: [f64; 3],
+        event: &str,
+        source: Option<u128>,
+        projectile_owner: Option<u128>,
+    ) {
         let frequency = crate::redstone::vibration_frequency(event);
         if frequency == 0 {
             return;
         }
         let range = crate::redstone::SCULK_LISTENER_RANGE;
         let now = self.game_time.load(Ordering::Relaxed);
+        // Слушатели-стражи (`Warden.VibrationUser`, радиус 16): снимок до
+        // блокировки очереди, чтобы не держать замок мобов под замком вибраций.
+        let wardens: Vec<(i32, [f64; 3], f32)> = if crate::mobs::Mob::warden_can_listen(event) {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.iter()
+                .filter_map(|(&id, e)| {
+                    let m = &e.mob;
+                    (m.species == Species::Warden
+                        && m.alive()
+                        && !m.no_ai
+                        && m.warden_vibration_cooldown == 0)
+                        .then(|| (id, m.eye(), m.eye_height() as f32))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut add = Vec::new();
         {
             let queue = self.sim().vibrations.lock().unwrap();
@@ -198,25 +269,160 @@ impl PlayPlan {
                                 continue;
                             }
                             // Сигнал уже летит к этому сенсору.
-                            if queue.iter().any(|v| v.sensor == sensor) {
+                            let key = VibrationSensor::Block(sensor);
+                            if queue.iter().any(|v| v.sensor == key) {
                                 continue;
                             }
                             let ticks = dist.ceil() as i32;
                             add.push(PendingVibration {
                                 at: now + i64::from(ticks),
-                                sensor,
+                                sensor: key,
+                                sensor_pos: at,
                                 origin,
                                 frequency,
+                                source,
+                                projectile_owner,
                             });
                             self.vibration_particle(origin, sensor, ticks.max(1));
                         }
                     }
                 }
             }
+            for (id, eye, eye_height) in wardens {
+                let key = VibrationSensor::Entity(id);
+                if queue.iter().any(|v| v.sensor == key)
+                    || add.iter().any(|v: &PendingVibration| v.sensor == key)
+                {
+                    continue;
+                }
+                let dx = eye[0] - origin[0];
+                let dy = eye[1] - origin[1];
+                let dz = eye[2] - origin[2];
+                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                if dist > 16.0 {
+                    continue;
+                }
+                if self.vibration_occluded(origin, eye) {
+                    continue;
+                }
+                let ticks = dist.ceil() as i32;
+                add.push(PendingVibration {
+                    at: now + i64::from(ticks),
+                    sensor: key,
+                    sensor_pos: eye,
+                    origin,
+                    frequency,
+                    source,
+                    projectile_owner,
+                });
+                self.vibration_particle_entity(origin, id, eye_height, ticks.max(1));
+            }
         }
         if !add.is_empty() {
             self.sim().vibrations.lock().unwrap().extend(add);
         }
+    }
+
+    /// `Warden.VibrationUser.onReceiveVibration`: клики усиков (событие 61),
+    /// рост злости и звук слушания.
+    fn warden_hear_vibration(
+        &self,
+        id: i32,
+        origin: [f64; 3],
+        source: Option<u128>,
+        projectile_owner: Option<u128>,
+    ) {
+        let _ = origin;
+        let src_info = source.and_then(|u| self.warden_entity_info(u));
+        let owner_info = projectile_owner.and_then(|u| self.warden_entity_info(u));
+        let out_pos;
+        let mut listening = None;
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get_mut(&id) else {
+                return;
+            };
+            let m = &mut e.mob;
+            if m.species != Species::Warden
+                || !m.alive()
+                || m.no_ai
+                || m.warden_vibration_cooldown > 0
+            {
+                return;
+            }
+            m.warden_vibration_cooldown = 40;
+            let pos = m.pos;
+            let mut play_listening = false;
+            if let Some(owner) = projectile_owner
+                && let Some((po_pos, po_ok)) = owner_info
+            {
+                if crate::mobs::dist2(pos, po_pos) <= 30.0 * 30.0 && po_ok {
+                    let amount = if m.warden_recent_projectile > 0 {
+                        35
+                    } else {
+                        10
+                    };
+                    m.warden_increase_anger(owner, amount);
+                    play_listening = true;
+                }
+                m.warden_recent_projectile = 100;
+            } else if let Some(src) = source
+                && let Some((_, true)) = src_info
+            {
+                m.warden_increase_anger(src, 35);
+                play_listening = true;
+            }
+            let level = m.warden_anger_level_now();
+            out_pos = Some(pos);
+            if play_listening && m.pose != POSE_ROARING {
+                listening = Some((level, pos));
+            }
+        }
+        if let Some(pos) = out_pos {
+            self.hub.send_about(
+                id,
+                chunkwake_protocol::inventory::entity_event(self.ids.entity_event, id, 61),
+            );
+            self.play_sound(
+                None,
+                "minecraft:entity.warden.tendril_clicks",
+                crate::sounds::HOSTILE,
+                pos,
+                5.0,
+                voice_pitch(),
+            );
+        }
+        if let Some((level, pos)) = listening {
+            let name = if level == 0 {
+                "minecraft:entity.warden.listening"
+            } else {
+                "minecraft:entity.warden.listening_angry"
+            };
+            self.play_sound(None, name, crate::sounds::HOSTILE, pos, 10.0, voice_pitch());
+        }
+    }
+
+    /// Позиция и `Warden.canTargetEntity` для UUID среди игроков и мобов.
+    fn warden_entity_info(&self, uuid: u128) -> Option<([f64; 3], bool)> {
+        {
+            let live = self.live.lock().unwrap();
+            let players = self.hub.players.lock().unwrap();
+            if let Some(p) = players.values().find(|p| p.entry.uuid.as_u128() == uuid) {
+                let targetable = live
+                    .get(&p.entry.uuid)
+                    .is_none_or(|l| matches!(l.game_mode, 0 | 2));
+                return Some((p.pos, targetable));
+            }
+        }
+        let mobs = self.sim().mobs.lock().unwrap();
+        mobs.values().find_map(|e| {
+            (e.mob.uuid == uuid).then(|| {
+                (
+                    e.mob.pos,
+                    e.mob.alive() && !matches!(e.mob.species, Species::Warden),
+                )
+            })
+        })
     }
 
     /// Тик вибраций: доставить созревшие и выбрать ближайшую на сенсор.
@@ -243,13 +449,20 @@ impl PlayPlan {
             return;
         }
         for v in pick_nearest(due) {
-            let shrieker = self
-                .block(v.sensor)
-                .is_some_and(|state| crate::redstone::is_sculk_shrieker(self.state_name(state)));
-            if shrieker {
-                self.sculk_shrieker_hear(v.sensor, v.origin);
-            } else {
-                self.sculk_hears(v.sensor, v.origin, v.frequency);
+            match v.sensor {
+                VibrationSensor::Block(sensor) => {
+                    let shrieker = self.block(sensor).is_some_and(|state| {
+                        crate::redstone::is_sculk_shrieker(self.state_name(state))
+                    });
+                    if shrieker {
+                        self.sculk_shrieker_hear(sensor, v.origin);
+                    } else {
+                        self.sculk_hears(sensor, v.origin, v.frequency);
+                    }
+                }
+                VibrationSensor::Entity(id) => {
+                    self.warden_hear_vibration(id, v.origin, v.source, v.projectile_owner)
+                }
             }
         }
     }
@@ -276,29 +489,39 @@ mod tests {
 
     #[test]
     fn nearest_vibration_wins_per_sensor() {
-        let sensor = [0, 0, 0];
+        let sensor = VibrationSensor::Block([0, 0, 0]);
         let near = PendingVibration {
             at: 10,
             sensor,
+            sensor_pos: [0.5, 0.5, 0.5],
             origin: [2.5, 0.5, 0.5],
             frequency: 1,
+            source: None,
+            projectile_owner: None,
         };
         let far = PendingVibration {
             at: 10,
             sensor,
+            sensor_pos: [0.5, 0.5, 0.5],
             origin: [7.5, 0.5, 0.5],
             frequency: 13,
+            source: None,
+            projectile_owner: None,
         };
+        let other = VibrationSensor::Block([20, 0, 0]);
         let other_sensor = PendingVibration {
             at: 10,
-            sensor: [20, 0, 0],
+            sensor: other,
+            sensor_pos: [20.5, 0.5, 0.5],
             origin: [20.5, 0.5, 0.5],
             frequency: 7,
+            source: None,
+            projectile_owner: None,
         };
         let picked = pick_nearest(vec![far, near, other_sensor]);
         assert_eq!(picked.len(), 2);
         let near_pick = picked.iter().find(|v| v.sensor == sensor).unwrap();
         assert_eq!(near_pick.frequency, 1);
-        assert!(picked.iter().any(|v| v.sensor == [20, 0, 0]));
+        assert!(picked.iter().any(|v| v.sensor == other));
     }
 }

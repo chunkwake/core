@@ -8496,9 +8496,9 @@ impl PlayPlan {
     /// Телепорт игрока (`Player.teleport`).
     fn teleport_player(&self, uuid: Uuid, pos: [f64; 3], yaw: f32, pitch: f32) -> bool {
         if let Some((from, _, _)) = self.player_at(uuid) {
-            self.emit_vibration(from, "minecraft:teleport");
+            self.emit_vibration_from(from, "minecraft:teleport", uuid);
         }
-        self.emit_vibration(pos, "minecraft:teleport");
+        self.emit_vibration_from(pos, "minecraft:teleport", uuid);
         self.push_control(uuid, Control::Teleport(pos, yaw, pitch))
     }
 
@@ -12393,9 +12393,9 @@ impl PlayPlan {
                             self.teleport_event(uuid, "ENDER_PEARL", (feet, yaw, pitch, dim))
                         {
                             if let Some((from, _, _)) = self.player_at(uuid) {
-                                self.emit_vibration(from, "minecraft:teleport");
+                                self.emit_vibration_from(from, "minecraft:teleport", uuid);
                             }
-                            self.emit_vibration(feet, "minecraft:teleport");
+                            self.emit_vibration_from(feet, "minecraft:teleport", uuid);
                             self.push_control(uuid, Control::Teleport(feet, yaw, pitch));
                             if self.vars.flag("fall_damage") {
                                 self.push_control(
@@ -13436,10 +13436,15 @@ impl PlayPlan {
     fn launch(&self, entity_type: i32, mut arrow: crate::arrows::Arrow) -> i32 {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let pos = arrow.pos;
+        let owner = arrow.owner;
         arrow.has_been_shot = true;
         self.sim().arrows.lock().unwrap().insert(id, arrow);
         // `Projectile.tick` посылает `PROJECTILE_SHOOT` один раз перед первым движением.
-        self.emit_vibration(pos, "minecraft:projectile_shoot");
+        if let Some(owner) = owner {
+            self.emit_vibration_projectile(pos, "minecraft:projectile_shoot", owner, owner);
+        } else {
+            self.emit_vibration(pos, "minecraft:projectile_shoot");
+        }
         self.mark_work();
         if let Some(packets) = self.arrow_spawn(id) {
             let range = self.tracking_range(entity_type);
@@ -19034,9 +19039,9 @@ impl PlayPlan {
             state.vitals.reset_attack();
         }
         if let Some((feet, _, _)) = self.player_at(uuid) {
-            self.emit_vibration(feet, "minecraft:item_interact_finish");
+            self.emit_vibration_from(feet, "minecraft:item_interact_finish", uuid);
             if held.is_some_and(|s| self.item_name(s.item).ends_with("goat_horn")) {
-                self.emit_vibration(feet, "minecraft:instrument_play");
+                self.emit_vibration_from(feet, "minecraft:instrument_play", uuid);
             }
         }
     }
@@ -20119,7 +20124,7 @@ impl PlayPlan {
                             conn.send(&chunkwake_protocol::inventory::entity_event(ids.entity_event, me.entity_id, chunkwake_protocol::inventory::ENTITY_EVENT_USE_ITEM_COMPLETE)).await?;
                             self.player_sound(uuid, "minecraft:entity.player.burp", 0.5, crate::sounds::pitch_09());
                             if let Some((feet, _, _)) = self.player_at(uuid) {
-                                self.emit_vibration(feet, "minecraft:eat");
+                                self.emit_vibration_from(feet, "minecraft:eat", uuid);
                             }
                             if let Some(name) = eaten {
                                 self.advancement_trigger(uuid, "minecraft:consume_item", Some(&name));
@@ -20510,17 +20515,17 @@ impl PlayPlan {
                         if !in_water && landing.is_some_and(|fall| fall > 0.0)
                             && let Some(feet) = feet
                         {
-                            self.emit_vibration(feet, "minecraft:hit_ground");
+                            self.emit_vibration_from(feet, "minecraft:hit_ground", uuid);
                         }
                         if in_water
                             && landing.is_some_and(|fall| fall > 0.0)
                             && let Some(feet) = feet
                         {
-                            self.emit_vibration(feet, "minecraft:splash");
+                            self.emit_vibration_from(feet, "minecraft:splash", uuid);
                         }
                         if in_water {
                             if let Some(feet) = feet {
-                                self.emit_vibration(feet, "minecraft:swim");
+                                self.emit_vibration_from(feet, "minecraft:swim", uuid);
                             }
                             state.vitals.clear_fall();
                         }
@@ -21951,7 +21956,7 @@ impl PlayPlan {
                                 1.0,
                                 1.0,
                             );
-                            self.emit_vibration(feet, "minecraft:fluid_pickup");
+                            self.emit_vibration_from(feet, "minecraft:fluid_pickup", uuid);
                             self.award_stat(
                                 uuid,
                                 "minecraft:used",
@@ -22430,7 +22435,7 @@ impl PlayPlan {
                                 if gliding
                                     && let Some((feet, _, _)) = self.player_at(uuid)
                                 {
-                                    self.emit_vibration(feet, "minecraft:elytra_glide");
+                                    self.emit_vibration_from(feet, "minecraft:elytra_glide", uuid);
                                 }
                                 self.mark_gliding(uuid, gliding);
                                 self.send_pose(
@@ -23386,7 +23391,7 @@ impl PlayPlan {
                                             }
                                         }
                                     }
-                                    self.emit_vibration(feet, "minecraft:fluid_pickup");
+                                    self.emit_vibration_from(feet, "minecraft:fluid_pickup", uuid);
                                     true
                                 }
                                 _ => false,
@@ -24186,13 +24191,14 @@ impl PlayPlan {
                                 }
                                 // `GameEvent.BLOCK_PLACE` (частота 13) — скалк
                                 // слышит установку в радиусе 8.
-                                self.emit_vibration(
+                                self.emit_vibration_from(
                                     [
                                         target[0] as f64 + 0.5,
                                         target[1] as f64 + 0.5,
                                         target[2] as f64 + 0.5,
                                     ],
                                     "minecraft:block_place",
+                                    uuid,
                                 );
                                 drop(edit);
                                 self.advancement_placed_block(uuid, &name, target);
@@ -25321,13 +25327,14 @@ impl PlayPlan {
         let is_tripwire = chunkwake_world::has_rare(old, chunkwake_world::rare::TRIPWIRE);
         let disarmed_by_shears = is_tripwire && held_shears;
         if disarmed_by_shears {
-            self.emit_vibration(
+            self.emit_vibration_from(
                 [
                     pos[0] as f64 + 0.5,
                     pos[1] as f64 + 0.5,
                     pos[2] as f64 + 0.5,
                 ],
                 "minecraft:shear",
+                uuid,
             );
         }
         // Сломан включённый рычаг или кнопка — сигнал пропадает.
@@ -25358,13 +25365,14 @@ impl PlayPlan {
             self.tripwire_hook_removed(old, pos);
         }
         // `GameEvent.BLOCK_DESTROY` (частота 12).
-        self.emit_vibration(
+        self.emit_vibration_from(
             [
                 pos[0] as f64 + 0.5,
                 pos[1] as f64 + 0.5,
                 pos[2] as f64 + 0.5,
             ],
             "minecraft:block_destroy",
+            uuid,
         );
         // Частицы и звук ломки — остальным (ломающий проиграл их сам).
         // Треснувшая ваза звучит как `decorated_pot_cracked`.
@@ -26771,10 +26779,10 @@ impl PlayPlan {
                 .any(|&i| inv_before[i].is_some() && inv.slots[i].is_none());
             let swapped = armor.iter().any(|&i| !same(&inv_before[i], &inv.slots[i]));
             if equipped || swapped && !unequipped {
-                self.emit_vibration(feet, "minecraft:equip");
+                self.emit_vibration_from(feet, "minecraft:equip", me);
             }
             if unequipped {
-                self.emit_vibration(feet, "minecraft:unequip");
+                self.emit_vibration_from(feet, "minecraft:unequip", me);
             }
         }
         for s in leftovers {
@@ -28543,7 +28551,7 @@ impl PlayPlan {
                     other[1] as f64 + 0.5,
                     other[2] as f64 + 0.5,
                 ];
-                self.emit_vibration(c, "minecraft:block_change");
+                self.emit_vibration_from(c, "minecraft:block_change", uuid);
                 if event != 0 {
                     self.hub.send(
                         Some(uuid),
@@ -28562,7 +28570,7 @@ impl PlayPlan {
                 next = pl.with_prop(next, k, v).unwrap_or(next);
             }
             self.put_transformed(pos, &name, next);
-            self.emit_vibration(center, "minecraft:block_change");
+            self.emit_vibration_from(center, "minecraft:block_change", uuid);
             self.hub.send(
                 Some(uuid),
                 play::level_event(
@@ -28645,7 +28653,7 @@ impl PlayPlan {
                     play::level_event(self.ids.level_event, tr.event, pos, 0, false),
                 );
             }
-            self.emit_vibration(center, "minecraft:block_change");
+            self.emit_vibration_from(center, "minecraft:block_change", uuid);
             if tr.copper_chest {
                 at_partner(tr.event, None);
             }
@@ -31135,7 +31143,7 @@ impl PlayPlan {
             self.schedule(pos, crate::redstone::button_ticks(&name));
         }
         self.update_power(next, pos);
-        self.emit_vibration(
+        self.emit_vibration_from(
             [
                 pos[0] as f64 + 0.5,
                 pos[1] as f64 + 0.5,
@@ -31146,6 +31154,7 @@ impl PlayPlan {
             } else {
                 "minecraft:block_deactivate"
             },
+            uuid,
         );
         Ok(true)
     }
@@ -32213,7 +32222,25 @@ impl PlayPlan {
     /// событие проверяет попадание. Здесь сенсоры ищутся в кубе радиуса
     /// вокруг источника — их в мире единицы, а обхода всех чанков нет.
     fn emit_vibration(&self, origin: [f64; 3], event: &str) {
-        self.dispatch_vibration(origin, event);
+        self.dispatch_vibration(origin, event, None, None);
+    }
+
+    /// Вибрация от игрока (`GameEvent.Context.of(player)`): страж узнаёт
+    /// источник и добавляет ему злость.
+    pub(super) fn emit_vibration_from(&self, origin: [f64; 3], event: &str, source: Uuid) {
+        self.dispatch_vibration(origin, event, Some(source.as_u128()), None);
+    }
+
+    /// Вибрация снаряда: `source` — сущность снаряда/события, `owner` —
+    /// стрелявший (`VibrationInfo.getProjectileOwner`).
+    pub(super) fn emit_vibration_projectile(
+        &self,
+        origin: [f64; 3],
+        event: &str,
+        source: Uuid,
+        owner: Uuid,
+    ) {
+        self.dispatch_vibration(origin, event, Some(source.as_u128()), Some(owner.as_u128()));
     }
 
     /// Наступили на скалк-сенсор (`SculkSensorBlock.stepOn`): вибрация шага.
@@ -32391,7 +32418,7 @@ impl PlayPlan {
             play::block_event(self.ids.block_event, pos, 1, face.min(5), state as i32),
         );
         self.award_stat(uuid, "minecraft:custom", "minecraft:bell_ring", 1);
-        self.emit_vibration(at, "minecraft:block_change");
+        self.emit_vibration_from(at, "minecraft:block_change", uuid);
         self.alert_villagers_bell(pos);
     }
 
@@ -34140,13 +34167,14 @@ impl PlayPlan {
             1.0,
             crate::sounds::pitch_09(),
         );
-        self.emit_vibration(
+        self.emit_vibration_from(
             [
                 pos[0] as f64 + 0.5,
                 pos[1] as f64 + 0.5,
                 pos[2] as f64 + 0.5,
             ],
             action.vibration,
+            uuid,
         );
         Ok(true)
     }
@@ -34537,7 +34565,7 @@ impl PlayPlan {
             return Ok(());
         }
         if let Some((feet, _, _)) = self.player_at(me.entry.uuid) {
-            self.emit_vibration(feet, "minecraft:drink");
+            self.emit_vibration_from(feet, "minecraft:drink", me.entry.uuid);
         }
         let raw = chunkwake_protocol::components::get(stack.extra).raw.clone();
         let contents = raw
@@ -35846,7 +35874,7 @@ impl PlayPlan {
             && let Some(at) =
                 origin.or_else(|| self.player_at(me.entry.uuid).map(|(pos, _, _)| pos))
         {
-            self.emit_vibration(at, "minecraft:entity_damage");
+            self.emit_vibration_from(at, "minecraft:entity_damage", me.entry.uuid);
         }
         let saved = died && self.totem_save(conn, me, v, inv).await?;
         self.advancement_entity_hurt_player(
@@ -35952,7 +35980,7 @@ impl PlayPlan {
         self.leave_boat(me.entry.uuid, 0.0);
         self.leave_minecart(me.entry.uuid);
         if let Some((pos, _, _)) = self.player_at(me.entry.uuid) {
-            self.emit_vibration(pos, "minecraft:entity_die");
+            self.emit_vibration_from(pos, "minecraft:entity_die", me.entry.uuid);
         }
         {
             self.hub.send(

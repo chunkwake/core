@@ -199,6 +199,8 @@ pub const PLAYER_EYE: f64 = 1.62;
 /// `Pose` ids (26.3): стоя, длинный прыжок, выстрел, вдох.
 pub const POSE_STANDING: u8 = 0;
 pub const POSE_LONG_JUMPING: u8 = 6;
+/// `Pose.ROARING` (индекс 11): страж во время рыка.
+pub const POSE_ROARING: u8 = 11;
 pub const POSE_SLIDING: u8 = 15;
 pub const POSE_SHOOTING: u8 = 16;
 pub const POSE_INHALING: u8 = 17;
@@ -1824,8 +1826,9 @@ const BUILTIN: [SpeciesInfo; 84] = [
         eye_height: 2.7,
         max_health: 500.0,
         speed: 0.3,
-        follow_range: 16.0,
+        follow_range: 24.0,
         attack_damage: 30.0,
+        volume: 4.0,
         ..base(
             "minecraft:warden",
             "minecraft:entity.warden",
@@ -3681,6 +3684,19 @@ pub struct Mob {
     pub sonic_charge: u32,
     /// `Warden`: цель, по которой заряжен sonic boom.
     pub sonic_target: Option<u128>,
+    /// `Warden.AngerManagement`: подозреваемые (UUID) и их злость (0..150).
+    pub warden_anger: Vec<(u128, u16)>,
+    /// `Warden.AngerManagement.highestAnger`.
+    pub warden_highest_anger: u16,
+    /// Синхронизируемый `Warden.CLIENT_ANGER_LEVEL` (16, INT).
+    pub warden_client_anger: i32,
+    /// `VIBRATION_COOLDOWN_TICKS` слушателя вибраций стража.
+    pub warden_vibration_cooldown: u32,
+    /// `MemoryModuleType.RECENT_PROJECTILE`: оставшиеся тики.
+    pub warden_recent_projectile: u32,
+    /// `ROAR_TARGET` и оставшиеся тики рыка (`ROAR_DURATION = 84`).
+    pub warden_roar_target: Option<u128>,
+    pub warden_roar_remaining: u32,
     /// `SpellcasterIllager`: оставшиеся тики каста (Evoker/Illusioner).
     pub spell_cast: u32,
     /// `Evoker`: кулдаун призыва vexes (340 тиков).
@@ -4086,6 +4102,13 @@ impl Mob {
             sonic_cooldown: 0,
             sonic_charge: 0,
             sonic_target: None,
+            warden_anger: Vec::new(),
+            warden_highest_anger: 0,
+            warden_client_anger: 0,
+            warden_vibration_cooldown: 0,
+            warden_recent_projectile: 0,
+            warden_roar_target: None,
+            warden_roar_remaining: 0,
             spell_cast: 0,
             spell_cooldown: 0,
             evoker_spell: 0,
@@ -4223,9 +4246,118 @@ impl Mob {
         self.age < 0
     }
 
+    /// `Warden.VibrationUser.getListenableEvents` (`#minecraft:warden_can_listen`):
+    /// все события с ненулевой частотой, кроме взмаха крыльев (`flap`).
+    pub fn warden_can_listen(event: &str) -> bool {
+        crate::redstone::vibration_frequency(event) > 0 && event != "minecraft:flap"
+    }
+
     /// `Turtle.canFallInLove`: черепаха с яйцом (`has_egg`) больше не идёт в любовь.
     pub fn can_fall_in_love(&self) -> bool {
         self.age == 0 && self.love == 0 && !(self.species == Species::Turtle && self.turtle_has_egg)
+    }
+
+    /// `AngerLevel.byAnger`: 0 — CALM (<40), 1 — AGITATED (40..79),
+    /// 2 — ANGRY (>=80). `MAX_ANGER` = 150.
+    pub fn warden_anger_level(anger: u32) -> u8 {
+        if anger >= 80 {
+            2
+        } else if anger >= 40 {
+            1
+        } else {
+            0
+        }
+    }
+
+    pub fn warden_anger_for(&self, uuid: u128) -> u32 {
+        self.warden_anger
+            .iter()
+            .find(|(u, _)| *u == uuid)
+            .map_or(0, |(_, a)| u32::from(*a))
+    }
+
+    /// `Warden.getActiveAnger`: злость цели, а без цели — наибольшая.
+    pub fn warden_active_anger(&self) -> u32 {
+        match self.target {
+            Some(t) => self.warden_anger_for(t),
+            None => u32::from(self.warden_highest_anger),
+        }
+    }
+
+    pub fn warden_anger_level_now(&self) -> u8 {
+        Self::warden_anger_level(self.warden_active_anger())
+    }
+
+    /// `AngerManagement.increaseAnger`: новый уровень, не выше 150.
+    pub fn warden_increase_anger(&mut self, uuid: u128, amount: u32) -> u32 {
+        let amount = amount.min(150);
+        let now = match self.warden_anger.iter_mut().find(|(u, _)| *u == uuid) {
+            Some((_, a)) => {
+                *a = (u32::from(*a) + amount).min(150) as u16;
+                u32::from(*a)
+            }
+            None => {
+                self.warden_anger.push((uuid, amount as u16));
+                amount
+            }
+        };
+        self.warden_highest_anger = self.warden_anger.iter().map(|(_, a)| *a).max().unwrap_or(0);
+        now
+    }
+
+    pub fn warden_clear_anger(&mut self, uuid: u128) {
+        self.warden_anger.retain(|(u, _)| *u != uuid);
+        self.warden_highest_anger = self.warden_anger.iter().map(|(_, a)| *a).max().unwrap_or(0);
+    }
+
+    /// `AngerManagement.tick`: злость каждого подозреваемого падает на 1,
+    /// записи с 0..=1 удаляются.
+    pub fn warden_decay_anger(&mut self) {
+        self.warden_anger.retain_mut(|(_, a)| {
+            if *a <= 1 {
+                false
+            } else {
+                *a -= 1;
+                true
+            }
+        });
+        self.warden_highest_anger = self.warden_anger.iter().map(|(_, a)| *a).max().unwrap_or(0);
+    }
+
+    /// `AngerManagement.Sorter`: сначала ANGRY, затем игроки, затем по убыванию.
+    pub fn warden_sort_anger(&mut self, is_player: impl Fn(u128) -> bool) {
+        self.warden_anger.sort_by(|(ua, aa), (ub, ab)| {
+            use std::cmp::Ordering;
+            let ag_a = Self::warden_anger_level(u32::from(*aa)) == 2;
+            let ag_b = Self::warden_anger_level(u32::from(*ab)) == 2;
+            if ag_a != ag_b {
+                return if ag_a {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                };
+            }
+            let pl_a = is_player(*ua);
+            let pl_b = is_player(*ub);
+            if pl_a != pl_b {
+                return if pl_a {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                };
+            }
+            ab.cmp(aa)
+        });
+        self.warden_highest_anger = self.warden_anger.iter().map(|(_, a)| *a).max().unwrap_or(0);
+    }
+
+    /// Первый подозреваемый из отсортированного списка, которого ещё можно
+    /// выбрать целью (`Warden.canTargetEntity`).
+    pub fn warden_top_target(&self, targetable: impl Fn(u128) -> bool) -> Option<(u128, u32)> {
+        self.warden_anger
+            .iter()
+            .find(|(u, _)| targetable(*u))
+            .map(|(u, a)| (*u, u32::from(*a)))
     }
 
     /// `Fox.getFlag`.
@@ -4523,7 +4655,7 @@ impl Mob {
         }
     }
 
-    /// `getSoundVolume`: у слизня 0.4 × размер.
+    /// `Mob.getSoundVolume`: у слизня 0.4 × размер.
     pub fn volume(&self) -> f32 {
         if self.species.is_cube() {
             0.4 * self.cube_size as f32
@@ -4567,6 +4699,15 @@ impl Mob {
                 "swim" => "minecraft:entity.turtle.swim".to_owned(),
                 "ambient" => "minecraft:entity.turtle.ambient_land".to_owned(),
                 _ => format!("{}.{kind}", self.species.sound()),
+            };
+        }
+        // `Warden.getAmbientSound`: звук зависит от `AngerLevel`; в рыке
+        // ambient не подаётся (`getAmbientSound() == null`).
+        if self.species == Species::Warden && kind == "ambient" {
+            return match Self::warden_anger_level(self.warden_active_anger()) {
+                0 => "minecraft:entity.warden.ambient".to_owned(),
+                1 => "minecraft:entity.warden.agitated".to_owned(),
+                _ => "minecraft:entity.warden.angry".to_owned(),
             };
         }
         // `Panda.getAmbientSound`: у aggressive/worried свои ambient-звуки.
@@ -6289,6 +6430,17 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         m.xxa = 0.0;
         return;
     }
+    // `Warden` в рыке (`Pose.ROARING`) стоит на месте весь `ROAR_DURATION`.
+    if m.species == Species::Warden && m.warden_roar_remaining > 0 {
+        m.nav.stop();
+        m.move_ctl.op = path::MoveOp::Wait;
+        m.move_ctl.speed = 0.0;
+        m.move_ctl.strafe_fwd = 0.0;
+        m.move_ctl.strafe_right = 0.0;
+        m.zza = 0.0;
+        m.xxa = 0.0;
+        return;
+    }
     if m.species == Species::Strider {
         // `Strider.tick`: удушье вне лавы/тёплых блоков.
         m.strider_suffocating = strider_suffocating(m, w);
@@ -7292,6 +7444,22 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     if m.species == Species::CopperGolem && dealt > 0.0 {
         // `CopperGolem.actuallyHurt`: урон сбрасывает задачу в IDLE.
         m.golem_state = GOLEM_STATE_IDLE;
+    }
+    if m.species == Species::Warden && dealt > 0.0 && !m.no_ai {
+        // `Warden.hurtServer`: `ANGRY (80) + 20` обидчику; при прямом ударе
+        // или ближе 5 блоков сразу ставит его целью (`setAttackTarget`).
+        if let Some(attacker) = src.attacker {
+            m.warden_increase_anger(attacker, 100);
+            let direct = !src.projectile;
+            let close = src.from.is_some_and(|f| dist2(f, m.pos) <= 25.0);
+            if m.target.is_none() && (direct || close) {
+                m.target = Some(attacker);
+                m.sonic_cooldown = 200;
+                m.warden_roar_target = None;
+                m.warden_roar_remaining = 0;
+                m.pose = POSE_STANDING;
+            }
+        }
     }
     if enderman == Some(EndermanHit::Teleport) && dealt > 0.0 {
         m.enderman_teleport = true;
@@ -8842,6 +9010,72 @@ mod tests {
         assert_eq!(Species::Warden.max_health(), 500.0);
         assert_eq!(Species::Warden.size(), (0.9, 2.9));
         assert_eq!(Species::Warden.attack_damage(), 30.0);
+        assert_eq!(Species::Warden.follow_range(), 24.0);
+        assert_eq!(Species::Warden.volume(), 4.0);
+    }
+
+    #[test]
+    fn warden_anger_matches_vanilla() {
+        assert_eq!(Mob::warden_anger_level(0), 0);
+        assert_eq!(Mob::warden_anger_level(39), 0);
+        assert_eq!(Mob::warden_anger_level(40), 1);
+        assert_eq!(Mob::warden_anger_level(79), 1);
+        assert_eq!(Mob::warden_anger_level(80), 2);
+        assert_eq!(Mob::warden_anger_level(150), 2);
+
+        let mut m = Mob::new(Species::Warden, [0.5, 64.0, 0.5], 1);
+        assert_eq!(m.sound("ambient"), "minecraft:entity.warden.ambient");
+        assert_eq!(m.warden_increase_anger(0xaaaa, 35), 35);
+        assert_eq!(m.sound("ambient"), "minecraft:entity.warden.ambient");
+        assert_eq!(m.warden_increase_anger(0xbbbb, 100), 100);
+        assert_eq!(m.sound("ambient"), "minecraft:entity.warden.angry");
+        assert_eq!(m.warden_increase_anger(0xbbbb, 100), 150);
+        m.target = Some(0xaaaa);
+        assert_eq!(m.warden_active_anger(), 35);
+        assert_eq!(m.warden_anger_level_now(), 0);
+        m.target = None;
+        assert_eq!(m.warden_active_anger(), 150);
+
+        // Сортировка: ANGRY раньше остальных, игрок при равной злости раньше моба.
+        let mut s = Mob::new(Species::Warden, [0.5, 64.0, 0.5], 1);
+        s.warden_increase_anger(0x1, 90);
+        s.warden_increase_anger(0x2, 120);
+        s.warden_increase_anger(0x3, 100);
+        s.warden_sort_anger(|u| u == 0x3);
+        assert_eq!(s.warden_anger[0], (0x3, 100));
+        assert_eq!(s.warden_top_target(|_| true).map(|(u, _)| u), Some(0x3));
+        assert_eq!(s.warden_top_target(|u| u != 0x3).map(|(u, _)| u), Some(0x2));
+
+        // Затухание: -1 каждые 20 тиков, 1 и 0 удаляются.
+        s.warden_clear_anger(0x2);
+        s.warden_clear_anger(0x3);
+        assert_eq!(s.warden_anger_for(0x1), 90);
+        for _ in 0..89 {
+            s.warden_decay_anger();
+        }
+        assert_eq!(s.warden_anger_for(0x1), 1);
+        s.warden_decay_anger();
+        assert!(s.warden_anger.is_empty());
+        assert_eq!(s.warden_highest_anger, 0);
+    }
+
+    #[test]
+    fn warden_hurt_angers_and_targets_attacker() {
+        let mut w = Mob::new(Species::Warden, [0.5, 64.0, 0.5], 1);
+        let attacker = 0x1234_5678u128;
+        let r = hurt(
+            &mut w,
+            1.0,
+            Source::at([1.5, 64.0, 0.5], Some(attacker)),
+            0.0,
+        );
+        assert_eq!(r, Some(false));
+        assert_eq!(w.warden_anger_for(attacker), 100);
+        assert_eq!(w.target, Some(attacker));
+        assert_eq!(w.sonic_cooldown, 200);
+        assert!(!Mob::warden_can_listen("minecraft:flap"));
+        assert!(Mob::warden_can_listen("minecraft:step"));
+        assert!(Mob::warden_can_listen("minecraft:block_place"));
     }
 
     #[test]

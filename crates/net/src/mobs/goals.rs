@@ -5325,7 +5325,8 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![nearest(1, false)]),
             );
         }
-        // `Warden`: обычный ближний бой; звуки/тьма пока без отдельной логики.
+        // `Warden`: цели и рык — через `AngerManagement`/вибрации в
+        // `tick_mobs`; ближний бой и прогулка как в `WardenAi`.
         Species::Warden => {
             return (
                 Selector::new(
@@ -5339,7 +5340,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                     .into_iter()
                     .collect(),
                 ),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::default(),
             );
         }
         Species::Zombie | Species::ZombieVillager | Species::Drowned | Species::Husk => {

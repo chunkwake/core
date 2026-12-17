@@ -565,13 +565,14 @@ impl PlayPlan {
                 }
                 self.put_sign(pos, id, nbt);
                 // `GameEvent.BLOCK_CHANGE` от игрока.
-                self.emit_vibration(
+                self.emit_vibration_from(
                     [
                         pos[0] as f64 + 0.5,
                         pos[1] as f64 + 0.5,
                         pos[2] as f64 + 0.5,
                     ],
                     "minecraft:block_change",
+                    uuid,
                 );
                 return SignUse::Applied;
             }
