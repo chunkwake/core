@@ -155,7 +155,7 @@
   `wandering_trader_probe`
 - `copper_golem_transport_probe`, `adv_copper_golem_probe`,
   `adv_copper_golem_weather_probe`, `copper_golem_statue_probe`,
-  `adv_copper_chest_probe`
+  `adv_copper_chest_probe`, `lightning_mobs_probe`
 
 Юнит-тесты лежат в `mobs/mod.rs`, `mobs/goals.rs` и `mobs/path.rs`.
 

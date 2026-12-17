@@ -3155,6 +3155,16 @@ impl WeatherState {
             WeatherState::Weathered | WeatherState::Oxidized => WeatherState::Oxidized,
         }
     }
+
+    /// `WeatheringCopper.WeatherState.previous`: молния откатывает стадию.
+    pub fn previous(self) -> Self {
+        match self {
+            WeatherState::Unaffected => WeatherState::Unaffected,
+            WeatherState::Exposed => WeatherState::Unaffected,
+            WeatherState::Weathered => WeatherState::Exposed,
+            WeatherState::Oxidized => WeatherState::Weathered,
+        }
+    }
 }
 
 /// `CopperGolemState`: задача голема в `DATA_COPPER_GOLEM_STATE` (17).
@@ -3343,6 +3353,9 @@ pub struct Mob {
     pub ticks: u64,
     /// `CopperGolem`: на этом тике голем стал статуей (удаляется из мира).
     pub statue: bool,
+    /// `CopperGolem.lastLightningBoltUUID`: не откатывать окисление дважды
+    /// одной и той же молнией (id сущности молнии).
+    pub golem_last_lightning: Option<i32>,
     /// `CopperGolem.DATA_COPPER_GOLEM_STATE` (`CopperGolemState`, 0..4).
     pub golem_state: u8,
     /// `CopperGolem.openedChestPos`: открытый големом сундук.
@@ -3847,6 +3860,7 @@ impl Mob {
             next_weather_age: -1,
             ticks: 0,
             statue: false,
+            golem_last_lightning: None,
             golem_state: GOLEM_STATE_IDLE,
             opened_chest_pos: None,
             transport_cooldown: if species == Species::CopperGolem {
@@ -9098,6 +9112,13 @@ mod tests {
         assert_eq!(WeatherState::Exposed.id(), 1);
         assert_eq!(WeatherState::Weathered.id(), 2);
         assert_eq!(WeatherState::Oxidized.id(), 3);
+        assert_eq!(
+            WeatherState::Unaffected.previous(),
+            WeatherState::Unaffected
+        );
+        assert_eq!(WeatherState::Exposed.previous(), WeatherState::Unaffected);
+        assert_eq!(WeatherState::Weathered.previous(), WeatherState::Exposed);
+        assert_eq!(WeatherState::Oxidized.previous(), WeatherState::Weathered);
     }
 
     #[test]

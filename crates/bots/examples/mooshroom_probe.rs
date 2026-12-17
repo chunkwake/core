@@ -61,19 +61,24 @@ impl Probe {
     fn drain(&mut self) {
         for (id, body) in std::mem::take(&mut self.c.captured_by) {
             if id == self.cb_meta {
-                let mut i = 0;
-                let Some(ent) = var_int(&body, &mut i) else {
+                let mut r = Reader::new(&body);
+                let Ok(ent) = r.var_int() else { continue };
+                if self.cow != Some(ent) {
+                    continue;
+                }
+                let Ok(count) = r.var_int() else { continue };
+                if count == 0 {
+                    continue;
+                }
+                // Список полей начинается со счётчика (count), затем
+                // индекс и сериализатор; `refresh_mob_meta` шлёт один
+                // `DATA_TYPE` (индекс 17, `INT` = 1).
+                let Ok(index) = r.var_int() else { continue };
+                let Ok(serializer) = r.var_int() else {
                     continue;
                 };
-                if self.cow == Some(ent) {
-                    // `refresh_mob_meta` шлёт только `DATA_TYPE` (индекс 17,
-                    // `EntityDataSerializers.INT` = 1).
-                    let idx = body.get(i).copied();
-                    i += 1;
-                    let ty = var_int(&body, &mut i);
-                    if idx == Some(17) && ty == Some(1) {
-                        self.variant = var_int(&body, &mut i);
-                    }
+                if index == 17 && serializer == 1 {
+                    self.variant = r.var_int().ok();
                 }
             } else if id == self.cb_chat {
                 let mut r = Reader::new(&body);

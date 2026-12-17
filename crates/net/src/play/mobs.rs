@@ -14273,6 +14273,17 @@ impl PlayPlan {
                     pigs.push(id);
                     continue;
                 }
+                // `CopperGolem.thunderHit`: молния откатывает окисление на
+                // одну стадию (кроме unaffected), один раз на молнию;
+                // следующий таймер окисления сбрасывается.
+                if e.mob.species == Species::CopperGolem && e.mob.golem_last_lightning != Some(bolt)
+                {
+                    e.mob.golem_last_lightning = Some(bolt);
+                    if e.mob.weather_state != crate::mobs::WeatherState::Unaffected {
+                        e.mob.weather_state = e.mob.weather_state.previous();
+                        e.mob.next_weather_age = -1;
+                    }
+                }
                 // `MushroomCow.thunderHit`: красный <-> бурый, раз на молнию.
                 if e.mob.species == Species::Mooshroom
                     && e.mob.mooshroom_last_lightning != Some(bolt)
@@ -14281,8 +14292,13 @@ impl PlayPlan {
                     e.mob.mooshroom_last_lightning = Some(bolt);
                     conversions.push((id, e.mob.pos));
                 }
-                let died = mb::hurt(&mut e.mob, 5.0, mb::Source::default(), 0.0) == Some(true);
-                e.environment.burning = e.environment.burning.max(160);
+                // `Turtle.thunderHit`: молния убивает черепаху без огня.
+                let turtle = e.mob.species == Species::Turtle;
+                let damage = if turtle { f32::MAX } else { 5.0 };
+                let died = mb::hurt(&mut e.mob, damage, mb::Source::default(), 0.0) == Some(true);
+                if !turtle {
+                    e.environment.burning = e.environment.burning.max(160);
+                }
                 if e.mob.species == Species::Creeper {
                     e.mob.powered = true;
                 }
