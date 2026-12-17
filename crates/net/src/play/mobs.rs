@@ -4137,7 +4137,8 @@ impl PlayPlan {
                                 e.fall = 0.0;
                             } else if let Some(fall) = landed_fall {
                                 mb::creeper_fall_swell(&mut e.mob, fall);
-                                let damage = mb::fall_damage(
+                                let damage = mb::fall_damage_for(
+                                    species,
                                     fall,
                                     mb::safe_fall_distance(species.safe_fall(), jump_boost),
                                 );

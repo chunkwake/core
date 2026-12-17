@@ -7096,6 +7096,16 @@ pub fn fall_damage(fall: f64, safe: f32) -> f32 {
     ((fall - f64::from(safe)).ceil()).max(0.0) as f32
 }
 
+/// `Frog.calculateFallDamage`: `super.calculateFallDamage(distance, multiplier) - 5`.
+pub fn fall_damage_for(species: Species, fall: f64, safe: f32) -> f32 {
+    let base = fall_damage(fall, safe);
+    if species == Species::Frog {
+        (base - 5.0).max(0.0)
+    } else {
+        base
+    }
+}
+
 /// `LivingEntity.knockback(power, xd, zd)`: отбрасывание по единичному
 /// направлению `(xd, zd)`; вверх — только стоя на земле.
 pub fn knockback(m: &mut Mob, power: f64, xd: f64, zd: f64) {
@@ -9795,6 +9805,11 @@ mod tests {
         assert_eq!(fall_damage(3.1, 3.0), 1.0);
         assert_eq!(fall_damage(10.0, 3.0), 7.0);
         assert_eq!(fall_damage(0.0, 3.0), 0.0);
+        // `Frog.calculateFallDamage`: −5 к базовому урону, не ниже нуля.
+        assert_eq!(fall_damage_for(Species::Frog, 10.0, 3.0), 2.0);
+        assert_eq!(fall_damage_for(Species::Frog, 8.0, 3.0), 0.0);
+        assert_eq!(fall_damage_for(Species::Frog, 6.0, 3.0), 0.0);
+        assert_eq!(fall_damage_for(Species::Cow, 10.0, 3.0), 7.0);
         // Данные `DefaultAttributes` доходят до вида.
         assert_eq!(Species::Cow.safe_fall(), 3.0);
     }
