@@ -588,17 +588,16 @@ impl PlayPlan {
                     front[2] as f64 + 0.5,
                 ];
                 self.play_sound(None, sound, crate::sounds::NEUTRAL, at, 1.0, 1.0);
-                self.spawn_mob(
-                    species,
-                    [
-                        front[0] as f64 + 0.5,
-                        front[1] as f64,
-                        front[2] as f64 + 0.5,
-                    ],
-                    0.0,
-                    false,
-                    Some("BUCKET"),
-                );
+                let at_pos = [
+                    front[0] as f64 + 0.5,
+                    front[1] as f64,
+                    front[2] as f64 + 0.5,
+                ];
+                if species == crate::mobs::Species::SulfurCube {
+                    self.spawn_sulfur_from_bucket(at_pos, st.extra);
+                } else {
+                    self.spawn_mob(species, at_pos, 0.0, false, Some("BUCKET"));
+                }
                 self.emit_vibration(at, "minecraft:entity_place");
                 if let Some(rest) = plain("minecraft:bucket") {
                     self.dispense_remainder(me, i, st, rest, disp, facing);

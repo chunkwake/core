@@ -10347,7 +10347,7 @@ impl PlayPlan {
             /// `SulfurCube.equipItem`: проглотить предмет, прежний выбросить.
             SulfurSwallow([f64; 3], Option<Stack>),
             /// `Bucketable.bucketMobPickup`: ведро воды забирает куб.
-            SulfurBucket([f64; 3], Option<Stack>),
+            SulfurBucket([f64; 3], i32, bool, Option<Stack>),
             /// `IronGolem.mobInteract`: железный слиток лечит на 25 HP.
             RepairIronGolem([f64; 3]),
         }
@@ -10649,9 +10649,8 @@ impl PlayPlan {
                 }
                 Act::SulfurPrime(m.pos, name == "minecraft:fire_charge")
             } else if name == "minecraft:water_bucket" && m.species == Species::SulfurCube {
-                // Предмет тела в компонент ведра ещё не пишется: роняем его рядом.
                 let body = m.body_armor.take();
-                Act::SulfurBucket(m.pos, body)
+                Act::SulfurBucket(m.pos, m.age, m.age_locked, body)
             } else if m.species == Species::SulfurCube
                 && name == "minecraft:shears"
                 && let Some(body) = mb::sulfur::eject_body(m)
@@ -11043,12 +11042,11 @@ impl PlayPlan {
                 }
                 self.sulfur_sync_body(target);
             }
-            Act::SulfurBucket(pos, body) => {
-                if let Some(body) = body {
-                    self.drop_item(pos, [0.0; 3], body, items::BLOCK_DELAY);
-                }
+            Act::SulfurBucket(pos, age, locked, body) => {
                 let bucket = "minecraft:sulfur_cube_bucket";
-                let fish = self.item_id(bucket)?;
+                let Some(fish_stack) = self.sulfur_bucket_stack(age, locked, body) else {
+                    return None;
+                };
                 self.play_sound(
                     None,
                     "minecraft:item.bucket.fill_sulfur_cube",
@@ -11061,16 +11059,15 @@ impl PlayPlan {
                     if !creative {
                         inv.consume_at(slot);
                     }
-                    let (mut changed, left) = inv.add(fish, 1, 1);
-                    changed.push(slot);
-                    slots = changed;
-                    if left > 0
-                        && let Some((feet, yaw, pitch)) = self.player_at(uuid)
-                    {
-                        self.throw(uuid, feet, yaw, pitch, Stack::new(fish, 1));
+                    if let Some(i) = inv.slots.iter().position(Option::is_none) {
+                        inv.slots[i] = Some(fish_stack);
+                        slots = vec![slot, i];
+                    } else if let Some((feet, yaw, pitch)) = self.player_at(uuid) {
+                        slots = vec![slot];
+                        self.throw(uuid, feet, yaw, pitch, fish_stack);
                     }
                 } else {
-                    inv.slots[slot] = Some(Stack::new(fish, 1));
+                    inv.slots[slot] = Some(fish_stack);
                 }
                 self.advancement_filled_bucket(uuid, bucket);
                 remove = Some(target);
@@ -11792,6 +11789,70 @@ impl PlayPlan {
     }
 
     /// Архетип тела серного куба и пакет слота `body`.
+    fn sulfur_bucket_stack(&self, age: i32, locked: bool, body: Option<Stack>) -> Option<Stack> {
+        let item = self.item_id("minecraft:sulfur_cube_bucket")?;
+        let mut extra = chunkwake_protocol::components::Extra::default();
+        if let Some(body) = body {
+            extra.sulfur_content = Some(Stack { count: 1, ..body });
+        }
+        let tag = Compound::from([
+            ("age".into(), Tag::Int(age)),
+            ("age_locked".into(), Tag::Byte(i8::from(locked))),
+        ]);
+        extra.bucket_entity = Some(crate::stack_nbt::compound_to_net(&tag));
+        Some(Stack {
+            item,
+            count: 1,
+            damage: 0,
+            extra: chunkwake_protocol::components::intern(extra),
+        })
+    }
+
+    fn sulfur_bucket_load(&self, extra_id: u32) -> mb::sulfur::BucketLoad {
+        let extra = chunkwake_protocol::components::get(extra_id);
+        let tag = extra
+            .bucket_entity
+            .as_deref()
+            .and_then(crate::stack_nbt::net_to_compound);
+        let age = tag
+            .as_ref()
+            .and_then(|c| c.get("age"))
+            .and_then(Tag::as_i64)
+            .unwrap_or(0) as i32;
+        let age_locked = tag
+            .as_ref()
+            .and_then(|c| c.get("age_locked"))
+            .and_then(Tag::as_i64)
+            .unwrap_or(0)
+            != 0;
+        let body = extra.sulfur_content;
+        let body_name = body.map(|s| self.item_name(s.item).to_owned());
+        mb::sulfur::BucketLoad {
+            age,
+            age_locked,
+            body,
+            body_name,
+        }
+    }
+
+    /// Вылить `sulfur_cube_bucket`: куб с возрастом и предметом тела.
+    pub(crate) fn spawn_sulfur_from_bucket(&self, pos: [f64; 3], extra_id: u32) -> Option<i32> {
+        let load = self.sulfur_bucket_load(extra_id);
+        let tags = self.survival.item_tags.clone();
+        let dir = self.survival.data_dir.clone();
+        self.spawn_mob_with(
+            Species::SulfurCube,
+            pos,
+            0.0,
+            false,
+            Some("BUCKET"),
+            move |m| {
+                let arches = mb::sulfur::ensure_archetypes(&dir);
+                mb::sulfur::apply_bucket(m, &load, &tags, arches);
+            },
+        )
+    }
+
     fn sulfur_refresh(&self, m: &mut mb::Mob, item: Option<&str>) {
         let list = mb::sulfur::ensure_archetypes(&self.survival.data_dir);
         mb::sulfur::refresh_equipment(m, item, &self.survival.item_tags, list);

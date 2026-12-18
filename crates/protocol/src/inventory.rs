@@ -1035,6 +1035,8 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.death_protection.is_some() && id_of(&crate::components::DEATH_PROTECTION_COMPONENT) >= 0,
         e.tool.is_some() && id_of(&crate::components::TOOL_COMPONENT) >= 0,
         e.equippable.is_some() && id_of(&crate::components::EQUIPABLE_COMPONENT) >= 0,
+        e.sulfur_content.is_some() && id_of(&crate::components::SULFUR_CUBE_CONTENT_COMPONENT) >= 0,
+        e.bucket_entity.is_some() && id_of(&crate::components::BUCKET_ENTITY_DATA_COMPONENT) >= 0,
     ];
 
     w.var_int(
@@ -1248,6 +1250,14 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     if let (true, Some(eq)) = (parts[51], e.equippable.as_ref()) {
         w.var_int(id_of(&crate::components::EQUIPABLE_COMPONENT));
         write_equippable(w, eq);
+    }
+    if let (true, Some(body)) = (parts[52], e.sulfur_content.as_ref()) {
+        w.var_int(id_of(&crate::components::SULFUR_CUBE_CONTENT_COMPONENT));
+        write_stack_template(w, body);
+    }
+    if let (true, Some(nbt)) = (parts[53], e.bucket_entity.as_ref()) {
+        w.var_int(id_of(&crate::components::BUCKET_ENTITY_DATA_COMPONENT));
+        w.buf.extend_from_slice(nbt);
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
@@ -2025,6 +2035,14 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             && t == id_of(&crate::components::EQUIPABLE_COMPONENT)
         {
             e.equippable = Some(read_equippable(r)?);
+        } else if id_of(&crate::components::SULFUR_CUBE_CONTENT_COMPONENT) >= 0
+            && t == id_of(&crate::components::SULFUR_CUBE_CONTENT_COMPONENT)
+        {
+            e.sulfur_content = read_stack_template(r, depth + 1)?;
+        } else if id_of(&crate::components::BUCKET_ENTITY_DATA_COMPONENT) >= 0
+            && t == id_of(&crate::components::BUCKET_ENTITY_DATA_COMPONENT)
+        {
+            e.bucket_entity = Some(read_network_compound(r)?);
         } else if t == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
@@ -2489,6 +2507,14 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
         } else if kind == id_of(&crate::components::EQUIPABLE_COMPONENT) {
             if let Ok(eq) = read_equippable(&mut body) {
                 e.equippable = Some(eq);
+            }
+        } else if kind == id_of(&crate::components::SULFUR_CUBE_CONTENT_COMPONENT) {
+            if let Ok(Some(body_stack)) = read_stack_template(&mut body, 0) {
+                e.sulfur_content = Some(body_stack);
+            }
+        } else if kind == id_of(&crate::components::BUCKET_ENTITY_DATA_COMPONENT) {
+            if let Ok(bytes) = read_network_compound(&mut body) {
+                e.bucket_entity = Some(bytes);
             }
         } else if kind == id_of(&crate::components::CUSTOM_MODEL_DATA_COMPONENT) {
             if let Ok(cmd) = read_custom_model_data(&mut body) {
@@ -3020,6 +3046,28 @@ mod tests {
             crate::components::get(back.unwrap().extra).block_entity_data,
             Some(crate::components::BlockEntityData { kind: 0, tag: data })
         );
+    }
+
+    #[test]
+    fn sulfur_bucket_components_roundtrip() {
+        use std::sync::atomic::Ordering;
+        crate::components::SULFUR_CUBE_CONTENT_COMPONENT.store(80, Ordering::Relaxed);
+        crate::components::BUCKET_ENTITY_DATA_COMPONENT.store(81, Ordering::Relaxed);
+        let nbt = vec![10, 3, 0, 3, b'a', b'g', b'e', 0, 0, 0, 5, 0];
+        let stack = Stack {
+            extra: crate::components::intern(crate::components::Extra {
+                sulfur_content: Some(Stack::new(7, 1)),
+                bucket_entity: Some(nbt.clone()),
+                ..Default::default()
+            }),
+            ..Stack::new(9, 1)
+        };
+        let mut w = Writer::new();
+        write_stack(&mut w, Some(stack));
+        let back = read_stack(&mut Reader::new(&w.buf)).unwrap().unwrap();
+        let extra = crate::components::get(back.extra);
+        assert_eq!(extra.sulfur_content.unwrap().item, 7);
+        assert_eq!(extra.bucket_entity.as_deref(), Some(nbt.as_slice()));
     }
 
     /// `minecraft:entity_data`: тот же формат, что у `block_entity_data`.

@@ -1403,6 +1403,8 @@ fn survival_data(
         c::DEATH_PROTECTION_COMPONENT.store(component("minecraft:death_protection")?, order);
         c::TOOL_COMPONENT.store(component("minecraft:tool")?, order);
         c::EQUIPABLE_COMPONENT.store(component("minecraft:equippable")?, order);
+        c::SULFUR_CUBE_CONTENT_COMPONENT.store(component("minecraft:sulfur_cube_content")?, order);
+        c::BUCKET_ENTITY_DATA_COMPONENT.store(component("minecraft:bucket_entity_data")?, order);
         c::MAP_ID_COMPONENT.store(component("minecraft:map_id")?, order);
         c::MAP_POST_PROCESSING_COMPONENT.store(component("minecraft:map_post_processing")?, order);
         c::ITEM_NAME_COMPONENT.store(component("minecraft:item_name")?, order);

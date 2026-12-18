@@ -30986,7 +30986,8 @@ impl PlayPlan {
         };
         let bucket = self.item_name(held.item).to_owned();
         // `MobBucketItem`: вода плюс моб внутри (`checkExtraContent`) и свой
-        // звук опустошения. Ведро серного куба воду не ставит — не здесь.
+        // звук опустошения. Ведро серного куба воду не ставит.
+        let dry = bucket == "minecraft:sulfur_cube_bucket";
         let mob = block_items::mob_bucket(&bucket)
             .filter(|&(_, _, water)| water)
             .and_then(|(name, sound, _)| Some((crate::mobs::Species::from_name(name)?, sound)));
@@ -30994,7 +30995,7 @@ impl PlayPlan {
             "minecraft:bucket" => None,
             "minecraft:water_bucket" => Some(fl::Kind::Water),
             "minecraft:lava_bucket" => Some(fl::Kind::Lava),
-            _ if mob.is_some() => Some(fl::Kind::Water),
+            _ if mob.is_some() || dry => Some(fl::Kind::Water),
             _ => return Ok(false),
         };
         let Some((feet, yaw, pitch)) = self.player_at(uuid) else {
@@ -31035,7 +31036,8 @@ impl PlayPlan {
             Some(kind) => {
                 // Заводняемый блок (ступени, плиты, забор…) — вода внутрь;
                 // заменяемый (трава) — льём в него, иначе перед ним.
-                let target = if kind == fl::Kind::Water && self.waterloggable(at) {
+                let soak = !dry && kind == fl::Kind::Water && self.waterloggable(at);
+                let target = if soak {
                     at
                 } else if solid(at) && !self.fluid_replaceable(at) {
                     crate::redstone::step(at, face)
@@ -31044,7 +31046,7 @@ impl PlayPlan {
                 };
                 if solid(target)
                     && !self.fluid_replaceable(target)
-                    && !(kind == fl::Kind::Water && self.waterloggable(target))
+                    && !(!dry && kind == fl::Kind::Water && self.waterloggable(target))
                 {
                     return Ok(false);
                 }
@@ -31075,25 +31077,27 @@ impl PlayPlan {
         }
         match pour {
             None => self.drain(target),
-            Some(kind) => self.pour(target, kind),
+            Some(kind) if !dry => self.pour(target, kind),
+            Some(_) => {}
         }
-        let sound = match mob {
-            Some((species, empty)) => {
-                self.spawn_mob(
-                    species,
-                    [
-                        target[0] as f64 + 0.5,
-                        target[1] as f64,
-                        target[2] as f64 + 0.5,
-                    ],
-                    0.0,
-                    false,
-                    Some("BUCKET"),
-                );
-                self.emit_vibration(target.map(|v| v as f64 + 0.5), "minecraft:entity_place");
-                empty
+        let at = [
+            target[0] as f64 + 0.5,
+            target[1] as f64,
+            target[2] as f64 + 0.5,
+        ];
+        let sound = if dry {
+            self.spawn_sulfur_from_bucket(at, held.extra);
+            self.emit_vibration(target.map(|v| v as f64 + 0.5), "minecraft:entity_place");
+            "minecraft:item.bucket.empty_sulfur_cube"
+        } else {
+            match mob {
+                Some((species, empty)) => {
+                    self.spawn_mob(species, at, 0.0, false, Some("BUCKET"));
+                    self.emit_vibration(target.map(|v| v as f64 + 0.5), "minecraft:entity_place");
+                    empty
+                }
+                None => sound,
             }
-            None => sound,
         };
         self.block_sound(None, sound, target, 1.0, 1.0);
         if survival {

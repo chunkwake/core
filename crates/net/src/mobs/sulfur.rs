@@ -234,6 +234,39 @@ fn active_archetypes() -> &'static [Archetype] {
 
 /// `SulfurCube.shear`: снять предмет тела и 100 тиков не подбирать новый.
 /// Взведённый куб стричь нельзя (`mobInteract` сразу `PASS`).
+/// Что `saveToBucketTag` кладёт в ведро: возраст и предмет тела.
+pub struct BucketLoad {
+    pub age: i32,
+    pub age_locked: bool,
+    pub body: Option<Stack>,
+    pub body_name: Option<String>,
+}
+
+/// `loadFromBucketTag` и компонент `sulfur_cube_content` при выливании ведра.
+pub fn apply_bucket(
+    m: &mut Mob,
+    load: &BucketLoad,
+    tags: &HashMap<String, HashSet<String>>,
+    archetypes: &[Archetype],
+) {
+    if m.species != Species::SulfurCube {
+        return;
+    }
+    if load.age < 0 {
+        m.set_size(1, false);
+    } else {
+        m.set_size(2, true);
+    }
+    m.age = load.age;
+    m.age_locked = load.age_locked;
+    m.sulfur.from_bucket = true;
+    m.persistent = true;
+    if let Some(body) = load.body {
+        m.body_armor = Some(Stack { count: 1, ..body });
+        refresh_equipment(m, load.body_name.as_deref(), tags, archetypes);
+    }
+}
+
 pub fn eject_body(m: &mut Mob) -> Option<Stack> {
     if m.species != Species::SulfurCube || !m.alive() || m.sulfur.primed() {
         return None;
@@ -1101,5 +1134,27 @@ mod tests {
                 fire: false
             })
         ));
+    }
+
+    #[test]
+    fn bucket_restores_age_and_body() {
+        let mut m = Mob::new(Species::SulfurCube, [0.5, 64.0, 0.5], 1);
+        m.set_size(4, true);
+        let load = BucketLoad {
+            age: crate::mobs::BABY_AGE,
+            age_locked: true,
+            body: Some(Stack::new(7, 4)),
+            body_name: Some("minecraft:tnt".into()),
+        };
+        apply_bucket(&mut m, &load, &tags(), &arch());
+        assert_eq!(m.cube_size, 1);
+        assert_eq!(m.age, crate::mobs::BABY_AGE);
+        assert!(m.age_locked);
+        assert!(m.sulfur.from_bucket);
+        assert!(m.persistent);
+        assert_eq!(m.body_armor.map(|s| s.count), Some(1));
+        if !arch().is_empty() {
+            assert!(m.sulfur.explosion.is_some());
+        }
     }
 }

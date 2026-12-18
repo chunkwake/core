@@ -371,6 +371,17 @@ pub fn named_nbt(
     {
         comps.insert("minecraft:use_remainder".into(), Tag::Compound(item));
     }
+    if let Some(body) = e.sulfur_content
+        && let Some(name) = item_name(body.item)
+        && let Some(item) = named_nbt(body, &name, item_name)
+    {
+        comps.insert("minecraft:sulfur_cube_content".into(), Tag::Compound(item));
+    }
+    if let Some(bytes) = &e.bucket_entity
+        && let Some(tag) = net_to_compound(bytes)
+    {
+        comps.insert("minecraft:bucket_entity_data".into(), Tag::Compound(tag));
+    }
     if let Some(food) = e.food {
         comps.insert(
             "minecraft:food".into(),
@@ -842,6 +853,20 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
             && rest.count > 0
         {
             e.use_remainder = Some(rest);
+        }
+        if let Some(tag) = m
+            .get("minecraft:sulfur_cube_content")
+            .and_then(Tag::as_compound)
+            && let Some(body) = from_nbt_ref(tag, item_id, depth + 1)
+            && body.count > 0
+        {
+            e.sulfur_content = Some(body);
+        }
+        if let Some(tag) = m
+            .get("minecraft:bucket_entity_data")
+            .and_then(Tag::as_compound)
+        {
+            e.bucket_entity = Some(compound_to_net(tag));
         }
         if let Some(tag) = m.get("minecraft:food")
             && let Some(food) = food_from_tag(tag)
@@ -2176,6 +2201,25 @@ pub fn to_line(s: Stack, name: &str) -> String {
             }),
         );
     }
+    if let Some(body) = e.sulfur_content {
+        j.insert(
+            "sulfur_cube_content".into(),
+            serde_json::json!({
+                "item": body.item,
+                "count": body.count,
+                "damage": body.damage,
+                "extra": body.extra,
+            }),
+        );
+    }
+    if let Some(bytes) = &e.bucket_entity
+        && let Some(tag) = net_to_compound(bytes)
+    {
+        j.insert(
+            "bucket_entity_data".into(),
+            tag_to_json(&Tag::Compound(tag)),
+        );
+    }
     if let Some(food) = e.food {
         j.insert(
             "food".into(),
@@ -2568,6 +2612,25 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
                 rest.extra = value.get("extra").and_then(Value::as_u64).unwrap_or(0) as u32;
                 e.use_remainder = Some(rest);
             }
+        }
+        if let Some(value) = j.get("sulfur_cube_content") {
+            let item = value.get("item").and_then(Value::as_i64).unwrap_or(-1) as i32;
+            let count = value.get("count").and_then(Value::as_i64).unwrap_or(1) as i32;
+            if item >= 0 && count > 0 {
+                let mut body = Stack::new(item, count);
+                body.damage = value
+                    .get("damage")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    .max(0) as i32;
+                body.extra = value.get("extra").and_then(Value::as_u64).unwrap_or(0) as u32;
+                e.sulfur_content = Some(body);
+            }
+        }
+        if let Some(value) = j.get("bucket_entity_data") {
+            let tag = json_to_tag(value);
+            let empty = Compound::new();
+            e.bucket_entity = Some(compound_to_net(tag.as_compound().unwrap_or(&empty)));
         }
         if let Some(value) = j.get("food") {
             let nutrition = value.get("nutrition").and_then(Value::as_i64).unwrap_or(0);
@@ -4625,6 +4688,8 @@ mod tests {
             death_protection: None,
             tool: None,
             equippable: None,
+            sulfur_content: None,
+            bucket_entity: None,
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([

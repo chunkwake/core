@@ -208,6 +208,10 @@ pub struct Extra {
     /// `minecraft:equippable`: слот и звук этой стопки вместо описания.
     /// `None` — берётся описание.
     pub equippable: Option<Equippable>,
+    /// `minecraft:sulfur_cube_content`: проглоченный предмет в ведре куба.
+    pub sulfur_content: Option<crate::inventory::Stack>,
+    /// `minecraft:bucket_entity_data`: сетевой NBT (возраст и `age_locked`).
+    pub bucket_entity: Option<Vec<u8>>,
 }
 
 /// `minecraft:food`. Насыщение хранится битами `f32`: `Extra` сравнивается по битам.
@@ -377,6 +381,10 @@ pub static TOOL_COMPONENT: std::sync::atomic::AtomicI32 = std::sync::atomic::Ato
 /// ID `minecraft:equippable` в реестре компонентов; -1 — неизвестен.
 pub static EQUIPABLE_COMPONENT: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
+/// `minecraft:sulfur_cube_content`.
+pub static SULFUR_CUBE_CONTENT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+/// `minecraft:bucket_entity_data`.
+pub static BUCKET_ENTITY_DATA_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 
 /// `minecraft:equippable`. `slot` — id `EquipmentSlot` на проводе.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -747,6 +755,8 @@ impl Extra {
             && self.death_protection.is_none()
             && self.tool.is_none()
             && self.equippable.is_none()
+            && self.sulfur_content.is_none()
+            && self.bucket_entity.is_none()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {
