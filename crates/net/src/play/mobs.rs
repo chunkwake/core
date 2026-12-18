@@ -374,7 +374,7 @@ fn wear_sun_helmet(m: &mut Mob, wear: i32, max: i32) -> Option<bool> {
 }
 
 /// `Bucketable`: ведро моба (`getBucketItemStack`) и звук поимки
-/// (`getPickupSound`). Головастик и серный куб в сервере ещё не заведены.
+/// (`getPickupSound`). У серного куба ведро пустое: воду оно не ставит.
 fn bucket_of(species: Species) -> Option<(&'static str, &'static str)> {
     const FISH: &str = "minecraft:item.bucket.fill_fish";
     Some(match species {
@@ -389,6 +389,10 @@ fn bucket_of(species: Species) -> Option<(&'static str, &'static str)> {
         Species::Tadpole => (
             "minecraft:tadpole_bucket",
             "minecraft:item.bucket.fill_tadpole",
+        ),
+        Species::SulfurCube => (
+            "minecraft:sulfur_cube_bucket",
+            "minecraft:item.bucket.fill_sulfur_cube",
         ),
         _ => return None,
     })
@@ -594,6 +598,10 @@ struct MobMeta {
     /// `Chicken.DATA_VARIANT_ID`/`DATA_SOUND_VARIANT_ID` (18/19).
     chicken_variant: u8,
     chicken_sound_variant: u8,
+    /// `SulfurCube.MAX_FUSE` (19): длина фитиля, `-1` — не взведён.
+    sulfur_fuse: i32,
+    /// `SulfurCube.FROM_BUCKET` (20).
+    sulfur_bucket: bool,
 }
 
 impl Default for MobMeta {
@@ -683,6 +691,8 @@ impl Default for MobMeta {
             chicken_variant: crate::mobs::CHICKEN_VARIANT_TEMPERATE,
             chicken_sound_variant: crate::mobs::CHICKEN_SOUND_CLASSIC,
             warden_anger: 0,
+            sulfur_fuse: -1,
+            sulfur_bucket: false,
         }
     }
 }
@@ -783,6 +793,8 @@ impl MobMeta {
             chicken_variant: m.chicken_variant,
             chicken_sound_variant: m.chicken_sound_variant,
             warden_anger: m.warden_client_anger,
+            sulfur_fuse: m.sulfur.max_fuse,
+            sulfur_bucket: m.sulfur.from_bucket,
         }
     }
 
@@ -833,6 +845,18 @@ impl MobMeta {
                 if old.is_none_or(|o| o.cube_size != self.cube_size) =>
             {
                 out.push((18, Meta::Int(self.cube_size)));
+            }
+            // `SulfurCube`: размер 18, `MAX_FUSE` 19, `FROM_BUCKET` 20.
+            Species::SulfurCube => {
+                if old.is_none_or(|o| o.cube_size != self.cube_size) {
+                    out.push((18, Meta::Int(self.cube_size)));
+                }
+                if old.is_none_or(|o| o.sulfur_fuse != self.sulfur_fuse) {
+                    out.push((19, Meta::Int(self.sulfur_fuse)));
+                }
+                if old.is_none_or(|o| o.sulfur_bucket != self.sulfur_bucket) {
+                    out.push((20, Meta::Bool(self.sulfur_bucket)));
+                }
             }
             // `Zombie.DATA_DROWNED_CONVERSION_ID` (18).
             Species::Zombie | Species::Husk
@@ -2221,6 +2245,9 @@ impl PlayPlan {
         // из `/summon`, спавнера и плагина вдали исчезает и идёт в лимит мобов.
         m.persistent = matches!(reason, Some("BUCKET" | "TRIAL_SPAWNER"))
             || matches!(species, Species::ElderGuardian | Species::CopperGolem);
+        if species == Species::SulfurCube && reason == Some("BUCKET") {
+            m.sulfur.from_bucket = true;
+        }
         // `PatrollingMonster.finalizeSpawn`: вне патруля, рейда и структуры
         // разбойник с шансом 6% становится капитаном; спавн `PATROL` ставит
         // `patrolling`. Капитан носит зловещее знамя (шанс дропа 2.0).
@@ -10319,6 +10346,8 @@ impl PlayPlan {
             SulfurShear([f64; 3], Stack),
             /// `SulfurCube.equipItem`: проглотить предмет, прежний выбросить.
             SulfurSwallow([f64; 3], Option<Stack>),
+            /// `Bucketable.bucketMobPickup`: ведро воды забирает куб.
+            SulfurBucket([f64; 3], Option<Stack>),
             /// `IronGolem.mobInteract`: железный слиток лечит на 25 HP.
             RepairIronGolem([f64; 3]),
         }
@@ -10619,6 +10648,10 @@ impl PlayPlan {
                     m.out.retain(|o| !matches!(o, mb::goals::Out::SulfurPrime));
                 }
                 Act::SulfurPrime(m.pos, name == "minecraft:fire_charge")
+            } else if name == "minecraft:water_bucket" && m.species == Species::SulfurCube {
+                // Предмет тела в компонент ведра ещё не пишется: роняем его рядом.
+                let body = m.body_armor.take();
+                Act::SulfurBucket(m.pos, body)
             } else if m.species == Species::SulfurCube
                 && name == "minecraft:shears"
                 && let Some(body) = mb::sulfur::eject_body(m)
@@ -10973,6 +11006,7 @@ impl PlayPlan {
                         (!self.wear_one(&mut s)).then_some(s)
                     };
                 }
+                self.refresh_mob_meta(target);
             }
             Act::SulfurShear(pos, body) => {
                 self.play_sound(
@@ -11008,6 +11042,38 @@ impl PlayPlan {
                     inv.consume_at(slot);
                 }
                 self.sulfur_sync_body(target);
+            }
+            Act::SulfurBucket(pos, body) => {
+                if let Some(body) = body {
+                    self.drop_item(pos, [0.0; 3], body, items::BLOCK_DELAY);
+                }
+                let bucket = "minecraft:sulfur_cube_bucket";
+                let fish = self.item_id(bucket)?;
+                self.play_sound(
+                    None,
+                    "minecraft:item.bucket.fill_sulfur_cube",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                if creative || stack.count > 1 {
+                    if !creative {
+                        inv.consume_at(slot);
+                    }
+                    let (mut changed, left) = inv.add(fish, 1, 1);
+                    changed.push(slot);
+                    slots = changed;
+                    if left > 0
+                        && let Some((feet, yaw, pitch)) = self.player_at(uuid)
+                    {
+                        self.throw(uuid, feet, yaw, pitch, Stack::new(fish, 1));
+                    }
+                } else {
+                    inv.slots[slot] = Some(Stack::new(fish, 1));
+                }
+                self.advancement_filled_bucket(uuid, bucket);
+                remove = Some(target);
             }
             Act::ShearSnowGolem(pos) => {
                 self.play_sound(
@@ -21105,6 +21171,21 @@ mod tests {
         let fields = MobMeta::of(&moo).fields(crate::mobs::Species::Mooshroom, Some(idle_moo));
         assert!(fields.contains(&(18, play::Meta::Int(1))));
         assert!(!fields.iter().any(|(i, _)| *i == 17));
+    }
+
+    #[test]
+    fn sulfur_cube_syncs_size_fuse_and_bucket() {
+        let mut m = crate::mobs::Mob::new(crate::mobs::Species::SulfurCube, [0.5, 64.0, 0.5], 1);
+        let idle = MobMeta::of(&m);
+        let spawn = idle.fields(m.species, Some(MobMeta::default()));
+        assert!(spawn.contains(&(18, play::Meta::Int(2))));
+        assert!(!spawn.iter().any(|(i, _)| *i == 19 || *i == 20));
+        m.sulfur.max_fuse = 120;
+        m.sulfur.from_bucket = true;
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(idle)),
+            vec![(19, play::Meta::Int(120)), (20, play::Meta::Bool(true)),]
+        );
     }
 
     #[test]
