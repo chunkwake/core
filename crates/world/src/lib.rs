@@ -743,7 +743,7 @@ pub const OCEAN_FLOOR: u8 = 1 << 3;
 /// Биты класса карты высот по ID состояния.
 static HEIGHT_CLASS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 
-/// Таблица для трёх клиентских карт высот. Без неё все три совпадают с
+/// Таблица классов для карт высот. Без неё все карты совпадают с
 /// «любой не-воздух»: так устроены тесты, пока сервер не загрузил теги.
 pub fn set_height_classes(table: Vec<u8>) {
     let _ = HEIGHT_CLASS.set(table);
@@ -1145,7 +1145,8 @@ impl ChunkColumn {
     /// пустые столбцы. Ноль в результате значит «блок не найден», найденная
     /// высота всегда ≥ 1.
     fn heightmap(&self) -> Vec<u32> {
-        self.classified_heightmaps(|_| 0b111)[0].clone()
+        let [surface] = self.classified_heightmaps([vec![0; 256]], |_| 1);
+        surface
     }
 
     /// Три клиентские карты: поверхность, движение, движение без листвы.
@@ -1153,7 +1154,9 @@ impl ChunkColumn {
     pub fn client_heightmaps(&self) -> [Vec<u32>; 3] {
         if let Some(class) = HEIGHT_CLASS.get() {
             return self
-                .classified_heightmaps(|state| class.get(state as usize).copied().unwrap_or(0));
+                .classified_heightmaps([vec![0; 256], vec![0; 256], vec![0; 256]], |state| {
+                    class.get(state as usize).copied().unwrap_or(0)
+                });
         }
         let hm = self.heightmap();
         [hm.clone(), hm.clone(), hm]
@@ -1168,30 +1171,29 @@ impl ChunkColumn {
     /// где его не было ни у одного из 1303 чанков, и карта оставалась пустой.
     ///
     /// `OCEAN_FLOOR` — отдельный класс: в нём нет ни воды, ни листвы, поэтому
-    /// бит 8 таблицы (`set_height_classes`) отвечает именно за него.
+    /// бит со значением 8 в таблице (`set_height_classes`) отвечает за него.
     pub fn heightmaps_for_save(&self) -> [Vec<u32>; 4] {
-        let [surface, blocking, no_leaves] = self.client_heightmaps();
-        let ocean = match HEIGHT_CLASS.get() {
-            Some(class) => self.classified_heightmaps(|state| {
-                if class.get(state as usize).copied().unwrap_or(0) & OCEAN_FLOOR != 0 {
-                    1
-                } else {
-                    0
-                }
-            })[0]
-                .clone(),
-            // Без таблицы океанское дно совпадает с поверхностью — лучше, чем
-            // карта из нулей, на которой BlueMap вообще не рисует рельеф.
-            None => surface.clone(),
+        let Some(class) = HEIGHT_CLASS.get() else {
+            let surface = self.heightmap();
+            return [surface.clone(), surface.clone(), surface.clone(), surface];
         };
+        // Классы расположены по битам таблицы, порядок полей NBT другой.
+        let [surface, blocking, no_leaves, ocean] = self
+            .classified_heightmaps(std::array::from_fn(|_| vec![0; 256]), |state| {
+                class.get(state as usize).copied().unwrap_or(0)
+            });
         [surface, ocean, blocking, no_leaves]
     }
 
-    fn classified_heightmaps(&self, class_of: impl Fn(u32) -> u8) -> [Vec<u32>; 3] {
-        fn scan_section(
+    fn classified_heightmaps<const N: usize>(
+        &self,
+        mut out: [Vec<u32>; N],
+        class_of: impl Fn(u32) -> u8,
+    ) -> [Vec<u32>; N] {
+        fn scan_section<const N: usize>(
             si: usize,
-            out: &mut [Vec<u32>; 3],
-            pending: &mut [usize; 3],
+            out: &mut [Vec<u32>; N],
+            pending: &mut [usize; N],
             bits_at: impl Fn(usize) -> u8,
         ) {
             for local_y in (0..16).rev() {
@@ -1200,14 +1202,14 @@ impl ChunkColumn {
                 }
                 let base = local_y * 256;
                 let h = (si * 16 + local_y + 1) as u32;
-                // Индекс xz адресует сразу все три карты и секцию.
+                // Индекс xz адресует все карты и секцию.
                 #[allow(clippy::needless_range_loop)]
                 for xz in 0..256 {
                     let bits = bits_at(base + xz);
                     if bits == 0 {
                         continue;
                     }
-                    for kind in 0..3 {
+                    for kind in 0..N {
                         if bits & (1 << kind) == 0 || out[kind][xz] != 0 {
                             continue;
                         }
@@ -1217,8 +1219,7 @@ impl ChunkColumn {
                 }
             }
         }
-        let mut out = [vec![0u32; 256], vec![0u32; 256], vec![0u32; 256]];
-        let mut pending = [256usize; 3];
+        let mut pending = [256usize; N];
         let bits_of = |state: u32| if state == AIR { 0 } else { class_of(state) };
         for si in (0..self.sections.len()).rev() {
             if pending.iter().all(|&n| n == 0) {
@@ -1231,7 +1232,7 @@ impl ChunkColumn {
                     continue;
                 }
                 let h = (si * 16 + 16) as u32;
-                for kind in 0..3 {
+                for kind in 0..N {
                     if bits & (1 << kind) == 0 {
                         continue;
                     }
@@ -1755,18 +1756,22 @@ mod tests {
     }
 
     #[test]
-    fn motion_heightmap_ignores_leaves() {
+    fn classified_heightmaps_distinguish_leaves_water_and_ground() {
         let mut c = ChunkColumn::flat(&[(1, 4)], 2, 0, 4, 1, false);
         c.set_block(0, 10, 0, 2);
-        let maps = c.classified_heightmaps(|state| match state {
-            1 => 0b111,
-            2 => 0b001,
-            _ => 0,
-        });
-        assert_eq!(maps[0][0], 11, "листва входит в поверхность");
-        assert_eq!(maps[1][0], 4, "движение останавливается на камне");
-        assert_eq!(maps[2][0], 4);
-        assert_eq!(maps[0][1], 4);
+        c.set_block(0, 7, 0, 3);
+        let [surface, blocking, no_leaves, ocean] =
+            c.classified_heightmaps(std::array::from_fn(|_| vec![0; 256]), |state| match state {
+                1 => 0b111 | OCEAN_FLOOR,
+                2 => 0b001,
+                3 => 0b111,
+                _ => 0,
+            });
+        assert_eq!(surface[0], 11, "листва входит в поверхность");
+        assert_eq!(blocking[0], 8, "вода входит в карту движения");
+        assert_eq!(no_leaves[0], 8);
+        assert_eq!(ocean[0], 4, "дно находит камень под водой");
+        assert_eq!(surface[1], 4);
     }
 
     #[test]

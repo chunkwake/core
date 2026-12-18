@@ -4,7 +4,7 @@
 //! сжимается отдельно, поэтому мс на чанк здесь умножаются на 96 чанков
 //! пачки при входе игрока.
 
-use chunkwake_world::{Biomes, ChunkColumn};
+use chunkwake_world::{Biomes, ChunkColumn, OCEAN_FLOOR, set_height_classes};
 use criterion::{Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
 
@@ -77,5 +77,28 @@ fn encode(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, encode);
+fn heightmaps(c: &mut Criterion) {
+    const LEAVES: u32 = 6;
+    // У воды нет бита дна, у листьев — только бит поверхности.
+    let solid = 0b111 | OCEAN_FLOOR;
+    set_height_classes(vec![0, solid, solid, solid, 0b111, solid, 1]);
+    let mut column = column();
+    for z in 0..16 {
+        for x in 0..16 {
+            if (x + z) % 4 == 0 {
+                column.set_block(x, 58, z, LEAVES);
+            }
+        }
+    }
+    let mut group = c.benchmark_group("chunk_heightmaps");
+    group.bench_function("save", |b| {
+        b.iter(|| black_box(column.heightmaps_for_save()));
+    });
+    group.bench_function("client", |b| {
+        b.iter(|| black_box(column.client_heightmaps()));
+    });
+    group.finish();
+}
+
+criterion_group!(benches, encode, heightmaps);
 criterion_main!(benches);
