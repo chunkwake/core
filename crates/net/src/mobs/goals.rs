@@ -95,6 +95,8 @@ pub enum Out {
     ArmadilloScute,
     /// `Turtle.ageBoundaryReached`: выросшая черепаха роняет `turtle_scute`.
     TurtleGrow,
+    /// `AgeableMob.makeAgeLockedParticle`: частица заморозки/возобновления роста.
+    AgeLockParticle { locked: bool, pos: [f64; 3] },
     /// `ArmadilloBallUp.tick`: `ServerLevel.broadcastEntityEvent(64)`.
     ArmadilloPeek,
     /// `Panda`: счётчик чихания стал 1 — звук `entity.panda.pre_sneeze`.

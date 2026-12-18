@@ -3570,8 +3570,8 @@ pub struct Mob {
     pub allay_throw_cooldown: i32,
     /// `AgeableMob`/`Tadpole`: `AgeLocked` — золотой одуванчик остановил рост.
     pub age_locked: bool,
-    /// `AgeableMob`: кулдаун золотого одуванчика — 40 тиков на моба.
-    pub age_lock_cooldown: i32,
+    /// `AgeableMob.ageLockParticleTimer`: анимация и кулдаун одуванчика (40 тиков).
+    pub age_lock_particle_timer: i32,
     /// `Camel.DASH`/`LAST_POSE_CHANGE_TICK`.
     pub camel_dash: bool,
     pub camel_last_pose_tick: i64,
@@ -4021,7 +4021,7 @@ impl Mob {
             allay_note_block_until: 0,
             allay_throw_cooldown: 0,
             age_locked: false,
-            age_lock_cooldown: 0,
+            age_lock_particle_timer: 0,
             camel_dash: false,
             camel_last_pose_tick: 0,
             camel_dash_ticks: 0,
@@ -6902,11 +6902,27 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
                 m.out.push(goals::Out::TurtleGrow);
             }
         }
-        m.age_lock_cooldown = (m.age_lock_cooldown - 1).max(0);
         if m.species == Species::Tadpole && !m.age_locked && m.age >= 0 {
             m.out.push(goals::Out::TadpoleGrow);
         }
         m.love = (m.love - 1).max(0);
+    }
+    // `AgeableMob.aiStep`/`Tadpole.aiStep`: `makeAgeLockedParticle` каждый тик,
+    // пока идёт 40-тиковая анимация; частица на чётных значениях таймера.
+    if m.species.can_age_lock() && m.age_lock_particle_timer > 0 {
+        if m.age_lock_particle_timer % 2 == 0 {
+            let (width, height) = m.size();
+            let rx = (rand::random::<f64>() * 2.0 - 1.0) * width;
+            let ry = (rand::random::<f64>() * 2.0 - 1.0) * 0.2 * height
+                + height
+                + if m.age_locked { 0.2 } else { 0.0 };
+            let rz = (rand::random::<f64>() * 2.0 - 1.0) * width;
+            m.out.push(goals::Out::AgeLockParticle {
+                locked: m.age_locked,
+                pos: [m.pos[0] + rx, m.pos[1] + ry, m.pos[2] + rz],
+            });
+        }
+        m.age_lock_particle_timer -= 1;
     }
     // `Fox.SleepGoal`: днём под укрытием и без игроков рядом лиса спит.
     if m.species == Species::Fox {
@@ -7673,7 +7689,6 @@ pub struct DespawnCtx {
 pub fn requires_custom_persistence(m: &Mob, ctx: DespawnCtx) -> bool {
     ctx.passenger
         || m.leash.is_some()
-        || m.age_locked
         || (ctx.in_raid && m.species.is_raider())
         || (m.species == Species::Enderman && m.carried_block.is_some())
 }

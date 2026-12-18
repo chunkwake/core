@@ -9,8 +9,9 @@
 - В `Species::ALL` **84 вида**; для каждого есть запись атрибутов в `BUILTIN`.
 - Базовые животные (корова, свинья, овца, курица) и боссы (дракон, визер) —
   готовы.
-- Враждебные и мирные/нейтральные семейства — **частично**: базовое поведение
-  играется, отдельные виды, варианты и цели ещё не доведены.
+- Враждебные семейства — **частично**: базовое поведение играется,
+  отдельные виды, варианты и цели ещё не доведены; мирные, нейтральные и
+  водные виды строки 90 реализованы.
 - Жители и странствующий торговец — отдельная подсистема в
   `play/villagers.rs`, их нет в `Species::ALL`.
 - Общие системы — спавн, исчезновение, pathfinding, экипировка, размножение,
@@ -35,7 +36,7 @@
 | Базовые животные | `Cow`, `Pig`, `Sheep`, `Chicken` | готово |
 | Боссы | `EnderDragon`, `Wither` | готово |
 | Враждебные и нейтральные | `Zombie`, `ZombieVillager`, `Creeper`, `Skeleton`, `Spider`, `Slime`, `Drowned`, `Piglin`, `Phantom`, `Pillager`, `Vindicator`, `Evoker`, `Illusioner`, `Vex`, `Witch`, `Ravager`, `Warden`, `Blaze`, `WitherSkeleton`, `MagmaCube`, `Guardian`, `ZombifiedPiglin`, `Enderman`, `Ghast`, `Shulker`, `Husk`, `Stray`, `CaveSpider`, `Silverfish`, `Endermite`, `ElderGuardian`, `Hoglin`, `Zoglin`, `PiglinBrute`, `Bogged`, `Breeze`, `Creaking`, `Giant`, `ZombieHorse`, `Parched` | частично |
-| Мирные, нейтральные и водные | `Wolf`, `Cod`, `IronGolem`, `SnowGolem`, `CopperGolem`, `Parrot`, `Cat`, `Bat`, `Salmon`, `GlowSquid`, `Bee`, `Squid`, `Dolphin`, `TropicalFish`, `Pufferfish`, `Axolotl`, `Donkey`, `Mooshroom`, `Rabbit`, `PolarBear`, `Armadillo`, `Ocelot`, `Fox`, `Goat`, `Panda`, `Frog`, `Sniffer`, `Strider`, `Turtle`, `Allay`, `Tadpole`, `Camel`, `Horse`, `Mule`, `SkeletonHorse`, `Llama`, `TraderLlama` | частично |
+| Мирные, нейтральные и водные | `Wolf`, `Cod`, `IronGolem`, `SnowGolem`, `CopperGolem`, `Parrot`, `Cat`, `Bat`, `Salmon`, `GlowSquid`, `Bee`, `Squid`, `Dolphin`, `TropicalFish`, `Pufferfish`, `Axolotl`, `Donkey`, `Mooshroom`, `Rabbit`, `PolarBear`, `Armadillo`, `Ocelot`, `Fox`, `Goat`, `Panda`, `Frog`, `Sniffer`, `Strider`, `Turtle`, `Allay`, `Tadpole`, `Camel`, `Horse`, `Mule`, `SkeletonHorse`, `Llama`, `TraderLlama` | готово |
 | Неживое | `EndCrystal` | сущность, не моб |
 | Отдельно | `Villager`, `WanderingTrader` | частично, вне `Species::ALL` |
 | Нет в реестре | `Illusioner` | нет |

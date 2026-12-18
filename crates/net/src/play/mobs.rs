@@ -534,10 +534,14 @@ impl MobMeta {
         {
             out.push((17, Meta::Byte(self.spell_casting)));
         }
+        // `AgeableMob.AGE_LOCKED`: 17 сразу после `DATA_BABY_ID` (16).
+        if species.is_ageable() && old.is_none_or(|m| m.age_locked != self.age_locked) {
+            out.push((17, Meta::Bool(self.age_locked)));
+        }
         match species {
-            // `MushroomCow.DATA_TYPE` после `AgeableMob` (16): 17.
+            // `MushroomCow.DATA_TYPE` после полей `AgeableMob` (16, 17): 18.
             Species::Mooshroom if old.is_none_or(|o| o.mooshroom_brown != self.mooshroom_brown) => {
-                out.push((17, Meta::Int(i32::from(self.mooshroom_brown))));
+                out.push((18, Meta::Int(i32::from(self.mooshroom_brown))));
             }
             // `Creeper.DATA_SWELL_DIR`, `DATA_IS_POWERED`, `DATA_IS_IGNITED`.
             Species::Creeper => {
@@ -9168,14 +9172,16 @@ impl PlayPlan {
         {
             return None;
         }
-        if let Some(pos) = self
+        // `mobs` не должен оставаться под замком на время рассылки вибрации:
+        // `dispatch_vibration` сам берёт `mobs` (поиск слушателей-стражей).
+        let target_pos = self
             .sim()
             .mobs
             .lock()
             .unwrap()
             .get(&target)
-            .map(|e| e.mob.pos)
-        {
+            .map(|e| e.mob.pos);
+        if let Some(pos) = target_pos {
             self.emit_vibration_from(pos, "minecraft:entity_interact", uuid);
         }
         // `AbstractHorse.openCustomInventoryScreen`: инвентарь открывается
@@ -9388,17 +9394,20 @@ impl PlayPlan {
                 return None;
             }
             if name == "minecraft:golden_dandelion"
-                && m.is_baby()
+                && (m.is_baby() || m.species == Species::Tadpole)
                 && m.species.can_age_lock()
-                && m.age_lock_cooldown == 0
+                && m.age_lock_particle_timer == 0
             {
-                // `AgeableMob`: второй одуванчик возобновляет рост; при
-                // заморозке возраст откатывается на `getBabyStartAge`.
+                // `AgeableMob.mobInteract`: второй одуванчик возобновляет рост;
+                // при любом переключении возраст сбрасывается на
+                // `getBabyStartAge`, таймер частиц (и кулдаун) — 40 тиков;
+                // заморозка ставит `PersistenceRequired` (`setPersistenceRequired`).
                 m.age_locked = !m.age_locked;
+                m.age = m.species.baby_start_age();
+                m.age_lock_particle_timer = 40;
                 if m.age_locked {
-                    m.age = m.species.baby_start_age();
+                    m.persistent = true;
                 }
-                m.age_lock_cooldown = 40;
                 Act::GoldenDandelion(m.pos, m.age_locked)
             } else if matches!(
                 m.species,
@@ -10046,6 +10055,11 @@ impl PlayPlan {
                 if !creative {
                     inv.consume_at(slot);
                 }
+                let sound_pos = [
+                    pos[0].floor() + 0.5,
+                    pos[1].floor() + 0.5,
+                    pos[2].floor() + 0.5,
+                ];
                 self.play_sound(
                     None,
                     if locked {
@@ -10054,28 +10068,10 @@ impl PlayPlan {
                         "minecraft:item.golden_dandelion.unuse"
                     },
                     crate::sounds::PLAYERS,
-                    pos,
+                    sound_pos,
                     1.0,
                     1.0,
                 );
-                if let Some(particle) = self.particle_id("minecraft:happy_villager") {
-                    // Вниз при заморозке, вверх при возобновлении роста.
-                    let dy = if locked { -0.12 } else { 0.12 };
-                    self.hub.send(
-                        None,
-                        play::level_particles_full(
-                            self.ids.level_particles,
-                            particle,
-                            None,
-                            false,
-                            [pos[0], pos[1] + 0.5, pos[2]],
-                            [0.4, 0.6, 0.4],
-                            [0.0, dy, 0.0],
-                            8,
-                            0,
-                        ),
-                    );
-                }
                 self.refresh_mob_meta(target);
             }
             Act::Chest(pos, sound) => {
@@ -11196,6 +11192,27 @@ impl PlayPlan {
                         }
                     }
                     self.refresh_mob(id);
+                }
+                Out::AgeLockParticle { locked, pos } => {
+                    let name = if locked {
+                        "minecraft:pause_mob_growth"
+                    } else {
+                        "minecraft:reset_mob_growth"
+                    };
+                    if let Some(particle) = self.particle_id(name) {
+                        self.hub.send(
+                            None,
+                            play::level_particles(
+                                self.ids.level_particles,
+                                particle,
+                                false,
+                                pos,
+                                [0.0; 3],
+                                0.0,
+                                1,
+                            ),
+                        );
+                    }
                 }
                 Out::TadpoleGrow => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
@@ -18773,6 +18790,23 @@ mod tests {
             MobMeta::of(&m).fields(m.species, Some(MobMeta::default())),
             vec![(16, play::Meta::Bool(true)), (17, play::Meta::Bool(false)),]
         );
+    }
+
+    #[test]
+    fn ageable_age_locked_and_mooshroom_variant_metadata() {
+        let mut cow = crate::mobs::Mob::new(crate::mobs::Species::Cow, [0.5, 64.0, 0.5], 1);
+        let idle = MobMeta::of(&cow);
+        cow.age_locked = true;
+        assert_eq!(
+            MobMeta::of(&cow).fields(crate::mobs::Species::Cow, Some(idle)),
+            vec![(17, play::Meta::Bool(true))]
+        );
+        let mut moo = crate::mobs::Mob::new(crate::mobs::Species::Mooshroom, [0.5, 64.0, 0.5], 1);
+        let idle_moo = MobMeta::of(&moo);
+        moo.mooshroom_brown = true;
+        let fields = MobMeta::of(&moo).fields(crate::mobs::Species::Mooshroom, Some(idle_moo));
+        assert!(fields.contains(&(18, play::Meta::Int(1))));
+        assert!(!fields.iter().any(|(i, _)| *i == 17));
     }
 
     #[test]
