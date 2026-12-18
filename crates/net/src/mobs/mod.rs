@@ -2902,6 +2902,18 @@ impl Species {
         )
     }
 
+    /// `Zombie` и наследники: общий `DATA_BABY_ID` (16), детёныш, курица-наездник.
+    pub fn is_zombie_like(self) -> bool {
+        matches!(
+            self,
+            Species::Zombie
+                | Species::ZombieVillager
+                | Species::Husk
+                | Species::Drowned
+                | Species::ZombifiedPiglin
+        )
+    }
+
     /// `AgeableMob.canAgeUp`: золотой одуванчик замораживает только тех, кто
     /// взрослеет; скелетные и зомби-лошади не взрослеют.
     pub fn can_age_lock(self) -> bool {
@@ -3295,6 +3307,8 @@ pub struct Mob {
     pub last_damage_source: Option<(u32, bool)>,
     /// События тика для сервера ([`Out`]). Сбрасываются в начале тика.
     pub out: Vec<Out>,
+    /// `Chicken.isChickenJockey`: сидит на курице, не несёт яйца, опыт 10.
+    pub chicken_jockey: bool,
     /// Курица: тиков до яйца.
     pub egg_time: i32,
     /// Пользовательское имя (JSON) от плагинов.
@@ -3875,7 +3889,12 @@ impl Mob {
             last_hurt_by: None,
             last_damage_source: None,
             out: Vec::new(),
-            egg_time: 6000,
+            chicken_jockey: false,
+            egg_time: if species == Species::Chicken {
+                6000 + (rand::random::<u32>() % 6000) as i32
+            } else {
+                6000
+            },
             custom_name: None,
             target: None,
             strike: None,
@@ -3883,14 +3902,7 @@ impl Mob {
             no_action: 0,
             persistent: false,
             can_break_doors: false,
-            can_pick_up_loot: matches!(
-                species,
-                Species::Zombie
-                    | Species::Husk
-                    | Species::Drowned
-                    | Species::ZombieVillager
-                    | Species::Piglin
-            ),
+            can_pick_up_loot: matches!(species, Species::Piglin | Species::PiglinBrute),
             pickup_cooldown: 0,
             no_ai: false,
             ridden: false,
@@ -4201,11 +4213,7 @@ impl Mob {
         } else if self.species == Species::Panda && self.panda_main_gene == PANDA_LAZY {
             // `Panda.setAttributes`: ленивая панда медленнее (0.07).
             0.07
-        } else if matches!(
-            self.species,
-            Species::Zombie | Species::ZombieVillager | Species::Drowned
-        ) && self.is_baby()
-        {
+        } else if self.species.is_zombie_like() && self.is_baby() {
             self.species.speed() * 1.5
         } else {
             self.species.speed()
@@ -4650,9 +4658,17 @@ impl Mob {
     pub fn xp(&self, r: f64) -> i32 {
         if self.species.is_cube() {
             self.cube_size
+        } else if self.species == Species::Chicken && self.chicken_jockey {
+            // `Chicken.getBaseExperienceReward`: курица-наездник даёт 10.
+            10
         } else {
             self.species.xp(self.is_baby(), r)
         }
+    }
+
+    /// `Chicken.aiStep`: взрослая курица несёт яйцо, если не наездник.
+    pub fn chicken_lays_egg(&self) -> bool {
+        self.species == Species::Chicken && !self.is_baby() && !self.chicken_jockey
     }
 
     /// `Mob.getSoundVolume`: у слизня 0.4 × размер.

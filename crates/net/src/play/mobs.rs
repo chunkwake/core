@@ -33,11 +33,63 @@ fn copy_conversion(old: &Mob, m: &mut Mob) {
     m.no_gravity = old.no_gravity;
     m.vel = old.vel;
     m.effects.clone_from(&old.effects);
+    m.can_pick_up_loot = old.can_pick_up_loot;
+    m.can_break_doors = old.can_break_doors;
 }
 
 /// `Spider.finalizeSpawn`: `nextInt(100) == 0` — скелет-наездник.
 fn spider_jockey(roll: u32) -> bool {
     roll.is_multiple_of(100)
+}
+
+/// `Zombie.getSpawnAsBabyOdds`: `nextFloat() < 0.05`.
+fn zombie_spawn_baby(roll: f32) -> bool {
+    roll < 0.05
+}
+
+/// `Zombie.finalizeSpawn`: `nextFloat() < 0.55 * specialMultiplier`.
+fn zombie_spawn_can_pick_up_loot(roll: f32, special: f32) -> bool {
+    roll < 0.55 * special
+}
+
+/// `Zombie.finalizeSpawn`: `nextFloat() < specialMultiplier * 0.1`.
+fn zombie_spawn_can_break_doors(roll: f32, special: f32) -> bool {
+    roll < special * 0.1
+}
+
+/// `Zombie.finalizeSpawn`: шанс 0.05 — занять существующую курицу.
+fn chicken_jockey_existing_roll(roll: f32) -> bool {
+    roll < 0.05
+}
+
+/// `Zombie.finalizeSpawn`: шанс 0.05 (если первая проверка не прошла) —
+/// создать новую курицу-наездника (`EntitySpawnReason.JOCKEY`).
+fn chicken_jockey_new_roll(roll: f32) -> bool {
+    roll < 0.05
+}
+
+/// Пересечение `zombie.getBoundingBox().inflate(5, 3, 5)` с рамкой курицы.
+fn zombie_reaches_chicken(
+    zombie_pos: [f64; 3],
+    zombie_size: (f64, f64),
+    chicken_pos: [f64; 3],
+    chicken_size: (f64, f64),
+) -> bool {
+    let (zw, zh) = zombie_size;
+    let (cw, ch) = chicken_size;
+    let zx = (
+        zombie_pos[0] - zw / 2.0 - 5.0,
+        zombie_pos[0] + zw / 2.0 + 5.0,
+    );
+    let zy = (zombie_pos[1] - 3.0, zombie_pos[1] + zh + 3.0);
+    let zz = (
+        zombie_pos[2] - zw / 2.0 - 5.0,
+        zombie_pos[2] + zw / 2.0 + 5.0,
+    );
+    let cx = (chicken_pos[0] - cw / 2.0, chicken_pos[0] + cw / 2.0);
+    let cy = (chicken_pos[1], chicken_pos[1] + ch);
+    let cz = (chicken_pos[2] - cw / 2.0, chicken_pos[2] + cw / 2.0);
+    zx.0 < cx.1 && zx.1 > cx.0 && zy.0 < cy.1 && zy.1 > cy.0 && zz.0 < cz.1 && zz.1 > cz.0
 }
 
 /// `Mob.getEquipmentSlotForItem`: слот для поднятого предмета.
@@ -1406,7 +1458,7 @@ impl PlayPlan {
             .map(|n| serde_json::json!({ "text": n }));
         // Флаг детёныша (индекс 16) — у `AgeableMob` и зомби; у крипера и
         // паука на 16 свои поля.
-        let ageable = m.species.is_ageable() || m.species == Species::Zombie;
+        let ageable = m.species.is_ageable() || m.species.is_zombie_like();
         let mut out = vec![
             play::add_entity_moving(
                 self.ids.add_entity,
@@ -1614,6 +1666,23 @@ impl PlayPlan {
         })
     }
 
+    /// `Zombie.finalizeSpawn` -> `Chicken`-наездник (`setChickenJockey`).
+    /// Отдельный не-обобщённый метод: вызов `spawn_mob_with` из обобщённого
+    /// `spawn_mob_final` иначе рекурсивно разворачивает замыкания на этапе
+    /// компиляции.
+    fn spawn_chicken_jockey(&self, pos: [f64; 3], yaw: f32) -> Option<i32> {
+        let setup: fn(&mut Mob) = |c| c.chicken_jockey = true;
+        self.spawn_mob_final(
+            Species::Chicken,
+            pos,
+            yaw,
+            false,
+            Some("JOCKEY"),
+            true,
+            setup,
+        )
+    }
+
     /// `BaseSpawner`: NBT сущности, затем `finalizeSpawn`.
     pub(crate) fn spawn_mob_spawner(
         &self,
@@ -1643,7 +1712,26 @@ impl PlayPlan {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let mut m = Mob::new(species, pos, rand::random());
         (m.yaw, m.head_yaw) = (yaw, yaw);
-        if baby {
+        // `Zombie.finalizeSpawn`: `setCanPickUpLoot` до выбора детёныша,
+        // `ZombieGroupData` с `getSpawnAsBabyOdds` (5%). Для `NATURAL` группу
+        // считает вызывающий (`NaturalSpawner` делит детёныша на всю группу).
+        let zombie_finalize = finalize && species.is_zombie_like() && reason != Some("CONVERSION");
+        let zombie_special = zombie_finalize.then(|| {
+            mb::cube::special_multiplier(
+                self.difficulty().id(),
+                self.day_time.load(Ordering::Relaxed),
+            )
+        });
+        let mut baby_now = baby;
+        if zombie_finalize {
+            if reason != Some("NATURAL") && zombie_spawn_baby(rand::random::<f32>()) {
+                baby_now = true;
+            }
+            if let Some(special) = zombie_special {
+                m.can_pick_up_loot = zombie_spawn_can_pick_up_loot(rand::random::<f32>(), special);
+            }
+        }
+        if baby_now {
             m.age = mb::BABY_AGE;
         }
         if species == Species::Sheep {
@@ -1769,17 +1857,8 @@ impl PlayPlan {
             }
         }
         // `Zombie.finalizeSpawn`: шанс ломать двери `specialMultiplier × 0.1`.
-        if finalize
-            && matches!(
-                m.species,
-                Species::Zombie | Species::ZombieVillager | Species::Drowned
-            )
-        {
-            let special = mb::cube::special_multiplier(
-                self.difficulty().id(),
-                self.day_time.load(Ordering::Relaxed),
-            );
-            m.can_break_doors = rand::random::<f32>() < special * 0.1;
+        if let Some(special) = zombie_special {
+            m.can_break_doors = zombie_spawn_can_break_doors(rand::random::<f32>(), special);
         }
         // Внеочередная экипировка мобов (`finalizeSpawn`): броня по сложности,
         // у зомби — случайное оружие, у скелета — лук.
@@ -1809,6 +1888,39 @@ impl PlayPlan {
             }
         }
         setup(&mut m);
+        // `Zombie.finalizeSpawn`: детёныш-зомби с шансом 5% едет на курице
+        // (`Chicken` + `setChickenJockey`, причина `JOCKEY`): сначала пробует
+        // занять уже стоящую рядом курицу без наездников, иначе (при другой
+        // проверке 5%) создаёт новую курицу и садится на неё.
+        let mut jockey_vehicle: Option<(i32, bool)> = None;
+        if zombie_finalize && m.is_baby() {
+            if chicken_jockey_existing_roll(rand::random::<f32>()) {
+                let existing = {
+                    let mobs = self.sim().mobs.lock().unwrap();
+                    let occupied: std::collections::HashSet<i32> =
+                        mobs.values().filter_map(|e| e.vehicle).collect();
+                    let size = m.size();
+                    mobs.iter()
+                        .filter_map(|(&cid, e)| {
+                            let c = &e.mob;
+                            (c.species == Species::Chicken
+                                && c.alive()
+                                && e.vehicle.is_none()
+                                && !occupied.contains(&cid)
+                                && zombie_reaches_chicken(m.pos, size, c.pos, c.size()))
+                            .then_some(cid)
+                        })
+                        .min()
+                };
+                if let Some(cid) = existing {
+                    jockey_vehicle = Some((cid, true));
+                }
+            } else if chicken_jockey_new_roll(rand::random::<f32>())
+                && let Some(cid) = self.spawn_chicken_jockey(m.pos, m.yaw)
+            {
+                jockey_vehicle = Some((cid, false));
+            }
+        }
         // `Piglin.finalizeSpawn` -> `PiglinAi.initMemories`: ближайшая охота
         // на хоглина не раньше 30–120 секунд.
         if finalize && species == Species::Piglin {
@@ -1863,6 +1975,23 @@ impl PlayPlan {
         // Три пакета спавна — одной рассылкой: одно сжатие и одно
         // пробуждение получателей вместо трёх.
         self.hub.spawn_tracked(tracked, packets);
+        // Курица-наездник: флаг `Chicken.setChickenJockey` (не синхронизируется,
+        // только NBT/поведение) и посадка зомби (`startRiding`).
+        if let Some((vehicle, is_existing)) = jockey_vehicle {
+            {
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                if is_existing && let Some(c) = mobs.get_mut(&vehicle) {
+                    c.mob.chicken_jockey = true;
+                }
+                if let Some(z) = mobs.get_mut(&id) {
+                    z.vehicle = Some(vehicle);
+                }
+            }
+            self.hub.send_about(
+                vehicle,
+                play::set_passengers(self.ids.set_passengers, vehicle, &[id]),
+            );
+        }
         // `Spider.finalizeSpawn`: с шансом 1/100 сверху появляется скелет
         // (`EntitySpawnReason.JOCKEY`) и сразу садится на паука.
         if finalize
@@ -7470,10 +7599,30 @@ impl PlayPlan {
         }
         if matches!(
             m.species,
-            Species::Zombie | Species::ZombieVillager | Species::Drowned
+            Species::Zombie
+                | Species::ZombieVillager
+                | Species::Drowned
+                | Species::Husk
+                | Species::ZombifiedPiglin
         ) && let Some(Tag::Byte(breaks)) = nbt.get("CanBreakDoors")
         {
             m.can_break_doors = *breaks != 0;
+        }
+        if m.species.is_zombie_like()
+            && let Some(Tag::Byte(loot)) = nbt.get("CanPickUpLoot")
+        {
+            m.can_pick_up_loot = *loot != 0;
+        }
+        if m.species == Species::Chicken {
+            if let Some(Tag::Byte(jockey)) = nbt.get("IsChickenJockey") {
+                m.chicken_jockey = *jockey != 0;
+            }
+            if let Some(eggs) = nbt
+                .get("EggLayTime")
+                .and_then(crate::play::commands::snbt::number)
+            {
+                m.egg_time = eggs as i32;
+            }
         }
         // `active_effects` заменяет список целиком (`readAdditionalSaveData`).
         if let Some(Tag::List(list)) = nbt.get("active_effects") {
@@ -10751,7 +10900,7 @@ impl PlayPlan {
                     grown.push(id);
                 }
                 // `Chicken.aiStep`: яйцо раз в 6000–12000 тиков.
-                if m.species == Species::Chicken && !m.is_baby() {
+                if m.chicken_lays_egg() {
                     m.egg_time -= 1;
                     if m.egg_time <= 0 {
                         m.egg_time = 6000 + (rand::random::<u32>() % 6000) as i32;
@@ -12479,6 +12628,10 @@ pub(super) fn mob_to_nbt_with_blocks(
             );
         }
         Species::Chicken => {
+            c.insert(
+                "IsChickenJockey".into(),
+                Tag::Byte(i8::from(m.chicken_jockey)),
+            );
             c.insert("EggLayTime".into(), Tag::Int(m.egg_time));
             c.insert(
                 "variant".into(),
@@ -13128,6 +13281,9 @@ pub(super) fn mob_from_nbt_with_blocks(
     }
     if let Some(t) = int("EggLayTime") {
         m.egg_time = t;
+    }
+    if species == Species::Chicken {
+        m.chicken_jockey = byte("IsChickenJockey").is_some_and(|b| b != 0);
     }
     m.persistent = byte("PersistenceRequired").is_some_and(|b| b != 0);
     m.no_ai = byte("NoAI").is_some_and(|b| b != 0);
@@ -16839,10 +16995,7 @@ impl PlayPlan {
         // у животных 5 % только у членов группы после первого.
         let mut zombie_baby = false;
         for (species, at, first) in plan {
-            let zombie = matches!(
-                species,
-                Species::Zombie | Species::ZombieVillager | Species::Drowned
-            );
+            let zombie = species.is_zombie_like();
             if first {
                 zombie_baby = zombie && rng.r#gen::<f64>() < 0.05;
             }
@@ -19335,7 +19488,11 @@ mod tests {
             nbt.get("sound_variant"),
             Some(&Tag::String("minecraft:picky".into()))
         );
-        assert_eq!(nbt.get("EggLayTime"), Some(&Tag::Int(6000)));
+        let eggs = match nbt.get("EggLayTime") {
+            Some(Tag::Int(v)) => *v,
+            other => panic!("EggLayTime: {other:?}"),
+        };
+        assert!((6000..12000).contains(&eggs));
         let back = mob_from_nbt(
             &nbt,
             &std::collections::HashMap::new(),
@@ -19344,6 +19501,122 @@ mod tests {
         .unwrap();
         assert_eq!(back.chicken_variant, CHICKEN_VARIANT_COLD);
         assert_eq!(back.chicken_sound_variant, CHICKEN_SOUND_PICKY);
+        assert_eq!(back.egg_time, eggs);
+        assert!(!back.chicken_jockey);
+        assert!(back.chicken_lays_egg());
+    }
+
+    #[test]
+    fn zombie_finalize_rolls_match_vanilla() {
+        assert!(zombie_spawn_baby(0.049));
+        assert!(!zombie_spawn_baby(0.05));
+        assert!(zombie_spawn_can_pick_up_loot(0.549, 1.0));
+        assert!(!zombie_spawn_can_pick_up_loot(0.55, 1.0));
+        assert!(zombie_spawn_can_pick_up_loot(0.824, 1.5));
+        assert!(!zombie_spawn_can_pick_up_loot(0.83, 1.5));
+        assert!(zombie_spawn_can_break_doors(0.099, 1.0));
+        assert!(!zombie_spawn_can_break_doors(0.1, 1.0));
+        assert!(chicken_jockey_existing_roll(0.049));
+        assert!(!chicken_jockey_existing_roll(0.05));
+        assert!(chicken_jockey_new_roll(0.049));
+        assert!(!chicken_jockey_new_roll(0.05));
+    }
+
+    #[test]
+    fn zombie_like_species_and_defaults() {
+        for species in [
+            Species::Zombie,
+            Species::ZombieVillager,
+            Species::Husk,
+            Species::Drowned,
+            Species::ZombifiedPiglin,
+        ] {
+            assert!(species.is_zombie_like(), "{species:?}");
+            assert!(!species.is_ageable(), "{species:?}");
+            assert!(!Mob::new(species, [0.5, 64.0, 0.5], 1).can_pick_up_loot);
+            let mut m = Mob::new(species, [0.5, 64.0, 0.5], 1);
+            m.age = crate::mobs::BABY_AGE;
+            assert!(
+                (m.speed() - species.speed() * 1.5).abs() < 1e-9,
+                "{species:?}"
+            );
+        }
+        for species in [Species::Cow, Species::Chicken, Species::Wolf] {
+            assert!(!species.is_zombie_like(), "{species:?}");
+            assert!(species.is_ageable(), "{species:?}");
+        }
+        assert!(Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1).can_pick_up_loot);
+        assert!(Mob::new(Species::PiglinBrute, [0.5, 64.0, 0.5], 1).can_pick_up_loot);
+    }
+
+    #[test]
+    fn zombie_reaches_chicken_inflated_box() {
+        let zombie_size = (0.6, 1.95);
+        let chicken_size = (0.6, 0.7);
+        assert!(zombie_reaches_chicken(
+            [0.0, 64.0, 0.0],
+            zombie_size,
+            [5.0, 64.0, 0.0],
+            chicken_size
+        ));
+        assert!(!zombie_reaches_chicken(
+            [0.0, 64.0, 0.0],
+            zombie_size,
+            [5.7, 64.0, 0.0],
+            chicken_size
+        ));
+        // Верхняя граница `inflate(5, 3, 5)`: строгое пересечение.
+        assert!(zombie_reaches_chicken(
+            [0.0, 64.0, 0.0],
+            zombie_size,
+            [0.0, 64.0 + 1.95 + 3.0 - 0.01, 0.0],
+            chicken_size
+        ));
+        assert!(!zombie_reaches_chicken(
+            [0.0, 64.0, 0.0],
+            zombie_size,
+            [0.0, 64.0 + 1.95 + 3.0, 0.0],
+            chicken_size
+        ));
+        // Нижняя граница: курица должна заходить в зону сверху.
+        assert!(zombie_reaches_chicken(
+            [0.0, 64.0, 0.0],
+            zombie_size,
+            [0.0, 64.0 - 3.0, 0.0],
+            chicken_size
+        ));
+        assert!(!zombie_reaches_chicken(
+            [0.0, 64.0, 0.0],
+            zombie_size,
+            [0.0, 64.0 - 3.0 - 0.7, 0.0],
+            chicken_size
+        ));
+    }
+
+    #[test]
+    fn chicken_jockey_nbt_xp_and_eggs() {
+        let mut chicken = Mob::new(Species::Chicken, [0.5, 64.0, 0.5], 1);
+        chicken.egg_time = 1;
+        chicken.chicken_jockey = true;
+        assert!(!chicken.chicken_lays_egg());
+        assert_eq!(chicken.xp(0.0), 10);
+        let nbt = mob_to_nbt(&chicken, &std::collections::HashMap::new(), &[]);
+        assert_eq!(nbt.get("IsChickenJockey"), Some(&Tag::Byte(1)));
+        let back = mob_from_nbt(
+            &nbt,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert!(back.chicken_jockey);
+        assert_eq!(back.egg_time, 1);
+        assert!(!back.chicken_lays_egg());
+        assert_eq!(back.xp(0.0), 10);
+        let mut plain = Mob::new(Species::Chicken, [0.5, 64.0, 0.5], 2);
+        plain.chicken_jockey = false;
+        plain.age = crate::mobs::BABY_AGE;
+        assert!(!plain.chicken_lays_egg());
+        assert!(plain.xp(0.0) < 10);
     }
 
     #[test]

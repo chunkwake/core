@@ -1,6 +1,6 @@
 # Мобы
 
-Состояние на 16.12.2026. Источник — `crates/net/src/mobs`, `crates/net/src/play/mobs.rs`,
+Состояние на 18.12.2026. Источник — `crates/net/src/mobs`, `crates/net/src/play/mobs.rs`,
 `crates/net/src/play/villagers.rs` и [фич-матрица](feature-matrix.md). Это не
 описание ванили по вики: ниже только то, что есть в коде.
 
@@ -72,6 +72,13 @@
 ### Враждебные: что уже есть
 
 - Зомби, крипер, скелет, паук и слизень: базовый AI, атака, урон, лут, опыт.
+  `Zombie.finalizeSpawn` для всех зомби-подобных: 5 % детёнышей у `/summon`
+  без NBT (в `NATURAL` группа общая), 55 % × `specialMultiplier` на подбор
+  снаряжения (`CanPickUpLoot`, по умолчанию `false`), двери у зомби, хуска,
+  утопленника, зомби-жителя и зомби-пиглина, детёныш-наездник на курице (5 %
+  существующая в рамке +5×3×5 без наездника, иначе 5 % новая курица `JOCKEY`);
+  `IsChickenJockey`/`EggLayTime` в NBT, курица-наездник не несёт яйца и даёт
+  10 опыта; `DATA_BABY_ID` (16) синхронизируется у всех зомби-подобных.
 - `Drowned`, husk, stray, bogged, parched: варианты, экипировка, эффекты.
 - Пиглины, хоглины, зоглины и зомби-пиглины: поведение Нижнего мира;
   пиглин охотится на взрослых хоглинов с `HUNTED_RECENTLY` (30–120 с),
@@ -140,7 +147,7 @@
 Основные живые пробы:
 
 - `passive_mobs_probe`, `mob_path_probe`, `mob_holes_probe`, `mob_potions_probe`
-- `night_probe`, `zombie_equipment_probe`
+- `night_probe`, `zombie_equipment_probe`, `zombie_finalize_probe`
 - `dragon_probe`, `dragon_phases_probe`, `wither_probe`
 - `warden_probe`, `warden_sonic_probe`
 - `villager_probe`, `villager_schedule_probe`, `villager_breed_probe`,
