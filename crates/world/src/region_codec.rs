@@ -5,6 +5,7 @@
 //! lz4 у ванили — поток `LZ4BlockOutputStream` из lz4-java: кадры
 //! `LZ4Block` по 64 КиБ с xxhash32 каждого кадра и пустым кадром в конце.
 
+use crate::nbt::{self, Compound};
 use flate2::Compression;
 use flate2::read::{GzDecoder, ZlibDecoder};
 use flate2::write::ZlibEncoder;
@@ -40,29 +41,55 @@ impl Codec {
         }
     }
 
-    fn id(self) -> u8 {
-        match self {
-            Self::Deflate => ZLIB,
-            Self::Lz4 => LZ4,
-            Self::None => RAW,
+    /// Байт вида и сжатый NBT одним буфером — payload чанка в регионе.
+    pub fn encode(self, raw: &[u8]) -> Vec<u8> {
+        PayloadEncoder::new(self).encode(raw)
+    }
+}
+
+/// Кодировщик участка пачки. Каждый чанк остаётся отдельным потоком zlib.
+pub(crate) enum PayloadEncoder {
+    Deflate(ZlibEncoder<Vec<u8>>),
+    Lz4,
+    Raw,
+}
+
+impl PayloadEncoder {
+    pub(crate) fn new(codec: Codec) -> Self {
+        match codec {
+            Codec::Deflate => Self::Deflate(ZlibEncoder::new(Vec::new(), Compression::default())),
+            Codec::Lz4 => Self::Lz4,
+            Codec::None => Self::Raw,
         }
     }
 
-    /// Байт вида и сжатый NBT одним буфером — payload чанка в регионе.
-    pub fn encode(self, raw: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(raw.len() / 3 + 64);
-        out.push(self.id());
+    pub(crate) fn encode_root(&mut self, root: &Compound, scratch: &mut Vec<u8>) -> Vec<u8> {
+        if matches!(self, Self::Raw) {
+            let mut out = vec![RAW];
+            nbt::write_root_into(root, &mut out);
+            return out;
+        }
+        scratch.clear();
+        nbt::write_root_into(root, scratch);
+        self.encode(scratch)
+    }
+
+    fn encode(&mut self, raw: &[u8]) -> Vec<u8> {
         match self {
-            Self::Deflate => {
-                let mut enc = ZlibEncoder::new(out, Compression::default());
+            Self::Deflate(enc) => {
+                enc.get_mut().push(ZLIB);
                 enc.write_all(raw).expect("write to Vec");
-                enc.finish().expect("write to Vec")
+                enc.reset(Vec::new()).expect("write to Vec")
             }
             Self::Lz4 => {
+                let mut out = Vec::with_capacity(raw.len() / 3 + 64);
+                out.push(LZ4);
                 lz4_write(raw, &mut out);
                 out
             }
-            Self::None => {
+            Self::Raw => {
+                let mut out = Vec::with_capacity(raw.len() + 1);
+                out.push(RAW);
                 out.extend_from_slice(raw);
                 out
             }
@@ -275,6 +302,25 @@ mod tests {
         for codec in [Codec::Deflate, Codec::Lz4, Codec::None] {
             let p = codec.encode(&raw);
             assert_eq!(decode(p[0], &p[1..]).unwrap(), raw, "{codec:?}");
+        }
+    }
+
+    #[test]
+    fn batch_deflate_matches_independent_streams() {
+        let mut encoder = PayloadEncoder::new(Codec::Deflate);
+        let mut scratch = vec![0xff; 64];
+        for (len, byte) in [(0, 0), (100_000, -42), (73, 51), (2050, -1)] {
+            let root = Compound::from([("data".into(), nbt::Tag::ByteArray(vec![byte; len]))]);
+            let mut independent = ZlibEncoder::new(vec![ZLIB], Compression::default());
+            independent.write_all(&nbt::write_root(&root)).unwrap();
+            let expected = independent.finish().unwrap();
+
+            let payload = encoder.encode_root(&root, &mut scratch);
+            assert_eq!(payload, expected, "NBT byte array length {len}");
+            assert_eq!(
+                nbt::read_root(&decode(ZLIB, &payload[1..]).unwrap()).unwrap(),
+                root
+            );
         }
     }
 

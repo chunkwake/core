@@ -108,10 +108,14 @@ pub fn write_network_tag(t: &Tag) -> Vec<u8> {
 
 /// Корневой compound с пустым именем (формат файлов чанков).
 pub fn write_root(root: &Compound) -> Vec<u8> {
-    let mut out = vec![10];
-    write_str(&mut out, "");
-    write_compound(&mut out, root);
+    let mut out = Vec::new();
+    write_root_into(root, &mut out);
     out
+}
+
+pub(crate) fn write_root_into(root: &Compound, out: &mut Vec<u8>) {
+    out.extend_from_slice(&[10, 0, 0]);
+    write_compound(out, root);
 }
 
 /// Предел распакованного NBT из файла: `level.dat`, `playerdata` и карты

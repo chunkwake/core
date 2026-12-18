@@ -4,7 +4,7 @@
 use crate::light::LightLayer;
 use crate::nbt::{self, Compound, Tag};
 pub use crate::region_codec::Codec;
-use crate::region_codec::{self, EXTERNAL};
+use crate::region_codec::{self, EXTERNAL, PayloadEncoder};
 use crate::{Biomes, ChunkColumn, Section, Storage, bits_for, emit_packed, pack};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -475,12 +475,22 @@ fn pack_threads(chunks: usize) -> usize {
 /// На одном чанке потоки не заводятся: накладные расходы на пробуждение
 /// больше самой работы, а автосейв изредка пишет пару блоков.
 pub fn compress_chunks(list: &[(usize, &Compound)], codec: Codec) -> Vec<(usize, Vec<u8>)> {
+    if list.is_empty() {
+        return Vec::new();
+    }
+
     // zlib 6, как у ванили: файл на треть меньше, чем на быстром уровне, а
     // сжатие идёт в потоках сохранения, не в тике.
-    let encode = |nbt: &Compound| codec.encode(&nbt::write_root(nbt));
+    let encode = |part: &[(usize, &Compound)]| {
+        let mut encoder = PayloadEncoder::new(codec);
+        let mut scratch = Vec::new();
+        part.iter()
+            .map(|(i, nbt)| (*i, encoder.encode_root(nbt, &mut scratch)))
+            .collect()
+    };
     let threads = pack_threads(list.len());
     if threads <= 1 {
-        return list.iter().map(|(i, nbt)| (*i, encode(nbt))).collect();
+        return encode(list);
     }
     // Пакеты по `threads`, результат собирается в исходном порядке: индекс
     // чанка в регионе важен, и перемешивание сломало бы файл.
@@ -488,8 +498,7 @@ pub fn compress_chunks(list: &[(usize, &Compound)], codec: Codec) -> Vec<(usize,
     let parts: Vec<Vec<(usize, Vec<u8>)>> = std::thread::scope(|scope| {
         let mut joins = Vec::with_capacity(threads);
         for part in list.chunks(batch) {
-            joins
-                .push(scope.spawn(move || part.iter().map(|(i, nbt)| (*i, encode(nbt))).collect()));
+            joins.push(scope.spawn(move || encode(part)));
         }
         joins
             .into_iter()
@@ -550,9 +559,11 @@ pub fn compress_for_bench(chunks: &[Compound]) -> usize {
 
 /// То же в одном потоке: с ним сравнивается параллельный вариант.
 pub fn compress_for_bench_sequential(chunks: &[Compound]) -> usize {
+    let mut encoder = PayloadEncoder::new(Codec::Deflate);
+    let mut scratch = Vec::new();
     chunks
         .iter()
-        .map(|nbt| Codec::Deflate.encode(&nbt::write_root(nbt)).len())
+        .map(|nbt| encoder.encode_root(nbt, &mut scratch).len())
         .sum()
 }
 
@@ -829,6 +840,7 @@ impl RegionStore {
                 used.mark(offset, count, true);
             }
         }
+        let mut buf = Vec::new();
         for (i, payload) in fresh {
             let need = (4 + payload.len()).div_ceil(SECTOR);
             let (offset, count) = location(&header, *i);
@@ -849,7 +861,8 @@ impl RegionStore {
                 // заголовка прежняя копия чанка остаётся целой.
                 used.allocate(need, offset, count)
             };
-            let mut buf = Vec::with_capacity(need * SECTOR);
+            buf.clear();
+            buf.reserve(need * SECTOR);
             buf.extend_from_slice(&(payload.len() as u32).to_be_bytes());
             buf.extend_from_slice(payload);
             buf.resize(need * SECTOR, 0);

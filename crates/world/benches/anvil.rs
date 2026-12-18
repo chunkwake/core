@@ -4,7 +4,7 @@
 //! как рывок тика, если сохранение не успевает. Здесь меряются обе половины —
 //! кодирование одного чанка и сохранение региона целиком.
 
-use chunkwake_world::anvil::{self, Format, Names, RegionStore};
+use chunkwake_world::anvil::{self, Codec, Format, Names, RegionStore};
 use chunkwake_world::{Biomes, ChunkColumn};
 use criterion::{Criterion, criterion_group, criterion_main};
 use std::collections::BTreeMap;
@@ -114,16 +114,20 @@ fn save(c: &mut Criterion) {
     group.bench_function("compress_64_sequential", |b| {
         b.iter(|| black_box(anvil::compress_for_bench_sequential(&chunk_nbt)));
     });
-    group.bench_function("save_region_64", |b| {
-        let dir =
-            std::env::temp_dir().join(format!("chunkwake-anvil-bench-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let store = RegionStore::new(&dir);
-        // Первая запись создаёт файл; меряется повторная, как у автосейва.
-        store.save(&chunks).expect("первый сейв");
-        b.iter(|| store.save(black_box(&chunks)).expect("сейв"));
-        let _ = std::fs::remove_dir_all(&dir);
-    });
+    for (name, codec) in [
+        ("save_region_64", Codec::Deflate),
+        ("save_region_64_raw", Codec::None),
+    ] {
+        group.bench_function(name, |b| {
+            let dir = std::env::temp_dir().join(format!("chunkwake-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let store = RegionStore::new(&dir).with_codec(codec);
+            // Первая запись создаёт файл; меряется повторная, как у автосейва.
+            store.save(&chunks).expect("первый сейв");
+            b.iter(|| store.save(black_box(&chunks)).expect("сейв"));
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
     group.finish();
 
     // Загрузка региона: чтение 64 чанков, zlib и разбор NBT.
