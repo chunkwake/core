@@ -146,27 +146,35 @@ impl PlayPlan {
         region: (i32, i32),
         revs: &[((i32, i32), u64)],
     ) -> usize {
-        let mut world = state.edited.write().unwrap();
-        // Отметка до снятия и под тем же замком: читатель, не нашедший
-        // столбца, уже увидит регион невычитанным.
-        state.evicted.lock().unwrap().insert(region);
-        state.region_epoch.fetch_add(1, Ordering::AcqRel);
-        let mut frames = state.chunk_frames.lock().unwrap();
-        let mut saved = state.saved.lock().unwrap();
-        let mut dirty = state.dirty.lock().unwrap();
-        let mut pois = state.pois.lock().unwrap();
-        let mut n = 0;
-        for &(pos, rev) in revs {
-            if world.get(&pos).is_none_or(|e| e.1 != rev) {
-                continue;
+        // Мобы снимаются до столбца и без замка `edited`: порядок `mobs` → `edited`.
+        let taken = self.take_unloaded_mobs(&state.sim, revs);
+        let (n, skipped) = {
+            let mut world = state.edited.write().unwrap();
+            // Отметка до снятия и под тем же замком: читатель, не нашедший
+            // столбца, уже увидит регион невычитанным.
+            state.evicted.lock().unwrap().insert(region);
+            state.region_epoch.fetch_add(1, Ordering::AcqRel);
+            let mut frames = state.chunk_frames.lock().unwrap();
+            let mut saved = state.saved.lock().unwrap();
+            let mut dirty = state.dirty.lock().unwrap();
+            let mut pois = state.pois.lock().unwrap();
+            let mut skipped = FastSet::default();
+            let mut n = 0;
+            for &(pos, rev) in revs {
+                if world.get(&pos).is_none_or(|e| e.1 != rev) {
+                    skipped.insert(pos);
+                    continue;
+                }
+                world.remove(&pos);
+                frames.remove(&pos);
+                saved.remove(&pos);
+                dirty.remove(&pos);
+                pois.remove(&pos);
+                n += 1;
             }
-            world.remove(&pos);
-            frames.remove(&pos);
-            saved.remove(&pos);
-            dirty.remove(&pos);
-            pois.remove(&pos);
-            n += 1;
-        }
+            (n, skipped)
+        };
+        self.finish_unloaded_mobs(&state.sim, taken, &skipped);
         n
     }
 }

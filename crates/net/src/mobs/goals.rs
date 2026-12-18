@@ -205,6 +205,14 @@ pub enum Out {
         /// `f1 * knockbackForce` из `dealKnockBack` до сопротивления цели.
         power: f32,
     },
+    /// `SulfurCube.primeTime`: звук `tnt.primed` и событие `prime_fuse`.
+    SulfurPrime,
+    /// `SulfurCube.tickFuse`: взрыв и удаление куба.
+    SulfurExplode { power: f32, fire: bool },
+    /// Звуки архетипа серного куба: 0 — `absorb`/`eject`/`eat` и т. п.
+    SulfurSound(u8),
+    /// Контактный урон архетипа: `index` в `mob.sulfur.contact_damage`.
+    SulfurContact { target: u128, index: u8 },
 }
 
 /// Сородич рядом: для `BreedGoal`, `FollowParentGoal` и `AvoidEntityGoal`.
@@ -617,6 +625,14 @@ pub enum Goal {
     CubeRandomDir { chosen: f32, next: i32 },
     /// `CubeMobKeepOnJumpingGoal`: прыгать дальше.
     CubeKeepJumping,
+    /// `SulfurCube.SulfurCubeTemptGoal`: взрослый идёт за проглатываемым
+    /// предметом, детёныш — за `#sulfur_cube_food`.
+    SulfurTempt {
+        calm_down: i32,
+        player: Option<Temper>,
+    },
+    /// `SulfurCube.SulfurCubeSearchForItemsGoal`: идёт к предмету в 8 блоках.
+    SulfurSearch { target: Option<i32> },
 }
 
 /// Состояние `BreakDoorGoal`.
@@ -852,6 +868,7 @@ impl Goal {
             Goal::Leap { .. } => JUMP | MOVE,
             Goal::CubeFloat | Goal::CubeKeepJumping => JUMP | MOVE,
             Goal::CubeAttack { .. } | Goal::CubeRandomDir { .. } => LOOK,
+            Goal::SulfurTempt { .. } | Goal::SulfurSearch { .. } => LOOK,
         }
     }
 
@@ -2523,6 +2540,46 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             m.target.is_none() && (m.on_ground || super::in_liquid(m, c.w))
         }
         Goal::CubeKeepJumping => true,
+        Goal::SulfurTempt { calm_down, player } => {
+            if *calm_down > 0 {
+                *calm_down -= 1;
+                return false;
+            }
+            let baby = m.is_baby();
+            *player =
+                c.s.tempters
+                    .iter()
+                    .filter(|t| {
+                        t.kind
+                            == if baby {
+                                super::TEMPER_FOOD
+                            } else {
+                                super::TEMPER_SWALLOW
+                            }
+                    })
+                    .filter(|t| dist2(t.pos, m.pos) <= 8.0 * 8.0)
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+                    .copied();
+            player.is_some()
+        }
+        Goal::SulfurSearch { target } => {
+            if m.is_baby() || m.sulfur.pickup_timer > 0 {
+                return false;
+            }
+            let (w, h) = m.size();
+            *target =
+                c.s.items
+                    .iter()
+                    .filter(|i| i.swallowable && i.pickup_delay == 0)
+                    .filter(|i| {
+                        (i.pos[0] - m.pos[0]).abs() <= 8.0 + w / 2.0
+                            && (i.pos[1] - m.pos[1]).abs() <= 8.0 + h / 2.0
+                            && (i.pos[2] - m.pos[2]).abs() <= 8.0 + w / 2.0
+                    })
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+                    .map(|i| i.id);
+            target.is_some()
+        }
         Goal::BreakDoor(g) => break_door_can_use(g, m, c),
         Goal::Leap { target, .. } => {
             let Some(p) = m.target.and_then(|t| c.prey(t).or_else(|| c.player(t))) else {
@@ -2716,6 +2773,39 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             }
         }
         Goal::CubeFloat | Goal::CubeRandomDir { .. } | Goal::CubeKeepJumping => can_use(g, m, c),
+        Goal::SulfurTempt { player, .. } => {
+            let baby = m.is_baby();
+            let nearest =
+                c.s.tempters
+                    .iter()
+                    .filter(|t| {
+                        t.kind
+                            == if baby {
+                                super::TEMPER_FOOD
+                            } else {
+                                super::TEMPER_SWALLOW
+                            }
+                    })
+                    .filter(|t| dist2(t.pos, m.pos) <= 8.0 * 8.0)
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+                    .copied();
+            if let Some(p) = nearest {
+                *player = Some(p);
+                true
+            } else {
+                false
+            }
+        }
+        Goal::SulfurSearch { target } => target.is_some_and(|id| {
+            c.s.items.iter().any(|i| {
+                i.id == id
+                    && i.swallowable
+                    && i.pickup_delay == 0
+                    && (i.pos[0] - m.pos[0]).abs() <= 8.0 + m.size().0 / 2.0
+                    && (i.pos[1] - m.pos[1]).abs() <= 8.0 + m.size().1 / 2.0
+                    && (i.pos[2] - m.pos[2]).abs() <= 8.0 + m.size().0 / 2.0
+            })
+        }),
         Goal::BreakDoor(g) => {
             let Some(door) = g.door else {
                 return false;
@@ -2980,6 +3070,8 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::OcelotAttack { target, .. } => {
             *target = m.target;
         }
+        Goal::SulfurTempt { .. } => {}
+        Goal::SulfurSearch { target } => *target = None,
         Goal::FrogTongue { time, .. } => *time = 0,
         Goal::SnifferDig { target, .. } => {
             m.sniffer_state = super::SNIFFER_SCENTING;
@@ -3434,6 +3526,15 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         | Goal::CubeKeepJumping
         | Goal::PandaSneeze
         | Goal::Patrol { .. } => {}
+        Goal::SulfurSearch { .. } => {}
+        Goal::SulfurTempt {
+            calm_down, player, ..
+        } => {
+            *player = None;
+            *calm_down = reduced(100);
+            m.cube.set_wanted_movement(0.0);
+            m.cube.move_to = true;
+        }
     }
 }
 
@@ -4057,6 +4158,55 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.cube.set_direction(*chosen, false);
         }
         Goal::CubeKeepJumping => m.cube.set_wanted_movement(1.0),
+        Goal::SulfurTempt { player, .. } => {
+            let baby = m.is_baby();
+            if let Some(cur) =
+                c.s.tempters
+                    .iter()
+                    .filter(|t| {
+                        t.kind
+                            == if baby {
+                                super::TEMPER_FOOD
+                            } else {
+                                super::TEMPER_SWALLOW
+                            }
+                    })
+                    .filter(|t| dist2(t.pos, m.pos) <= 64.0)
+                    .min_by(|a, b| dist2(a.pos, m.pos).total_cmp(&dist2(b.pos, m.pos)))
+            {
+                *player = Some(*cur);
+            }
+            if let Some(p) = *player {
+                let eye = [p.pos[0], p.pos[1] + super::PLAYER_EYE, p.pos[2]];
+                let dx = eye[0] - m.pos[0];
+                let dz = eye[2] - m.pos[2];
+                let dy = eye[1] - m.eye()[1];
+                let d = (dx * dx + dz * dz).sqrt();
+                let yaw = (path::atan2(dz, dx) * 57.2957763671875) as f32 - 90.0;
+                let pitch = -(path::atan2(dy, d) * 57.2957763671875) as f32;
+                let dd = |a: f32, b: f32| (b - a + 180.0).rem_euclid(360.0) - 180.0;
+                m.yaw += dd(m.yaw, yaw).clamp(-10.0, 10.0);
+                m.head_yaw = m.yaw;
+                m.pitch += dd(m.pitch, pitch).clamp(-10.0, 10.0);
+                m.cube.set_direction(m.yaw, true);
+            }
+        }
+        Goal::SulfurSearch { target } => {
+            if let Some(i) = target.and_then(|id| c.s.items.iter().find(|i| i.id == id)) {
+                let eye = i.pos;
+                let dx = eye[0] - m.pos[0];
+                let dz = eye[2] - m.pos[2];
+                let dy = eye[1] - m.eye()[1];
+                let d = (dx * dx + dz * dz).sqrt();
+                let yaw = (path::atan2(dz, dx) * 57.2957763671875) as f32 - 90.0;
+                let pitch = -(path::atan2(dy, d) * 57.2957763671875) as f32;
+                let dd = |a: f32, b: f32| (b - a + 180.0).rem_euclid(360.0) - 180.0;
+                m.yaw += dd(m.yaw, yaw).clamp(-10.0, 10.0);
+                m.head_yaw = m.yaw;
+                m.pitch += dd(m.pitch, pitch).clamp(-10.0, 10.0);
+                m.cube.set_direction(m.yaw, true);
+            }
+        }
         Goal::Panic { .. }
         | Goal::Stroll { .. }
         | Goal::NearestPlayer { .. }
@@ -5542,6 +5692,31 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 ]),
             );
         }
+        // `SulfurCube`: `AbstractCubeMob.registerGoals` + `Tempt`/`SearchForItems`.
+        Species::SulfurCube => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::CubeFloat),
+                    (
+                        4,
+                        Goal::CubeRandomDir {
+                            chosen: 0.0,
+                            next: 0,
+                        },
+                    ),
+                    (5, Goal::CubeKeepJumping),
+                    (
+                        2,
+                        Goal::SulfurTempt {
+                            calm_down: 0,
+                            player: None,
+                        },
+                    ),
+                    (3, Goal::SulfurSearch { target: None }),
+                ]),
+                Selector::default(),
+            );
+        }
         // `AbstractCubeMob.registerGoals` + `Slime`: атака (2) после
         // направления и прыжков; цели — игрок (не дальше 4 по Y) и голем.
         Species::Slime | Species::MagmaCube => {
@@ -6932,6 +7107,8 @@ mod tests {
                             Goal::CubeAttack { .. } => "cube_attack",
                             Goal::CubeRandomDir { .. } => "cube_direction",
                             Goal::CubeKeepJumping => "cube_jump",
+                            Goal::SulfurTempt { .. } => "sulfur_tempt",
+                            Goal::SulfurSearch { .. } => "sulfur_search",
                             Goal::BreakDoor(_) => "break_door",
                             _ => "?",
                         },
@@ -7720,6 +7897,7 @@ mod tests {
             count: 1,
             pickup_delay: 0,
             ominous_banner: false,
+            swallowable: false,
         }];
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         for occupied in [false, true] {
@@ -7776,6 +7954,7 @@ mod tests {
                 count: 5,
                 pickup_delay: 0,
                 ominous_banner: false,
+                swallowable: false,
             },
             crate::mobs::GroundItem {
                 id: 8,
@@ -7784,6 +7963,7 @@ mod tests {
                 count: 5,
                 pickup_delay: 0,
                 ominous_banner: false,
+                swallowable: false,
             },
         ];
         let sight = |_: [f64; 3], _: [f64; 3]| true;
@@ -8929,6 +9109,7 @@ mod tests {
             pos: [0.5, 64.0, 3.5],
             yaw: 90.0,
             pitch: 0.0,
+            kind: 0,
         };
         let make = || Goal::Tempt {
             speed: 1.0,
@@ -9175,6 +9356,7 @@ mod tests {
                 count: 1,
                 pickup_delay: 0,
                 ominous_banner: false,
+                swallowable: false,
             },
             crate::mobs::GroundItem {
                 id: 8,
@@ -9183,6 +9365,7 @@ mod tests {
                 count: 1,
                 pickup_delay: 0,
                 ominous_banner: true,
+                swallowable: false,
             },
         ];
         let homes = [[10, 64, 0], [11, 64, 0]];

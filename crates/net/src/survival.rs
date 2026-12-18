@@ -317,6 +317,7 @@ pub enum Cause {
     Berry,
     Freeze,
     Magma,
+    Campfire,
     /// За границей мира (`minecraft:outside_border`).
     OutsideBorder,
     /// Удар моба (`minecraft:mob_attack`); внутри — ключ вида (`minecraft:zombie`).
@@ -373,6 +374,7 @@ impl Cause {
             "sweet_berry_bush" => Cause::Berry,
             "freeze" => Cause::Freeze,
             "hot_floor" => Cause::Magma,
+            "campfire" => Cause::Campfire,
             "outside_border" => Cause::OutsideBorder,
             "player_attack" => Cause::Player("Player"),
             "cramming" => Cause::Cramming,
@@ -399,6 +401,7 @@ impl Cause {
             Cause::Berry => "death.attack.sweetBerryBush",
             Cause::Freeze => "death.attack.freeze",
             Cause::Magma => "death.attack.hotFloor",
+            Cause::Campfire => "death.attack.inFire",
             Cause::OutsideBorder => "death.attack.outsideBorder",
             Cause::Mob(_) => "death.attack.mob",
             Cause::MobArrow(_) => "death.attack.arrow",
@@ -433,6 +436,7 @@ impl Cause {
             Cause::Berry => "CONTACT",
             Cause::Freeze => "FREEZE",
             Cause::Magma => "HOT_FLOOR",
+            Cause::Campfire => "CAMPFIRE",
             Cause::OutsideBorder => "WORLD_BORDER",
             Cause::Mob(_) => "ENTITY_ATTACK",
             Cause::MobArrow(_) => "PROJECTILE",
@@ -465,6 +469,7 @@ impl Cause {
             Cause::Berry => "minecraft:sweet_berry_bush",
             Cause::Freeze => "minecraft:freeze",
             Cause::Magma => "minecraft:hot_floor",
+            Cause::Campfire => "minecraft:campfire",
             Cause::OutsideBorder => "minecraft:outside_border",
             Cause::Mob(_) => "minecraft:mob_attack",
             Cause::MobArrow(_) => "minecraft:arrow",
@@ -476,6 +481,14 @@ impl Cause {
             Cause::WindCharge(_) => "minecraft:wind_charge",
             Cause::Cramming => "minecraft:cramming",
         }
+    }
+
+    /// Тег `minecraft:is_fire`: от такого урона защищает Огнестойкость.
+    pub fn is_fire(self) -> bool {
+        matches!(
+            self,
+            Cause::Fire | Cause::Lava | Cause::Magma | Cause::Campfire | Cause::Fireball
+        )
     }
 
     /// Пустота (`bypasses_resistance`) и голод (`bypasses_effects`) не режутся Сопротивлением.

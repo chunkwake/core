@@ -1759,6 +1759,9 @@ fn survival_data(
         damage_magma: registries
             .network_id("damage_type", "minecraft:hot_floor")
             .map_err(s)?,
+        damage_campfire: registries
+            .network_id("damage_type", "minecraft:campfire")
+            .map_err(s)?,
         damage_mob: registries
             .network_id("damage_type", "minecraft:mob_attack")
             .map_err(s)?,

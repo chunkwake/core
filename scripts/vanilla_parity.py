@@ -14,7 +14,7 @@ from pathlib import Path
 VERSION = "26.3"
 BASE = Path(__file__).with_name(f"parity-{VERSION}.json")
 GAPS = ["full live AI / player interactions", "fluid propagation", "chunk generation",
-        "redstone timing", "plugins", "other unlisted mechanics"]
+        "redstone circuit propagation", "plugins", "other unlisted mechanics"]
 
 
 def load(path):
@@ -126,7 +126,7 @@ def scenarios(data, inputs):
     return expected
 
 
-def observe(data, binary):
+def observe(data, binary, stimuli):
     if load(data / "version.json")["id"] != VERSION:
         raise ValueError(f"expected Minecraft {VERSION}")
     reports = data / "reports"
@@ -158,6 +158,9 @@ def observe(data, binary):
         actual[key].add(value)
     if not actual["species"]:
         raise ValueError("missing species observations")
+    from parity_suite import observe as observe_suite
+    suite_checks, commands = observe_suite(data, binary, actual['species'])
+    stimuli.update(commands)
     expected['raiders'] = tag(tags / 'entity_type', 'raiders')
     for name in ("buttons", "pressure_plates"):
         expected[f"redstone/{name}"] = tag(tags / "block", name)
@@ -195,10 +198,12 @@ def observe(data, binary):
                 if len(value) != 6 or not all(map(math.isfinite, value)):
                     raise ValueError(f'invalid trajectory: {key}')
             checks[key] = [vanilla, value]
+    checks.update(suite_checks)
     return checks, gaps, states
 
 
 def classify(checks, baseline, history=None, previous_coverage=()):
+    from parity_suite import equal as suite_equal
     known = baseline["known"]
     fixed = set(baseline["fixed"])
     if baseline["version"] != VERSION or fixed.intersection(known):
@@ -212,7 +217,7 @@ def classify(checks, baseline, history=None, previous_coverage=()):
         returned = isinstance(prior, dict)
         if returned:
             prior = prior['returned']
-        equal = pair[0] == pair[1]
+        equal = suite_equal(key, *pair)
         if key.startswith('air/'):
             equal = all(abs(a-b) <= 0.00001 for a, b in zip(*pair, strict=True))
         if equal:
@@ -367,7 +372,9 @@ def main():
               "optional": {"vanilla_regions": "unverified", "live_ai": "unverified", "mob_nbt": "unverified"}}
     lines = [f"## Vanilla parity {VERSION}"]
     try:
-        checks, gaps, states = observe(args.data, args.probe)
+        import parity_suite
+        stimuli = {}
+        checks, gaps, states = observe(args.data, args.probe, stimuli)
         baseline = load(BASE)
         previous = load(args.history) if args.history and args.history.exists() else {}
         if previous and previous['version'] != VERSION:
@@ -393,6 +400,13 @@ def main():
         report['coverage'] = coverage
         counts = Counter(statuses.values())
         report.update(counts=counts, gaps=gaps, status=statuses, observations=checks)
+        if 'required_suite' in baseline:
+            suite = parity_suite.summarize(checks, statuses, stimuli, previous.get('coverage', []))
+            parity_suite.write_report(args.out / 'scenarios', suite)
+            parity_suite.validate_coverage(suite, baseline['required_suite'])
+            lines.append(f"Scenarios: {len(suite['observations'])} included above; see `scenarios/index.html`.")
+            for case, tick in suite['first_sampled_divergence'].items():
+                lines.append(f"- `{case}`: first divergent sample at tick {tick}")
         report['mob_inputs'] = []
         mob_cases(report['mob_inputs'])
         lines.append(", ".join(f"{k}: {v}" for k, v in sorted(counts.items())))

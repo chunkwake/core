@@ -44,7 +44,7 @@ def read_counts() -> dict[str, int]:
         for number, line in rows[2:]:
             cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
             if len(cells) < 2:
-                continue
+                raise SystemExit(f"{MATRIX}:{number}: в строке нет столбца «Статус»")
             status = cells[1]
             key = STATUSES.get(status)
             if key is None:
@@ -68,10 +68,10 @@ def read_counts() -> dict[str, int]:
 
 
 def replace_once(text: str, pattern: str, replacement: str, where: str) -> str:
-    new, count = re.subn(pattern, replacement, text, count=1, flags=re.MULTILINE)
+    new, count = re.subn(pattern, replacement, text, flags=re.MULTILINE)
     if count != 1:
         raise SystemExit(
-            f"{README}: не найден шаблон для {where}. "
+            f"{README}: для {where} ожидалось одно совпадение, найдено: {count}. "
             "Поправьте scripts/readme_stats.py или верните прежний текст."
         )
     return new
@@ -116,10 +116,10 @@ def update_readme(text: str, counts: dict[str, int]) -> str:
 def update_preview(text: str, counts: dict[str, int]) -> str:
     for key, value in counts.items():
         pattern = rf'(<text id="stat-{key}"[^>]*>)\d+(</text>)'
-        new, count = re.subn(pattern, rf"\g<1>{value}\g<2>", text, count=1)
+        new, count = re.subn(pattern, rf"\g<1>{value}\g<2>", text)
         if count != 1:
             raise SystemExit(
-                f"{PREVIEW}: не найден элемент stat-{key}. "
+                f"{PREVIEW}: ожидался один элемент stat-{key}, найдено: {count}. "
                 f'Превью должно содержать <text id="stat-{key}">.'
             )
         text = new

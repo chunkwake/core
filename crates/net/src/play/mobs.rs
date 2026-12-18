@@ -2573,7 +2573,9 @@ impl PlayPlan {
         let loaded = std::mem::take(&mut *self.sim().mobs_loaded.lock().unwrap());
         if !loaded.is_empty() {
             // Все пакеты появления с диска — одной рассылкой.
+            let mut restored = std::collections::HashSet::new();
             for (e, passengers) in loaded {
+                restored.insert(e.mob.uuid);
                 let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
                 let packets = self.mob_packets(id, &e.mob);
                 let tracked = self.mob_tracked(id, &e.mob);
@@ -2581,6 +2583,7 @@ impl PlayPlan {
                 self.hub.spawn_tracked(tracked, packets);
                 let mut ids = Vec::with_capacity(passengers.len());
                 for (seat, mut rider) in passengers.into_iter().enumerate() {
+                    restored.insert(rider.mob.uuid);
                     let rid = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
                     rider.set_vehicle(Some(id));
                     rider.vehicle_seat = seat as u8;
@@ -2595,6 +2598,12 @@ impl PlayPlan {
                         .send_about(id, play::set_passengers(self.ids.set_passengers, id, &ids));
                 }
             }
+            let mut parked = self.sim().parked_mobs.lock().unwrap();
+            for list in parked.values_mut() {
+                list.retain(|c| compound_uuid(c).is_none_or(|u| !restored.contains(&u)));
+            }
+            parked.retain(|_, list| !list.is_empty());
+            drop(parked);
             self.mark_work();
         }
         // Сердца крикинга тикают и без живых мобов: именно они поднимают
@@ -2627,13 +2636,22 @@ impl PlayPlan {
         let mut prey: Vec<mb::Prey> = Vec::new();
         let mut player_modes: FastMap<u128, u8> = FastMap::default();
         let mut warden_players: FastSet<u128> = FastSet::default();
+        let mut known_speed: Vec<(u128, f64)> = Vec::new();
         let hands: Vec<Hands> = {
             let live = self.live.lock().unwrap();
-            let players = self.hub.players.lock().unwrap();
+            let mut players = self.hub.players.lock().unwrap();
             players
-                .values()
+                .values_mut()
                 .filter(|p| p.collects && p.dimension == dim)
                 .map(|p| {
+                    let dx = p.pos[0] - p.known_from[0];
+                    let dy = p.pos[1] - p.known_from[1];
+                    let dz = p.pos[2] - p.known_from[2];
+                    let speed2 = dx * dx + dy * dy + dz * dz;
+                    // Телепорт и лаг не считаются бегом: иначе куб улетает на пол-блока.
+                    let speed = if speed2 > 4.0 { 0.0 } else { speed2.sqrt() };
+                    p.known_from = p.pos;
+                    known_speed.push((p.entry.uuid.as_u128(), speed));
                     let l = live.get(&p.entry.uuid);
                     player_modes.insert(p.entry.uuid.as_u128(), l.map_or(0, |l| l.game_mode));
                     let swimming = in_water(p.pos) && l.is_some_and(|l| l.sprinting);
@@ -2723,25 +2741,53 @@ impl PlayPlan {
         for (pos, held, _, _, yaw, pitch, _) in &hands {
             for species in mb::Species::ALL {
                 let slot = species as usize;
-                if held.iter().flatten().any(|n| {
+                let mut kind = None;
+                for n in held.iter().flatten() {
                     if species == Species::CamelHusk {
-                        self.survival
+                        if self
+                            .survival
                             .item_tags
                             .get("minecraft:camel_husk_food")
                             .is_some_and(|tag| tag.contains(*n))
+                        {
+                            kind = Some(mb::TEMPER_FOOD);
+                            break;
+                        }
                     } else if species.is_nautilus() {
-                        self.survival
+                        if self
+                            .survival
                             .item_tags
                             .get("minecraft:nautilus_food")
                             .is_some_and(|tag| tag.contains(*n))
-                    } else {
-                        species.is_tempted(n)
+                        {
+                            kind = Some(mb::TEMPER_FOOD);
+                            break;
+                        }
+                    } else if species == Species::SulfurCube {
+                        if self
+                            .survival
+                            .item_tags
+                            .get("minecraft:sulfur_cube_food")
+                            .is_some_and(|tag| tag.contains(*n))
+                        {
+                            kind = Some(mb::TEMPER_FOOD);
+                            break;
+                        }
+                        if mb::sulfur::can_swallow(n, &self.survival.item_tags) {
+                            kind = Some(mb::TEMPER_SWALLOW);
+                            break;
+                        }
+                    } else if species.is_tempted(n) {
+                        kind = Some(mb::TEMPER_FOOD);
+                        break;
                     }
-                }) {
+                }
+                if let Some(kind) = kind {
                     food_by_species[slot].push(mb::Temper {
                         pos: *pos,
                         yaw: *yaw,
                         pitch: *pitch,
+                        kind,
                     });
                 }
             }
@@ -2807,6 +2853,7 @@ impl PlayPlan {
         let mut strikes = Vec::new();
         let mut outs = Vec::new();
         let mut blasts = Vec::new();
+        let mut sulfur_blasts: Vec<([f64; 3], f32, bool)> = Vec::new();
         let mut despawned = Vec::new();
         let mut packets: Vec<(i32, Vec<u8>)> = Vec::new();
         let mut gone = Vec::new();
@@ -2852,45 +2899,9 @@ impl PlayPlan {
             }
             (points, hurts)
         };
-        // Живые сущности для выбора цели и контакта наутилусов.
+        // Цели наутилуса собираются ниже и только если такой моб вообще есть:
+        // иначе каждый живой моб брал замок мира через `block`.
         let mut nautilus_targets: Vec<mb::NautilusTarget> = Vec::new();
-        for p in &watchers {
-            let mode = player_modes.get(&p.uuid).copied().unwrap_or(0);
-            if mode != 3 {
-                nautilus_targets.push(mb::NautilusTarget {
-                    uuid: p.uuid,
-                    pos: p.pos,
-                    width: 0.6,
-                    height: 1.8,
-                    eye_height: 1.62,
-                    water: in_water(p.pos),
-                    hostile: false,
-                    ghast: false,
-                    player: true,
-                    game_mode: mode,
-                    tamed: false,
-                    owner: None,
-                    vehicle: None,
-                });
-            }
-        }
-        for &(uuid, pos) in &villager_points {
-            nautilus_targets.push(mb::NautilusTarget {
-                uuid,
-                pos,
-                width: 0.6,
-                height: 1.95,
-                eye_height: 1.62,
-                water: in_water(pos),
-                hostile: false,
-                ghast: false,
-                player: false,
-                game_mode: 0,
-                tamed: false,
-                owner: None,
-                vehicle: None,
-            });
-        }
         // Вагонетки как транспорт для мобов (`Entity.startRiding`).
         let cart_vehicles: FastMap<i32, ([f64; 3], f32, f64)> = {
             let carts = self.sim().minecarts.lock().unwrap();
@@ -2925,6 +2936,10 @@ impl PlayPlan {
                     ominous_banner: white_banner == Some(d.stack.item)
                         && d.stack.count == 1
                         && ominous_banner_stack(&d.stack),
+                    swallowable: {
+                        let name = self.item_name(d.stack.item);
+                        mb::sulfur::can_swallow(name, &self.survival.item_tags)
+                    },
                 })
                 .collect()
         };
@@ -2966,6 +2981,7 @@ impl PlayPlan {
             // рейда (`Raider.canJoinPatrol`).
             let mut patrollers: Vec<mb::goals::Kin> = Vec::new();
             let mut any_vehicle = false;
+            let mut has_nautilus = false;
             let mut dismounts = Vec::new();
             // `EvokerSummonSpellGoal`: vexes в 16 блоках.
             let mut vex_positions: Vec<[f64; 3]> = Vec::new();
@@ -3026,11 +3042,11 @@ impl PlayPlan {
                     dismounts.push((v, id));
                 }
                 let species = e.mob.species;
-                if species.is_nautilus()
-                    && e.mob.alive()
-                    && let Some((uuid, _)) = e.rider
-                {
-                    nautilus_riders.push(uuid);
+                if species.is_nautilus() && e.mob.alive() {
+                    has_nautilus = true;
+                    if let Some((uuid, _)) = e.rider {
+                        nautilus_riders.push(uuid);
+                    }
                 }
                 match species {
                     Species::EnderDragon => has_dragon = true,
@@ -3064,23 +3080,6 @@ impl PlayPlan {
                 if !e.mob.alive() {
                     continue;
                 }
-                let (tw, th) = e.mob.size();
-                nautilus_targets.push(mb::NautilusTarget {
-                    uuid: e.mob.uuid,
-                    pos: e.mob.pos,
-                    width: tw,
-                    height: th,
-                    eye_height: e.mob.eye_height(),
-                    water: in_water(e.mob.pos),
-                    hostile: nautilus_hostiles
-                        .is_some_and(|tag| tag.contains(e.mob.species.name())),
-                    ghast: e.mob.species == Species::Ghast,
-                    player: false,
-                    game_mode: 0,
-                    tamed: e.mob.tamed,
-                    owner: e.mob.owner,
-                    vehicle: e.vehicle.and_then(|v| mob_uuids.get(&v).copied()),
-                });
                 if has_warden && species != Species::Warden {
                     warden_mob_targets.insert(e.mob.uuid);
                 }
@@ -3109,6 +3108,80 @@ impl PlayPlan {
                     Species::EndCrystal => alive_crystals += 1,
                     _ => {}
                 }
+            }
+            // Один замок мира на все проверки воды, и только когда наутилус
+            // реально тикает. `block()` на каждого моба ждал пролив света и
+            // держал тик по 250–400 мс, пока клиент не получал чанки.
+            if has_nautilus {
+                let hostiles = nautilus_hostiles;
+                self.with_world(|w| {
+                    let wet = |p: [f64; 3]| {
+                        self.water_at(w.block([
+                            p[0].floor() as i32,
+                            (p[1] + 0.1).floor() as i32,
+                            p[2].floor() as i32,
+                        ]))
+                    };
+                    for p in &watchers {
+                        let mode = player_modes.get(&p.uuid).copied().unwrap_or(0);
+                        if mode == 3 {
+                            continue;
+                        }
+                        nautilus_targets.push(mb::NautilusTarget {
+                            uuid: p.uuid,
+                            pos: p.pos,
+                            width: 0.6,
+                            height: 1.8,
+                            eye_height: 1.62,
+                            water: wet(p.pos),
+                            hostile: false,
+                            ghast: false,
+                            player: true,
+                            game_mode: mode,
+                            tamed: false,
+                            owner: None,
+                            vehicle: None,
+                        });
+                    }
+                    for &(uuid, pos) in &villager_points {
+                        nautilus_targets.push(mb::NautilusTarget {
+                            uuid,
+                            pos,
+                            width: 0.6,
+                            height: 1.95,
+                            eye_height: 1.62,
+                            water: wet(pos),
+                            hostile: false,
+                            ghast: false,
+                            player: false,
+                            game_mode: 0,
+                            tamed: false,
+                            owner: None,
+                            vehicle: None,
+                        });
+                    }
+                    for e in mobs.values() {
+                        if !e.mob.alive() {
+                            continue;
+                        }
+                        let (tw, th) = e.mob.size();
+                        nautilus_targets.push(mb::NautilusTarget {
+                            uuid: e.mob.uuid,
+                            pos: e.mob.pos,
+                            width: tw,
+                            height: th,
+                            eye_height: e.mob.eye_height(),
+                            water: wet(e.mob.pos),
+                            hostile: hostiles.is_some_and(|tag| tag.contains(e.mob.species.name())),
+                            ghast: e.mob.species == Species::Ghast,
+                            player: false,
+                            game_mode: 0,
+                            tamed: e.mob.tamed,
+                            owner: e.mob.owner,
+                            vehicle: e.vehicle.and_then(|v| mob_uuids.get(&v).copied()),
+                        });
+                    }
+                });
             }
             // `EatBlockGoal.IS_EDIBLE` (`#edible_for_sheep`), вода и среда — таблицей.
             let cells = self.mob_cells();
@@ -3541,6 +3614,52 @@ impl PlayPlan {
                 // касается других (пакеты, звуки, удары, выпадения), копит в
                 // своих списках. Списки сливаются в порядке кусков — как при
                 // последовательном проходе.
+                // Рамки для `SulfurCube.pushEntities`: только живые рядом с кубом.
+                let sulfur_at: Vec<[f64; 3]> = mobs
+                    .values()
+                    .filter(|e| e.mob.alive() && e.mob.species == Species::SulfurCube)
+                    .map(|e| e.mob.pos)
+                    .collect();
+                let touch_boxes: Vec<mb::sulfur::TouchBox> = if sulfur_at.is_empty() {
+                    Vec::new()
+                } else {
+                    mobs.values()
+                        .filter(|e| e.mob.alive() && e.vehicle.is_none())
+                        .filter(|e| {
+                            sulfur_at
+                                .iter()
+                                .any(|c| mb::dist2(*c, e.mob.pos) <= 8.0 * 8.0)
+                        })
+                        .map(|e| {
+                            let (w, h) = e.mob.size();
+                            mb::sulfur::TouchBox {
+                                uuid: e.mob.uuid,
+                                pos: e.mob.pos,
+                                half_w: w / 2.0,
+                                height: h,
+                            }
+                        })
+                        .collect()
+                };
+                let player_pushes: Vec<mb::sulfur::PlayerPush> = if sulfur_at.is_empty() {
+                    Vec::new()
+                } else {
+                    known_speed
+                        .iter()
+                        .filter_map(|&(uuid, speed)| {
+                            let pos = watchers.iter().find(|p| p.uuid == uuid)?.pos;
+                            sulfur_at
+                                .iter()
+                                .any(|c| mb::dist2(*c, pos) <= 4.0 * 4.0)
+                                .then_some(mb::sulfur::PlayerPush {
+                                    uuid,
+                                    pos,
+                                    speed,
+                                    passenger: false,
+                                })
+                        })
+                        .collect()
+                };
                 let mut entries: Vec<(i32, &mut MobEntry)> =
                     mobs.iter_mut().map(|(&id, e)| (id, e)).collect();
                 let run = |chunk: &mut [(i32, &mut MobEntry)]| {
@@ -3548,6 +3667,7 @@ impl PlayPlan {
                         let mut strikes = Vec::new();
                         let mut outs = Vec::new();
                         let mut blasts = Vec::new();
+                        let mut sulfur_blasts: Vec<([f64; 3], f32, bool)> = Vec::new();
                         let mut despawned = Vec::new();
                         let mut packets = Vec::new();
                         let mut gone = Vec::new();
@@ -4543,6 +4663,10 @@ impl PlayPlan {
                             e.mob.on_fire = e.environment.burning > 0;
                             let prev_target = e.mob.target;
                             let removed = mb::tick(&mut e.mob, &world, &mut senses);
+                            if species == Species::SulfurCube && e.mob.alive() && !e.mob.discard {
+                                mb::sulfur::shove_players(&mut e.mob, &player_pushes);
+                                mb::sulfur::touch_boxes(&mut e.mob, &touch_boxes);
+                            }
                             // `Raider.updateNoActionTime`: в активном рейде с целью
                             // игрок/железный голем таймер простоя сбрасывается.
                             if species.is_raider()
@@ -4560,7 +4684,18 @@ impl PlayPlan {
                                 continue;
                             }
                             // `Vex.setLimitedLife`: истёк срок — discard без лута.
+                            // Серный куб в этот же тик кладёт `SulfurExplode`:
+                            // событие надо снять до `continue`, иначе взрыва нет.
                             if e.mob.discard {
+                                let pos = e.mob.pos;
+                                for o in e.mob.out.drain(..) {
+                                    match o {
+                                        mb::goals::Out::SulfurExplode { power, fire } => {
+                                            sulfur_blasts.push((pos, power, fire));
+                                        }
+                                        other => outs.push((id, other)),
+                                    }
+                                }
                                 despawned.push(id);
                                 continue;
                             }
@@ -5445,19 +5580,25 @@ impl PlayPlan {
                                     ),
                                 ));
                             }
-                            let fire_immune = e.mob.species.info().fire_immune;
+                            // `fireImmune` и `LivingEntity.hurtServer`: огонь не ранит
+                            // с Огнестойкостью.
+                            let burns = fire_damage
+                                && !e.mob.species.info().fire_immune
+                                && !self
+                                    .survival
+                                    .effects
+                                    .get("minecraft:fire_resistance")
+                                    .is_some_and(|id| e.mob.effects.iter().any(|x| x.id == *id));
                             for (hit, amount) in [
                                 (pulse.drown && drowning_damage, 2.0),
                                 (dry_out, 2.0),
                                 (pulse.freeze && freeze_damage, 1.0),
-                                (pulse.lava && fire_damage && !fire_immune, 4.0),
-                                (
-                                    pulse.burn && fire_damage && !pulse.lava && !fire_immune,
-                                    1.0,
-                                ),
+                                (pulse.lava && burns, 4.0),
+                                (pulse.burn && burns && !pulse.lava, 1.0),
                                 (pulse.cactus, 1.0),
                                 (pulse.berries && moving, 1.0),
-                                (pulse.magma && fire_damage && !fire_immune, 1.0),
+                                (pulse.magma && burns, 1.0),
+                                (pulse.campfire > 0.0 && burns, pulse.campfire),
                             ]
                             .into_iter()
                             .chain([
@@ -5791,6 +5932,7 @@ impl PlayPlan {
                             enderman_blocks,
                             elder_curses,
                             exact_sounds,
+                            sulfur_blasts,
                         )
                     })
                 };
@@ -5829,6 +5971,7 @@ impl PlayPlan {
                     enderman_blocks.extend(part.15);
                     elder_curses.extend(part.16);
                     exact_sounds.extend(part.17);
+                    sulfur_blasts.extend(part.18);
                 }
             });
             // `TransportItemsBetweenContainers`: отложенные операции големов
@@ -6222,6 +6365,11 @@ impl PlayPlan {
                     self.explode_mob(pos, power, kind);
                 }
                 self.spawn_creeper_cloud(pos, effects);
+            }
+        }
+        for (pos, power, fire) in sulfur_blasts {
+            if self.vars.flag("tnt_explodes") {
+                self.explode_at(pos, power, fire, true);
             }
         }
         self.apply_mob_outs(outs);
@@ -12735,6 +12883,70 @@ impl PlayPlan {
                         power,
                     });
                 }
+                Out::SulfurPrime => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        self.play_sound(
+                            None,
+                            "minecraft:entity.tnt.primed",
+                            crate::sounds::BLOCKS,
+                            pos,
+                            1.0,
+                            1.0,
+                        );
+                        self.emit_vibration(pos, "minecraft:prime_fuse");
+                    }
+                }
+                Out::SulfurExplode { power, fire } => {
+                    if self.vars.flag("tnt_explodes") {
+                        let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                        if let Some(pos) = pos {
+                            self.explode_at(pos, power, fire, true);
+                        }
+                    }
+                }
+                Out::SulfurSound(kind) => {
+                    let (pos, sound) = {
+                        let mobs = self.sim().mobs.lock().unwrap();
+                        let Some(e) = mobs.get(&id) else { continue };
+                        let s = match kind {
+                            0 => mb::sulfur::SULFUR_SOUND_ABSORB.to_owned(),
+                            1 => mb::sulfur::SULFUR_SOUND_EJECT.to_owned(),
+                            2 => e.mob.sulfur.sound.push_sound.clone(),
+                            3 => e.mob.sulfur.sound.hit_sound.clone(),
+                            _ => continue,
+                        };
+                        (e.mob.pos, s)
+                    };
+                    self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
+                }
+                Out::SulfurContact { target, index } => {
+                    let (from, contact_type, amount, attribute, cube_uuid) = {
+                        let mobs = self.sim().mobs.lock().unwrap();
+                        let Some(e) = mobs.get(&id) else { continue };
+                        let Some(c) = e.mob.sulfur.contact_damage.get(index as usize) else {
+                            continue;
+                        };
+                        (
+                            e.mob.pos,
+                            c.damage_type.clone(),
+                            c.amount,
+                            c.attribute_to_source,
+                            e.mob.uuid,
+                        )
+                    };
+                    if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+                        let _ = &mut *e;
+                    }
+                    self.sulfur_contact_damage(
+                        cube_uuid,
+                        from,
+                        target,
+                        &contact_type,
+                        amount,
+                        attribute,
+                    );
+                }
             }
         }
         for (species, pos, mother, father, cause) in births {
@@ -14345,6 +14557,109 @@ pub(super) fn mob_from_nbt_with_blocks(
     (m.health > 0.0).then_some(m)
 }
 
+fn mob_chunk(pos: [f64; 3]) -> (i32, i32) {
+    ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4)
+}
+
+fn compound_uuid(c: &Compound) -> Option<u128> {
+    match c.get("UUID") {
+        Some(Tag::IntArray(a)) if a.len() == 4 => {
+            Some(a.iter().fold(0u128, |acc, &v| acc << 32 | v as u32 as u128))
+        }
+        _ => None,
+    }
+}
+
+fn note_uuids(c: &Compound, seen: &mut std::collections::HashSet<u128>) {
+    if let Some(u) = compound_uuid(c) {
+        seen.insert(u);
+    }
+    let Some(list) = c.get("Passengers").and_then(Tag::as_list) else {
+        return;
+    };
+    for tag in list {
+        if let Some(p) = tag.as_compound() {
+            note_uuids(p, seen);
+        }
+    }
+}
+
+struct PackedMob {
+    chunk: (i32, i32),
+    ids: Vec<i32>,
+    nbt: Compound,
+}
+
+/// Живые мобы чанками: наездник лежит в `Passengers` маунта, не отдельной записью.
+fn pack_living(
+    mobs: &FastMap<i32, MobEntry>,
+    mut save: impl FnMut(&MobEntry) -> Compound,
+) -> Vec<PackedMob> {
+    let mut riders = FastMap::<i32, Vec<i32>>::default();
+    for (&id, e) in mobs.iter() {
+        if let Some(v) = e.vehicle
+            && e.mob.alive()
+            && mobs
+                .get(&v)
+                .is_some_and(|mount| mount.mob.alive() && jockey_pair(mount.mob.species, &e.mob))
+        {
+            riders.entry(v).or_default().push(id);
+        }
+    }
+    for ids in riders.values_mut() {
+        sort_jockeys(mobs, ids);
+    }
+    let mut out = Vec::new();
+    for (&id, e) in mobs.iter().filter(|(_, e)| e.mob.alive()) {
+        if e.vehicle
+            .and_then(|v| riders.get(&v))
+            .is_some_and(|list| list.contains(&id))
+        {
+            continue;
+        }
+        let mut ids = vec![id];
+        let mut nbt = save(e);
+        if let Some(passengers) = riders.get(&id) {
+            ids.extend(passengers.iter().copied());
+            nbt.insert(
+                "Passengers".into(),
+                Tag::List(
+                    passengers
+                        .iter()
+                        .map(|rid| Tag::Compound(save(&mobs[rid])))
+                        .collect(),
+                ),
+            );
+        }
+        out.push(PackedMob {
+            chunk: mob_chunk(e.mob.pos),
+            ids,
+            nbt,
+        });
+    }
+    out
+}
+
+/// Мобы, снятые с карты на время выгрузки столбца. Если столбец всё же
+/// остался (его правили, пока писали регион), записи возвращаются назад.
+pub(super) enum UnloadedMob {
+    Live {
+        chunk: (i32, i32),
+        nbt: Compound,
+        entries: Vec<(i32, MobEntry)>,
+    },
+    Dead {
+        chunk: (i32, i32),
+        id: i32,
+        entry: MobEntry,
+    },
+    Queued {
+        chunk: (i32, i32),
+        nbt: Compound,
+        loaded: LoadedMob,
+    },
+}
+
 impl PlayPlan {
     /// Мобы региона из `entities/*.mca`: чанки с записью уже заселены.
     pub(super) fn load_mobs(&self, chunks: Vec<((i32, i32), Compound)>) {
@@ -14362,52 +14677,97 @@ impl PlayPlan {
         register_queued_mobs(&mut known, &self.sim().mobs_loaded.lock().unwrap());
         for (pos, root) in chunks {
             populated.insert(pos);
+            // Выгрузка уже забрала мобов в NBT: они новее копии на диске.
+            if let Some(saved) = self.sim().parked_mobs.lock().unwrap().get(&pos).cloned() {
+                for c in &saved {
+                    if self.queue_saved_entity(c, &mut known) {
+                        written.insert(pos);
+                    }
+                }
+            }
             let Some(Tag::List(list)) = root.get("Entities") else {
                 continue;
             };
             for e in list {
                 let Tag::Compound(c) = e else { continue };
-                if self.load_boat(c)
-                    || self.load_minecart(c)
-                    || self.load_item_frame(c)
-                    || self.load_painting(c)
-                    || self.load_armor_stand(c)
-                    || self.load_villager(c)
-                {
+                if self.queue_saved_entity(c, &mut known) {
                     written.insert(pos);
-                    continue;
                 }
-                let Some(m) = mob_from_nbt_with_blocks(
-                    c,
+            }
+        }
+    }
+
+    /// Одна сущность из `Entities` или из `parked_mobs`. `false` — дубль UUID
+    /// или не разобрали.
+    fn queue_saved_entity(
+        &self,
+        c: &Compound,
+        known: &mut std::collections::HashSet<u128>,
+    ) -> bool {
+        if self.load_boat(c)
+            || self.load_minecart(c)
+            || self.load_item_frame(c)
+            || self.load_painting(c)
+            || self.load_armor_stand(c)
+            || self.load_villager(c)
+        {
+            return true;
+        }
+        let Some(m) = mob_from_nbt_with_blocks(
+            c,
+            &self.survival.effects,
+            &self.survival.item_ids,
+            &self.survival.block_defaults,
+        ) else {
+            return false;
+        };
+        if !known.insert(m.uuid) {
+            return false;
+        }
+        let riders = saved_jockeys(
+            m.species,
+            c,
+            |tag| {
+                mob_from_nbt_with_blocks(
+                    tag,
                     &self.survival.effects,
                     &self.survival.item_ids,
                     &self.survival.block_defaults,
-                ) else {
-                    continue;
-                };
-                if !known.insert(m.uuid) {
-                    continue;
-                }
-                written.insert(pos);
-                let riders = saved_jockeys(
-                    m.species,
-                    c,
-                    |tag| {
-                        mob_from_nbt_with_blocks(
-                            tag,
-                            &self.survival.effects,
-                            &self.survival.item_ids,
-                            &self.survival.block_defaults,
-                        )
-                    },
-                    |uuid| known.insert(uuid),
-                );
-                self.sim()
-                    .mobs_loaded
-                    .lock()
-                    .unwrap()
-                    .push((MobEntry::saved(m, c), riders));
-            }
+                )
+            },
+            |uuid| known.insert(uuid),
+        );
+        self.sim()
+            .mobs_loaded
+            .lock()
+            .unwrap()
+            .push((MobEntry::saved(m, c), riders));
+        true
+    }
+
+    /// Регион читают снова, а файл сущностей — нет: мобы остались в `parked_mobs`.
+    pub(super) fn requeue_parked_region(&self, region: (i32, i32)) {
+        let saved: Vec<Compound> = {
+            let parked = self.sim().parked_mobs.lock().unwrap();
+            parked
+                .iter()
+                .filter(|(pos, _)| (pos.0 >> 5, pos.1 >> 5) == region)
+                .flat_map(|(_, list)| list.iter().cloned())
+                .collect()
+        };
+        if saved.is_empty() {
+            return;
+        }
+        let mut known = std::collections::HashSet::new();
+        {
+            let queued = self.sim().mobs_loaded.lock().unwrap();
+            register_queued_mobs(&mut known, &queued);
+        }
+        for e in self.sim().mobs.lock().unwrap().values() {
+            known.insert(e.mob.uuid);
+        }
+        for c in &saved {
+            self.queue_saved_entity(c, &mut known);
         }
     }
 
@@ -14583,62 +14943,25 @@ impl PlayPlan {
     /// Чанки `entities/*.mca` к записи: где есть мобы, где они были и новые заселённые.
     pub fn unsaved_entities(&self) -> Vec<((i32, i32), Vec<Compound>)> {
         let mut by_chunk: HashMap<(i32, i32), Vec<Compound>> = HashMap::new();
-        let save = |e: &MobEntry| {
-            let mut nbt = mob_to_nbt_with_blocks(
-                &e.mob,
-                &self.survival.effects,
-                &self.item_names,
-                &self.survival.block_names,
-            );
-            if !e.tags.is_empty() {
-                nbt.insert(
-                    "Tags".into(),
-                    Tag::List(e.tags.iter().cloned().map(Tag::String).collect()),
-                );
-            }
-            if let Some(pdc) = &e.pdc {
-                nbt.insert("BukkitValues".into(), Tag::Compound(pdc.clone()));
-            }
-            nbt
-        };
         let mobs = self.sim().mobs.lock().unwrap();
-        let mut riders = FastMap::<i32, Vec<i32>>::default();
-        for (&id, e) in mobs.iter() {
-            if let Some(v) = e.vehicle
-                && e.mob.alive()
-                && mobs.get(&v).is_some_and(|mount| {
-                    mount.mob.alive() && jockey_pair(mount.mob.species, &e.mob)
-                })
-            {
-                riders.entry(v).or_default().push(id);
-            }
+        let mut seen = std::collections::HashSet::new();
+        for packed in pack_living(&mobs, |e| self.mob_entry_nbt(e)) {
+            note_uuids(&packed.nbt, &mut seen);
+            by_chunk.entry(packed.chunk).or_default().push(packed.nbt);
         }
-        for ids in riders.values_mut() {
-            sort_jockeys(&mobs, ids);
-        }
-        for (&id, e) in mobs.iter().filter(|(_, e)| e.mob.alive()) {
-            if e.vehicle
-                .and_then(|v| riders.get(&v))
-                .is_some_and(|list| list.contains(&id))
-            {
-                continue;
+        // Снятые вместе со столбцом мобы ещё не в `mobs`, но писать их надо
+        // тем же проходом: иначе следующий сейв затрёт чанк пустым списком.
+        {
+            let parked = self.sim().parked_mobs.lock().unwrap();
+            for (pos, list) in parked.iter() {
+                for c in list {
+                    if compound_uuid(c).is_some_and(|u| seen.contains(&u)) {
+                        continue;
+                    }
+                    note_uuids(c, &mut seen);
+                    by_chunk.entry(*pos).or_default().push(c.clone());
+                }
             }
-            let pos = (
-                (e.mob.pos[0].floor() as i32) >> 4,
-                (e.mob.pos[2].floor() as i32) >> 4,
-            );
-            let mut nbt = save(e);
-            if let Some(ids) = riders.get(&id) {
-                nbt.insert(
-                    "Passengers".into(),
-                    Tag::List(
-                        ids.iter()
-                            .map(|rid| Tag::Compound(save(&mobs[rid])))
-                            .collect(),
-                    ),
-                );
-            }
-            by_chunk.entry(pos).or_default().push(nbt);
         }
         drop(mobs);
         for (pos, c) in self
@@ -14669,6 +14992,171 @@ impl PlayPlan {
         let mut new = self.sim().entity_new.lock().unwrap();
         for (p, _) in saved {
             new.remove(p);
+        }
+    }
+
+    fn mob_entry_nbt(&self, e: &MobEntry) -> Compound {
+        let mut nbt = mob_to_nbt_with_blocks(
+            &e.mob,
+            &self.survival.effects,
+            &self.item_names,
+            &self.survival.block_names,
+        );
+        if !e.tags.is_empty() {
+            nbt.insert(
+                "Tags".into(),
+                Tag::List(e.tags.iter().cloned().map(Tag::String).collect()),
+            );
+        }
+        if let Some(pdc) = &e.pdc {
+            nbt.insert("BukkitValues".into(), Tag::Compound(pdc.clone()));
+        }
+        nbt
+    }
+
+    fn pack_loaded_nbt(&self, mount: &MobEntry, riders: &[MobEntry]) -> Compound {
+        let mut nbt = self.mob_entry_nbt(mount);
+        if !riders.is_empty() {
+            nbt.insert(
+                "Passengers".into(),
+                Tag::List(
+                    riders
+                        .iter()
+                        .map(|r| Tag::Compound(self.mob_entry_nbt(r)))
+                        .collect(),
+                ),
+            );
+        }
+        nbt
+    }
+
+    /// Забирает мобов столбцов, которые выгрузка собирается снять.
+    /// В `parked_mobs` они попадают только после `finish_unloaded_mobs`.
+    pub(super) fn take_unloaded_mobs(
+        &self,
+        sim: &DimSim,
+        revs: &[((i32, i32), u64)],
+    ) -> Vec<UnloadedMob> {
+        let chunks: FastSet<(i32, i32)> = revs.iter().map(|(p, _)| *p).collect();
+        if chunks.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        {
+            let mut queued = sim.mobs_loaded.lock().unwrap();
+            let pending = std::mem::take(&mut *queued);
+            for item in pending {
+                let chunk = mob_chunk(item.0.mob.pos);
+                if chunks.contains(&chunk) {
+                    let nbt = self.pack_loaded_nbt(&item.0, &item.1);
+                    out.push(UnloadedMob::Queued {
+                        chunk,
+                        nbt,
+                        loaded: item,
+                    });
+                } else {
+                    queued.push(item);
+                }
+            }
+        }
+        let mut mobs = sim.mobs.lock().unwrap();
+        let packed = pack_living(&mobs, |e| self.mob_entry_nbt(e));
+        let mut pull = Vec::new();
+        let mut live = Vec::new();
+        for packed in packed {
+            if !chunks.contains(&packed.chunk) {
+                continue;
+            }
+            pull.extend(packed.ids.iter().copied());
+            live.push(packed);
+        }
+        let mut pulled: FastMap<i32, MobEntry> = FastMap::default();
+        for id in pull {
+            if let Some(e) = mobs.remove(&id) {
+                pulled.insert(id, e);
+            }
+        }
+        let dead: Vec<i32> = mobs
+            .iter()
+            .filter(|(_, e)| !e.mob.alive() && chunks.contains(&mob_chunk(e.mob.pos)))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in dead {
+            if let Some(entry) = mobs.remove(&id) {
+                let chunk = mob_chunk(entry.mob.pos);
+                out.push(UnloadedMob::Dead { chunk, id, entry });
+            }
+        }
+        drop(mobs);
+        for packed in live {
+            let entries = packed
+                .ids
+                .into_iter()
+                .filter_map(|id| pulled.remove(&id).map(|e| (id, e)))
+                .collect();
+            out.push(UnloadedMob::Live {
+                chunk: packed.chunk,
+                nbt: packed.nbt,
+                entries,
+            });
+        }
+        out
+    }
+
+    /// Оставляет NBT снятых мобов для сейва либо возвращает их, если столбец уцелел.
+    pub(super) fn finish_unloaded_mobs(
+        &self,
+        sim: &DimSim,
+        taken: Vec<UnloadedMob>,
+        skipped: &FastSet<(i32, i32)>,
+    ) {
+        if taken.is_empty() {
+            return;
+        }
+        let mut back_queue = Vec::new();
+        let mut back_live = Vec::new();
+        let mut park: FastMap<(i32, i32), Vec<Compound>> = FastMap::default();
+        for item in taken {
+            match item {
+                UnloadedMob::Queued { chunk, nbt, loaded } => {
+                    if skipped.contains(&chunk) {
+                        back_queue.push(loaded);
+                    } else {
+                        park.entry(chunk).or_default().push(nbt);
+                    }
+                }
+                UnloadedMob::Dead { chunk, id, entry } => {
+                    if skipped.contains(&chunk) {
+                        back_live.push((id, entry));
+                    }
+                }
+                UnloadedMob::Live {
+                    chunk,
+                    nbt,
+                    entries,
+                } => {
+                    if skipped.contains(&chunk) {
+                        back_live.extend(entries);
+                    } else {
+                        park.entry(chunk).or_default().push(nbt);
+                    }
+                }
+            }
+        }
+        if !back_queue.is_empty() {
+            sim.mobs_loaded.lock().unwrap().extend(back_queue);
+        }
+        if !back_live.is_empty() {
+            let mut mobs = sim.mobs.lock().unwrap();
+            for (id, entry) in back_live {
+                mobs.insert(id, entry);
+            }
+        }
+        if !park.is_empty() {
+            let mut parked = sim.parked_mobs.lock().unwrap();
+            for (chunk, list) in park {
+                parked.insert(chunk, list);
+            }
         }
     }
 }
@@ -15636,13 +16124,13 @@ impl PlayPlan {
     /// `crossbow` — `CrossbowAttackMob.shootCrossbowProjectile`: тот же прицел
     /// и разброс, но урон стрелы обычный (2) и звук `item.crossbow.shoot`.
     fn mob_shoot(&self, id: i32, target: Uuid, power: f32, crossbow: bool) {
-        let Some((eye, species)) = self
+        let Some((eye, species, weapon)) = self
             .sim()
             .mobs
             .lock()
             .unwrap()
             .get(&id)
-            .map(|e| (e.mob.eye(), e.mob.species))
+            .map(|e| (e.mob.eye(), e.mob.species, e.mob.equipment[0]))
         else {
             return;
         };
@@ -15710,6 +16198,14 @@ impl PlayPlan {
         }
         // `Pickup.DISALLOWED`: стрелу моба не подобрать.
         arrow.creative_only = true;
+        arrow.weapon = weapon;
+        if species == Species::WitherSkeleton
+            || weapon.is_some_and(|w| {
+                chunkwake_protocol::components::stack_level(w.extra, "minecraft:flame") > 0
+            })
+        {
+            arrow.fire_ticks = crate::arrows::FLAME_FIRE_TICKS;
+        }
         self.launch(self.survival.arrow_entity_type, arrow);
         self.play_sound(
             None,
@@ -17469,6 +17965,110 @@ impl PlayPlan {
         self.refresh_mob(id);
     }
 
+    /// Контакт архетипа серного куба (`contact_damage`).
+    /// `attribute` — урон от куба, а не от среды: цель запоминает обидчика.
+    fn sulfur_contact_damage(
+        &self,
+        cube: u128,
+        from: [f64; 3],
+        target: u128,
+        damage_type: &str,
+        amount: f32,
+        attribute: bool,
+    ) {
+        // `FloatProvider.sample`, без шкалы сложности: это не `attack_damage`.
+        let mut damage = amount;
+        if damage <= 0.0 {
+            return;
+        }
+        let cause = Cause::from_damage_type(damage_type);
+        let target_uuid = Uuid::from_u128(target);
+        let player = self.hub.players.lock().unwrap().contains_key(&target_uuid);
+        // Игроку источник — всегда куб; остальным — только если архетип просит.
+        let attacker = (attribute || player).then_some(cube);
+        let now = self.game_time.load(Ordering::Relaxed);
+        {
+            let mut hits = self.mob_hits.lock().unwrap();
+            match hits.get(&target_uuid).copied() {
+                Some((at, last)) if now.wrapping_sub(at) < 10 => {
+                    if damage <= last {
+                        return;
+                    }
+                    hits.insert(target_uuid, (at, damage));
+                    damage -= last;
+                }
+                _ => {
+                    hits.insert(target_uuid, (now, damage));
+                }
+            }
+            if hits.len() > 256 {
+                hits.retain(|_, (at, _)| now.wrapping_sub(*at) < 10);
+            }
+        }
+        if player {
+            if !self.client_loaded(target_uuid) {
+                return;
+            }
+            if self.push_control(
+                target_uuid,
+                Control::Hurt(damage, cause, Some(from), 0.0, 0),
+            ) && let Some(l) = self.live.lock().unwrap().get_mut(&target_uuid)
+            {
+                if let Some(who) = attacker {
+                    l.last_hurt_by = Some(who);
+                    l.last_hurt_by_at = now;
+                }
+            }
+            return;
+        }
+        let mob_hit = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let mut found = None;
+            for (&id, e) in mobs.iter_mut() {
+                if e.mob.uuid == target && e.mob.alive() {
+                    if let Some(dead) = crate::mobs::hurt(
+                        &mut e.mob,
+                        damage,
+                        crate::mobs::Source::at(from, attacker),
+                        0.4,
+                    ) {
+                        found = Some((id, e.mob.pos, dead, e.mob.health));
+                    }
+                    break;
+                }
+            }
+            found
+        };
+        if let Some((id, pos, dead, health)) = mob_hit {
+            self.hub
+                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+            self.hub.send_about(
+                id,
+                play::mob_data(self.ids.set_entity_data, id, health, None, None, None),
+            );
+            self.emit_vibration(
+                pos,
+                if dead {
+                    "minecraft:entity_die"
+                } else {
+                    "minecraft:entity_damage"
+                },
+            );
+            return;
+        }
+        let villager = self
+            .sim()
+            .villagers
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, v)| v.uuid == target_uuid && v.health > 0.0)
+            .map(|(&id, _)| id);
+        if let Some(id) = villager {
+            self.hurt_villager(id, damage, attacker.map(Uuid::from_u128));
+        }
+    }
+
     /// `ChargeAttack.dealDamageToTarget` + `dealKnockBack`:
     /// `hurtServer(mobAttack, attack_damage)` и `causeExtraKnockback` с
     /// направлением по yaw атакующего и `power` из `dealKnockBack`.
@@ -17882,6 +18482,10 @@ impl PlayPlan {
                 (m.pos[0].floor() as i32) >> 4,
                 (m.pos[2].floor() as i32) >> 4,
             );
+            // Кап считает только симуляцию. Дальние записи в карте сюда не входят.
+            if !simulated.contains(&chunk) {
+                continue;
+            }
             let ctx = mb::DespawnCtx {
                 passenger: e.vehicle.is_some(),
                 in_raid: raiders.contains(&m.uuid),
@@ -17890,7 +18494,6 @@ impl PlayPlan {
                 && !m.persistent
                 && !m.species.is_misc()
                 && !mb::requires_custom_persistence(m, ctx)
-                && simulated.contains(&chunk)
             {
                 counts[slot(m.species.category())] += 1;
             }

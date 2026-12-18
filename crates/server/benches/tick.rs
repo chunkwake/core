@@ -63,6 +63,10 @@ fn tick(c: &mut Criterion) {
         eprintln!("tick bench: нет данных в CHUNKWAKE_DATA, пропуск");
         return;
     };
+    if std::env::var_os("CHUNKWAKE_BENCH_GRASS").is_some() {
+        grass_ticks(c, &data);
+        return;
+    }
     let Some((plan, world)) = build(&data, "", "noise") else {
         return;
     };
@@ -209,6 +213,43 @@ fn tick(c: &mut Criterion) {
         let _ = std::fs::remove_dir_all(&world);
     }
     grid_group.finish();
+}
+
+fn grass_ticks(c: &mut Criterion, data: &Path) {
+    let Some((plan, world)) = build(data, "level-type=minecraft:flat\nlevel-seed=12345", "grass")
+    else {
+        return;
+    };
+    let coords: Vec<_> = (-4..=4)
+        .flat_map(|x| (-4..=4).map(move |z| (x, z)))
+        .collect();
+    assert!(chunkwake_net::play::bench::set_flag(
+        &plan,
+        "advance_weather",
+        false
+    ));
+    chunkwake_net::play::bench::force_loaded(&plan, &coords);
+    let grass = chunkwake_net::play::bench::state(&plan, "minecraft:grass_block").unwrap();
+    assert_eq!(
+        chunkwake_net::play::bench::read(&plan, [8, -61, 8], 1),
+        grass
+    );
+    plan.tick_once();
+    assert_eq!(plan.simulated_chunks(), 81);
+    assert_eq!(plan.load_snapshot().tick.total, 1);
+
+    let mut group = c.benchmark_group("tick_grass");
+    for (name, speed) in [("default", 3), ("stress", 4096)] {
+        assert!(chunkwake_net::play::bench::set_rule(
+            &plan,
+            "random_tick_speed",
+            speed
+        ));
+        group.bench_function(name, |b| b.iter(|| plan.tick_once()));
+    }
+    group.finish();
+    drop(plan);
+    let _ = std::fs::remove_dir_all(&world);
 }
 
 criterion_group!(benches, tick);

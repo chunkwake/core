@@ -29,7 +29,7 @@ runs:
           data="generated/$MC_VERSION"
         fi
         python3 -m unittest discover -s scripts -p 'test_vanilla_parity.py'
-        cargo build --locked -p chunkwake-net --example parity_observe
+        cargo build --locked -j 1 -p chunkwake-net --example parity_observe
         mkdir -p target/parity
         if [[ -f target/parity-history/last.json ]]; then
           cp target/parity-history/last.json target/parity/previous.json
@@ -96,6 +96,8 @@ runs:
         test '${{ steps.download.outcome }}' = success
         cmp target/parity/report.json "$RUNNER_TEMP/parity-replay/report.json"
         cmp target/parity/summary.md "$RUNNER_TEMP/parity-replay/summary.md"
+        cmp target/parity/scenarios/report.json "$RUNNER_TEMP/parity-replay/scenarios/report.json"
+        cmp target/parity/scenarios/index.html "$RUNNER_TEMP/parity-replay/scenarios/index.html"
         if [[ -n "$HISTORY_KEY" ]]; then
           cmp target/parity/previous.json "$RUNNER_TEMP/parity-replay/previous.json"
         fi

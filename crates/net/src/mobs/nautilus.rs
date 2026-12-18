@@ -640,6 +640,7 @@ mod tests {
             pos: [0.5, 64.0, 0.5],
             yaw: 0.0,
             pitch: 0.0,
+            kind: 0,
         }];
         s.tempters = &tempters;
         assert!(!tick(&mut m, &w, &mut s));

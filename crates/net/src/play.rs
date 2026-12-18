@@ -1106,6 +1106,25 @@ impl WorldView<'_> {
         Some(layer.get(i))
     }
 
+    /// Максимум небесного и блочного света с одним поиском столбца.
+    fn max_light_at(&self, [x, y, z]: [i32; 3]) -> u8 {
+        let ry = y - self.min_y;
+        if ry < 0 || ry as usize >= self.template.height() {
+            return 0;
+        }
+        let Some(column) = self.light_column(x, z) else {
+            return 0;
+        };
+        let section = ry as usize / 16;
+        let cell = (ry as usize % 16) * 256 + (z & 15) as usize * 16 + (x & 15) as usize;
+        let sky = if column.has_skylight {
+            column.sky_light.get(section).map_or(0, |l| l.get(cell))
+        } else {
+            0
+        };
+        sky.max(column.block_light.get(section).map_or(0, |l| l.get(cell)))
+    }
+
     /// ID биома в клетке (`Level.getBiome`): 4×4×4 ячейка секции.
     pub(crate) fn biome_at(&self, [x, y, z]: [i32; 3]) -> Option<u32> {
         let ry = y - self.min_y;
@@ -1150,6 +1169,43 @@ impl WorldView<'_> {
             ry as usize,
             lz,
         ))
+    }
+
+    /// Высота над верхним блоком, прошедшим проверку, или низ пустого столбца.
+    fn top_matching(&self, x: i32, z: i32, matches: impl Fn(u32) -> bool) -> i32 {
+        let column = self
+            .column(x >> 4, z >> 4)
+            .or_else(|| (self.flat && self.void_platform.is_none()).then_some(self.template));
+        if let Some(column) = column {
+            let xz = (z & 15) as usize * 16 + (x & 15) as usize;
+            for (sy, section) in column
+                .sections
+                .iter()
+                .take(self.template.sections.len())
+                .enumerate()
+                .rev()
+            {
+                let base_y = self.min_y + sy as i32 * 16;
+                if let Some(state) = section.uniform_state() {
+                    if matches(state) {
+                        return base_y + 16;
+                    }
+                } else if let Some(y) = (0..16).rev().find(|&y| matches(section.get(y * 256 + xz)))
+                {
+                    return base_y + y as i32 + 1;
+                }
+            }
+        } else if self.flat {
+            // Синтетическая платформа пустоты берётся из WorldView::block.
+            let max_y = self.min_y + self.template.height() as i32;
+            if let Some(y) = (self.min_y..max_y)
+                .rev()
+                .find(|&y| self.block([x, y, z]).is_some_and(&matches))
+            {
+                return y + 1;
+            }
+        }
+        self.min_y
     }
 
     /// Столбец по координатам чанка, если он загружен.
@@ -1492,6 +1548,8 @@ struct Online {
     entry: PlayerEntry,
     entity_id: i32,
     pos: [f64; 3],
+    /// Позиция на прошлом тике мобов: длина сдвига — `Player.getKnownSpeed`.
+    known_from: [f64; 3],
     yaw: f32,
     pitch: f32,
     /// Позиция, от которой считаются дельты (последняя разосланная, квантованная).
@@ -3014,6 +3072,9 @@ pub(crate) struct DimSim {
     entity_written: Mutex<FastSet<(i32, i32)>>,
     /// Новые заселённые чанки, ещё не записанные.
     entity_new: Mutex<FastSet<(i32, i32)>>,
+    /// Мобы снятых столбцов: NBT ждёт тот же проход, что `unsaved_entities`,
+    /// в `mobs` их уже нет. Чанк при повторном чтении забирает записи обратно.
+    parked_mobs: Mutex<FastMap<(i32, i32), Vec<Compound>>>,
     /// Кто смотрит сундук или бочку: крышка открыта, пока список не пуст.
     open_blocks: Mutex<FastMap<[i32; 3], Vec<Uuid>>>,
     /// Ревизия содержимого контейнера: открытые окна догоняют её тиком.
@@ -4005,6 +4066,20 @@ pub use unload::UnloadWrite;
 pub mod bench {
     use super::*;
 
+    /// Загружает столбцы для бенчмарка и включает их симуляцию.
+    pub fn force_loaded(plan: &PlayPlan, coords: &[(i32, i32)]) {
+        for &(x, z) in coords {
+            assert!(plan.load_chunk(x, z, true), "chunk {x},{z}");
+        }
+        plan.sim()
+            .forced
+            .lock()
+            .unwrap()
+            .extend(coords.iter().copied());
+        plan.refresh_simulated();
+        plan.mark_work();
+    }
+
     /// Живые мобы и предметы в мире: бенч проверяет, что мерит не пустоту.
     pub fn counts(plan: &PlayPlan) -> (usize, usize) {
         (
@@ -4100,6 +4175,13 @@ pub mod bench {
     pub fn set_rule(plan: &PlayPlan, name: &str, value: i64) -> bool {
         plan.vars
             .set_rule(name, commands::state::RuleValue::Int(value))
+            .is_some()
+    }
+
+    /// Булево правило для фиксированного сценария бенчмарка.
+    pub fn set_flag(plan: &PlayPlan, name: &str, value: bool) -> bool {
+        plan.vars
+            .set_rule(name, commands::state::RuleValue::Bool(value))
             .is_some()
     }
 
@@ -4392,6 +4474,7 @@ pub struct SurvivalData {
     pub damage_berry: i32,
     pub damage_freeze: i32,
     pub damage_magma: i32,
+    pub damage_campfire: i32,
     /// `minecraft:mob_attack`: удар моба по игроку.
     pub damage_mob: i32,
     pub arrow_entity_type: i32,
@@ -6877,6 +6960,7 @@ impl PlayPlan {
             },
             entity_id,
             pos,
+            known_from: pos,
             yaw: 0.0,
             pitch: 0.0,
             base: play::quantize(pos),
@@ -8880,12 +8964,15 @@ impl PlayPlan {
             Ok(columns) => self.install_region(columns),
             Err(e) => tracing::error!("region {key:?}: {e}"),
         }
-        // Сущности — один раз: после выгрузки столбцов мобы остались в памяти.
+        // Файл сущностей читается один раз. После выгрузки мобы лежат в
+        // `parked_mobs`: повторный заход в регион поднимает их оттуда.
         if !state.regions.lock().unwrap().contains(&key) {
             match source.load_entities_in(dim.key(), key.0, key.1) {
                 Ok(chunks) => self.load_mobs(chunks),
                 Err(e) => tracing::error!("entities {key:?}: {e}"),
             }
+        } else {
+            self.requeue_parked_region(key);
         }
         state.evicted.lock().unwrap().remove(&key);
         state.regions.lock().unwrap().insert(key);
@@ -10129,6 +10216,13 @@ impl PlayPlan {
         self.dim_state().simulated.lock().unwrap().clone()
     }
 
+    /// Моб внутри симуляции. Пустой набор — фильтр ещё не задан, как у тика
+    /// мобов: тогда видны все, иначе плиты и растяжки не смотрят дальних.
+    fn mob_is_simulated(&self, simulated: &FastSet<(i32, i32)>, pos: [f64; 3]) -> bool {
+        simulated.is_empty()
+            || simulated.contains(&((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4))
+    }
+
     /// Чанки с тикающими блоками: `simulated` плюс кольцо соседей.
     fn block_ticking_set(&self) -> Arc<FastSet<(i32, i32)>> {
         self.dim_state().block_ticking.lock().unwrap().clone()
@@ -10452,6 +10546,7 @@ impl PlayPlan {
             },
             entity_id: self.next_entity_id.fetch_add(1, Ordering::Relaxed),
             pos,
+            known_from: pos,
             yaw,
             pitch,
             base: play::quantize(pos),
@@ -11863,6 +11958,12 @@ impl PlayPlan {
         let mut target_hits: Vec<TargetHit> = Vec::new();
         // `onProjectileHit`: горшок, цветок хоруса, сталактит.
         let mut fragile: Vec<(i32, [i32; 3], Option<Uuid>)> = Vec::new();
+        // Горящая стрела у костра и ТНТ (`CampfireBlock`/`TntBlock.onProjectileHit`).
+        let mut fire_blocks: Vec<(i32, [i32; 3], Option<Uuid>)> = Vec::new();
+        // Горящие стрелы, попавшие в сущность: цель горит 5 секунд.
+        let mut burning_hits: Vec<i32> = Vec::new();
+        // Стрелы, у которых сменился флаг горения: клиенту обновляют метаданные.
+        let mut fire_flags: Vec<(i32, u8)> = Vec::new();
         // Рамки, с которых сняли предмет (`ItemFrame.hurtServer`).
         let mut frame_hits: Vec<i32> = Vec::new();
         let mut hurt = Vec::new();
@@ -11974,6 +12075,7 @@ impl PlayPlan {
                     let vel_before = a.vel;
                     // Стрела до шага: отменённое попадание вернёт её в полёт.
                     let before = *a;
+                    let was_on_fire = a.on_fire();
                     let mut undo_taken = false;
                     for hit in ar::step_frames(
                         a,
@@ -12125,6 +12227,11 @@ impl PlayPlan {
                                     continue;
                                 }
                                 landed.push(a.pos);
+                                if a.on_fire()
+                                    && let Some(cell) = cell
+                                {
+                                    fire_blocks.push((id, cell, a.owner));
+                                }
                                 target_hits.push(TargetHit {
                                     arrow: id,
                                     pos: a.pos,
@@ -12174,6 +12281,9 @@ impl PlayPlan {
                                     gone.push(id);
                                 } else {
                                     hurt.push((alive_ids[k], d, punch, vel, a.owner, a.pos, id));
+                                    if a.on_fire() {
+                                        burning_hits.push(id);
+                                    }
                                     if let Some(effect) = a.arrow_effect {
                                         arrow_effects.push((alive_ids[k].0, effect, id));
                                     }
@@ -12219,6 +12329,9 @@ impl PlayPlan {
                                     a.killed,
                                     a.killed_n,
                                 ));
+                                if a.on_fire() {
+                                    burning_hits.push(id);
+                                }
                                 if let Some(effect) = a.arrow_effect {
                                     mob_arrow_effects.push((mob_targets[k].3, effect, id));
                                 }
@@ -12231,6 +12344,45 @@ impl PlayPlan {
                                 gone.push(id);
                             }
                         }
+                    }
+                    // `BaseFireBlock.entityInside` / `Entity.lavaIgnite`: стрела
+                    // загорается, пролетая сквозь огонь (8 с) или лаву (15 с).
+                    // Шагов не больше 48: сорвавшаяся позиция не должна
+                    // просматривать полмира под замком чанков.
+                    if !a.stuck
+                        && !a.thrown
+                        && !a.firework
+                        && a.fire_ticks < 15 * 20
+                        && !water(w, a.pos.map(|c| c.floor() as i32))
+                    {
+                        let d = [
+                            a.pos[0] - before.pos[0],
+                            a.pos[1] - before.pos[1],
+                            a.pos[2] - before.pos[2],
+                        ];
+                        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                        if len > 1e-4 {
+                            let steps = ((len / 0.4).ceil() as usize).clamp(1, 48);
+                            for i in 0..=steps {
+                                let t = i as f64 / steps as f64;
+                                let cell = [
+                                    (before.pos[0] + d[0] * t).floor() as i32,
+                                    (before.pos[1] + d[1] * t).floor() as i32,
+                                    (before.pos[2] + d[2] * t).floor() as i32,
+                                ];
+                                if let Some(state) = w.block(cell) {
+                                    if self.is_kind(state, kinds::LAVA) {
+                                        a.fire_ticks = a.fire_ticks.max(15 * 20);
+                                        break;
+                                    } else if self.is_kind(state, kinds::FIRE) {
+                                        a.fire_ticks = a.fire_ticks.max(8 * 20);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if was_on_fire != a.on_fire() {
+                        fire_flags.push((id, u8::from(a.on_fire())));
                     }
                     if a.stuck {
                         if a.age >= ar::DESPAWN || a.pos[1] < self.min_y() as f64 - 64.0 {
@@ -12281,6 +12433,8 @@ impl PlayPlan {
                 special_blocks.retain(|s| !ids.contains(&s.3));
                 target_hits.retain(|t| !ids.contains(&t.arrow));
                 fragile.retain(|hit| !ids.contains(&hit.0));
+                fire_blocks.retain(|hit| !ids.contains(&hit.0));
+                burning_hits.retain(|h| !ids.contains(h));
                 let mut arrows = self.sim().arrows.lock().unwrap();
                 for (id, mut a) in vetoed {
                     a.pos = [
@@ -12310,6 +12464,27 @@ impl PlayPlan {
                 self.break_drops(cell);
                 self.set_block(cell, AIR);
             }
+        }
+        for (_, cell, owner) in fire_blocks {
+            let flammable = self.block(cell).is_some_and(|s| {
+                matches!(
+                    self.state_name(s),
+                    "minecraft:campfire" | "minecraft:soul_campfire" | "minecraft:tnt"
+                )
+            });
+            if flammable && self.projectile_owner_may_break(owner) {
+                self.ignite_at(cell, 0);
+            }
+        }
+        for (id, flags) in fire_flags {
+            self.hub.send_about(
+                id,
+                chunkwake_protocol::inventory::set_entity_flags(
+                    self.ids.set_entity_data,
+                    id,
+                    flags,
+                ),
+            );
         }
         for pos in landed {
             self.emit_vibration(pos, "minecraft:projectile_land");
@@ -12550,7 +12725,7 @@ impl PlayPlan {
                 self.refresh_mob(mob_id);
             }
         }
-        for ((uuid, entity), d, punch, vel, owner, pos, _) in hurt {
+        for ((uuid, entity), d, punch, vel, owner, pos, arrow_id) in hurt {
             // Стрела моба: урон `arrow` со стрелком-не-игроком растёт со сложностью.
             let shooter = owner.and_then(|o| {
                 let mobs = self.sim().mobs.lock().unwrap();
@@ -12569,6 +12744,9 @@ impl PlayPlan {
                 continue;
             }
             self.push_control(uuid, Control::Hurt(d, cause, Some(pos), 0.0, 0));
+            if burning_hits.contains(&arrow_id) {
+                self.push_control(uuid, Control::Ignite(ar::HIT_FIRE_TICKS));
+            }
             if punch > 0 {
                 let h = (vel[0] * vel[0] + vel[2] * vel[2]).sqrt();
                 if h > 1e-6 {
@@ -12652,6 +12830,11 @@ impl PlayPlan {
                     )
                 {
                     damaged.push(entry.mob.pos);
+                    // `AbstractArrow.onHitEntity`: огонь остаётся, только если урон прошёл.
+                    if burning_hits.contains(&arrow_id) && !entry.mob.species.info().fire_immune {
+                        entry.environment.burning =
+                            entry.environment.burning.max(ar::HIT_FIRE_TICKS);
+                    }
                     if let (Some(owner), Some(victim)) = (owner, victim) {
                         let damage_type = if trident.is_some() {
                             "minecraft:trident"
@@ -14518,6 +14701,7 @@ impl PlayPlan {
             self.state_name(state),
             "minecraft:campfire" | "minecraft:soul_campfire"
         ) && self.survival.placement.prop(state, "lit") == Some("false")
+            && self.survival.placement.prop(state, "waterlogged") != Some("true")
             && let Some(lit) = self.survival.placement.with_prop(state, "lit", "true")
         {
             self.set_block(pos, lit);
@@ -14951,23 +15135,7 @@ impl PlayPlan {
                     }
                     let x = cx * 16 + rand::Rng::gen_range(&mut rng, 0..16);
                     let z = cz * 16 + rand::Rng::gen_range(&mut rng, 0..16);
-                    let top_y = (min_y..max_y)
-                        .rev()
-                        .find(|&y| {
-                            w.block([x, y, z]).is_some_and(|state| {
-                                let name = self.state_name(state);
-                                chunkwake_world::has_flag(state, chunkwake_world::flags::SOLID)
-                                    || matches!(
-                                        name,
-                                        "minecraft:water"
-                                            | "minecraft:lava"
-                                            | "minecraft:bubble_column"
-                                    )
-                                    || self.survival.placement.prop(state, "waterlogged")
-                                        == Some("true")
-                            })
-                        })
-                        .map_or(min_y, |y| y + 1);
+                    let top_y = w.top_matching(x, z, |state| self.blocks_precipitation(state));
                     if top_y <= min_y || top_y > max_y {
                         continue;
                     }
@@ -15136,25 +15304,19 @@ impl PlayPlan {
         }
     }
 
-    /// Верх `MOTION_BLOCKING` для случайной молнии.
+    /// Состояние, которое образует поверхность для осадков и молнии.
+    fn blocks_precipitation(&self, state: u32) -> bool {
+        chunkwake_world::has_flag(state, chunkwake_world::flags::SOLID)
+            || matches!(
+                self.state_name(state),
+                "minecraft:water" | "minecraft:lava" | "minecraft:bubble_column"
+            )
+            || self.survival.placement.prop(state, "waterlogged") == Some("true")
+    }
+
+    /// Верх `MOTION_BLOCKING` для молнии и посадки дракона.
     fn motion_blocking_top(&self, x: i32, z: i32) -> Option<i32> {
-        self.with_world(|w| {
-            let max_y = w.min_y + w.template.height() as i32;
-            for y in (w.min_y..max_y).rev() {
-                if w.block([x, y, z]).is_some_and(|state| {
-                    let name = self.state_name(state);
-                    chunkwake_world::has_flag(state, chunkwake_world::flags::SOLID)
-                        || matches!(
-                            name,
-                            "minecraft:water" | "minecraft:lava" | "minecraft:bubble_column"
-                        )
-                        || self.survival.placement.prop(state, "waterlogged") == Some("true")
-                }) {
-                    return Some(y + 1);
-                }
-            }
-            Some(w.min_y)
-        })
+        Some(self.with_world(|w| w.top_matching(x, z, |state| self.blocks_precipitation(state))))
     }
 
     /// `SnowLayerBlock.canSurvive`: теги `cannot_support_snow_layer`
@@ -15428,12 +15590,7 @@ impl PlayPlan {
             }
             return;
         }
-        let light = self.with_world(|world| {
-            world
-                .sky_light_at(above)
-                .unwrap_or(0)
-                .max(world.block_light_at(above).unwrap_or(0))
-        });
+        let light = self.with_world(|world| world.max_light_at(above));
         if !matches!(name, "minecraft:nether_wart" | "minecraft:cocoa") && light < 9 {
             return;
         }
@@ -16043,11 +16200,7 @@ impl PlayPlan {
     fn tick_sapling(&self, pos: [i32; 3], state: u32, wood: &str) -> bool {
         let pl = &self.survival.placement;
         let above = [pos[0], pos[1] + 1, pos[2]];
-        let light = self.with_world(|w| {
-            w.sky_light_at(above)
-                .unwrap_or(0)
-                .max(w.block_light_at(above).unwrap_or(0))
-        });
+        let light = self.with_world(|w| w.max_light_at(above));
         if pl.prop(state, "hanging") == Some("true") {
             return self.advance_sapling(pos, state, wood);
         }
@@ -16309,40 +16462,36 @@ impl PlayPlan {
         }
         let dirt = self.survival.block_defaults.get("minecraft:dirt").copied();
         let decision = self.with_world(|w| {
-            let light_at = |p: [i32; 3]| {
-                w.sky_light_at(p)
-                    .unwrap_or(0)
-                    .max(w.block_light_at(p).unwrap_or(0))
-            };
             let suitable = |at: [i32; 3]| {
                 let above = [at[0], at[1] + 1, at[2]];
-                let Some(cover) = w.block(above) else {
-                    return false;
-                };
+                let cover = w.block(above)?;
                 if self.light.dampening(cover) >= 15
                     || cells.get(cover as usize).is_some_and(|c| c.full_fluid)
                 {
-                    return false;
+                    return None;
                 }
-                light_at(above) >= 4
+                let light = w.max_light_at(above);
+                (light >= 4).then_some((cover, light))
             };
-            if !suitable(pos) {
+            let Some((_, light)) = suitable(pos) else {
                 return Soil::Dirt;
-            }
-            if light_at(above) < 9 {
+            };
+            if light < 9 {
                 return Soil::Keep;
             }
+            use rand::Rng;
+            let mut rng = rand::thread_rng();
             let mut spread = [None; 4];
             for slot in &mut spread {
                 let target = [
-                    pos[0] + rand::random::<i32>().rem_euclid(3) - 1,
-                    pos[1] + rand::random::<i32>().rem_euclid(5) - 3,
-                    pos[2] + rand::random::<i32>().rem_euclid(3) - 1,
+                    pos[0] + rng.r#gen::<i32>().rem_euclid(3) - 1,
+                    pos[1] + rng.r#gen::<i32>().rem_euclid(5) - 3,
+                    pos[2] + rng.r#gen::<i32>().rem_euclid(3) - 1,
                 ];
-                if dirt.is_some() && w.block(target) == dirt && suitable(target) {
-                    let cover = w
-                        .block([target[0], target[1] + 1, target[2]])
-                        .unwrap_or(AIR);
+                if dirt.is_some()
+                    && w.block(target) == dirt
+                    && let Some((cover, _)) = suitable(target)
+                {
                     *slot = Some((target, cover));
                 }
             }
@@ -16458,11 +16607,7 @@ impl PlayPlan {
         if !self
             .block(above)
             .is_some_and(|s| self.state_name(s) == "minecraft:air")
-            || self.with_world(|w| {
-                w.sky_light_at(above)
-                    .unwrap_or(0)
-                    .max(w.block_light_at(above).unwrap_or(0))
-            }) < 9
+            || self.with_world(|w| w.max_light_at(above)) < 9
             || !rand::random::<u32>().is_multiple_of(3)
         {
             return;
@@ -16549,11 +16694,7 @@ impl PlayPlan {
                     | "minecraft:crimson_nylium"
                     | "minecraft:warped_nylium"
             );
-            let light = self.with_world(|w| {
-                w.sky_light_at(target)
-                    .unwrap_or(0)
-                    .max(w.block_light_at(target).unwrap_or(0))
-            });
+            let light = self.with_world(|w| w.max_light_at(target));
             if (fertile || light < 13) && self.survival.placement.sturdy(support, 1) {
                 self.set_block(target, state);
                 return;
@@ -17154,6 +17295,24 @@ impl PlayPlan {
         );
     }
 
+    /// Взрыв серного куба: огонь из архетипа, блоки — при `mob_griefing`.
+    /// Последний флаг — ломать ли блоки (`ExplosionInteraction.MOB`).
+    pub(super) fn explode_at(&self, center: [f64; 3], power: f32, fire: bool, break_blocks: bool) {
+        self.explode_full(
+            center,
+            power,
+            false,
+            fire,
+            None,
+            Some("minecraft:sulfur_cube"),
+            None,
+            break_blocks,
+            None,
+            None,
+            None,
+        );
+    }
+
     /// Взрыв моба (`ExplosionInteraction.MOB`): блоки рушатся только при
     /// `mob_griefing`, а дроп — с шансом `1 / мощность` (`mob_explosion_drop_decay`).
     pub(super) fn explode_mob(&self, center: [f64; 3], power: f32, species: &'static str) {
@@ -17572,6 +17731,13 @@ impl PlayPlan {
         arrow.firework = shot.rocket;
         arrow.firework_item = shot.rocket_stack;
         arrow.creative_only = shot.creative_only;
+        if !shot.rocket
+            && shot.weapon.is_some_and(|w| {
+                chunkwake_protocol::components::stack_level(w.extra, "minecraft:flame") > 0
+            })
+        {
+            arrow.fire_ticks = crate::arrows::FLAME_FIRE_TICKS;
+        }
         let ty = if shot.rocket {
             self.survival.firework_entity_type
         } else {
@@ -18498,9 +18664,10 @@ impl PlayPlan {
     /// Один тик мира. Отдельный метод, а не тело `spawn_tick`: его зовут и
     /// бенчмарки, и тесты, и по нему же видно, где стоит ранний выход простоя.
     ///
-    /// Профиль по фазам снимается, когда он включён (`/debug start` или
-    /// внешний приёмник). Каждый `lap` — это чтение часов, и на простое он
-    /// дороже самого тика, поэтому в выключенном состоянии фаз не меряем.
+    /// Фазы меряются `Instant` на рабочем тике всегда: медленный тик должен
+    /// назвать виновника без `/debug start`. Замок профиля при этом не берётся,
+    /// пока профиль выключен. Простой (пустые очереди) по-прежнему не меряем:
+    /// там чтение часов дороже самого тика.
     pub fn tick_once(&self) {
         use chunkwake_metrics::profile::*;
         // Счётчик тиков — один на сервер, как `ServerLevel.tick` у ванили:
@@ -18509,44 +18676,44 @@ impl PlayPlan {
         self.server_ticks
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let started = Instant::now();
-        if !self.profiling.load(Ordering::Relaxed) {
-            if self.idle() {
-                self.advance_time();
+        let profiling = self.profiling.load(Ordering::Relaxed);
+        // Простой: никого нет и все очереди пусты — тик сводится к времени.
+        if self.idle() {
+            self.advance_time();
+            if profiling {
+                let mut watch = Stopwatch::start();
+                // Вся работа такого тика — часы мира: подсистемы не запускались,
+                // и приписывать время им нельзя.
+                watch.lap(PH_TIME);
+                self.record_tick(started, Some(&watch));
+            } else {
                 // Простой не замеряется, но отметку интервала всё равно
                 // сдвигаем: иначе его длительность припишется первому
                 // рабочему тику и попадёт в `gap` — в `/tps`, `late` и worst gap.
                 self.ticks.lock().unwrap().last_interval_ms(started);
-                return;
             }
-            self.run_phases(None, started);
-            self.recompute_work();
-            self.record_tick(started, None);
             return;
         }
         let mut watch = Stopwatch::start();
-        // Простой: никого нет и все очереди пусты — тик сводится к времени.
-        if self.idle() {
-            self.advance_time();
-            // Вся работа такого тика — часы мира: подсистемы не запускались,
-            // и приписывать время им нельзя.
-            watch.lap(PH_TIME);
-            self.record_tick(started, Some(&watch));
-            return;
-        }
-        self.run_phases(Some(&mut watch), started);
+        let measured = self.run_phases(Some(&mut watch), started);
         // Работа кончилась? Следующий тик снова станет простым: пересчёт
         // здесь, потому что только здесь видны все очереди после фаз.
         self.recompute_work();
-        watch.lap(PH_TIME);
-        self.record_tick(started, Some(&watch));
+        if measured {
+            watch.lap(PH_TIME);
+        }
+        self.record_tick(started, measured.then_some(&watch));
     }
 
-    /// Все подсистемы за тик; с профилем — с отметкой времени после каждой.
+    /// Все подсистемы за тик, с отметкой времени после каждой.
+    ///
+    /// `false` — фазы не сняты (несколько измерений параллельно: одни часы
+    /// нельзя делить между потоками).
     fn run_phases(
         &self,
         mut watch: Option<&mut chunkwake_metrics::profile::Stopwatch>,
         tick_started: std::time::Instant,
-    ) {
+    ) -> bool {
         use chunkwake_metrics::profile::*;
         let lap = |phase: usize, watch: &mut Option<&mut chunkwake_metrics::profile::Stopwatch>| {
             if let Some(w) = watch.as_deref_mut() {
@@ -18560,6 +18727,7 @@ impl PlayPlan {
         // (docs/lock-order.md), поэтому измерения можно тикать одновременно.
         let dims = self.ticking_dims();
         let parallel = parallel_dims() && dims.len() > 1;
+        let measured = watch.is_some() && !parallel;
         if parallel {
             watch = None;
             std::thread::scope(|scope| {
@@ -18593,6 +18761,7 @@ impl PlayPlan {
         lap(PH_PLUGINS, &mut watch);
         self.advance_time();
         self.tick_sleep();
+        measured
     }
 
     /// Миры, которые тикают: оверворлд всегда (как и раньше — по нему
@@ -18698,6 +18867,51 @@ impl PlayPlan {
         }
     }
 
+    /// Медленный тик: фазы и размеры карт, без замка профиля.
+    ///
+    /// Порог тот же, что раньше у `slow tick` — дольше пяти обычных тиков.
+    /// В строке только фазы от 1 мс, по убыванию: по ней видно, мобы это,
+    /// жидкости или редстоун.
+    fn log_slow_tick(&self, work_ms: f64, watch: Option<&chunkwake_metrics::profile::Stopwatch>) {
+        let (mobs, sim, fluids, arrows) = self.tick_pressure();
+        let phases = watch
+            .map(|w| {
+                use chunkwake_metrics::profile::{PHASE_COUNT, PHASES};
+                let marks = w.marks();
+                let mut idx: Vec<usize> = (0..PHASE_COUNT).filter(|&i| marks[i] >= 1.0).collect();
+                if idx.is_empty()
+                    && let Some(i) = (0..PHASE_COUNT).max_by(|&a, &b| marks[a].total_cmp(&marks[b]))
+                    && marks[i] > 0.0
+                {
+                    idx.push(i);
+                }
+                idx.sort_by(|&a, &b| marks[b].total_cmp(&marks[a]));
+                idx.into_iter()
+                    .map(|i| format!("{}={:.0}", PHASES[i], marks[i]))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        tracing::debug!(
+            "slow tick: {work_ms:.0} ms mobs={mobs} sim={sim} fluids={fluids} arrows={arrows} {phases}"
+        );
+    }
+
+    /// Живые мобы, чанки симуляции, очередь жидкостей и стрелы по всем мирам.
+    fn tick_pressure(&self) -> (usize, usize, usize, usize) {
+        let mut mobs = 0usize;
+        let mut sim = 0usize;
+        let mut fluids = 0usize;
+        let mut arrows = 0usize;
+        for state in self.dims.values() {
+            mobs += state.sim.mobs.lock().unwrap().len();
+            sim += state.simulated.lock().unwrap().len();
+            fluids += state.sim.fluid_ticks.lock().unwrap().len();
+            arrows += state.sim.arrows.lock().unwrap().len();
+        }
+        (mobs, sim, fluids, arrows)
+    }
+
     /// Замер тика: MSPT, интервал, профиль `/debug` и профиль по фазам.
     ///
     /// Интервал считается между **началами** тиков: `started` — это момент
@@ -18711,9 +18925,15 @@ impl PlayPlan {
         ticks.record(work, gap);
         let tick = ticks.total();
         drop(ticks);
-        let Some(watch) = watch else { return };
+        if work > (TICK * 5).as_secs_f64() * 1000.0 {
+            self.log_slow_tick(work, watch);
+        }
         // Профиль включают командой `/debug start`: без него замок не берётся
         // вовсе (на пустом сервере это половина цены тика).
+        if !self.profiling.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(watch) = watch else { return };
         if let Some(profile) = self.debug_profile.lock().unwrap().as_mut() {
             profile.write(tick, work);
         }
@@ -18821,12 +19041,7 @@ impl PlayPlan {
                 if frozen && !step {
                     continue;
                 }
-                let t = Instant::now();
                 plan.tick_once();
-                // Тик дольше пяти обычных: мир замирает, и игроку это видно.
-                if t.elapsed() > TICK * 5 {
-                    tracing::debug!("slow tick: {:?}", t.elapsed());
-                }
             }
         })
     }
@@ -19947,6 +20162,7 @@ impl PlayPlan {
                             (pulse.berries && moved, 1.0, Cause::Berry),
                             (pulse.magma && fire_damage && !sneaking && !state.inv.slots[8].is_some_and(|s|
                                 chunkwake_protocol::components::stack_level(s.extra, "minecraft:frost_walker") > 0), 1.0, Cause::Magma),
+                            (pulse.campfire > 0.0 && fire_damage, pulse.campfire, Cause::Campfire),
                         ];
                         for (hit, amount, cause) in hits {
                             if hit && !state.vitals.dead {
@@ -23822,6 +24038,31 @@ impl PlayPlan {
                             conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence)).await?;
                             continue;
                         }
+                        // `CampfireBlock.useItemOn`: `#douses_campfires` гасит горящий
+                        // костёр раньше `useOn` предмета; шифт с предметом блок пропускает.
+                        if let Some(i) = hand_slot.filter(|_| !state.vitals.dead && login.spawn.game_mode != 3)
+                            && !(sneaking && (state.inv.held().is_some() || state.inv.slots[survival::OFFHAND].is_some()))
+                            && let Some(mut held) = state.inv.slots[i]
+                            && self.survival.item_tags.get("minecraft:douses_campfires")
+                                .is_some_and(|t| t.contains(self.item_name(held.item)))
+                            && !self.spawn_blocked(uuid, u.pos)
+                            && self.player_at(uuid).is_some_and(|(feet, _, _)| block_reach(eye_of(feet), u.pos, self.block_interaction_range(uuid) + 1.0))
+                            && self.douse_campfire(Some(uuid), u.pos, false)
+                        {
+                            if login.spawn.game_mode != 1 {
+                                if self.wear_one(&mut held) {
+                                    self.award_stat(uuid, "minecraft:broken", self.item_name(held.item), 1);
+                                    state.inv.slots[i] = None;
+                                    self.break_in_hand(me.entity_id, u.hand != 0);
+                                } else {
+                                    state.inv.slots[i] = Some(held);
+                                }
+                                self.send_slots(conn, &mut state.inv, &[i]).await?;
+                            }
+                            self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut swing);
+                            conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence)).await?;
+                            continue;
+                        }
                         // `BlockTransformer.transformBlock` (топор, мотыга, лопата) и
                         // `HoneycombItem.useOn`: стадия предмета — после действий
                         // самого блока (дверь, сундук открываются раньше). Наблюдатель
@@ -23986,6 +24227,10 @@ impl PlayPlan {
                                 && let Some(w) = pl.with_prop(place, "waterlogged", "true")
                             {
                                 place = w;
+                                // `CampfireBlock.getStateForPlacement`: `lit = !waterlogged`.
+                                if matches!(self.state_name(place), "minecraft:campfire" | "minecraft:soul_campfire") {
+                                    place = pl.with_prop(place, "lit", "false").unwrap_or(place);
+                                }
                             }
                             let free = merged.is_some() || here == AIR || liquid;
                             let reach = self.block_interaction_range(uuid) + 1.0;
@@ -24936,6 +25181,13 @@ impl PlayPlan {
             && self.survival.placement.prop(state, "age") == Some("0")
         {
             kind &= !crate::environment::BERRIES;
+        }
+        if self.survival.placement.prop(state, "lit") == Some("true") {
+            match name {
+                "minecraft:campfire" => kind |= crate::environment::CAMPFIRE,
+                "minecraft:soul_campfire" => kind |= crate::environment::SOUL_CAMPFIRE,
+                _ => {}
+            }
         }
         kind
     }
@@ -28004,16 +28256,18 @@ impl PlayPlan {
         // Быстрый выход: никто не двигается — нечего обходить.
         // `hub.players` отпускаем до `live`: порядок `hub.players` -> `live`
         // нарушил бы канонический (`live` раньше), дав deadlock в параллели.
+        let simulated = self.simulated_set();
         let collecting: Vec<(Uuid, [f64; 3])> = {
             let players = self.hub.players.lock().unwrap();
+            let mobs_here = self
+                .sim()
+                .mobs
+                .lock()
+                .unwrap()
+                .values()
+                .any(|e| e.mob.alive() && self.mob_is_simulated(&simulated, e.mob.pos));
             if players.values().all(|p| !p.collects)
-                && self
-                    .sim()
-                    .mobs
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .all(|e| !e.mob.alive())
+                && !mobs_here
                 && self.sim().dropped.lock().unwrap().is_empty()
             {
                 return;
@@ -28044,7 +28298,7 @@ impl PlayPlan {
                 .lock()
                 .unwrap()
                 .values()
-                .filter(|e| e.mob.alive())
+                .filter(|e| e.mob.alive() && self.mob_is_simulated(&simulated, e.mob.pos))
                 .map(|e| {
                     [
                         e.mob.pos[0].floor() as i32,
@@ -28123,22 +28377,22 @@ impl PlayPlan {
         // Некого проверять — плит касаться не нужно. Раньше здесь каждый тик
         // собирались пустые списки, брался замок и `plates` заменялся пустым
         // словарём, то есть простой сервер платил за полный обход.
-        if self
-            .hub
-            .players
-            .lock()
-            .unwrap()
-            .values()
-            .all(|p| !p.collects)
-            && self
+        let simulated = self.simulated_set();
+        // `hub.players` раньше `sim.mobs`, как и в растяжках.
+        let idle = {
+            let players = self.hub.players.lock().unwrap();
+            let mobs_here = self
                 .sim()
                 .mobs
                 .lock()
                 .unwrap()
                 .values()
-                .all(|e| !e.mob.alive())
-            && self.sim().dropped.lock().unwrap().is_empty()
-        {
+                .any(|e| e.mob.alive() && self.mob_is_simulated(&simulated, e.mob.pos));
+            players.values().all(|p| !p.collects)
+                && !mobs_here
+                && self.sim().dropped.lock().unwrap().is_empty()
+        };
+        if idle {
             if !self.sim().plates.lock().unwrap().is_empty() {
                 self.sim().plates.lock().unwrap().clear();
             }
@@ -28167,7 +28421,7 @@ impl PlayPlan {
                 .lock()
                 .unwrap()
                 .values()
-                .filter(|e| e.mob.alive())
+                .filter(|e| e.mob.alive() && self.mob_is_simulated(&simulated, e.mob.pos))
                 .map(|e| {
                     let p = e.mob.pos;
                     [
@@ -28677,6 +28931,48 @@ impl PlayPlan {
 
     /// `setBlock(pos, state, 11)` превращённого блока. Медный сундук меняет
     /// обе половины разом, сохраняя связь и инвентари.
+    /// `CampfireBlock.douse`: гасит горящий костёр. Лопата (`useItemOn`)
+    /// шлёт событие 1009 всем; вода (`placeLiquid`) играет
+    /// `block.fire.extinguish` и заводняет костёр.
+    fn douse_campfire(&self, source: Option<Uuid>, pos: [i32; 3], water: bool) -> bool {
+        let Some(state) = self.block(pos) else {
+            return false;
+        };
+        let pl = &self.survival.placement;
+        if !matches!(
+            self.state_name(state),
+            "minecraft:campfire" | "minecraft:soul_campfire"
+        ) || pl.prop(state, "lit") != Some("true")
+            || (water && pl.prop(state, "waterlogged") == Some("true"))
+        {
+            return false;
+        }
+        let Some(mut next) = pl.with_prop(state, "lit", "false") else {
+            return false;
+        };
+        if water {
+            next = pl.with_prop(next, "waterlogged", "true").unwrap_or(next);
+            self.block_sound(None, "minecraft:block.fire.extinguish", pos, 1.0, 1.0);
+        } else {
+            self.hub.send(
+                None,
+                play::level_event(self.ids.level_event, 1009, pos, 0, false),
+            );
+        }
+        let center = [
+            pos[0] as f64 + 0.5,
+            pos[1] as f64 + 0.5,
+            pos[2] as f64 + 0.5,
+        ];
+        match source {
+            Some(uuid) => self.emit_vibration_from(center, "minecraft:block_change", uuid),
+            None => self.emit_vibration(center, "minecraft:block_change"),
+        }
+        self.set_block(pos, next);
+        self.redstone_update(&crate::redstone::around(pos));
+        true
+    }
+
     fn put_transformed(&self, pos: [i32; 3], old_name: &str, next: u32) {
         if is_copper_chest(old_name)
             && let Some(c) = self.survival.chests.get(&next).copied()
@@ -30860,6 +31156,9 @@ impl PlayPlan {
     fn pour(&self, p: [i32; 3], kind: crate::fluids::Kind) {
         let Some(s) = self.block(p) else { return };
         let pl = &self.survival.placement;
+        if kind == crate::fluids::Kind::Water && self.douse_campfire(None, p, true) {
+            return;
+        }
         if kind == crate::fluids::Kind::Water
             && let Some(w) = pl
                 .prop(s, "waterlogged")
@@ -32086,6 +32385,26 @@ impl PlayPlan {
                 changed.push(p);
             }
         }
+        // `CampfireBlock.updateShape`/`getStateForPlacement`: сигнальный
+        // дым — над стогом сена.
+        for p in [pos, at(pos, 1)] {
+            let Some(s) = self.block(p) else { continue };
+            if !matches!(
+                self.state_name(s),
+                "minecraft:campfire" | "minecraft:soul_campfire"
+            ) {
+                continue;
+            }
+            let hay = self
+                .block(at(p, 0))
+                .is_some_and(|b| self.state_name(b) == "minecraft:hay_block");
+            if let Some(new) = pl.with_prop(s, "signal_fire", if hay { "true" } else { "false" })
+                && new != s
+            {
+                self.set_block(p, new);
+                changed.push(p);
+            }
+        }
         changed
     }
 
@@ -32320,8 +32639,9 @@ impl PlayPlan {
         if player {
             return true;
         }
+        let simulated = self.simulated_set();
         let mob = self.sim().mobs.lock().unwrap().values().any(|e| {
-            if !e.mob.alive() {
+            if !e.mob.alive() || !self.mob_is_simulated(&simulated, e.mob.pos) {
                 return false;
             }
             let (w, h) = e.mob.size();
@@ -35777,6 +36097,10 @@ impl PlayPlan {
         if !self.client_loaded(me.entry.uuid) {
             return Ok(());
         }
+        // `LivingEntity.hurtServer`: огонь не ранит с Огнестойкостью.
+        if cause.is_fire() && self.effect_amp(v, "minecraft:fire_resistance").is_some() {
+            return Ok(());
+        }
         self.wake_player(me.entry.uuid);
         let mut amount = amount.max(0.0);
         // `LivingEntity.hurt`: щит блокирует часть урона до брони и эффектов.
@@ -35914,6 +36238,7 @@ impl PlayPlan {
             Cause::Berry => Some(self.survival.damage_berry),
             Cause::Freeze => Some(self.survival.damage_freeze),
             Cause::Magma => Some(self.survival.damage_magma),
+            Cause::Campfire => Some(self.survival.damage_campfire),
             // `minecraft:outside_border` — сетевой ID из реестра.
             Cause::OutsideBorder => Some(self.survival.damage_void),
             Cause::Mob(_) => Some(self.survival.damage_mob),
@@ -37013,7 +37338,11 @@ mod tests {
     #[test]
     fn flat_world_light_falls_back_to_template() {
         let template = chunkwake_world::ChunkColumn::flat(&[(1, 4)], 24, 0, 15, 6, true);
-        let columns = FastMap::default();
+        let mut no_sky = template.clone();
+        no_sky.has_skylight = false;
+        no_sky.block_light[0] = chunkwake_world::light::LightLayer::Uniform(11);
+        let mut columns = FastMap::default();
+        columns.insert((1, -1), (no_sky, 0));
         let view = |flat| super::WorldView {
             columns: &columns,
             template: &template,
@@ -37025,6 +37354,45 @@ mod tests {
         assert_eq!(view(true).block_light_at([5, -60, 5]), Some(0));
         // У шумового мира незагруженный столбец — темнота, как раньше.
         assert_eq!(view(false).sky_light_at([5, -60, 5]), Some(0));
+        for flat in [false, true] {
+            let view = view(flat);
+            for pos in [[5, -60, 5], [16, -60, -1], [16, -65, -1], [16, 320, -1]] {
+                let expected = view
+                    .sky_light_at(pos)
+                    .unwrap_or(0)
+                    .max(view.block_light_at(pos).unwrap_or(0));
+                assert_eq!(view.max_light_at(pos), expected, "{pos:?}, flat={flat}");
+            }
+        }
+    }
+
+    #[test]
+    fn precipitation_surface_matches_block_scan() {
+        let template = chunkwake_world::ChunkColumn::flat(&[(1, 4)], 24, 0, 15, 6, true);
+        let mut loaded = template.clone();
+        loaded.sections[1] = chunkwake_world::Section::filled(7, 0);
+        loaded.set_block(15, 35, 15, 9);
+        let mut columns = FastMap::default();
+        columns.insert((-1, -1), (loaded, 0));
+        for (flat, void_platform) in [(false, None), (true, None), (true, Some((4, 5)))] {
+            let view = super::WorldView {
+                columns: &columns,
+                template: &template,
+                min_y: -64,
+                flat,
+                void_platform,
+            };
+            for (x, z) in [(-1, -1), (-2, -1), (8, 8), (9, 8)] {
+                for state in [0, 1, 4, 5, 7, 9, 99] {
+                    let upper = view.min_y + template.height() as i32;
+                    let expected = (view.min_y..upper)
+                        .rev()
+                        .find(|&y| view.block([x, y, z]) == Some(state))
+                        .map_or(view.min_y, |y| y + 1);
+                    assert_eq!(view.top_matching(x, z, |s| s == state), expected);
+                }
+            }
+        }
     }
 
     #[test]

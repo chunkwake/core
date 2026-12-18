@@ -9,10 +9,58 @@ from unittest.mock import patch
 import vanilla_parity as parity
 import vanilla_live
 import parity_regions
+import parity_suite
 import verify_parity_report
 
 
 class ParityTest(unittest.TestCase):
+    def test_scenario_focus_validates_shared_output(self):
+        prefix = 'attributes/minecraft:bee/'
+        expected = {prefix + field: 1. for field in parity_suite.FIELDS}
+        stimuli = dict.fromkeys(expected, 'attributes')
+        output = 'attributes/minecraft:bee 0.7,1,1,1,1\nspecies minecraft:bee\n'
+        with patch.object(parity_suite, 'generate', return_value=(expected, stimuli)), \
+                patch.object(parity_suite.subprocess, 'check_output', return_value=output) as probe:
+            checks, _ = parity_suite.observe(None, Path('unused'), [], prefix + 'width')
+            self.assertEqual(checks, {prefix + 'width': [1., .7]})
+            self.assertEqual(probe.call_args.kwargs['input'], 'attributes\n')
+            probe.return_value = output.replace('0.7,1,', '0.7,nan,')
+            with self.assertRaisesRegex(ValueError, 'invalid attribute'):
+                parity_suite.observe(None, Path('unused'), [], prefix + 'width')
+            with self.assertRaisesRegex(ValueError, 'no matching'):
+                parity_suite.observe(None, Path('unused'), [], 'attributes/minecraft:be')
+
+    def test_motion_boundary_and_return(self):
+        key = 'motion/down/40'
+        base = parity.load(parity.BASE)
+        vanilla, actual = base['known'][key]
+        checks = {key: [vanilla, actual]}
+        self.assertEqual(parity.classify(checks, base)[key], 'known')
+        corrected = dict(actual, y=vanilla['y'] + 9e-6)
+        self.assertEqual(parity.classify({key: [vanilla, corrected]}, base)[key], 'resolved')
+        self.assertFalse(parity_suite.equal(key, vanilla, dict(corrected, expired=True)))
+        self.assertEqual(parity.classify(checks, base, {key: 'fixed'})[key], 'returned')
+        self.assertEqual(parity.classify(checks, base, {}, [key])[key], 'regression')
+
+    def test_scenario_artifact_and_coverage(self):
+        checks = {'cook/test/10': ['a', 'b'], 'cook/test/2': ['a', 'b'], 'fluid/0': ['a', 'a']}
+        statuses = dict.fromkeys(checks, 'new')
+        report = dict(observations=checks, status=statuses, coverage=dict(previous=1, added=['cook/test/10', 'fluid/0']))
+        suite = parity_suite.summarize(checks, statuses, dict.fromkeys(checks, 'cook <test>'), ['cook/test/2'])
+        self.assertEqual(suite['first_sampled_divergence'], {'cook/test': 2})
+        self.assertEqual(suite['added'], ['cook/test/10'])
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            parity_suite.write_report(directory / 'scenarios', suite)
+            verify_parity_report.verify_scenarios(directory, report, {'cook': 2})
+            with self.assertRaisesRegex(ValueError, 'incomplete scenario coverage'):
+                verify_parity_report.verify_scenarios(directory, report, {'cook': 3})
+            page = directory / 'scenarios/index.html'
+            self.assertIn('cook &lt;test&gt;', page.read_text(encoding='utf8'))
+            page.write_text('stale')
+            with self.assertRaisesRegex(ValueError, 'dashboard'):
+                verify_parity_report.verify_scenarios(directory, report, {'cook': 2})
+
     def test_capture_replays_server_batches(self):
         directory = Path(__file__).resolve().parents[1] / 'benchmarks'
         recording = parity.load(directory / 'vanilla-live-26.3.json')

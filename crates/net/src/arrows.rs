@@ -126,6 +126,8 @@ pub struct Arrow {
     pub move_axis: u8,
     /// `tipped_arrow` моба: эффект при попадании `(id, amplifier, тики)`.
     pub arrow_effect: Option<(i32, i32, i32)>,
+    /// `Entity.remainingFireTicks`: горящая стрела поджигает цель, костёр и ТНТ.
+    pub fire_ticks: u32,
 }
 
 impl Arrow {
@@ -207,9 +209,20 @@ impl Arrow {
             arrow_effect: None,
             owner_block: None,
             has_been_shot: false,
+            fire_ticks: 0,
         }
     }
+
+    pub fn on_fire(&self) -> bool {
+        self.fire_ticks > 0
+    }
 }
+
+/// `EnchantmentEffectComponents.PROJECTILE_SPAWNED` у Пламени: `ignite`
+/// на 100 секунд.
+pub const FLAME_FIRE_TICKS: u32 = 100 * 20;
+/// `AbstractArrow.onHitEntity`: `igniteForSeconds(5)`.
+pub const HIT_FIRE_TICKS: u32 = 5 * 20;
 
 /// Гравитация и сопротивление воды брошенного (`ThrowableItemProjectile`).
 pub const THROWN_GRAVITY: f64 = 0.03;
@@ -417,6 +430,11 @@ pub fn step_frames(
     water: impl Fn([i32; 3]) -> bool,
     border: impl Fn([f64; 3], [f64; 3]) -> [f64; 3],
 ) -> Vec<Hit> {
+    // `Entity.baseTick`: огонь тает по тику, вода его гасит.
+    a.fire_ticks = a.fire_ticks.saturating_sub(1);
+    if a.fire_ticks > 0 && water(a.pos.map(|c| c.floor() as i32)) {
+        a.fire_ticks = 0;
+    }
     if a.stuck {
         a.age += 1;
         if a.trident && a.age > 4 {
@@ -698,6 +716,36 @@ pub fn in_cell(feet: [f64; 3], cell: [i32; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flame_arrow_burns_down_and_water_puts_it_out() {
+        let mut dry = Arrow::flight([0.0, 64.0, 0.0], [0.5, 0.0, 0.0], false);
+        dry.fire_ticks = FLAME_FIRE_TICKS;
+        step(
+            &mut dry,
+            &[],
+            &[],
+            |_, _| true,
+            |_| false,
+            |_| false,
+            |_, to| to,
+        );
+        assert_eq!(dry.fire_ticks, FLAME_FIRE_TICKS - 1);
+        assert!(dry.on_fire());
+
+        let mut wet = Arrow::flight([0.0, 64.0, 0.0], [0.5, 0.0, 0.0], false);
+        wet.fire_ticks = FLAME_FIRE_TICKS;
+        step(
+            &mut wet,
+            &[],
+            &[],
+            |_, _| true,
+            |_| false,
+            |_| true,
+            |_, to| to,
+        );
+        assert!(!wet.on_fire());
+    }
 
     #[test]
     fn llama_spit_hits_for_one_and_dies_in_water() {

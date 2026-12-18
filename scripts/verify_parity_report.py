@@ -6,6 +6,7 @@ from pathlib import Path
 
 from vanilla_parity import BASE, VERSION, capture_metadata, classify, compare_live, load, mob_cases, overview
 from vanilla_live import observations_from_log
+import parity_suite
 
 
 def load_capture(directory):
@@ -67,6 +68,18 @@ def verify_history(report, history, baseline, capture):
         raise ValueError('NBT statuses differ from history replay')
 
 
+def verify_scenarios(directory, report, required):
+    suite = load(directory / 'scenarios/report.json')
+    previous = report['observations'].keys() - set(report['coverage'].get('added', [])) \
+        if report['coverage']['previous'] is not None else ()
+    expected = parity_suite.summarize(report['observations'], report['status'], suite['stimuli'], previous)
+    parity_suite.validate_coverage(expected, required)
+    if suite != expected:
+        raise ValueError('scenario report differs from static observations')
+    if (directory / 'scenarios/index.html').read_text(encoding='utf8') != parity_suite.dashboard(suite):
+        raise ValueError('scenario dashboard differs from report')
+
+
 def verify(directory, sha):
     report = load(directory / 'report.json')
     if not sha or report.get('commit') != sha or report.get('version') != VERSION:
@@ -84,6 +97,8 @@ def verify(directory, sha):
     if coverage['observed'] != len(statuses) or coverage.get('lost'):
         raise ValueError('incomplete coverage')
     verify_statuses(report, classify(report['observations'], baseline))
+    if 'required_suite' in baseline:
+        verify_scenarios(directory, report, baseline['required_suite'])
     inputs = []
     for key, oracle in mob_cases(inputs).items():
         if report['observations'][key][0] != oracle:

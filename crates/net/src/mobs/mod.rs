@@ -11,6 +11,7 @@ pub mod cube;
 pub mod goals;
 mod nautilus;
 pub mod path;
+pub mod sulfur;
 
 use goals::{CellInfo, Kin, LookControl, Out, Selector};
 use path::{MoveControl, Navigation};
@@ -1351,6 +1352,7 @@ pub enum Species {
     TraderLlama,
     Nautilus,
     ZombieNautilus,
+    SulfurCube,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -1425,7 +1427,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 87] = [
+const BUILTIN: [SpeciesInfo; 88] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -2726,6 +2728,20 @@ const BUILTIN: [SpeciesInfo; 87] = [
             "minecraft:entities/zombie_nautilus",
         )
     },
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.49, 0.49),
+        eye_height: 0.175,
+        max_health: 8.0,
+        speed: 0.4,
+        volume: 0.4,
+        ambient: false,
+        ..base(
+            "minecraft:sulfur_cube",
+            "minecraft:entity.sulfur_cube",
+            "minecraft:entities/sulfur_cube",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -2766,7 +2782,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 87] = [
+    pub const ALL: [Species; 88] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -2854,6 +2870,7 @@ impl Species {
         Species::TraderLlama,
         Species::Nautilus,
         Species::ZombieNautilus,
+        Species::SulfurCube,
     ];
 
     pub fn is_nautilus(self) -> bool {
@@ -2914,9 +2931,23 @@ impl Species {
         )
     }
 
-    /// `AbstractCubeMob`: слизь и магмовый куб.
+    /// `AbstractCubeMob`: слизь, магмовый куб и серный куб.
     pub fn is_cube(self) -> bool {
-        matches!(self, Species::Slime | Species::MagmaCube)
+        matches!(
+            self,
+            Species::Slime | Species::MagmaCube | Species::SulfurCube
+        )
+    }
+
+    /// `AbstractCubeMob.getDefaultDimensions` с `cube_size`: у серного куба
+    /// взрослый размер задаётся `Size = 2`, остальные (слизь, магма) — 1.
+    pub fn spawn_size(self) -> (f64, f64) {
+        let (w, h) = self.size();
+        if self == Species::SulfurCube {
+            (w * 2.0, h * 2.0)
+        } else {
+            (w, h)
+        }
     }
 
     /// Животное: растёт, любит, плодится (`Animal`). Детёныш зомби не растёт.
@@ -2935,6 +2966,7 @@ impl Species {
         matches!(
             self,
             Species::Cow
+                | Species::SulfurCube
                 | Species::Nautilus
                 | Species::ZombieNautilus
                 | Species::Pig
@@ -3172,7 +3204,7 @@ impl Species {
             Species::Fox => matches!(item, "sweet_berries" | "glow_berries"),
             Species::Goat => item == "wheat",
             Species::Panda => item == "bamboo",
-            Species::Frog => item == "slime_ball",
+            Species::Frog | Species::SulfurCube => item == "slime_ball",
             Species::Sniffer => item == "torchflower_seeds",
             Species::Strider => item == "warped_fungus",
             Species::Turtle => item == "seagrass",
@@ -3936,6 +3968,8 @@ pub struct Mob {
     /// Слизень: размер (`AbstractCubeMob.ID_SIZE`, 1..127), прошлое
     /// касание земли (`wasOnGround`) и `CubeMobMoveControl`.
     pub cube_size: i32,
+    /// Серный куб: состояние архетипа, фитиль и таймеры.
+    pub sulfur: sulfur::State,
     pub was_on_ground: bool,
     pub cube: cube::CubeMove,
 }
@@ -3983,7 +4017,9 @@ impl Mob {
             0
         };
         let llama_variant = if llama { roll(4) as u8 } else { 0 };
-        let health = if equine {
+        let health = if species == Species::SulfurCube {
+            8.0
+        } else if equine {
             horse_health
         } else {
             species.max_health()
@@ -4336,7 +4372,8 @@ impl Mob {
             powered: false,
             ignited: false,
             using_item: None,
-            cube_size: 1,
+            cube_size: if species == Species::SulfurCube { 2 } else { 1 },
+            sulfur: sulfur::State::default(),
             was_on_ground: false,
             cube: cube::CubeMove::default(),
         }
@@ -4692,9 +4729,12 @@ impl Mob {
         }
     }
 
-    /// Атрибут `max_health`: у слизня — квадрат размера (`setSize`).
+    /// Атрибут `max_health`: у слизня — квадрат размера (`setSize`), у
+    /// серного куба — `4 × размер`.
     pub fn max_health(&self) -> f32 {
-        if self.species.is_cube() {
+        if self.species == Species::SulfurCube {
+            (4 * self.cube_size) as f32
+        } else if self.species.is_cube() {
             (self.cube_size * self.cube_size) as f32
         } else if matches!(
             self.species,
@@ -4714,9 +4754,12 @@ impl Mob {
         }
     }
 
-    /// Атрибут `attack_damage`: у слизня - размер.
+    /// Атрибут `attack_damage`: у слизня — размер, у серного куба — 0
+    /// (`canDealDamage` false).
     pub fn attack_damage(&self) -> f32 {
-        let base = if self.species.is_cube() {
+        let base = if self.species == Species::SulfurCube {
+            return 0.0;
+        } else if self.species.is_cube() {
             self.cube_size as f32
         } else {
             self.species.attack_damage()
@@ -4818,9 +4861,16 @@ impl Mob {
         out
     }
 
-    /// Опыт за убийство игроком: у слизня `xpReward` = размер.
+    /// Опыт за убийство игроком: у слизня `xpReward` = размер, у серного
+    /// куба 0 у детёныша и `1 + nextInt(2)` у взрослого.
     pub fn xp(&self, r: f64) -> i32 {
-        if self.species.is_cube() {
+        if self.species == Species::SulfurCube {
+            if self.is_baby() {
+                0
+            } else {
+                1 + i32::from(r >= 0.5)
+            }
+        } else if self.species.is_cube() {
             self.cube_size
         } else if self.species == Species::Chicken && self.chicken_jockey {
             // `Chicken.getBaseExperienceReward`: курица-наездник даёт 10.
@@ -4948,6 +4998,14 @@ impl Mob {
             };
             return format!("{base}.{kind}");
         }
+        if self.species == Species::SulfurCube {
+            if self.cube_size <= 1 {
+                return format!("minecraft:entity.small_sulfur_cube.{kind}");
+            }
+            if kind == "squish" && self.body_armor.is_some() {
+                return "minecraft:entity.sulfur_cube.bounce".into();
+            }
+        }
         if self.species.is_cube() && self.cube_size <= 1 {
             format!("{}.{kind}_small", self.species.sound())
         } else {
@@ -4980,10 +5038,60 @@ impl Mob {
         }
     }
 
+    /// Серный куб с предметом в теле (`hasBodyItem`).
+    pub fn sulfur_filled(&self) -> bool {
+        self.species == Species::SulfurCube && self.body_armor.is_some()
+    }
+
+    /// `SulfurCube.canPickUpLoot` + `canHoldItem`: взрослый без тела.
+    pub fn sulfur_can_pick_up(&self) -> bool {
+        self.species == Species::SulfurCube && self.body_armor.is_none() && !self.is_baby()
+    }
+
+    /// `SulfurCubeMobMoveControl` при занятом теле и `setSpeed(0)`.
+    pub fn sulfur_stop(&mut self) {
+        self.zza = 0.0;
+        self.xxa = 0.0;
+        self.nav.stop();
+        self.move_ctl.op = path::MoveOp::Wait;
+        self.move_ctl.speed = 0.0;
+        self.move_speed = 0.0;
+    }
+
+    /// `SulfurCube.knockback` с учётом архетипа; сейчас базовая версия.
+    pub fn sulfur_hit(
+        &mut self,
+        from: [f64; 3],
+        _attacker: Option<u128>,
+        amount: f32,
+        knockback_power: f64,
+    ) {
+        let _ = amount;
+        if self.sulfur_filled() {
+            let xd = from[0] - self.pos[0];
+            let zd = from[2] - self.pos[2];
+            sulfur::knockback_with_body(
+                self,
+                0.4,
+                xd,
+                zd,
+                None,
+                None,
+                Some(from),
+                knockback_power,
+                false,
+            );
+        }
+    }
+
     /// `AbstractCubeMob.setSize`: размер 1..127, здоровье не выше нового
-    /// максимума, `heal` — полное.
+    /// максимума, `heal` — полное. Серный куб при `heal` и размере 1
+    /// становится детёнышем.
     pub fn set_size(&mut self, size: i32, heal: bool) {
         self.cube_size = size.clamp(1, 127);
+        if self.species == Species::SulfurCube && heal && size == 1 && !self.is_baby() {
+            self.age = BABY_AGE;
+        }
         let max = self.max_health();
         self.health = if heal { max } else { self.health.min(max) };
     }
@@ -5041,6 +5149,9 @@ pub struct GroundItem {
     pub pickup_delay: u32,
     /// Белое знамя с именем `block.minecraft.ominous_banner` (капитан рейда).
     pub ominous_banner: bool,
+    /// `SulfurCube.isSwallowableItem`: предмет входит в
+    /// `#minecraft:sulfur_cube_swallowable`.
+    pub swallowable: bool,
 }
 
 /// `Fox.DefendTrustedTargetGoal`: доверенный игрок и его недавний обидчик.
@@ -5055,6 +5166,7 @@ pub struct Senses<'a> {
     pub players: &'a [Prey],
     pub rand: &'a mut dyn FnMut() -> f64,
     pub prey: &'a [Prey],
+    /// `ActiveEffects`: эффект действия зелья на мобе.
     pub tempters: &'a [Temper],
     pub kin: &'a [Kin],
     /// Предметы на земле рядом с мобом (`Fox.FoxSearchForItemsGoal`).
@@ -5076,12 +5188,18 @@ pub struct Senses<'a> {
     pub nautilus_targets: &'a [NautilusTarget],
 }
 
+/// Вид приманки: обычная еда вида или проглатываемый предмет серного куба.
+pub const TEMPER_FOOD: u8 = 0;
+pub const TEMPER_SWALLOW: u8 = 1;
+
 /// Игрок с едой в руке: позиция и поворот (для `TemptGoal.canScare`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Temper {
     pub pos: [f64; 3],
     pub yaw: f32,
     pub pitch: f32,
+    /// 0 — еда (`#sulfur_cube_food`), 1 — проглатываемый предмет.
+    pub kind: u8,
 }
 
 /// Вид цели в списке `Senses::prey`: `NearestOfKind` фильтрует по нему.
@@ -5418,6 +5536,9 @@ fn in_liquid(m: &Mob, w: &World) -> bool {
 /// Один тик движения (`LivingEntity.travel` + `Entity.move`): `forward` — ускорение вдоль `yaw`.
 /// Возвращает, упёрся ли моб по горизонтали.
 pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
+    if m.sulfur_filled() {
+        return sulfur::travel_filled(m, forward, w);
+    }
     let water = in_water(m, w);
     // `moveRelative(amount, (xxa, 0, zza))`: в воде 0.02; на земле
     // `getFrictionInfluencedSpeed` — скорость моба (`Mob.setSpeed` ставит и
@@ -7091,6 +7212,12 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     }
     copper_golem_weathering(m);
     m.out.clear();
+    if m.species == Species::SulfurCube {
+        sulfur::tick_fuse(m);
+        if m.discard {
+            return false;
+        }
+    }
     if m.species == Species::Creeper && creeper_tick(m) {
         return true;
     }
@@ -7144,7 +7271,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     }
     // `Mob.serverAiStep`: `++noActionTime`; сбрасывают удар и игрок рядом.
     m.no_action = m.no_action.saturating_add(1);
-    if m.species.is_animal() {
+    if m.species.is_animal() || m.species == Species::SulfurCube {
         // `SkeletonHorse`/`ZombieHorse.canAgeUp` = false; `AgeLocked`
         // (золотой одуванчик) замораживает возраст совсем.
         if !matches!(m.species, Species::SkeletonHorse | Species::ZombieHorse) && !m.age_locked {
@@ -7153,6 +7280,9 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
                 m.age += 1;
             } else if m.age > 0 {
                 m.age -= 1;
+            }
+            if m.species == Species::SulfurCube && old_age < 0 && m.age == 0 {
+                m.set_size(2, true);
             }
             if Species::age_crossed_adult(m.species, old_age, m.age) {
                 m.out.push(goals::Out::TurtleGrow);
@@ -7281,6 +7411,8 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     let nautilus_charging = m.species.is_nautilus() && nautilus::tick(m, w, s);
     if nautilus_charging {
         // `ChargeAttack` — активность FIGHT: обычные цели и навигация не тикают.
+    } else if m.sulfur_filled() {
+        m.sulfur_stop();
     } else if m.species == Species::Axolotl && m.axolotl_play_dead > 0 {
         // `PlayDead`: не двигается, пока идёт память `PLAY_DEAD_TICKS`.
         m.zza = 0.0;
@@ -7345,7 +7477,16 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     }
     // `Mob.aiStep` → `maybePickUpLoot`: зомби подбирает снаряжение,
     // задевающее его рамку, раздутую на 1 блок.
-    if m.can_pick_up_loot && m.alive() {
+    if m.species == Species::SulfurCube && !m.no_ai && m.alive() {
+        m.sulfur.pickup_timer = m.sulfur.pickup_timer.saturating_sub(1).max(0);
+        m.sulfur.push_cooldown = m.sulfur.push_cooldown.saturating_sub(1);
+        if m.sulfur_can_pick_up()
+            && s.mob_griefing
+            && let Some(i) = pickup_near(m, s.items)
+        {
+            m.out.push(Out::Pickup { item: i.id });
+        }
+    } else if m.species != Species::SulfurCube && m.can_pick_up_loot && m.alive() {
         m.pickup_cooldown = m.pickup_cooldown.saturating_sub(1);
         if m.pickup_cooldown == 0
             && let Some(item) = pickup_near(m, s.items)
@@ -7353,6 +7494,10 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             m.out.push(Out::Pickup { item: item.id });
             m.pickup_cooldown = 10;
         }
+    }
+    // `playerTouch` идёт со стороны игрока, а не из целей куба: NoAI не глушит ожог.
+    if m.species == Species::SulfurCube && m.alive() {
+        sulfur::touch_players(m, s.players);
     }
     if m.species.is_cube() {
         cube::after_tick(m);
@@ -7668,6 +7813,18 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     if !m.alive() {
         return None;
     }
+    if m.species == Species::SulfurCube {
+        if m.sulfur.fuse >= 0 {
+            return None;
+        }
+        if m.sulfur_filled()
+            && let Some(from) = src.from
+            && (src.projectile || knockback_power > 0.0)
+        {
+            m.sulfur_hit(from, None, amount, 0.0);
+            return Some(false);
+        }
+    }
     // `Enderman.hurtServer`: снаряд не ранит, а запускает телепорт.
     let enderman = (m.species == Species::Enderman).then(|| {
         enderman_hit(
@@ -7975,6 +8132,7 @@ pub fn requires_custom_persistence(m: &Mob, ctx: DespawnCtx) -> bool {
         || m.leash.is_some()
         || (ctx.in_raid && m.species.is_raider())
         || (m.species == Species::Enderman && m.carried_block.is_some())
+        || (m.species == Species::SulfurCube && (m.sulfur.from_bucket || m.body_armor.is_some()))
 }
 
 /// `Mob.removeWhenFarAway(d2)` с переопределениями видов.
@@ -8020,7 +8178,11 @@ pub fn allowed_in_peaceful(species: Species) -> bool {
     !species.is_monster()
         || matches!(
             species,
-            Species::ZombieHorse | Species::Shulker | Species::Piglin | Species::EnderDragon
+            Species::ZombieHorse
+                | Species::Shulker
+                | Species::Piglin
+                | Species::EnderDragon
+                | Species::SulfurCube
         )
 }
 
@@ -10388,6 +10550,7 @@ mod tests {
             pos: [0.5, 64.0, 8.5],
             yaw: 0.0,
             pitch: 0.0,
+            kind: 0,
         }];
         let mut rnd = || 0.99;
         let mut s = Senses {

@@ -21,9 +21,34 @@
     "food/minecraft:pig", "food/minecraft:rabbit", "food/minecraft:sheep",
     "food/minecraft:sniffer", "food/minecraft:strider", "food/minecraft:turtle",
     "food/minecraft:wolf", "tempt/minecraft:horse", "tempt/minecraft:llama",
-    "campfire/600", "redstone/buttons", "redstone/pressure_plates"
+    "campfire/600", "redstone/buttons", "redstone/pressure_plates",
+    "motion/expire/2", "motion/expire/3", "motion/down/39",
+    "plate/minecraft:heavy_weighted_pressure_plate/150", "button/minecraft:stone_button",
+    "pickup/egg/0/1/0", "merge/stone/far_x", "cook/glass/0/200"
   ],
+  "required_suite": {
+    "attributes": 413,
+    "button": 15,
+    "plate": 204,
+    "pickup": 88,
+    "merge": 26,
+    "cook": 36,
+    "motion": 203
+  },
   "known": {
+    "attributes/minecraft:bee/height": [0.5, 0.6],
+    "attributes/minecraft:bee/width": [0.55, 0.7],
+    "attributes/minecraft:cat/eyes": [0.35, 0.5],
+    "attributes/minecraft:ghast/eyes": [2.6, 2.5],
+    "attributes/minecraft:ghast/speed": [0.7, 0.2],
+    "attributes/minecraft:magma_cube/health": [20, 1],
+    "attributes/minecraft:shulker/speed": [0.7, 0],
+    "attributes/minecraft:slime/health": [20, 1],
+    "attributes/minecraft:slime/speed": [0.7, 0.3],
+    "attributes/minecraft:vex/eyes": [0.51875, 0.4],
+    "attributes/minecraft:warden/eyes": [2.4650002, 2.7],
+    "attributes/minecraft:witch/eyes": [1.62, 1.6575],
+    "attributes/minecraft:zombie_horse/speed": [0.22499999403953552, 0.175],
     "mob/cow/cooldown_love/1": ["1,false,0,false", "1,false,4,false"],
     "mob/cow/cooldown_love/2": ["0,false,0,false", "0,false,3,false"],
     "mob/cow/cooldown_love/3": ["0,false,0,false", "0,false,2,false"],
@@ -75,7 +100,11 @@
     "nether/2500,5000,-4000": ["minecraft:warped_forest", "minecraft:crimson_forest"],
     "nether/5000,5000,4000": ["minecraft:crimson_forest", "minecraft:warped_forest"],
     "raiders": [["minecraft:evoker", "minecraft:illusioner", "minecraft:pillager", "minecraft:ravager", "minecraft:vindicator", "minecraft:witch"], ["minecraft:evoker", "minecraft:pillager", "minecraft:ravager", "minecraft:vindicator", "minecraft:witch"]],
-    "tempt/minecraft:strider": [["minecraft:warped_fungus", "minecraft:warped_fungus_on_a_stick"], ["minecraft:warped_fungus"]]
+    "tempt/minecraft:strider": [["minecraft:warped_fungus", "minecraft:warped_fungus_on_a_stick"], ["minecraft:warped_fungus"]],
+    "motion/down/40": [
+      {"x": 0.0, "y": 40.463860339425494, "z": 0.0, "vx": 0.0, "vy": -1.3092779608805303, "vz": 0.0, "age": 40, "expired": false},
+      {"x": 0.0, "y": 40.46387051158058, "z": 0.0, "vx": 0.0, "vy": -1.3092774102316118, "vz": 0.0, "age": 40, "expired": false}
+    ]
   },
   "fixed": []
 }

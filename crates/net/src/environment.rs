@@ -7,6 +7,10 @@ pub const CACTUS: u16 = 8;
 pub const BERRIES: u16 = 16;
 pub const POWDER_SNOW: u16 = 32;
 pub const MAGMA: u16 = 64;
+/// Горящий костёр: `CampfireBlock.entityInside`, `fireDamage` 1.
+pub const CAMPFIRE: u16 = 128;
+/// Горящий костёр душ: `fireDamage` 2.
+pub const SOUL_CAMPFIRE: u16 = 256;
 
 pub const MAX_AIR: i32 = 300;
 pub const MAX_FROZEN: u32 = 140;
@@ -38,6 +42,8 @@ pub struct View {
     pub berries: bool,
     pub powder_snow: bool,
     pub magma: bool,
+    pub campfire: bool,
+    pub soul_campfire: bool,
 }
 
 /// Сканирует AABB сущности; `eye` — высота глаз от ног.
@@ -87,6 +93,8 @@ pub fn probe(
         berries: bits & BERRIES != 0,
         powder_snow: bits & POWDER_SNOW != 0,
         magma: at(below) & MAGMA != 0,
+        campfire: bits & CAMPFIRE != 0,
+        soul_campfire: bits & SOUL_CAMPFIRE != 0,
     }
 }
 
@@ -116,6 +124,8 @@ pub struct Pulse {
     pub cactus: bool,
     pub berries: bool,
     pub magma: bool,
+    /// Урон костра в этот тик: 0 — нет, иначе 1 или 2 (костёр душ).
+    pub campfire: f32,
 }
 
 impl State {
@@ -150,6 +160,16 @@ impl State {
         pulse.cactus = view.cactus && tick.is_multiple_of(10);
         pulse.berries = view.berries && tick.is_multiple_of(20);
         pulse.magma = view.magma && tick.is_multiple_of(10);
+        // `entityInside` бьёт каждый тик, но после удара 10 тиков неуязвимости.
+        if tick.is_multiple_of(10) {
+            pulse.campfire = if view.soul_campfire {
+                2.0
+            } else if view.campfire {
+                1.0
+            } else {
+                0.0
+            };
+        }
         pulse
     }
 }
@@ -255,5 +275,23 @@ mod tests {
         let second = s.step(danger, 20, false);
         assert!(second.lava && second.cactus && second.berries && second.burn);
         assert_eq!(s.burning, 300);
+    }
+
+    #[test]
+    fn campfire_hurts_every_ten_ticks_soul_harder_without_burning() {
+        let mut s = State::default();
+        let camp = probe([0.5, 0.4375, 0.5], 0.6, 1.8, 1.62, |p| {
+            if p == [0, 0, 0] { CAMPFIRE } else { 0 }
+        });
+        assert!(camp.campfire && !camp.soul_campfire);
+        assert_eq!(s.step(camp, 10, false).campfire, 1.0);
+        assert_eq!(s.step(camp, 11, false).campfire, 0.0);
+        assert_eq!(s.burning, 0);
+        let soul = View {
+            campfire: true,
+            soul_campfire: true,
+            ..Default::default()
+        };
+        assert_eq!(s.step(soul, 20, false).campfire, 2.0);
     }
 }

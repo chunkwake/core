@@ -1,0 +1,14 @@
+{
+  "version": "26.3",
+  "motion": {
+    "drop": {"velocity": [0, 0, 0], "ticks": 40},
+    "throw": {"velocity": [0.25, 0.4, -0.125], "ticks": 40},
+    "reverse": {"velocity": [-0.25, 0.4, 0.125], "ticks": 40},
+    "apex": {"velocity": [0, 0.04, 0], "ticks": 40},
+    "down": {"velocity": [0, -0.5, 0], "ticks": 40},
+    "expire": {"velocity": [0, 0, 0], "age": 5997, "ticks": 3}
+  },
+  "pickup": ["stone", "egg", "iron_pickaxe"],
+  "smelting": ["cooked_beef", "iron_ingot_from_smelting_raw_iron", "glass"],
+  "plate_counts": [0, 1, 2, 9, 10, 11, 14, 15, 16, 149, 150, 151]
+}

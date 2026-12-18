@@ -181,7 +181,7 @@ impl PlayPlan {
 
     /// `ServerEntity.sendPairingData` снаряда: `add_entity` и данные ракеты.
     pub(super) fn arrow_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
-        let (pos, vel, name, firework, tipped) = {
+        let (pos, vel, name, firework, tipped, on_fire) = {
             let arrows = self.sim().arrows.lock().unwrap();
             let a = arrows.get(&id)?;
             (
@@ -190,6 +190,7 @@ impl PlayPlan {
                 a.entity_name(),
                 a.firework_item,
                 a.plugin_kind() == "minecraft:tipped_arrow",
+                a.on_fire(),
             )
         };
         // У зельевой стрелы нет своего вида сущности: это `arrow` с цветом зелья.
@@ -211,6 +212,13 @@ impl PlayPlan {
                 self.ids.set_entity_data,
                 id,
                 -13_083_194,
+            ));
+        }
+        if on_fire {
+            packets.push(chunkwake_protocol::inventory::set_entity_flags(
+                self.ids.set_entity_data,
+                id,
+                1,
             ));
         }
         if let Some(stack) = firework {

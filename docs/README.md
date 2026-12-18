@@ -4,10 +4,10 @@
 
 | Документ | О чём |
 |---|---|
-| [feature-matrix.md](feature-matrix.md) | построчный статус механик M7 и журналы прогонов |
+| [feature-matrix.md](feature-matrix.md) | построчный статус механик M7 и итог прогонов плагинов |
 | [mobs.md](mobs.md) | виды мобов, общие системы и пробелы |
 | [milestones.md](milestones.md) | этапы M0–M10 и их текущее состояние |
-| [criteria.md](criteria.md) | критерии, метрики и исторические замеры |
+| [criteria.md](criteria.md) | критерии оценки и отложенные задачи |
 | [commands.md](commands.md) | команды, селекторы, права и отличия от ванили |
 | [running.md](running.md) | установка, служба, логи, бэкапы, настройки |
 | [observability.md](observability.md) | `/top`, дашборд, Prometheus и профиль тика |
