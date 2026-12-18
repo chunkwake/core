@@ -142,6 +142,30 @@ fn drowned_spawn_roll(y: i32, sea: i32, frequent: bool, roll: impl FnOnce(i32) -
 }
 
 fn read_nautilus(m: &mut Mob, nbt: &Compound) {
+    if let Some(Tag::Compound(brain)) = nbt.get("Brain")
+        && let Some(Tag::Compound(memories)) = brain.get("memories")
+    {
+        if let Some(Tag::Compound(ev)) = memories.get("minecraft:angry_at")
+            && let Some(Tag::IntArray(a)) = ev.get("value")
+            && let Some(uuid) = ints_uuid(a)
+        {
+            m.nautilus_angry_at = Some(uuid);
+            m.nautilus_anger_ttl = match ev.get("ttl") {
+                Some(Tag::Long(v)) => (*v).clamp(0, i64::from(u32::MAX)) as u32,
+                _ => u32::MAX,
+            };
+        }
+        if let Some(Tag::Compound(ev)) = memories.get("minecraft:attack_target_cooldown")
+            && let Some(Tag::Int(v)) = ev.get("value")
+        {
+            m.nautilus_hunt_cooldown = Some(*v);
+        }
+        if let Some(Tag::Compound(ev)) = memories.get("minecraft:charge_cooldown_ticks")
+            && let Some(Tag::Int(v)) = ev.get("value")
+        {
+            m.nautilus_charge_cooldown = Some(*v);
+        }
+    }
     if m.species == Species::ZombieNautilus {
         m.age = m.age.max(0);
         if let Some(Tag::String(name)) = nbt.get("variant") {
@@ -178,6 +202,17 @@ type SpawnEntry = (Option<Species>, u32, u32, u32);
 type Hands<'a> = ([f64; 3], [Option<&'a str>; 2], u128, bool, f32, f32, bool);
 /// Жители до тика мобов: точки и обидчики странствующих торговцев.
 type VillagerSnapshot = (Vec<(u128, [f64; 3])>, Vec<(u128, u128, i64)>);
+
+/// Параметры удара `ChargeAttack` (`dealDamageToTarget`/`dealKnockBack`).
+struct NautilusHit {
+    attacker: u128,
+    victim: u128,
+    species: Species,
+    from: [f64; 3],
+    yaw: f32,
+    attack: f32,
+    power: f32,
+}
 
 /// Предел детей одного деления. Плагин через `SlimeSplitEvent` не должен
 /// заставлять сервер крутить цикл на произвольное число сущностей.
@@ -1952,6 +1987,7 @@ impl PlayPlan {
         m.persistent |= reason == Some("STRUCTURE");
         m.nautilus_warm =
             self.spawn_biome_tag(m.pos, "minecraft:spawns_coral_variant_zombie_nautilus");
+        mb::nautilus_init_memories(m);
     }
 
     // `create(JOCKEY)` и `finalizeSpawn` имеют разные причины. Как и у
@@ -2200,6 +2236,9 @@ impl PlayPlan {
             if reason == Some("PATROL") {
                 m.patrolling = true;
             }
+        }
+        if finalize && species == Species::Nautilus {
+            mb::nautilus_init_memories(&mut m);
         }
         if finalize && species == Species::ZombieNautilus {
             self.finalize_zombie_nautilus(&mut m, reason);
@@ -2586,6 +2625,7 @@ impl PlayPlan {
         mb::set_crossbow_item(self.item_id("minecraft:crossbow"));
         // Кого монстры могут атаковать: игроки этого мира не в творческом.
         let mut prey: Vec<mb::Prey> = Vec::new();
+        let mut player_modes: FastMap<u128, u8> = FastMap::default();
         let mut warden_players: FastSet<u128> = FastSet::default();
         let hands: Vec<Hands> = {
             let live = self.live.lock().unwrap();
@@ -2595,6 +2635,7 @@ impl PlayPlan {
                 .filter(|p| p.collects && p.dimension == dim)
                 .map(|p| {
                     let l = live.get(&p.entry.uuid);
+                    player_modes.insert(p.entry.uuid.as_u128(), l.map_or(0, |l| l.game_mode));
                     let swimming = in_water(p.pos) && l.is_some_and(|l| l.sprinting);
                     if l.is_none_or(|l| matches!(l.game_mode, 0 | 2)) {
                         warden_players.insert(p.entry.uuid.as_u128());
@@ -2676,37 +2717,32 @@ impl PlayPlan {
             .filter(|(_, viewers)| !viewers.is_empty())
             .map(|(&p, _)| p)
             .collect();
-        // Кого приманивает еда — по видам, один проход на вид за тик, а не на моба.
+        // Кого приманивает еда — по видам. Все игроки с подходящим
+        // предметом в руке (`TemptingSensor`), а не только первый найденный.
         let mut food_by_species: Vec<Vec<mb::Temper>> = vec![Vec::new(); mb::Species::ALL.len()];
-        {
-            let mut seen = [false; mb::Species::ALL.len()];
-            for (pos, held, _, _, yaw, pitch, _) in &hands {
-                for species in mb::Species::ALL {
-                    let slot = species as usize;
-                    if !seen[slot]
-                        && held.iter().flatten().any(|n| {
-                            if species == Species::CamelHusk {
-                                self.survival
-                                    .item_tags
-                                    .get("minecraft:camel_husk_food")
-                                    .is_some_and(|tag| tag.contains(*n))
-                            } else if species.is_nautilus() {
-                                self.survival
-                                    .item_tags
-                                    .get("minecraft:nautilus_food")
-                                    .is_some_and(|tag| tag.contains(*n))
-                            } else {
-                                species.is_tempted(n)
-                            }
-                        })
-                    {
-                        seen[slot] = true;
-                        food_by_species[slot].push(mb::Temper {
-                            pos: *pos,
-                            yaw: *yaw,
-                            pitch: *pitch,
-                        });
+        for (pos, held, _, _, yaw, pitch, _) in &hands {
+            for species in mb::Species::ALL {
+                let slot = species as usize;
+                if held.iter().flatten().any(|n| {
+                    if species == Species::CamelHusk {
+                        self.survival
+                            .item_tags
+                            .get("minecraft:camel_husk_food")
+                            .is_some_and(|tag| tag.contains(*n))
+                    } else if species.is_nautilus() {
+                        self.survival
+                            .item_tags
+                            .get("minecraft:nautilus_food")
+                            .is_some_and(|tag| tag.contains(*n))
+                    } else {
+                        species.is_tempted(n)
                     }
+                }) {
+                    food_by_species[slot].push(mb::Temper {
+                        pos: *pos,
+                        yaw: *yaw,
+                        pitch: *pitch,
+                    });
                 }
             }
         }
@@ -2816,6 +2852,45 @@ impl PlayPlan {
             }
             (points, hurts)
         };
+        // Живые сущности для выбора цели и контакта наутилусов.
+        let mut nautilus_targets: Vec<mb::NautilusTarget> = Vec::new();
+        for p in &watchers {
+            let mode = player_modes.get(&p.uuid).copied().unwrap_or(0);
+            if mode != 3 {
+                nautilus_targets.push(mb::NautilusTarget {
+                    uuid: p.uuid,
+                    pos: p.pos,
+                    width: 0.6,
+                    height: 1.8,
+                    eye_height: 1.62,
+                    water: in_water(p.pos),
+                    hostile: false,
+                    ghast: false,
+                    player: true,
+                    game_mode: mode,
+                    tamed: false,
+                    owner: None,
+                    vehicle: None,
+                });
+            }
+        }
+        for &(uuid, pos) in &villager_points {
+            nautilus_targets.push(mb::NautilusTarget {
+                uuid,
+                pos,
+                width: 0.6,
+                height: 1.95,
+                eye_height: 1.62,
+                water: in_water(pos),
+                hostile: false,
+                ghast: false,
+                player: false,
+                game_mode: 0,
+                tamed: false,
+                owner: None,
+                vehicle: None,
+            });
+        }
         // Вагонетки как транспорт для мобов (`Entity.startRiding`).
         let cart_vehicles: FastMap<i32, ([f64; 3], f32, f64)> = {
             let carts = self.sim().minecarts.lock().unwrap();
@@ -2872,6 +2947,12 @@ impl PlayPlan {
         };
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
+            let mob_uuids: FastMap<i32, u128> =
+                mobs.iter().map(|(&id, e)| (id, e.mob.uuid)).collect();
+            let nautilus_hostiles = self
+                .survival
+                .entity_type_tags
+                .get("minecraft:nautilus_hostiles");
             // Снимки до тика — одним проходом по мобам. Раньше их было девять,
             // по проходу на снимок, и на 10 тыс. мобов каждый проход по
             // большим `MobEntry` стоил промахов кэша больше, чем сам снимок.
@@ -2983,6 +3064,23 @@ impl PlayPlan {
                 if !e.mob.alive() {
                     continue;
                 }
+                let (tw, th) = e.mob.size();
+                nautilus_targets.push(mb::NautilusTarget {
+                    uuid: e.mob.uuid,
+                    pos: e.mob.pos,
+                    width: tw,
+                    height: th,
+                    eye_height: e.mob.eye_height(),
+                    water: in_water(e.mob.pos),
+                    hostile: nautilus_hostiles
+                        .is_some_and(|tag| tag.contains(e.mob.species.name())),
+                    ghast: e.mob.species == Species::Ghast,
+                    player: false,
+                    game_mode: 0,
+                    tamed: e.mob.tamed,
+                    owner: e.mob.owner,
+                    vehicle: e.vehicle.and_then(|v| mob_uuids.get(&v).copied()),
+                });
                 if has_warden && species != Species::Warden {
                     warden_mob_targets.insert(e.mob.uuid);
                 }
@@ -4123,6 +4221,7 @@ impl PlayPlan {
                                 bright_outside: darken < 4,
                                 mob_griefing,
                                 jump_boost,
+                                nautilus_targets: &nautilus_targets,
                             };
                             if species == Species::Creaking {
                                 if e.mob.creaking_home.is_none()
@@ -12595,6 +12694,47 @@ impl PlayPlan {
                         }
                     }
                 }
+                // `ChargeAttack.start`: звук рывка (`SoundEvents.NAUTILUS_DASH` /
+                // `ZOMBIE_NAUTILUS_DASH`, volume/pitch 1.0).
+                Out::NautilusChargeSound { species } => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        let sound = match species {
+                            Species::Nautilus => "minecraft:entity.nautilus.dash",
+                            Species::ZombieNautilus => "minecraft:entity.zombie_nautilus.dash",
+                            _ => continue,
+                        };
+                        self.play_sound(None, sound, sound_source(species), pos, 1.0, 1.0);
+                    }
+                }
+                // `ChargeAttack.dealDamageToTarget`/`dealKnockBack`.
+                Out::NautilusChargeHit {
+                    attacker,
+                    victim,
+                    player: _,
+                    from,
+                    yaw,
+                    damage,
+                    power,
+                } => {
+                    let species = self
+                        .sim()
+                        .mobs
+                        .lock()
+                        .unwrap()
+                        .get(&id)
+                        .map(|e| e.mob.species)
+                        .unwrap_or(Species::Nautilus);
+                    self.nautilus_charge_hit(NautilusHit {
+                        attacker,
+                        victim,
+                        species,
+                        from,
+                        yaw,
+                        attack: damage,
+                        power,
+                    });
+                }
             }
         }
         for (species, pos, mother, father, cause) in births {
@@ -13588,6 +13728,33 @@ pub(super) fn mob_to_nbt_with_blocks(
             c.insert("RoarTick".into(), Tag::Int(m.ravager_roar_tick));
         }
         _ => {}
+    }
+    // `LivingEntity.addAdditionalSaveData`: `Brain` (`Brain.Packed.CODEC`)
+    // хранит `memories` с `ExpirableValue { value, ttl? }`.
+    if m.species.is_nautilus() {
+        let mut memories = Compound::new();
+        if let Some(angry) = m.nautilus_angry_at {
+            let mut v = Compound::new();
+            v.insert("value".into(), Tag::IntArray(uuid_ints(angry)));
+            v.insert("ttl".into(), Tag::Long(i64::from(m.nautilus_anger_ttl)));
+            memories.insert("minecraft:angry_at".into(), Tag::Compound(v));
+        }
+        if let Some(v) = m.nautilus_hunt_cooldown {
+            let mut mem = Compound::new();
+            mem.insert("value".into(), Tag::Int(v));
+            memories.insert(
+                "minecraft:attack_target_cooldown".into(),
+                Tag::Compound(mem),
+            );
+        }
+        if let Some(v) = m.nautilus_charge_cooldown {
+            let mut mem = Compound::new();
+            mem.insert("value".into(), Tag::Int(v));
+            memories.insert("minecraft:charge_cooldown_ticks".into(), Tag::Compound(mem));
+        }
+        let mut brain = Compound::new();
+        brain.insert("memories".into(), Tag::Compound(memories));
+        c.insert("Brain".into(), Tag::Compound(brain));
     }
     if !m.effects.is_empty() {
         let list = m
@@ -17300,6 +17467,138 @@ impl PlayPlan {
             play::set_equipment(self.ids.set_equipment, id, &[(4, Some(stack))]),
         );
         self.refresh_mob(id);
+    }
+
+    /// `ChargeAttack.dealDamageToTarget` + `dealKnockBack`:
+    /// `hurtServer(mobAttack, attack_damage)` и `causeExtraKnockback` с
+    /// направлением по yaw атакующего и `power` из `dealKnockBack`.
+    fn nautilus_charge_hit(&self, hit: NautilusHit) {
+        let NautilusHit {
+            attacker,
+            victim,
+            species,
+            from,
+            yaw,
+            attack,
+            power,
+        } = hit;
+        let attacker_uuid = Uuid::from_u128(attacker);
+        let victim_uuid = Uuid::from_u128(victim);
+        let mut damage = survival::mob_damage_for(self.difficulty(), attack);
+        if damage > 0.0 {
+            let now = self.game_time.load(Ordering::Relaxed);
+            let mut hits = self.mob_hits.lock().unwrap();
+            match hits.get(&victim_uuid).copied() {
+                Some((at, last)) if now.wrapping_sub(at) < 10 => {
+                    if damage <= last {
+                        damage = 0.0;
+                    } else {
+                        hits.insert(victim_uuid, (at, damage));
+                        damage -= last;
+                    }
+                }
+                _ => {
+                    hits.insert(victim_uuid, (now, damage));
+                }
+            }
+            if hits.len() > 256 {
+                hits.retain(|_, (at, _)| now.wrapping_sub(*at) < 10);
+            }
+        }
+        let yaw_rad = f64::from(yaw * 0.017453292f32);
+        let xd = f64::from(chunkwake_worldgen::carver::sin(yaw_rad));
+        let zd = -f64::from(chunkwake_worldgen::carver::cos(yaw_rad));
+        let player = {
+            let players = self.hub.players.lock().unwrap();
+            players
+                .get(&victim_uuid)
+                .map(|p| (p.entity_id, p.pos, p.on_ground))
+        };
+        if let Some((entity, _pos, on_ground)) = player {
+            if !self.client_loaded(victim_uuid) {
+                return;
+            }
+            if damage > 0.0
+                && self.push_control(
+                    victim_uuid,
+                    Control::Hurt(damage, Cause::Mob(species.name()), Some(from), 0.0, 0),
+                )
+                && let Some(l) = self.live.lock().unwrap().get_mut(&victim_uuid)
+            {
+                l.last_hurt_by = Some(attacker);
+                l.last_hurt_by_at = self.game_time.load(Ordering::Relaxed);
+            }
+            if power > 0.0 {
+                let len = (xd * xd + zd * zd).sqrt();
+                if len > 1e-4 {
+                    let p = f64::from(power);
+                    let vel = [
+                        -xd / len * p,
+                        if on_ground { p.min(0.4) } else { 0.0 },
+                        -zd / len * p,
+                    ];
+                    self.hub.send(
+                        None,
+                        play::set_entity_motion(self.ids.set_entity_motion, entity, vel),
+                    );
+                }
+            }
+            return;
+        }
+        let mut mob_hit = None;
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            for (&id, e) in mobs.iter_mut() {
+                if e.mob.uuid != victim {
+                    continue;
+                }
+                if damage > 0.0
+                    && e.mob.alive()
+                    && let Some(dead) = crate::mobs::hurt(
+                        &mut e.mob,
+                        damage,
+                        crate::mobs::Source::at(from, Some(attacker)),
+                        0.0,
+                    )
+                {
+                    mob_hit = Some((id, e.mob.pos, dead, e.mob.health));
+                }
+                if power > 0.0 {
+                    mb::knockback(&mut e.mob, f64::from(power), xd, zd);
+                }
+                break;
+            }
+        }
+        if let Some((id, pos, dead, health)) = mob_hit {
+            self.hub
+                .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+            self.hub.send_about(
+                id,
+                play::mob_data(self.ids.set_entity_data, id, health, None, None, None),
+            );
+            self.emit_vibration(
+                pos,
+                if dead {
+                    "minecraft:entity_die"
+                } else {
+                    "minecraft:entity_damage"
+                },
+            );
+            return;
+        }
+        let villager = self
+            .sim()
+            .villagers
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, v)| v.uuid == victim_uuid && v.health > 0.0)
+            .map(|(&id, _)| id);
+        if let Some(id) = villager
+            && damage > 0.0
+        {
+            self.hurt_villager_by_mob(id, damage, attacker_uuid, species, from);
+        }
     }
 
     fn mob_strike(

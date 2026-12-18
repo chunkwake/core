@@ -192,6 +192,19 @@ pub enum Out {
     RaiderCelebrate,
     /// `Raider.pickUpItem`: поднять знамя капитана рейда (`item` — id предмета).
     RaidBannerPickup(i32),
+    /// `ChargeAttack.start`: звук боевого рывка наутилуса.
+    NautilusChargeSound { species: Species },
+    /// `ChargeAttack.dealDamageToTarget`/`dealKnockBack`.
+    NautilusChargeHit {
+        attacker: u128,
+        victim: u128,
+        player: bool,
+        from: [f64; 3],
+        yaw: f32,
+        damage: f32,
+        /// `f1 * knockbackForce` из `dealKnockBack` до сопротивления цели.
+        power: f32,
+    },
 }
 
 /// Сородич рядом: для `BreedGoal`, `FollowParentGoal` и `AvoidEntityGoal`.
@@ -7416,6 +7429,7 @@ mod tests {
             }
             let mut rnd = || 0.0;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -7477,6 +7491,7 @@ mod tests {
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut rnd = || 0.0;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -7566,6 +7581,7 @@ mod tests {
             }
             let mut rnd = || 0.0;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -7643,6 +7659,7 @@ mod tests {
         m.more_carrot_ticks = 0;
         let mut rnd = || 0.0;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -7712,6 +7729,7 @@ mod tests {
             }
             let mut rnd = || 0.0;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -7775,6 +7793,7 @@ mod tests {
             m.allay_dancing = dancing;
             let mut rnd = || 0.0;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -7832,6 +7851,7 @@ mod tests {
         let run = |m: &mut Mob, players: &[Prey]| {
             let mut rnd = || 0.5;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players,
                 rand: &mut rnd,
                 prey: &[],
@@ -7949,6 +7969,7 @@ mod tests {
         let run = |m: &mut Mob, players: &[Prey]| {
             let mut rnd = || 0.5;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players,
                 rand: &mut rnd,
                 prey: &[],
@@ -8029,6 +8050,7 @@ mod tests {
         let mut m = Mob::new(Species::Horse, [0.5, 64.0, 0.5], 1);
         let mut rnd = || 0.0;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8071,6 +8093,7 @@ mod tests {
         m.tamed = true;
         let mut rnd = || 0.0;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8126,6 +8149,7 @@ mod tests {
         let mut rnd = || 0.0;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8180,6 +8204,7 @@ mod tests {
             }
             let mut rnd = || 0.0;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -8247,6 +8272,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[player],
             rand: &mut rnd,
             prey: &[],
@@ -8308,6 +8334,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8355,6 +8382,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8405,6 +8433,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8476,6 +8505,7 @@ mod tests {
             }
             let mut rnd = || 0.5;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -8558,6 +8588,7 @@ mod tests {
             }];
             let mut rnd = || 0.25;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -8619,6 +8650,7 @@ mod tests {
             }];
             let mut rnd = || 0.25;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -8692,6 +8724,7 @@ mod tests {
             }];
             let mut rnd = || 0.25;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -8742,6 +8775,7 @@ mod tests {
         m.on_ground = true;
         let mut rnd = || 0.5;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8807,6 +8841,7 @@ mod tests {
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut rnd = || 0.5;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8872,6 +8907,7 @@ mod tests {
             let tempters = [temper];
             let mut rnd = || 0.5;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -9041,6 +9077,7 @@ mod tests {
             let players = [player];
             let mut rnd = || 0.0;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &players,
                 rand: &mut rnd,
                 prey: &players,
@@ -9171,6 +9208,7 @@ mod tests {
             let sight = |_: [f64; 3], _: [f64; 3]| true;
             let mut rnd = || 0.0;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -9380,6 +9418,7 @@ mod tests {
             let players = [player];
             let mut rnd = || 0.0;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &players,
                 rand: &mut rnd,
                 prey: &players,
@@ -9514,6 +9553,7 @@ mod tests {
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut rnd = || 0.0;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],

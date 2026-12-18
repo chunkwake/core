@@ -1334,6 +1334,17 @@ fn survival_data(
     difficulty: Difficulty,
 ) -> Result<SurvivalData, String> {
     let s = |e: chunkwake_data::DataError| e.to_string();
+    // `AbstractNautilus.canBeAffected`/`ChargeAttack.dealKnockBack`: id эффектов
+    // из реестра `mob_effect`.
+    {
+        let effects =
+            chunkwake_data::registries::builtin_entries_of(builtin, "mob_effect").map_err(s)?;
+        chunkwake_net::mobs::set_poison_effect(effects.get("minecraft:poison").copied());
+        chunkwake_net::mobs::set_movement_effects(
+            effects.get("minecraft:speed").copied(),
+            effects.get("minecraft:slowness").copied(),
+        );
+    }
     // Таблицы лута разбираются в фоне: приём игроков их не ждёт.
     let loot = chunkwake_data::world::LootSource::load_in_background(data_dir);
     let damage = chunkwake_data::registries::builtin_id_of(

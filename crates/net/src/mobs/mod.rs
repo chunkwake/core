@@ -9,6 +9,7 @@
 
 pub mod cube;
 pub mod goals;
+mod nautilus;
 pub mod path;
 
 use goals::{CellInfo, Kin, LookControl, Out, Selector};
@@ -3351,6 +3352,36 @@ fn baby_scale(species: Species) -> f64 {
     }
 }
 
+/// `NautilusAi.ATTACK_TARGET_COOLDOWN`/`CHARGE_COOLDOWN_TICKS`/`ANGRY_AT`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NautilusCharge {
+    pub start: [f64; 3],
+    pub velocity: [f64; 3],
+    pub end_tick: i64,
+}
+
+/// Снимок живой сущности для `ChargeAttack` и выбора цели наутилуса.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NautilusTarget {
+    pub uuid: u128,
+    pub pos: [f64; 3],
+    pub width: f64,
+    pub height: f64,
+    pub eye_height: f64,
+    /// Настоящая вода в ногах (`Entity.isInWater`), не флаг плавания игрока.
+    pub water: bool,
+    /// Вид входит в `#minecraft:nautilus_hostiles`.
+    pub hostile: bool,
+    /// `EntityTypes.GHAST`: `Mob.canAttack` их не выбирает.
+    pub ghast: bool,
+    pub player: bool,
+    pub game_mode: u8,
+    pub tamed: bool,
+    pub owner: Option<u128>,
+    /// Прямой транспорт цели: свои пассажиры не получают удар.
+    pub vehicle: Option<u128>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mob {
     pub species: Species,
@@ -3716,6 +3747,16 @@ pub struct Mob {
     pub nautilus_air: i32,
     pub nautilus_dash_cooldown: u8,
     pub nautilus_input: u8,
+    /// `minecraft:angry_at`: UUID обидчика и оставшийся TTL памяти (400).
+    pub nautilus_angry_at: Option<u128>,
+    pub nautilus_anger_ttl: u32,
+    /// `minecraft:attack_target_cooldown`: 2400..=3600, затем уменьшение.
+    pub nautilus_hunt_cooldown: Option<i32>,
+    /// `minecraft:charge_cooldown_ticks`: 80 после боевого рывка.
+    pub nautilus_charge_cooldown: Option<i32>,
+    pub nautilus_charge: Option<NautilusCharge>,
+    /// Активность FIGHT выбрана на предыдущем шаге Brain.
+    pub nautilus_fight: bool,
     pub wolf_sound_variant: u8,
     pub wolf_collar: u8,
     /// `Parrot.Variant` (0..=4).
@@ -4155,6 +4196,12 @@ impl Mob {
             nautilus_air: crate::environment::MAX_AIR,
             nautilus_dash_cooldown: 0,
             nautilus_input: 0,
+            nautilus_angry_at: None,
+            nautilus_anger_ttl: 0,
+            nautilus_hunt_cooldown: None,
+            nautilus_charge_cooldown: None,
+            nautilus_charge: None,
+            nautilus_fight: false,
             wolf_sound_variant: WOLF_SOUND_CLASSIC,
             wolf_collar: 14,
             parrot_variant: PARROT_VARIANT_RED_BLUE,
@@ -4317,6 +4364,14 @@ impl Mob {
         let eye = self.species.eye_height();
         if self.species.is_cube() {
             return eye * f64::from(self.cube_size);
+        }
+        if self.species == Species::Pufferfish {
+            let k = match self.puff_state {
+                0 => 0.5,
+                1 => 0.7,
+                _ => 1.0,
+            };
+            return eye * k;
         }
         if self.species.is_camel() {
             if self.is_baby() {
@@ -4602,6 +4657,15 @@ impl Mob {
             let k = f64::from(self.cube_size);
             return (w * k, h * k);
         }
+        if self.species == Species::Pufferfish {
+            // `Pufferfish.getDefaultDimensions`: масштаб 0.5/0.7/1.0 по `puffState`.
+            let k = match self.puff_state {
+                0 => 0.5,
+                1 => 0.7,
+                _ => 1.0,
+            };
+            return (w * k, h * k);
+        }
         if self.species.is_camel() {
             // `Camel.getDefaultDimensions`: детёныш 0.95×1.4, сидящий
             // взрослый ниже на 1.43 блока.
@@ -4681,6 +4745,12 @@ impl Mob {
 
     /// `LivingEntity.addEffect`: сильнее — заменяет, равный — продлевает.
     pub fn add_effect(&mut self, effect: crate::survival::Effect) {
+        // `AbstractNautilus.canBeAffected`: иммунитет к яду у обоих видов.
+        if self.species.is_nautilus()
+            && POISON_EFFECT.load(std::sync::atomic::Ordering::Relaxed) == effect.id
+        {
+            return;
+        }
         if let Some(old) = self.effects.iter_mut().find(|e| e.id == effect.id) {
             if effect.amplifier > old.amplifier
                 || (effect.amplifier == old.amplifier && effect.duration > old.duration)
@@ -5002,6 +5072,8 @@ pub struct Senses<'a> {
     pub mob_griefing: bool,
     /// Уровень `minecraft:jump_boost` из `LivingEntity.getJumpBoostPower`.
     pub jump_boost: Option<u8>,
+    /// Живые сущности для `NautilusAi.findNearestValidAttackTarget` и `ChargeAttack`.
+    pub nautilus_targets: &'a [NautilusTarget],
 }
 
 /// Игрок с едой в руке: позиция и поворот (для `TemptGoal.canScare`).
@@ -5294,6 +5366,39 @@ fn in_water(m: &Mob, w: &World) -> bool {
         (m.pos[1] + 0.1).floor() as i32,
         m.pos[2].floor() as i32,
     ])
+}
+
+/// `AbstractNautilus.canBeAffected` → `MobEffects.POISON`: эффект задаётся при
+/// загрузке реестра, чтобы не сравнивать имя при каждом `add_effect`.
+static POISON_EFFECT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static SPEED_EFFECT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static SLOWNESS_EFFECT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+pub fn set_poison_effect(id: Option<i32>) {
+    POISON_EFFECT.store(id.unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Ids `speed`/`slowness` для `ChargeAttack.dealKnockBack`.
+pub fn set_movement_effects(speed: Option<i32>, slowness: Option<i32>) {
+    SPEED_EFFECT.store(speed.unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
+    SLOWNESS_EFFECT.store(slowness.unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(super) fn effect_amplifier(m: &Mob, id: i32) -> Option<u8> {
+    m.effects.iter().find(|e| e.id == id).map(|e| e.amplifier)
+}
+
+pub(super) fn speed_effect_id() -> i32 {
+    SPEED_EFFECT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn slowness_effect_id() -> i32 {
+    SLOWNESS_EFFECT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `AbstractNautilus.finalizeSpawn` → `NautilusAi.initMemories`.
+pub fn nautilus_init_memories(m: &mut Mob) {
+    nautilus::init_memories(m);
 }
 
 /// `Entity.isInLiquid`: вода или лава в клетке ног. Для `CubeMobFloatGoal` и
@@ -7173,7 +7278,10 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     if m.species == Species::Axolotl {
         axolotl_tick(m, w);
     }
-    if m.species == Species::Axolotl && m.axolotl_play_dead > 0 {
+    let nautilus_charging = m.species.is_nautilus() && nautilus::tick(m, w, s);
+    if nautilus_charging {
+        // `ChargeAttack` — активность FIGHT: обычные цели и навигация не тикают.
+    } else if m.species == Species::Axolotl && m.axolotl_play_dead > 0 {
         // `PlayDead`: не двигается, пока идёт память `PLAY_DEAD_TICKS`.
         m.zza = 0.0;
         m.xxa = 0.0;
@@ -7665,6 +7773,13 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     m.last_damage_source = Some((m.tick_count, src.from.is_some()));
     if let Some(a) = src.attacker {
         m.last_hurt_by = Some((a, m.tick_count));
+        // `AbstractNautilus.hurtServer` → `NautilusAi.setAngerTarget`:
+        // принятый урон живым обидчиком запоминается на 400 тиков (`ANGRY_AT`).
+        if m.species.is_nautilus() && dealt > 0.0 && a != m.uuid && !(m.tamed && m.owner == Some(a))
+        {
+            m.nautilus_angry_at = Some(a);
+            m.nautilus_anger_ttl = 400;
+        }
         if m.species == Species::Piglin && dealt > 0.0 {
             m.piglin_admiring_disabled = PIGLIN_ADMIRE_DISABLED_TICKS;
         }
@@ -8252,6 +8367,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -9126,6 +9242,7 @@ mod tests {
             caravan_tail: false,
         }];
         let senses = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -9386,6 +9503,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -9474,6 +9592,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -9515,6 +9634,7 @@ mod tests {
         };
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &players,
             rand: &mut rnd,
             prey: &[],
@@ -9565,6 +9685,7 @@ mod tests {
         sight: &'a dyn Fn([f64; 3], [f64; 3]) -> bool,
     ) -> Senses<'a> {
         Senses {
+            nautilus_targets: &[],
             players,
             rand: rnd,
             prey: &[],
@@ -9899,6 +10020,7 @@ mod tests {
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut rnd = || 0.5;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &prey,
             rand: &mut rnd,
             prey: &prey,
@@ -9952,6 +10074,7 @@ mod tests {
         walk_to(&mut m, &w, [15.5, 64.0, 0.5], 1.0);
         let mut rnd = || 0.5;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -10141,6 +10264,7 @@ mod tests {
         walk_to(&mut m, &w, [10.5, 64.0, 0.5], 1.0);
         let mut rnd = || 0.9;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -10189,6 +10313,7 @@ mod tests {
         // обязательно прочь от обидчика: важно, что бежит и с `panic_speed`.
         let mut rnd = lcg(7);
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -10228,6 +10353,7 @@ mod tests {
         assert_eq!(hurt(&mut m, 10.0, Source::default(), 0.0), Some(true));
         let mut rnd = || 0.5;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -10265,6 +10391,7 @@ mod tests {
         }];
         let mut rnd = || 0.99;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -10443,6 +10570,7 @@ mod tests {
         // 0.05: выбор цели (< 0.1) проходит, прогулка (< 1/120) — нет.
         let mut rnd = || 0.05;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &players,
             rand: &mut rnd,
             prey: &prey,
@@ -10513,6 +10641,7 @@ mod tests {
         let players = prey;
         let mut rnd = || 0.05;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &players,
             rand: &mut rnd,
             prey: &prey,
@@ -10619,6 +10748,7 @@ mod tests {
         let players = prey;
         let mut rnd = || 0.05;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &players,
             rand: &mut rnd,
             prey: &prey,
@@ -10754,6 +10884,7 @@ mod tests {
         let sight = |_: [f64; 3], _: [f64; 3]| visible.get();
         let mut rnd = || 0.05;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &prey,
             rand: &mut rnd,
             prey: &prey,
@@ -10808,6 +10939,7 @@ mod tests {
             m.on_ground = true;
             let mut rnd = || 0.9;
             let mut s = Senses {
+                nautilus_targets: &[],
                 players: &[player],
                 rand: &mut rnd,
                 prey: &prey,
@@ -10850,6 +10982,7 @@ mod tests {
         };
         let mut rnd = || 0.9;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -11260,6 +11393,7 @@ mod tests {
         m.piglin_admiring = 2;
         let mut rnd = || 0.5;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -11563,6 +11697,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -11597,6 +11732,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -11643,6 +11779,7 @@ mod tests {
         }];
         let mut rnd = || 0.5;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &prey,
             rand: &mut rnd,
             prey: &[],
@@ -11696,6 +11833,7 @@ mod tests {
         m.flower_target = Some([0, 64, 0]);
         let mut rnd = || 0.5;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -11732,6 +11870,7 @@ mod tests {
         m.hive_pos = Some([0, 64, 0]);
         let mut rnd = || 0.5;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -11766,6 +11905,7 @@ mod tests {
         m.time_since_sting = 1199;
         let mut rnd = || 0.0;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -11800,6 +11940,7 @@ mod tests {
         m.item_target_id = Some(1);
         let mut rnd = || 0.5;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -11850,6 +11991,7 @@ mod tests {
         }];
         let mut rnd = || 0.5;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &swimmer,
             rand: &mut rnd,
             prey: &[],
@@ -11871,6 +12013,7 @@ mod tests {
                 .any(|o| matches!(o, goals::Out::DolphinGrace { target: 7 }))
         );
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &walker,
             rand: &mut rnd,
             prey: &[],
@@ -12093,6 +12236,7 @@ mod tests {
             sprinting: false,
         }];
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &prey,
             rand: rnd,
             prey: &prey,
@@ -12167,6 +12311,7 @@ mod tests {
             min_y: -64,
         };
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -12426,6 +12571,7 @@ mod tests {
         }];
         let mut rnd = || 0.0;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &prey,
             rand: &mut rnd,
             prey: &prey,
@@ -12510,6 +12656,7 @@ mod tests {
         assert!(m.nav.move_to(&w, &walk, found, 1.0));
         let mut rnd = || 0.99;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -12578,6 +12725,7 @@ mod tests {
         assert!(m.nav.move_to(&w, &walk, found, 1.0));
         let mut rnd = || 0.99;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -12646,6 +12794,7 @@ mod tests {
         }];
         let mut rnd = || 0.5;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &prey,
             rand: &mut rnd,
             prey: &[],
@@ -12808,6 +12957,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -12869,6 +13019,7 @@ mod tests {
         let mut rnd = || 0.5;
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -12967,6 +13118,7 @@ mod tests {
         }];
         let mut rnd = || 0.0;
         let mut s = Senses {
+            nautilus_targets: &[],
             players: &players,
             rand: &mut rnd,
             prey: &[],

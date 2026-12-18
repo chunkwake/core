@@ -29,6 +29,7 @@ fn mob_ticks(case: &str, mut mob: Mob, ticks: u32) {
         bright_outside: true,
         mob_griefing: false,
         jump_boost: None,
+        nautilus_targets: &[],
     };
     mob.on_ground = true;
     for t in 1..=ticks {

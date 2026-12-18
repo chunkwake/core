@@ -255,7 +255,8 @@ impl PlayPlan {
                 return None;
             }
             // `CamelHusk.isMobControlled` проверяет только первого пассажира.
-            if (mob.species.is_nautilus() && (mob.target.is_some() || mob.anger_time > 0))
+            if (mob.species.is_nautilus()
+                && (mob.target.is_some() || mob.nautilus_angry_at.is_some()))
                 || ((mob.species == crate::mobs::Species::ZombieNautilus
                     || (mob.species == crate::mobs::Species::CamelHusk && e.rider.is_none()))
                     && mobs
