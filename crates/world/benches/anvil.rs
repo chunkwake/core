@@ -4,8 +4,8 @@
 //! как рывок тика, если сохранение не успевает. Здесь меряются обе половины —
 //! кодирование одного чанка и сохранение региона целиком.
 
-use chunkwake_world::ChunkColumn;
 use chunkwake_world::anvil::{self, Format, Names, RegionStore};
+use chunkwake_world::{Biomes, ChunkColumn};
 use criterion::{Criterion, criterion_group, criterion_main};
 use std::collections::BTreeMap;
 use std::hint::black_box;
@@ -44,11 +44,16 @@ impl Names for Test {
     }
 
     fn biome_name(&self, id: u32) -> Option<&str> {
-        (id == 0).then_some("minecraft:plains")
+        match id {
+            0 => Some("minecraft:plains"),
+            1 => Some("minecraft:forest"),
+            2 => Some("minecraft:river"),
+            _ => None,
+        }
     }
 
     fn biome_id(&self, name: &str) -> Option<u32> {
-        (name == "minecraft:plains").then_some(0)
+        (0..3).find(|&id| self.biome_name(id) == Some(name))
     }
 }
 
@@ -80,6 +85,15 @@ fn save(c: &mut Criterion) {
     group.bench_function("chunk_to_nbt", |b| {
         b.iter(|| black_box(anvil::chunk_to_nbt(&column, (3, -2), FORMAT, &names).unwrap()));
     });
+    let mut mixed = column.clone();
+    let cells: [u32; 64] = std::array::from_fn(|i| (i % 4).min(2) as u32);
+    let boundary = Biomes::from_cells(&cells);
+    for section in mixed.sections.iter_mut().step_by(2) {
+        section.biome = boundary.clone();
+    }
+    group.bench_function("chunk_to_nbt_mixed_biomes", |b| {
+        b.iter(|| black_box(anvil::chunk_to_nbt(&mixed, (3, -2), FORMAT, &names).unwrap()));
+    });
     let chunks: Vec<_> = (0..64)
         .map(|i| {
             let pos = (i % 8, i / 8);
@@ -97,25 +111,26 @@ fn save(c: &mut Criterion) {
     group.bench_function("compress_64_sequential", |b| {
         b.iter(|| black_box(anvil::compress_for_bench_sequential(&chunk_nbt)));
     });
-    let dir = std::env::temp_dir().join(format!("chunkwake-anvil-bench-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let store = RegionStore::new(&dir);
-    // Первая запись создаёт файл; меряется повторная, как у автосейва.
-    store.save(&chunks).expect("первый сейв");
     group.bench_function("save_region_64", |b| {
+        let dir =
+            std::env::temp_dir().join(format!("chunkwake-anvil-bench-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = RegionStore::new(&dir);
+        // Первая запись создаёт файл; меряется повторная, как у автосейва.
+        store.save(&chunks).expect("первый сейв");
         b.iter(|| store.save(black_box(&chunks)).expect("сейв"));
+        let _ = std::fs::remove_dir_all(&dir);
     });
-    let _ = std::fs::remove_dir_all(&dir);
     group.finish();
 
     // Загрузка региона: чтение 64 чанков, zlib и разбор NBT.
-    let dir = std::env::temp_dir().join(format!("chunkwake-anvil-load-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let store = RegionStore::new(&dir);
-    store.save(&chunks).expect("сейв");
     let template = column.clone();
     let mut load = c.benchmark_group("anvil_load");
     load.bench_function("decode_64_chunks", |b| {
+        let dir = std::env::temp_dir().join(format!("chunkwake-anvil-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = RegionStore::new(&dir);
+        store.save(&chunks).expect("сейв");
         b.iter(|| {
             let stored = store.load_region(0, 0).expect("регион");
             let mut out: BTreeMap<_, _> = BTreeMap::new();
@@ -125,9 +140,9 @@ fn save(c: &mut Criterion) {
             }
             black_box(out.len());
         });
+        let _ = std::fs::remove_dir_all(&dir);
     });
     load.finish();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 criterion_group!(benches, save);

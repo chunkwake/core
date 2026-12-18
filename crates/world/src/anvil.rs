@@ -94,39 +94,10 @@ pub fn chunk_to_nbt(
         if let Some(d) = data {
             states.insert("data".into(), Tag::LongArray(d));
         }
-        let cells = s.biome.cells();
-        let mut bpalette: Vec<&str> = Vec::new();
-        let mut bidx = [0u32; 64];
-        for (i, &c) in cells.iter().enumerate() {
-            let name = names
-                .biome_name(c)
-                .ok_or_else(|| format!("unknown biome {c}"))?;
-            let slot = match bpalette.iter().position(|&p| p == name) {
-                Some(slot) => slot,
-                None => {
-                    bpalette.push(name);
-                    bpalette.len() - 1
-                }
-            };
-            bidx[i] = slot as u32;
-        }
-        let mut biomes = Compound::new();
-        biomes.insert(
-            "palette".into(),
-            Tag::List(bpalette.iter().map(|n| string(n)).collect()),
-        );
-        if bpalette.len() > 1 {
-            let bits = bits_for(bpalette.len()).max(1);
-            biomes.insert(
-                "data".into(),
-                Tag::LongArray(pack(&bidx, bits).into_iter().map(|v| v as i64).collect()),
-            );
-        }
-
         let mut sec = Compound::new();
         sec.insert("Y".into(), Tag::Byte((f.min_section + i as i32) as i8));
         sec.insert("block_states".into(), Tag::Compound(states));
-        sec.insert("biomes".into(), Tag::Compound(biomes));
+        sec.insert("biomes".into(), biomes_to_nbt(&s.biome, names)?);
         // Небо пишем всегда (у ванилы отсутствие = «как секция выше»),
         // блочный — только ненулевой.
         let bytes = |l: &LightLayer| {
@@ -194,6 +165,58 @@ pub fn chunk_to_nbt(
         .collect();
     root.insert("block_ticks".into(), Tag::List(block_ticks));
     Ok(root)
+}
+
+fn biomes_to_nbt(biomes: &Biomes, names: &dyn Names) -> Result<Tag, String> {
+    let name_of = |id| {
+        names
+            .biome_name(id)
+            .ok_or_else(|| format!("unknown biome {id}"))
+    };
+    let mut out = Compound::new();
+    let stored = match biomes {
+        Biomes::Single(id) => {
+            out.insert("palette".into(), Tag::List(vec![string(name_of(*id)?)]));
+            return Ok(Tag::Compound(out));
+        }
+        Biomes::Paletted(stored) => stored,
+    };
+
+    // В Anvil запись определяется именем: разные внутренние ID могут
+    // ссылаться на один биом. Номера записей задаёт порядок их появления.
+    const UNSEEN: u8 = u8::MAX;
+    let mut remap = [UNSEEN; 256];
+    let mut palette = Vec::new();
+    for &source in &stored.idx {
+        let source = source as usize;
+        if remap[source] != UNSEEN {
+            continue;
+        }
+        let name = name_of(stored.palette[source])?;
+        let slot = palette.iter().position(|&entry| entry == name);
+        remap[source] = slot.unwrap_or_else(|| {
+            palette.push(name);
+            palette.len() - 1
+        }) as u8;
+    }
+
+    if palette.len() > 1 {
+        let bits = bits_for(palette.len());
+        let cells = stored.idx.len();
+        let mut data = Vec::with_capacity(cells.div_ceil((64 / bits) as usize));
+        emit_packed(
+            cells,
+            bits,
+            |i| u32::from(remap[stored.idx[i] as usize]),
+            |long| data.push(long as i64),
+        );
+        out.insert("data".into(), Tag::LongArray(data));
+    }
+    out.insert(
+        "palette".into(),
+        Tag::List(palette.into_iter().map(string).collect()),
+    );
+    Ok(Tag::Compound(out))
 }
 
 /// `Heightmaps` для NBT: четыре карты, которые ждёт ваниль и её потребители.
@@ -985,7 +1008,7 @@ mod tests {
         fn biome_name(&self, id: u32) -> Option<&str> {
             match id {
                 0 => Some("minecraft:plains"),
-                1 => Some("minecraft:desert"),
+                1 | 3 => Some("minecraft:desert"),
                 2 => Some("minecraft:forest"),
                 _ => None,
             }
@@ -1055,6 +1078,23 @@ mod tests {
         assert_eq!(back.sections[0].biome, c.sections[0].biome);
         assert_eq!(back.sections[0].biome_at(3, 0, 0), 2);
         assert_eq!(back.sections[0].biome_at(0, 0, 0), 1);
+    }
+
+    #[test]
+    fn saved_biome_palette_merges_ids_with_the_same_name() {
+        let mut c = ChunkColumn::flat(&[], 1, 0, 2, 0, true);
+        let mut cells = [1; 64];
+        cells[..3].copy_from_slice(&[3, 2, 1]);
+        c.sections[0].biome = Biomes::from_cells(&cells);
+
+        let nbt = chunk_to_nbt(&c, (0, 0), F, &Test).unwrap();
+        let section = nbt["sections"].as_list().unwrap()[0].as_compound().unwrap();
+        let biomes = section["biomes"].as_compound().unwrap();
+        assert_eq!(
+            biomes["palette"],
+            Tag::List(vec![string("minecraft:desert"), string("minecraft:forest")])
+        );
+        assert_eq!(biomes["data"], Tag::LongArray(vec![0b10]));
     }
 
     /// Чанк в NBT обязан нести `Heightmaps`: без раздела BlueMap не рисует
