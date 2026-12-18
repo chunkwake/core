@@ -6673,7 +6673,7 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
         }
         // `CamelAi`/`AbstractHorse`: плавание, паника 1.6, размножение 1.0,
         // приманка кактусом 1.25, родитель 1.0, прогулка 1.0/60, взгляд 8.
-        Species::Camel => {
+        Species::Camel | Species::CamelHusk => {
             return (
                 Selector::new(vec![
                     (0, Goal::Float),

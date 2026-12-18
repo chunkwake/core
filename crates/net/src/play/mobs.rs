@@ -6,12 +6,25 @@ use crate::mobs::{self as mb, Mob, Species};
 
 mod nautilus;
 
-pub(super) type LoadedMob = (MobEntry, Option<Box<MobEntry>>);
+/// `HuskGroupData.triedToSpawnCamelHusk`: тесное место не расходует попытку.
+fn camel_husk_attempt(
+    tried: &mut bool,
+    clear: impl FnOnce() -> bool,
+    roll: impl FnOnce() -> f32,
+) -> bool {
+    if *tried || !clear() {
+        return false;
+    }
+    *tried = true;
+    roll() < 0.1
+}
+
+pub(super) type LoadedMob = (MobEntry, Vec<MobEntry>);
 
 fn register_queued_mobs(known: &mut std::collections::HashSet<u128>, queued: &[LoadedMob]) {
-    for (mount, passenger) in queued {
+    for (mount, passengers) in queued {
         known.insert(mount.mob.uuid);
-        if let Some(rider) = passenger {
+        for rider in passengers {
             known.insert(rider.mob.uuid);
         }
     }
@@ -20,20 +33,71 @@ fn register_queued_mobs(known: &mut std::collections::HashSet<u128>, queued: &[L
 fn jockey_pair(mount: Species, rider: &Mob) -> bool {
     match mount {
         Species::ZombieNautilus => rider.species == Species::Drowned,
+        Species::CamelHusk => matches!(rider.species, Species::Husk | Species::Parched),
         Species::Chicken => rider.species.is_zombie_like() && rider.is_baby(),
         _ => false,
     }
 }
 
-fn saved_jockey(
+fn saved_jockeys(
     mount: Species,
     nbt: &Compound,
-    decode: impl FnOnce(&Compound) -> Option<Mob>,
-    register: impl FnOnce(u128) -> bool,
-) -> Option<MobEntry> {
-    let tag = nbt.get("Passengers")?.as_list()?.first()?.as_compound()?;
-    let rider = decode(tag)?;
-    (jockey_pair(mount, &rider) && register(rider.uuid)).then(|| MobEntry::saved(rider, tag))
+    decode: impl Fn(&Compound) -> Option<Mob>,
+    mut register: impl FnMut(u128) -> bool,
+) -> Vec<MobEntry> {
+    let Some(list) = nbt.get("Passengers").and_then(Tag::as_list) else {
+        return Vec::new();
+    };
+    let capacity = if mount == Species::CamelHusk { 2 } else { 1 };
+    list.iter()
+        .take(if capacity == 1 { 1 } else { list.len() })
+        .filter_map(|item| {
+            let tag = item.as_compound()?;
+            let rider = decode(tag)?;
+            (jockey_pair(mount, &rider) && register(rider.uuid))
+                .then(|| MobEntry::saved(rider, tag))
+        })
+        .take(capacity)
+        .collect()
+}
+
+fn sort_jockeys(mobs: &FastMap<i32, MobEntry>, ids: &mut [i32]) {
+    ids.sort_unstable_by_key(|id| (mobs[id].vehicle_seat, *id));
+}
+
+/// `Entity.addPassenger`: игрок занимает переднее место перед мобом.
+/// Перенумеровываем и после высадки, чтобы единственный пассажир сидел спереди.
+fn reseat(mobs: &mut FastMap<i32, MobEntry>, vehicle: i32) -> Vec<i32> {
+    let mount = &mobs[&vehicle];
+    let mut ids: Vec<_> = [mount.rider, mount.rear_rider]
+        .into_iter()
+        .flatten()
+        .map(|r| r.1)
+        .collect();
+    let mut riders: Vec<_> = mobs
+        .iter()
+        .filter_map(|(&id, e)| (e.vehicle == Some(vehicle)).then_some(id))
+        .collect();
+    sort_jockeys(mobs, &mut riders);
+    for id in riders {
+        mobs.get_mut(&id).unwrap().vehicle_seat = ids.len() as u8;
+        ids.push(id);
+    }
+    ids
+}
+
+fn detach_riders(mobs: &mut FastMap<i32, MobEntry>, vehicle: i32) {
+    for rider in mobs.values_mut().filter(|e| e.vehicle == Some(vehicle)) {
+        rider.set_vehicle(None);
+    }
+}
+
+fn camel_seat_pos(mut pos: [f64; 3], yaw: f32, seat: u8) -> [f64; 3] {
+    let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
+    let offset = if seat == 0 { 0.5 } else { -0.7 };
+    pos[0] -= offset * sin;
+    pos[2] += offset * cos;
+    pos
 }
 
 const FREQUENT_DROWNED: &str = "minecraft:more_frequent_drowned_spawns";
@@ -344,6 +408,8 @@ pub(super) struct MobEntry {
     pub(super) environment: crate::environment::State,
     /// Транспорт моба (лодка): позицию и поворот задаёт он (`rideTick`).
     pub(super) vehicle: Option<i32>,
+    /// Порядок в `Passengers` не зависит от порядка обхода хеш-таблицы.
+    vehicle_seat: u8,
     /// Игрок-наездник на этом мобе (`rideTick`); для верблюда это переднее место.
     pub(super) rider: Option<(Uuid, i32)>,
     /// `Camel.getMaxPassengers` = 2: задний пассажир. У остальных мобов пусто.
@@ -1027,7 +1093,7 @@ impl MobMeta {
                 out.push((16, Meta::Bool(self.age_locked)));
             }
             // `Camel`: 19 — DASH, 20 — LAST_POSE_CHANGE_TICK.
-            Species::Camel => {
+            Species::Camel | Species::CamelHusk => {
                 if changed(|m| m.camel_dash) {
                     out.push((19, Meta::Bool(self.camel_dash)));
                 }
@@ -1095,6 +1161,28 @@ impl MobMeta {
 }
 
 impl MobEntry {
+    pub(super) fn set_vehicle(&mut self, vehicle: Option<i32>) {
+        self.vehicle = vehicle;
+        self.vehicle_seat = 0;
+        self.mob.passenger = vehicle.is_some();
+    }
+
+    fn player_seat(&self, mobs: &FastMap<i32, MobEntry>, id: i32) -> Option<usize> {
+        let species = self.mob.species;
+        let seat = mb::ride_seat(species, self.rider.is_some(), self.rear_rider.is_some())?;
+        if species.is_nautilus() || species == Species::CamelHusk {
+            let capacity = if species == Species::CamelHusk { 2 } else { 1 };
+            let occupied = mobs
+                .values()
+                .filter(|r| r.vehicle == Some(id) && r.mob.alive())
+                .count();
+            if occupied + seat >= capacity {
+                return None;
+            }
+        }
+        Some(seat)
+    }
+
     fn saved(mob: Mob, c: &Compound) -> Self {
         let mut entry = Self::new(mob);
         entry.tags = c
@@ -1128,6 +1216,7 @@ impl MobEntry {
             charged_creeper_kill: false,
             environment: Default::default(),
             vehicle: None,
+            vehicle_seat: 0,
             rider: None,
             rear_rider: None,
             fall: 0.0,
@@ -1412,15 +1501,9 @@ impl PlayPlan {
         }
         let (pos, horse_uuid, passengers) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
-            if mobs
-                .get(&horse)
-                .is_some_and(|e| e.mob.species.is_nautilus())
-                && mobs
-                    .values()
-                    .any(|r| r.vehicle == Some(horse) && r.mob.alive())
-            {
+            let Some(seat) = mobs.get(&horse).and_then(|e| e.player_seat(&mobs, horse)) else {
                 return false;
-            }
+            };
             let Some(e) = mobs.get_mut(&horse) else {
                 return false;
             };
@@ -1431,11 +1514,6 @@ impl PlayPlan {
             if !crate::mobs::horse_can_mount(e.mob.species, e.mob.tamed, e.mob.horse_saddle, baby) {
                 return false;
             }
-            let Some(seat) =
-                crate::mobs::ride_seat(e.mob.species, e.rider.is_some(), e.rear_rider.is_some())
-            else {
-                return false;
-            };
             if !e.mob.tamed && e.mob.horse_tame_threshold < 0 {
                 // `AbstractHorse.mobInteract`: порог приручения выбирается
                 // при первом заходе верхом на дикую лошадь.
@@ -1454,12 +1532,7 @@ impl PlayPlan {
             }
             e.mob.target = None;
             e.mob.horse_tame_check = 0;
-            let passengers = [e.rider, e.rear_rider]
-                .into_iter()
-                .flatten()
-                .map(|(_, id)| id)
-                .collect::<Vec<_>>();
-            (e.mob.pos, e.mob.uuid, passengers)
+            (e.mob.pos, e.mob.uuid, reseat(&mut mobs, horse))
         };
         self.link_rider(uuid, Uuid::from_u128(horse_uuid));
         self.send_passengers(horse, &passengers);
@@ -1484,12 +1557,7 @@ impl PlayPlan {
             if e.mob.species.is_nautilus() {
                 nautilus::clear_input(&mut e.mob);
             }
-            let passengers = [e.rider, e.rear_rider]
-                .into_iter()
-                .flatten()
-                .map(|(_, id)| id)
-                .collect::<Vec<_>>();
-            (id, e.mob.pos, passengers)
+            (id, e.mob.pos, reseat(&mut mobs, id))
         };
         self.unlink_rider(uuid);
         self.send_passengers(id, &passengers);
@@ -1509,7 +1577,9 @@ impl PlayPlan {
             let (&id, e) = mobs
                 .iter_mut()
                 .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))?;
-            if e.mob.species.is_nautilus() && !e.mob.horse_saddle {
+            if (e.mob.species.is_nautilus() || e.mob.species == Species::CamelHusk)
+                && !e.mob.horse_saddle
+            {
                 return None;
             }
             let clipped = border.clip_movement(now, e.mob.pos, pos, e.mob.size().0);
@@ -1534,10 +1604,7 @@ impl PlayPlan {
             mobs.iter_mut()
                 .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))
                 .and_then(|(&id, e)| {
-                    if e.mob.species == Species::Camel
-                        || e.mob.species.is_nautilus()
-                        || !e.mob.on_ground
-                    {
+                    if e.mob.species.is_camel() || e.mob.species.is_nautilus() || !e.mob.on_ground {
                         return None;
                     }
                     e.mob.vel[1] = 0.4 + e.mob.horse_jump * 0.4;
@@ -1581,7 +1648,7 @@ impl PlayPlan {
 
     /// `Camel.stopJumping`: отпускание прыжка верхом запускает DASH.
     pub(super) fn camel_stop_jump(&self, uuid: Uuid) {
-        let (id, pos) = {
+        let (id, pos, sound) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let Some((&id, e)) = mobs
                 .iter_mut()
@@ -1589,7 +1656,7 @@ impl PlayPlan {
             else {
                 return;
             };
-            if e.mob.species != Species::Camel {
+            if !e.mob.species.is_camel() || !e.mob.horse_saddle {
                 return;
             }
             let sitting = e.mob.camel_last_pose_tick < 0;
@@ -1599,16 +1666,9 @@ impl PlayPlan {
             e.mob.camel_dash = true;
             e.mob.camel_dash_ticks = crate::mobs::CAMEL_DASH_TICKS;
             e.mob.camel_dash_cooldown = crate::mobs::CAMEL_DASH_COOLDOWN;
-            (id, e.mob.pos)
+            (id, e.mob.pos, e.mob.sound("dash"))
         };
-        self.play_sound(
-            None,
-            "minecraft:entity.camel.dash",
-            crate::sounds::NEUTRAL,
-            pos,
-            1.0,
-            1.0,
-        );
+        self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
         self.refresh_mob_meta(id);
     }
 
@@ -1863,6 +1923,21 @@ impl PlayPlan {
         )
     }
 
+    /// `EntityType.loadEntityRecursive`: пассажир `CamelHusk` из NBT. Отдельный
+    /// метод разрывает рекурсивную мономорфизацию `spawn_mob_final_saved`.
+    fn spawn_saved_camel_husk_rider(
+        &self,
+        kind: Species,
+        pos: [f64; 3],
+        yaw: f32,
+        reason: Option<&str>,
+        tag: &Compound,
+    ) -> Option<i32> {
+        self.spawn_mob_final_saved(kind, pos, yaw, false, reason, false, Some(tag), |m| {
+            self.apply_mob_nbt(m, tag);
+        })
+    }
+
     fn spawn_biome_tag(&self, pos: [f64; 3], tag: &str) -> bool {
         self.biome_name_at(pos.map(|v| v.floor() as i32))
             .is_some_and(|name| {
@@ -1970,7 +2045,7 @@ impl PlayPlan {
                 m.can_pick_up_loot = zombie_spawn_can_pick_up_loot(rand::random::<f32>(), special);
             }
         }
-        if baby_now && species != Species::ZombieNautilus {
+        if baby_now && !matches!(species, Species::ZombieNautilus | Species::CamelHusk) {
             m.age = mb::BABY_AGE;
         }
         if species == Species::Sheep {
@@ -2129,13 +2204,16 @@ impl PlayPlan {
         if finalize && species == Species::ZombieNautilus {
             self.finalize_zombie_nautilus(&mut m, reason);
         }
+        if finalize && species == Species::CamelHusk {
+            m.camel_last_pose_tick = (self.game_time.load(Ordering::Relaxed) - 53).max(0);
+        }
         setup(&mut m);
         // `Zombie.finalizeSpawn`: детёныш-зомби с шансом 5% едет на курице
         // (`Chicken` + `setChickenJockey`, причина `JOCKEY`): сначала пробует
         // занять уже стоящую рядом курицу без наездников, иначе (при другой
         // проверке 5%) создаёт новую курицу и садится на неё.
         let mut jockey_vehicle: Option<(i32, bool)> = None;
-        if zombie_finalize && m.is_baby() {
+        if zombie_finalize && m.is_baby() && !m.passenger {
             if chicken_jockey_existing_roll(rand::random::<f32>()) {
                 let existing = {
                     let mobs = self.sim().mobs.lock().unwrap();
@@ -2203,7 +2281,15 @@ impl PlayPlan {
             Some(tag) => MobEntry::saved(m, tag),
             None => MobEntry::new(m),
         };
-        self.sim().mobs.lock().unwrap().insert(id, entry);
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            if saved.is_some_and(|tag| tag.contains_key("UUID"))
+                && mobs.values().any(|e| e.mob.uuid == entry.mob.uuid)
+            {
+                return None;
+            }
+            mobs.insert(id, entry);
+        }
         self.mark_work();
         // Моб уже в мире (плагин может спросить о нём), но клиентам — только после события.
         if let Some(reason) = reason
@@ -2246,7 +2332,7 @@ impl PlayPlan {
                     c.mob.chicken_jockey = true;
                 }
                 if let Some(z) = mobs.get_mut(&id) {
-                    z.vehicle = Some(vehicle);
+                    z.set_vehicle(Some(vehicle));
                 }
             }
             self.hub.send_about(
@@ -2262,24 +2348,102 @@ impl PlayPlan {
             && let Some(jockey) = self.spawn_mob(Species::Skeleton, pos, yaw, false, Some("JOCKEY"))
         {
             if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&jockey) {
-                e.vehicle = Some(id);
+                e.set_vehicle(Some(id));
             }
             self.hub.send_about(
                 id,
                 play::set_passengers(self.ids.set_passengers, id, &[jockey]),
             );
         }
+        if species == Species::CamelHusk
+            && let Some(list) = saved
+                .and_then(|tag| tag.get("Passengers"))
+                .and_then(Tag::as_list)
+        {
+            let riders: Vec<_> = list
+                .iter()
+                .filter_map(|item| {
+                    let tag = item.as_compound()?;
+                    let kind = Species::from_name(tag.get("id")?.as_str()?)?;
+                    if !matches!(kind, Species::Husk | Species::Parched) {
+                        return None;
+                    }
+                    self.spawn_saved_camel_husk_rider(kind, pos, yaw, reason, tag)
+                })
+                .take(2)
+                .collect();
+            self.seat_camel_husk(id, &riders);
+        }
         Some(id)
     }
 
+    fn seat_camel_husk(&self, mount: i32, riders: &[i32]) {
+        let ids = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get(&mount) else { return };
+            let mut seat = usize::from(e.rider.is_some()) + usize::from(e.rear_rider.is_some());
+            for &id in riders {
+                if seat == 2 {
+                    break;
+                }
+                if let Some(r) = mobs.get_mut(&id)
+                    && r.vehicle.is_none()
+                    && r.mob.alive()
+                {
+                    r.set_vehicle(Some(mount));
+                    r.vehicle_seat = seat as u8;
+                    seat += 1;
+                }
+            }
+            reseat(&mut mobs, mount)
+        };
+        if !ids.is_empty() {
+            self.hub.send_about(
+                mount,
+                play::set_passengers(self.ids.set_passengers, mount, &ids),
+            );
+        }
+    }
+
+    pub(super) fn removed_mob_passengers(&self, id: i32, entry: &MobEntry) -> Option<Vec<i32>> {
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        if entry.mob.species == Species::CamelHusk {
+            detach_riders(&mut mobs, id);
+        }
+        let v = entry.vehicle?;
+        mobs.contains_key(&v).then(|| reseat(&mut mobs, v))
+    }
+
     /// Слежение за мобами: ID, позиция и дальность вида.
-    pub(super) fn track_mobs(&self, out: &mut Vec<Tracked>, jockeys: &mut Vec<(i32, i32)>) {
+    pub(super) fn track_mobs(
+        &self,
+        out: &mut Vec<Tracked>,
+        jockeys: &mut Vec<super::tracking::Jockey>,
+    ) {
+        use super::tracking::Jockey;
         let mobs = self.sim().mobs.lock().unwrap();
         for (&id, e) in mobs.iter() {
             if let Some(vehicle) = e.vehicle
                 && mobs.contains_key(&vehicle)
             {
-                jockeys.push((vehicle, id));
+                jockeys.push(Jockey {
+                    vehicle,
+                    rider: id,
+                    seat: e.vehicle_seat,
+                    player: false,
+                });
+            }
+            if e.mob.species == Species::CamelHusk {
+                for (seat, rider) in [e.rider, e.rear_rider].into_iter().enumerate() {
+                    if let Some((_, player)) = rider {
+                        jockeys.push(Jockey {
+                            vehicle: id,
+                            rider: player,
+                            seat: seat as u8,
+                            player: true,
+                        });
+                    }
+                }
             }
             out.push(Tracked {
                 id,
@@ -2287,6 +2451,7 @@ impl PlayPlan {
                 range: self.tracking_range(self.mob_type(e.mob.species)),
             });
         }
+        jockeys.sort_unstable_by_key(|j| (j.vehicle, j.order()));
     }
 
     /// Пакеты спавна моба для нового зрителя (`ServerEntity.sendPairingData`).
@@ -2369,23 +2534,26 @@ impl PlayPlan {
         let loaded = std::mem::take(&mut *self.sim().mobs_loaded.lock().unwrap());
         if !loaded.is_empty() {
             // Все пакеты появления с диска — одной рассылкой.
-            for (e, passenger) in loaded {
+            for (e, passengers) in loaded {
                 let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
                 let packets = self.mob_packets(id, &e.mob);
                 let tracked = self.mob_tracked(id, &e.mob);
                 self.sim().mobs.lock().unwrap().insert(id, e);
                 self.hub.spawn_tracked(tracked, packets);
-                if let Some(mut rider) = passenger {
+                let mut ids = Vec::with_capacity(passengers.len());
+                for (seat, mut rider) in passengers.into_iter().enumerate() {
                     let rid = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-                    rider.vehicle = Some(id);
+                    rider.set_vehicle(Some(id));
+                    rider.vehicle_seat = seat as u8;
                     let packets = self.mob_packets(rid, &rider.mob);
                     let tracked = self.mob_tracked(rid, &rider.mob);
-                    self.sim().mobs.lock().unwrap().insert(rid, *rider);
+                    self.sim().mobs.lock().unwrap().insert(rid, rider);
                     self.hub.spawn_tracked(tracked, packets);
-                    self.hub.send_about(
-                        id,
-                        play::set_passengers(self.ids.set_passengers, id, &[rid]),
-                    );
+                    ids.push(rid);
+                }
+                if !ids.is_empty() {
+                    self.hub
+                        .send_about(id, play::set_passengers(self.ids.set_passengers, id, &ids));
                 }
             }
             self.mark_work();
@@ -2517,7 +2685,12 @@ impl PlayPlan {
                     let slot = species as usize;
                     if !seen[slot]
                         && held.iter().flatten().any(|n| {
-                            if species.is_nautilus() {
+                            if species == Species::CamelHusk {
+                                self.survival
+                                    .item_tags
+                                    .get("minecraft:camel_husk_food")
+                                    .is_some_and(|tag| tag.contains(*n))
+                            } else if species.is_nautilus() {
                                 self.survival
                                     .item_tags
                                     .get("minecraft:nautilus_food")
@@ -2712,6 +2885,7 @@ impl PlayPlan {
             // рейда (`Raider.canJoinPatrol`).
             let mut patrollers: Vec<mb::goals::Kin> = Vec::new();
             let mut any_vehicle = false;
+            let mut dismounts = Vec::new();
             // `EvokerSummonSpellGoal`: vexes в 16 блоках.
             let mut vex_positions: Vec<[f64; 3]> = Vec::new();
             // `OfferFlowerGoal`: кандидаты `#candidate_for_iron_golem_gift`.
@@ -2763,6 +2937,13 @@ impl PlayPlan {
             );
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
+                if let Some(v) = e.vehicle
+                    && let Some(mount) = mobs.get(&v)
+                    && mount.mob.species == Species::CamelHusk
+                    && (!mount.mob.alive() || !e.mob.alive())
+                {
+                    dismounts.push((v, id));
+                }
                 let species = e.mob.species;
                 if species.is_nautilus()
                     && e.mob.alive()
@@ -2835,12 +3016,31 @@ impl PlayPlan {
             let cells = self.mob_cells();
             // Транспорт для наездников (`Ravager` + разбойник).
             // Карта строится, только если кто-то едет: обычно не едет никто.
+            // `rideTick` пропускает обычный тик смерти. Сначала снимаем погибших.
+            if !dismounts.is_empty() {
+                for &(_, id) in &dismounts {
+                    mobs.get_mut(&id).unwrap().set_vehicle(None);
+                }
+                dismounts.sort_unstable();
+                dismounts.dedup_by_key(|pair| pair.0);
+                for (vehicle, _) in dismounts {
+                    let ids = reseat(&mut mobs, vehicle);
+                    self.hub.send_about(
+                        vehicle,
+                        play::set_passengers(self.ids.set_passengers, vehicle, &ids),
+                    );
+                }
+            }
+            let mut camel_mounts = FastSet::default();
             let vehicle_pos: FastMap<i32, ([f64; 3], f32, f64)> = if any_vehicle {
                 let mut map: FastMap<_, _> = mobs
                     .iter()
                     .map(|(&id, e)| {
                         let offset = if e.mob.species.is_nautilus() {
                             1.1375
+                        } else if e.mob.species == Species::CamelHusk {
+                            camel_mounts.insert(id);
+                            e.mob.size().1 - 0.375
                         } else {
                             e.mob.size().1 * 0.75
                         };
@@ -3281,6 +3481,9 @@ impl PlayPlan {
                             if let Some(vehicle) = e.vehicle {
                                 if let Some((vpos, yaw, height)) = vehicle_pos.get(&vehicle) {
                                     e.mob.pos = [vpos[0], vpos[1] + height, vpos[2]];
+                                    if camel_mounts.contains(&vehicle) {
+                                        e.mob.pos = camel_seat_pos(e.mob.pos, *yaw, e.vehicle_seat);
+                                    }
                                     e.mob.yaw = *yaw;
                                     e.mob.head_yaw = *yaw;
                                 }
@@ -5872,6 +6075,9 @@ impl PlayPlan {
                     .iter()
                     .filter_map(|id| {
                         let e = mobs.remove(id)?;
+                        if e.mob.species == Species::CamelHusk {
+                            detach_riders(&mut mobs, *id);
+                        }
                         e.mob
                             .opened_chest_pos
                             .is_some()
@@ -5980,23 +6186,14 @@ impl PlayPlan {
                     if let Some(v) = e.vehicle {
                         vehicles.push(v);
                     }
-                    for other in mobs.values_mut() {
-                        if other.vehicle == Some(*id) {
-                            other.vehicle = None;
-                        }
-                    }
+                    detach_riders(&mut mobs, *id);
                 }
                 let mut out = Vec::new();
                 for v in vehicles {
                     if !mobs.contains_key(&v) {
                         continue;
                     }
-                    let riders: Vec<i32> = mobs
-                        .iter()
-                        .filter(|(_, e)| e.vehicle == Some(v))
-                        .map(|(&id, _)| id)
-                        .collect();
-                    out.push((v, riders));
+                    out.push((v, reseat(&mut mobs, v)));
                 }
                 out
             };
@@ -7541,7 +7738,11 @@ impl PlayPlan {
         {
             m.ocelot_trusting = *trusting != 0;
         }
-        if m.species == Species::Camel {
+        if m.species.is_camel() {
+            if m.species == Species::CamelHusk {
+                m.age = 0;
+                m.love = 0;
+            }
             m.camel_last_pose_tick = match nbt.get("LastPoseTick") {
                 Some(Tag::Long(v)) => *v,
                 Some(Tag::Int(v)) => i64::from(*v),
@@ -9668,7 +9869,7 @@ impl PlayPlan {
         let target_pos = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let m = &mut mobs.get_mut(&target)?.mob;
-            if m.species.is_nautilus() {
+            if m.species.is_nautilus() || m.species == Species::CamelHusk {
                 m.persistent = true;
             }
             m.pos
@@ -9690,10 +9891,11 @@ impl PlayPlan {
                         | Species::Llama
                         | Species::TraderLlama
                         | Species::Camel
+                        | Species::CamelHusk
                         | Species::Nautilus
                         | Species::ZombieNautilus
                 )
-                && (m.tamed || m.species == Species::Camel)
+                && (m.tamed || m.species.is_camel())
                 && !m.is_baby()
                 && sneaking
             {
@@ -9730,9 +9932,9 @@ impl PlayPlan {
                 return Some(MobUse::Slots(Vec::new()));
             }
             let mut mobs = self.sim().mobs.lock().unwrap();
+            let free = mobs.get(&target)?.player_seat(&mobs, target).is_some();
             let entry = mobs.get_mut(&target)?;
             let rider = entry.rider;
-            let rear = entry.rear_rider;
             let m = &mut entry.mob;
             // `AbstractHorse.mobInteract`: пустая рука на дикой взрослой
             // лошади сажает игрока для приручения (`RunAroundLikeCrazy`).
@@ -9751,7 +9953,7 @@ impl PlayPlan {
             // не мешает второму игроку сесть назад.
             if m.alive()
                 && crate::mobs::horse_can_be_ridden(m.species, m.tamed, m.horse_saddle, m.is_baby())
-                && crate::mobs::ride_seat(m.species, rider.is_some(), rear.is_some()).is_some()
+                && free
             {
                 return Some(MobUse::Ride);
             }
@@ -9869,6 +10071,8 @@ impl PlayPlan {
         }
         let act = {
             let mut mobs = self.sim().mobs.lock().unwrap();
+            let camel_free = species == Species::CamelHusk
+                && mobs.get(&target)?.player_seat(&mobs, target).is_some();
             let m = &mut mobs.get_mut(&target)?.mob;
             if !m.alive() {
                 return None;
@@ -9924,7 +10128,10 @@ impl PlayPlan {
                 && (m.tamed
                     || matches!(
                         m.species,
-                        Species::Strider | Species::Camel | Species::ZombieHorse
+                        Species::Strider
+                            | Species::Camel
+                            | Species::CamelHusk
+                            | Species::ZombieHorse
                     ))
                 && !m.is_baby()
                 && !m.horse_saddle
@@ -9933,6 +10140,7 @@ impl PlayPlan {
                 let sound = match m.species {
                     Species::Strider => "minecraft:entity.strider.saddle",
                     Species::Camel => "minecraft:entity.camel.saddle",
+                    Species::CamelHusk => "minecraft:entity.camel_husk.saddle",
                     Species::Nautilus | Species::ZombieNautilus if m.eye_in_water => {
                         "minecraft:item.nautilus_saddle_underwater_equip"
                     }
@@ -10032,6 +10240,20 @@ impl PlayPlan {
                     );
                 }
                 Act::PoisonParrot(m.pos)
+            } else if m.species == Species::CamelHusk {
+                if !self
+                    .survival
+                    .item_tags
+                    .get("minecraft:camel_husk_food")
+                    .is_some_and(|tag| tag.contains(&name))
+                {
+                    return (!sneaking && camel_free).then_some(MobUse::Ride);
+                }
+                if m.health >= m.max_health() {
+                    return None;
+                }
+                m.health = (m.health + 2.0).min(m.max_health());
+                Act::Grow(Some((m.sound("eat"), m.pos, 1.0, 1.0)))
             } else if m.species.is_food(&name) {
                 // `Animal.playEatingSound`: у вида свой звук, громкость и pitch.
                 let (sound, volume, pitch) = m.eat_sound();
@@ -10368,6 +10590,9 @@ impl PlayPlan {
                 }
                 if let Some((sound, pos, volume, pitch)) = eat {
                     self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, volume, pitch);
+                }
+                if species == Species::CamelHusk {
+                    self.refresh_mob(target);
                 }
             }
             Act::PandaEat(pos) => {
@@ -11792,7 +12017,7 @@ impl PlayPlan {
                                 continue;
                             };
                             if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&rider) {
-                                e.vehicle = Some(horse);
+                                e.set_vehicle(Some(horse));
                                 e.mob.persistent = true;
                             }
                             self.hub.send_about(
@@ -13279,7 +13504,7 @@ pub(super) fn mob_to_nbt_with_blocks(
             );
         }
         // `Camel.addAdditionalSaveData`: `LastPoseTick`.
-        Species::Camel => {
+        Species::Camel | Species::CamelHusk => {
             c.insert("LastPoseTick".into(), Tag::Long(m.camel_last_pose_tick));
         }
         // `Allay.addAdditionalSaveData`: `DuplicationCooldown`.
@@ -13572,7 +13797,11 @@ pub(super) fn mob_from_nbt_with_blocks(
         m.ravager_stun_tick = int("StunTick").unwrap_or(0);
         m.ravager_roar_tick = int("RoarTick").unwrap_or(0);
     }
-    if species == Species::Camel {
+    if species.is_camel() {
+        if species == Species::CamelHusk {
+            m.age = 0;
+            m.love = 0;
+        }
         m.camel_last_pose_tick = match c.get("LastPoseTick") {
             Some(Tag::Long(v)) => *v,
             Some(Tag::Int(v)) => i64::from(*v),
@@ -13993,7 +14222,7 @@ impl PlayPlan {
                     continue;
                 }
                 written.insert(pos);
-                let rider = saved_jockey(
+                let riders = saved_jockeys(
                     m.species,
                     c,
                     |tag| {
@@ -14010,7 +14239,7 @@ impl PlayPlan {
                     .mobs_loaded
                     .lock()
                     .unwrap()
-                    .push((MobEntry::saved(m, c), rider.map(Box::new)));
+                    .push((MobEntry::saved(m, c), riders));
             }
         }
     }
@@ -14206,7 +14435,7 @@ impl PlayPlan {
             nbt
         };
         let mobs = self.sim().mobs.lock().unwrap();
-        let mut riders = FastMap::default();
+        let mut riders = FastMap::<i32, Vec<i32>>::default();
         for (&id, e) in mobs.iter() {
             if let Some(v) = e.vehicle
                 && e.mob.alive()
@@ -14214,11 +14443,17 @@ impl PlayPlan {
                     mount.mob.alive() && jockey_pair(mount.mob.species, &e.mob)
                 })
             {
-                riders.insert(v, id);
+                riders.entry(v).or_default().push(id);
             }
         }
+        for ids in riders.values_mut() {
+            sort_jockeys(&mobs, ids);
+        }
         for (&id, e) in mobs.iter().filter(|(_, e)| e.mob.alive()) {
-            if e.vehicle.is_some_and(|v| riders.get(&v) == Some(&id)) {
+            if e.vehicle
+                .and_then(|v| riders.get(&v))
+                .is_some_and(|list| list.contains(&id))
+            {
                 continue;
             }
             let pos = (
@@ -14226,10 +14461,14 @@ impl PlayPlan {
                 (e.mob.pos[2].floor() as i32) >> 4,
             );
             let mut nbt = save(e);
-            if let Some(rid) = riders.get(&id) {
+            if let Some(ids) = riders.get(&id) {
                 nbt.insert(
                     "Passengers".into(),
-                    Tag::List(vec![Tag::Compound(save(&mobs[rid]))]),
+                    Tag::List(
+                        ids.iter()
+                            .map(|rid| Tag::Compound(save(&mobs[rid])))
+                            .collect(),
+                    ),
                 );
             }
             by_chunk.entry(pos).or_default().push(nbt);
@@ -14838,11 +15077,19 @@ impl PlayPlan {
                     return "0".into();
                 };
                 if f.get(2) == Some(&"remove") {
-                    let gone = self.sim().mobs.lock().unwrap().remove(&id).is_some();
-                    if gone {
+                    let gone = self.sim().mobs.lock().unwrap().remove(&id);
+                    if let Some(entry) = &gone {
+                        if let Some(ids) = self.removed_mob_passengers(id, entry)
+                            && let Some(v) = entry.vehicle
+                        {
+                            self.hub.send_about(
+                                v,
+                                play::set_passengers(self.ids.set_passengers, v, &ids),
+                            );
+                        }
                         self.hub.remove_tracked(&[id]);
                     }
-                    return if gone { "1" } else { "0" }.into();
+                    return if gone.is_some() { "1" } else { "0" }.into();
                 }
                 let mut moved = None;
                 let mut died = false;
@@ -17416,9 +17663,11 @@ impl PlayPlan {
         // `ZombieGroupData`: 5 % на всю группу; `AgeableMobGroupData(0.05)`:
         // у животных 5 % только у членов группы после первого.
         let mut zombie_baby = false;
+        let mut tried_camel = false;
         for (species, at, first) in plan {
             let zombie = species.is_zombie_like();
             if first {
+                tried_camel = false;
                 zombie_baby = zombie && rng.r#gen::<f64>() < 0.05;
             }
             let animal = matches!(
@@ -17437,13 +17686,46 @@ impl PlayPlan {
                 f64::from(at[1]),
                 f64::from(at[2]) + 0.5,
             ];
-            self.spawn_mob(
-                species,
-                pos,
-                rng.r#gen::<f32>() * 360.0,
-                baby,
-                Some("NATURAL"),
-            );
+            let yaw = rng.r#gen::<f32>() * 360.0;
+            if species == Species::Husk
+                && camel_husk_attempt(
+                    &mut tried_camel,
+                    || {
+                        let (width, height) = Species::CamelHusk.size();
+                        self.with_world(|w| {
+                            mb::box_free(pos, width, height, &|cell| {
+                                self.shape_at(w.block(cell), cell)
+                            })
+                        })
+                    },
+                    || rng.r#gen(),
+                )
+            {
+                let Some(front) =
+                    self.spawn_mob_with(species, pos, yaw, baby, Some("NATURAL"), |m| {
+                        // Не резервировать ещё и курицу для детёныша-наездника.
+                        m.passenger = true;
+                        m.equipment[0] = self
+                            .item_id("minecraft:iron_spear")
+                            .map(|id| Stack::new(id, 1));
+                    })
+                else {
+                    continue;
+                };
+                if let Some(mount) =
+                    self.spawn_mob(Species::CamelHusk, pos, yaw, false, Some("NATURAL"))
+                {
+                    let mut riders = vec![front];
+                    if let Some(rear) =
+                        self.spawn_mob(Species::Parched, pos, yaw, false, Some("NATURAL"))
+                    {
+                        riders.push(rear);
+                    }
+                    self.seat_camel_husk(mount, &riders);
+                }
+            } else {
+                self.spawn_mob(species, pos, yaw, baby, Some("NATURAL"));
+            }
         }
     }
 
@@ -18859,8 +19141,10 @@ mod tests {
             let nbt = Compound::from([("Passengers".into(), Tag::List(vec![Tag::Compound(tag)]))]);
             let decode = |tag: &Compound| mob_from_nbt(tag, &HashMap::new(), &HashMap::new());
             let mut seen = std::collections::HashSet::new();
-            assert!(saved_jockey(Species::Cow, &nbt, decode, |id| seen.insert(id)).is_none());
-            let rider = saved_jockey(mount, &nbt, decode, |id| seen.insert(id)).unwrap();
+            assert!(saved_jockeys(Species::Cow, &nbt, decode, |id| seen.insert(id)).is_empty());
+            let rider = saved_jockeys(mount, &nbt, decode, |id| seen.insert(id))
+                .pop()
+                .unwrap();
             assert_eq!(rider.mob.uuid, mob.uuid);
             assert_eq!(rider.mob.species, kind);
             assert_eq!(rider.mob.is_baby(), mob.is_baby());
@@ -18868,10 +19152,126 @@ mod tests {
             let vehicle = MobEntry::new(Mob::new(mount, mob.pos, 30));
             let mount_uuid = vehicle.mob.uuid;
             seen.clear();
-            register_queued_mobs(&mut seen, &[(vehicle, Some(Box::new(rider)))]);
+            register_queued_mobs(&mut seen, &[(vehicle, vec![rider])]);
             assert!(seen.contains(&mount_uuid));
-            assert!(saved_jockey(mount, &nbt, decode, |id| seen.insert(id)).is_none());
+            assert!(saved_jockeys(mount, &nbt, decode, |id| seen.insert(id)).is_empty());
         }
+    }
+
+    #[test]
+    fn camel_husk_attempt_marks_only_clear_space() {
+        let mut tried = false;
+        let mut rolled = false;
+        assert!(!camel_husk_attempt(
+            &mut tried,
+            || false,
+            || {
+                rolled = true;
+                0.0
+            }
+        ));
+        assert!(!tried && !rolled);
+        assert!(!camel_husk_attempt(
+            &mut tried,
+            || true,
+            || {
+                rolled = true;
+                0.5
+            }
+        ));
+        assert!(tried && rolled);
+        assert!(!camel_husk_attempt(
+            &mut tried,
+            || panic!("clear"),
+            || panic!("roll")
+        ));
+    }
+
+    #[test]
+    fn camel_husk_saved_jockeys_keep_two_valid_in_order() {
+        let mob = |species, yaw| Mob::new(species, [0.5, 47.0, 0.5], yaw);
+        let drowned = mob(Species::Drowned, 1);
+        let front = mob(Species::Husk, 2);
+        let rear = mob(Species::Parched, 3);
+        let spare = mob(Species::Husk, 4);
+        let tag = |m: &Mob| Tag::Compound(mob_to_nbt(m, &HashMap::new(), &[]));
+        let nbt = Compound::from([(
+            "Passengers".into(),
+            Tag::List(vec![
+                tag(&drowned),
+                tag(&front),
+                tag(&rear),
+                tag(&front),
+                tag(&spare),
+            ]),
+        )]);
+        let decode = |tag: &Compound| mob_from_nbt(tag, &HashMap::new(), &HashMap::new());
+        let mut seen = std::collections::HashSet::new();
+        let riders = saved_jockeys(Species::CamelHusk, &nbt, decode, |id| seen.insert(id));
+        assert_eq!(riders.len(), 2);
+        assert_eq!(riders[0].mob.species, Species::Husk);
+        assert_eq!(riders[1].mob.species, Species::Parched);
+        assert_eq!(riders[0].mob.uuid, front.uuid);
+        assert_eq!(riders[1].mob.uuid, rear.uuid);
+    }
+
+    #[test]
+    fn camel_husk_reseat_puts_players_before_mobs() {
+        let mut mobs = FastMap::default();
+        let mut mount = MobEntry::new(Mob::new(Species::CamelHusk, [0.5, 64.0, 0.5], 1));
+        mount.rider = Some((Uuid::from_u128(90), 42));
+        mobs.insert(7, mount);
+        for (id, species, seat) in [(3, Species::Husk, 1), (5, Species::Parched, 0)] {
+            let mut e = MobEntry::new(Mob::new(species, [0.5, 64.0, 0.5], 2));
+            e.set_vehicle(Some(7));
+            e.vehicle_seat = seat;
+            mobs.insert(id, e);
+        }
+        assert_eq!(reseat(&mut mobs, 7), vec![42, 5, 3]);
+        assert_eq!(mobs[&5].vehicle_seat, 1);
+        assert_eq!(mobs[&3].vehicle_seat, 2);
+        mobs.get_mut(&7).unwrap().rider = None;
+        assert_eq!(reseat(&mut mobs, 7), vec![5, 3]);
+        assert_eq!(mobs[&5].vehicle_seat, 0);
+        assert_eq!(mobs[&3].vehicle_seat, 1);
+    }
+
+    #[test]
+    fn camel_husk_player_seat_respects_two_passengers() {
+        let mut mount = MobEntry::new(Mob::new(Species::CamelHusk, [0.5, 64.0, 0.5], 1));
+        let empty = FastMap::default();
+        assert_eq!(mount.player_seat(&empty, 7), Some(0));
+        mount.rider = Some((Uuid::from_u128(1), 10));
+        assert_eq!(mount.player_seat(&empty, 7), Some(1));
+        let mut one_mob = FastMap::default();
+        let mut rider = MobEntry::new(Mob::new(Species::Husk, [0.5, 64.0, 0.5], 2));
+        rider.set_vehicle(Some(7));
+        one_mob.insert(3, rider);
+        assert_eq!(mount.player_seat(&one_mob, 7), None);
+        mount.rider = None;
+        assert_eq!(mount.player_seat(&one_mob, 7), Some(0));
+        mount.rider = Some((Uuid::from_u128(1), 10));
+        mount.rear_rider = Some((Uuid::from_u128(2), 11));
+        assert_eq!(mount.player_seat(&one_mob, 7), None);
+    }
+
+    #[test]
+    fn camel_husk_nbt_keeps_last_pose_and_resets_age() {
+        let mut m = Mob::new(Species::CamelHusk, [0.5, 47.0, 0.5], 3);
+        m.age = crate::mobs::BABY_AGE;
+        m.love = 600;
+        m.camel_last_pose_tick = -12345;
+        let nbt = mob_to_nbt(&m, &HashMap::new(), &[]);
+        assert_eq!(nbt.get("LastPoseTick"), Some(&Tag::Long(-12345)));
+        let back = mob_from_nbt(&nbt, &HashMap::new(), &HashMap::new()).unwrap();
+        assert_eq!(back.camel_last_pose_tick, -12345);
+        assert_eq!(back.age, 0);
+        assert_eq!(back.love, 0);
+        assert!(!back.is_baby());
+        assert_eq!(
+            MobMeta::of(&m).fields(Species::CamelHusk, Some(MobMeta::default())),
+            vec![(20, play::Meta::VarLong(-12345))]
+        );
     }
 
     #[test]

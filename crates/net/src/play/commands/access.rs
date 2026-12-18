@@ -1086,12 +1086,16 @@ impl PlayPlan {
         {
             self.release_viewer(uuid::Uuid::from_u128(e.mob.uuid));
         }
-        // Моб-пассажир: убрать его из списка пассажиров лодки.
+        let remaining = mob
+            .as_ref()
+            .and_then(|e| self.removed_mob_passengers(entity_id, e));
         if let Some(boat_id) = mob.as_ref().and_then(|e| e.vehicle) {
             if let Some(e) = mob.as_ref() {
                 self.unlink_rider(Uuid::from_u128(e.mob.uuid));
             }
-            let ids: Vec<i32> = self.drop_boat_rider(boat_id, entity_id).unwrap_or_default();
+            let ids = remaining
+                .or_else(|| self.drop_boat_rider(boat_id, entity_id))
+                .unwrap_or_default();
             self.hub.send_about(
                 boat_id,
                 chunkwake_protocol::play::set_passengers(self.ids.set_passengers, boat_id, &ids),

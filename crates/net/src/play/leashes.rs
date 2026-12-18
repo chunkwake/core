@@ -254,14 +254,13 @@ impl PlayPlan {
             if !mob.alive() || !mob.species.can_be_leashed() {
                 return None;
             }
-            // AbstractNautilus.isAggravated / ZombieNautilus.isMobControlled.
-            if mob.species.is_nautilus()
-                && (mob.target.is_some()
-                    || mob.anger_time > 0
-                    || (mob.species == crate::mobs::Species::ZombieNautilus
-                        && mobs
-                            .values()
-                            .any(|r| r.vehicle == Some(target) && r.mob.alive())))
+            // `CamelHusk.isMobControlled` проверяет только первого пассажира.
+            if (mob.species.is_nautilus() && (mob.target.is_some() || mob.anger_time > 0))
+                || ((mob.species == crate::mobs::Species::ZombieNautilus
+                    || (mob.species == crate::mobs::Species::CamelHusk && e.rider.is_none()))
+                    && mobs
+                        .values()
+                        .any(|r| r.vehicle == Some(target) && r.mob.alive()))
             {
                 return None;
             }

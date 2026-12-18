@@ -1342,6 +1342,7 @@ pub enum Species {
     Allay,
     Tadpole,
     Camel,
+    CamelHusk,
     Horse,
     Mule,
     SkeletonHorse,
@@ -1423,7 +1424,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 86] = [
+const BUILTIN: [SpeciesInfo; 87] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -2581,6 +2582,23 @@ const BUILTIN: [SpeciesInfo; 86] = [
             "minecraft:entities/camel",
         )
     },
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (1.7, 2.375),
+        eye_height: 2.275,
+        max_health: 32.0,
+        speed: 0.09,
+        follow_range: 16.0,
+        step_height: 1.5,
+        safe_fall: 6.0,
+        panic_speed: 1.6,
+        tempt_speed: 1.25,
+        ..base(
+            "minecraft:camel_husk",
+            "minecraft:entity.camel_husk",
+            "minecraft:entities/camel_husk",
+        )
+    },
     // `Horse`: 53 базовых HP (на спавне 15..30), 1.396x1.6,
     // speed 0.1125..0.3375, jump 0.4..1.0.
     SpeciesInfo {
@@ -2747,7 +2765,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 86] = [
+    pub const ALL: [Species; 87] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -2827,6 +2845,7 @@ impl Species {
         Species::Allay,
         Species::Tadpole,
         Species::Camel,
+        Species::CamelHusk,
         Species::Horse,
         Species::Mule,
         Species::SkeletonHorse,
@@ -2868,6 +2887,10 @@ impl Species {
         self.info().category
     }
 
+    pub fn is_camel(self) -> bool {
+        matches!(self, Self::Camel | Self::CamelHusk)
+    }
+
     pub fn is_monster(self) -> bool {
         self.category() == Category::Monster
     }
@@ -2876,6 +2899,7 @@ impl Species {
     /// панду и черепаху привязать нельзя.
     pub fn can_be_leashed(self) -> bool {
         self.is_nautilus()
+            || self == Self::CamelHusk
             || (!self.is_monster() && !matches!(self, Species::Panda | Species::Turtle))
     }
 
@@ -2897,7 +2921,11 @@ impl Species {
     /// Животное: растёт, любит, плодится (`Animal`). Детёныш зомби не растёт.
     pub fn is_animal(self) -> bool {
         // `Animal` с категорией `MONSTER`: в том числе тикает `InLove`.
-        !self.is_monster() || matches!(self, Species::Hoglin | Species::ZombieNautilus)
+        !self.is_monster()
+            || matches!(
+                self,
+                Species::Hoglin | Species::ZombieNautilus | Species::CamelHusk
+            )
     }
 
     /// `EntityTypeTags.UNDEAD`: лечение вредит, урон лечит.
@@ -2943,6 +2971,7 @@ impl Species {
                 | Species::Llama
                 | Species::TraderLlama
                 | Species::Camel
+                | Species::CamelHusk
         )
     }
 
@@ -2964,7 +2993,10 @@ impl Species {
         (self.is_ageable() || self == Species::Tadpole)
             && !matches!(
                 self,
-                Species::SkeletonHorse | Species::ZombieHorse | Species::ZombieNautilus
+                Species::SkeletonHorse
+                    | Species::ZombieHorse
+                    | Species::ZombieNautilus
+                    | Species::CamelHusk
             )
     }
 
@@ -2988,6 +3020,7 @@ impl Species {
             self,
             Species::Zombie
                 | Species::ZombieNautilus
+                | Species::CamelHusk
                 | Species::ZombieVillager
                 | Species::Drowned
                 | Species::Husk
@@ -3042,7 +3075,7 @@ impl Species {
         if self == Species::ElderGuardian {
             return 10;
         }
-        if !self.is_monster() || self == Species::ZombieNautilus {
+        if !self.is_monster() || matches!(self, Species::ZombieNautilus | Species::CamelHusk) {
             1 + (r * 3.0).floor().min(2.0) as i32
         } else if baby {
             (5.0 * 2.5) as i32
@@ -3144,6 +3177,7 @@ impl Species {
             Species::Turtle => item == "seagrass",
             Species::Tadpole => item == "slime_ball",
             Species::Camel => item == "cactus",
+            Species::CamelHusk => item == "rabbit_foot",
             Species::Horse | Species::Donkey | Species::Mule | Species::SkeletonHorse => matches!(
                 item,
                 "wheat"
@@ -4284,7 +4318,7 @@ impl Mob {
         if self.species.is_cube() {
             return eye * f64::from(self.cube_size);
         }
-        if self.species == Species::Camel {
+        if self.species.is_camel() {
             if self.is_baby() {
                 return if self.camel_last_pose_tick < 0 {
                     0.41
@@ -4308,7 +4342,7 @@ impl Mob {
     }
 
     pub fn is_baby(&self) -> bool {
-        self.age < 0
+        self.age < 0 && self.species != Species::CamelHusk
     }
 
     /// `Warden.VibrationUser.getListenableEvents` (`#minecraft:warden_can_listen`):
@@ -4319,7 +4353,10 @@ impl Mob {
 
     /// `Turtle.canFallInLove`: черепаха с яйцом (`has_egg`) больше не идёт в любовь.
     pub fn can_fall_in_love(&self) -> bool {
-        self.age == 0 && self.love == 0 && !(self.species == Species::Turtle && self.turtle_has_egg)
+        self.species != Species::CamelHusk
+            && self.age == 0
+            && self.love == 0
+            && !(self.species == Species::Turtle && self.turtle_has_egg)
     }
 
     /// `AngerLevel.byAnger`: 0 — CALM (<40), 1 — AGITATED (40..79),
@@ -4565,7 +4602,7 @@ impl Mob {
             let k = f64::from(self.cube_size);
             return (w * k, h * k);
         }
-        if self.species == Species::Camel {
+        if self.species.is_camel() {
             // `Camel.getDefaultDimensions`: детёныш 0.95×1.4, сидящий
             // взрослый ниже на 1.43 блока.
             if self.is_baby() {
@@ -7090,7 +7127,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         m.out.push(Out::SkeletonTrap);
     }
     // `Camel` DASH: флаг горит 10 тиков, кулдаун 55 тиков.
-    if m.species == Species::Camel {
+    if m.species.is_camel() {
         if m.camel_dash_cooldown > 0 {
             m.camel_dash_cooldown -= 1;
         }
@@ -7103,7 +7140,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     }
     // `CamelAi.RandomSitting`: каждые 400 тиков позы без всадника
     // верблюд садится или встаёт.
-    if m.species == Species::Camel
+    if m.species.is_camel()
         && m.age == 0
         && !m.in_water
         && m.on_ground
@@ -7295,6 +7332,7 @@ pub fn mount_can_equip_saddle(species: Species) -> bool {
             | Species::Mule
             | Species::Strider
             | Species::Camel
+            | Species::CamelHusk
     )
 }
 
@@ -7326,6 +7364,9 @@ pub fn horse_can_be_ridden(species: Species, tamed: bool, saddle: bool, baby: bo
     // `AbstractNautilus.doPlayerRide`: седло нужно для управления, не для посадки.
     if species.is_nautilus() {
         return tamed && !baby;
+    }
+    if species == Species::CamelHusk {
+        return !baby;
     }
     !baby
         && (tamed
@@ -7359,7 +7400,7 @@ pub fn horse_can_mount(species: Species, tamed: bool, saddle: bool, baby: bool) 
 pub fn ride_seat(species: Species, front: bool, rear: bool) -> Option<usize> {
     if !front {
         Some(0)
-    } else if species == Species::Camel && !rear {
+    } else if species.is_camel() && !rear {
         Some(1)
     } else {
         None
@@ -12955,6 +12996,42 @@ mod tests {
         assert_eq!(ride_seat(Species::Camel, true, true), None);
         // Второго места у остальных верховых мобов нет.
         assert_eq!(ride_seat(Species::Horse, true, false), None);
+    }
+
+    #[test]
+    fn camel_husk_species_rules() {
+        use crate::mobs::Species;
+        let s = Species::CamelHusk;
+        assert_eq!(s.category(), Category::Monster);
+        assert_eq!(s.size(), (1.7, 2.375));
+        assert_eq!(s.eye_height(), 2.275);
+        assert_eq!(s.max_health(), 32.0);
+        assert!((s.speed() - 0.09).abs() < 1e-9);
+        assert_eq!(s.follow_range(), 16.0);
+        assert!(s.is_animal() && s.is_undead() && s.is_monster());
+        assert!(s.is_food("minecraft:rabbit_foot"));
+        assert!(!s.is_food("minecraft:cactus"));
+        assert!(s.can_be_leashed());
+        assert!(s.is_ageable());
+        assert!(!s.can_age_lock());
+        assert!(mount_can_equip_saddle(s));
+        assert!(horse_can_be_ridden(s, false, false, false));
+        assert!(horse_can_be_ridden(s, false, true, false));
+        assert!(!horse_can_be_ridden(s, true, true, true));
+        assert!(horse_can_mount(s, false, false, false));
+        assert_eq!(ride_seat(s, false, false), Some(0));
+        assert_eq!(ride_seat(s, true, false), Some(1));
+        assert_eq!(ride_seat(s, true, true), None);
+        let mut m = Mob::new(s, [0.5, 64.0, 0.5], 1);
+        m.age = BABY_AGE;
+        assert!(!m.is_baby());
+        assert!(!m.can_fall_in_love());
+        m.camel_last_pose_tick = -1;
+        let (w, h) = m.size();
+        assert!((w - 1.7).abs() < 1e-9 && (h - 0.945).abs() < 1e-9);
+        assert!((m.eye_height() - 0.845).abs() < 1e-9);
+        m.camel_last_pose_tick = 5;
+        assert!((m.size().1 - 2.375).abs() < 1e-9);
     }
 
     #[test]

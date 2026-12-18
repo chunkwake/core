@@ -1121,7 +1121,7 @@ impl PlayPlan {
             if let Some(entry) = mobs.get_mut(&mob)
                 && entry.vehicle == Some(id)
             {
-                entry.vehicle = None;
+                entry.set_vehicle(None);
             }
         }
         self.hub.remove_tracked(&[id]);
@@ -1306,7 +1306,7 @@ impl PlayPlan {
                     if e.vehicle.is_some() {
                         return false;
                     }
-                    e.vehicle = Some(*cart_id);
+                    e.set_vehicle(Some(*cart_id));
                     cart.mob_rider = Some(*mob_id);
                     cart.mob_rider_uuid = Some(*uuid);
                     attached.push((*cart_id, *mob_id));
@@ -1668,7 +1668,7 @@ impl PlayPlan {
                     .filter(|(cart, mob)| {
                         mobs.get_mut(mob).is_some_and(|e| {
                             if e.vehicle.is_none() {
-                                e.vehicle = Some(*cart);
+                                e.set_vehicle(Some(*cart));
                                 true
                             } else {
                                 false
@@ -1749,7 +1749,7 @@ impl PlayPlan {
                 if let Some(e) = mobs.get_mut(&mob)
                     && e.vehicle == Some(cart)
                 {
-                    e.vehicle = None;
+                    e.set_vehicle(None);
                     e.mob.pos = pos;
                 }
                 packets.push((

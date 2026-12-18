@@ -817,7 +817,7 @@ impl PlayPlan {
             let mut mobs = self.sim().mobs.lock().unwrap();
             for r in &b.riders {
                 if let Some(e) = mobs.get_mut(&r.1) {
-                    e.vehicle = None;
+                    e.set_vehicle(None);
                     let yaw = e.mob.yaw;
                     let old = e.mob.pos;
                     let spot = self.dismount_spot(b.pos, yaw);
@@ -1092,7 +1092,7 @@ impl PlayPlan {
                         if players.contains_key(&uuid) {
                             player_ejects.push((uuid, spot));
                         } else if let Some(e) = mobs.get_mut(&rider) {
-                            e.vehicle = None;
+                            e.set_vehicle(None);
                             e.ride_to(spot, yaw);
                             marks.push(spot);
                             packets.push((
@@ -1189,7 +1189,7 @@ impl PlayPlan {
                 if let Some(b) = boats.remove(&id) {
                     for r in &b.riders {
                         if let Some(e) = mobs.get_mut(&r.1) {
-                            e.vehicle = None;
+                            e.set_vehicle(None);
                             let yaw = e.mob.yaw;
                             let spot = self.dismount_spot(b.pos, yaw);
                             e.ride_to(spot, yaw);
@@ -1347,7 +1347,7 @@ impl PlayPlan {
                 continue;
             }
             if can_board && b.riders.len() < b.seats() && w < WIDTH && boardable(&e.mob) {
-                e.vehicle = Some(id);
+                e.set_vehicle(Some(id));
                 b.riders.push((Uuid::from_u128(e.mob.uuid), rider));
                 self.link_rider(Uuid::from_u128(e.mob.uuid), b.uuid);
                 let index = b.riders.len() - 1;

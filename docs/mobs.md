@@ -6,7 +6,7 @@
 
 ## Кратко
 
-- В `Species::ALL` **86 видов**; для каждого есть запись атрибутов в `BUILTIN`.
+- В `Species::ALL` **87 видов**; для каждого есть запись атрибутов в `BUILTIN`.
 - Базовые животные (корова, свинья, овца, курица) и боссы (дракон, визер) —
   готовы.
 - Враждебные семейства — **частично**: базовое поведение играется,
@@ -36,7 +36,7 @@
 | Базовые животные | `Cow`, `Pig`, `Sheep`, `Chicken` | готово |
 | Боссы | `EnderDragon`, `Wither` | готово |
 | Наутилусы | `Nautilus`, `ZombieNautilus` | частично |
-| Враждебные и нейтральные | `Zombie`, `ZombieVillager`, `Creeper`, `Skeleton`, `Spider`, `Slime`, `Drowned`, `Piglin`, `Phantom`, `Pillager`, `Vindicator`, `Evoker`, `Illusioner`, `Vex`, `Witch`, `Ravager`, `Warden`, `Blaze`, `WitherSkeleton`, `MagmaCube`, `Guardian`, `ZombifiedPiglin`, `Enderman`, `Ghast`, `Shulker`, `Husk`, `Stray`, `CaveSpider`, `Silverfish`, `Endermite`, `ElderGuardian`, `Hoglin`, `Zoglin`, `PiglinBrute`, `Bogged`, `Breeze`, `Creaking`, `Giant`, `ZombieHorse`, `Parched` | частично |
+| Враждебные и нейтральные | `Zombie`, `ZombieVillager`, `Creeper`, `Skeleton`, `Spider`, `Slime`, `Drowned`, `Piglin`, `Phantom`, `Pillager`, `Vindicator`, `Evoker`, `Illusioner`, `Vex`, `Witch`, `Ravager`, `Warden`, `Blaze`, `WitherSkeleton`, `MagmaCube`, `Guardian`, `ZombifiedPiglin`, `Enderman`, `Ghast`, `Shulker`, `Husk`, `Stray`, `CaveSpider`, `Silverfish`, `Endermite`, `ElderGuardian`, `Hoglin`, `Zoglin`, `PiglinBrute`, `Bogged`, `Breeze`, `Creaking`, `Giant`, `ZombieHorse`, `CamelHusk`, `Parched` | частично |
 | Мирные, нейтральные и водные | `Wolf`, `Cod`, `IronGolem`, `SnowGolem`, `CopperGolem`, `Parrot`, `Cat`, `Bat`, `Salmon`, `GlowSquid`, `Bee`, `Squid`, `Dolphin`, `TropicalFish`, `Pufferfish`, `Axolotl`, `Donkey`, `Mooshroom`, `Rabbit`, `PolarBear`, `Armadillo`, `Ocelot`, `Fox`, `Goat`, `Panda`, `Frog`, `Sniffer`, `Strider`, `Turtle`, `Allay`, `Tadpole`, `Camel`, `Horse`, `Mule`, `SkeletonHorse`, `Llama`, `TraderLlama` | готово |
 | Неживое | `EndCrystal` | сущность, не моб |
 | Отдельно | `Villager`, `WanderingTrader` | частично, вне `Species::ALL` |
@@ -123,6 +123,19 @@
   умеренные — обычные. При кладке звучит `entity.chicken.egg` и возникает вибрация
   `entity_place` с UUID курицы. Проба сверяет ID каждого яйца и отсутствие кладки у курицы-наездника.
 - `Drowned`, husk, stray, bogged, parched: варианты, экипировка, эффекты.
+- **CamelHusk** (новый вид 26.3, тип 20): 32 HP, скорость 0.09, дальность 16,
+  шаг 1.5, рамка 1.7×2.375, глаза 2.275, категория `MONSTER`, нежить, корм
+  `#camel_husk_food` (кроличья лапка лечит 2 HP). Не бывает детёнышем, не
+  влюбляется и не размножается; взаимодействие ставит `PersistenceRequired`,
+  исчезает вдали; поводок разрешён, если первый пассажир не моб. Наследует
+  верблюда: `LastPoseTick` (NBT и метаданные 20 VarLong), сидение, DASH, седло
+  и два места. NBT `Passengers` восстанавливает до двух `Husk`/`Parched` в
+  порядке списка; `vehicle_seat`/`reseat` сохраняют порядок «игроки, затем
+  мобы» после посадки и высадки, tracking повторяет `set_passengers` для мест.
+  `HuskGroupData.triedToSpawnCamelHusk`: при естественной генерации одна
+  попытка на группу Husk, проверка свободного AABB CamelHusk в центре блока
+  Husk до броска 10 %, при успехе передний Husk с железным копьём, CamelHusk и
+  Parched сзади. Проба — [`camel_husk_probe`](../crates/bots/examples/camel_husk_probe.rs).
 - Пиглины, хоглины, зоглины и зомби-пиглины: поведение Нижнего мира;
   пиглин охотится на взрослых хоглинов с `HUNTED_RECENTLY` (30–120 с),
   созывает сородичей в 16 блоках, уважает `CannotHunt`/`CannotBeHunted`.
@@ -182,7 +195,7 @@
   слабая/агрессивная панда и часть редких вариантов.
 - Жители и рейды — частично: мозг жителя, профессии, слухи, пополнение
   сделок и волны рейда ещё не покрыты полностью.
-- Полной поведенческой parity для всех 83 видов нет; статус вида смотрите в
+- Полной поведенческой parity для всех 87 видов нет; статус вида смотрите в
   [фич-матрице](feature-matrix.md).
 
 ## Проверки
@@ -203,7 +216,7 @@
 - `cat_collar_probe`, `pet_variants_probe`, `farm_variants_probe`, `mob_sounds_probe`, `cat_behavior_probe`, `cat_blocks_probe`, `cat_gift_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,
   `panda_probe`, `frog_probe`, `frogspawn_probe`, `turtle_probe`, `sniffer_probe`, `allay_probe`
 - `horse_probe`, `skeleton_horse_probe`, `llama_probe`, `camel_probe`,
-  `wandering_trader_probe`
+  `camel_husk_probe`, `wandering_trader_probe`
 - `copper_golem_transport_probe`, `adv_copper_golem_probe`,
   `adv_copper_golem_weather_probe`, `copper_golem_statue_probe`,
   `adv_copper_chest_probe`, `lightning_mobs_probe`

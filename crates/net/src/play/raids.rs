@@ -435,7 +435,7 @@ impl PlayPlan {
                         {
                             let mut mobs = self.sim().mobs.lock().unwrap();
                             if let Some(rider) = mobs.get_mut(&rider_id) {
-                                rider.vehicle = Some(id);
+                                rider.set_vehicle(Some(id));
                                 rider.mob.pos = [pos[0], pos[1] + 1.6, pos[2]];
                                 rider.mob.no_gravity = false;
                                 out.push(rider.mob.uuid);

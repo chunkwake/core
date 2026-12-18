@@ -17,7 +17,23 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Snapshot {
     entities: Vec<Tracked>,
-    jockeys: Vec<(i32, i32)>,
+    jockeys: Vec<Jockey>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Jockey {
+    pub vehicle: i32,
+    pub rider: i32,
+    pub seat: u8,
+    // Игроки приходят через список игроков, а не через `Snapshot.entities`.
+    pub player: bool,
+}
+
+impl Jockey {
+    /// `Entity.addPassenger`: игрок вставляется перед мобами, места — по порядку.
+    pub(super) fn order(&self) -> (bool, u8, i32) {
+        (!self.player, self.seat, self.rider)
+    }
 }
 
 impl PlayPlan {
@@ -325,13 +341,19 @@ impl PlayPlan {
 }
 
 fn newly_visible_jockeys(
-    pairs: impl Iterator<Item = (i32, i32)>,
+    pairs: impl Iterator<Item = Jockey>,
     visible: &FastSet<i32>,
     added: &FastSet<i32>,
 ) -> FastMap<i32, Vec<i32>> {
     let mut links = FastMap::<i32, Vec<i32>>::default();
-    for (vehicle, rider) in pairs {
-        if visible.contains(&vehicle) && visible.contains(&rider) {
+    for Jockey {
+        vehicle,
+        rider,
+        player,
+        ..
+    } in pairs
+    {
+        if visible.contains(&vehicle) && (player || visible.contains(&rider)) {
             links.entry(vehicle).or_default().push(rider);
         }
     }
@@ -349,7 +371,12 @@ mod tests {
     fn jockey_pairing_waits_for_both_entities_and_replays_on_reentry() {
         let pair = |visible: &[i32], added: &[i32]| {
             newly_visible_jockeys(
-                [(7, 3), (9, 8)].into_iter(),
+                [(7, 3), (9, 8)].into_iter().map(|(vehicle, rider)| Jockey {
+                    vehicle,
+                    rider,
+                    seat: 0,
+                    player: false,
+                }),
                 &visible.iter().copied().collect(),
                 &added.iter().copied().collect(),
             )
@@ -362,5 +389,39 @@ mod tests {
             assert_eq!(links.len(), 1);
             assert_eq!(links[&7], [3]);
         }
+    }
+
+    #[test]
+    fn camel_husk_pairing_replays_both_seats_in_wire_order() {
+        let pair = |visible: &[i32], added: i32, player| {
+            let mut links = [
+                Jockey {
+                    vehicle: 7,
+                    rider: 3,
+                    seat: 1,
+                    player: false,
+                },
+                Jockey {
+                    vehicle: 7,
+                    rider: 130,
+                    seat: 0,
+                    player,
+                },
+            ];
+            links.sort_unstable_by_key(Jockey::order);
+            newly_visible_jockeys(
+                links.into_iter(),
+                &visible.iter().copied().collect(),
+                &[added].into_iter().collect(),
+            )
+        };
+        assert!(pair(&[3, 130], 3, false).is_empty());
+        assert_eq!(pair(&[7, 130], 7, false)[&7], [130]);
+        for added in [7, 3, 130] {
+            let ids = &pair(&[3, 7, 130], added, false)[&7];
+            assert_eq!(play::set_passengers(42, 7, ids), [42, 7, 2, 0x82, 1, 3]);
+        }
+        assert_eq!(pair(&[7, 3], 3, true)[&7], [130, 3]);
+        assert!(pair(&[7, 3, 130], 55, false).is_empty());
     }
 }
