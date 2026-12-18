@@ -14,6 +14,12 @@
 
 use super::*;
 
+#[derive(Default)]
+pub(super) struct Snapshot {
+    entities: Vec<Tracked>,
+    jockeys: Vec<(i32, i32)>,
+}
+
 impl PlayPlan {
     /// Дальность слежения типа в блоках (`clientTrackingRange` × 16).
     pub(super) fn tracking_range(&self, entity_type: i32) -> i32 {
@@ -27,7 +33,8 @@ impl PlayPlan {
     /// Снимок сущностей измерения после тика.
     pub(super) fn publish_tracked(&self) {
         let mut out = Vec::new();
-        self.track_mobs(&mut out);
+        let mut jockeys = Vec::new();
+        self.track_mobs(&mut out, &mut jockeys);
         self.track_drops(&mut out);
         self.track_orbs(&mut out);
         self.track_boats(&mut out);
@@ -44,7 +51,10 @@ impl PlayPlan {
         self.track_tnt(&mut out);
         self.track_eyes(&mut out);
         self.track_lightning(&mut out);
-        *self.dim_state().tracked.lock().unwrap() = Arc::new(out);
+        *self.dim_state().tracked.lock().unwrap() = Arc::new(Snapshot {
+            entities: out,
+            jockeys,
+        });
     }
 
     /// Снаряды (`AbstractArrow` и метательные): тип и дальность — из реестра.
@@ -272,7 +282,8 @@ impl PlayPlan {
         out: &mut Vec<u8>,
     ) {
         let snapshot = self.dim_state().tracked.lock().unwrap().clone();
-        for t in snapshot.iter() {
+        let mut added = FastSet::default();
+        for t in &snapshot.entities {
             let see = view.sees(t.pos, t.range);
             match (see, visible.contains(&t.id)) {
                 (true, false) => {
@@ -290,6 +301,9 @@ impl PlayPlan {
                             out.extend(self.hub.frame(&p));
                         }
                         visible.insert(t.id);
+                        if !snapshot.jockeys.is_empty() {
+                            added.insert(t.id);
+                        }
                     }
                 }
                 (false, true) => {
@@ -298,6 +312,55 @@ impl PlayPlan {
                 }
                 _ => {}
             }
+        }
+        // Связь наездника с мобом — после обоих `add_entity`.
+        if !added.is_empty() {
+            let links = newly_visible_jockeys(snapshot.jockeys.iter().copied(), visible, &added);
+            for (vehicle, riders) in links {
+                let packet = play::set_passengers(self.ids.set_passengers, vehicle, &riders);
+                out.extend(self.hub.frame(&packet));
+            }
+        }
+    }
+}
+
+fn newly_visible_jockeys(
+    pairs: impl Iterator<Item = (i32, i32)>,
+    visible: &FastSet<i32>,
+    added: &FastSet<i32>,
+) -> FastMap<i32, Vec<i32>> {
+    let mut links = FastMap::<i32, Vec<i32>>::default();
+    for (vehicle, rider) in pairs {
+        if visible.contains(&vehicle) && visible.contains(&rider) {
+            links.entry(vehicle).or_default().push(rider);
+        }
+    }
+    links.retain(|vehicle, riders| {
+        added.contains(vehicle) || riders.iter().any(|id| added.contains(id))
+    });
+    links
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jockey_pairing_waits_for_both_entities_and_replays_on_reentry() {
+        let pair = |visible: &[i32], added: &[i32]| {
+            newly_visible_jockeys(
+                [(7, 3), (9, 8)].into_iter(),
+                &visible.iter().copied().collect(),
+                &added.iter().copied().collect(),
+            )
+        };
+        assert!(pair(&[3], &[3]).is_empty());
+        assert!(pair(&[7], &[7]).is_empty());
+        assert!(pair(&[7, 3, 5], &[5]).is_empty());
+        for added in [&[7, 3][..], &[3, 7], &[3], &[7]] {
+            let links = pair(&[3, 7, 8, 9], added);
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[&7], [3]);
         }
     }
 }

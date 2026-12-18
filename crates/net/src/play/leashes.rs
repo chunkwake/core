@@ -250,10 +250,22 @@ impl PlayPlan {
         let (pos, current) = {
             let mobs = self.sim().mobs.lock().unwrap();
             let e = mobs.get(&target)?;
-            if !e.mob.alive() || !e.mob.species.can_be_leashed() {
+            let mob = &e.mob;
+            if !mob.alive() || !mob.species.can_be_leashed() {
                 return None;
             }
-            (e.mob.pos, e.mob.leash)
+            // AbstractNautilus.isAggravated / ZombieNautilus.isMobControlled.
+            if mob.species.is_nautilus()
+                && (mob.target.is_some()
+                    || mob.anger_time > 0
+                    || (mob.species == crate::mobs::Species::ZombieNautilus
+                        && mobs
+                            .values()
+                            .any(|r| r.vehicle == Some(target) && r.mob.alive())))
+            {
+                return None;
+            }
+            (mob.pos, mob.leash)
         };
         if let Some(l) = current {
             if l.holder == LeashHolder::Entity(player) {

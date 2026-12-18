@@ -29,7 +29,7 @@ pub(super) fn tag(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             };
             let changed: Vec<&Target> = targets
                 .iter()
-                .filter(|target| ctx.plan.add_tag(target.uuid, name))
+                .filter(|target| ctx.plan.add_tag(target, name))
                 .collect();
             if changed.is_empty() {
                 return Outcome::Feedback(translate("commands.tag.add.failed", Vec::new()));
@@ -47,7 +47,7 @@ pub(super) fn tag(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             };
             let changed: Vec<&Target> = targets
                 .iter()
-                .filter(|target| ctx.plan.remove_tag(target.uuid, name))
+                .filter(|target| ctx.plan.remove_tag(target, name))
                 .collect();
             if changed.is_empty() {
                 return Outcome::Feedback(translate("commands.tag.remove.failed", Vec::new()));

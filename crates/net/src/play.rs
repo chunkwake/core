@@ -3009,7 +3009,7 @@ pub(crate) struct DimSim {
     /// Чанки, уже заселённые мобами при генерации (или прочитанные из `entities/`).
     populated: Mutex<FastSet<(i32, i32)>>,
     /// Прочитанные с диска мобы: тик заберёт их в `mobs` (регион может читаться из самого тика).
-    mobs_loaded: Mutex<Vec<mobs::MobEntry>>,
+    mobs_loaded: Mutex<Vec<mobs::LoadedMob>>,
     /// Чанки `entities/`, где по последней записи были мобы.
     entity_written: Mutex<FastSet<(i32, i32)>>,
     /// Новые заселённые чанки, ещё не записанные.
@@ -3093,7 +3093,7 @@ pub(crate) struct DimState {
     chunk_frames: Mutex<FastMap<(i32, i32), Frame>>,
     /// Сущности (не игроки) после тика мира: по ним сессии решают, кого
     /// заспавнить и кого убрать (`ChunkMap.TrackedEntity`).
-    tracked: Mutex<Arc<Vec<Tracked>>>,
+    tracked: Mutex<Arc<tracking::Snapshot>>,
     /// Столбцы, снятые из `edited` на время пролива света (`light_ring`).
     /// Чтение или правка такого чанка ждёт `light_lock`, а не считает его
     /// пустым: иначе `/setblock` у игрока молча не вставал, а физика видела
@@ -3144,7 +3144,7 @@ impl DimState {
             evicted: Mutex::new(FastSet::default()),
             region_epoch: std::sync::atomic::AtomicU64::new(0),
             chunk_frames: Mutex::new(FastMap::default()),
-            tracked: Mutex::new(Arc::new(Vec::new())),
+            tracked: Mutex::default(),
             lent: Mutex::new(FastSet::default()),
             lending: std::sync::atomic::AtomicBool::new(false),
             generating: Mutex::new(FastSet::default()),
@@ -19894,8 +19894,12 @@ impl PlayPlan {
                     let mut view = crate::environment::probe(feet, 0.6, 1.8, EYE_HEIGHT,
                         |p| self.environment_kind(self.block(p)));
                     if self.effect_amp(&state.vitals, "minecraft:water_breathing").is_some()
+                        || self.effect_amp(&state.vitals, "minecraft:conduit_power").is_some()
                         || !survival
                     { view.submerged = false; }
+                    else if view.submerged && self.effect_amp(&state.vitals, "minecraft:breath_of_the_nautilus").is_some() {
+                        view.hold_air = true;
+                    }
                     let moved = (0..3).any(|axis| (feet[axis] - last_environment_pos[axis]).abs() > 0.003);
                     last_environment_pos = feet;
                     let leather = state.inv.slots[5..=8].iter().flatten()
@@ -21569,6 +21573,9 @@ impl PlayPlan {
                         }
                         // Прыжок верхом: `handleStartJump` на нажатие и
                         // `handleStopJump` на отпускание (у верблюда — DASH).
+                        if let Some(mount) = in_horse {
+                            self.nautilus_input(uuid, mount, input);
+                        }
                         let jump = input & 0x10 != 0;
                         if jump != jumping {
                             if in_horse.is_some() {
@@ -22414,6 +22421,12 @@ impl PlayPlan {
                         self.wake_player(uuid);
                         match action {
                             play::STOP_SLEEPING => {}
+                            play::START_RIDING_JUMP => {
+                                let power = r.var_int()?;
+                                if let Some(mount) = in_horse {
+                                    self.nautilus_jump(uuid, mount, power);
+                                }
+                            }
                             play::START_SPRINTING | play::STOP_SPRINTING => {
                                 // Paper: `PlayerToggleSprintEvent` при смене; отмена — без смены.
                                 let on = action == play::START_SPRINTING;

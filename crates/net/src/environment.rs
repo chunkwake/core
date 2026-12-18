@@ -30,6 +30,8 @@ pub fn block_kind(name: &str, waterlogged: bool) -> u16 {
 pub struct View {
     pub water: bool,
     pub submerged: bool,
+    /// `Breath of the Nautilus` останавливает расход воздуха, но не пополняет его.
+    pub hold_air: bool,
     pub lava: bool,
     pub fire: bool,
     pub cactus: bool,
@@ -78,6 +80,7 @@ pub fn probe(
     View {
         water: bits & WATER != 0,
         submerged: at(eye_cell) & WATER != 0,
+        hold_air: false,
         lava: bits & LAVA != 0,
         fire: bits & FIRE != 0,
         cactus: bits & CACTUS != 0,
@@ -118,14 +121,14 @@ pub struct Pulse {
 impl State {
     pub fn step(&mut self, view: View, tick: u64, leather_boots: bool) -> Pulse {
         let mut pulse = Pulse::default();
-        if view.submerged {
+        if !view.submerged {
+            self.air = (self.air + 4).min(MAX_AIR);
+        } else if !view.hold_air {
             self.air -= 1;
             if self.air <= -20 {
                 self.air = 0;
                 pulse.drown = true;
             }
-        } else {
-            self.air = (self.air + 4).min(MAX_AIR);
         }
         if view.powder_snow && !leather_boots && !view.fire && !view.lava {
             self.frozen = (self.frozen + 1).min(MAX_FROZEN);
@@ -154,6 +157,26 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nautilus_breath_pauses_air_until_dismount_effect_expires() {
+        let mut s = State {
+            air: -19,
+            ..Default::default()
+        };
+        let mut wet = View {
+            submerged: true,
+            water: true,
+            hold_air: true,
+            ..Default::default()
+        };
+        for t in 0..60 {
+            assert!(!s.step(wet, t, false).drown);
+        }
+        assert_eq!(s.air, -19);
+        wet.hold_air = false;
+        assert!(s.step(wet, 60, false).drown);
+    }
 
     #[test]
     fn underwater_air_damage_and_recovery() {

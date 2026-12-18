@@ -26,6 +26,7 @@ pub struct Ids {
     section_blocks_update: i32,
     sb_accept_teleportation: i32,
     sb_player_loaded: i32,
+    login: i32,
     add_entity: i32,
     move_entity_pos_rot: i32,
     move_entity_pos: i32,
@@ -70,6 +71,7 @@ impl Ids {
             section_blocks_update: id(Play, C, "section_blocks_update")?,
             sb_accept_teleportation: id(Play, S, "accept_teleportation")?,
             sb_player_loaded: id(Play, S, "player_loaded")?,
+            login: id(Play, C, "login")?,
             add_entity: id(Play, C, "add_entity")?,
             move_entity_pos_rot: id(Play, C, "move_entity_pos_rot")?,
             move_entity_pos: id(Play, C, "move_entity_pos")?,
@@ -98,6 +100,8 @@ pub struct Client {
     conn: Connection,
     ids: Ids,
     pub join_time: Duration,
+    /// Server entity id from the clientbound `login` packet.
+    pub entity_id: i32,
     pub packets_in: u64,
     pub bytes_in: u64,
     /// Пришедшие `level_chunk_with_light`.
@@ -382,6 +386,7 @@ impl Client {
             conn,
             ids,
             join_time: started.elapsed(),
+            entity_id: 0,
             packets_in: 0,
             chunks_in: 0,
             capture: None,
@@ -403,6 +408,10 @@ impl Client {
         self.bytes_in += p.len() as u64;
         let mut r = Reader::new(&p);
         let id = r.var_int().map_err(err)?;
+        if id == self.ids.login {
+            self.entity_id = r.i32().map_err(err)?;
+            return Ok(Event::Other);
+        }
         if id == self.ids.level_chunk {
             self.chunks_in += 1;
             let b = r.remaining();

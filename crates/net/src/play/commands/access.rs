@@ -174,16 +174,19 @@ impl PlayPlan {
                 }
             }
         }
-        // Мобы и предметы: только позиция и вид — для `@e`, `kill`, `tp`.
+        // Метки мобов хранятся вместе с ними и сохраняются в NBT.
+        let mob_start = out.len();
         {
             let mobs = self.sim().mobs.lock().unwrap();
             for (entity_id, entry) in mobs.iter() {
                 let mut target = entity_ref(*entity_id, entry.mob.pos, entry.mob.species.name());
                 target.yaw = entry.mob.yaw;
                 target.pitch = entry.mob.pitch;
+                target.tags.clone_from(&entry.tags);
                 out.push(target);
             }
         }
+        let mob_end = out.len();
         {
             let dropped = self.sim().dropped.lock().unwrap();
             for (entity_id, item) in dropped.iter() {
@@ -260,7 +263,8 @@ impl PlayPlan {
             }
         }
         let tags = self.entity_tags.lock().unwrap();
-        for target in &mut out {
+        let (before, after) = out.split_at_mut(mob_end);
+        for target in before[..mob_start].iter_mut().chain(after) {
             if let Some(held) = tags.get(&target.uuid) {
                 target.tags.clone_from(held);
             }
@@ -301,7 +305,7 @@ impl PlayPlan {
         let mob = {
             let mobs = self.sim().mobs.lock().unwrap();
             mobs.iter()
-                .find(|(entity_id, _)| entity_uuid(**entity_id) == uuid)
+                .find(|(id, entry)| entity_uuid(**id) == uuid || entry.mob.uuid == uuid.as_u128())
                 .map(|(entity_id, entry)| {
                     (
                         *entity_id,
@@ -309,26 +313,32 @@ impl PlayPlan {
                         entry.mob.species.name(),
                         entry.mob.yaw,
                         entry.mob.pitch,
+                        entry.tags.clone(),
                     )
                 })
         };
-        let mob = mob.or_else(|| {
-            let villagers = self.sim().villagers.lock().unwrap();
-            villagers
-                .iter()
-                .find(|(_, v)| v.uuid == uuid)
-                .map(|(&id, v)| (id, v.pos, "minecraft:villager", v.yaw, 0.0))
-        });
-        if let Some((entity_id, pos, name, yaw, pitch)) = mob {
+        if let Some((entity_id, pos, name, yaw, pitch, tags)) = mob {
             let mut target = entity_ref(entity_id, pos, name);
             target.yaw = yaw;
             target.pitch = pitch;
-            if let Some(held) = self.entity_tags.lock().unwrap().get(&uuid) {
-                target.tags.clone_from(held);
-            }
+            target.tags = tags;
             return Some(target);
         }
-        self.command_target_vehicle(uuid)
+        let villager = {
+            let villagers = self.sim().villagers.lock().unwrap();
+            villagers.iter().find_map(|(&id, v)| {
+                (v.uuid == uuid || entity_uuid(id) == uuid).then(|| {
+                    let mut target = entity_ref(id, v.pos, v.trader.entity_name());
+                    target.yaw = v.yaw;
+                    target
+                })
+            })
+        };
+        let mut target = villager.or_else(|| self.command_target_vehicle(uuid))?;
+        if let Some(tags) = self.entity_tags.lock().unwrap().get(&target.uuid) {
+            target.tags.clone_from(tags);
+        }
+        Some(target)
     }
 
     /// Лодка, вагонетка, снаряд и поплавок: селектор знает их по id сущности.
@@ -1494,17 +1504,13 @@ impl PlayPlan {
                 }
             }
         }
-        let tags = self.entity_tags.lock().unwrap().get(&target.uuid).cloned();
-        match tags {
-            Some(tags) if !tags.is_empty() => {
-                base.insert(
-                    "Tags".into(),
-                    Tag::List(tags.into_iter().map(Tag::String).collect()),
-                );
-            }
-            _ => {
-                base.remove("Tags");
-            }
+        if target.tags.is_empty() {
+            base.remove("Tags");
+        } else {
+            base.insert(
+                "Tags".into(),
+                Tag::List(target.tags.iter().cloned().map(Tag::String).collect()),
+            );
         }
         base
     }
@@ -1522,7 +1528,7 @@ impl PlayPlan {
                 .collect(),
             _ => Vec::new(),
         };
-        self.entity_tags.lock().unwrap().insert(target.uuid, tags);
+        self.edit_tags(target, |entry| *entry = tags);
         let extra = nbt
             .into_iter()
             .filter(|(key, _)| !is_live_key(key))
@@ -1531,29 +1537,42 @@ impl PlayPlan {
         true
     }
 
+    fn edit_tags<T>(&self, target: &Target, edit: impl FnOnce(&mut Vec<String>) -> T) -> T {
+        if target.game_mode.is_none()
+            && let Some(entry) = self.sim().mobs.lock().unwrap().get_mut(&target.entity_id)
+        {
+            return edit(&mut entry.tags);
+        }
+        edit(
+            self.entity_tags
+                .lock()
+                .unwrap()
+                .entry(target.uuid)
+                .or_default(),
+        )
+    }
+
     /// Добавляет метку. `false` — она уже есть или меток больше 1024.
-    pub(crate) fn add_tag(&self, uuid: Uuid, name: &str) -> bool {
+    pub(crate) fn add_tag(&self, target: &Target, name: &str) -> bool {
         if name.is_empty() || name.len() > 1024 {
             return false;
         }
-        let mut tags = self.entity_tags.lock().unwrap();
-        let entry = tags.entry(uuid).or_default();
-        if entry.iter().any(|tag| tag == name) || entry.len() >= 1024 {
-            return false;
-        }
-        entry.push(name.to_owned());
-        true
+        self.edit_tags(target, |entry| {
+            if entry.iter().any(|tag| tag == name) || entry.len() >= 1024 {
+                return false;
+            }
+            entry.push(name.to_owned());
+            true
+        })
     }
 
     /// Снимает метку. `false` — такой не было.
-    pub(crate) fn remove_tag(&self, uuid: Uuid, name: &str) -> bool {
-        let mut tags = self.entity_tags.lock().unwrap();
-        let Some(entry) = tags.get_mut(&uuid) else {
-            return false;
-        };
-        let before = entry.len();
-        entry.retain(|tag| tag != name);
-        before != entry.len()
+    pub(crate) fn remove_tag(&self, target: &Target, name: &str) -> bool {
+        self.edit_tags(target, |entry| {
+            let before = entry.len();
+            entry.retain(|tag| tag != name);
+            before != entry.len()
+        })
     }
 
     /// Игрок или моб. Предмет, снаряд и опыт — нет.

@@ -3560,7 +3560,12 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 MAX_HEAD_Y + 20.0,
                 MAX_HEAD_X,
             );
-            if dist2(m.pos, p.pos) < 6.25 {
+            let stop = if m.species.is_nautilus() && !m.is_baby() {
+                3.5
+            } else {
+                2.5
+            };
+            if dist2(m.pos, p.pos) < stop * stop {
                 m.nav.stop();
             } else {
                 move_to(m, c, p.pos, 1, *speed);
@@ -5681,6 +5686,51 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 ]),
                 Selector::default(),
             );
+        }
+        Species::Nautilus | Species::ZombieNautilus => {
+            let mut goals = Vec::new();
+            if species == Species::Nautilus {
+                goals.push((
+                    0,
+                    Goal::Panic {
+                        speed: 1.6,
+                        to: [0.0; 3],
+                    },
+                ));
+                goals.push((
+                    1,
+                    Goal::Breed {
+                        speed: 0.4,
+                        partner: None,
+                        love_time: 0,
+                    },
+                ));
+            }
+            goals.push((
+                2,
+                Goal::Tempt {
+                    speed: if species == Species::Nautilus {
+                        1.3
+                    } else {
+                        0.9
+                    },
+                    calm_down: 0,
+                    player: None,
+                    can_scare: false,
+                    anchor: None,
+                },
+            ));
+            goals.push((
+                4,
+                Goal::Stroll {
+                    speed: 1.0,
+                    interval: 40,
+                    avoid_water: false,
+                    swim: true,
+                    to: [0.0; 3],
+                },
+            ));
+            return (Selector::new(goals), Selector::default());
         }
         // Рыба, спрут и светящийся спрут: `FishSwimGoal` (
         // `RandomSwimmingGoal(1.0, 40)`); без целей.

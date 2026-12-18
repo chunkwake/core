@@ -2332,6 +2332,28 @@ pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
         return;
     }
     let base = m.speed();
+    if m.species.is_nautilus() {
+        // `SmoothSwimmingMoveControl(85, 10, 0.011, 0, true)`:
+        // курс и наклон меняются плавно, на суше тяги нет.
+        m.set_speed(0.0);
+        m.yya = 0.0;
+        if in_water && matches!(m.move_ctl.op, MoveOp::MoveTo) {
+            m.move_ctl.op = MoveOp::Wait;
+            let [x, y, z] = m.move_ctl.wanted;
+            let (dx, dy, dz) = (x - m.pos[0], y - m.pos[1], z - m.pos[2]);
+            let horizontal = dx.hypot(dz);
+            if horizontal.hypot(dy) > 0.0005 {
+                let speed = base * m.move_ctl.speed;
+                m.yaw = rotlerp(m.yaw, atan2(dz, dx).to_degrees() as f32 - 90.0, 10.0);
+                m.pitch = (-atan2(dy, horizontal).to_degrees() as f32).clamp(-85.0, 85.0);
+                m.set_speed((speed * 0.011) as f32);
+                let (sin, cos) = f64::from(m.pitch).to_radians().sin_cos();
+                m.zza = speed * cos;
+                m.yya = -speed * sin;
+            }
+        }
+        return;
+    }
     match m.move_ctl.op {
         MoveOp::MoveTo => {
             m.move_ctl.op = MoveOp::Wait;

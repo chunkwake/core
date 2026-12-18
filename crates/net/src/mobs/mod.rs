@@ -1347,6 +1347,8 @@ pub enum Species {
     SkeletonHorse,
     Llama,
     TraderLlama,
+    Nautilus,
+    ZombieNautilus,
 }
 
 /// Всё о виде в одном месте. Встроенные значения — запасные: при старте
@@ -1369,6 +1371,7 @@ pub struct SpeciesInfo {
     /// Атрибут `attack_damage` (у животных его нет — 0).
     pub attack_damage: f32,
     pub armor: f64,
+    pub knockback_resistance: f64,
     /// Атрибут `step_height`.
     pub step_height: f64,
     /// `safe_fall_distance`: с какой высоты урон ещё не начисляется.
@@ -1403,6 +1406,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
         follow_range: 16.0,
         attack_damage: 0.0,
         armor: 0.0,
+        knockback_resistance: 0.0,
         step_height: 0.6,
         safe_fall: 3.0,
         fire_immune: false,
@@ -1419,7 +1423,7 @@ const fn base(name: &'static str, sound: &'static str, loot: &'static str) -> Sp
 
 /// Встроенная таблица в порядке [`Species::ALL`]: числа из `createAttributes`
 /// и `EntityType` 26.3.
-const BUILTIN: [SpeciesInfo; 84] = [
+const BUILTIN: [SpeciesInfo; 86] = [
     SpeciesInfo {
         size: (0.9, 1.4),
         eye_height: 1.3,
@@ -1562,6 +1566,7 @@ const BUILTIN: [SpeciesInfo; 84] = [
         follow_range: 35.0,
         attack_damage: 3.0,
         armor: 2.0,
+        step_height: 1.0,
         burns_in_sun: false,
         ..base(
             "minecraft:drowned",
@@ -2673,6 +2678,35 @@ const BUILTIN: [SpeciesInfo; 84] = [
             "minecraft:entities/trader_llama",
         )
     },
+    SpeciesInfo {
+        category: Category::WaterCreature,
+        size: (0.875, 0.95),
+        eye_height: 0.2751,
+        max_health: 15.0,
+        speed: 1.0,
+        attack_damage: 3.0,
+        knockback_resistance: 0.3_f32 as f64,
+        ..base(
+            "minecraft:nautilus",
+            "minecraft:entity.nautilus",
+            "minecraft:entities/nautilus",
+        )
+    },
+    SpeciesInfo {
+        category: Category::Monster,
+        size: (0.875, 0.95),
+        eye_height: 0.2751,
+        max_health: 15.0,
+        speed: 1.1_f32 as f64,
+        attack_damage: 3.0,
+        knockback_resistance: 0.3_f32 as f64,
+        burns_in_sun: true,
+        ..base(
+            "minecraft:zombie_nautilus",
+            "minecraft:entity.zombie_nautilus",
+            "minecraft:entities/zombie_nautilus",
+        )
+    },
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
@@ -2705,6 +2739,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
         }
         s.attack_damage = a.attack_damage.unwrap_or(0.0) as f32;
         s.armor = a.armor;
+        s.knockback_resistance = a.knockback_resistance;
         s.step_height = a.step_height;
         s.safe_fall = a.safe_fall_distance as f32;
     }
@@ -2712,7 +2747,7 @@ fn merge(b: &SpeciesInfo, types: &[chunkwake_data::world::EntityTypeInfo]) -> Sp
 }
 
 impl Species {
-    pub const ALL: [Species; 84] = [
+    pub const ALL: [Species; 86] = [
         Species::Cow,
         Species::Pig,
         Species::Sheep,
@@ -2797,7 +2832,13 @@ impl Species {
         Species::SkeletonHorse,
         Species::Llama,
         Species::TraderLlama,
+        Species::Nautilus,
+        Species::ZombieNautilus,
     ];
+
+    pub fn is_nautilus(self) -> bool {
+        matches!(self, Self::Nautilus | Self::ZombieNautilus)
+    }
 
     /// Данные вида: выгрузка, если она установлена, иначе встроенные.
     pub fn info(self) -> &'static SpeciesInfo {
@@ -2834,7 +2875,8 @@ impl Species {
     /// `Mob.canBeLeashed` (`!(this instanceof Enemy)`) и переопределения:
     /// панду и черепаху привязать нельзя.
     pub fn can_be_leashed(self) -> bool {
-        !self.is_monster() && !matches!(self, Species::Panda | Species::Turtle)
+        self.is_nautilus()
+            || (!self.is_monster() && !matches!(self, Species::Panda | Species::Turtle))
     }
 
     /// `MobCategory.MISC`: големы и кристалл Края. Такой категории нет среди
@@ -2854,8 +2896,8 @@ impl Species {
 
     /// Животное: растёт, любит, плодится (`Animal`). Детёныш зомби не растёт.
     pub fn is_animal(self) -> bool {
-        // `Hoglin` — `Animal` с категорией `MONSTER`: растёт, любит и плодится.
-        !self.is_monster() || self == Species::Hoglin
+        // `Animal` с категорией `MONSTER`: в том числе тикает `InLove`.
+        !self.is_monster() || matches!(self, Species::Hoglin | Species::ZombieNautilus)
     }
 
     /// `EntityTypeTags.UNDEAD`: лечение вредит, урон лечит.
@@ -2864,6 +2906,8 @@ impl Species {
         matches!(
             self,
             Species::Cow
+                | Species::Nautilus
+                | Species::ZombieNautilus
                 | Species::Pig
                 | Species::Sheep
                 | Species::Chicken
@@ -2918,7 +2962,10 @@ impl Species {
     /// взрослеет; скелетные и зомби-лошади не взрослеют.
     pub fn can_age_lock(self) -> bool {
         (self.is_ageable() || self == Species::Tadpole)
-            && !matches!(self, Species::SkeletonHorse | Species::ZombieHorse)
+            && !matches!(
+                self,
+                Species::SkeletonHorse | Species::ZombieHorse | Species::ZombieNautilus
+            )
     }
 
     /// `Turtle.ageBoundaryReached`: момент перехода детёныша (`age < 0`) во взрослого.
@@ -2940,6 +2987,7 @@ impl Species {
         matches!(
             self,
             Species::Zombie
+                | Species::ZombieNautilus
                 | Species::ZombieVillager
                 | Species::Drowned
                 | Species::Husk
@@ -2994,7 +3042,7 @@ impl Species {
         if self == Species::ElderGuardian {
             return 10;
         }
-        if !self.is_monster() {
+        if !self.is_monster() || self == Species::ZombieNautilus {
             1 + (r * 3.0).floor().min(2.0) as i32
         } else if baby {
             (5.0 * 2.5) as i32
@@ -3629,6 +3677,11 @@ pub struct Mob {
     pub cat_lie_next: u32,
     /// `Wolf`: вариант (`wolf_variant`), звуковой вариант и ошейник.
     pub wolf_variant: u8,
+    /// `ZombieNautilusVariant`: temperate (0) / warm (1).
+    pub nautilus_warm: bool,
+    pub nautilus_air: i32,
+    pub nautilus_dash_cooldown: u8,
+    pub nautilus_input: u8,
     pub wolf_sound_variant: u8,
     pub wolf_collar: u8,
     /// `Parrot.Variant` (0..=4).
@@ -3891,7 +3944,7 @@ impl Mob {
             out: Vec::new(),
             chicken_jockey: false,
             egg_time: if species == Species::Chicken {
-                6000 + (rand::random::<u32>() % 6000) as i32
+                Self::next_egg_time()
             } else {
                 6000
             },
@@ -4064,6 +4117,10 @@ impl Mob {
             cat_lie_target: None,
             cat_lie_next: 0,
             wolf_variant: WOLF_VARIANT_PALE,
+            nautilus_warm: false,
+            nautilus_air: crate::environment::MAX_AIR,
+            nautilus_dash_cooldown: 0,
+            nautilus_input: 0,
             wolf_sound_variant: WOLF_SOUND_CLASSIC,
             wolf_collar: 14,
             parrot_variant: PARROT_VARIANT_RED_BLUE,
@@ -4671,6 +4728,28 @@ impl Mob {
         self.species == Species::Chicken && !self.is_baby() && !self.chicken_jockey
     }
 
+    fn next_egg_time() -> i32 {
+        rand::Rng::gen_range(&mut rand::thread_rng(), 6000..12000)
+    }
+
+    pub(crate) fn tick_chicken_egg(&mut self) -> Option<&'static str> {
+        if !self.chicken_lays_egg() {
+            return None;
+        }
+        self.egg_time = self.egg_time.wrapping_sub(1);
+        if self.egg_time > 0 {
+            return None;
+        }
+        self.egg_time = Self::next_egg_time();
+        // `gameplay/chicken_lay`: три альтернативы по `minecraft:chicken/variant`.
+        Some(match self.chicken_variant {
+            CHICKEN_VARIANT_COLD => "minecraft:blue_egg",
+            CHICKEN_VARIANT_WARM => "minecraft:brown_egg",
+            CHICKEN_VARIANT_TEMPERATE => "minecraft:egg",
+            _ => return None,
+        })
+    }
+
     /// `Mob.getSoundVolume`: у слизня 0.4 × размер.
     pub fn volume(&self) -> f32 {
         if self.species.is_cube() {
@@ -4682,6 +4761,16 @@ impl Mob {
 
     /// Звук `kind` (`hurt`, `death`): у маленького слизня — `<kind>_small`.
     pub fn sound(&self, kind: &str) -> String {
+        if self.species.is_nautilus() {
+            let prefix = if self.is_baby() {
+                "minecraft:entity.baby_nautilus"
+            } else {
+                self.species.sound()
+            };
+            let land = !self.eye_in_water
+                && matches!(kind, "ambient" | "hurt" | "death" | "dash" | "dash_ready");
+            return format!("{prefix}.{kind}{}", if land { "_land" } else { "" });
+        }
         // `Cat`: звуковой вариант (`classic`/`royal`), у котят `baby_cat`.
         // `Cat.getAmbientSound` выбирает purr/purreow/ambient/stray_ambient.
         if self.species == Species::Cat {
@@ -5192,7 +5281,9 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     // `getFrictionInfluencedSpeed` — скорость моба (`Mob.setSpeed` ставит и
     // `zza`, поэтому на земле ускорение — скорость в квадрате: корова с
     // `movement_speed` 0.2 разгоняется на 0.04 за тик); в воздухе 0.02.
-    let amount = if water {
+    let amount = if water && m.species.is_nautilus() {
+        m.move_speed
+    } else if water {
         0.02
     } else if m.on_ground {
         friction_speed(m.move_speed, GROUND_FRICTION)
@@ -5249,7 +5340,10 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     if climb && (blocked || (m.jump && !water)) {
         m.vel[1] = 0.2;
     }
-    if water {
+    if water && m.species.is_nautilus() {
+        // `AbstractNautilus.travelInWater`: нейтральная плавучесть и сопротивление 0.9.
+        m.vel = m.vel.map(|v| v * 0.9);
+    } else if water {
         // Всплывают сами только с `FloatGoal` (прыжок в жидкости, `tick`).
         m.vel = [m.vel[0] * 0.8, m.vel[1] * 0.8 - 0.02, m.vel[2] * 0.8];
     } else {
@@ -5299,6 +5393,8 @@ pub fn tropical_variant(pattern: u8, base_color: u8, pattern_color: u8) -> i32 {
 fn navigation_for(species: Species) -> Navigation {
     match species {
         Species::Cod
+        | Species::Nautilus
+        | Species::ZombieNautilus
         | Species::Salmon
         | Species::GlowSquid
         | Species::Squid
@@ -5323,6 +5419,8 @@ pub fn walker(m: &Mob, w: &World, difficulty: u8, in_water: bool) -> path::Walke
     let aquatic = matches!(
         m.species,
         Species::Cod
+            | Species::Nautilus
+            | Species::ZombieNautilus
             | Species::Salmon
             | Species::GlowSquid
             | Species::Squid
@@ -7189,6 +7287,8 @@ pub fn mount_can_equip_saddle(species: Species) -> bool {
     matches!(
         species,
         Species::Horse
+            | Species::Nautilus
+            | Species::ZombieNautilus
             | Species::SkeletonHorse
             | Species::ZombieHorse
             | Species::Donkey
@@ -7203,13 +7303,19 @@ pub fn mount_can_equip_saddle(species: Species) -> bool {
 pub fn mount_supports_body_armor(species: Species) -> bool {
     matches!(
         species,
-        Species::Horse | Species::ZombieHorse | Species::Llama | Species::TraderLlama
+        Species::Horse
+            | Species::ZombieHorse
+            | Species::Llama
+            | Species::TraderLlama
+            | Species::Nautilus
+            | Species::ZombieNautilus
     )
 }
 
 /// `HorseInventoryMenu` слот 1: `HorseArmorSlot`/`LlamaArmorSlot.mayPlace`.
 pub fn mount_armor_acceptable(species: Species, item: &str) -> bool {
     match species {
+        Species::Nautilus | Species::ZombieNautilus => item.ends_with("_nautilus_armor"),
         Species::Horse | Species::ZombieHorse => item.ends_with("_horse_armor"),
         Species::Llama | Species::TraderLlama => item.ends_with("_carpet"),
         _ => false,
@@ -7217,6 +7323,10 @@ pub fn mount_armor_acceptable(species: Species, item: &str) -> bool {
 }
 
 pub fn horse_can_be_ridden(species: Species, tamed: bool, saddle: bool, baby: bool) -> bool {
+    // `AbstractNautilus.doPlayerRide`: седло нужно для управления, не для посадки.
+    if species.is_nautilus() {
+        return tamed && !baby;
+    }
     !baby
         && (tamed
             || matches!(
@@ -7364,6 +7474,7 @@ pub fn fall_damage_for(species: Species, fall: f64, safe: f32) -> f32 {
 /// `LivingEntity.knockback(power, xd, zd)`: отбрасывание по единичному
 /// направлению `(xd, zd)`; вверх — только стоя на земле.
 pub fn knockback(m: &mut Mob, power: f64, xd: f64, zd: f64) {
+    let power = power * (1.0 - m.species.info().knockback_resistance);
     if power <= 0.0 {
         return;
     }
@@ -7704,6 +7815,7 @@ pub struct DespawnCtx {
 /// отдельной проверки ему не нужно.
 pub fn requires_custom_persistence(m: &Mob, ctx: DespawnCtx) -> bool {
     ctx.passenger
+        || (m.species.is_nautilus() && m.tamed)
         || m.leash.is_some()
         || (ctx.in_raid && m.species.is_raider())
         || (m.species == Species::Enderman && m.carried_block.is_some())
@@ -9847,6 +9959,34 @@ mod tests {
         settle(&mut m, &w);
         assert!((m.pos[1] - 64.0).abs() < 1e-6, "{:?}", m.pos);
         assert!(m.on_ground);
+    }
+
+    #[test]
+    fn chicken_egg_timer_pauses_and_uses_current_variant() {
+        let mut hen = Mob::new(Species::Chicken, [0.5, 64.0, 0.5], 1);
+        assert!((6000..12000).contains(&hen.egg_time));
+        hen.egg_time = 2;
+        hen.age = BABY_AGE;
+        assert_eq!(hen.tick_chicken_egg(), None);
+        assert_eq!(hen.egg_time, 2);
+        hen.age = 0;
+        assert_eq!(hen.tick_chicken_egg(), None);
+        hen.chicken_jockey = true;
+        for _ in 0..20 {
+            assert_eq!(hen.tick_chicken_egg(), None);
+        }
+        assert_eq!(hen.egg_time, 1);
+        hen.chicken_variant = CHICKEN_VARIANT_COLD;
+        hen.chicken_jockey = false;
+        assert_eq!(hen.tick_chicken_egg(), Some("minecraft:blue_egg"));
+        assert!((6000..12000).contains(&hen.egg_time));
+        assert_eq!(hen.tick_chicken_egg(), None);
+        hen.egg_time = 0;
+        hen.chicken_variant = CHICKEN_VARIANT_WARM;
+        assert_eq!(hen.tick_chicken_egg(), Some("minecraft:brown_egg"));
+        hen.egg_time = 1;
+        hen.chicken_variant = CHICKEN_VARIANT_TEMPERATE;
+        assert_eq!(hen.tick_chicken_egg(), Some("minecraft:egg"));
     }
 
     #[test]
@@ -12263,6 +12403,49 @@ mod tests {
         tick(&mut m, &w, &mut s);
         assert!(m.pos[1] > y0 + 0.3, "{:?}", m.pos);
         assert!(m.vel[0] > 0.2, "{:?}", m.vel);
+    }
+
+    #[test]
+    fn nautilus_water_path_and_attributes() {
+        let shape = |p: [i32; 3]| if p[1] < 64 { FULL } else { &[][..] };
+        let water = |p: [i32; 3]| (64..=70).contains(&p[1]);
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: None,
+            info: None,
+            min_y: -64,
+        };
+        for (kind, cat, speed) in [
+            (Species::Nautilus, Category::WaterCreature, 1.0),
+            (
+                Species::ZombieNautilus,
+                Category::Monster,
+                f64::from(1.1_f32),
+            ),
+        ] {
+            assert_eq!(Species::from_name(kind.name()), Some(kind));
+            assert_eq!(kind.category(), cat);
+            assert_eq!(kind.max_health(), 15.0);
+            assert_eq!(kind.attack_damage(), 3.0);
+            assert_eq!(kind.speed(), speed);
+            assert_eq!(kind.size(), (0.875, 0.95));
+            assert_eq!(kind.is_undead(), kind == Species::ZombieNautilus);
+            assert!(!kind.is_zombie_like());
+            let mut m = Mob::new(kind, [0.5, 65.0, 0.5], 1);
+            assert!(matches!(m.nav.kind, path::NavKind::Water { .. }));
+            let walk = walker(&m, &w, 2, true);
+            assert!(
+                m.nav
+                    .path_to(&w, &walk, [5.0, 67.0, 0.5], 1, 16.0)
+                    .is_some()
+            );
+            knockback(&mut m, 1.0, 1.0, 0.0);
+            assert!((m.vel[0] + 0.7).abs() < 1e-6);
+            m.vel = [0.0; 3];
+            travel(&mut m, 0.0, &w);
+            assert_eq!(m.vel[1], 0.0);
+        }
     }
 
     /// Треска (`WaterBoundPathNavigation`) плывёт по воде: путь строится,

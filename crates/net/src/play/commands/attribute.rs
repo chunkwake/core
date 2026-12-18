@@ -609,8 +609,13 @@ fn bounds_of(target: &Target, name: &str) -> Option<Bounds> {
         (Profile::Mob(species), "minecraft:max_health") => f64::from(species.max_health()),
         (Profile::Mob(species), "minecraft:follow_range") => species.follow_range(),
         (Profile::Mob(species), "minecraft:armor") => species.info().armor,
+        (Profile::Mob(species), "minecraft:knockback_resistance") => {
+            species.info().knockback_resistance
+        }
         (Profile::Mob(species), "minecraft:step_height") => species.info().step_height,
-        (Profile::Mob(species), "minecraft:attack_damage") if species.is_monster() => {
+        (Profile::Mob(species), "minecraft:attack_damage")
+            if species.is_monster() || species.is_nautilus() =>
+        {
             f64::from(species.attack_damage())
         }
         _ => bounds.base,
@@ -626,7 +631,8 @@ fn entity_has(profile: &Profile, name: &str) -> bool {
         Profile::Player => player_only(name),
         Profile::Mob(species) => {
             name == "minecraft:follow_range"
-                || (name == "minecraft:attack_damage" && species.is_monster())
+                || (name == "minecraft:attack_damage"
+                    && (species.is_monster() || species.is_nautilus()))
         }
     }
 }

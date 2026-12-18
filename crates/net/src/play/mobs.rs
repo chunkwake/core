@@ -4,6 +4,110 @@
 use super::*;
 use crate::mobs::{self as mb, Mob, Species};
 
+mod nautilus;
+
+pub(super) type LoadedMob = (MobEntry, Option<Box<MobEntry>>);
+
+fn register_queued_mobs(known: &mut std::collections::HashSet<u128>, queued: &[LoadedMob]) {
+    for (mount, passenger) in queued {
+        known.insert(mount.mob.uuid);
+        if let Some(rider) = passenger {
+            known.insert(rider.mob.uuid);
+        }
+    }
+}
+
+fn jockey_pair(mount: Species, rider: &Mob) -> bool {
+    match mount {
+        Species::ZombieNautilus => rider.species == Species::Drowned,
+        Species::Chicken => rider.species.is_zombie_like() && rider.is_baby(),
+        _ => false,
+    }
+}
+
+fn saved_jockey(
+    mount: Species,
+    nbt: &Compound,
+    decode: impl FnOnce(&Compound) -> Option<Mob>,
+    register: impl FnOnce(u128) -> bool,
+) -> Option<MobEntry> {
+    let tag = nbt.get("Passengers")?.as_list()?.first()?.as_compound()?;
+    let rider = decode(tag)?;
+    (jockey_pair(mount, &rider) && register(rider.uuid)).then(|| MobEntry::saved(rider, tag))
+}
+
+const FREQUENT_DROWNED: &str = "minecraft:more_frequent_drowned_spawns";
+
+/// `Drowned.finalizeSpawn` после `Zombie.finalizeSpawn`. Проверка биома
+/// отложена до успешного броска; курица у детёныша остаётся его транспортом.
+fn finalize_drowned(
+    m: &mut Mob,
+    reason: Option<&str>,
+    item: impl Fn(&str) -> Option<i32>,
+    mut roll: impl FnMut() -> f32,
+    frequent: impl FnOnce() -> bool,
+) -> bool {
+    if reason == Some("CONVERSION") {
+        return false;
+    }
+    if m.item(1).is_none()
+        && roll() < 0.03
+        && let Some(shell) = item("minecraft:nautilus_shell")
+    {
+        m.set_item(1, Some(Stack::new(shell, 1)));
+        m.drop_chances[1] = 2.0;
+    }
+    matches!(reason, Some("NATURAL" | "STRUCTURE"))
+        && m.item(0)
+            .is_some_and(|s| Some(s.item) == item("minecraft:trident"))
+        && roll() < 0.5
+        && !m.is_baby()
+        && !frequent()
+}
+
+fn nautilus_spawn_height(y: i32, sea: i32) -> bool {
+    (sea - 25..=sea - 5).contains(&y)
+}
+
+fn drowned_spawn_roll(y: i32, sea: i32, frequent: bool, roll: impl FnOnce(i32) -> i32) -> bool {
+    if frequent {
+        roll(15) == 0
+    } else {
+        roll(40) == 0 && y < sea - 5
+    }
+}
+
+fn read_nautilus(m: &mut Mob, nbt: &Compound) {
+    if m.species == Species::ZombieNautilus {
+        m.age = m.age.max(0);
+        if let Some(Tag::String(name)) = nbt.get("variant") {
+            match name.strip_prefix("minecraft:").unwrap_or(name) {
+                "warm" => m.nautilus_warm = true,
+                "temperate" => m.nautilus_warm = false,
+                _ => {}
+            }
+        }
+    } else if m.species == Species::Nautilus
+        && let Some(air) = nbt.get("Air").and_then(Tag::as_i64)
+    {
+        m.nautilus_air = air.clamp(-20, 300) as i32;
+    }
+}
+
+/// `Nautilus.handleAirSupply`: сухость бьёт раз в 20 тиков после запаса воздуха.
+fn nautilus_dry_out(m: &mut Mob, water: bool) -> bool {
+    if water {
+        m.nautilus_air = crate::environment::MAX_AIR;
+    } else {
+        m.nautilus_air -= 1;
+        if m.nautilus_air <= -20 {
+            m.nautilus_air = 0;
+            return true;
+        }
+    }
+    false
+}
+
 /// Группа спавна: вид, вес, минимум и максимум.
 type SpawnEntry = (Option<Species>, u32, u32, u32);
 /// Игрок для тика мобов: ноги, имена предметов в руках (основная и вторая), UUID.
@@ -154,14 +258,19 @@ fn reinforcement_chance_after_spawn(chance: f64) -> f64 {
 /// `Mob.burnUndead`: шлем в слоте головы теряет `wear` прочности.
 /// `None` — шлема нет или он не дамагабельный; `Some(broken)` — износ прошёл.
 fn wear_sun_helmet(m: &mut Mob, wear: i32, max: i32) -> Option<bool> {
-    let helmet = m.equipment[5]?;
+    let slot = if m.species == Species::ZombieNautilus {
+        &mut m.body_armor
+    } else {
+        &mut m.equipment[5]
+    };
+    let helmet = (*slot)?;
     if max <= 0 || wear <= 0 {
         return None;
     }
     let mut worn = helmet;
     worn.damage += wear;
     let broken = worn.damage >= max;
-    m.equipment[5] = (!broken).then_some(worn);
+    *slot = (!broken).then_some(worn);
     Some(broken)
 }
 
@@ -368,6 +477,8 @@ struct MobMeta {
     /// `DATA_SOUND_VARIANT_ID` (24).
     wolf_collar: u8,
     wolf_variant: u8,
+    nautilus_warm: bool,
+    nautilus_dash: bool,
     wolf_sound_variant: u8,
     /// `Parrot.DATA_VARIANT_ID` (20, INT).
     parrot_variant: u8,
@@ -460,6 +571,8 @@ impl Default for MobMeta {
             cat_relaxed: false,
             wolf_collar: 14,
             wolf_variant: crate::mobs::WOLF_VARIANT_PALE,
+            nautilus_warm: false,
+            nautilus_dash: false,
             wolf_sound_variant: crate::mobs::WOLF_SOUND_CLASSIC,
             parrot_variant: crate::mobs::PARROT_VARIANT_RED_BLUE,
             cow_variant: crate::mobs::COW_VARIANT_TEMPERATE,
@@ -557,6 +670,9 @@ impl MobMeta {
             cat_relaxed: m.cat_relaxed,
             wolf_collar: m.wolf_collar,
             wolf_variant: m.wolf_variant,
+            nautilus_warm: m.nautilus_warm,
+            // `AbstractNautilus.tick` снимает DASH при cooldown < 35 до декремента.
+            nautilus_dash: m.nautilus_dash_cooldown >= 34,
             wolf_sound_variant: m.wolf_sound_variant,
             parrot_variant: m.parrot_variant,
             cow_variant: m.cow_variant,
@@ -701,6 +817,21 @@ impl MobMeta {
                 }
                 if old.is_none_or(|m| m.wolf_sound_variant != self.wolf_sound_variant) {
                     out.push((24, Meta::WolfSoundVariant(self.wolf_sound_variant)));
+                }
+            }
+            Species::Nautilus | Species::ZombieNautilus => {
+                if old.is_none_or(|m| m.tame_flags != self.tame_flags) {
+                    out.push((18, Meta::Byte(self.tame_flags)));
+                }
+                // TamableAnimal: 18/19, AbstractNautilus.DASH: 20.
+                if changed(|m| m.nautilus_dash) {
+                    out.push((20, Meta::Bool(self.nautilus_dash)));
+                }
+                if species == Species::ZombieNautilus && changed(|m| m.nautilus_warm) {
+                    out.push((
+                        21,
+                        Meta::ZombieNautilusVariant(u8::from(self.nautilus_warm)),
+                    ));
                 }
             }
             Species::Parrot => {
@@ -964,6 +1095,22 @@ impl MobMeta {
 }
 
 impl MobEntry {
+    fn saved(mob: Mob, c: &Compound) -> Self {
+        let mut entry = Self::new(mob);
+        entry.tags = c
+            .get("Tags")
+            .and_then(Tag::as_list)
+            .map(|l| {
+                l.iter()
+                    .filter_map(Tag::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        entry.pdc = c.get("BukkitValues").and_then(Tag::as_compound).cloned();
+        entry
+    }
+
     fn new(mob: Mob) -> Self {
         let sent_effects = mob
             .effects
@@ -1103,6 +1250,8 @@ impl PlayPlan {
         matches!(
             species.name(),
             "minecraft:drowned"
+                | "minecraft:nautilus"
+                | "minecraft:zombie_nautilus"
                 | "minecraft:guardian"
                 | "minecraft:elder_guardian"
                 | "minecraft:squid"
@@ -1263,6 +1412,15 @@ impl PlayPlan {
         }
         let (pos, horse_uuid, passengers) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
+            if mobs
+                .get(&horse)
+                .is_some_and(|e| e.mob.species.is_nautilus())
+                && mobs
+                    .values()
+                    .any(|r| r.vehicle == Some(horse) && r.mob.alive())
+            {
+                return false;
+            }
             let Some(e) = mobs.get_mut(&horse) else {
                 return false;
             };
@@ -1290,6 +1448,10 @@ impl PlayPlan {
                 e.rear_rider = Some((uuid, entity_id));
             }
             e.mob.ridden = true;
+            if e.mob.species.is_nautilus() {
+                e.mob.nav.stop();
+                e.mob.nautilus_input = 0;
+            }
             e.mob.target = None;
             e.mob.horse_tame_check = 0;
             let passengers = [e.rider, e.rear_rider]
@@ -1319,6 +1481,9 @@ impl PlayPlan {
                 e.rear_rider = None;
             }
             e.mob.ridden = e.rider.is_some() || e.rear_rider.is_some();
+            if e.mob.species.is_nautilus() {
+                nautilus::clear_input(&mut e.mob);
+            }
             let passengers = [e.rider, e.rear_rider]
                 .into_iter()
                 .flatten()
@@ -1334,27 +1499,30 @@ impl PlayPlan {
 
     /// `ServerGamePacketListenerImpl.handleMoveVehicle` для лошади.
     pub(super) fn drive_horse(&self, uuid: Uuid, pos: [f64; 3], yaw: f32) -> Option<[f64; 3]> {
-        if !pos.iter().all(|v| v.is_finite()) {
+        if !pos.iter().all(|v| v.is_finite()) || !yaw.is_finite() {
             return None;
         }
         let now = self.game_time.load(Ordering::Relaxed);
         let border = self.border_at(now);
-        let (id, pos, corrected) = {
+        let (id, pos, corrected, pitch) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let (&id, e) = mobs
                 .iter_mut()
                 .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))?;
+            if e.mob.species.is_nautilus() && !e.mob.horse_saddle {
+                return None;
+            }
             let clipped = border.clip_movement(now, e.mob.pos, pos, e.mob.size().0);
             let corrected = clipped != pos;
             e.mob.pos = clipped;
             e.mob.yaw = yaw;
             e.mob.head_yaw = yaw;
-            (id, clipped, corrected)
+            (id, clipped, corrected, e.mob.pitch)
         };
         self.hub.send_about_except(
             if corrected { None } else { Some(uuid) },
             id,
-            play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, 0.0, false),
+            play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, pitch, false),
         );
         Some(pos)
     }
@@ -1366,7 +1534,10 @@ impl PlayPlan {
             mobs.iter_mut()
                 .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))
                 .and_then(|(&id, e)| {
-                    if e.mob.species == Species::Camel || !e.mob.on_ground {
+                    if e.mob.species == Species::Camel
+                        || e.mob.species.is_nautilus()
+                        || !e.mob.on_ground
+                    {
                         return None;
                     }
                     e.mob.vel[1] = 0.4 + e.mob.horse_jump * 0.4;
@@ -1661,9 +1832,18 @@ impl PlayPlan {
         yaw: f32,
         nbt: &Compound,
     ) -> Option<i32> {
-        self.spawn_mob_final(species, pos, yaw, false, Some("COMMAND"), false, |m| {
-            self.apply_mob_nbt(m, nbt);
-        })
+        self.spawn_mob_final_saved(
+            species,
+            pos,
+            yaw,
+            false,
+            Some("COMMAND"),
+            false,
+            Some(nbt),
+            |m| {
+                self.apply_mob_nbt(m, nbt);
+            },
+        )
     }
 
     /// `Zombie.finalizeSpawn` -> `Chicken`-наездник (`setChickenJockey`).
@@ -1683,6 +1863,41 @@ impl PlayPlan {
         )
     }
 
+    fn spawn_biome_tag(&self, pos: [f64; 3], tag: &str) -> bool {
+        self.biome_name_at(pos.map(|v| v.floor() as i32))
+            .is_some_and(|name| {
+                self.survival
+                    .biome_tags
+                    .get(tag)
+                    .is_some_and(|set| set.contains(&name))
+            })
+    }
+
+    fn finalize_zombie_nautilus(&self, m: &mut Mob, reason: Option<&str>) {
+        m.persistent |= reason == Some("STRUCTURE");
+        m.nautilus_warm =
+            self.spawn_biome_tag(m.pos, "minecraft:spawns_coral_variant_zombie_nautilus");
+    }
+
+    // `create(JOCKEY)` и `finalizeSpawn` имеют разные причины. Как и у
+    // курицы, отдельный метод разрывает рекурсивную мономорфизацию.
+    fn spawn_nautilus_jockey_at(
+        &self,
+        pos: [f64; 3],
+        yaw: f32,
+        reason: Option<&str>,
+    ) -> Option<i32> {
+        self.spawn_mob_final(
+            Species::ZombieNautilus,
+            pos,
+            yaw,
+            false,
+            Some("JOCKEY"),
+            false,
+            |mount| self.finalize_zombie_nautilus(mount, reason),
+        )
+    }
+
     /// `BaseSpawner`: NBT сущности, затем `finalizeSpawn`.
     pub(crate) fn spawn_mob_spawner(
         &self,
@@ -1691,9 +1906,18 @@ impl PlayPlan {
         yaw: f32,
         nbt: &Compound,
     ) -> Option<i32> {
-        self.spawn_mob_final(species, pos, yaw, false, Some("SPAWNER"), true, |m| {
-            self.apply_mob_nbt(m, nbt);
-        })
+        self.spawn_mob_final_saved(
+            species,
+            pos,
+            yaw,
+            false,
+            Some("SPAWNER"),
+            true,
+            Some(nbt),
+            |m| {
+                self.apply_mob_nbt(m, nbt);
+            },
+        )
     }
 
     /// Общий путь спавна: `finalize` включает `finalizeSpawn` (случайное
@@ -1707,6 +1931,21 @@ impl PlayPlan {
         baby: bool,
         reason: Option<&str>,
         finalize: bool,
+        setup: impl FnOnce(&mut Mob),
+    ) -> Option<i32> {
+        self.spawn_mob_final_saved(species, pos, yaw, baby, reason, finalize, None, setup)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_mob_final_saved(
+        &self,
+        species: Species,
+        pos: [f64; 3],
+        yaw: f32,
+        baby: bool,
+        reason: Option<&str>,
+        finalize: bool,
+        saved: Option<&Compound>,
         setup: impl FnOnce(&mut Mob),
     ) -> Option<i32> {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
@@ -1731,7 +1970,7 @@ impl PlayPlan {
                 m.can_pick_up_loot = zombie_spawn_can_pick_up_loot(rand::random::<f32>(), special);
             }
         }
-        if baby_now {
+        if baby_now && species != Species::ZombieNautilus {
             m.age = mb::BABY_AGE;
         }
         if species == Species::Sheep {
@@ -1887,6 +2126,9 @@ impl PlayPlan {
                 m.patrolling = true;
             }
         }
+        if finalize && species == Species::ZombieNautilus {
+            self.finalize_zombie_nautilus(&mut m, reason);
+        }
         setup(&mut m);
         // `Zombie.finalizeSpawn`: детёныш-зомби с шансом 5% едет на курице
         // (`Chicken` + `setChickenJockey`, причина `JOCKEY`): сначала пробует
@@ -1921,6 +2163,16 @@ impl PlayPlan {
                 jockey_vehicle = Some((cid, false));
             }
         }
+        let (rider_pos, rider_yaw) = (m.pos, m.yaw);
+        let nautilus_jockey = finalize
+            && species == Species::Drowned
+            && finalize_drowned(
+                &mut m,
+                reason,
+                |name| self.item_id(name),
+                rand::random,
+                || self.spawn_biome_tag(rider_pos, FREQUENT_DROWNED),
+            );
         // `Piglin.finalizeSpawn` -> `PiglinAi.initMemories`: ближайшая охота
         // на хоглина не раньше 30–120 секунд.
         if finalize && species == Species::Piglin {
@@ -1947,7 +2199,11 @@ impl PlayPlan {
         }
         let packets = self.mob_packets(id, &m);
         let tracked = self.mob_tracked(id, &m);
-        self.sim().mobs.lock().unwrap().insert(id, MobEntry::new(m));
+        let entry = match saved {
+            Some(tag) => MobEntry::saved(m, tag),
+            None => MobEntry::new(m),
+        };
+        self.sim().mobs.lock().unwrap().insert(id, entry);
         self.mark_work();
         // Моб уже в мире (плагин может спросить о нём), но клиентам — только после события.
         if let Some(reason) = reason
@@ -1975,6 +2231,12 @@ impl PlayPlan {
         // Три пакета спавна — одной рассылкой: одно сжатие и одно
         // пробуждение получателей вместо трёх.
         self.hub.spawn_tracked(tracked, packets);
+        // После CreatureSpawn: отмена появления утопленника не оставит пустого маунта.
+        if nautilus_jockey
+            && let Some(mount) = self.spawn_nautilus_jockey_at(rider_pos, rider_yaw, reason)
+        {
+            jockey_vehicle = Some((mount, false));
+        }
         // Курица-наездник: флаг `Chicken.setChickenJockey` (не синхронизируется,
         // только NBT/поведение) и посадка зомби (`startRiding`).
         if let Some((vehicle, is_existing)) = jockey_vehicle {
@@ -2011,8 +2273,14 @@ impl PlayPlan {
     }
 
     /// Слежение за мобами: ID, позиция и дальность вида.
-    pub(super) fn track_mobs(&self, out: &mut Vec<Tracked>) {
-        for (&id, e) in self.sim().mobs.lock().unwrap().iter() {
+    pub(super) fn track_mobs(&self, out: &mut Vec<Tracked>, jockeys: &mut Vec<(i32, i32)>) {
+        let mobs = self.sim().mobs.lock().unwrap();
+        for (&id, e) in mobs.iter() {
+            if let Some(vehicle) = e.vehicle
+                && mobs.contains_key(&vehicle)
+            {
+                jockeys.push((vehicle, id));
+            }
             out.push(Tracked {
                 id,
                 pos: e.mob.pos,
@@ -2101,12 +2369,24 @@ impl PlayPlan {
         let loaded = std::mem::take(&mut *self.sim().mobs_loaded.lock().unwrap());
         if !loaded.is_empty() {
             // Все пакеты появления с диска — одной рассылкой.
-            for e in loaded {
+            for (e, passenger) in loaded {
                 let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
                 let packets = self.mob_packets(id, &e.mob);
                 let tracked = self.mob_tracked(id, &e.mob);
                 self.sim().mobs.lock().unwrap().insert(id, e);
                 self.hub.spawn_tracked(tracked, packets);
+                if let Some(mut rider) = passenger {
+                    let rid = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+                    rider.vehicle = Some(id);
+                    let packets = self.mob_packets(rid, &rider.mob);
+                    let tracked = self.mob_tracked(rid, &rider.mob);
+                    self.sim().mobs.lock().unwrap().insert(rid, *rider);
+                    self.hub.spawn_tracked(tracked, packets);
+                    self.hub.send_about(
+                        id,
+                        play::set_passengers(self.ids.set_passengers, id, &[rid]),
+                    );
+                }
             }
             self.mark_work();
         }
@@ -2235,7 +2515,18 @@ impl PlayPlan {
             for (pos, held, _, _, yaw, pitch, _) in &hands {
                 for species in mb::Species::ALL {
                     let slot = species as usize;
-                    if !seen[slot] && held.iter().flatten().any(|n| species.is_tempted(n)) {
+                    if !seen[slot]
+                        && held.iter().flatten().any(|n| {
+                            if species.is_nautilus() {
+                                self.survival
+                                    .item_tags
+                                    .get("minecraft:nautilus_food")
+                                    .is_some_and(|tag| tag.contains(*n))
+                            } else {
+                                species.is_tempted(n)
+                            }
+                        })
+                    {
                         seen[slot] = true;
                         food_by_species[slot].push(mb::Temper {
                             pos: *pos,
@@ -2318,6 +2609,7 @@ impl PlayPlan {
         let mut bucks: Vec<(Uuid, [f64; 3], f32)> = Vec::new();
         // `ElderGuardian.customServerAiStep`: кому наложить усталость.
         let mut elder_curses: Vec<Uuid> = Vec::new();
+        let mut nautilus_riders = Vec::new();
         // `Warden.applyDarknessAround`: кому наложить тьму в этот тик.
         let mut darkness: Vec<Uuid> = Vec::new();
         // `SonicBoom.tick`: (цель, грудь стража, глаза цели, направление).
@@ -2356,7 +2648,7 @@ impl PlayPlan {
             let carts = self.sim().minecarts.lock().unwrap();
             carts
                 .iter()
-                .map(|(&id, e)| (id, (e.cart.pos, e.cart.yaw, 0.13)))
+                .map(|(&id, e)| (id, (e.cart.pos, e.cart.yaw, 0.13 * 0.75)))
                 .collect()
         };
         let target_events = self.hooks().is_some_and(|h| h.listens(Event::EntityTarget));
@@ -2472,6 +2764,12 @@ impl PlayPlan {
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
                 let species = e.mob.species;
+                if species.is_nautilus()
+                    && e.mob.alive()
+                    && let Some((uuid, _)) = e.rider
+                {
+                    nautilus_riders.push(uuid);
+                }
                 match species {
                     Species::EnderDragon => has_dragon = true,
                     Species::Axolotl => has_axolotl = true,
@@ -2540,7 +2838,14 @@ impl PlayPlan {
             let vehicle_pos: FastMap<i32, ([f64; 3], f32, f64)> = if any_vehicle {
                 let mut map: FastMap<_, _> = mobs
                     .iter()
-                    .map(|(&id, e)| (id, (e.mob.pos, e.mob.yaw, e.mob.size().1)))
+                    .map(|(&id, e)| {
+                        let offset = if e.mob.species.is_nautilus() {
+                            1.1375
+                        } else {
+                            e.mob.size().1 * 0.75
+                        };
+                        (id, (e.mob.pos, e.mob.yaw, offset))
+                    })
                     .collect();
                 map.extend(cart_vehicles);
                 map
@@ -2975,7 +3280,7 @@ impl PlayPlan {
                             // позицию ему каждый тик ставит лодка.
                             if let Some(vehicle) = e.vehicle {
                                 if let Some((vpos, yaw, height)) = vehicle_pos.get(&vehicle) {
-                                    e.mob.pos = [vpos[0], vpos[1] + height * 0.75, vpos[2]];
+                                    e.mob.pos = [vpos[0], vpos[1] + height, vpos[2]];
                                     e.mob.yaw = *yaw;
                                     e.mob.head_yaw = *yaw;
                                 }
@@ -3913,6 +4218,23 @@ impl PlayPlan {
                                     e.mob.warden_client_anger = e.mob.warden_active_anger() as i32;
                                 }
                             }
+                            if species.is_nautilus() {
+                                if let Some((rider, _)) = e.rider
+                                    && let Some(&(_, _, yaw, pitch, _)) =
+                                        lookers.iter().find(|p| p.0 == rider.as_u128())
+                                {
+                                    nautilus::tick_ridden(&mut e.mob, yaw, pitch);
+                                }
+                                if nautilus::tick_dash(&mut e.mob) {
+                                    exact_sounds.push((
+                                        e.mob.sound("dash_ready"),
+                                        e.mob.pos,
+                                        1.0,
+                                        1.0,
+                                        sound_source(species),
+                                    ));
+                                }
+                            }
                             let was_grounded = e.mob.on_ground;
                             let old_pos = e.mob.pos;
                             let old_y = e.mob.pos[1];
@@ -4422,7 +4744,14 @@ impl PlayPlan {
                                     // `Mob.burnUndead`: шлем в слоте головы
                                     // защищает и теряет `nextInt(2)` прочности;
                                     // без шлема — `igniteForSeconds(8)`.
-                                    if let Some(helmet) = e.mob.equipment[5] {
+                                    let protection = |m: &Mob| {
+                                        if species == Species::ZombieNautilus {
+                                            (6, m.body_armor)
+                                        } else {
+                                            (5, m.equipment[5])
+                                        }
+                                    };
+                                    if let (_, Some(helmet)) = protection(&e.mob) {
                                         let max = self.item_max_damage(helmet.item);
                                         if wear_sun_helmet(&mut e.mob, (rand() * 2.0) as i32, max)
                                             .is_some()
@@ -4432,7 +4761,7 @@ impl PlayPlan {
                                                 play::set_equipment(
                                                     self.ids.set_equipment,
                                                     id,
-                                                    &[(5, e.mob.equipment[5])],
+                                                    &[protection(&e.mob)],
                                                 ),
                                             ));
                                         }
@@ -4715,7 +5044,17 @@ impl PlayPlan {
                                     }
                                 }
                             }
-                            let pulse = e.environment.step(view, server_ticks, false);
+                            // Не подменяем eye_in_water: конверсия смотрит на настоящую воду.
+                            let dry_out = species == Species::Nautilus
+                                && nautilus_dry_out(&mut e.mob, view.water);
+                            let mut exposure = view;
+                            if species.is_nautilus() || species == Species::Drowned {
+                                exposure.submerged = false;
+                            }
+                            let pulse = e.environment.step(exposure, server_ticks, false);
+                            if species == Species::Nautilus {
+                                e.environment.air = e.mob.nautilus_air;
+                            }
                             if old.burning == 0 && e.environment.burning > 0
                                 || old.burning > 0 && e.environment.burning == 0
                             {
@@ -4807,6 +5146,7 @@ impl PlayPlan {
                             let fire_immune = e.mob.species.info().fire_immune;
                             for (hit, amount) in [
                                 (pulse.drown && drowning_damage, 2.0),
+                                (dry_out, 2.0),
                                 (pulse.freeze && freeze_damage, 1.0),
                                 (pulse.lava && fire_damage && !fire_immune, 4.0),
                                 (
@@ -5325,6 +5665,7 @@ impl PlayPlan {
         if !target_changes.is_empty() {
             self.target_events(target_changes);
         }
+        self.nautilus_breath(&nautilus_riders, now);
         // `RunAroundLikeCrazyGoal`: сброс всадника, `Temper` уже вырос в тике
         // моба; игрок получает телепорт на безопасную точку, как при высадке.
         for (rider, pos, yaw) in bucks {
@@ -7133,6 +7474,7 @@ impl PlayPlan {
         if let Some(age) = nbt.get("Age").and_then(Tag::as_i64) {
             m.age = age as i32;
         }
+        read_nautilus(m, nbt);
         if let Some(love) = nbt.get("InLove").and_then(Tag::as_i64) {
             m.love = love as i32;
         }
@@ -9323,16 +9665,15 @@ impl PlayPlan {
         }
         // `mobs` не должен оставаться под замком на время рассылки вибрации:
         // `dispatch_vibration` сам берёт `mobs` (поиск слушателей-стражей).
-        let target_pos = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .get(&target)
-            .map(|e| e.mob.pos);
-        if let Some(pos) = target_pos {
-            self.emit_vibration_from(pos, "minecraft:entity_interact", uuid);
-        }
+        let target_pos = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let m = &mut mobs.get_mut(&target)?.mob;
+            if m.species.is_nautilus() {
+                m.persistent = true;
+            }
+            m.pos
+        };
+        self.emit_vibration_from(target_pos, "minecraft:entity_interact", uuid);
         // `AbstractHorse.openCustomInventoryScreen`: инвентарь открывается
         // на Shift+ПКМ ещё до обработки предмета в руке.
         {
@@ -9349,6 +9690,8 @@ impl PlayPlan {
                         | Species::Llama
                         | Species::TraderLlama
                         | Species::Camel
+                        | Species::Nautilus
+                        | Species::ZombieNautilus
                 )
                 && (m.tamed || m.species == Species::Camel)
                 && !m.is_baby()
@@ -9458,6 +9801,11 @@ impl PlayPlan {
             return Some(MobUse::Slots(Vec::new()));
         }
         let stack = inv.slots[slot]?;
+        if species.is_nautilus()
+            && let Some(result) = self.feed_nautilus(uuid, target, inv, slot, creative)
+        {
+            return Some(result);
+        }
         let name = self.item_name(stack.item).to_owned();
         if name == "minecraft:shears"
             && matches!(species, Species::Sheep | Species::Bogged)
@@ -9585,6 +9933,12 @@ impl PlayPlan {
                 let sound = match m.species {
                     Species::Strider => "minecraft:entity.strider.saddle",
                     Species::Camel => "minecraft:entity.camel.saddle",
+                    Species::Nautilus | Species::ZombieNautilus if m.eye_in_water => {
+                        "minecraft:item.nautilus_saddle_underwater_equip"
+                    }
+                    Species::Nautilus | Species::ZombieNautilus => {
+                        "minecraft:item.nautilus_saddle_equip"
+                    }
                     _ => "minecraft:entity.horse.saddle",
                 };
                 Act::HorseSaddle(m.pos, sound)
@@ -9980,6 +10334,17 @@ impl PlayPlan {
                 m.nav.stop();
                 m.target = None;
                 Act::Admire(m.pos)
+            } else if m.species.is_nautilus()
+                && m.tamed
+                && !m.is_baby()
+                && !sneaking
+                && !self
+                    .survival
+                    .item_tags
+                    .get("minecraft:nautilus_food")
+                    .is_some_and(|tag| tag.contains(&name))
+            {
+                return Some(MobUse::Ride);
             } else {
                 return None;
             }
@@ -10168,7 +10533,9 @@ impl PlayPlan {
                 if !creative {
                     inv.consume_at(slot);
                 }
-                let sound = if name.ends_with("leather_horse_armor") || name.ends_with("_carpet") {
+                let sound = if species.is_nautilus() {
+                    "minecraft:item.armor.equip_nautilus"
+                } else if name.ends_with("leather_horse_armor") || name.ends_with("_carpet") {
                     // Лошадиная броня и ковёр ламы — шерстяной звук.
                     "minecraft:item.armor.equip_leather"
                 } else if name.ends_with("copper_horse_armor") {
@@ -10899,17 +11266,17 @@ impl PlayPlan {
                 if m.age == -1 {
                     grown.push(id);
                 }
-                // `Chicken.aiStep`: яйцо раз в 6000–12000 тиков.
-                if m.chicken_lays_egg() {
-                    m.egg_time -= 1;
-                    if m.egg_time <= 0 {
-                        m.egg_time = 6000 + (rand::random::<u32>() % 6000) as i32;
-                        eggs.push(m.pos);
-                    }
+                // `Chicken.aiStep`: яйцо раз в 6000–11999 тиков.
+                if let Some(item) = m.tick_chicken_egg() {
+                    eggs.push((m.pos, m.uuid, item));
                 }
             }
         }
-        for pos in eggs {
+        for (pos, source, item) in eggs {
+            let Some(egg) = self.item_id(item) else {
+                continue;
+            };
+            self.drop_item(pos, [0.0; 3], Stack::new(egg, 1), items::BLOCK_DELAY);
             self.play_sound(
                 None,
                 "minecraft:entity.chicken.egg",
@@ -10918,9 +11285,7 @@ impl PlayPlan {
                 1.0,
                 mob_pitch(false),
             );
-            if let Some(egg) = self.item_id("minecraft:egg") {
-                self.drop_item(pos, [0.0; 3], Stack::new(egg, 1), items::BLOCK_DELAY);
-            }
+            self.emit_vibration_from(pos, "minecraft:entity_place", Uuid::from_u128(source));
         }
         for id in grown {
             self.refresh_mob(id);
@@ -12124,7 +12489,23 @@ impl PlayPlan {
             } else {
                 None
             };
-            let Some(child) = self.spawn_mob(species, pos, 0.0, true, Some("BREEDING")) else {
+            // `Nautilus.getBreedOffspring`: владелец матери уже в первом пакете детёныша.
+            let nautilus_parent = if species == Species::Nautilus {
+                self.sim()
+                    .mobs
+                    .lock()
+                    .unwrap()
+                    .get(&mother)
+                    .map(|e| (e.mob.tamed, e.mob.owner))
+            } else {
+                None
+            };
+            let Some(child) = self.spawn_mob_with(species, pos, 0.0, true, Some("BREEDING"), |m| {
+                if let Some((true, owner)) = nautilus_parent {
+                    m.tamed = true;
+                    m.owner = owner;
+                }
+            }) else {
                 continue;
             };
             let horse_born = horse_genes.is_some();
@@ -12748,7 +13129,11 @@ pub(super) fn mob_to_nbt_with_blocks(
         }
         // `Creeper.addAdditionalSaveData`.
         // `TameableAnimal.addAdditionalSaveData`: `Tame`/`Owner`.
-        Species::Wolf | Species::Cat | Species::Parrot => {
+        Species::Wolf
+        | Species::Cat
+        | Species::Parrot
+        | Species::Nautilus
+        | Species::ZombieNautilus => {
             c.insert("Tame".into(), Tag::Byte(i8::from(m.tamed)));
             c.insert("Sitting".into(), Tag::Byte(i8::from(m.sitting)));
             if m.species == Species::Cat {
@@ -12783,6 +13168,15 @@ pub(super) fn mob_to_nbt_with_blocks(
                     )),
                 );
                 c.insert("CollarColor".into(), Tag::Byte(m.wolf_collar as i8));
+            } else if m.species == Species::ZombieNautilus {
+                let name = if m.nautilus_warm {
+                    "minecraft:warm"
+                } else {
+                    "minecraft:temperate"
+                };
+                c.insert("variant".into(), Tag::String(name.into()));
+            } else if m.species == Species::Nautilus {
+                c.insert("Air".into(), Tag::Short(m.nautilus_air as i16));
             } else {
                 c.insert("Variant".into(), Tag::Int(i32::from(m.parrot_variant)));
             }
@@ -13124,6 +13518,7 @@ pub(super) fn mob_from_nbt_with_blocks(
     m.on_ground = byte("OnGround").is_some_and(|b| b != 0);
     m.no_gravity = byte("NoGravity").is_some_and(|b| b != 0);
     m.age = int("Age").unwrap_or(0);
+    read_nautilus(&mut m, c);
     m.age_locked = byte("AgeLocked").is_some_and(|b| b != 0);
     m.love = int("InLove").unwrap_or(0);
     m.sheared = byte("Sheared").is_some_and(|b| b != 0);
@@ -13401,6 +13796,8 @@ pub(super) fn mob_from_nbt_with_blocks(
         Species::Wolf
             | Species::Cat
             | Species::Parrot
+            | Species::Nautilus
+            | Species::ZombieNautilus
             | Species::Horse
             | Species::Donkey
             | Species::Mule
@@ -13566,6 +13963,7 @@ impl PlayPlan {
             .values()
             .map(|e| e.mob.uuid)
             .collect();
+        register_queued_mobs(&mut known, &self.sim().mobs_loaded.lock().unwrap());
         for (pos, root) in chunks {
             populated.insert(pos);
             let Some(Tag::List(list)) = root.get("Entities") else {
@@ -13595,19 +13993,24 @@ impl PlayPlan {
                     continue;
                 }
                 written.insert(pos);
-                let mut entry = MobEntry::new(m);
-                entry.tags = c
-                    .get("Tags")
-                    .and_then(Tag::as_list)
-                    .map(|l| {
-                        l.iter()
-                            .filter_map(Tag::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                entry.pdc = c.get("BukkitValues").and_then(Tag::as_compound).cloned();
-                self.sim().mobs_loaded.lock().unwrap().push(entry);
+                let rider = saved_jockey(
+                    m.species,
+                    c,
+                    |tag| {
+                        mob_from_nbt_with_blocks(
+                            tag,
+                            &self.survival.effects,
+                            &self.survival.item_ids,
+                            &self.survival.block_defaults,
+                        )
+                    },
+                    |uuid| known.insert(uuid),
+                );
+                self.sim()
+                    .mobs_loaded
+                    .lock()
+                    .unwrap()
+                    .push((MobEntry::saved(m, c), rider.map(Box::new)));
             }
         }
     }
@@ -13784,18 +14187,7 @@ impl PlayPlan {
     /// Чанки `entities/*.mca` к записи: где есть мобы, где они были и новые заселённые.
     pub fn unsaved_entities(&self) -> Vec<((i32, i32), Vec<Compound>)> {
         let mut by_chunk: HashMap<(i32, i32), Vec<Compound>> = HashMap::new();
-        for e in self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| e.mob.alive())
-        {
-            let pos = (
-                (e.mob.pos[0].floor() as i32) >> 4,
-                (e.mob.pos[2].floor() as i32) >> 4,
-            );
+        let save = |e: &MobEntry| {
             let mut nbt = mob_to_nbt_with_blocks(
                 &e.mob,
                 &self.survival.effects,
@@ -13811,8 +14203,38 @@ impl PlayPlan {
             if let Some(pdc) = &e.pdc {
                 nbt.insert("BukkitValues".into(), Tag::Compound(pdc.clone()));
             }
+            nbt
+        };
+        let mobs = self.sim().mobs.lock().unwrap();
+        let mut riders = FastMap::default();
+        for (&id, e) in mobs.iter() {
+            if let Some(v) = e.vehicle
+                && e.mob.alive()
+                && mobs.get(&v).is_some_and(|mount| {
+                    mount.mob.alive() && jockey_pair(mount.mob.species, &e.mob)
+                })
+            {
+                riders.insert(v, id);
+            }
+        }
+        for (&id, e) in mobs.iter().filter(|(_, e)| e.mob.alive()) {
+            if e.vehicle.is_some_and(|v| riders.get(&v) == Some(&id)) {
+                continue;
+            }
+            let pos = (
+                (e.mob.pos[0].floor() as i32) >> 4,
+                (e.mob.pos[2].floor() as i32) >> 4,
+            );
+            let mut nbt = save(e);
+            if let Some(rid) = riders.get(&id) {
+                nbt.insert(
+                    "Passengers".into(),
+                    Tag::List(vec![Tag::Compound(save(&mobs[rid]))]),
+                );
+            }
             by_chunk.entry(pos).or_default().push(nbt);
         }
+        drop(mobs);
         for (pos, c) in self
             .boats_nbt()
             .into_iter()
@@ -17160,8 +17582,9 @@ impl PlayPlan {
             return false;
         }
         // `SpawnPlacementTypes.IN_WATER`: другая ветка правил, без опоры.
-        if species.category().is_water() || species == Species::Guardian {
-            return self.water_spawn_fits(w, species, pos, light);
+        if species.category().is_water() || matches!(species, Species::Guardian | Species::Drowned)
+        {
+            return self.water_spawn_fits(w, species, pos, light, rng);
         }
         let below = [pos[0], pos[1] - 1, pos[2]];
         let Some(floor) = w.block(below) else {
@@ -17273,7 +17696,8 @@ impl PlayPlan {
                 .and_then(|s| crate::fluids::state_fluid(&self.survival.placement, s))
                 .is_some_and(|f| f.kind == crate::fluids::Kind::Water)
         };
-        if species.category().is_water() || species == Species::Guardian {
+        if species.category().is_water() || matches!(species, Species::Guardian | Species::Drowned)
+        {
             if !water(pos) || !water([pos[0], pos[1] - 1, pos[2]]) {
                 return false;
             }
@@ -17318,10 +17742,11 @@ impl PlayPlan {
         species: Species,
         pos: [i32; 3],
         light: SpawnLight,
+        rng: &mut impl rand::Rng,
     ) -> bool {
         let sea = self.login.spawn.sea_level;
         let water = |p: [i32; 3]| {
-            self.block(p)
+            w.block(p)
                 .and_then(|s| crate::fluids::state_fluid(&self.survival.placement, s))
                 .is_some_and(|f| f.kind == crate::fluids::Kind::Water)
         };
@@ -17336,7 +17761,33 @@ impl PlayPlan {
                 .block(above)
                 .is_none_or(|s| !mb::full_block(self.shape_at(Some(s), above)));
         }
-        if species.category() == mb::Category::Axolotls {
+        if species == Species::Drowned {
+            if !water(pos)
+                || !water([pos[0], pos[1] - 1, pos[2]])
+                || !mb::dark_enough(
+                    w.sky_light_at(pos).unwrap_or(0),
+                    w.block_light_at(pos).unwrap_or(0),
+                    light.darken,
+                    light.thundering,
+                    light.rules,
+                    &mut || rng.r#gen::<f64>(),
+                )
+            {
+                return false;
+            }
+            let frequent = self
+                .biome_in(w, pos)
+                .and_then(|b| self.survival.biome_names.get(b as usize))
+                .is_some_and(|name| {
+                    self.survival
+                        .biome_tags
+                        .get(FREQUENT_DROWNED)
+                        .is_some_and(|s| s.contains(name))
+                });
+            if !drowned_spawn_roll(pos[1], sea, frequent, |n| rng.gen_range(0..n)) {
+                return false;
+            }
+        } else if species.category() == mb::Category::Axolotls {
             // `Axolotl.checkAxolotlSpawnRules`: только тег
             // `#minecraft:axolotls_spawnable_on` под водой; остальное — IN_WATER.
             if !water(pos) {
@@ -17374,14 +17825,18 @@ impl PlayPlan {
                 return false;
             }
         } else {
-            if pos[1] < sea - 13 || pos[1] > sea {
+            let valid_height = if species == Species::Nautilus {
+                nautilus_spawn_height(pos[1], sea)
+            } else {
+                (sea - 13..=sea).contains(&pos[1])
+            };
+            if !valid_height {
                 return false;
             }
             if !water(pos) || !water([pos[0], pos[1] - 1, pos[2]]) {
                 return false;
             }
-            if self
-                .block([pos[0], pos[1] + 1, pos[2]])
+            if w.block([pos[0], pos[1] + 1, pos[2]])
                 .is_none_or(|s| self.state_name(s) != "minecraft:water")
             {
                 return false;
@@ -18385,6 +18840,192 @@ const TRANSPORT_SEARCH_VERTICAL: i32 = 8;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_jockey_restores_the_rider_only_once() {
+        for (mount, kind) in [
+            (Species::Chicken, Species::Husk),
+            (Species::Chicken, Species::Drowned),
+            (Species::ZombieNautilus, Species::Drowned),
+        ] {
+            let mut mob = Mob::new(kind, [0.5, 47.0, 0.5], 29);
+            if mount == Species::Chicken {
+                assert!(!jockey_pair(mount, &mob));
+                mob.age = crate::mobs::BABY_AGE;
+            }
+            assert!(jockey_pair(mount, &mob));
+            let mut tag = mob_to_nbt(&mob, &HashMap::new(), &[]);
+            tag.insert("Tags".into(), Tag::List(vec![Tag::String("rider".into())]));
+            let nbt = Compound::from([("Passengers".into(), Tag::List(vec![Tag::Compound(tag)]))]);
+            let decode = |tag: &Compound| mob_from_nbt(tag, &HashMap::new(), &HashMap::new());
+            let mut seen = std::collections::HashSet::new();
+            assert!(saved_jockey(Species::Cow, &nbt, decode, |id| seen.insert(id)).is_none());
+            let rider = saved_jockey(mount, &nbt, decode, |id| seen.insert(id)).unwrap();
+            assert_eq!(rider.mob.uuid, mob.uuid);
+            assert_eq!(rider.mob.species, kind);
+            assert_eq!(rider.mob.is_baby(), mob.is_baby());
+            assert!(rider.tags.iter().any(|t| t == "rider"));
+            let vehicle = MobEntry::new(Mob::new(mount, mob.pos, 30));
+            let mount_uuid = vehicle.mob.uuid;
+            seen.clear();
+            register_queued_mobs(&mut seen, &[(vehicle, Some(Box::new(rider)))]);
+            assert!(seen.contains(&mount_uuid));
+            assert!(saved_jockey(mount, &nbt, decode, |id| seen.insert(id)).is_none());
+        }
+    }
+
+    #[test]
+    fn drowned_nautilus_roll_order_and_guaranteed_shell() {
+        let items = HashMap::from([
+            ("minecraft:trident".to_string(), 1),
+            ("minecraft:nautilus_shell".to_string(), 2),
+        ]);
+        let item = |name: &str| items.get(name).copied();
+        let mut m = Mob::new(Species::Drowned, [0.5, 45.0, 0.5], 3);
+        m.set_item(0, Some(Stack::new(1, 1)));
+        let mut rolls = [0.02999, 0.49999].into_iter();
+        assert!(finalize_drowned(
+            &mut m,
+            Some("NATURAL"),
+            item,
+            || rolls.next().unwrap(),
+            || false
+        ));
+        assert_eq!(m.item(1).unwrap().item, 2);
+        assert_eq!(m.drop_chance(1), 2.0);
+        let names = [
+            "minecraft:air".into(),
+            "minecraft:trident".into(),
+            "minecraft:nautilus_shell".into(),
+        ];
+        let tag = mob_to_nbt(&m, &HashMap::new(), &names);
+        let mut restored = mob_from_nbt(&tag, &HashMap::new(), &items).unwrap();
+        assert_eq!(restored.drop_chance(1), 2.0);
+        assert_eq!(restored.item(1).unwrap().item, 2);
+        restored.set_item(1, Some(Stack::new(1, 1)));
+        let mut rolls = [0.4].into_iter();
+        assert!(finalize_drowned(
+            &mut restored,
+            Some("STRUCTURE"),
+            item,
+            || rolls.next().unwrap(),
+            || false
+        ));
+        assert_eq!(restored.item(1).unwrap().item, 1);
+        for reason in [
+            "COMMAND",
+            "SPAWNER",
+            "JOCKEY",
+            "CONVERSION",
+            "REINFORCEMENT",
+        ] {
+            assert!(!finalize_drowned(
+                &mut restored,
+                Some(reason),
+                item,
+                || panic!(),
+                || panic!()
+            ));
+        }
+        assert!(!finalize_drowned(
+            &mut m,
+            Some("NATURAL"),
+            item,
+            || 0.5,
+            || panic!()
+        ));
+        assert!(!finalize_drowned(
+            &mut m,
+            Some("NATURAL"),
+            item,
+            || 0.0,
+            || true
+        ));
+        m.age = mb::BABY_AGE;
+        assert!(!finalize_drowned(
+            &mut m,
+            Some("NATURAL"),
+            item,
+            || 0.0,
+            || panic!()
+        ));
+        m.set_item(0, None);
+        m.set_item(1, None);
+        assert!(!finalize_drowned(
+            &mut m,
+            Some("CONVERSION"),
+            item,
+            || panic!(),
+            || panic!()
+        ));
+        assert!(!finalize_drowned(
+            &mut m,
+            Some("COMMAND"),
+            item,
+            || 0.03,
+            || panic!()
+        ));
+        assert!(m.item(1).is_none());
+        assert!(!finalize_drowned(
+            &mut m,
+            Some("COMMAND"),
+            item,
+            || 0.0,
+            || panic!()
+        ));
+        assert_eq!(m.item(1).unwrap().item, 2);
+    }
+
+    #[test]
+    fn nautilus_spawn_depth_and_river_exception() {
+        assert!(!nautilus_spawn_height(37, 63));
+        assert!(nautilus_spawn_height(38, 63));
+        assert!(nautilus_spawn_height(58, 63));
+        assert!(!nautilus_spawn_height(59, 63));
+        assert!(drowned_spawn_roll(57, 63, false, |n| {
+            assert_eq!(n, 40);
+            0
+        }));
+        assert!(!drowned_spawn_roll(58, 63, false, |_| 0));
+        assert!(drowned_spawn_roll(61, 63, true, |n| {
+            assert_eq!(n, 15);
+            0
+        }));
+        assert!(!drowned_spawn_roll(61, 63, true, |_| 1));
+    }
+
+    #[test]
+    fn nautilus_variant_age_air_and_armor() {
+        let mut m = Mob::new(Species::ZombieNautilus, [0.5, 51.0, 0.5], 2);
+        m.persistent = true;
+        m.age = -1200;
+        let before = MobMeta::of(&m);
+        read_nautilus(
+            &mut m,
+            &Compound::from([("variant".into(), Tag::String("minecraft:warm".into()))]),
+        );
+        assert!(!m.is_baby());
+        assert_eq!(
+            MobMeta::of(&m).fields(m.species, Some(before)),
+            vec![(21, play::Meta::ZombieNautilusVariant(1))]
+        );
+        let tag = mob_to_nbt(&m, &HashMap::new(), &[]);
+        assert_eq!(tag["variant"], Tag::String("minecraft:warm".into()));
+        let mut back = mob_from_nbt(&tag, &HashMap::new(), &HashMap::new()).unwrap();
+        assert!(back.nautilus_warm && back.persistent);
+        back.body_armor = Some(Stack::new(1, 1));
+        assert_eq!(wear_sun_helmet(&mut back, 1, 1), Some(true));
+        assert!(back.body_armor.is_none());
+        let mut n = Mob::new(Species::Nautilus, m.pos, 4);
+        for _ in 0..319 {
+            assert!(!nautilus_dry_out(&mut n, false));
+        }
+        let tag = mob_to_nbt(&n, &HashMap::new(), &[]);
+        let mut n = mob_from_nbt(&tag, &HashMap::new(), &HashMap::new()).unwrap();
+        assert!(nautilus_dry_out(&mut n, false));
+        assert!(!nautilus_dry_out(&mut n, true));
+        assert_eq!(n.nautilus_air, 300);
+    }
 
     #[test]
     fn warden_anger_nbt_and_meta_match_vanilla() {

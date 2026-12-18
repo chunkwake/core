@@ -1269,6 +1269,7 @@ mod move_tests {
         assert_eq!(ids(Meta::CatVariant(1)), 21);
         assert_eq!(ids(Meta::CatSoundVariant(1)), 22);
         assert_eq!(ids(Meta::CowVariant(1)), 23);
+        assert_eq!(ids(Meta::ZombieNautilusVariant(1)), 32);
         assert_eq!(ids(Meta::CowSoundVariant(1)), 24);
         assert_eq!(ids(Meta::WolfVariant(1)), 25);
         assert_eq!(ids(Meta::WolfSoundVariant(1)), 26);
@@ -1889,6 +1890,7 @@ pub const STAB: i32 = 8;
 pub const STOP_SLEEPING: i32 = 0;
 pub const START_SPRINTING: i32 = 1;
 pub const STOP_SPRINTING: i32 = 2;
+pub const START_RIDING_JUMP: i32 = 3;
 /// Клиент уже включил бит «полёт на элитрах» локально и ждёт, что сервер его погасит.
 pub const START_FALL_FLYING: i32 = 6;
 
@@ -2229,6 +2231,8 @@ pub enum Meta {
     ChickenVariant(u8),
     /// `EntityDataSerializers.CHICKEN_SOUND_VARIANT` (id 31): VarInt ID реестра.
     ChickenSoundVariant(u8),
+    /// `EntityDataSerializers.ZOMBIE_NAUTILUS_VARIANT` (id 32).
+    ZombieNautilusVariant(u8),
     /// `EntityDataSerializers.SNIFFER_STATE` (id 35): VarInt.
     SnifferState(u8),
     /// `EntityDataSerializers.LONG` (id 2): VarLong.
@@ -2357,6 +2361,9 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
             }
             Meta::ChickenSoundVariant(v) => {
                 w.var_int(index).var_int(31).var_int(i32::from(*v));
+            }
+            Meta::ZombieNautilusVariant(v) => {
+                w.var_int(index).var_int(32).var_int(i32::from(*v));
             }
             Meta::SnifferState(v) => {
                 w.var_int(index).var_int(35).var_int(i32::from(*v));

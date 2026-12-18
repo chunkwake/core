@@ -1,6 +1,6 @@
 //! `Zombie.finalizeSpawn` и курица-наездник: шанс детёныша 5% у `/summon`
 //! без NBT, `DATA_BABY_ID` (16) у всех наследников зомби, `IsChickenJockey`
-//! в NBT и отсутствие яиц у курицы-наездника.
+//! в NBT, запрет кладки у курицы-наездника и цвет яйца по варианту курицы.
 //!
 //! `zombie_finalize_probe <addr> <packets.json>`
 use chunkwake_bots::{Client, Ids};
@@ -25,14 +25,14 @@ struct Probe {
     zombified_piglin_type: i32,
     chicken_type: i32,
     item_type: i32,
+    egg_items: [i32; 3],
     egg_sound: i32,
     entities: HashMap<i32, i32>,
     zombie_added: usize,
-    zombie_baby: usize,
-    zombie_adult: usize,
+    zombie_ages: HashMap<i32, bool>,
     baby_meta: HashMap<i32, Option<bool>>,
     chicken_added: usize,
-    item_spawned: usize,
+    eggs: HashMap<i32, i32>,
     egg_sounds: usize,
     game_time: i64,
 }
@@ -62,8 +62,6 @@ impl Probe {
                     self.zombie_added += 1;
                 } else if ty == self.chicken_type {
                     self.chicken_added += 1;
-                } else if ty == self.item_type {
-                    self.item_spawned += 1;
                 }
                 if ty == self.husk_type
                     || ty == self.drowned_type
@@ -90,15 +88,22 @@ impl Probe {
                         0 => r.u8().is_ok(),
                         1 => r.var_int().is_ok(),
                         3 => r.f32().is_ok(),
+                        // `ItemEntity.DATA_ITEM`: количество и ID идут до компонентов.
+                        7 if ty == self.item_type && idx == 8 => {
+                            if let Ok(count) = r.var_int()
+                                && count > 0
+                                && let Ok(item) = r.var_int()
+                                && self.egg_items.contains(&item)
+                            {
+                                self.eggs.insert(entity, item);
+                            }
+                            break;
+                        }
                         8 => match r.bool() {
                             Ok(v) => {
                                 if idx == 16 {
                                     if ty == self.zombie_type {
-                                        if v {
-                                            self.zombie_baby += 1;
-                                        } else {
-                                            self.zombie_adult += 1;
-                                        }
+                                        self.zombie_ages.insert(entity, v);
                                     } else if let Some(slot) = self.baby_meta.get_mut(&ty) {
                                         *slot = Some(v);
                                     }
@@ -168,6 +173,23 @@ impl Probe {
         }
     }
 
+    async fn expect_egg(&mut self, variant: &str, expected: i32) {
+        let received = self
+            .wait_until(WAIT_MS, |p| !p.eggs.is_empty() && p.egg_sounds > 0)
+            .await;
+        assert!(
+            received,
+            "{variant}: eggs={:?} sounds={}",
+            self.eggs, self.egg_sounds
+        );
+        assert_eq!(self.eggs.len(), 1, "{variant}: {:?}", self.eggs);
+        assert_eq!(self.eggs.values().next(), Some(&expected), "{variant}");
+        println!(
+            "chicken {variant}: egg id={expected} sounds={}",
+            self.egg_sounds
+        );
+    }
+
     async fn cmd(&mut self, line: &str) {
         self.cmd_nowait(line).await;
         self.pump(250).await;
@@ -219,21 +241,22 @@ async fn main() {
         zombified_piglin_type: pid("minecraft:entity_type", "minecraft:zombified_piglin"),
         chicken_type: pid("minecraft:entity_type", "minecraft:chicken"),
         item_type: pid("minecraft:entity_type", "minecraft:item"),
+        egg_items: ["minecraft:egg", "minecraft:blue_egg", "minecraft:brown_egg"]
+            .map(|name| pid("minecraft:item", name)),
         egg_sound: pid("minecraft:sound_event", "minecraft:entity.chicken.egg") + 1,
         entities: HashMap::new(),
         zombie_added: 0,
-        zombie_baby: 0,
-        zombie_adult: 0,
+        zombie_ages: HashMap::new(),
         baby_meta: HashMap::new(),
         chicken_added: 0,
-        item_spawned: 0,
+        eggs: HashMap::new(),
         egg_sounds: 0,
         game_time: 0,
     };
     p.pump(800).await;
     for line in [
         "difficulty normal",
-        "gamemode survival",
+        "gamemode creative",
         "time set midnight",
         "weather clear",
         "kill @e[type=minecraft:zombie]",
@@ -242,7 +265,6 @@ async fn main() {
         "kill @e[type=minecraft:zombie_villager]",
         "kill @e[type=minecraft:zombified_piglin]",
         "kill @e[type=minecraft:chicken]",
-        "kill @e[type=minecraft:item]",
     ] {
         p.cmd(line).await;
     }
@@ -252,40 +274,36 @@ async fn main() {
     );
 
     // 1) `/summon zombie` без NBT: `finalizeSpawn` -> 5% детёнышей.
-    // Одиночные команды быстро обрабатываются: оператор не кикается за спам.
-    // Убийство идёт сразу за summon и гарантирует, что зомби не задержатся.
-    p.zombie_added = 0;
-    p.zombie_baby = 0;
-    p.zombie_adult = 0;
+    // До `kill` ждём метаданные: иначе трекер может пропустить весь спавн.
+    // Повторяем серию только при отсутствии детёнышей; границу проверяет юнит-тест.
     const ZOMBIES: usize = 120;
-    for _ in 0..ZOMBIES {
-        p.cmd_nowait("summon minecraft:zombie ~ ~ ~").await;
+    p.zombie_added = 0;
+    p.zombie_ages.clear();
+    for batch in 1..=3 {
+        for _ in 0..ZOMBIES {
+            p.cmd_nowait("summon minecraft:zombie ~ ~ ~").await;
+        }
+        let tracked = p
+            .wait_until(WAIT_MS, |p| p.zombie_ages.len() >= batch * ZOMBIES)
+            .await;
+        p.cmd("kill @e[type=minecraft:zombie]").await;
+        assert!(
+            tracked,
+            "missing zombie metadata: added={} ages={}",
+            p.zombie_added,
+            p.zombie_ages.len()
+        );
+        if p.zombie_ages.values().any(|&baby| baby) {
+            break;
+        }
     }
-    // `kill` в том же тике не даст трекеру разослать `add_entity`/метаданные,
-    // поэтому сначала ждём пакеты, а уже потом убираем зомби.
-    let got_added = p.wait_until(30_000, |p| p.zombie_added >= ZOMBIES).await;
-    p.cmd_nowait("kill @e[type=minecraft:zombie]").await;
-    let got_zombies = got_added
-        && p.wait_until(WAIT_MS, |p| {
-            p.zombie_baby + p.zombie_adult >= ZOMBIES
-        })
-        .await;
+    let babies = p.zombie_ages.values().filter(|&&baby| baby).count();
+    let adults = p.zombie_ages.len() - babies;
     assert!(
-        got_zombies,
-        "не дошли метаданные зомби: added={} adult={} baby={}",
-        p.zombie_added, p.zombie_adult, p.zombie_baby
+        babies > 0 && adults > 0,
+        "finalizeSpawn: adult={adults} baby={babies}"
     );
-    assert!(
-        p.zombie_baby > 0 && p.zombie_adult > 0,
-        "finalizeSpawn не дал детёнышей: adult={} baby={}",
-        p.zombie_adult,
-        p.zombie_baby
-    );
-    println!(
-        "zombie spawn: {} adult, {} baby из {}",
-        p.zombie_adult, p.zombie_baby, ZOMBIES
-    );
-    p.cmd("kill @e[type=minecraft:zombie]").await;
+    println!("zombie spawn: {adults} adult, {babies} baby");
 
     // 2) `DATA_BABY_ID` (16) синхронизируется у всех наследников Zombie.
     p.baby_meta.clear();
@@ -329,12 +347,11 @@ async fn main() {
     // 3) `Chicken.isChickenJockey`: NBT читается, яйца не несутся; после
     // снятия флага через `data merge` яйцо выпадает на следующем тике.
     p.cmd("kill @e[type=minecraft:chicken]").await;
-    p.cmd("kill @e[type=minecraft:item]").await;
     p.pump(300).await;
     p.chicken_added = 0;
-    p.item_spawned = 0;
+    p.eggs.clear();
     p.egg_sounds = 0;
-    p.cmd("summon minecraft:chicken ~ ~ ~ {IsChickenJockey:1b,EggLayTime:1}")
+    p.cmd("summon minecraft:chicken ~ ~ ~ {variant:\"minecraft:temperate\",IsChickenJockey:1b,EggLayTime:1}")
         .await;
     assert!(
         p.wait_until(WAIT_MS, |p| p.chicken_added >= 1).await,
@@ -343,29 +360,28 @@ async fn main() {
     // Дожидаемся следующей сверки часов (раз в 20 тиков) уже после призыва.
     let t1 = p.game_time;
     assert!(
-        p.wait_until(WAIT_MS, |p| p.game_time > t1).await,
+        p.wait_until(WAIT_MS, |p| p.game_time >= t1 + 20).await,
         "тики не дошли после призыва курицы: t1={t1}"
     );
     assert!(
-        p.egg_sounds == 0 && p.item_spawned == 0,
-        "курица-наездник снесла яйцо: sounds={} items={}",
+        p.egg_sounds == 0 && p.eggs.is_empty(),
+        "курица-наездник снесла яйцо: sounds={} eggs={}",
         p.egg_sounds,
-        p.item_spawned
+        p.eggs.len()
     );
     p.cmd("data merge entity @e[type=minecraft:chicken,limit=1] {IsChickenJockey:0b}")
         .await;
-    assert!(
-        p.wait_until(30_000, |p| p.egg_sounds > 0 || p.item_spawned > 0)
-            .await,
-        "после снятия IsChickenJockey яйцо не выпало: sounds={} items={}",
-        p.egg_sounds,
-        p.item_spawned
-    );
-    println!(
-        "chicken jockey ok: egg sounds={} items={}",
-        p.egg_sounds, p.item_spawned
-    );
+    p.expect_egg("temperate", p.egg_items[0]).await;
+    // Смена варианта той же курицы меняет ID следующего яйца.
+    for (variant, expected) in [("cold", p.egg_items[1]), ("warm", p.egg_items[2])] {
+        p.eggs.clear();
+        p.egg_sounds = 0;
+        p.cmd(&format!(
+            "data merge entity @e[type=minecraft:chicken,limit=1] {{variant:\"minecraft:{variant}\",EggLayTime:1}}"
+        )).await;
+        p.expect_egg(variant, expected).await;
+    }
     p.cmd("kill @e[type=minecraft:chicken]").await;
-    p.cmd("kill @e[type=minecraft:item]").await;
+    p.cmd("gamemode survival").await;
     println!("zombie_finalize_probe: ok");
 }
