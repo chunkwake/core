@@ -5,7 +5,7 @@ use crate::light::LightLayer;
 use crate::nbt::{self, Compound, Tag};
 pub use crate::region_codec::Codec;
 use crate::region_codec::{self, EXTERNAL};
-use crate::{Biomes, ChunkColumn, Section, bits_for, emit_packed, pack};
+use crate::{Biomes, ChunkColumn, Section, Storage, bits_for, emit_packed, pack};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -41,18 +41,19 @@ fn string(s: &str) -> Tag {
 
 /// Палитра + данные, как в `PalettedContainer` ванилы. `None` для данных — одно значение.
 /// Порядок палитры — первое появление в секции, не порядок внутренних слотов.
-fn palettize(s: &Section, min_bits: u32) -> (Vec<u32>, Option<Vec<i64>>) {
-    if s.is_uniform() {
-        return (vec![s.get(0)], None);
-    }
-    // Палитра и индексы — одним разбором секции, без поиска по состояниям.
-    let (palette, indices) = s.first_seen_pack();
+fn palettize(s: &Section) -> (Vec<u32>, Option<Vec<i64>>) {
+    let p = match &s.storage {
+        Storage::Single(state) => return (vec![*state], None),
+        Storage::Paletted(p) => p,
+    };
+    let (palette, rank) = p.first_seen_palette();
     if palette.len() == 1 {
         return (palette, None);
     }
-    let bits = bits_for(palette.len()).max(min_bits);
+    let bits = bits_for(palette.len()).max(4);
     let mut data = Vec::with_capacity(4096usize.div_ceil((64 / bits) as usize));
-    emit_packed(4096, bits, |i| indices[i], |long| data.push(long as i64));
+    p.idx
+        .emit_remapped(&rank, bits, |long| data.push(long as i64));
     (palette, Some(data))
 }
 
@@ -64,7 +65,7 @@ pub fn chunk_to_nbt(
 ) -> Result<Compound, String> {
     let mut sections = Vec::with_capacity(c.sections.len());
     for (i, s) in c.sections.iter().enumerate() {
-        let (palette, data) = palettize(s, 4);
+        let (palette, data) = palettize(s);
         let mut states = Compound::new();
         // NBT-список однотипен: либо все записи строки (ни у одного блока нет
         // свойств), либо все компаунды `{"id", "properties"}`.

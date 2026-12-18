@@ -66,16 +66,7 @@ const FORMAT: Format = Format {
 /// Одинаковые секции сжимаются в одно состояние, поэтому столбец дешёвый,
 /// а `chunk_to_nbt` меряет именно кодирование настоящей формы.
 fn column() -> ChunkColumn {
-    let mut c = ChunkColumn::flat(&[(STONE, 64), (DIRT, 1), (GRASS, 1)], 24, 0, 2, 0, true);
-    // Немного неровностей: иначе все секции однородные и палитра не работает.
-    for x in 0..16 {
-        for z in 0..16 {
-            if (x + z) % 5 == 0 {
-                c.set_block(x, 60, z, STONE);
-            }
-        }
-    }
-    c
+    ChunkColumn::flat(&[(STONE, 64), (DIRT, 1), (GRASS, 1)], 24, 0, 2, 0, true)
 }
 
 fn save(c: &mut Criterion) {
@@ -93,6 +84,18 @@ fn save(c: &mut Criterion) {
     }
     group.bench_function("chunk_to_nbt_mixed_biomes", |b| {
         b.iter(|| black_box(anvil::chunk_to_nbt(&mixed, (3, -2), FORMAT, &names).unwrap()));
+    });
+    let mut mixed_blocks = column.clone();
+    // Вкрапления земли делают четыре каменные секции неоднородными.
+    for y in (0..64).step_by(5) {
+        for z in 0..16 {
+            for x in (0..16).step_by(5) {
+                mixed_blocks.set_block(x, y, z, DIRT);
+            }
+        }
+    }
+    group.bench_function("chunk_to_nbt_mixed_blocks", |b| {
+        b.iter(|| black_box(anvil::chunk_to_nbt(&mixed_blocks, (3, -2), FORMAT, &names).unwrap()));
     });
     let chunks: Vec<_> = (0..64)
         .map(|i| {

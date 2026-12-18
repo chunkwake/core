@@ -138,24 +138,9 @@ fn write_block_container(w: &mut Writer, section: &Section, global_bits: u32) {
         for state in palette {
             w.var_int(state as i32);
         }
-        let emit = |long: u64| w.buf.extend_from_slice(&long.to_be_bytes());
-        if let Indices::Nibble(pairs) = &p.idx {
-            // Два 4-битных индекса уже хранятся в одном байте. Переводим
-            // каждый и пакуем по восемь пар на long, как шестнадцать клеток.
-            emit_packed(
-                pairs.len(),
-                8,
-                |i| {
-                    let pair = pairs[i];
-                    let lo = u32::from(rank[(pair & 0xf) as usize]);
-                    let hi = u32::from(rank[(pair >> 4) as usize]);
-                    lo | (hi << 4)
-                },
-                emit,
-            );
-        } else {
-            emit_packed(4096, bits, |i| u32::from(rank[p.idx.get(i)]), emit);
-        }
+        p.idx.emit_remapped(&rank, bits, |long| {
+            w.buf.extend_from_slice(&long.to_be_bytes());
+        });
         return;
     }
     w.u8(global_bits as u8);
@@ -181,6 +166,29 @@ impl Indices {
             Indices::Nibble(a) => ((a[i / 2] >> (4 * (i % 2))) & 0xf) as usize,
             Indices::Narrow(a) => a[i] as usize,
             Indices::Wide(a) => a[i] as usize,
+        }
+    }
+
+    /// Переводит внутренние индексы и пишет long-массив для палитры секции.
+    fn emit_remapped(&self, rank: &[u16], bits: u32, emit: impl FnMut(u64)) {
+        if bits == 4
+            && let Indices::Nibble(pairs) = self
+        {
+            // Два 4-битных индекса уже хранятся в одном байте. Переводим
+            // каждый и пакуем по восемь пар на long, как шестнадцать клеток.
+            emit_packed(
+                pairs.len(),
+                8,
+                |i| {
+                    let pair = pairs[i];
+                    let lo = u32::from(rank[(pair & 0xf) as usize]);
+                    let hi = u32::from(rank[(pair >> 4) as usize]);
+                    lo | (hi << 4)
+                },
+                emit,
+            );
+        } else {
+            emit_packed(4096, bits, |i| u32::from(rank[self.get(i)]), emit);
         }
     }
 
@@ -298,30 +306,6 @@ impl Paletted {
             ordered.push(self.palette[old as usize]);
         }
         (ordered, rank)
-    }
-
-    fn first_seen_pack(&self) -> (Vec<u32>, Vec<u32>) {
-        let (ordered, rank) = self.first_seen_palette();
-        let mut data = vec![0u32; 4096];
-        match &self.idx {
-            Indices::Nibble(a) => {
-                for (&pair, slots) in a.iter().zip(data.as_chunks_mut::<2>().0.iter_mut()) {
-                    slots[0] = u32::from(rank[(pair & 0xf) as usize]);
-                    slots[1] = u32::from(rank[(pair >> 4) as usize]);
-                }
-            }
-            Indices::Narrow(a) => {
-                for (i, &s) in a.iter().enumerate() {
-                    data[i] = u32::from(rank[s as usize]);
-                }
-            }
-            Indices::Wide(a) => {
-                for (i, &s) in a.iter().enumerate() {
-                    data[i] = u32::from(rank[s as usize]);
-                }
-            }
-        }
-        (ordered, data)
     }
 
     fn entry(&mut self, state: u32) -> usize {
@@ -530,14 +514,6 @@ impl Section {
         match &self.storage {
             Storage::Single(b) => *b,
             Storage::Paletted(p) => p.palette[p.idx.get(i)],
-        }
-    }
-
-    /// Палитра в порядке первого появления и массив индексов для Anvil.
-    pub(crate) fn first_seen_pack(&self) -> (Vec<u32>, Vec<u32>) {
-        match &self.storage {
-            Storage::Single(state) => (vec![*state], Vec::new()),
-            Storage::Paletted(p) => p.first_seen_pack(),
         }
     }
 
@@ -1850,13 +1826,18 @@ mod tests {
         let mut scanned = Vec::new();
         section.for_each(|state| scanned.push(state));
         assert_eq!(scanned, section.blocks());
-        let (palette, indices) = section.first_seen_pack();
-        assert!(
-            indices
-                .iter()
-                .enumerate()
-                .all(|(i, &entry)| palette[entry as usize] == scanned[i])
-        );
+        let Storage::Paletted(p) = &section.storage else {
+            unreachable!();
+        };
+        let (palette, rank) = p.first_seen_palette();
+        let indices: Vec<_> = scanned
+            .iter()
+            .map(|state| palette.iter().position(|v| v == state).unwrap() as u32)
+            .collect();
+        let bits = bits_for(palette.len());
+        let mut packed = Vec::new();
+        p.idx.emit_remapped(&rank, bits, |long| packed.push(long));
+        assert_eq!(packed, pack(&indices, bits));
     }
 }
 
