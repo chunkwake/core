@@ -17,4 +17,9 @@ tokio = { version = "1", features = ["net", "io-util", "rt", "time", "sync"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
+criterion = { version = "0.5", default-features = false }
 tokio = { version = "1", features = ["full"] }
+
+[[bench]]
+name = "tick_windows"
+harness = false

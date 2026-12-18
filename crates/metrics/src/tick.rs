@@ -260,26 +260,21 @@ impl TickStats {
                 gap_n += 1;
             }
         }
-        let avg = |values: &[f64]| {
-            if values.is_empty() {
-                0.0
-            } else {
-                values.iter().sum::<f64>() / values.len() as f64
-            }
-        };
         let tps = if gap_n == 0 {
             self.rate
         } else {
             1000.0 / (gap_sum / gap_n as f64)
         };
-        work.sort_by(f64::total_cmp);
+        // record заменяет NaN и отрицательные значения нулём. Для этих
+        // значений биты как i64 дают порядок total_cmp, включая -0.0 и +∞.
+        work.sort_unstable_by_key(|ms| ms.to_bits() as i64);
         Some(WindowStats {
             samples: n,
-            mspt_avg: avg(&work),
+            mspt_avg: work.iter().sum::<f64>() / n as f64,
             mspt_p50: percentile(&work, 50.0),
             mspt_p95: percentile(&work, 95.0),
             mspt_p99: percentile(&work, 99.0),
-            mspt_max: work.last().copied().unwrap_or(0.0),
+            mspt_max: work[n - 1],
             tps,
         })
     }
@@ -436,6 +431,39 @@ mod tests {
         assert_eq!(window.mspt_p95, 95.0);
         assert_eq!(window.mspt_p99, 99.0);
         assert_eq!(window.mspt_max, 100.0);
+    }
+
+    #[test]
+    fn window_matches_total_order_with_special_values() {
+        let mut stats = TickStats::new();
+        for value in [f64::INFINITY, 0.25, -0.0, 0.0, f64::NAN, -7.0, 1e-12, 0.1] {
+            stats.record(value, 50.0);
+        }
+        for ticks in 1..=stats.samples.len() {
+            let mut reference: Vec<_> = stats
+                .samples
+                .iter()
+                .skip(stats.samples.len() - ticks)
+                .map(|s| s.work)
+                .collect();
+            reference.sort_by(f64::total_cmp);
+            let window = stats.window(ticks).unwrap();
+            let avg = reference.iter().sum::<f64>() / ticks as f64;
+            assert_eq!(window.mspt_avg.to_bits(), avg.to_bits());
+            assert_eq!(
+                window.mspt_p50.to_bits(),
+                percentile(&reference, 50.0).to_bits()
+            );
+            assert_eq!(
+                window.mspt_p95.to_bits(),
+                percentile(&reference, 95.0).to_bits()
+            );
+            assert_eq!(
+                window.mspt_p99.to_bits(),
+                percentile(&reference, 99.0).to_bits()
+            );
+            assert_eq!(window.mspt_max.to_bits(), reference[ticks - 1].to_bits());
+        }
     }
 
     #[test]
