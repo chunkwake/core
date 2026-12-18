@@ -3,7 +3,7 @@
 use crate::codec::{Reader, var_int_len, write_var_int};
 use crate::{ProtocolError, Result};
 use bytes::{Buf, BytesMut};
-use flate2::read::ZlibDecoder;
+use flate2::bufread::ZlibDecoder;
 use flate2::{Compress, Compression, FlushCompress, Status};
 use std::cell::RefCell;
 use std::io::Read;
@@ -46,19 +46,21 @@ impl FrameCodec {
         if buf.len() < total {
             return Ok(None);
         }
-        buf.advance(header);
-        let frame = buf.split_to(len as usize);
+        let packet = self.decode_frame(&buf[header..total]);
+        // Полный кадр считается прочитанным даже при ошибке в его теле.
+        buf.advance(total);
+        packet.map(Some)
+    }
 
+    fn decode_frame(&self, frame: &[u8]) -> Result<Vec<u8>> {
         let Some(threshold) = self.threshold else {
-            // `split_to` отдал владение кадром, но `to_vec` всё равно копирует:
-            // копия одна на пакет и дешевле, чем `Bytes` в сигнатуре `decode`.
-            return Ok(Some(frame.to_vec()));
+            return Ok(frame.to_vec());
         };
-        let mut r = Reader::new(&frame);
+        let mut r = Reader::new(frame);
         let data_len = r.var_int()?;
         let body = r.remaining();
         if data_len == 0 {
-            return Ok(Some(body.to_vec()));
+            return Ok(body.to_vec());
         }
         if (data_len as usize) < threshold || data_len as usize > MAX_UNCOMPRESSED_LEN {
             return Err(ProtocolError::BadLength(data_len));
@@ -68,15 +70,15 @@ impl FrameCodec {
         // Ёмкость заявляет клиент, поэтому она ограничена тем, что реально
         // может дать тело: иначе пустой кадр резервировал 8 МиБ.
         let mut out = Vec::with_capacity((data_len as usize).min(body.len().saturating_mul(64)));
-        // Читается не больше заявленного плюс байт: zip-бомба (2 МиБ кадра,
-        // гигабайты на выходе) обрывается здесь, а не после полной распаковки.
+        // Тело уже в памяти, поэтому декодер читает срез напрямую.
+        // Лишний байт позволяет обнаружить превышение заявленной длины.
         ZlibDecoder::new(body)
             .take(data_len as u64 + 1)
             .read_to_end(&mut out)?;
         if out.len() != data_len as usize {
             return Err(ProtocolError::BadLength(data_len));
         }
-        Ok(Some(out))
+        Ok(out)
     }
 
     /// Кодирует пакет (id + данные) в готовый к отправке фрейм.
@@ -193,5 +195,24 @@ mod tests {
     fn rejects_bad_length() {
         let mut buf = BytesMut::from(&[0x00][..]);
         assert!(FrameCodec::default().decode(&mut buf).is_err());
+    }
+
+    #[test]
+    fn consumes_invalid_frame_without_consuming_the_next() {
+        let codec = FrameCodec {
+            threshold: Some(256),
+        };
+        // Длина кадра и заявленная длина распаковки равны одному байту.
+        let mut frames = vec![0x01, 0x01];
+        let packet = [0x01, 0xAA];
+        codec.encode(&packet, &mut frames);
+        let mut buf = BytesMut::from(frames.as_slice());
+
+        assert!(matches!(
+            codec.decode(&mut buf),
+            Err(ProtocolError::BadLength(1))
+        ));
+        assert_eq!(codec.decode(&mut buf).unwrap().unwrap(), packet);
+        assert!(buf.is_empty());
     }
 }

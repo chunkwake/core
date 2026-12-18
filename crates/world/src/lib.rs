@@ -6,6 +6,7 @@ pub mod nbt;
 mod region_codec;
 
 use chunkwake_protocol::Writer;
+use chunkwake_protocol::codec::var_int_len;
 use light::LightLayer;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
@@ -69,88 +70,99 @@ fn write_single(w: &mut Writer, state: u32) {
 
 /// Биомы секции в сети: контейнер на 64 записи, минимум 1 бит на запись
 /// (`Strategy.createForBiomes`). Порядок клеток — `x + 4*z + 16*y`.
-fn write_biome_container(w: &mut Writer, biomes: &Biomes, global_bits: u32) {
-    if let Some(one) = biomes.uniform() {
-        write_single(w, one);
-        return;
-    }
-    let cells = biomes.cells();
-    // 64 клетки: палитра в порядке первого появления и индексы сразу,
-    // без линейного поиска по палитре на каждую клетку.
-    let mut palette: Vec<u32> = Vec::new();
-    let mut data = [0u32; 64];
-    for (i, &c) in cells.iter().enumerate() {
-        let slot = match palette.iter().position(|&p| p == c) {
-            Some(slot) => slot,
-            None => {
-                palette.push(c);
-                palette.len() - 1
-            }
-        };
-        data[i] = slot as u32;
-    }
-    if palette.len() == 1 {
-        write_single(w, palette[0]);
-        return;
-    }
-    let bits = bits_for(palette.len()).max(1);
-    if palette.len() <= 256 && bits <= 8 {
-        w.u8(bits as u8).var_int(palette.len() as i32);
-        for &b in &palette {
-            w.var_int(b as i32);
+fn write_biome_container(w: &mut Writer, biomes: &Biomes) {
+    let stored = match biomes {
+        Biomes::Single(id) => {
+            write_single(w, *id);
+            return;
         }
-        emit_packed(
-            64,
-            bits,
-            |i| data[i],
-            |long| w.buf.extend_from_slice(&long.to_be_bytes()),
-        );
-    } else {
-        w.u8(global_bits as u8);
-        emit_packed(
-            64,
-            global_bits,
-            |i| cells[i],
-            |long| w.buf.extend_from_slice(&long.to_be_bytes()),
-        );
+        Biomes::Paletted(stored) => stored,
+    };
+
+    // Сетевая палитра сохраняет порядок первого появления ID. В исходной
+    // палитре могут быть дубликаты и неиспользуемые записи.
+    const UNSEEN: u8 = u8::MAX;
+    let mut remap = [UNSEEN; 256];
+    let mut palette = [0; 64];
+    let mut len = 0;
+    for &source in &stored.idx {
+        let source = source as usize;
+        if remap[source] != UNSEEN {
+            continue;
+        }
+        let id = stored.palette[source];
+        let slot = palette[..len].iter().position(|&entry| entry == id);
+        remap[source] = slot.unwrap_or_else(|| {
+            palette[len] = id;
+            len += 1;
+            len - 1
+        }) as u8;
     }
+    let palette = &palette[..len];
+    if let [id] = palette {
+        write_single(w, *id);
+        return;
+    }
+
+    // При 64 клетках достаточно максимум шести бит для косвенной палитры.
+    let bits = bits_for(palette.len());
+    w.u8(bits as u8).var_int(palette.len() as i32);
+    for &id in palette {
+        w.var_int(id as i32);
+    }
+    emit_packed(
+        stored.idx.len(),
+        bits,
+        |i| u32::from(remap[stored.idx[i] as usize]),
+        |long| w.buf.extend_from_slice(&long.to_be_bytes()),
+    );
 }
 
-/// Блоки секции в формате paletted container. Байты те же, что у массива из 4096 состояний:
-/// однородная секция пишется сразу, смешанная — двумя проходами по индексам.
-fn write_block_container(w: &mut Writer, section: &Section, min_bits: u32, global_bits: u32) {
-    if section.is_uniform() {
-        write_single(w, section.get(0));
-        return;
-    }
-    // Палитра и индексы считаются одним разбором секции: раньше палитра
-    // строилась линейным поиском, а индексы затем искались в ней заново
-    // на каждую из 4096 клеток.
-    if let Some((palette, data)) = section.net_palette(256) {
+/// Блоки секции в формате paletted container.
+fn write_block_container(w: &mut Writer, section: &Section, global_bits: u32) {
+    let p = match &section.storage {
+        Storage::Single(state) => {
+            write_single(w, *state);
+            return;
+        }
+        Storage::Paletted(p) => p,
+    };
+    if p.palette.len() <= 256 {
+        let (palette, rank) = p.first_seen_palette();
         if palette.len() == 1 {
             write_single(w, palette[0]);
             return;
         }
-        let bits = bits_for(palette.len()).max(min_bits);
-        if bits <= 8 {
-            w.u8(bits as u8).var_int(palette.len() as i32);
-            for &state in &palette {
-                w.var_int(state as i32);
-            }
-            emit_packed(
-                4096,
-                bits,
-                |i| data[i],
-                |long| w.buf.extend_from_slice(&long.to_be_bytes()),
-            );
-            return;
+        let bits = bits_for(palette.len()).max(4);
+        w.u8(bits as u8).var_int(palette.len() as i32);
+        for state in palette {
+            w.var_int(state as i32);
         }
+        let emit = |long: u64| w.buf.extend_from_slice(&long.to_be_bytes());
+        if let Indices::Nibble(pairs) = &p.idx {
+            // Два 4-битных индекса уже хранятся в одном байте. Переводим
+            // каждый и пакуем по восемь пар на long, как шестнадцать клеток.
+            emit_packed(
+                pairs.len(),
+                8,
+                |i| {
+                    let pair = pairs[i];
+                    let lo = u32::from(rank[(pair & 0xf) as usize]);
+                    let hi = u32::from(rank[(pair >> 4) as usize]);
+                    lo | (hi << 4)
+                },
+                emit,
+            );
+        } else {
+            emit_packed(4096, bits, |i| u32::from(rank[p.idx.get(i)]), emit);
+        }
+        return;
     }
     w.u8(global_bits as u8);
     emit_packed(
         4096,
         global_bits,
-        |i| section.get(i),
+        |i| p.palette[p.idx.get(i)],
         |long| w.buf.extend_from_slice(&long.to_be_bytes()),
     );
 }
@@ -229,12 +241,8 @@ impl Paletted {
         }
     }
 
-    /// Индексы палитры по клеткам в порядке первого появления состояний.
-    ///
-    /// Это ровно то, что ждёт сеть: палитра — состояния в порядке первого
-    /// появления, данные — индексы в неё. Считается двумя проходами по
-    /// индексам секции (4096 байт), без поиска по состояниям на каждую клетку.
-    fn first_seen_pack(&self) -> (Vec<u32>, Vec<u32>) {
+    /// Палитра в порядке первого появления и перевод старых индексов в новые.
+    fn first_seen_palette(&self) -> (Vec<u32>, Vec<u16>) {
         let mut first = vec![u16::MAX; self.palette.len()];
         let mut seen = self.palette.len();
         match &self.idx {
@@ -289,6 +297,11 @@ impl Paletted {
             rank[old as usize] = new as u16;
             ordered.push(self.palette[old as usize]);
         }
+        (ordered, rank)
+    }
+
+    fn first_seen_pack(&self) -> (Vec<u32>, Vec<u32>) {
+        let (ordered, rank) = self.first_seen_palette();
         let mut data = vec![0u32; 4096];
         match &self.idx {
             Indices::Nibble(a) => {
@@ -520,23 +533,12 @@ impl Section {
         }
     }
 
-    /// Палитра в порядке первого появления и индексы в неё — для сети и Anvil.
-    ///
-    /// Это ровно то, что ждёт сеть: палитра — состояния в порядке первого
-    /// появления, данные — индексы в неё. Индексы берутся из самой секции,
-    /// поэтому линейного поиска по состояниям на клетку здесь нет.
+    /// Палитра в порядке первого появления и массив индексов для Anvil.
     pub(crate) fn first_seen_pack(&self) -> (Vec<u32>, Vec<u32>) {
         match &self.storage {
             Storage::Single(state) => (vec![*state], Vec::new()),
             Storage::Paletted(p) => p.first_seen_pack(),
         }
-    }
-
-    /// Палитра и индексы, если записей не больше `limit`; иначе `None` —
-    /// нужна прямая палитра.
-    pub(crate) fn net_palette(&self, limit: usize) -> Option<(Vec<u32>, Vec<u32>)> {
-        let (palette, data) = self.first_seen_pack();
-        (palette.len() <= limit).then_some((palette, data))
     }
 
     pub fn is_uniform(&self) -> bool {
@@ -1129,7 +1131,7 @@ impl ChunkColumn {
     pub fn encode_biomes(&self) -> Vec<u8> {
         let mut data = Writer::new();
         for section in &self.sections {
-            write_biome_container(&mut data, &section.biome, self.global_biome_bits);
+            write_biome_container(&mut data, &section.biome);
         }
         data.buf
     }
@@ -1290,8 +1292,8 @@ impl ChunkColumn {
             // Кодируется каждый раз, без кэша в секции: кэш держал копию
             // 2–4 КиБ на секцию у каждого столбца в памяти (треть столбца),
             // а при подгрузке кадр собирается один раз и сам кэшируется.
-            write_block_container(&mut data, s, 4, self.global_block_bits);
-            write_biome_container(&mut data, &s.biome, self.global_biome_bits);
+            write_block_container(&mut data, s, self.global_block_bits);
+            write_biome_container(&mut data, &s.biome);
         }
         w.byte_array(&data.buf);
         // Блок-сущности: упакованные x/z, y, тип и NBT.
@@ -1321,54 +1323,79 @@ impl ChunkColumn {
             }
         }
 
-        // Свет: секции -1..=n (n+2 бит): под миром темно, над миром — небо.
-        let above = LightLayer::Uniform(if self.has_skylight { 15 } else { 0 });
+        self.write_light_data(&mut w);
+        w.buf
+    }
+
+    fn write_light_data(&self, w: &mut Writer) {
+        let sky_above = LightLayer::Uniform(15);
         let dark = LightLayer::Uniform(0);
-        let sky: Vec<&LightLayer> = std::iter::once(&dark)
-            .chain(&self.sky_light)
-            .chain(std::iter::once(&above))
-            .collect();
-        let block: Vec<&LightLayer> = std::iter::once(&dark)
-            .chain(&self.block_light)
-            .chain(std::iter::once(&dark))
-            .collect();
-        let masks = |layers: &[&LightLayer]| {
-            let lit: Vec<bool> = layers.iter().map(|l| !l.is_zero()).collect();
-            let set = |want: bool| {
-                let mut bytes = vec![0u8; lit.len().div_ceil(8)];
-                for (i, &l) in lit.iter().enumerate() {
-                    if l == want {
-                        bytes[i / 8] |= 1 << (i % 8);
-                    }
-                }
-                // BitSet::toByteArray без хвостовых нулей.
-                while bytes.last() == Some(&0) {
-                    bytes.pop();
-                }
-                bytes
-            };
-            (set(true), set(false))
-        };
-        let (sky_mask, empty_sky) = if self.has_skylight {
-            masks(&sky)
+        let sky = if self.has_skylight {
+            PacketLight::new(&self.sky_light, &sky_above)
         } else {
-            (Vec::new(), bit_set(sky.len()))
+            PacketLight {
+                present: Vec::new(),
+                empty: bit_set(self.sky_light.len() + 2),
+                lit: Vec::new(),
+            }
         };
-        let (block_mask, empty_block) = masks(&block);
+        let block = PacketLight::new(&self.block_light, &dark);
         // В 26.3 BitSet кодируется как byte array (BitSet::toByteArray).
-        for mask in [&sky_mask, &block_mask, &empty_sky, &empty_block] {
+        for mask in [&sky.present, &block.present, &sky.empty, &block.empty] {
             w.byte_array(mask);
         }
-        let no_sky = Vec::new();
-        for layers in [if self.has_skylight { &sky } else { &no_sky }, &block] {
-            let lit: Vec<_> = layers.iter().filter(|l| !l.is_zero()).collect();
+        const LAYER_BYTES: i32 = 2048;
+        let sky_count = sky.lit.len() as i32;
+        let block_count = block.lit.len() as i32;
+        w.buf.reserve_exact(
+            (sky.lit.len() + block.lit.len()) * (var_int_len(LAYER_BYTES) + LAYER_BYTES as usize)
+                + var_int_len(sky_count)
+                + var_int_len(block_count),
+        );
+        for lit in [sky.lit, block.lit] {
             w.var_int(lit.len() as i32);
             for l in lit {
-                w.var_int(2048);
+                w.var_int(LAYER_BYTES);
                 l.write_bytes(&mut w.buf);
             }
         }
-        w.buf
+    }
+}
+
+struct PacketLight<'a> {
+    present: Vec<u8>,
+    empty: Vec<u8>,
+    lit: Vec<&'a LightLayer>,
+}
+
+impl<'a> PacketLight<'a> {
+    fn new(layers: &'a [LightLayer], above: &'a LightLayer) -> Self {
+        // Бит 0 — тёмная секция под миром, последний бит — секция над миром.
+        let bytes = (layers.len() + 2).div_ceil(8);
+        let mut present = vec![0; bytes];
+        let mut empty = vec![0; bytes];
+        let mut lit = Vec::new();
+        empty[0] = 1;
+        for (i, layer) in (1..).zip(layers.iter().chain(std::iter::once(above))) {
+            let mask = if layer.is_zero() {
+                &mut empty
+            } else {
+                lit.push(layer);
+                &mut present
+            };
+            mask[i / 8] |= 1 << (i % 8);
+        }
+        for mask in [&mut present, &mut empty] {
+            // BitSet::toByteArray без хвостовых нулей.
+            while mask.last() == Some(&0) {
+                mask.pop();
+            }
+        }
+        Self {
+            present,
+            empty,
+            lit,
+        }
     }
 }
 
@@ -1400,6 +1427,29 @@ mod tests {
         assert_eq!(packed[1], 1);
         assert_eq!(bit_set(26), [0xff, 0xff, 0xff, 0x03]);
         assert_eq!(bit_set(16), [0xff, 0xff]);
+    }
+
+    #[test]
+    fn packet_light_without_sky_keeps_block_arrays_in_mask_order() {
+        let mut column = ChunkColumn::flat(&[], 8, 7, 15, 7, false);
+        column.sky_light[0] = LightLayer::Uniform(15);
+        column.block_light[0] = LightLayer::Uniform(2);
+        column.block_light[7] = LightLayer::Uniform(5);
+
+        let mut w = Writer::new();
+        column.write_light_data(&mut w);
+        let mut r = Reader::new(&w.buf);
+        for expected in [&[][..], &[0x02, 0x01], &[0xff, 0x03], &[0xfd, 0x02]] {
+            let len = r.var_int().unwrap() as usize;
+            assert_eq!(r.bytes(len).unwrap(), expected);
+        }
+        assert_eq!(r.var_int().unwrap(), 0);
+        assert_eq!(r.var_int().unwrap(), 2);
+        for expected in [0x22, 0x55] {
+            assert_eq!(r.var_int().unwrap(), 2048);
+            assert_eq!(r.bytes(2048).unwrap(), &[expected; 2048]);
+        }
+        assert!(r.remaining().is_empty());
     }
 
     #[test]
@@ -1648,6 +1698,21 @@ mod tests {
             direct.set_block(i % 16, 0, i / 16, (i + 1) as u32);
         }
         assert_sections_match(&direct);
+    }
+
+    #[test]
+    fn biome_container_remaps_duplicate_and_unused_slots() {
+        let mut idx = [2; 64];
+        idx[..4].copy_from_slice(&[3, 0, 2, 3]);
+        let biomes = Biomes::Paletted(Arc::new(BiomePalette {
+            palette: vec![17, 91, 17, 200],
+            idx,
+        }));
+        let mut expected = Writer::new();
+        legacy_container(&mut expected, &biomes.cells(), 1, 7);
+        let mut actual = Writer::new();
+        write_biome_container(&mut actual, &biomes);
+        assert_eq!(actual.buf, expected.buf);
     }
 
     /// Старый поклеточный проход: эталон тех же 256 высот.

@@ -4,7 +4,7 @@
 //! сжимается отдельно, поэтому мс на чанк здесь умножаются на 96 чанков
 //! пачки при входе игрока.
 
-use chunkwake_world::ChunkColumn;
+use chunkwake_world::{Biomes, ChunkColumn};
 use criterion::{Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
 
@@ -52,12 +52,27 @@ fn column() -> ChunkColumn {
 
 fn encode(c: &mut Criterion) {
     let column = column();
+    let mut mixed = column.clone();
+    // В половине секций проходит граница трёх биомов.
+    let cells: [u32; 64] = std::array::from_fn(|i| match i % 4 {
+        0 => 1,
+        1 | 2 => 9,
+        _ => 17,
+    });
+    let boundary = Biomes::from_cells(&cells);
+    for section in mixed.sections.iter_mut().step_by(2) {
+        section.biome = boundary.clone();
+    }
+
     let mut group = c.benchmark_group("chunk_encode");
     group.bench_function("encode_body", |b| {
         b.iter(|| black_box(column.encode_body()));
     });
     group.bench_function("encode_biomes", |b| {
         b.iter(|| black_box(column.encode_biomes()));
+    });
+    group.bench_function("encode_biomes_mixed", |b| {
+        b.iter(|| black_box(mixed.encode_biomes()));
     });
     group.finish();
 }
