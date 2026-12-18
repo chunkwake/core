@@ -6,7 +6,7 @@
 
 use crate::play::PlayPlan;
 use chunkwake_metrics::render::Section;
-use chunkwake_metrics::{Snapshot, TickReport, WorldCounters};
+use chunkwake_metrics::{Snapshot, WorldCounters};
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,27 +30,7 @@ impl PlayPlan {
     /// `sysinfo` считает проценты между двумя опросами, поэтому опрашивать
     /// его из команды нельзя — первый вызов всегда дал бы нули.
     pub fn load_snapshot(&self) -> Snapshot {
-        let tick = {
-            let ticks = self.ticks.lock().unwrap();
-            let last_minute = ticks.window(chunkwake_metrics::tick::PERCENTILE_TICKS);
-            TickReport {
-                tps_now: last_minute.map_or(ticks.rate(), |w| w.tps),
-                tps_1m: ticks.tps_over(chunkwake_metrics::tick::PERCENTILE_TICKS),
-                tps_5m: ticks.tps_over(chunkwake_metrics::tick::PERCENTILE_TICKS * 5),
-                tps_15m: ticks.tps_over(chunkwake_metrics::tick::PERCENTILE_TICKS * 15),
-                mspt_now: ticks.last_work(),
-                mspt_1m: last_minute.map_or(0.0, |w| w.mspt_avg),
-                mspt_p50: last_minute.map_or(0.0, |w| w.mspt_p50),
-                mspt_p95: last_minute.map_or(0.0, |w| w.mspt_p95),
-                mspt_p99: last_minute.map_or(0.0, |w| w.mspt_p99),
-                mspt_worst: ticks.worst_work(),
-                rate: ticks.rate(),
-                frozen: ticks.frozen(),
-                sprint: ticks.sprint_left() > 0,
-                total: ticks.total(),
-                late: ticks.late(),
-            }
-        };
+        let tick = self.ticks.lock().unwrap().report();
         let pings = self.pings.lock().unwrap();
         let net = self.net_stats.snapshot(&pings);
         let world = WorldCounters {

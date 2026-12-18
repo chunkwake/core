@@ -29,5 +29,28 @@ fn tick_windows(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, tick_windows);
+fn tick_reports(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tick_report");
+    for (name, ticks) in [
+        ("warming", PERCENTILE_TICKS * 3 / 4),
+        ("full_history", WINDOW_TICKS + 311),
+    ] {
+        let mut stats = TickStats::new();
+        for i in 0..ticks {
+            let work = (i.wrapping_mul(8431) % 7841) as f64 / 373.0;
+            let gap = if i % 113 == 0 {
+                0.0
+            } else {
+                45.0 + (i % 17) as f64 * 0.8
+            };
+            stats.record(work, gap);
+        }
+        group.bench_function(name, |b| {
+            b.iter(|| black_box(stats.report()));
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, tick_windows, tick_reports);
 criterion_main!(benches);

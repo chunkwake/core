@@ -4,6 +4,7 @@
 //! по ней нельзя было отличить разовый провал от устойчивой деградации.
 //! Здесь кольцевой буфер на 15 минут, поэтому видно 1/5/15 минут как в `htop`.
 
+use crate::snapshot::TickReport;
 use std::collections::VecDeque;
 
 /// Сколько тиков помним: 20 в секунду × 15 минут.
@@ -22,6 +23,29 @@ struct Sample {
     work: f64,
     /// Полный интервал между тиками, мс (включая сон).
     gap: f64,
+}
+
+#[derive(Default)]
+struct GapAverage {
+    sum: f64,
+    count: usize,
+}
+
+impl GapAverage {
+    fn record(&mut self, gap: f64) {
+        if gap > 0.0 {
+            self.sum += gap;
+            self.count += 1;
+        }
+    }
+
+    fn tps(&self, target: f64) -> f64 {
+        if self.count == 0 {
+            target
+        } else {
+            1000.0 / (self.sum / self.count as f64)
+        }
+    }
 }
 
 /// Накопитель замеров тика.
@@ -205,26 +229,61 @@ impl TickStats {
     }
 
     /// Средний TPS за окно `ticks` назад — без копий и сортировки.
-    ///
-    /// Для `/top` нужны только средние TPS за 1/5/15 минут, а `window()`
-    /// собирает срез и сортирует его ради перцентилей. Три лишние сортировки
-    /// по 6–18 тыс. `f64` раз в секунду шли под замком тика — здесь один
-    /// проход по кольцу.
     pub fn tps_over(&self, ticks: usize) -> f64 {
         let skip = self.samples.len().saturating_sub(ticks);
-        let mut sum = 0.0;
-        let mut n = 0usize;
-        for s in self.samples.iter().skip(skip) {
-            if s.gap > 0.0 {
-                sum += s.gap;
-                n += 1;
-            }
+        let mut gaps = GapAverage::default();
+        for sample in self.samples.range(skip..) {
+            gaps.record(sample.gap);
         }
-        if n == 0 {
-            self.rate
+        gaps.tps(self.rate)
+    }
+
+    /// Метрики тика для общего снимка нагрузки.
+    pub fn report(&self) -> TickReport {
+        let minute = self.window(PERCENTILE_TICKS);
+        let tps_1m = minute.map_or(self.rate, |w| w.tps);
+        let (tps_5m, tps_15m) = if self.samples.len() <= PERCENTILE_TICKS {
+            (tps_1m, tps_1m)
         } else {
-            1000.0 / (sum / n as f64)
+            self.long_window_tps()
+        };
+        TickReport {
+            tps_now: tps_1m,
+            tps_1m,
+            tps_5m,
+            tps_15m,
+            mspt_now: self.last_work(),
+            mspt_1m: minute.map_or(0.0, |w| w.mspt_avg),
+            mspt_p50: minute.map_or(0.0, |w| w.mspt_p50),
+            mspt_p95: minute.map_or(0.0, |w| w.mspt_p95),
+            mspt_p99: minute.map_or(0.0, |w| w.mspt_p99),
+            mspt_worst: self.worst_work,
+            rate: self.rate,
+            frozen: self.frozen,
+            sprint: self.sprint_left > 0,
+            total: self.total,
+            late: self.late,
         }
+    }
+
+    fn long_window_tps(&self) -> (f64, f64) {
+        let split = self.samples.len().saturating_sub(PERCENTILE_TICKS * 5);
+        if split == 0 {
+            let tps = self.tps_over(WINDOW_TICKS);
+            return (tps, tps);
+        }
+        let mut long = GapAverage::default();
+        for sample in self.samples.range(..split) {
+            long.record(sample.gap);
+        }
+        // Общий хвост читаем один раз, но суммы каждого окна ведём
+        // отдельно и в порядке записи тиков.
+        let mut recent = GapAverage::default();
+        for sample in self.samples.range(split..) {
+            long.record(sample.gap);
+            recent.record(sample.gap);
+        }
+        (recent.tps(self.rate), long.tps(self.rate))
     }
 
     /// Работа тика за последние `ticks`: (среднее, минимум, максимум) в мс,
@@ -251,20 +310,11 @@ impl TickStats {
         // `Vec<f64>` для `work` и ещё один для `gaps`.
         let n = self.samples.len() - skip;
         let mut work: Vec<f64> = Vec::with_capacity(n);
-        let mut gap_sum = 0.0;
-        let mut gap_n = 0usize;
-        for s in self.samples.iter().skip(skip) {
+        let mut gaps = GapAverage::default();
+        for s in self.samples.range(skip..) {
             work.push(s.work);
-            if s.gap > 0.0 {
-                gap_sum += s.gap;
-                gap_n += 1;
-            }
+            gaps.record(s.gap);
         }
-        let tps = if gap_n == 0 {
-            self.rate
-        } else {
-            1000.0 / (gap_sum / gap_n as f64)
-        };
         // record заменяет NaN и отрицательные значения нулём. Для этих
         // значений биты как i64 дают порядок total_cmp, включая -0.0 и +∞.
         work.sort_unstable_by_key(|ms| ms.to_bits() as i64);
@@ -275,7 +325,7 @@ impl TickStats {
             mspt_p95: percentile(&work, 95.0),
             mspt_p99: percentile(&work, 99.0),
             mspt_max: work[n - 1],
-            tps,
+            tps: gaps.tps(self.rate),
         })
     }
 
@@ -369,6 +419,62 @@ mod tests {
         assert!((window.tps - 20.0).abs() < 1e-9);
         assert!((window.mspt_avg - 5.0).abs() < 1e-9);
         assert_eq!(stats.line(), "TPS: 20.0 MSPT: 5.0 interval: 50.0 ms");
+    }
+
+    #[test]
+    fn report_matches_separate_tps_passes_across_window_boundaries() {
+        let mut stats = TickStats::new();
+        stats.set_rate(33.0);
+        let mut recorded = 0;
+        for size in [
+            0,
+            1,
+            PERCENTILE_TICKS,
+            PERCENTILE_TICKS + 1,
+            PERCENTILE_TICKS * 5,
+            PERCENTILE_TICKS * 5 + 1,
+            WINDOW_TICKS + 311,
+        ] {
+            for i in recorded..size {
+                let gap = if i % 53 == 0 {
+                    0.0
+                } else {
+                    47.0 + (i % 19) as f64 * 0.1
+                };
+                stats.record((i % 7) as f64, gap);
+            }
+            recorded = size;
+            let report = stats.report();
+            for (ticks, actual) in [
+                (PERCENTILE_TICKS, report.tps_now),
+                (PERCENTILE_TICKS, report.tps_1m),
+                (PERCENTILE_TICKS * 5, report.tps_5m),
+                (WINDOW_TICKS, report.tps_15m),
+            ] {
+                let mut sum = 0.0;
+                let mut count = 0;
+                for sample in stats
+                    .samples
+                    .iter()
+                    .skip(stats.samples.len().saturating_sub(ticks))
+                {
+                    if sample.gap > 0.0 {
+                        sum += sample.gap;
+                        count += 1;
+                    }
+                }
+                let expected = if count == 0 {
+                    stats.rate()
+                } else {
+                    1000.0 / (sum / count as f64)
+                };
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "size={size}, window={ticks}"
+                );
+            }
+        }
     }
 
     /// `/tick query`: перцентили времени тика, как в Paper.
