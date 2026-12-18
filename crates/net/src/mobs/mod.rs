@@ -7481,8 +7481,10 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
         m.sulfur.pickup_timer = m.sulfur.pickup_timer.saturating_sub(1).max(0);
         m.sulfur.push_cooldown = m.sulfur.push_cooldown.saturating_sub(1);
         if m.sulfur_can_pick_up()
+            && m.sulfur.pickup_timer <= 0
             && s.mob_griefing
             && let Some(i) = pickup_near(m, s.items)
+            && i.swallowable
         {
             m.out.push(Out::Pickup { item: i.id });
         }

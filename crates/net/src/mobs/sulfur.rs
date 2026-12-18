@@ -223,8 +223,24 @@ pub fn install_archetypes(list: Vec<Archetype>) {
     let _ = INSTALLED.set(list);
 }
 
+/// Архетипы из каталога данных. Повторный вызов не перечитывает файлы.
+pub fn ensure_archetypes(data_dir: &Path) -> &'static [Archetype] {
+    INSTALLED.get_or_init(|| load_archetypes(data_dir))
+}
+
 fn active_archetypes() -> &'static [Archetype] {
     INSTALLED.get().map_or(&[], Vec::as_slice)
+}
+
+/// `SulfurCube.shear`: снять предмет тела и 100 тиков не подбирать новый.
+/// Взведённый куб стричь нельзя (`mobInteract` сразу `PASS`).
+pub fn eject_body(m: &mut Mob) -> Option<Stack> {
+    if m.species != Species::SulfurCube || !m.alive() || m.sulfur.primed() {
+        return None;
+    }
+    let item = m.body_armor.take()?;
+    m.sulfur.pickup_timer = PICKUP_TIMER_DURATION;
+    Some(item)
 }
 
 fn number(v: &serde_json::Value) -> f64 {
@@ -940,6 +956,28 @@ mod tests {
         assert!(!m.goals.goals.is_empty());
         assert!(m.sulfur.explosion.is_none());
         assert_eq!(m.sulfur.knockback_resistance, 0.0);
+    }
+
+    #[test]
+    fn shears_drop_the_body_and_pause_the_next_pickup() {
+        let list = arch();
+        if list.is_empty() {
+            return;
+        }
+        let mut m = Mob::new(Species::SulfurCube, [0.5, 64.0, 0.5], 1);
+        m.body_armor = Some(Stack::new(7, 1));
+        refresh_equipment(&mut m, Some("minecraft:tnt"), &tags(), &list);
+        assert!(m.sulfur.explosion.is_some());
+        let dropped = eject_body(&mut m).expect("тело");
+        assert_eq!(dropped.item, 7);
+        refresh_equipment(&mut m, None, &tags(), &list);
+        assert!(m.body_armor.is_none());
+        assert!(m.sulfur.explosion.is_none());
+        assert!(!m.goals.goals.is_empty());
+        assert_eq!(m.sulfur.pickup_timer, PICKUP_TIMER_DURATION);
+        m.sulfur.fuse = 10;
+        m.body_armor = Some(dropped);
+        assert!(eject_body(&mut m).is_none());
     }
 
     #[test]

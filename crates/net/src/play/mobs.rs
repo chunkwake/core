@@ -10313,6 +10313,12 @@ impl PlayPlan {
             PoisonParrot([f64; 3]),
             /// `SnowGolem.shear`: срезать тыкву с головы.
             ShearSnowGolem([f64; 3]),
+            /// `SulfurCube.mobInteract`: огниво или огненный заряд взводит фитиль.
+            SulfurPrime([f64; 3], bool),
+            /// `SulfurCube.shear`: предмет тела падает, ножницы тратят прочность.
+            SulfurShear([f64; 3], Stack),
+            /// `SulfurCube.equipItem`: проглотить предмет, прежний выбросить.
+            SulfurSwallow([f64; 3], Option<Stack>),
             /// `IronGolem.mobInteract`: железный слиток лечит на 25 HP.
             RepairIronGolem([f64; 3]),
         }
@@ -10599,6 +10605,37 @@ impl PlayPlan {
                 }
                 m.persistent = true;
                 Act::Name(m.pos)
+            } else if m.species == Species::SulfurCube && m.sulfur.primed() {
+                // `mobInteract`: взведённый куб не берёт предметы и не стрижётся.
+                return None;
+            } else if m.species == Species::SulfurCube
+                && m.sulfur.can_explode(true)
+                && matches!(
+                    name.as_str(),
+                    "minecraft:flint_and_steel" | "minecraft:fire_charge"
+                )
+            {
+                if mb::sulfur::prime_time(m, false, 0.0) {
+                    m.out.retain(|o| !matches!(o, mb::goals::Out::SulfurPrime));
+                }
+                Act::SulfurPrime(m.pos, name == "minecraft:fire_charge")
+            } else if m.species == Species::SulfurCube
+                && name == "minecraft:shears"
+                && let Some(body) = mb::sulfur::eject_body(m)
+            {
+                self.sulfur_refresh(m, None);
+                Act::SulfurShear(m.pos, body)
+            } else if m.species == Species::SulfurCube
+                && !m.is_baby()
+                && mb::sulfur::can_swallow(&name, &self.survival.item_tags)
+            {
+                if m.body_armor.is_some_and(|b| self.item_name(b.item) == name) {
+                    return None;
+                }
+                let old = m.body_armor.take();
+                m.body_armor = Some(Stack { count: 1, ..stack });
+                self.sulfur_refresh(m, Some(&name));
+                Act::SulfurSwallow(m.pos, old)
             } else if m.species == Species::Creeper
                 && matches!(
                     name.as_str(),
@@ -10901,6 +10938,76 @@ impl PlayPlan {
                     let mut s = stack;
                     inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
                 }
+            }
+            Act::SulfurPrime(pos, charge) => {
+                self.play_sound(
+                    None,
+                    "minecraft:entity.tnt.primed",
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                self.emit_vibration(pos, "minecraft:prime_fuse");
+                let tool = if charge {
+                    "minecraft:item.firecharge.use"
+                } else {
+                    "minecraft:item.flintandsteel.use"
+                };
+                self.play_sound(
+                    None,
+                    tool,
+                    crate::sounds::BLOCKS,
+                    pos,
+                    1.0,
+                    rand::random::<f32>() * 0.4 + 0.8,
+                );
+                if !creative {
+                    let mut s = stack;
+                    inv.slots[slot] = if charge {
+                        (s.count > 1).then(|| Stack {
+                            count: s.count - 1,
+                            ..s
+                        })
+                    } else {
+                        (!self.wear_one(&mut s)).then_some(s)
+                    };
+                }
+            }
+            Act::SulfurShear(pos, body) => {
+                self.play_sound(
+                    None,
+                    mb::sulfur::SULFUR_SOUND_EJECT,
+                    crate::sounds::PLAYERS,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                self.emit_vibration_from(pos, "minecraft:shear", uuid);
+                self.drop_item(pos, [0.0; 3], body, items::BLOCK_DELAY);
+                self.sulfur_sync_body(target);
+                if !creative {
+                    let mut s = stack;
+                    inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
+                }
+            }
+            Act::SulfurSwallow(pos, old) => {
+                if let Some(old) = old {
+                    self.drop_item(pos, [0.0; 3], old, items::BLOCK_DELAY);
+                }
+                self.play_sound(
+                    None,
+                    mb::sulfur::SULFUR_SOUND_ABSORB,
+                    crate::sounds::NEUTRAL,
+                    pos,
+                    1.0,
+                    1.0,
+                );
+                self.emit_vibration(pos, "minecraft:entity_interact");
+                if !creative {
+                    inv.consume_at(slot);
+                }
+                self.sulfur_sync_body(target);
             }
             Act::ShearSnowGolem(pos) => {
                 self.play_sound(
@@ -11616,6 +11723,27 @@ impl PlayPlan {
         ];
         self.spawn_mob(species, pos, yaw, false, Some("DISPENSE_EGG"));
         true
+    }
+
+    /// Архетип тела серного куба и пакет слота `body`.
+    fn sulfur_refresh(&self, m: &mut mb::Mob, item: Option<&str>) {
+        let list = mb::sulfur::ensure_archetypes(&self.survival.data_dir);
+        mb::sulfur::refresh_equipment(m, item, &self.survival.item_tags, list);
+    }
+
+    fn sulfur_sync_body(&self, id: i32) {
+        let armor = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|e| e.mob.body_armor);
+        self.hub.send_about(
+            id,
+            play::set_equipment(self.ids.set_equipment, id, &[(6, armor)]),
+        );
+        self.refresh_mob(id);
     }
 
     /// Разослать метаданные моба заново (стрижка, рост).
@@ -16306,6 +16434,77 @@ impl PlayPlan {
 
     /// `Mob.aiStep` → `pickUpItem`: взять предмет из рамки и надеть, если он
     /// лучше текущего. Стек из нескольких предметов не трогаем.
+    /// `SulfurCube.pickUpItem`: один проглатываемый предмет в слот тела.
+    fn sulfur_swallow_drop(&self, id: i32, item_id: i32, stack: Stack, item_name: &str) -> bool {
+        let ready = self.sim().mobs.lock().unwrap().get(&id).is_some_and(|e| {
+            e.mob.sulfur_can_pick_up()
+                && e.mob.sulfur.pickup_timer <= 0
+                && mb::sulfur::can_swallow(item_name, &self.survival.item_tags)
+        });
+        if !ready {
+            return false;
+        }
+        let taken = {
+            let mut dropped = self.sim().dropped.lock().unwrap();
+            let Some(d) = dropped.get_mut(&item_id) else {
+                return false;
+            };
+            if d.pickup_delay > 0 || d.stack.item != stack.item || d.stack.count < 1 {
+                return false;
+            }
+            let one = Stack {
+                count: 1,
+                ..d.stack
+            };
+            if d.stack.count > 1 {
+                d.stack.count -= 1;
+                let rest = d.stack;
+                self.hub.send_about(
+                    item_id,
+                    chunkwake_protocol::inventory::set_entity_item(
+                        self.ids.set_entity_data,
+                        item_id,
+                        Some(rest),
+                    ),
+                );
+            } else {
+                dropped.remove(&item_id);
+                self.hub.remove_tracked(&[item_id]);
+            }
+            one
+        };
+        let pos = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get_mut(&id) else {
+                return false;
+            };
+            e.mob.body_armor = Some(taken);
+            self.sulfur_refresh(&mut e.mob, Some(item_name));
+            e.mob.pos
+        };
+        self.hub.send_about(
+            item_id,
+            chunkwake_protocol::inventory::take_item_entity(
+                self.ids.take_item_entity,
+                item_id,
+                id,
+                1,
+            ),
+        );
+        self.play_sound(
+            None,
+            mb::sulfur::SULFUR_SOUND_ABSORB,
+            crate::sounds::NEUTRAL,
+            pos,
+            1.0,
+            1.0,
+        );
+        self.sulfur_sync_body(id);
+        self.mark_drops_dirty();
+        self.mark_work();
+        true
+    }
+
     fn mob_pickup(&self, id: i32, item_id: i32) {
         let Some((stack, delay)) = self
             .sim()
@@ -16404,6 +16603,9 @@ impl PlayPlan {
                     Some(&item_name),
                 );
             }
+            return;
+        }
+        if self.sulfur_swallow_drop(id, item_id, stack, &item_name) {
             return;
         }
         if stack.count != 1 {
