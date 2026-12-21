@@ -19031,6 +19031,11 @@ impl PlayPlan {
                     .collect()
             })
             .unwrap_or_default();
+        // `getMobsAt` без структур не может дать других записей: пустой список
+        // биома не требует перебора групп и случайных шагов.
+        if entries.is_empty() && self.structures_at_fn().is_none() {
+            return Vec::new();
+        }
         let costs = spawns.map_or(&[][..], |b| b.costs.as_slice());
         let mut nearest = |p: [i32; 3]| {
             let c = [
@@ -19368,16 +19373,13 @@ impl PlayPlan {
 
     /// Верхний не воздушный блок столбца (карта высот `WORLD_SURFACE`).
     pub(super) fn surface_y(&self, w: &WorldView<'_>, x: i32, z: i32) -> Option<i32> {
-        let min_y = self.min_y();
-        let top = min_y + self.template().height() as i32 - 1;
-        (min_y..=top).rev().find(|&y| {
-            w.block([x, y, z]).is_some_and(|s| {
-                !matches!(
-                    self.state_name(s),
-                    "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air" | ""
-                )
-            })
-        })
+        let column = match w.columns.get(&(x >> 4, z >> 4)) {
+            Some((column, _)) => column,
+            None if w.flat => w.template,
+            None => return None,
+        };
+        let top = column.top_surface((x & 15) as usize, (z & 15) as usize)?;
+        Some(self.min_y() + top as i32)
     }
 
     /// Биом (сетевой ID) в клетке: палитра 4×4×4 секции.

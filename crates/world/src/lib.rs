@@ -1166,6 +1166,28 @@ impl ChunkColumn {
         self.sections.len() * 16
     }
 
+    /// Верхний не-воздушный блок столбца `(x, z)` (0..16), как `WORLD_SURFACE`:
+    /// однородные секции пропускаются, у палитровых ищется только этот столбец.
+    pub fn top_surface(&self, x: usize, z: usize) -> Option<usize> {
+        for (si, section) in self.sections.iter().enumerate().rev() {
+            match &section.storage {
+                Storage::Single(state) => {
+                    if height_bits(*state) & 1 != 0 {
+                        return Some(si * 16 + 15);
+                    }
+                }
+                Storage::Paletted(_) => {
+                    for ly in (0..16).rev() {
+                        if height_bits(section.get(ly * 256 + z * 16 + x)) & 1 != 0 {
+                            return Some(si * 16 + ly);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Высота столбца: y верхнего непустого блока - min_y + 1 (0 — пустой).
     /// Целиком пустая секция пропускается, целиком занятая закрывает все ещё
     /// пустые столбцы. Ноль в результате значит «блок не найден», найденная
