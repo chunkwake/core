@@ -15311,6 +15311,21 @@ impl PlayPlan {
         }
     }
 
+    /// В биоме клетки идёт именно дождь (не снег и не пустыня): одна проверка
+    /// по уже взятому снимку мира для тика мобов.
+    fn raining_in_view(&self, w: &WorldView<'_>, pos: [i32; 3]) -> bool {
+        let Some(biome) = w.biome_at(pos) else {
+            return false;
+        };
+        self.survival
+            .weather_biomes
+            .get(biome as usize)
+            .copied()
+            .unwrap_or_default()
+            .precipitation_at(pos, self.login.spawn.sea_level)
+            == crate::weather::Precipitation::Rain
+    }
+
     /// Состояние, которое образует поверхность для осадков и молнии.
     fn blocks_precipitation(&self, state: u32) -> bool {
         chunkwake_world::has_flag(state, chunkwake_world::flags::SOLID)

@@ -506,6 +506,61 @@ fn weather_and_worldspawn() {
 }
 
 #[test]
+fn desert_rain_does_not_wet_striders() {
+    let Some(plan) = world() else {
+        eprintln!("нет данных мира: тест дождя и страйдеров пропущен");
+        return;
+    };
+    let uuid = chunkwake_net::Uuid::from_u128(13);
+    plan.present_player(uuid, "Ada");
+    let fy = plan.spawn_point()[1].floor() as i32 + 48;
+    assert!(run(&plan, "weather rain 6000").contains("commands.weather"));
+    assert!(
+        run(&plan, &format!("setblock 0 {fy} 0 minecraft:stone"))
+            .contains("commands.setblock.success")
+    );
+    let desert = run(
+        &plan,
+        &format!("fillbiome 0 {fy} 0 3 {fy} 3 minecraft:desert"),
+    );
+    assert!(
+        desert.contains("commands.fillbiome.success.count"),
+        "{desert}"
+    );
+    for (tag, at) in [("desert", 2), ("plains", 8)] {
+        let summoned = run(
+            &plan,
+            &format!(
+                "summon minecraft:strider {at}.5 {fy}.5 2.5 {{NoAI:1b,NoGravity:1b,PersistenceRequired:1b,Tags:[\"{tag}\"],Health:20.0f}}"
+            ),
+        );
+        assert!(summoned.contains("commands.summon.success"), "{summoned}");
+    }
+    for _ in 0..25 {
+        plan.tick_once();
+    }
+    let health = |tag: &str| -> Vec<f32> {
+        let text = run(
+            &plan,
+            &format!("data get entity @e[type=minecraft:strider,tag={tag},limit=1] Health"),
+        );
+        text.split(|c: char| !c.is_ascii_digit() && c != '.')
+            .filter_map(|token| token.parse().ok())
+            .collect()
+    };
+    let desert_health = health("desert");
+    assert!(
+        desert_health.iter().any(|v| *v >= 19.9),
+        "в пустыне дождь не должен ранить страйдера: {desert_health:?}"
+    );
+    let plains_health = health("plains");
+    assert!(
+        plains_health.iter().any(|v| *v < 20.0),
+        "в plains дождь должен ранить страйдера: {plains_health:?}"
+    );
+}
+
+#[test]
 fn rain_extinguishes_fire_only_in_rain_biomes() {
     let Some(plan) = world() else {
         eprintln!("нет данных мира: тест дождя и огня пропущен");

@@ -5201,7 +5201,8 @@ impl PlayPlan {
                                     e.mob.no_action = e.mob.no_action.saturating_add(2);
                                 }
                                 let sees_sky = sky == 15;
-                                let wet = view.water || (weather.rain && sees_sky);
+                                let wet = view.water
+                                    || (weather.rain && sees_sky && self.raining_in_view(w, cell));
                                 if species.burns_in_sun()
                                     && mb::sun_burn_tick(raw, darken, sees_sky, wet, rand())
                                 {
@@ -5236,10 +5237,10 @@ impl PlayPlan {
                             }
                             // `Strider`: вода или дождь снимают 1 HP раз в 10 тиков.
                             if e.mob.species == Species::Strider && e.mob.alive() {
-                                let sees_sky = w
-                                    .sky_light_at(e.mob.eye().map(|v| v.floor() as i32))
-                                    .is_some_and(|sky| sky == 15);
-                                let wet = view.water || (weather.rain && sees_sky);
+                                let cell = e.mob.eye().map(|v| v.floor() as i32);
+                                let sees_sky = w.sky_light_at(cell).is_some_and(|sky| sky == 15);
+                                let wet = view.water
+                                    || (weather.rain && sees_sky && self.raining_in_view(w, cell));
                                 let (ticks, damage) =
                                     mb::strider_wet_tick(e.mob.strider_wet_ticks, wet);
                                 e.mob.strider_wet_ticks = ticks;
