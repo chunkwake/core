@@ -1,5 +1,6 @@
 package dev.chunkwake.bridge;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,5 +33,15 @@ final class NmsServerShimTest {
                 net.minecraft.network.chat.IChatBaseComponent.class, boolean.class);
         method.invoke(new net.minecraft.server.level.ServerPlayer(),
                 net.minecraft.network.chat.Component.literal("probe"), false);
+    }
+
+    @Test
+    void updateFolderFileIsNeverNull() {
+        CraftServer craft = new CraftServer(new Object());
+        assertEquals("update", craft.getUpdateFolder());
+        java.io.File folder = craft.getUpdateFolderFile();
+        assertNotNull(folder);
+        assertEquals("update", folder.getName());
+        assertEquals("plugins", folder.getParentFile().getName());
     }
 }

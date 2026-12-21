@@ -598,8 +598,10 @@ public class CraftServer implements org.bukkit.Server {
         return (org.bukkit.WorldBorder) PlayerCalls.call(this.handle, "createWorldBorder", new Class<?>[0], new Object[]{  }, org.bukkit.WorldBorder.class);
     }
 
+    /** Папка обновлений плагинов: {@code plugins/update}. */
     @Override public java.io.File getUpdateFolderFile() {
-        return (java.io.File) PlayerCalls.call(this.handle, "getUpdateFolderFile", new Class<?>[0], new Object[]{  }, java.io.File.class);
+        java.io.File plugins = getPluginsFolder();
+        return new java.io.File(plugins != null ? plugins : new java.io.File("plugins"), getUpdateFolder());
     }
 
     @Override public int getTicksPerWaterSpawns() {
@@ -678,8 +680,9 @@ public class CraftServer implements org.bukkit.Server {
         return (java.util.Iterator) PlayerCalls.call(this.handle, "recipeIterator", new Class<?>[0], new Object[]{  }, java.util.Iterator.class);
     }
 
+    /** Имя папки обновлений (в CraftBukkit — {@code update}). */
     @Override public java.lang.String getUpdateFolder() {
-        return (java.lang.String) PlayerCalls.call(this.handle, "getUpdateFolder", new Class<?>[0], new Object[]{  }, java.lang.String.class);
+        return "update";
     }
 
     @Override public boolean removeRecipes(java.lang.Iterable p0) {
