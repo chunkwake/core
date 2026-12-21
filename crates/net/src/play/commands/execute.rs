@@ -272,10 +272,18 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
     const EXECUTE: &str = "execute";
 
     // `run` — литерал без детей: дальше идёт произвольная команда.
-    let run = Spec::literal_leaf("run", GAMEMASTERS, execute);
+    // В ванильном дереве он не `executable` (клиент не считает команду
+    // законченной после `run`).
+    let run = Spec::group("run", GAMEMASTERS, Vec::new()).with_handler(execute);
     let entities = || ent(false, false);
     let branch = |name: &str, parser, children: Vec<Spec>| {
         Spec::arg_redirect(name, GAMEMASTERS, parser, EXECUTE, children)
+    };
+    // Условие `if`/`unless` исполняется и возвращает разбор в `execute`.
+    let condition_leaf = |name: &str, parser, children: Vec<Spec>| {
+        let mut node = Spec::arg_redirect(name, GAMEMASTERS, parser, EXECUTE, children);
+        node.exec = true;
+        node
     };
     let literal_branch = |name: &str, children: Vec<Spec>| Spec::group(name, GAMEMASTERS, children);
     let nbt_store = |name: &str, parser| {
@@ -314,11 +322,10 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
         vec![
             literal_branch(
                 "score",
-                vec![Spec::arg_redirect(
-                    "name",
+                vec![Spec::arg(
+                    "targets",
                     GAMEMASTERS,
-                    super::registry::score_holder(false),
-                    EXECUTE,
+                    super::registry::score_holder(true),
                     vec![branch(
                         "objective",
                         super::registry::objective(),
@@ -345,7 +352,10 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
     .collect();
     let condition = || {
         vec![
-            literal_branch("entity", vec![branch("entities", entities(), Vec::new())]),
+            literal_branch(
+                "entity",
+                vec![condition_leaf("entities", entities(), Vec::new())],
+            ),
             literal_branch(
                 "block",
                 vec![Spec::arg_redirect(
@@ -353,7 +363,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                     GAMEMASTERS,
                     super::registry::block_pos(),
                     EXECUTE,
-                    vec![branch("block", block_predicate(), Vec::new())],
+                    vec![condition_leaf("block", block_predicate(), Vec::new())],
                 )],
             ),
             literal_branch(
@@ -379,7 +389,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                                         GAMEMASTERS,
                                         super::registry::score_holder(true),
                                         EXECUTE,
-                                        vec![branch(
+                                        vec![condition_leaf(
                                             "sourceObjective",
                                             super::registry::objective(),
                                             Vec::new(),
@@ -390,7 +400,11 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                             .chain(std::iter::once(Spec::group(
                                 "matches",
                                 GAMEMASTERS,
-                                vec![branch("range", super::registry::int_range(), Vec::new())],
+                                vec![condition_leaf(
+                                    "range",
+                                    super::registry::int_range(),
+                                    Vec::new(),
+                                )],
                             )))
                             .collect(),
                     )],
@@ -403,7 +417,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                     GAMEMASTERS,
                     super::registry::block_pos(),
                     EXECUTE,
-                    vec![branch(
+                    vec![condition_leaf(
                         "biome",
                         chunkwake_protocol::text::Parser::ResourceOrTag("minecraft:worldgen/biome"),
                         Vec::new(),
@@ -441,7 +455,11 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                             "source",
                             GAMEMASTERS,
                             super::registry::block_pos(),
-                            vec![branch("path", super::registry::nbt_path(), Vec::new())],
+                            vec![condition_leaf(
+                                "path",
+                                super::registry::nbt_path(),
+                                Vec::new(),
+                            )],
                         )],
                     ),
                     literal_branch(
@@ -450,7 +468,11 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                             "source",
                             GAMEMASTERS,
                             ent(false, true),
-                            vec![branch("path", super::registry::nbt_path(), Vec::new())],
+                            vec![condition_leaf(
+                                "path",
+                                super::registry::nbt_path(),
+                                Vec::new(),
+                            )],
                         )],
                     ),
                     literal_branch(
@@ -459,14 +481,22 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                             "source",
                             GAMEMASTERS,
                             super::registry::resource_location(),
-                            vec![branch("path", super::registry::nbt_path(), Vec::new())],
+                            vec![condition_leaf(
+                                "path",
+                                super::registry::nbt_path(),
+                                Vec::new(),
+                            )],
                         )],
                     ),
                 ],
             ),
             literal_branch(
                 "loaded",
-                vec![branch("pos", super::registry::block_pos(), Vec::new())],
+                vec![condition_leaf(
+                    "pos",
+                    super::registry::block_pos(),
+                    Vec::new(),
+                )],
             ),
             literal_branch(
                 "items",
@@ -481,7 +511,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                                 "slots",
                                 GAMEMASTERS,
                                 chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
-                                vec![branch(
+                                vec![condition_leaf(
                                     "item_predicate",
                                     super::registry::item_predicate(),
                                     Vec::new(),
@@ -499,7 +529,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                                 "slots",
                                 GAMEMASTERS,
                                 chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
-                                vec![branch(
+                                vec![condition_leaf(
                                     "item_predicate",
                                     super::registry::item_predicate(),
                                     Vec::new(),
@@ -530,7 +560,8 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                 node.exec = true;
                 literal_branch("predicate", vec![node])
             },
-            // `slots`: ровно один слот и его стопка, в отличие от `items`.
+            // `slots` в 26.3 считает слоты выбранного источника и не берёт
+            // предмет-предикат (он остался у `items`).
             literal_branch(
                 "slots",
                 vec![
@@ -540,15 +571,10 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                             "source",
                             GAMEMASTERS,
                             super::registry::block_pos(),
-                            vec![Spec::arg(
-                                "slot",
-                                GAMEMASTERS,
-                                chunkwake_protocol::text::Parser::ItemSlot,
-                                vec![branch(
-                                    "item",
-                                    super::registry::item_predicate(),
-                                    Vec::new(),
-                                )],
+                            vec![condition_leaf(
+                                "slots",
+                                chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
+                                Vec::new(),
                             )],
                         )],
                     ),
@@ -558,15 +584,10 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                             "source",
                             GAMEMASTERS,
                             entities(),
-                            vec![Spec::arg(
-                                "slot",
-                                GAMEMASTERS,
-                                chunkwake_protocol::text::Parser::ItemSlot,
-                                vec![branch(
-                                    "item",
-                                    super::registry::item_predicate(),
-                                    Vec::new(),
-                                )],
+                            vec![condition_leaf(
+                                "slots",
+                                chunkwake_protocol::text::Parser::Raw("minecraft:slot_source"),
+                                Vec::new(),
                             )],
                         )],
                     ),
@@ -638,10 +659,19 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                 literal_branch("success", store_targets()),
             ],
         ),
-        literal_branch("summon", vec![branch("entity", entities(), Vec::new())]),
+        literal_branch(
+            "summon",
+            vec![Spec::arg_redirect(
+                "entity",
+                GAMEMASTERS,
+                chunkwake_protocol::text::Parser::Resource("minecraft:entity_type"),
+                EXECUTE,
+                Vec::new(),
+            )],
+        ),
         run,
     ];
-    vec![Spec::exec("execute", GAMEMASTERS, execute, children)]
+    vec![Spec::group("execute", GAMEMASTERS, children).with_handler(execute)]
 }
 
 /// `/execute … run <command>`.
@@ -1178,7 +1208,7 @@ fn store_score(ctx: &Context<'_>, exec: &Exec, mode: &str, tail: &str) -> Outcom
     let (objective, next) = split(tail);
     if holder.is_empty() || objective.is_empty() {
         return Outcome::Feedback(error_component(
-            "/execute store <result|success> score <name> <objective> …",
+            "/execute store <result|success> score <targets> <objective> …",
         ));
     }
     if !ctx.plan.has_objective(objective) {
@@ -1189,7 +1219,9 @@ fn store_score(ctx: &Context<'_>, exec: &Exec, mode: &str, tail: &str) -> Outcom
     }
     let outcome = run_chain(ctx, exec, next);
     let stored = stored_amount(&outcome, mode);
-    ctx.plan.set_score(holder, objective, Some(stored));
+    for target in ctx.plan.score_holders(holder) {
+        ctx.plan.set_score(&target, objective, Some(stored));
+    }
     outcome
 }
 
@@ -1820,74 +1852,65 @@ fn items_test<'a>(
     Ok((ok, text))
 }
 
-/// `execute if slots <block|entity> … <slot> <item>`.
-///
-/// Отличие от `if items`: сравнивается ровно указанный слот и его стопка,
-/// включая компоненты. Несколько целей — каждая должна совпасть.
+/// `execute if slots <block|entity> <target> <slot_source>` в 26.3: без
+/// предмет-предиката, истина при непустом наборе слотов источника.
 fn slots_test<'a>(
     ctx: &Context<'_>,
     exec: &Exec,
     text: &'a str,
 ) -> Result<(bool, &'a str), Outcome> {
     let (kind, text) = split(text);
-    let (stacks, text) = match kind {
+    match kind {
         "block" => {
             let Some((pos, text)) = take_block(exec, text) else {
                 return Err(Outcome::Feedback(error_component(
-                    "/execute if slots block <pos> <slot> <item>",
+                    "/execute if slots block <pos> <slot_source>",
                 )));
             };
-            let (slot, text) = split(text);
-            let Some(which) = container_slots(slot) else {
+            let (slots, text) = split(text);
+            if slots.is_empty() {
                 return Err(Outcome::Feedback(error_component(
-                    "/execute if slots block <pos> <slot> <item>",
+                    "/execute if slots block <pos> <slot_source>",
+                )));
+            }
+            let Some(which) = container_slots(slots) else {
+                return Err(Outcome::Feedback(error_component(
+                    "/execute if slots block <pos> <slot_source>",
                 )));
             };
-            let all = ctx.plan.container_items(pos);
-            let chosen = match which {
-                None => all,
-                Some(index) => all.get(index).copied().into_iter().collect(),
+            let Some(all) = ctx.plan.container_slots(pos) else {
+                return Ok((false, text));
             };
-            (vec![chosen], text)
+            let count = match which {
+                None => all.len(),
+                Some(index) => usize::from(index < all.len()),
+            };
+            Ok((count > 0, text))
         }
         "entity" => {
             let (token, text) = split(text);
-            let (slot, text) = split(text);
+            let (slots, text) = split(text);
+            if token.is_empty() || slots.is_empty() {
+                return Err(Outcome::Feedback(error_component(
+                    "/execute if slots entity <targets> <slot_source>",
+                )));
+            }
             let list = ctx.select(&exec.source, token, false).unwrap_or_default();
             if list.is_empty() {
-                return Ok((false, split(text).1));
+                return Ok((false, text));
             }
-            let Some(windows) = entity_windows(ctx, &list, slot) else {
+            let Some(windows) = entity_windows(ctx, &list, slots) else {
                 return Err(Outcome::Feedback(error_component(
-                    "/execute if slots entity <targets> <slot> <item>",
+                    "/execute if slots entity <targets> <slot_source>",
                 )));
             };
-            let groups = windows
-                .into_iter()
-                .map(|(uuid, windows)| ctx.plan.player_windows(uuid, &windows))
-                .collect();
-            (groups, text)
+            let ok = !windows.is_empty() && windows.iter().all(|(_, w)| !w.is_empty());
+            Ok((ok, text))
         }
-        _ => {
-            return Err(Outcome::Feedback(error_component(
-                "/execute if slots <block|entity> …",
-            )));
-        }
-    };
-    let (item, text) = split(text);
-    if item.is_empty() {
-        return Err(Outcome::Feedback(error_component(
-            "/execute if slots <block|entity> <target> <slot> <item>",
-        )));
+        _ => Err(Outcome::Feedback(error_component(
+            "/execute if slots <block|entity> …",
+        ))),
     }
-    // В отличие от `items`, пустой слот не совпадает: сравнивается одна стопка.
-    let ok = stacks.iter().all(|group| {
-        group
-            .iter()
-            .flatten()
-            .any(|stack| item_matches(ctx, stack, item))
-    });
-    Ok((ok, text))
 }
 
 /// `None` — все слоты контейнера, `Some` — один `container.N`.

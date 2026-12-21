@@ -524,7 +524,8 @@ fn playsound_spec() -> super::dispatch::Spec {
                 ],
             ),
         ]);
-        let targets = args_group("targets", GAMEMASTERS, ent(true, false), playsound)
+        // `targets` исполняемый: `pos` и дальше необязательны.
+        let targets = Spec::arg_leaf("targets", GAMEMASTERS, ent(true, false), playsound)
             .with_children(vec![pos]);
         sources.push(Spec::exec(source, GAMEMASTERS, playsound, vec![targets]));
     }
@@ -532,8 +533,13 @@ fn playsound_spec() -> super::dispatch::Spec {
         "playsound",
         GAMEMASTERS,
         vec![
-            Spec::arg_leaf("sound", GAMEMASTERS, super::registry::sound(), playsound)
-                .with_children(sources),
+            Spec::arg_leaf(
+                "sound",
+                GAMEMASTERS,
+                super::registry::resource_location(),
+                playsound,
+            )
+            .with_children(sources),
         ],
     )
 }
@@ -550,18 +556,20 @@ fn stopsound_spec() -> super::dispatch::Spec {
             stopsound,
         )
     };
-    let mut sources = vec![Spec::exec("*", GAMEMASTERS, stopsound, vec![sound()])];
+    let mut sources = vec![Spec::group("*", GAMEMASTERS, vec![sound()]).with_handler(stopsound)];
     for source in [
         "ambient", "block", "hostile", "master", "music", "neutral", "player", "record", "ui",
         "voice", "weather",
     ] {
         sources.push(Spec::exec(source, GAMEMASTERS, stopsound, vec![sound()]));
     }
+    // `targets` исполняемый: источник и звук необязательны.
     Spec::group(
         "stopsound",
         GAMEMASTERS,
         vec![
-            args_group("targets", GAMEMASTERS, ent(true, false), stopsound).with_children(sources),
+            Spec::arg_leaf("targets", GAMEMASTERS, ent(true, false), stopsound)
+                .with_children(sources),
         ],
     )
 }

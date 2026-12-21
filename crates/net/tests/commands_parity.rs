@@ -471,17 +471,6 @@ fn compare_node(
     }
 }
 
-/// Команды, у которых ванильное дерево шире нашего обработчика: сверяем только
-/// то, что мы объявили, и не требуем отсутствующих ветвей.
-const SHAPE_SUBSET: &[&str] = &[
-    "execute",
-    "data",
-    "title",
-    "playsound",
-    "stopsound",
-    "forceloop",
-];
-
 #[test]
 fn nodes_match_vanilla_shape() {
     let Some(dir) = reports_dir() else {
@@ -575,9 +564,6 @@ fn nodes_match_vanilla_shape() {
             diffs.push(format!("{name}: нет в ванили"));
             continue;
         };
-        if SHAPE_SUBSET.contains(&name) {
-            continue;
-        }
         compare_node(spec, vanilla, name, &mut diffs);
     }
     assert!(

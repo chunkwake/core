@@ -29,41 +29,30 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
     let block_pos = super::registry::block_pos();
     let entity = ent(false, true);
     let nbt = || Spec::arg_leaf("nbt", GAMEMASTERS, super::registry::nbt_compound(), data);
+    // `source` исполняемый: `sourcePath` необязателен (`from block <pos>`).
+    let from_source = |parser| {
+        let mut node = Spec::arg(
+            "source",
+            GAMEMASTERS,
+            parser,
+            vec![Spec::arg_leaf("sourcePath", GAMEMASTERS, nbt_path(), data)],
+        );
+        node.exec = true;
+        node.handler = Some(data);
+        node
+    };
     let sources = || {
         vec![
             Spec::group(
                 "from",
                 GAMEMASTERS,
                 vec![
-                    Spec::group(
-                        "block",
-                        GAMEMASTERS,
-                        vec![Spec::arg(
-                            "source",
-                            GAMEMASTERS,
-                            block_pos.clone(),
-                            vec![Spec::arg_leaf("sourcePath", GAMEMASTERS, nbt_path(), data)],
-                        )],
-                    ),
-                    Spec::group(
-                        "entity",
-                        GAMEMASTERS,
-                        vec![Spec::arg(
-                            "source",
-                            GAMEMASTERS,
-                            entity.clone(),
-                            vec![Spec::arg_leaf("sourcePath", GAMEMASTERS, nbt_path(), data)],
-                        )],
-                    ),
+                    Spec::group("block", GAMEMASTERS, vec![from_source(block_pos.clone())]),
+                    Spec::group("entity", GAMEMASTERS, vec![from_source(entity.clone())]),
                     Spec::group(
                         "storage",
                         GAMEMASTERS,
-                        vec![Spec::arg(
-                            "source",
-                            GAMEMASTERS,
-                            super::registry::resource_location(),
-                            vec![Spec::arg_leaf("sourcePath", GAMEMASTERS, nbt_path(), data)],
-                        )],
+                        vec![from_source(super::registry::resource_location())],
                     ),
                 ],
             ),

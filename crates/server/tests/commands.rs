@@ -678,6 +678,24 @@ fn scoreboard_players_list_and_reset_follow_vanilla() {
 }
 
 #[test]
+fn execute_store_score_updates_every_target() {
+    let plan = world!();
+    assert!(run(&plan, "scoreboard objectives add v dummy").contains("success"));
+    let a = chunkwake_net::Uuid::from_u128(301);
+    let b = chunkwake_net::Uuid::from_u128(302);
+    plan.present_player(a, "Ada");
+    plan.present_player(b, "Bob");
+    run(&plan, "time set day");
+    let stored = run(
+        &plan,
+        "execute store result score @a v run time query daytime",
+    );
+    assert!(stored.contains("1000"), "{stored}");
+    assert_eq!(plan.score("Ada", "v"), Some(1000));
+    assert_eq!(plan.score("Bob", "v"), Some(1000));
+}
+
+#[test]
 fn unknown_command_is_not_ours() {
     let plan = world!();
     let source = Source::console();
@@ -1295,14 +1313,29 @@ fn locate_poi_finds_a_composter_and_mansion_is_missing() {
 fn execute_slots_and_summon() {
     let plan = world!();
     let y = plan.spawn_point()[1].floor() as i32;
+    // 26.3: `if slots` проверяет набор слотов источника без предиката,
+    // `if items` — предмет в выбранных слотах.
+    let absent = run(
+        &plan,
+        &format!("execute if slots block 30 {y} 30 container.0 run say yes"),
+    );
+    assert!(
+        absent.contains("commands.execute.conditional.fail"),
+        "{absent}"
+    );
     assert!(
         run(&plan, &format!("setblock 30 {y} 30 minecraft:chest"))
             .contains("commands.setblock.success")
     );
-    // Пустой сундук: слот не совпадает.
+    let slots = run(
+        &plan,
+        &format!("execute if slots block 30 {y} 30 container.0 run say yes"),
+    );
+    assert!(slots.contains("yes"), "{slots}");
+    // Пустой сундук: предмет не совпадает.
     let empty = run(
         &plan,
-        &format!("execute if slots block 30 {y} 30 container.0 minecraft:cobblestone run say yes"),
+        &format!("execute if items block 30 {y} 30 container.0 minecraft:cobblestone run say yes"),
     );
     assert!(
         empty.contains("commands.execute.conditional.fail"),
@@ -1319,12 +1352,12 @@ fn execute_slots_and_summon() {
     // Без шёлкового касания `blocks/stone` даёт булыжник.
     let filled = run(
         &plan,
-        &format!("execute if slots block 30 {y} 30 container.0 minecraft:cobblestone run say yes"),
+        &format!("execute if items block 30 {y} 30 container.0 minecraft:cobblestone run say yes"),
     );
     assert!(filled.contains("yes"), "{filled}");
     let wrong = run(
         &plan,
-        &format!("execute if slots block 30 {y} 30 container.0 minecraft:dirt run say yes"),
+        &format!("execute if items block 30 {y} 30 container.0 minecraft:dirt run say yes"),
     );
     assert!(
         wrong.contains("commands.execute.conditional.fail"),
