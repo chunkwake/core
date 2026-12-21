@@ -230,7 +230,13 @@ fn get_block(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<
     let Some(root) = ctx.plan.block_nbt(pos) else {
         return block_invalid(pos);
     };
-    report_get("block", &block_label(pos), &Tag::Compound(root), input)
+    report_get(
+        "block",
+        &block_label(pos),
+        Some(pos),
+        &Tag::Compound(root),
+        input,
+    )
 }
 
 fn get_entity(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) -> Outcome {
@@ -238,7 +244,7 @@ fn get_entity(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input
         return Outcome::Feedback(translate("argument.entity.notfound.entity", Vec::new()));
     };
     let root = ctx.plan.entity_nbt(&target);
-    report_get("entity", &target.name, &Tag::Compound(root), input)
+    report_get("entity", &target.name, None, &Tag::Compound(root), input)
 }
 
 fn get_storage(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
@@ -246,19 +252,31 @@ fn get_storage(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome
         return usage("/data get storage <target> [<path> [<scale>]]");
     };
     let root = crate::play::command_storage::command_storage_get(ctx.plan, &id);
-    report_get("storage", &id, &Tag::Compound(root), input)
+    report_get("storage", &id, None, &Tag::Compound(root), input)
 }
 
-fn report_get(kind: &str, label: &str, root: &Tag, input: &mut super::args::Input<'_>) -> Outcome {
+fn report_get(
+    kind: &str,
+    label: &str,
+    block: Option<[i32; 3]>,
+    root: &Tag,
+    input: &mut super::args::Input<'_>,
+) -> Outcome {
     let path = input.balanced().unwrap_or("");
+    let data = json!({"text": snbt::format_tag(root)});
     if path.is_empty() {
-        return Outcome::Feedback(translate(
-            &format!("commands.data.{kind}.query"),
-            vec![
-                json!({"text": label}),
-                json!({"text": snbt::format_tag(root)}),
+        // `commands.data.block.query` ждёт три координаты отдельными
+        // аргументами (`%s, %s, %s has ...`), а не склеенную строку.
+        let args = match block {
+            Some(p) => vec![
+                Value::from(p[0]),
+                Value::from(p[1]),
+                Value::from(p[2]),
+                data,
             ],
-        ));
+            None => vec![json!({"text": label}), data],
+        };
+        return Outcome::Feedback(translate(&format!("commands.data.{kind}.query"), args));
     }
     let Some(steps) = snbt::parse_path(path) else {
         return bad_path(path);
@@ -277,15 +295,27 @@ fn report_get(kind: &str, label: &str, root: &Tag, input: &mut super::args::Inpu
     } else {
         json!({"text": snbt::format_tag(&found)})
     };
-    Outcome::Feedback(translate(
-        &format!("commands.data.{kind}.get"),
-        vec![
+    let scale_text = json!({"text": format_scaled(scale)});
+    // У блока шаблон `%s on block %s, %s, %s after scale factor of %s is %s`:
+    // координаты идут отдельными аргументами, у сущности/хранилища — одна
+    // подпись цели.
+    let args = match block {
+        Some(p) => vec![
             json!({"text": path}),
-            json!({"text": label}),
-            json!({"text": format_scaled(scale)}),
+            Value::from(p[0]),
+            Value::from(p[1]),
+            Value::from(p[2]),
+            scale_text,
             shown,
         ],
-    ))
+        None => vec![
+            json!({"text": path}),
+            json!({"text": label}),
+            scale_text,
+            shown,
+        ],
+    };
+    Outcome::Feedback(translate(&format!("commands.data.{kind}.get"), args))
 }
 
 fn merge_block(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) -> Outcome {

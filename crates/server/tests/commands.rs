@@ -1015,6 +1015,26 @@ fn data_merge_modify_and_execute_store_round_trip() {
     );
     let count = run(&plan, &format!("data get block 6 {y} 6 Count"));
     assert!(count.contains('4'), "{count}");
+    // Шаблон `commands.data.block.get` ждёт 6 аргументов: путь, три
+    // координаты отдельно, масштаб и значение. Склейка координат в одну
+    // строку сдвигала аргументы и теряла значение.
+    let text = raw(&plan, &format!("data get block 6 {y} 6 Count"));
+    let got: Value = serde_json::from_str(&text).unwrap();
+    let args = got["with"].as_array().expect("with");
+    assert_eq!(args.len(), 6, "{got}");
+    assert_eq!(args[1].as_i64(), Some(6), "{got}");
+    assert_eq!(args[2].as_i64(), Some(y as i64), "{got}");
+    assert_eq!(args[3].as_i64(), Some(6), "{got}");
+    assert_eq!(args[4]["text"], "1.0", "{got}");
+    assert_eq!(args[5]["text"], "4.0", "{got}");
+    let whole = raw(&plan, &format!("data get block 6 {y} 6"));
+    let got: Value = serde_json::from_str(&whole).unwrap();
+    let args = got["with"].as_array().expect("with");
+    assert_eq!(args.len(), 4, "{got}");
+    assert_eq!(args[0].as_i64(), Some(6), "{got}");
+    assert_eq!(args[1].as_i64(), Some(y as i64), "{got}");
+    assert_eq!(args[2].as_i64(), Some(6), "{got}");
+    assert!(args[3].to_string().contains("Count"), "{got}");
     run(&plan, "time set day");
     let stored = run(
         &plan,
