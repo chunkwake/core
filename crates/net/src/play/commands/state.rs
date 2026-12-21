@@ -770,7 +770,12 @@ impl ServerVars {
                 } else {
                     3_600 + rand::random::<i64>().rem_euclid(12_001)
                 };
-                weather.thunder = !weather.thunder;
+                // Гроза бывает только при дожде. Раньше `/weather rain N`
+                // ставил обоим таймерам N, и в тик окончания дождя гром
+                // включался следом за ним.
+                if weather.thunder || weather.rain {
+                    weather.thunder = !weather.thunder;
+                }
             }
         }
         weather.ticks = weather.clear_ticks.max(weather.rain_ticks);
@@ -1614,8 +1619,10 @@ mod tests {
         });
         vars.tick_weather();
         assert!(vars.weather().rain);
+        assert!(!vars.weather().thunder);
         vars.tick_weather();
         assert!(!vars.weather().rain);
+        assert!(!vars.weather().thunder, "после дождя не начинается гроза");
         assert!(vars.weather().ticks > 0);
         vars.set_weather(Weather {
             rain: false,
@@ -1626,6 +1633,23 @@ mod tests {
         vars.tick_weather();
         assert!(!vars.weather().rain);
         assert!(vars.weather().rain_ticks == 0);
+    }
+
+    #[test]
+    fn thunder_does_not_start_in_clear_weather() {
+        let vars = ServerVars::ephemeral();
+        vars.set_weather(Weather {
+            rain: false,
+            thunder: false,
+            rain_ticks: 10,
+            thunder_ticks: 1,
+            ..Default::default()
+        });
+        vars.tick_weather();
+        let weather = vars.weather();
+        assert!(!weather.rain);
+        assert!(!weather.thunder);
+        assert!(weather.thunder_ticks > 1);
     }
 
     #[test]
