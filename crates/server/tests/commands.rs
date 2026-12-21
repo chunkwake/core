@@ -1667,7 +1667,10 @@ fn score_display_name_follows_the_score() {
         )
         .contains("success")
     );
-    assert!(run(&plan, "scoreboard players reset Ada obj").contains("success"));
+    assert!(
+        run(&plan, "scoreboard players reset Ada obj")
+            .contains("commands.scoreboard.players.reset.specific.single")
+    );
     assert_eq!(plan.score_display_name("Ada", "obj"), None);
 }
 
