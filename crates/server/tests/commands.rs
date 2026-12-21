@@ -759,7 +759,7 @@ fn subcommand_literals_reach_the_right_handler() {
     assert!(!text.contains("Incorrect argument"), "{text}");
     // `/tick` и `/whitelist` не требуют цели: проверяем реальный ответ.
     assert!(run(&plan, "tick freeze").contains("commands.tick.freeze"));
-    run(&plan, "tick unfreeze");
+    assert!(run(&plan, "tick unfreeze").contains("commands.tick.unfreeze"));
     assert!(run(&plan, "tick query").contains("TPS"));
     assert!(run(&plan, "whitelist list").contains("commands.whitelist"));
     assert!(run(&plan, "debug start").contains("debug profiling"));

@@ -327,10 +327,7 @@ pub(super) fn tick(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         }
         "unfreeze" => {
             ctx.plan.set_tick_frozen(false);
-            Outcome::Feedback(translate(
-                "commands.tick.rate.success",
-                vec![Value::from(20)],
-            ))
+            Outcome::Feedback(translate("commands.tick.unfreeze.success", Vec::new()))
         }
         "step" => {
             // `step stop` — литерал дерева; `step <time>` — аргумент.
