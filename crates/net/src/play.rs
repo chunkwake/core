@@ -9177,6 +9177,12 @@ impl PlayPlan {
     /// Колонка в обзоре игрока. Новый рельеф — только если игрок ставит тикет
     /// генерации. Чанк уже в памяти или на диске поднимается и без тикета.
     pub fn load_view_chunk(&self, viewer: Uuid, x: i32, z: i32) -> bool {
+        // Плоский мир не держит столбцы в памяти: любой чанк — виртуальный
+        // шаблон (+ площадка пустоты), он доступен сразу, без генерации.
+        if !self.has_terrain() {
+            self.materialize_void(x, z);
+            return true;
+        }
         if self.viewer_may_generate(viewer) {
             self.generate_chunk(x, z);
         } else if !self

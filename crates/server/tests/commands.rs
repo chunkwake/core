@@ -5646,6 +5646,21 @@ fn spectator_does_not_generate_chunks_when_the_rule_is_off() {
 }
 
 #[test]
+fn flat_world_chunks_are_available_without_materializing() {
+    let plan = world!();
+    let watch = chunkwake_net::Uuid::from_u128(21);
+    plan.present_player(watch, "Ada");
+    // Виртуальный шаблон плоского мира не лежит в `edited`, но чанк готов к
+    // отправке: иначе поток не помечает его built и не шлёт клиенту.
+    assert!(plan.load_view_chunk(watch, 100, 100));
+    let y = plan.spawn_point()[1].floor() as i32;
+    assert!(
+        plan.block_name_at([100 * 16 + 8, y, 100 * 16 + 8])
+            .is_some()
+    );
+}
+
+#[test]
 fn projectiles_break_pots_only_when_the_rule_allows_it() {
     let plan = world!();
     let y = plan.spawn_point()[1].floor() as i32 + 16;
