@@ -12012,9 +12012,15 @@ impl PlayPlan {
 
     /// Поведение животных поверх ИИ: яйца куриц и взросление детёнышей.
     pub(super) fn tick_animals(&self) {
+        let simulated = self.simulated_set();
+        if simulated.is_empty()
+            && self.hub.players.lock().unwrap().is_empty()
+            && self.sim().forced.lock().unwrap().is_empty()
+        {
+            return;
+        }
         let mut eggs = Vec::new();
         let mut grown = Vec::new();
-        let simulated = self.simulated_set();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             for (&id, e) in mobs.iter_mut() {

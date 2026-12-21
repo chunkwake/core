@@ -24994,6 +24994,13 @@ impl PlayPlan {
         if max <= 0 {
             return;
         }
+        // Без игроков и симуляции сущности спят: не строим O(n²) пары тел.
+        if self.hub.players.lock().unwrap().is_empty()
+            && self.simulated_set().is_empty()
+            && self.sim().forced.lock().unwrap().is_empty()
+        {
+            return;
+        }
         let board = self.team_board();
         let riding: std::collections::HashSet<Uuid> = self
             .links
