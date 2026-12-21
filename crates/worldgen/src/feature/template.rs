@@ -537,13 +537,43 @@ pub(crate) fn load_template(
             jigsaws: vec![Vec::new()],
         });
     };
+    parse_template(&root, palette, id)
+}
+
+/// Шаблон из явного файла (`generated/<ns>/structure/<id>.nbt` блока структур).
+pub(crate) fn load_template_file(
+    file: &Path,
+    palette: &Palette,
+    id: &str,
+) -> Result<Template, String> {
+    let Some(root) = nbt::read_gzip_file(file)? else {
+        return Err(format!("{id}: no such template"));
+    };
+    parse_template(&root, palette, id)
+}
+
+/// Размер и автор шаблона из файла, без разбора блоков.
+pub(crate) fn template_file_info(file: &Path) -> Result<([i32; 3], String), String> {
+    let Some(root) = nbt::read_gzip_file(file)? else {
+        return Err("no such template".into());
+    };
+    let size = int3(root.get("size").ok_or("no size")?).ok_or("size")?;
+    let author = root
+        .get("author")
+        .and_then(Tag::as_str)
+        .unwrap_or("")
+        .to_owned();
+    Ok((size, author))
+}
+
+fn parse_template(root: &Compound, palette: &Palette, id: &str) -> Result<Template, String> {
     let size = int3(root.get("size").ok_or_else(|| format!("{id}: no size"))?)
         .ok_or_else(|| format!("{id}: size"))?;
     let blocks = root
         .get("blocks")
         .and_then(Tag::as_list)
         .ok_or_else(|| format!("{id}: no blocks"))?;
-    let palettes = palette_lists(&root).map_err(|e| format!("{id}: {e}"))?;
+    let palettes = palette_lists(root).map_err(|e| format!("{id}: {e}"))?;
     let jigsaw = palette.blocks.get("minecraft:jigsaw").map(|b| b.0);
     let air = palette
         .state(&Value::String("minecraft:air".into()))

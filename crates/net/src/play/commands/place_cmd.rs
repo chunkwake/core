@@ -333,14 +333,16 @@ fn pose(ctx: &Context<'_>, call: &Call<'_>) -> ([f64; 3], f32, f32) {
 }
 
 fn palette(ctx: &Context<'_>) -> templates::Palette {
-    templates::Palette::new(
-        &ctx.plan.survival.data_dir,
-        &ctx.plan.survival.block_states,
-        &|n| ctx.plan.survival.placement.default_state(n),
-    )
+    palette_for(ctx.plan)
 }
 
-fn world_span(plan: &PlayPlan) -> (i32, i32) {
+pub(crate) fn palette_for(plan: &PlayPlan) -> templates::Palette {
+    templates::Palette::new(&plan.survival.data_dir, &plan.survival.block_states, &|n| {
+        plan.survival.placement.default_state(n)
+    })
+}
+
+pub(crate) fn world_span(plan: &PlayPlan) -> (i32, i32) {
     (plan.min_y(), plan.template().height() as i32)
 }
 
@@ -383,7 +385,7 @@ fn red(text: String) -> Outcome {
 }
 
 /// Первый свободный Y над самым верхним не-воздухом. Нет блока — низ мира.
-fn column_top(plan: &PlayPlan, x: i32, z: i32) -> i32 {
+pub(crate) fn column_top(plan: &PlayPlan, x: i32, z: i32) -> i32 {
     let min = plan.min_y();
     let mut y = min + plan.template().height() as i32 - 1;
     while y >= min {
@@ -400,7 +402,7 @@ fn column_top(plan: &PlayPlan, x: i32, z: i32) -> i32 {
 }
 
 /// Уровень команды: правки живут в буфере, пока команда не подтвердит успех.
-struct BufLevel<'a> {
+pub(crate) struct BufLevel<'a> {
     plan: &'a PlayPlan,
     blocks: HashMap<[i32; 3], u32>,
     entities: HashMap<[i32; 3], (String, chunkwake_world::nbt::Compound)>,
@@ -408,7 +410,7 @@ struct BufLevel<'a> {
 }
 
 impl<'a> BufLevel<'a> {
-    fn new(plan: &'a PlayPlan) -> Self {
+    pub(crate) fn new(plan: &'a PlayPlan) -> Self {
         let air = plan
             .survival
             .placement
@@ -422,7 +424,7 @@ impl<'a> BufLevel<'a> {
         }
     }
 
-    fn commit(self) {
+    pub(crate) fn commit(self) {
         for (pos, state) in self.blocks {
             self.plan.place_block(pos, state);
         }

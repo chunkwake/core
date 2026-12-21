@@ -1030,7 +1030,9 @@ pub(crate) mod stronghold;
 pub(crate) mod structure;
 mod template;
 mod treasure;
-pub(crate) use template::{load_public, place_into, place_public, size_public};
+pub(crate) use template::{
+    load_public, load_template_file, place_into, place_public, size_public, template_file_info,
+};
 
 fn full_cube_shape(shape: &str) -> bool {
     if shape.is_empty() || shape.contains('|') {

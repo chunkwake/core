@@ -159,6 +159,9 @@ struct Ids {
     sb_use_item_on: i32,
     sb_set_command_minecart: i32,
     sb_set_command_block: i32,
+    sb_set_jigsaw_block: i32,
+    sb_set_structure_block: i32,
+    sb_set_test_block: i32,
     sb_spectator_action: i32,
     sb_custom_click_action: i32,
     sb_bundle_item_selected: i32,
@@ -4031,6 +4034,7 @@ mod area_cloud;
 mod armor_stands;
 mod banners;
 mod beacons;
+mod block_editors;
 mod block_items;
 mod boats;
 mod books;
@@ -4804,6 +4808,9 @@ impl PlayPlan {
                 sb_use_item_on: sb("use_item_on")?,
                 sb_set_command_minecart: sb("set_command_minecart")?,
                 sb_set_command_block: sb("set_command_block")?,
+                sb_set_jigsaw_block: sb("set_jigsaw_block")?,
+                sb_set_structure_block: sb("set_structure_block")?,
+                sb_set_test_block: sb("set_test_block")?,
                 sb_spectator_action: sb("spectator_action")?,
                 sb_custom_click_action: sb("custom_click_action")?,
                 sb_bundle_item_selected: sb("bundle_item_selected")?,
@@ -5605,6 +5612,9 @@ impl PlayPlan {
             // (сундук/печь/табличка) больше не принадлежит этому блоку.
             if self.state_name(old) != self.state_name(state) {
                 column.block_entities.remove(&[x, y, z]);
+                if let Some(be) = block_editors::default_entity_for_state(self, state) {
+                    column.block_entities.insert([x, y, z], be);
+                }
             }
             *rev += 1;
             self.dim_state().dirty.lock().unwrap().insert(key);
@@ -22101,6 +22111,39 @@ impl PlayPlan {
                         }
                         continue;
                     }
+                    if id == ids.sb_set_jigsaw_block {
+                        let update = play::read_set_jigsaw_block(&mut r)?;
+                        if command_blocks::can_use_game_master_blocks(
+                            self,
+                            uuid,
+                            login.spawn.game_mode,
+                        ) {
+                            self.apply_set_jigsaw_block(&update);
+                        }
+                        continue;
+                    }
+                    if id == ids.sb_set_structure_block {
+                        let update = play::read_set_structure_block(&mut r)?;
+                        if command_blocks::can_use_game_master_blocks(
+                            self,
+                            uuid,
+                            login.spawn.game_mode,
+                        ) {
+                            self.apply_set_structure_block(&update, uuid);
+                        }
+                        continue;
+                    }
+                    if id == ids.sb_set_test_block {
+                        let update = play::read_set_test_block(&mut r)?;
+                        if command_blocks::can_use_game_master_blocks(
+                            self,
+                            uuid,
+                            login.spawn.game_mode,
+                        ) {
+                            self.apply_set_test_block(&update);
+                        }
+                        continue;
+                    }
                     if id == ids.sb_set_command_minecart {
                         let entity = r.var_int()?;
                         let command = r.string(32767)?.trim_start_matches('/').to_owned();
@@ -23294,7 +23337,8 @@ impl PlayPlan {
                         // gamemaster из творческого режима; предмет-блок в руке
                         // ванила ставит раньше, чем доходит до блока.
                         if !state.vitals.dead
-                            && command_blocks::is_command_block(&clicked)
+                            && (command_blocks::is_command_block(&clicked)
+                                || block_editors::is_editor_block(&clicked))
                             && command_blocks::can_use_game_master_blocks(
                                 self,
                                 uuid,
@@ -23309,8 +23353,13 @@ impl PlayPlan {
                             let holding_block = state.inv.slots[slot]
                                 .and_then(|s| self.item_blocks.get(s.item as usize).copied().flatten())
                                 .is_some();
+                            let open = if command_blocks::is_command_block(&clicked) {
+                                self.command_block_open_packet(u.pos)
+                            } else {
+                                self.editor_open_packet(u.pos)
+                            };
                             if !holding_block
-                                && let Some(packet) = self.command_block_open_packet(u.pos)
+                                && let Some(packet) = open
                             {
                                 conn.send(&packet).await?;
                                 conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))

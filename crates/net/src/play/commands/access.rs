@@ -931,8 +931,12 @@ impl PlayPlan {
         let old = self.set_block(pos, state)?;
         // `LevelChunk.setBlockState`: другой блок уносит блок-сущность
         // старого (содержимое раздатчика не переходит к новому на том же месте).
-        if self.state_name(old) != self.state_name(state) && self.block_entity(pos).is_some() {
-            self.set_block_entity(pos, None);
+        if self.state_name(old) != self.state_name(state) {
+            if let Some(be) = crate::play::block_editors::default_entity_for_state(self, state) {
+                self.set_block_entity(pos, Some(be));
+            } else if self.block_entity(pos).is_some() {
+                self.set_block_entity(pos, None);
+            }
         }
         // `BaseFireBlock.onPlace`: огонь в пустой рамке портала зажигает его.
         // Через это проходит и `/setblock ... fire`, и обычная установка.

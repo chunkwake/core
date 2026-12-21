@@ -900,6 +900,149 @@ pub fn read_chat_message<'a>(r: &mut Reader<'a>) -> Result<&'a str> {
     r.string(256)
 }
 
+/// `ServerboundSetJigsawBlockPacket`: правки редактора блока-загадки.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetJigsawBlock {
+    pub pos: [i32; 3],
+    pub name: String,
+    pub target: String,
+    pub pool: String,
+    pub final_state: String,
+    /// `rollable` или `aligned`.
+    pub joint: String,
+    pub selection_priority: i32,
+    pub placement_priority: i32,
+}
+
+/// `ServerboundSetJigsawBlockPacket`. Поля — как в `JigsawBlockEntity`.
+pub fn read_set_jigsaw_block(r: &mut Reader) -> Result<SetJigsawBlock> {
+    let pos = unpack_block_pos(r.i64()?);
+    let name = r.string(32767)?.to_owned();
+    let target = r.string(32767)?.to_owned();
+    let pool = r.string(32767)?.to_owned();
+    let final_state = r.string(32767)?.to_owned();
+    let joint_text = r.string(32767)?;
+    // `JointType.CODEC.byName(..., ALIGNED)`: неизвестное значение — aligned.
+    let joint = if joint_text == "rollable" {
+        "rollable"
+    } else {
+        "aligned"
+    };
+    let selection_priority = r.var_int()?;
+    let placement_priority = r.var_int()?;
+    Ok(SetJigsawBlock {
+        pos,
+        name,
+        target,
+        pool,
+        final_state: final_state.to_owned(),
+        joint: joint.to_owned(),
+        selection_priority,
+        placement_priority,
+    })
+}
+
+/// `ServerboundSetStructureBlockPacket` (26.3: offset/size — сжатые байты).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetStructureBlock {
+    pub pos: [i32; 3],
+    /// `StructureBlockEntity.UpdateType`: 0 `UPDATE_DATA`, 1 `SAVE_AREA`,
+    /// 2 `LOAD_AREA`, 3 `SCAN_AREA`.
+    pub update_type: i32,
+    /// `StructureMode`: 0 `SAVE`, 1 `LOAD`, 2 `CORNER`, 3 `DATA`.
+    pub mode: i32,
+    pub name: String,
+    pub offset: [i32; 3],
+    pub size: [i32; 3],
+    /// `Mirror`: 0 `NONE`, 1 `LEFT_RIGHT`, 2 `FRONT_BACK`.
+    pub mirror: i32,
+    /// `Rotation`: 0 `NONE`, 1 `CLOCKWISE_90`, 2 `CLOCKWISE_180`,
+    /// 3 `COUNTERCLOCKWISE_90`.
+    pub rotation: i32,
+    pub metadata: String,
+    pub ignore_entities: bool,
+    pub strict: bool,
+    pub show_air: bool,
+    pub show_bounding_box: bool,
+    pub integrity: f32,
+    pub seed: i64,
+}
+
+/// `ServerboundSetStructureBlockPacket`.
+pub fn read_set_structure_block(r: &mut Reader) -> Result<SetStructureBlock> {
+    let pos = unpack_block_pos(r.i64()?);
+    let update_type = r.var_int()?;
+    if !(0..=3).contains(&update_type) {
+        return Err(crate::ProtocolError::InvalidValue(
+            "structure block update type",
+        ));
+    }
+    let mode = r.var_int()?;
+    if !(0..=3).contains(&mode) {
+        return Err(crate::ProtocolError::InvalidValue("structure mode"));
+    }
+    let name = r.string(32767)?.to_owned();
+    let offset = [
+        i32::from(r.u8()? as i8).clamp(-48, 48),
+        i32::from(r.u8()? as i8).clamp(-48, 48),
+        i32::from(r.u8()? as i8).clamp(-48, 48),
+    ];
+    let size = [
+        i32::from(r.u8()? as i8).clamp(0, 48),
+        i32::from(r.u8()? as i8).clamp(0, 48),
+        i32::from(r.u8()? as i8).clamp(0, 48),
+    ];
+    let mirror = r.var_int()?;
+    if !(0..=2).contains(&mirror) {
+        return Err(crate::ProtocolError::InvalidValue("structure mirror"));
+    }
+    // `Rotation.STREAM_CODEC`: `idMapper` с `OutOfBoundsStrategy.WRAP`.
+    let rotation = r.var_int()?.rem_euclid(4);
+    let metadata = r.string(128)?.to_owned();
+    let integrity = r.f32()?.clamp(0.0, 1.0);
+    let seed = r.var_long()?;
+    let flags = r.u8()?;
+    Ok(SetStructureBlock {
+        pos,
+        update_type,
+        mode,
+        name,
+        offset,
+        size,
+        mirror,
+        rotation,
+        metadata,
+        ignore_entities: flags & 1 != 0,
+        strict: flags & 8 != 0,
+        show_air: flags & 2 != 0,
+        show_bounding_box: flags & 4 != 0,
+        integrity,
+        seed,
+    })
+}
+
+/// `ServerboundSetTestBlockPacket`: правки редактора тестового блока.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetTestBlock {
+    pub pos: [i32; 3],
+    /// `TestBlockMode`: 0 `START`, 1 `LOG`, 2 `FAIL`, 3 `ACCEPT`.
+    pub mode: i32,
+    pub message: String,
+}
+
+/// `ServerboundSetTestBlockPacket`.
+pub fn read_set_test_block(r: &mut Reader) -> Result<SetTestBlock> {
+    let pos = unpack_block_pos(r.i64()?);
+    let raw_mode = r.var_int()?;
+    let mode = if (0..=3).contains(&raw_mode) {
+        raw_mode
+    } else {
+        0
+    };
+    let message = r.string(32767)?.to_owned();
+    Ok(SetTestBlock { pos, mode, message })
+}
+
 /// `ServerboundCookieResponsePacket`: идентификатор и необязательное значение
 /// (не длиннее 5120 байт, как `ClientboundStoreCookiePacket`).
 pub fn read_cookie_response(r: &mut Reader) -> Result<()> {
@@ -2729,5 +2872,82 @@ mod copper_golem_meta_tests {
         assert!(r.bool().unwrap());
         assert_eq!(r.uuid().unwrap(), uuid);
         assert!(r.remaining().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod block_editor_packet_tests {
+    use super::*;
+
+    #[test]
+    fn set_jigsaw_block_fields_and_joint_default() {
+        let mut w = Writer::new();
+        w.i64(pack_block_pos([10, 64, -5]))
+            .string("minecraft:building")
+            .string("minecraft:corner")
+            .string("minecraft:village/plains")
+            .string("minecraft:oak_planks")
+            .string("unknown")
+            .var_int(-3)
+            .var_int(7);
+        let mut r = Reader::new(&w.buf);
+        let u = read_set_jigsaw_block(&mut r).unwrap();
+        assert_eq!(u.pos, [10, 64, -5]);
+        assert_eq!(u.name, "minecraft:building");
+        assert_eq!(u.target, "minecraft:corner");
+        assert_eq!(u.pool, "minecraft:village/plains");
+        assert_eq!(u.final_state, "minecraft:oak_planks");
+        assert_eq!(u.joint, "aligned");
+        assert_eq!(u.selection_priority, -3);
+        assert_eq!(u.placement_priority, 7);
+    }
+
+    #[test]
+    fn set_structure_block_compressed_offset_size_and_flags() {
+        let mut w = Writer::new();
+        w.i64(pack_block_pos([1, 2, 3]))
+            .var_int(2)
+            .var_int(1)
+            .string("minecraft:probe")
+            .u8((-17i8) as u8)
+            .u8(60i8 as u8)
+            .u8((-60i8) as u8)
+            .u8(100u8)
+            .u8(4)
+            .u8(48)
+            .var_int(2)
+            .var_int(7)
+            .string("meta")
+            .f32(0.25)
+            .var_long(123456789)
+            .u8(1 | 8 | 4);
+        let mut r = Reader::new(&w.buf);
+        let u = read_set_structure_block(&mut r).unwrap();
+        assert_eq!(u.pos, [1, 2, 3]);
+        assert_eq!(u.update_type, 2);
+        assert_eq!(u.mode, 1);
+        assert_eq!(u.name, "minecraft:probe");
+        assert_eq!(u.offset, [-17, 48, -48]);
+        assert_eq!(u.size, [48, 4, 48]);
+        assert_eq!(u.mirror, 2);
+        assert_eq!(u.rotation, 3);
+        assert_eq!(u.metadata, "meta");
+        assert_eq!(u.integrity, 0.25);
+        assert_eq!(u.seed, 123456789);
+        assert!(u.ignore_entities);
+        assert!(u.strict);
+        assert!(!u.show_air);
+        assert!(u.show_bounding_box);
+    }
+
+    #[test]
+    fn set_test_block_reads_mode_and_message() {
+        let mut w = Writer::new();
+        w.i64(pack_block_pos([0, 70, 0])).var_int(3).string("ok");
+        let mut r = Reader::new(&w.buf);
+        let u = read_set_test_block(&mut r).unwrap();
+        assert_eq!(u.pos, [0, 70, 0]);
+        assert_eq!(u.mode, 3);
+        assert_eq!(u.message, "ok");
     }
 }
