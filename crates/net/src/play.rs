@@ -15231,6 +15231,11 @@ impl PlayPlan {
                     }
                 }
             }
+            // `ServerLevel.tickPrecipitation`: `handlePrecipitation` (котлы)
+            // вызывается только при дожде; замерзание воды выше идёт всегда.
+            if !rain {
+                continue;
+            }
             let precipitation = weather
                 .precipitation_at([sample.top[0], sample.top[1] - 1, sample.top[2]], sea_level);
             if precipitation == crate::weather::Precipitation::None {

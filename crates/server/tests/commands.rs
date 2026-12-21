@@ -506,6 +506,44 @@ fn weather_and_worldspawn() {
 }
 
 #[test]
+fn clear_weather_does_not_fill_cauldrons() {
+    let Some(plan) = world() else {
+        eprintln!("нет данных мира: тест котлов пропущен");
+        return;
+    };
+    run(&plan, "weather clear 6000");
+    assert!(run(&plan, "gamerule random_tick_speed 4096").contains("commands.gamerule.set"));
+    let y = plan.spawn_point()[1].floor() as i32;
+    let filled = run(&plan, &format!("fill 0 {y} 0 15 {y} 15 minecraft:cauldron"));
+    assert!(filled.contains("commands.fill.success"), "{filled}");
+    let loaded = run(&plan, "forceload add 0 0");
+    assert!(loaded.contains("commands.forceload.added"), "{loaded}");
+    for _ in 0..3 {
+        plan.tick_once();
+    }
+    for x in 0..16 {
+        for z in 0..16 {
+            assert_eq!(
+                plan.block_name_at([x, y, z]).as_deref(),
+                Some("minecraft:cauldron"),
+                "в ясную погоду котёл наполнился в {x},{z}"
+            );
+        }
+    }
+    // Контроль: под дождём те же котлы наполняются, то есть выборка
+    // действительно доходит до них.
+    run(&plan, "weather rain 6000");
+    for _ in 0..5 {
+        plan.tick_once();
+    }
+    let changed = (0..16)
+        .flat_map(|x| (0..16).map(move |z| [x, y, z]))
+        .filter(|&pos| plan.block_name_at(pos).as_deref() != Some("minecraft:cauldron"))
+        .count();
+    assert!(changed > 0, "под дождём котлы не наполнились");
+}
+
+#[test]
 fn execute_chains_context_and_runs() {
     let plan = world!();
     let y = plan.spawn_point()[1].floor() as i32;
