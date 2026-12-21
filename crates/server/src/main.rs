@@ -15,6 +15,7 @@ use std::path::Path;
 use tokio::net::TcpListener;
 
 fn main() {
+    chunkwake_server::tune_allocator();
     // Локальные переменные окружения (например, CHUNKWAKE_JAVA) из .env в текущем
     // каталоге или выше. Переменные, уже заданные в окружении, не перезаписываются.
     //

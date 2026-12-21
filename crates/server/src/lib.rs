@@ -41,3 +41,16 @@ static ALLOC: alloc_count::Counting = alloc_count::Counting;
 
 /// Версия Minecraft, под которую собран сервер (`version.json` ванильного jar).
 pub const MC_VERSION: &str = "26.3";
+
+/// Номера опций mimalloc v2/v3 (`mi_option_e`): освобождённые сегменты
+/// возвращаются ОС сразу, а не копятся в арене потока до следующей сборки.
+pub fn tune_allocator() {
+    const MI_OPTION_PURGE_DECOMMITS: i32 = 5;
+    const MI_OPTION_PURGE_DELAY: i32 = 15;
+    // SAFETY: функции настроек mimalloc безопасны до/после инициализации
+    // и принимают только числа; потокобезопасность обеспечивает библиотека.
+    unsafe {
+        libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DECOMMITS, 1);
+        libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, 0);
+    }
+}
