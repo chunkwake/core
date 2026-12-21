@@ -7,18 +7,28 @@
 use super::*;
 
 /// `ResourceLocation` хранилища: без namespace — `minecraft:`.
+///
+/// Namespace становится частью имени файла `command_storage_<ns>.dat`,
+/// поэтому в нём нет `/` и сегментов `.`/`..`: иначе `/data merge storage`
+/// с именем вроде `../../../escape` писал бы файл за пределами `data/`.
 pub(super) fn storage_id(raw: &str) -> Option<String> {
     let (namespace, path) = match raw.split_once(':') {
         Some((namespace, path)) => (namespace, path),
         None => ("minecraft", raw),
     };
-    let valid = |part: &str| {
+    let part_ok = |part: &str, slash: bool| {
         !part.is_empty()
             && part
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-./".contains(c))
+                .split('/')
+                .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.ends_with('.'))
+            && part.chars().all(|c| {
+                c.is_ascii_lowercase()
+                    || c.is_ascii_digit()
+                    || matches!(c, '_' | '-' | '.')
+                    || (slash && c == '/')
+            })
     };
-    (valid(namespace) && valid(path)).then(|| format!("{namespace}:{path}"))
+    (part_ok(namespace, false) && part_ok(path, true)).then(|| format!("{namespace}:{path}"))
 }
 
 fn storage_file(dir: &std::path::Path, namespace: &str) -> std::path::PathBuf {
@@ -140,6 +150,23 @@ mod tests {
         assert_eq!(storage_id("demo:"), None);
         assert_eq!(storage_id("Demo:test"), None);
         assert_eq!(storage_id("demo:тест"), None);
+        for bad in [
+            "../escape:test",
+            "../../escape:test",
+            "a/b:test",
+            "/abs:test",
+            "demo:../escape",
+            "demo:dir/../../escape",
+            "demo:.",
+            "demo:..",
+            "demo:a//b",
+            "demo:pack.",
+            "demo:a\\b",
+            "demo:test:extra",
+            ":test",
+        ] {
+            assert_eq!(storage_id(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
