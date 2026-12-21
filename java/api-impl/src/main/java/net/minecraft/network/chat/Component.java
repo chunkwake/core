@@ -3,7 +3,7 @@ package net.minecraft.network.chat;
 import net.minecraft.network.chat.contents.objects.ObjectInfo;
 
 /** NMS {@code Component} — интерфейс (как в 26.x). */
-public interface Component {
+public interface Component extends IChatBaseComponent {
     String getString();
 
     Style getStyle();

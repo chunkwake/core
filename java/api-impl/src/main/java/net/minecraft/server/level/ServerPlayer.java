@@ -17,6 +17,19 @@ public class ServerPlayer extends net.minecraft.world.entity.player.Player {
     public void sendSystemMessage(net.minecraft.network.chat.Component message, boolean overlay) {
     }
 
+    /**
+     * Устаревший вариант для старых плагинов: Simple Voice Chat ищет методы
+     * по очереди имён и сначала находит {@code IChatBaseComponent} (в 26.3 его
+     * уже нет) и ожидает {@code sendSystemMessage(IChatBaseComponent, boolean)}.
+     * {@code Component} наследует {@code IChatBaseComponent}, поэтому аргумент
+     * подходит к этой перегрузке.
+     */
+    public void sendSystemMessage(net.minecraft.network.chat.IChatBaseComponent message) {
+    }
+
+    public void sendSystemMessage(net.minecraft.network.chat.IChatBaseComponent message, boolean overlay) {
+    }
+
     public ServerGamePacketListenerImpl connection;
     /** CraftEngine {@code FieldGetter(name="chunkLoader")}. */
     public Object chunkLoader;

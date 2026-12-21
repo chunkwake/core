@@ -22,4 +22,15 @@ final class NmsServerShimTest {
         assertNotNull(craft.getServer());
         assertTrue(craft.getServer() instanceof DedicatedServer);
     }
+
+    @Test
+    void voicechatLegacyChatSignatureIsFound() throws Exception {
+        assertTrue(net.minecraft.network.chat.IChatBaseComponent.class
+                .isAssignableFrom(net.minecraft.network.chat.Component.class));
+        var method = net.minecraft.server.level.ServerPlayer.class.getDeclaredMethod(
+                "sendSystemMessage",
+                net.minecraft.network.chat.IChatBaseComponent.class, boolean.class);
+        method.invoke(new net.minecraft.server.level.ServerPlayer(),
+                net.minecraft.network.chat.Component.literal("probe"), false);
+    }
 }
