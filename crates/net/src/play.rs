@@ -13760,9 +13760,11 @@ impl PlayPlan {
         Some(state)
     }
 
-    /// Дождь достигает клетки только если над ней нет блоков.
+    /// Дождь достигает клетки только если над ней нет блоков и в биоме
+    /// именно дождь (`Level.isRainingAt`): в пустыне и снежном биоме огонь
+    /// от общей погоды не гаснет.
     fn fire_rained_on(&self, pos: [i32; 3]) -> bool {
-        if !self.vars.weather().rain {
+        if !self.vars.weather().rain || !self.raining_at(pos) {
             return false;
         }
         let top = self.min_y() + self.template().height() as i32;

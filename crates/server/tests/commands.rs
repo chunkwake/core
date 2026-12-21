@@ -506,6 +506,88 @@ fn weather_and_worldspawn() {
 }
 
 #[test]
+fn rain_extinguishes_fire_only_in_rain_biomes() {
+    let Some(plan) = world() else {
+        eprintln!("нет данных мира: тест дождя и огня пропущен");
+        return;
+    };
+    let uuid = chunkwake_net::Uuid::from_u128(12);
+    plan.present_player(uuid, "Ada");
+    let head = plan.player_state(uuid).expect("игрок");
+    let nums: Vec<f64> = head
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    let (x, y, z) = (nums[6] as i32, nums[7] as i32, nums[8] as i32);
+    let fy = y + 48;
+    let place_fire = |at: i32| {
+        let _ = run(
+            &plan,
+            &format!(
+                "fill {} {} {} {} {} {} minecraft:air",
+                at - 1,
+                fy - 1,
+                z - 1,
+                at + 1,
+                fy + 1,
+                z + 1
+            ),
+        );
+        assert!(
+            run(
+                &plan,
+                &format!("setblock {at} {} {z} minecraft:stone", fy - 1)
+            )
+            .contains("commands.setblock.success")
+        );
+        assert!(
+            run(&plan, &format!("setblock {at} {fy} {z} minecraft:fire"))
+                .contains("commands.setblock.success")
+        );
+    };
+    assert!(run(&plan, "weather rain 6000").contains("commands.weather"));
+
+    // Плаинс: дождь виден, огонь без топлива тушится дождём.
+    place_fire(x);
+    for _ in 0..50 {
+        plan.tick_once();
+    }
+    assert_eq!(
+        plan.block_name_at([x, fy, z]).as_deref(),
+        Some("minecraft:air"),
+        "огонь под дождём в plains должен погаснуть"
+    );
+
+    // Пустыня: осадков нет, тот же огонь не тушится общей погодой.
+    let desert = run(
+        &plan,
+        &format!(
+            "fillbiome {} {fy} {} {} {fy} {} minecraft:desert",
+            x + 2,
+            z,
+            x + 4,
+            z + 2
+        ),
+    );
+    assert!(
+        desert.contains("commands.fillbiome.success.count"),
+        "{desert}"
+    );
+    place_fire(x + 3);
+    for _ in 0..50 {
+        plan.tick_once();
+    }
+    assert_eq!(
+        plan.block_name_at([x + 3, fy, z]).as_deref(),
+        Some("minecraft:fire"),
+        "в пустыне огонь не должен тушиться дождём"
+    );
+}
+
+#[test]
 fn clear_weather_does_not_fill_cauldrons() {
     let Some(plan) = world() else {
         eprintln!("нет данных мира: тест котлов пропущен");
