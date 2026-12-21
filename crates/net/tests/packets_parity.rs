@@ -14,14 +14,7 @@ use std::collections::BTreeSet;
 /// дыры поведения (`entity_tag_query`).
 /// Матрица: `docs/feature-matrix.md`, строка «Пакеты клиента».
 const UNHANDLED: &[&str] = &[
-    "chat_ack",
-    "chat_session_update",
-    "client_tick_end",
-    "configuration_acknowledged",
-    "cookie_response",
-    "debug_subscription_request",
     "jigsaw_generate",
-    "pong",
     "set_jigsaw_block",
     "set_structure_block",
     "set_test_block",

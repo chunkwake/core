@@ -17,6 +17,8 @@ struct Ids {
     sb_finish: i32,
     sb_client_information: i32,
     sb_custom_payload: i32,
+    sb_pong: i32,
+    sb_cookie_response: i32,
     registry_data: i32,
 }
 
@@ -88,6 +90,8 @@ impl ConfigurationPlan {
                 sb_client_information: sb("client_information")?,
                 // Нет в урезанных таблицах тестов: -1 не совпадёт ни с одним ID.
                 sb_custom_payload: sb("custom_payload").unwrap_or(-1),
+                sb_pong: sb("pong").unwrap_or(-1),
+                sb_cookie_response: sb("cookie_response").unwrap_or(-1),
                 registry_data: registry_id,
             },
             pack,
@@ -232,6 +236,17 @@ impl ConfigurationPlan {
                 return Ok(Outcome::Finished(client, channels));
             } else if id == self.ids.sb_client_information {
                 client = cfg::read_client_information(&mut r)?;
+            } else if id == self.ids.sb_pong {
+                let _ = r.i32()?;
+            } else if id == self.ids.sb_cookie_response {
+                chunkwake_protocol::play::read_cookie_response(&mut r)?;
+                conn.send(&chunkwake_protocol::text::disconnect_json(
+                    self.ids.disconnect,
+                    r#"{"translate":"multiplayer.disconnect.unexpected_query_response"}"#,
+                ))
+                .await?;
+                conn.flush().await?;
+                return Ok(Outcome::Rejected);
             } else if id == self.ids.sb_custom_payload {
                 // Моды объявляют каналы ещё до входа в мир; плагины узнают о них
                 // после `PlayerJoinEvent`, как в Paper.

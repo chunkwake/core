@@ -126,6 +126,13 @@ struct Ids {
     sb_command_suggestion: i32,
     command_suggestions: i32,
     sb_keep_alive: i32,
+    sb_pong: i32,
+    sb_chat_ack: i32,
+    sb_chat_session_update: i32,
+    sb_client_tick_end: i32,
+    sb_configuration_acknowledged: i32,
+    sb_cookie_response: i32,
+    sb_debug_subscription_request: i32,
     sb_move_pos: i32,
     sb_move_pos_rot: i32,
     sb_move_rot: i32,
@@ -4764,6 +4771,13 @@ impl PlayPlan {
                 sb_command_suggestion: sb("command_suggestion")?,
                 command_suggestions: cb("command_suggestions")?,
                 sb_keep_alive: sb("keep_alive")?,
+                sb_pong: sb("pong")?,
+                sb_chat_ack: sb("chat_ack")?,
+                sb_chat_session_update: sb("chat_session_update")?,
+                sb_client_tick_end: sb("client_tick_end")?,
+                sb_configuration_acknowledged: sb("configuration_acknowledged")?,
+                sb_cookie_response: sb("cookie_response")?,
+                sb_debug_subscription_request: sb("debug_subscription_request")?,
                 sb_move_pos: sb("move_player_pos")?,
                 sb_move_pos_rot: sb("move_player_pos_rot")?,
                 sb_move_rot: sb("move_player_rot")?,
@@ -24943,6 +24957,56 @@ impl PlayPlan {
                             }
                         }
                         continue;
+                    }
+                    // `ServerCommonPacketListenerImpl.handlePong`: ответ на
+                    // `ping` сервера; сейчас сервер пингов не шлёт — читаем id.
+                    if id == ids.sb_pong {
+                        let _ = r.i32()?;
+                        continue;
+                    }
+                    if id == ids.sb_chat_ack {
+                        // `LastSeenMessagesValidator.applyOffset`: подписанного
+                        // чата нет, но смещение подтверждения разбираем.
+                        let _ = r.var_int()?;
+                        continue;
+                    }
+                    if id == ids.sb_chat_session_update {
+                        // Без валидатора ключей профиля (`Services`) ваниль
+                        // тоже игнорирует обновление сессии.
+                        continue;
+                    }
+                    if id == ids.sb_client_tick_end {
+                        // `handleClientTickEnd`: сброс known movement; наш тик
+                        // движение игрока не накапливает.
+                        continue;
+                    }
+                    if id == ids.sb_configuration_acknowledged {
+                        // Переход в configuration ядро не инициирует.
+                        continue;
+                    }
+                    if id == ids.sb_debug_subscription_request {
+                        // `RegistryFriendlyByteBuf`: набор из не более 32 id
+                        // подписок (`ByteBufCodecs.collection(..., 32)`).
+                        let count = r.var_int()?;
+                        if !(0..=32).contains(&count) {
+                            return Err(chunkwake_protocol::ProtocolError::BadLength(count).into());
+                        }
+                        for _ in 0..count {
+                            let _ = r.var_int()?;
+                        }
+                        continue;
+                    }
+                    if id == ids.sb_cookie_response {
+                        chunkwake_protocol::play::read_cookie_response(&mut r)?;
+                        // `handleCookieResponse`: запросов cookie сервер не
+                        // слал — как ваниль, рвём соединение.
+                        conn.send(&text::disconnect_json(
+                            ids.disconnect,
+                            r#"{"translate":"multiplayer.disconnect.unexpected_query_response"}"#,
+                        ))
+                        .await?;
+                        conn.flush().await?;
+                        return Ok(());
                     }
                     if id == ids.sb_keep_alive && pending.is_some_and(|(p, _)| p == r.i64().unwrap_or(0)) {
                         // RTT — основа показателя пинга в `/top`.

@@ -900,6 +900,20 @@ pub fn read_chat_message<'a>(r: &mut Reader<'a>) -> Result<&'a str> {
     r.string(256)
 }
 
+/// `ServerboundCookieResponsePacket`: идентификатор и необязательное значение
+/// (не длиннее 5120 байт, как `ClientboundStoreCookiePacket`).
+pub fn read_cookie_response(r: &mut Reader) -> Result<()> {
+    let _key = r.string(32767)?;
+    if r.bool()? {
+        let len = r.var_int()?;
+        if !(0..=5120).contains(&len) {
+            return Err(crate::ProtocolError::BadLength(len));
+        }
+        r.bytes(len as usize)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod chat_tests {
     use super::*;
