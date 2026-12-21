@@ -34,7 +34,9 @@ fn template(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let Some(id_token) = input.word() else {
         return usage("/place template <template> [pos] [rotation] [mirror] [integrity] [seed]");
     };
-    let name = args::resource_name(id_token);
+    let Some(name) = args::safe_resource(id_token) else {
+        return red(format!("invalid resource location \"{id_token}\""));
+    };
     let origin = match read_pos(ctx, call, &mut input) {
         Ok(pos) => pos,
         Err(outcome) => return outcome,
@@ -121,7 +123,9 @@ fn feature(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let Some(id_token) = input.word() else {
         return usage("/place feature <feature> [pos]");
     };
-    let name = args::resource_name(id_token);
+    let Some(name) = args::safe_resource(id_token) else {
+        return red(format!("invalid resource location \"{id_token}\""));
+    };
     let origin = match read_pos(ctx, call, &mut input) {
         Ok(pos) => pos,
         Err(outcome) => return outcome,
@@ -186,8 +190,12 @@ fn jigsaw(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     if input.word().is_some() {
         return usage("/place jigsaw <pool> <target> <max_depth> [position]");
     }
-    let pool = args::resource_name(pool_token);
-    let target = args::resource_name(target_token);
+    let Some(pool) = args::safe_resource(pool_token) else {
+        return red(format!("invalid resource location \"{pool_token}\""));
+    };
+    let Some(target) = args::safe_resource(target_token) else {
+        return red(format!("invalid resource location \"{target_token}\""));
+    };
     let data = &ctx.plan.survival.data_dir;
     if !data_file(data, "worldgen/template_pool", &pool, "json").is_file() {
         return not_found(&pool, "minecraft:worldgen/template_pool");
@@ -227,7 +235,9 @@ fn structure(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let Some(id_token) = input.word() else {
         return usage("/place structure <structure> [pos]");
     };
-    let name = args::resource_name(id_token);
+    let Some(name) = args::safe_resource(id_token) else {
+        return red(format!("invalid resource location \"{id_token}\""));
+    };
     let origin = match read_pos(ctx, call, &mut input) {
         Ok(pos) => pos,
         Err(outcome) => return outcome,
