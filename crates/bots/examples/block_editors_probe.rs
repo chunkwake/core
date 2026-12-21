@@ -22,9 +22,11 @@ struct Probe {
     sb_jigsaw_generate: i32,
     sb_set_structure_block: i32,
     sb_set_test_block: i32,
+    sb_test_instance_action: i32,
     block_update: i32,
     section_blocks_update: i32,
     be_data: i32,
+    test_status: i32,
     system_chat: i32,
     player_chat: i32,
     sequence: i32,
@@ -155,6 +157,44 @@ impl Probe {
             .u8(1 | 4);
         w
     }
+
+    fn test_instance_packet(
+        &self,
+        pos: [i32; 3],
+        action: i32,
+        test: Option<&str>,
+        size: [i32; 3],
+        rotation: i32,
+        ignore_entities: bool,
+        status: i32,
+    ) -> Writer {
+        let mut w = self.packet(self.sb_test_instance_action);
+        w.i64(pack_block_pos(pos)).var_int(action);
+        match test {
+            Some(id) => w.bool(true).string(id),
+            None => w.bool(false),
+        };
+        w.var_int(size[0])
+            .var_int(size[1])
+            .var_int(size[2])
+            .var_int(rotation)
+            .bool(ignore_entities)
+            .var_int(status)
+            .bool(false);
+        w
+    }
+
+    fn parse_status(body: &[u8]) -> Option<(serde_json::Value, Option<[i32; 3]>)> {
+        let mut r = Reader::new(body);
+        let component = chunkwake_protocol::text::read_component(&mut r).ok()?;
+        let has_size = r.bool().ok()?;
+        let size = if has_size {
+            Some([r.var_int().ok()?, r.var_int().ok()?, r.var_int().ok()?])
+        } else {
+            None
+        };
+        Some((component, size))
+    }
 }
 
 #[tokio::main]
@@ -173,6 +213,7 @@ async fn main() {
     let player_chat = cb("player_chat");
     let block_update = cb("block_update");
     let section_blocks_update = cb("section_blocks_update");
+    let test_status = cb("test_instance_block_status");
 
     let mut c = Client::connect(&a[1], "Ada", ids, 777, "26.3")
         .await
@@ -183,6 +224,7 @@ async fn main() {
         player_chat,
         block_update,
         section_blocks_update,
+        test_status,
     ];
     loop {
         if let Event::Position(_) = c.next_event().await.unwrap() {
@@ -197,11 +239,13 @@ async fn main() {
         sb_jigsaw_generate: sb("jigsaw_generate"),
         sb_set_structure_block: sb("set_structure_block"),
         sb_set_test_block: sb("set_test_block"),
-        be_data,
-        system_chat,
-        player_chat,
+        sb_test_instance_action: sb("test_instance_block_action"),
         block_update,
         section_blocks_update,
+        be_data,
+        test_status,
+        system_chat,
+        player_chat,
         sequence: 0,
     };
     p.pump(300).await;
@@ -384,8 +428,169 @@ async fn main() {
         bad += 1;
     }
 
+    // --- блок тестовых экземпляров ---
+    let ti_pos = [14, 70, 8];
+    p.cmd("setblock 14 70 8 minecraft:test_instance_block")
+        .await;
+    let check_status =
+        |packets: &[(i32, Vec<u8>)], id: i32| -> Option<(String, Option<[i32; 3]>)> {
+            packets.iter().find_map(|(pid, body)| {
+                (*pid == id)
+                    .then(|| Probe::parse_status(body))
+                    .flatten()
+                    .map(|(c, s)| (c.to_string(), s))
+            })
+        };
+    p.c.captured_by.clear();
+    let w = p.test_instance_packet(
+        ti_pos,
+        1,
+        Some("minecraft:always_pass"),
+        [1, 1, 1],
+        0,
+        false,
+        0,
+    );
+    p.send(&w).await;
+    let packets = p.pump(500).await;
+    let query = check_status(&packets, p.test_status).is_some_and(|(text, _)| {
+        text.contains("test_instance.description.type")
+            && text.contains("test_instance.type.function")
+            && text.contains("minecraft:always_pass")
+    });
+    p.c.captured_by.clear();
+    let w = p.test_instance_packet(
+        ti_pos,
+        1,
+        Some("minecraft:no_such_test"),
+        [1, 1, 1],
+        0,
+        false,
+        0,
+    );
+    p.send(&w).await;
+    let packets = p.pump(400).await;
+    let query_missing = check_status(&packets, p.test_status)
+        .is_some_and(|(text, _)| text.contains("test_instance.description.no_test"));
+    p.c.captured_by.clear();
+    let w = p.test_instance_packet(
+        ti_pos,
+        0,
+        Some("minecraft:always_pass"),
+        [1, 1, 1],
+        0,
+        false,
+        0,
+    );
+    p.send(&w).await;
+    let packets = p.pump(400).await;
+    let init = check_status(&packets, p.test_status).is_some_and(|(text, size)| {
+        size.is_none()
+            && text.contains("test_instance.description.type")
+            && text.contains("test_instance.type.function")
+    });
+    p.c.captured_by.clear();
+    let w = p.test_instance_packet(
+        ti_pos,
+        2,
+        Some("minecraft:always_pass"),
+        [2, 3, 4],
+        1,
+        true,
+        0,
+    );
+    p.send(&w).await;
+    let packets = p.pump(500).await;
+    let set = Probe::be_for(&packets, p.be_data, ti_pos).is_some_and(|nbt| {
+        contains(&nbt, b"minecraft:always_pass") && contains(&nbt, b"ignore_entities")
+    });
+    let opened = p.use_block(ti_pos).await;
+    let open = Probe::be_for(&opened, p.be_data, ti_pos)
+        .is_some_and(|nbt| contains(&nbt, b"minecraft:always_pass"));
+    p.c.captured_by.clear();
+    let w = p.test_instance_packet(
+        ti_pos,
+        3,
+        Some("minecraft:always_pass"),
+        [2, 3, 4],
+        1,
+        true,
+        0,
+    );
+    p.send(&w).await;
+    let packets = p.pump(700).await;
+    let reset = p.transcript(&packets, "test_instance_block.reset_success");
+    p.c.captured_by.clear();
+    let w = p.test_instance_packet(
+        ti_pos,
+        6,
+        Some("minecraft:always_pass"),
+        [2, 3, 4],
+        1,
+        true,
+        0,
+    );
+    p.send(&w).await;
+    let packets = p.pump(800).await;
+    let run = p.transcript(&packets, "test_instance_block.starting");
+    p.c.captured_by.clear();
+    let w = p.test_instance_packet(
+        ti_pos,
+        6,
+        Some("minecraft:no_such_test"),
+        [2, 3, 4],
+        1,
+        false,
+        0,
+    );
+    p.send(&w).await;
+    let packets = p.pump(400).await;
+    let run_missing = p.transcript(&packets, "test_instance_block.error.no_test");
+    p.c.captured_by.clear();
+    let w = p.test_instance_packet(
+        ti_pos,
+        4,
+        Some("minecraft:always_pass"),
+        [2, 3, 4],
+        1,
+        false,
+        0,
+    );
+    p.send(&w).await;
+    let packets = p.pump(600).await;
+    let saved = !p.transcript(&packets, "test_instance_block.error.unable_to_save");
+    p.c.captured_by.clear();
+    let w = p.test_instance_packet(
+        ti_pos,
+        5,
+        Some("minecraft:always_pass"),
+        [2, 3, 4],
+        1,
+        false,
+        0,
+    );
+    p.send(&w).await;
+    let packets = p.pump(600).await;
+    let exported = p.transcript(&packets, "Test structure exporting is disabled");
+    if !(query
+        && query_missing
+        && init
+        && set
+        && open
+        && reset
+        && run
+        && run_missing
+        && saved
+        && exported)
+    {
+        eprintln!(
+            "test_instance query={query} missing={query_missing} init={init} set={set} open={open} reset={reset} run={run} run_missing={run_missing} saved={saved} export={exported}"
+        );
+        bad += 1;
+    }
+
     println!(
-        "BLOCK_EDITORS_PROBE jigsaw={jig_ok}/{jig_open} test={test_ok}/{test_mode}/{test_open} structure={st_fields}/{saved}/{loaded}/{restored}/{prepare}/{missing}/{st_open} scan={scanned} gen={generated_ok} bad={bad}"
+        "BLOCK_EDITORS_PROBE jigsaw={jig_ok}/{jig_open} test={test_ok}/{test_mode}/{test_open} structure={st_fields}/{saved}/{loaded}/{restored}/{prepare}/{missing}/{st_open} scan={scanned} gen={generated_ok} instance={query}/{query_missing}/{init}/{set}/{open}/{reset}/{run}/{run_missing}/{saved}/{exported} bad={bad}"
     );
     if bad > 0 {
         std::process::exit(1);

@@ -1038,6 +1038,94 @@ pub fn read_jigsaw_generate(r: &mut Reader) -> Result<JigsawGenerate> {
     })
 }
 
+/// `TestInstanceBlockEntity.Data` из пакета действия блока тестов.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestInstanceData {
+    /// Идентификатор `test_instance` из реестра (`None` — тест не выбран).
+    pub test: Option<String>,
+    pub size: [i32; 3],
+    /// `Rotation`: 0 `NONE`, 1 `CLOCKWISE_90`, 2 `CLOCKWISE_180`,
+    /// 3 `COUNTERCLOCKWISE_90`.
+    pub rotation: i32,
+    pub ignore_entities: bool,
+    /// `Status`: 0 `CLEARED`, 1 `RUNNING`, 2 `FINISHED`.
+    pub status: i32,
+    pub error_message: Option<serde_json::Value>,
+}
+
+/// `ServerboundTestInstanceBlockActionPacket`: действие с блоком тестов.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestInstanceBlockAction {
+    pub pos: [i32; 3],
+    /// `Action`: 0 `INIT`, 1 `QUERY`, 2 `SET`, 3 `RESET`, 4 `SAVE`,
+    /// 5 `EXPORT`, 6 `RUN`.
+    pub action: i32,
+    pub data: TestInstanceData,
+}
+
+/// `ServerboundTestInstanceBlockActionPacket`.
+pub fn read_test_instance_block_action(r: &mut Reader) -> Result<TestInstanceBlockAction> {
+    let pos = unpack_block_pos(r.i64()?);
+    let raw_action = r.var_int()?;
+    let action = if (0..=6).contains(&raw_action) {
+        raw_action
+    } else {
+        0
+    };
+    let test = if r.bool()? {
+        Some(r.string(32767)?.to_owned())
+    } else {
+        None
+    };
+    let size = [r.var_int()?, r.var_int()?, r.var_int()?];
+    let rotation = r.var_int()?.rem_euclid(4);
+    let ignore_entities = r.bool()?;
+    let raw_status = r.var_int()?;
+    let status = if (0..=2).contains(&raw_status) {
+        raw_status
+    } else {
+        0
+    };
+    let error_message = if r.bool()? {
+        Some(crate::text::read_component(r)?)
+    } else {
+        None
+    };
+    Ok(TestInstanceBlockAction {
+        pos,
+        action,
+        data: TestInstanceData {
+            test,
+            size,
+            rotation,
+            ignore_entities,
+            status,
+            error_message,
+        },
+    })
+}
+
+/// `ClientboundTestInstanceBlockStatus`: описание теста и (для QUERY) размер
+/// шаблона.
+pub fn test_instance_block_status(
+    id: i32,
+    status: &serde_json::Value,
+    size: Option<[i32; 3]>,
+) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id);
+    crate::text::write_component(&mut w, status);
+    match size {
+        Some([x, y, z]) => {
+            w.bool(true).var_int(x).var_int(y).var_int(z);
+        }
+        None => {
+            w.bool(false);
+        }
+    }
+    w.buf
+}
+
 /// `ServerboundSetTestBlockPacket`: правки редактора тестового блока.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetTestBlock {
@@ -2966,6 +3054,61 @@ mod block_editor_packet_tests {
         assert_eq!(u.pos, [4, 80, -2]);
         assert_eq!(u.levels, 7);
         assert!(u.keep_jigsaws);
+    }
+
+    #[test]
+    fn test_instance_block_action_roundtrip_fields() {
+        let mut w = Writer::new();
+        w.i64(pack_block_pos([2, 70, -4]))
+            .var_int(2)
+            .bool(true)
+            .string("minecraft:always_pass")
+            .var_int(3)
+            .var_int(4)
+            .var_int(5)
+            .var_int(1)
+            .bool(true)
+            .var_int(2)
+            .bool(true);
+        crate::text::write_component(
+            &mut w,
+            &serde_json::json!({"translate": "test.instance", "color": "red"}),
+        );
+        let mut r = Reader::new(&w.buf);
+        let u = read_test_instance_block_action(&mut r).unwrap();
+        assert_eq!(u.pos, [2, 70, -4]);
+        assert_eq!(u.action, 2);
+        assert_eq!(u.data.test.as_deref(), Some("minecraft:always_pass"));
+        assert_eq!(u.data.size, [3, 4, 5]);
+        assert_eq!(u.data.rotation, 1);
+        assert!(u.data.ignore_entities);
+        assert_eq!(u.data.status, 2);
+        assert!(
+            u.data
+                .error_message
+                .unwrap()
+                .get("translate")
+                .and_then(|v| v.as_str())
+                == Some("test.instance")
+        );
+    }
+
+    #[test]
+    fn test_instance_status_packet_encodes_component_and_size() {
+        let status = serde_json::json!({"translate": "test_instance.description.no_test"});
+        let bytes = test_instance_block_status(42, &status, Some([1, 2, 3]));
+        let mut r = Reader::new(&bytes);
+        assert_eq!(r.var_int().unwrap(), 42);
+        assert_eq!(crate::text::read_component(&mut r).unwrap(), status);
+        assert!(r.bool().unwrap());
+        assert_eq!(r.var_int().unwrap(), 1);
+        assert_eq!(r.var_int().unwrap(), 2);
+        assert_eq!(r.var_int().unwrap(), 3);
+        let bytes = test_instance_block_status(42, &status, None);
+        let mut r = Reader::new(&bytes);
+        assert_eq!(r.var_int().unwrap(), 42);
+        let _ = crate::text::read_component(&mut r).unwrap();
+        assert!(!r.bool().unwrap());
     }
 
     #[test]

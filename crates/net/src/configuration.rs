@@ -270,7 +270,7 @@ impl ConfigurationPlan {
 /// (кодеки на клиенте читают любой числовой тег), флаги — `Byte`.
 /// Список из разных типов — список compound-ов с ключом `""`, как
 /// разнотипные списки NBT с 1.21.5.
-fn json_to_nbt(v: &serde_json::Value) -> chunkwake_world::nbt::Tag {
+pub(crate) fn json_to_nbt(v: &serde_json::Value) -> chunkwake_world::nbt::Tag {
     use chunkwake_world::nbt::Tag;
     use serde_json::Value;
     match v {

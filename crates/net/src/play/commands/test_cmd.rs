@@ -618,7 +618,7 @@ fn block_markers(plan: &PlayPlan, origin: [i32; 3]) -> Step {
 
 impl PlayPlan {
     /// Площадка без `accept`/`fail` доживёт до тика мира.
-    fn enqueue_game_test(&self, origin: [i32; 3], max_ticks: i32, setup_ticks: i32) {
+    pub(crate) fn enqueue_game_test(&self, origin: [i32; 3], max_ticks: i32, setup_ticks: i32) {
         self.sim().game_test_report.lock().unwrap().take();
         self.sim()
             .game_tests
@@ -859,13 +859,8 @@ fn markers(plan: &PlayPlan) -> Vec<Marker> {
             if be.id != MARKER {
                 continue;
             }
-            let test = be
-                .nbt
-                .get("test")
-                .and_then(Tag::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let size = size_of(&be.nbt).unwrap_or([1, 1, 1]);
+            let test = PlayPlan::test_instance_test_id(&be.nbt);
+            let size = PlayPlan::test_instance_size(&be.nbt).unwrap_or([1, 1, 1]);
             out.push(Marker {
                 pos: *pos,
                 test,
@@ -874,15 +869,6 @@ fn markers(plan: &PlayPlan) -> Vec<Marker> {
         }
     }
     out
-}
-
-fn size_of(nbt: &Compound) -> Option<[i32; 3]> {
-    let list = nbt.get("size")?.as_list()?;
-    if list.len() < 3 {
-        return None;
-    }
-    let n = |tag: &Tag| tag.as_i64().map(|v| v as i32);
-    Some([n(&list[0])?, n(&list[1])?, n(&list[2])?])
 }
 
 fn marker_failed(plan: &PlayPlan, pos: [i32; 3]) -> bool {

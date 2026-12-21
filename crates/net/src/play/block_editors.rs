@@ -9,6 +9,7 @@
 
 use super::commands::place_cmd::{self, BufLevel};
 use super::*;
+use chunkwake_protocol::play::TestInstanceData;
 use chunkwake_world::nbt::{Compound, Tag};
 use chunkwake_worldgen::templates;
 use serde_json::json;
@@ -19,9 +20,14 @@ pub(super) const STRUCTURE_BLOCK: &str = "minecraft:structure_block";
 const STRUCTURE_ENTITY: &str = "minecraft:structure_block";
 pub(super) const TEST_BLOCK: &str = "minecraft:test_block";
 const TEST_ENTITY: &str = "minecraft:test_block";
+pub(super) const TEST_INSTANCE_BLOCK: &str = "minecraft:test_instance_block";
+const TEST_INSTANCE_ENTITY: &str = "minecraft:test_instance_block";
 
 pub(super) fn is_editor_block(name: &str) -> bool {
-    matches!(name, JIGSAW_BLOCK | STRUCTURE_BLOCK | TEST_BLOCK)
+    matches!(
+        name,
+        JIGSAW_BLOCK | STRUCTURE_BLOCK | TEST_BLOCK | TEST_INSTANCE_BLOCK
+    )
 }
 
 const EMPTY_ID: &str = "minecraft:empty";
@@ -370,6 +376,19 @@ pub(super) fn default_entity_for_state(plan: &PlayPlan, state: u32) -> Option<Bl
                 nbt,
             })
         }
+        TEST_INSTANCE_BLOCK => {
+            let mut body = Compound::new();
+            body.insert("size".into(), Tag::IntArray(vec![0, 0, 0]));
+            body.insert("rotation".into(), Tag::String("none".into()));
+            body.insert("ignore_entities".into(), Tag::Byte(0));
+            body.insert("status".into(), Tag::String("cleared".into()));
+            let mut nbt = Compound::new();
+            nbt.insert("data".into(), Tag::Compound(body));
+            Some(BlockEntity {
+                id: TEST_INSTANCE_ENTITY.into(),
+                nbt,
+            })
+        }
         _ => None,
     }
 }
@@ -438,6 +457,7 @@ impl PlayPlan {
             JIGSAW_BLOCK => (JIGSAW_ENTITY, self.jigsaw_entity(pos, state)),
             STRUCTURE_BLOCK => (STRUCTURE_ENTITY, self.structure_entity(pos, state)),
             TEST_BLOCK => (TEST_ENTITY, self.test_block_entity(pos, state)),
+            TEST_INSTANCE_BLOCK => (TEST_INSTANCE_ENTITY, self.test_instance_entity(pos, state)),
             _ => return None,
         };
         let kind = *chunkwake_world::BLOCK_ENTITY_TYPES.get()?.get(entity)?;
@@ -533,7 +553,668 @@ impl PlayPlan {
         }
     }
 
-    /// `ServerGamePacketListenerImpl.handleSetTestBlock`.
+    /// `TestInstanceBlockEntity` хранит данные в `data` (`TestInstanceBlockEntity`
+    /// 26.3), старые маркеры `/test` — в корне NBT.
+    fn test_instance_parts(nbt: &Compound) -> (&Compound, bool) {
+        match nbt.get("data").and_then(Tag::as_compound) {
+            Some(data) => (data, true),
+            None => (nbt, false),
+        }
+    }
+
+    pub(crate) fn test_instance_test_id(nbt: &Compound) -> String {
+        Self::test_instance_parts(nbt)
+            .0
+            .get("test")
+            .and_then(Tag::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    pub(crate) fn test_instance_size(nbt: &Compound) -> Option<[i32; 3]> {
+        let v = Self::test_instance_parts(nbt).0.get("size")?.clone();
+        if let Some(values) = v.as_int_array()
+            && values.len() >= 3
+        {
+            return Some([values[0], values[1], values[2]]);
+        }
+        let list = v.as_list()?;
+        if list.len() < 3 {
+            return None;
+        }
+        Some([
+            list[0].as_i64()? as i32,
+            list[1].as_i64()? as i32,
+            list[2].as_i64()? as i32,
+        ])
+    }
+
+    fn save_test_instance_data(
+        &self,
+        pos: [i32; 3],
+        mut nbt: Compound,
+        data: &TestInstanceData,
+    ) -> Compound {
+        let mut body = Compound::new();
+        if let Some(test) = &data.test {
+            body.insert("test".into(), Tag::String(test.clone()));
+        }
+        body.insert("size".into(), Tag::IntArray(data.size.to_vec()));
+        let rotation = ROTATIONS
+            .get(data.rotation.rem_euclid(4) as usize)
+            .copied()
+            .unwrap_or("none");
+        body.insert("rotation".into(), Tag::String(rotation.to_owned()));
+        body.insert(
+            "ignore_entities".into(),
+            Tag::Byte(i8::from(data.ignore_entities)),
+        );
+        let status = TEST_INSTANCE_STATUSES
+            .get(data.status.clamp(0, 2) as usize)
+            .copied()
+            .unwrap_or("cleared");
+        body.insert("status".into(), Tag::String(status.to_owned()));
+        if let Some(tag) = &data.error_message {
+            body.insert(
+                "error_message".into(),
+                crate::configuration::json_to_nbt(tag),
+            );
+        }
+        // Старые поля маркера `/test` больше не нужны, но пользовательские
+        // ключи (например `failed`) сохраняем.
+        nbt.remove("test");
+        nbt.remove("size");
+        nbt.insert("data".into(), Tag::Compound(body));
+        let _ = pos;
+        nbt
+    }
+
+    fn test_instance_def(&self, id: &str) -> Option<TestInstanceDef> {
+        let (ns, path) = id.split_once(':')?;
+        let file = format!("{path}.json");
+        let mut roots = Vec::new();
+        if let Some(dir) = &self.world_dir {
+            let merged = dir.join(".chunkwake-datapack-data");
+            if merged.is_dir() {
+                roots.push(merged);
+            }
+        }
+        roots.push(self.survival.data_dir.clone());
+        for root in roots {
+            let file = root.join("data").join(ns).join("test_instance").join(&file);
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            return Some(TestInstanceDef::from_json(&v));
+        }
+        None
+    }
+
+    fn describe_test_instance(&self, id: &str, def: &TestInstanceDef) -> serde_json::Value {
+        let blue = |value: serde_json::Value| {
+            let mut v = value;
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("color".into(), serde_json::json!("blue"));
+            }
+            v
+        };
+        let row = |key: &str, value: serde_json::Value| {
+            json!({
+                "translate": key,
+                "with": [value],
+                "extra": [{"text": "\n"}],
+            })
+        };
+        let type_row = row(
+            "test_instance.description.type",
+            blue(json!({"translate": format!("test_instance.type.{}", def.kind)})),
+        );
+        let mut rows = vec![type_row];
+        if def.kind == "function"
+            && let Some(function) = &def.function
+        {
+            rows.push(row(
+                "test_instance.description.function",
+                blue(json!({"text": function})),
+            ));
+        }
+        rows.push(row(
+            "test_instance.description.structure",
+            blue(json!({"text": def.structure})),
+        ));
+        rows.push(row(
+            "test_instance.description.batch",
+            blue(json!({"text": def.environment})),
+        ));
+        rows.push(row(
+            "test_instance.description.dimension",
+            blue(json!({"text": def.dimension})),
+        ));
+        let mut head = rows.remove(0);
+        if let Some(obj) = head.as_object_mut() {
+            obj.insert(
+                "extra".into(),
+                serde_json::json!([
+                    {"text": "\n"},
+                    *rows.into_iter().collect::<Vec<_>>().as_slice()
+                ]),
+            );
+        }
+        let _ = id;
+        head
+    }
+
+    fn send_test_instance_message(
+        &self,
+        uuid: Uuid,
+        key: &str,
+        args: &[serde_json::Value],
+        color: Option<&str>,
+    ) {
+        let mut value = json!({"translate": key});
+        if !args.is_empty() {
+            value["with"] = serde_json::Value::Array(args.to_vec());
+        }
+        if let Some(color) = color {
+            value["color"] = json!(color);
+        }
+        self.send_to(
+            uuid,
+            text::system_chat_json(self.ids.system_chat, &value.to_string(), false),
+        );
+    }
+
+    fn clear_test_instance_space(&self, origin: [i32; 3], size: [i32; 3], padding: i32) {
+        let air = self
+            .survival
+            .placement
+            .default_state("minecraft:air")
+            .unwrap_or(0);
+        let lo = [
+            origin[0] - padding,
+            origin[1] - padding,
+            origin[2] - padding,
+        ];
+        let hi = [
+            origin[0] + size[0] - 1 + padding,
+            origin[1] + size[1] - 1 + padding,
+            origin[2] + size[2] - 1 + padding,
+        ];
+        for y in lo[1]..=hi[1] {
+            for x in lo[0]..=hi[0] {
+                for z in lo[2]..=hi[2] {
+                    let pos = [x, y, z];
+                    if self.block(pos).is_some_and(|s| s != air) {
+                        self.place_block(pos, air);
+                    }
+                }
+            }
+        }
+    }
+
+    fn place_test_instance_structure(
+        &self,
+        pos: [i32; 3],
+        data: &TestInstanceData,
+        def: &TestInstanceDef,
+    ) -> bool {
+        if data.test.is_none() {
+            return false;
+        }
+        let Some(file) = self.structure_file(&def.structure) else {
+            return false;
+        };
+        let metadata = self.test_instance_metadata(pos, data, def);
+        self.clear_test_instance_space(metadata.structure_pos, metadata.size, def.padding);
+        let palette = place_cmd::palette_for(self);
+        let mut level = BufLevel::new(self);
+        let rotation = parse_template_rotation(metadata.rotation);
+        let placed = templates::place_template_file(
+            &file,
+            &def.structure,
+            &palette,
+            &mut level,
+            metadata.start_corner,
+            rotation,
+            templates::Mirror::None,
+            1.0,
+            0,
+            false,
+        );
+        if placed.is_ok() {
+            level.commit();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn test_instance_size_from_file(file: &std::path::Path) -> Option<[i32; 3]> {
+        templates::template_file_info(file)
+            .ok()
+            .map(|(size, _)| size)
+    }
+
+    fn test_instance_metadata(
+        &self,
+        pos: [i32; 3],
+        data: &TestInstanceData,
+        def: &TestInstanceDef,
+    ) -> TestInstanceMeta {
+        let padding = def.padding;
+        let structure_pos = [pos[0] + padding, pos[1] + padding + 1, pos[2] + padding + 1];
+        let rot_idx = (data.rotation.rem_euclid(4) + def.rotation.rem_euclid(4)).rem_euclid(4);
+        let rotation = ROTATIONS.get(rot_idx as usize).copied().unwrap_or("none");
+        let size = data.size;
+        let start_corner = match rot_idx {
+            1 => [
+                structure_pos[0] + size[2] - 1,
+                structure_pos[1],
+                structure_pos[2],
+            ],
+            2 => [
+                structure_pos[0] + size[0] - 1,
+                structure_pos[1],
+                structure_pos[2] + size[2] - 1,
+            ],
+            3 => [
+                structure_pos[0],
+                structure_pos[1],
+                structure_pos[2] + size[0] - 1,
+            ],
+            _ => structure_pos,
+        };
+        TestInstanceMeta {
+            structure_pos,
+            start_corner,
+            size,
+            rotation,
+        }
+    }
+
+    fn test_instance_structure_origin(&self, pos: [i32; 3], def: &TestInstanceDef) -> [i32; 3] {
+        let padding = def.padding;
+        [pos[0] + padding, pos[1] + padding + 1, pos[2] + padding + 1]
+    }
+
+    fn save_test_instance_structure(
+        &self,
+        pos: [i32; 3],
+        data: &TestInstanceData,
+        def: Option<&TestInstanceDef>,
+    ) -> Option<String> {
+        let id = def
+            .map(|d| d.structure.clone())
+            .or_else(|| data.test.clone())?;
+        let (ns, path) = id.split_once(':')?;
+        let dir = self.world_dir.as_ref()?;
+        let origin = match def {
+            Some(def) => self.test_instance_structure_origin(pos, def),
+            None => [pos[0], pos[1] + 1, pos[2] + 1],
+        };
+        let [sx, sy, sz] = data.size;
+        if sx < 1 || sy < 1 || sz < 1 {
+            return None;
+        }
+        let air = self.survival.placement.default_state("minecraft:air");
+        let void = self
+            .survival
+            .placement
+            .default_state("minecraft:structure_void");
+        let mut blocks = Vec::new();
+        for dy in 0..sy {
+            for dx in 0..sx {
+                for dz in 0..sz {
+                    let at = [origin[0] + dx, origin[1] + dy, origin[2] + dz];
+                    let Some(state) = self.block(at) else {
+                        continue;
+                    };
+                    if Some(state) == air || Some(state) == void {
+                        continue;
+                    }
+                    let name = self.state_name(state).to_owned();
+                    if templates::template_skips(&name) {
+                        continue;
+                    }
+                    let props: Vec<(String, String)> = self
+                        .survival
+                        .placement
+                        .props(state)
+                        .iter()
+                        .cloned()
+                        .collect();
+                    let be = self.block_entity(at).map(|mut be| {
+                        if !be.nbt.contains_key("id") {
+                            be.nbt.insert("id".into(), Tag::String(be.id.clone()));
+                        }
+                        be.nbt
+                    });
+                    blocks.push(([dx, dy, dz], name, props, be));
+                }
+            }
+        }
+        let file = dir
+            .join("generated")
+            .join(ns)
+            .join("structure")
+            .join(format!("{path}.nbt"));
+        match templates::save_template_file(&file, data.size, blocks) {
+            Ok(()) => Some(id),
+            Err(error) => {
+                tracing::warn!("test instance save {id}: {error}");
+                None
+            }
+        }
+    }
+
+    /// `ServerGamePacketListenerImpl.handleTestInstanceBlockAction`.
+    pub(super) fn apply_test_instance_block_action(
+        &self,
+        u: &play::TestInstanceBlockAction,
+        uuid: Uuid,
+    ) -> bool {
+        let Some(state) = self.block(u.pos) else {
+            return false;
+        };
+        if self.state_name(state) != TEST_INSTANCE_BLOCK {
+            return false;
+        }
+        let be = self.test_instance_entity(u.pos, state);
+        match u.action {
+            0 | 1 => {
+                // INIT / QUERY: только описание теста (и размер для QUERY);
+                // блок-сущность и мир не меняются.
+                let def = u
+                    .data
+                    .test
+                    .as_deref()
+                    .and_then(|id| self.test_instance_def(id));
+                let status = match &def {
+                    Some(def) => {
+                        self.describe_test_instance(u.data.test.as_deref().unwrap_or(""), def)
+                    }
+                    None => json!({
+                        "translate": "test_instance.description.no_test",
+                        "color": "red",
+                    }),
+                };
+                let size = if u.action == 1 {
+                    u.data
+                        .test
+                        .as_deref()
+                        .and_then(|id| self.test_instance_def(id))
+                        .and_then(|def| self.structure_file(&def.structure))
+                        .and_then(|file| Self::test_instance_size_from_file(&file))
+                } else {
+                    None
+                };
+                self.send_to(
+                    uuid,
+                    play::test_instance_block_status(
+                        self.ids.test_instance_block_status,
+                        &status,
+                        size,
+                    ),
+                );
+                true
+            }
+            2..=6 => {
+                let mut data = TestInstanceData {
+                    test: u.data.test.clone(),
+                    size: u.data.size,
+                    rotation: u.data.rotation.rem_euclid(4),
+                    ignore_entities: u.data.ignore_entities,
+                    status: u.data.status.clamp(0, 2),
+                    error_message: u.data.error_message.clone(),
+                };
+                let mut nbt = be.nbt;
+                let def = data
+                    .test
+                    .as_deref()
+                    .and_then(|id| self.test_instance_def(id));
+                match u.action {
+                    3 => {
+                        // RESET: очистить площадку, поставить шаблон и сбросить
+                        // статус/ошибку.
+                        let placed = match (&data.test, &def) {
+                            (Some(_), Some(def)) => {
+                                self.place_test_instance_structure(u.pos, &data, def)
+                            }
+                            _ => false,
+                        };
+                        if placed {
+                            let name = data
+                                .test
+                                .clone()
+                                .unwrap_or_else(|| "test_instance_block.invalid".into());
+                            self.send_test_instance_message(
+                                uuid,
+                                "test_instance_block.reset_success",
+                                &[json!({"text": name})],
+                                Some("green"),
+                            );
+                        }
+                        data.status = 0;
+                        data.error_message = None;
+                    }
+                    4 | 5 => {
+                        let saved = self.save_test_instance_structure(u.pos, &data, def.as_ref());
+                        if saved.is_none() {
+                            self.send_test_instance_message(
+                                uuid,
+                                "test_instance_block.error.unable_to_save",
+                                &[json!(u.pos[0]), json!(u.pos[1]), json!(u.pos[2])],
+                                Some("red"),
+                            );
+                        } else if u.action == 5 {
+                            self.send_to(
+                                uuid,
+                                text::system_chat_json(
+                                    self.ids.system_chat,
+                                    &json!({
+                                        "text": "Test structure exporting is disabled",
+                                        "color": "red",
+                                    })
+                                    .to_string(),
+                                    false,
+                                ),
+                            );
+                        }
+                    }
+                    6 => {
+                        // RUN: без теста или шаблона — красная ошибка, иначе
+                        // старт и запуск (function — командой, block_based —
+                        // в очередь игровых тестов).
+                        if def.is_none() {
+                            self.send_test_instance_message(
+                                uuid,
+                                "test_instance_block.error.no_test",
+                                &[json!(u.pos[0]), json!(u.pos[1]), json!(u.pos[2])],
+                                Some("red"),
+                            );
+                        } else if let Some(def) = &def {
+                            if !self.place_test_instance_structure(u.pos, &data, def) {
+                                self.send_test_instance_message(
+                                    uuid,
+                                    "test_instance_block.error.no_test_structure",
+                                    &[json!(u.pos[0]), json!(u.pos[1]), json!(u.pos[2])],
+                                    Some("red"),
+                                );
+                            } else {
+                                let name = data.test.clone().unwrap_or_default();
+                                self.send_test_instance_message(
+                                    uuid,
+                                    "test_instance_block.starting",
+                                    &[json!({"text": name.clone()})],
+                                    None,
+                                );
+                                let run_failure = if let Some(function) = &def.function {
+                                    let meta = self.test_instance_metadata(u.pos, &data, def);
+                                    let line = format!(
+                                        "execute positioned {} {} {} run function {function}",
+                                        meta.start_corner[0],
+                                        meta.start_corner[1],
+                                        meta.start_corner[2]
+                                    );
+                                    let source = super::commands::dispatch::Source::player(
+                                        uuid, "Server", 4,
+                                    );
+                                    let failed = match self.run_command(&source, &line) {
+                                        Some(
+                                            super::commands::dispatch::Outcome::Feedback(value)
+                                            | super::commands::dispatch::Outcome::Broadcast(value),
+                                        ) => {
+                                            value.get("color").and_then(|c| c.as_str())
+                                                == Some("red")
+                                                || value
+                                                    .get("translate")
+                                                    .and_then(|v| v.as_str())
+                                                    .is_some_and(|k| k.contains("failed"))
+                                        }
+                                        Some(super::commands::dispatch::Outcome::Silent) => false,
+                                        None => true,
+                                    };
+                                    failed
+                                } else {
+                                    self.enqueue_game_test(
+                                        meta_origin(self, u.pos, &data, def),
+                                        def.max_ticks,
+                                        def.setup_ticks,
+                                    );
+                                    false
+                                };
+                                if run_failure {
+                                    data.status = 2;
+                                    data.error_message =
+                                        Some(json!({"translate": "commands.test.summary.failed"}));
+                                } else {
+                                    data.status = 1;
+                                    data.error_message = None;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                nbt = self.save_test_instance_data(u.pos, nbt, &data);
+                self.set_block_entity(
+                    u.pos,
+                    Some(BlockEntity {
+                        id: TEST_INSTANCE_ENTITY.into(),
+                        nbt: nbt.clone(),
+                    }),
+                );
+                self.sync_editor_entity(u.pos, TEST_INSTANCE_ENTITY, &nbt);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl PlayPlan {
+    fn test_instance_entity(&self, pos: [i32; 3], state: u32) -> BlockEntity {
+        if let Some(be) = self
+            .block_entity(pos)
+            .filter(|be| be.id == TEST_INSTANCE_ENTITY)
+        {
+            return be;
+        }
+        let be = default_entity_for_state(self, state)
+            .expect("test instance block default block entity");
+        self.set_block_entity(pos, Some(be.clone()));
+        be
+    }
+}
+
+fn meta_origin(
+    plan: &PlayPlan,
+    pos: [i32; 3],
+    data: &TestInstanceData,
+    def: &TestInstanceDef,
+) -> [i32; 3] {
+    let _ = (plan, data);
+    [pos[0], pos[1] + def.padding, pos[2]]
+}
+
+/// Служебные структуры для данных и действий блока тестов.
+const TEST_INSTANCE_STATUSES: [&str; 3] = ["cleared", "running", "finished"];
+
+#[derive(Clone, Debug)]
+struct TestInstanceDef {
+    kind: String,
+    structure: String,
+    function: Option<String>,
+    environment: String,
+    dimension: String,
+    rotation: i32,
+    max_ticks: i32,
+    setup_ticks: i32,
+    padding: i32,
+}
+
+impl Default for TestInstanceDef {
+    fn default() -> Self {
+        Self {
+            kind: "block_based".into(),
+            structure: "minecraft:empty".into(),
+            function: None,
+            environment: "minecraft:default".into(),
+            dimension: "minecraft:overworld".into(),
+            rotation: 0,
+            max_ticks: 100,
+            setup_ticks: 0,
+            padding: 0,
+        }
+    }
+}
+
+impl TestInstanceDef {
+    fn from_json(v: &serde_json::Value) -> Self {
+        let mut out = Self::default();
+        if let Some(kind) = v.get("type").and_then(|x| x.as_str()) {
+            out.kind = kind.strip_prefix("minecraft:").unwrap_or(kind).to_owned();
+        }
+        if let Some(structure) = v.get("structure").and_then(|x| x.as_str()) {
+            out.structure = structure.to_owned();
+        }
+        if let Some(function) = v.get("function").and_then(|x| x.as_str()) {
+            out.function = Some(function.to_owned());
+        }
+        if let Some(env) = v.get("environment").and_then(|x| x.as_str()) {
+            out.environment = env.to_owned();
+        }
+        if let Some(dim) = v.get("dimension").and_then(|x| x.as_str()) {
+            out.dimension = dim.to_owned();
+        }
+        if let Some(rotation) = v.get("rotation").and_then(|x| x.as_str()) {
+            out.rotation = parse_rotation(rotation)
+                .and_then(|name| ROTATIONS.iter().position(|r| *r == name))
+                .unwrap_or(0) as i32;
+        }
+        if let Some(n) = v.get("max_ticks").and_then(|x| x.as_i64()) {
+            out.max_ticks = n.clamp(0, i32::MAX as i64) as i32;
+        }
+        if let Some(n) = v.get("setup_ticks").and_then(|x| x.as_i64()) {
+            out.setup_ticks = n.clamp(0, i32::MAX as i64) as i32;
+        }
+        if let Some(n) = v.get("padding").and_then(|x| x.as_i64()) {
+            out.padding = n.clamp(0, 128) as i32;
+        }
+        out
+    }
+}
+
+struct TestInstanceMeta {
+    structure_pos: [i32; 3],
+    start_corner: [i32; 3],
+    size: [i32; 3],
+    rotation: &'static str,
+}
+impl PlayPlan {
     pub(super) fn apply_set_test_block(&self, u: &play::SetTestBlock) -> bool {
         let Some(state) = self.block(u.pos) else {
             return false;

@@ -9,11 +9,9 @@
 use std::collections::BTreeSet;
 
 /// Пакеты, которые клиент шлёт, а сервер пока молча пропускает.
-///
-/// Часть из них протокольная (`pong`, `chat_ack`, `client_tick_end`), часть —
-/// дыры поведения (`entity_tag_query`).
+/// Сейчас список пуст: обработаны все 69 serverbound play-пакетов 26.3.
 /// Матрица: `docs/feature-matrix.md`, строка «Пакеты клиента».
-const UNHANDLED: &[&str] = &["test_instance_block_action"];
+const UNHANDLED: &[&str] = &[];
 
 fn packets_json() -> Option<String> {
     let mut candidates = Vec::new();

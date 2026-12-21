@@ -163,6 +163,8 @@ struct Ids {
     sb_jigsaw_generate: i32,
     sb_set_structure_block: i32,
     sb_set_test_block: i32,
+    sb_test_instance_block_action: i32,
+    test_instance_block_status: i32,
     sb_spectator_action: i32,
     sb_custom_click_action: i32,
     sb_bundle_item_selected: i32,
@@ -4813,6 +4815,8 @@ impl PlayPlan {
                 sb_jigsaw_generate: sb("jigsaw_generate")?,
                 sb_set_structure_block: sb("set_structure_block")?,
                 sb_set_test_block: sb("set_test_block")?,
+                sb_test_instance_block_action: sb("test_instance_block_action")?,
+                test_instance_block_status: cb("test_instance_block_status")?,
                 sb_spectator_action: sb("spectator_action")?,
                 sb_custom_click_action: sb("custom_click_action")?,
                 sb_bundle_item_selected: sb("bundle_item_selected")?,
@@ -22154,6 +22158,17 @@ impl PlayPlan {
                             login.spawn.game_mode,
                         ) {
                             self.apply_set_test_block(&update);
+                        }
+                        continue;
+                    }
+                    if id == ids.sb_test_instance_block_action {
+                        let update = play::read_test_instance_block_action(&mut r)?;
+                        if command_blocks::can_use_game_master_blocks(
+                            self,
+                            uuid,
+                            login.spawn.game_mode,
+                        ) {
+                            self.apply_test_instance_block_action(&update, uuid);
                         }
                         continue;
                     }
