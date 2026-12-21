@@ -38,6 +38,11 @@ final class LifecycleCommands implements Commands {
     private PluginMeta plugin;
     /** Сколько команд ушло в игру: попадает в журнал для проверки. */
     private int registered;
+    /**
+     * Поле Paper {@code PaperCommands.invalid}: cloud-paper (CraftEngine) читает
+     * и временно сбрасывает его через рефлексию при снятии команд.
+     */
+    private boolean invalid;
 
     LifecycleCommands(ChunkwakeServer server) {
         this.server = server;
