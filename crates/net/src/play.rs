@@ -160,6 +160,7 @@ struct Ids {
     sb_set_command_minecart: i32,
     sb_set_command_block: i32,
     sb_set_jigsaw_block: i32,
+    sb_jigsaw_generate: i32,
     sb_set_structure_block: i32,
     sb_set_test_block: i32,
     sb_spectator_action: i32,
@@ -4809,6 +4810,7 @@ impl PlayPlan {
                 sb_set_command_minecart: sb("set_command_minecart")?,
                 sb_set_command_block: sb("set_command_block")?,
                 sb_set_jigsaw_block: sb("set_jigsaw_block")?,
+                sb_jigsaw_generate: sb("jigsaw_generate")?,
                 sb_set_structure_block: sb("set_structure_block")?,
                 sb_set_test_block: sb("set_test_block")?,
                 sb_spectator_action: sb("spectator_action")?,
@@ -22119,6 +22121,17 @@ impl PlayPlan {
                             login.spawn.game_mode,
                         ) {
                             self.apply_set_jigsaw_block(&update);
+                        }
+                        continue;
+                    }
+                    if id == ids.sb_jigsaw_generate {
+                        let update = play::read_jigsaw_generate(&mut r)?;
+                        if command_blocks::can_use_game_master_blocks(
+                            self,
+                            uuid,
+                            login.spawn.game_mode,
+                        ) {
+                            self.apply_jigsaw_generate(&update);
                         }
                         continue;
                     }

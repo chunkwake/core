@@ -2423,6 +2423,7 @@ pub(crate) fn place_pool(
     window: Bounds,
     world_seed: i64,
     reference: [i32; 3],
+    keep_jigsaws: bool,
 ) -> bool {
     if template.palettes.is_empty()
         || template.size[0] < 1
@@ -2474,7 +2475,11 @@ pub(crate) fn place_pool(
         if structure_block.is_some_and(|id| block == Some(id)) {
             continue;
         }
-        let mut state = finals.get(&piece.pos).copied().unwrap_or(piece.state);
+        let mut state = if keep_jigsaws && finals.contains_key(&piece.pos) {
+            piece.state
+        } else {
+            finals.get(&piece.pos).copied().unwrap_or(piece.state)
+        };
         let mut keep = true;
         for processor in processors {
             match processor.apply(pal, level, state, world, reference, r, true) {
@@ -2548,7 +2553,7 @@ pub(crate) fn place_pool(
             continue;
         }
         let state = rotate_state(pal, info.state, rot);
-        if skipped(pal, state) || !level.can_write(world[0], world[2]) {
+        if skipped_keep(pal, state, keep_jigsaws) || !level.can_write(world[0], world[2]) {
             continue;
         }
         level.set(
@@ -2662,6 +2667,20 @@ fn skipped(pal: &Palette, state: u32) -> bool {
     ["minecraft:structure_void", "minecraft:jigsaw"]
         .into_iter()
         .any(|name| pal.blocks.get(name).is_some_and(|b| b.0 == block))
+}
+
+/// `keepJigsaws`: блоки-загадки остаются в мире (их ставит
+/// `JigsawReplacementProcessor` только без флага).
+fn skipped_keep(pal: &Palette, state: u32, keep_jigsaws: bool) -> bool {
+    if keep_jigsaws
+        && pal
+            .blocks
+            .get("minecraft:jigsaw")
+            .is_some_and(|b| pal.block_index(state) == Some(b.0))
+    {
+        return false;
+    }
+    skipped(pal, state)
 }
 
 fn waterlog(pal: &Palette, level: &dyn Level, world: [i32; 3], state: u32) -> u32 {

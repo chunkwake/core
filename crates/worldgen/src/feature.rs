@@ -1246,6 +1246,9 @@ pub struct Features {
     /// Структуры измерения грузятся при первом обращении: их пулы и шаблоны
     /// занимают десятки мегабайт, а измерения без игроков в них не нуждаются.
     pub(crate) structures: Option<LazyStructures>,
+    /// `keepJigsaws` у `JigsawBlockEntity.generate`: не заменять блоки-загадки
+    /// их `final_state`.
+    pub(crate) keep_jigsaws: bool,
 }
 
 /// Отложенная загрузка структур измерения.
@@ -1386,6 +1389,7 @@ impl RuntimeTrees {
                 seed: 0,
                 min_y,
                 structures: None,
+                keep_jigsaws: false,
             },
             trees,
         })
@@ -1521,6 +1525,7 @@ impl Features {
             seed,
             min_y,
             structures: Some(structures),
+            keep_jigsaws: false,
         })
     }
 
@@ -3704,6 +3709,7 @@ pub fn place_configured(
         seed,
         min_y,
         structures: None,
+        keep_jigsaws: false,
     };
     let mut rng = Worldgen::new(seed);
     Ok(features.feature(level, &feature, &mut rng, origin))
@@ -3749,10 +3755,22 @@ pub fn place_jigsaw(
     height: i32,
     sea_level: i32,
     surface: &dyn Fn(i32, i32) -> i32,
+    keep_jigsaws: bool,
 ) -> Result<StructurePlace, String> {
     let loaded = structure::Structures::command_load(data_dir, palette, min_y, height)?;
     Ok(loaded.command_jigsaw(
-        pool, target, depth, at, level, palette, seed, min_y, height, sea_level, surface,
+        pool,
+        target,
+        depth,
+        at,
+        level,
+        palette,
+        seed,
+        min_y,
+        height,
+        sea_level,
+        surface,
+        keep_jigsaws,
     ))
 }
 

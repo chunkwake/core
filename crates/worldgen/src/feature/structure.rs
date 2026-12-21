@@ -320,6 +320,7 @@ impl Elem {
                 window,
                 features.seed,
                 reference,
+                features.keep_jigsaws,
             ),
             Self::List { parts, .. } => {
                 for part in parts {
@@ -766,7 +767,7 @@ impl Structures {
         if layout.pieces.is_empty() {
             return super::StructurePlace::Failed;
         }
-        let features = command_features(palette, seed, min_y);
+        let features = command_features(palette, seed, min_y, false);
         paint(&layout, &features, level, seed);
         super::StructurePlace::Done
     }
@@ -787,6 +788,7 @@ impl Structures {
         height: i32,
         sea_level: i32,
         surface: &dyn Fn(i32, i32) -> i32,
+        keep_jigsaws: bool,
     ) -> super::StructurePlace {
         let pool_name = mc(pool_name);
         let target_name = mc(target_name);
@@ -890,7 +892,7 @@ impl Structures {
             step: 0,
             seed_index: 0,
         };
-        let features = command_features(palette, seed, min_y);
+        let features = command_features(palette, seed, min_y, keep_jigsaws);
         paint(&layout, &features, level, seed);
         super::StructurePlace::Done
     }
@@ -3042,6 +3044,7 @@ impl FossilPiece {
             wide,
             seed,
             self.pos,
+            false,
         );
         // `placeDriedGhast`: `forkPositional().at(center)` от сида мира.
         let factory = Legacy::new(seed).next_long();
@@ -4385,7 +4388,7 @@ fn command_kind(depth: i32) -> Kind {
     }
 }
 
-fn command_features(palette: &Palette, seed: i64, min_y: i32) -> Features {
+fn command_features(palette: &Palette, seed: i64, min_y: i32, keep_jigsaws: bool) -> Features {
     Features {
         steps: Vec::new(),
         by_biome: HashMap::new(),
@@ -4396,6 +4399,7 @@ fn command_features(palette: &Palette, seed: i64, min_y: i32) -> Features {
         seed,
         min_y,
         structures: None,
+        keep_jigsaws,
     }
 }
 

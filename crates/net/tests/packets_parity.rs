@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 /// Часть из них протокольная (`pong`, `chat_ack`, `client_tick_end`), часть —
 /// дыры поведения (`entity_tag_query`).
 /// Матрица: `docs/feature-matrix.md`, строка «Пакеты клиента».
-const UNHANDLED: &[&str] = &["jigsaw_generate", "test_instance_block_action"];
+const UNHANDLED: &[&str] = &["test_instance_block_action"];
 
 fn packets_json() -> Option<String> {
     let mut candidates = Vec::new();

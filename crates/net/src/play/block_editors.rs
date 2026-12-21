@@ -131,6 +131,19 @@ fn default_joint_for_orientation(orientation: &str) -> &'static str {
     }
 }
 
+/// Направление «фронта» блока-загадки (`FrontAndTop.front`).
+fn jigsaw_front(orientation: &str) -> [i32; 3] {
+    match orientation.split('_').next().unwrap_or("north") {
+        "north" => [0, 0, -1],
+        "south" => [0, 0, 1],
+        "west" => [-1, 0, 0],
+        "east" => [1, 0, 0],
+        "up" => [0, 1, 0],
+        "down" => [0, -1, 0],
+        _ => [0, 0, -1],
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct JigsawData {
     name: String,
@@ -470,6 +483,54 @@ impl PlayPlan {
         );
         self.sync_editor_entity(u.pos, JIGSAW_ENTITY, &nbt);
         true
+    }
+
+    /// `ServerGamePacketListenerImpl.handleJigsawGenerate` →
+    /// `JigsawBlockEntity.generate`: собирает пул от `pos + front` и ставит
+    /// структуру; `keep_jigsaws` оставляет блоки-загадки вместо `final_state`.
+    pub(super) fn apply_jigsaw_generate(&self, u: &play::JigsawGenerate) -> bool {
+        let Some(state) = self.block(u.pos) else {
+            return false;
+        };
+        if self.state_name(state) != JIGSAW_BLOCK {
+            return false;
+        }
+        let be = self.jigsaw_entity(u.pos, state);
+        let orientation = orientation_of_state(self, state);
+        let data = JigsawData::load(&be.nbt, default_joint_for_orientation(&orientation));
+        let front = jigsaw_front(&orientation);
+        let at = [
+            u.pos[0] + front[0],
+            u.pos[1] + front[1],
+            u.pos[2] + front[2],
+        ];
+        let mut palette = place_cmd::palette_for(self);
+        let mut level = BufLevel::new(self);
+        let (min_y, height) = place_cmd::world_span(self);
+        let placed = chunkwake_worldgen::feature::place_jigsaw(
+            &self.survival.data_dir,
+            &mut palette,
+            &data.pool,
+            &data.target,
+            u.levels.clamp(0, 20),
+            at,
+            &mut level,
+            self.active_seed(),
+            min_y,
+            height,
+            self.login.spawn.sea_level,
+            &|x, z| place_cmd::column_top(self, x, z),
+            u.keep_jigsaws,
+        );
+        if matches!(
+            placed,
+            Ok(chunkwake_worldgen::feature::StructurePlace::Done)
+        ) {
+            level.commit();
+            true
+        } else {
+            false
+        }
     }
 
     /// `ServerGamePacketListenerImpl.handleSetTestBlock`.

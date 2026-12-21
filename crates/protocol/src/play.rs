@@ -1021,6 +1021,23 @@ pub fn read_set_structure_block(r: &mut Reader) -> Result<SetStructureBlock> {
     })
 }
 
+/// `ServerboundJigsawGeneratePacket`: кнопка Generate в редакторе блока-загадки.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JigsawGenerate {
+    pub pos: [i32; 3],
+    pub levels: i32,
+    pub keep_jigsaws: bool,
+}
+
+/// `ServerboundJigsawGeneratePacket`.
+pub fn read_jigsaw_generate(r: &mut Reader) -> Result<JigsawGenerate> {
+    Ok(JigsawGenerate {
+        pos: unpack_block_pos(r.i64()?),
+        levels: r.var_int()?,
+        keep_jigsaws: r.bool()?,
+    })
+}
+
 /// `ServerboundSetTestBlockPacket`: правки редактора тестового блока.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetTestBlock {
@@ -2938,6 +2955,17 @@ mod block_editor_packet_tests {
         assert!(u.strict);
         assert!(!u.show_air);
         assert!(u.show_bounding_box);
+    }
+
+    #[test]
+    fn jigsaw_generate_reads_pos_levels_and_keep() {
+        let mut w = Writer::new();
+        w.i64(pack_block_pos([4, 80, -2])).var_int(7).bool(true);
+        let mut r = Reader::new(&w.buf);
+        let u = read_jigsaw_generate(&mut r).unwrap();
+        assert_eq!(u.pos, [4, 80, -2]);
+        assert_eq!(u.levels, 7);
+        assert!(u.keep_jigsaws);
     }
 
     #[test]

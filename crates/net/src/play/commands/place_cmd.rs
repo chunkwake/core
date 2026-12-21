@@ -216,6 +216,7 @@ fn jigsaw(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         height,
         ctx.plan.login.spawn.sea_level,
         &|x, z| column_top(ctx.plan, x, z),
+        false,
     ) {
         Ok(StructurePlace::Done) => {
             level.commit();

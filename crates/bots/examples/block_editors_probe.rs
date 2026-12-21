@@ -19,8 +19,11 @@ struct Probe {
     sb_command: i32,
     sb_use_item_on: i32,
     sb_set_jigsaw_block: i32,
+    sb_jigsaw_generate: i32,
     sb_set_structure_block: i32,
     sb_set_test_block: i32,
+    block_update: i32,
+    section_blocks_update: i32,
     be_data: i32,
     system_chat: i32,
     player_chat: i32,
@@ -48,6 +51,31 @@ impl Probe {
             }
         }
         std::mem::take(&mut self.c.captured_by)
+    }
+
+    async fn command_no_wait(&mut self, line: &str) {
+        let mut w = self.packet(self.sb_command);
+        w.string(line);
+        self.send(&w).await;
+    }
+
+    async fn wait_transcript(&mut self, needle: &str, ms: u64) -> (bool, Vec<(i32, Vec<u8>)>) {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
+        let mut collected = Vec::new();
+        loop {
+            let left = deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .as_millis() as u64;
+            if left == 0 {
+                break;
+            }
+            let mut chunk = self.pump(left.min(150)).await;
+            collected.append(&mut chunk);
+            if self.transcript(&collected, needle) {
+                return (true, collected);
+            }
+        }
+        (false, collected)
     }
 
     async fn cmd(&mut self, line: &str) -> Vec<(i32, Vec<u8>)> {
@@ -143,11 +171,19 @@ async fn main() {
     let be_data = cb("block_entity_data");
     let system_chat = cb("system_chat");
     let player_chat = cb("player_chat");
+    let block_update = cb("block_update");
+    let section_blocks_update = cb("section_blocks_update");
 
     let mut c = Client::connect(&a[1], "Ada", ids, 777, "26.3")
         .await
         .unwrap();
-    c.capture_also = vec![be_data, system_chat, player_chat];
+    c.capture_also = vec![
+        be_data,
+        system_chat,
+        player_chat,
+        block_update,
+        section_blocks_update,
+    ];
     loop {
         if let Event::Position(_) = c.next_event().await.unwrap() {
             break;
@@ -158,11 +194,14 @@ async fn main() {
         sb_command: sb("chat_command"),
         sb_use_item_on: sb("use_item_on"),
         sb_set_jigsaw_block: sb("set_jigsaw_block"),
+        sb_jigsaw_generate: sb("jigsaw_generate"),
         sb_set_structure_block: sb("set_structure_block"),
         sb_set_test_block: sb("set_test_block"),
         be_data,
         system_chat,
         player_chat,
+        block_update,
+        section_blocks_update,
         sequence: 0,
     };
     p.pump(300).await;
@@ -288,8 +327,65 @@ async fn main() {
         bad += 1;
     }
 
+    // --- генерация jigsaw: keepJigsaws ---
+    let mut generated_ok = true;
+    for (pos, keep) in [([-24, 70, -24], true), ([24, 70, 24], false)] {
+        p.cmd(&format!(
+            "setblock {} 70 {} minecraft:jigsaw[orientation=north_up]",
+            pos[0], pos[2]
+        ))
+        .await;
+        let mut w = p.packet(p.sb_set_jigsaw_block);
+        w.i64(pack_block_pos(pos))
+            .string("minecraft:building")
+            .string("minecraft:city_anchor")
+            .string("minecraft:ancient_city/city_center")
+            .string("minecraft:air")
+            .string("rollable")
+            .var_int(0)
+            .var_int(0);
+        p.send(&w).await;
+        let setup = p.pump(250).await;
+        let fields_ok = Probe::be_for(&setup, p.be_data, pos).is_some_and(|nbt| {
+            contains(&nbt, b"ancient_city/city_center") && contains(&nbt, b"city_anchor")
+        });
+        p.c.captured_by.clear();
+        let mut w = p.packet(p.sb_jigsaw_generate);
+        w.i64(pack_block_pos(pos)).var_int(0).bool(keep);
+        p.send(&w).await;
+        let at = [pos[0], 70, pos[2] - 1];
+        let line = if keep {
+            format!(
+                "execute if block {} 70 {} minecraft:jigsaw run say PROBE_KEEP_TRUE",
+                at[0], at[2]
+            )
+        } else {
+            format!(
+                "execute unless block {} 70 {} minecraft:jigsaw run say PROBE_KEEP_FALSE",
+                at[0], at[2]
+            )
+        };
+        p.command_no_wait(&line).await;
+        let needle = if keep {
+            "PROBE_KEEP_TRUE"
+        } else {
+            "PROBE_KEEP_FALSE"
+        };
+        let (ok, packets) = p.wait_transcript(needle, 5000).await;
+        let updates = packets
+            .iter()
+            .any(|(id, _)| *id == p.block_update || *id == p.section_blocks_update);
+        if !fields_ok || !ok || (!keep && !updates) {
+            eprintln!("jigsaw_generate keep={keep} fields={fields_ok} ok={ok} updates={updates}");
+            generated_ok = false;
+        }
+    }
+    if !generated_ok {
+        bad += 1;
+    }
+
     println!(
-        "BLOCK_EDITORS_PROBE jigsaw={jig_ok}/{jig_open} test={test_ok}/{test_mode}/{test_open} structure={st_fields}/{saved}/{loaded}/{restored}/{prepare}/{missing}/{st_open} scan={scanned} bad={bad}"
+        "BLOCK_EDITORS_PROBE jigsaw={jig_ok}/{jig_open} test={test_ok}/{test_mode}/{test_open} structure={st_fields}/{saved}/{loaded}/{restored}/{prepare}/{missing}/{st_open} scan={scanned} gen={generated_ok} bad={bad}"
     );
     if bad > 0 {
         std::process::exit(1);
