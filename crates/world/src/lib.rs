@@ -983,6 +983,10 @@ pub struct ChunkColumn {
     /// Запланированные block ticks, попавшие в сохранение (`LevelChunkTicks`):
     /// позиция и остаток тиков до срабатывания.
     pub saved_ticks: Vec<([i32; 3], u64)>,
+    /// Сущности, созданные генерацией чанка (`StructureTemplate.placeEntities`
+    /// и мобы кусков структур). Сервер разбирает их при вставке столбца в мир;
+    /// в сохранение чанка они не попадают и после переноса пусты.
+    pub entities: Vec<nbt::Compound>,
 }
 
 const AIR: u32 = 0;
@@ -1061,6 +1065,7 @@ impl ChunkColumn {
             fluid_posts: Vec::new(),
             block_ticks: Vec::new(),
             saved_ticks: Vec::new(),
+            entities: Vec::new(),
         }
     }
 
@@ -1126,6 +1131,7 @@ impl ChunkColumn {
             fluid_posts: Vec::new(),
             block_ticks: Vec::new(),
             saved_ticks: Vec::new(),
+            entities: Vec::new(),
         }
     }
 

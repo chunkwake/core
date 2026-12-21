@@ -214,6 +214,23 @@ impl Piece {
                     if !level.can_write(pos[0], pos[2]) {
                         continue;
                     }
+                    // `handleDataMarker`: утопленник до подмены блока на
+                    // воздух/воду; постоянный, `snapTo(pos, 0, 0)`.
+                    let mut nbt = template::entity_nbt(
+                        "minecraft:drowned",
+                        [
+                            f64::from(pos[0]) + 0.5,
+                            f64::from(pos[1]),
+                            f64::from(pos[2]) + 0.5,
+                        ],
+                        0.0,
+                        0.0,
+                    );
+                    nbt.insert(
+                        "PersistenceRequired".into(),
+                        chunkwake_world::nbt::Tag::Byte(1),
+                    );
+                    level.add_entity(nbt);
                     let state = if pos[1] > sea {
                         pal.defaults["minecraft:air"]
                     } else {
@@ -471,4 +488,61 @@ pub(crate) fn can_start(
     let y = columns.ocean_floor(x, z) - 1;
     let biome = columns.biome_at(x, y, z)?;
     biomes.contains(&biome).then_some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feature::test_support::RecordLevel;
+    use chunkwake_world::nbt::Tag;
+
+    #[test]
+    fn ruin_drowned_marker_spawns_drowned() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let pal = Palette::new(&data, &blocks.states(), &state);
+        let air = pal
+            .state(&serde_json::Value::String("minecraft:air".into()))
+            .unwrap();
+        let template =
+            template::load_template(&data, &pal, "minecraft:underwater_ruin/brick_2").unwrap();
+        let mut found = false;
+        for rot in template::ROTS {
+            let piece = Piece {
+                template: Arc::new(template.clone()),
+                origin: [0, 64, 0],
+                rot,
+                integrity: 1.0,
+                min: [0, 0, 0],
+                max: [0, 0, 0],
+                warm: false,
+                large: false,
+            };
+            let window = Bounds {
+                min: [-200, -64, -200],
+                max: [200, 300, 200],
+            };
+            let mut level = RecordLevel::air(-64, 384, 63, air);
+            let mut rng = Worldgen::new(1);
+            piece.place(&pal, &mut level, &mut rng, window, 12345);
+            let drowned: Vec<_> = level
+                .entities
+                .iter()
+                .filter(|n| n.get("id").and_then(Tag::as_str) == Some("minecraft:drowned"))
+                .collect();
+            if drowned.is_empty() {
+                continue;
+            }
+            found = true;
+            for e in drowned {
+                assert_eq!(e.get("PersistenceRequired").and_then(Tag::as_i64), Some(1));
+                let pos = e.get("Pos").and_then(Tag::as_list).unwrap();
+                assert_eq!(pos.len(), 3);
+            }
+        }
+        assert!(found, "в brick_2 нет маркера drowned?");
+    }
 }

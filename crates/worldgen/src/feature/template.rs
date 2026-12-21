@@ -86,6 +86,16 @@ pub(crate) struct Template {
     pub(crate) size: [i32; 3],
     palettes: Vec<Vec<Piece>>,
     pub(crate) jigsaws: Vec<Vec<StoredJig>>,
+    /// Список `entities` шаблона: `StructureEntityInfo`.
+    pub(crate) entities: Vec<TemplateEntity>,
+}
+
+/// Сущность из `entities` шаблона: локальные позиция и блок, NBT.
+#[derive(Clone, Debug)]
+pub(crate) struct TemplateEntity {
+    pub pos: [f64; 3],
+    pub block_pos: [i32; 3],
+    pub nbt: Compound,
 }
 
 impl Template {
@@ -95,6 +105,7 @@ impl Template {
             size: [0; 3],
             palettes: vec![vec![]],
             jigsaws: vec![vec![]],
+            entities: Vec::new(),
         }
     }
 }
@@ -535,6 +546,7 @@ pub(crate) fn load_template(
             size: [0; 3],
             palettes: vec![Vec::new()],
             jigsaws: vec![Vec::new()],
+            entities: Vec::new(),
         });
     };
     parse_template(&root, palette, id)
@@ -618,7 +630,197 @@ fn parse_template(root: &Compound, palette: &Palette, id: &str) -> Result<Templa
         size,
         palettes: out,
         jigsaws,
+        entities: parse_entities(root),
     })
+}
+
+/// `StructureTemplate.load`: `entities` → `StructureEntityInfo`. Записи без
+/// `nbt` пропускаются (`Optional.ifPresent`); `pos` и `blockPos` — списки
+/// чисел с нулями по умолчанию.
+fn parse_entities(root: &Compound) -> Vec<TemplateEntity> {
+    let Some(list) = root.get("entities").and_then(Tag::as_list) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in list {
+        let Some(c) = entry.as_compound() else {
+            continue;
+        };
+        let Some(nbt) = c.get("nbt").and_then(Tag::as_compound) else {
+            continue;
+        };
+        out.push(TemplateEntity {
+            pos: list3_f64(c.get("pos")),
+            block_pos: list3_i32(c.get("blockPos")),
+            nbt: nbt.clone(),
+        });
+    }
+    out
+}
+
+fn nbt_number(tag: &Tag) -> Option<f64> {
+    match tag {
+        Tag::Byte(v) => Some(f64::from(*v)),
+        Tag::Short(v) => Some(f64::from(*v)),
+        Tag::Int(v) => Some(f64::from(*v)),
+        Tag::Long(v) => Some(*v as f64),
+        Tag::Float(v) => Some(f64::from(*v)),
+        Tag::Double(v) => Some(*v),
+        _ => None,
+    }
+}
+
+fn list3_f64(tag: Option<&Tag>) -> [f64; 3] {
+    let mut out = [0.0; 3];
+    if let Some(Tag::List(list)) = tag {
+        for (i, slot) in out.iter_mut().enumerate() {
+            if let Some(v) = list.get(i).and_then(nbt_number) {
+                *slot = v;
+            }
+        }
+    }
+    out
+}
+
+fn list3_i32(tag: Option<&Tag>) -> [i32; 3] {
+    let mut out = [0; 3];
+    if let Some(Tag::List(list)) = tag {
+        for (i, slot) in out.iter_mut().enumerate() {
+            if let Some(v) = list.get(i).and_then(nbt_number) {
+                *slot = v as i32;
+            }
+        }
+    }
+    out
+}
+
+/// NBT сущности для `Level::add_entity`: `id`, `Pos`, `Rotation`.
+pub(crate) fn entity_nbt(id: &str, pos: [f64; 3], yaw: f32, pitch: f32) -> Compound {
+    let mut nbt = Compound::new();
+    nbt.insert("id".into(), Tag::String(id.to_owned()));
+    nbt.insert(
+        "Pos".into(),
+        Tag::List(pos.iter().map(|&v| Tag::Double(v)).collect()),
+    );
+    nbt.insert(
+        "Rotation".into(),
+        Tag::List(vec![Tag::Float(yaw), Tag::Float(pitch)]),
+    );
+    nbt
+}
+
+/// `Mth.wrapDegrees`: угол в `[-180, 180)`.
+fn wrap_degrees(mut v: f32) -> f32 {
+    v %= 360.0;
+    if v >= 180.0 {
+        v -= 360.0;
+    }
+    if v < -180.0 {
+        v += 360.0;
+    }
+    v
+}
+
+/// `Entity.rotate(Rotation)` и `Entity.mirror(Mirror)` в `placeEntities`.
+fn rotate_entity_yaw(mirror: Mirror, rot: Rot, yaw: f32) -> f32 {
+    let base = wrap_degrees(yaw);
+    let turned = base
+        + match rot {
+            Rot::None => 0.0,
+            Rot::Cw90 => 90.0,
+            Rot::Cw180 => 180.0,
+            Rot::Ccw90 => 270.0,
+        };
+    let mirrored = match mirror {
+        Mirror::None => base,
+        Mirror::LeftRight => -base,
+        Mirror::FrontBack => 180.0 - base,
+    };
+    turned + mirrored - yaw
+}
+
+/// `StructureTemplate.transform(Vec3, ...)`: зеркало `1 - x/z`, затем
+/// поворот вокруг опоры с `+1` на повёрнутой оси.
+fn transform_vec(mirror: Mirror, rot: Rot, pos: [f64; 3], pivot: [i32; 3]) -> [f64; 3] {
+    let mut x = pos[0];
+    let y = pos[1];
+    let mut z = pos[2];
+    match mirror {
+        Mirror::None => {}
+        Mirror::LeftRight => z = 1.0 - z,
+        Mirror::FrontBack => x = 1.0 - x,
+    }
+    let px = f64::from(pivot[0]);
+    let pz = f64::from(pivot[2]);
+    match rot {
+        Rot::None => [x, y, z],
+        Rot::Cw90 => [px + pz + 1.0 - z, y, pz - px + x],
+        Rot::Cw180 => [px + px + 1.0 - x, y, pz + pz + 1.0 - z],
+        Rot::Ccw90 => [px - pz + z, y, px + pz + 1.0 - x],
+    }
+}
+
+/// `StructureTemplate.placeEntities`: сущности шаблона в окне чанка.
+/// `Pos` и `Rotation` пересчитываются, `UUID` снимается, `block_pos`
+/// (если был) получает мировые координаты блока.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn place_template_entities(
+    level: &mut dyn Level,
+    template: &Template,
+    rot: Rot,
+    mirror: Mirror,
+    offset: [i32; 3],
+    pivot: [i32; 3],
+    window: Bounds,
+) {
+    for entity in &template.entities {
+        let shifted = transform_mirror(
+            mirror,
+            rot,
+            entity.block_pos[0],
+            entity.block_pos[1],
+            entity.block_pos[2],
+            pivot,
+        );
+        let world_block = [
+            offset[0] + shifted[0],
+            offset[1] + shifted[1],
+            offset[2] + shifted[2],
+        ];
+        if !window.contains(world_block) || !level.can_write(world_block[0], world_block[2]) {
+            continue;
+        }
+        let local = transform_vec(mirror, rot, entity.pos, pivot);
+        let world_pos = [
+            f64::from(offset[0]) + local[0],
+            f64::from(offset[1]) + local[1],
+            f64::from(offset[2]) + local[2],
+        ];
+        let (yaw, pitch) = match entity.nbt.get("Rotation").and_then(Tag::as_list) {
+            Some(list) => (
+                list.first().and_then(nbt_number).unwrap_or(0.0) as f32,
+                list.get(1).and_then(nbt_number).unwrap_or(0.0) as f32,
+            ),
+            None => (0.0, 0.0),
+        };
+        let mut nbt = entity.nbt.clone();
+        nbt.insert(
+            "Pos".into(),
+            Tag::List(world_pos.iter().map(|&v| Tag::Double(v)).collect()),
+        );
+        nbt.insert(
+            "Rotation".into(),
+            Tag::List(vec![
+                Tag::Float(rotate_entity_yaw(mirror, rot, yaw)),
+                Tag::Float(pitch),
+            ]),
+        );
+        nbt.remove("UUID");
+        if nbt.contains_key("block_pos") {
+            nbt.insert("block_pos".into(), Tag::IntArray(world_block.to_vec()));
+        }
+        level.add_entity(nbt);
+    }
 }
 
 /// Публичная загрузка шаблона для `/place template`.
@@ -1179,6 +1381,7 @@ pub(crate) fn place_anchored(
     // забора считаются заново. В шаблоне лестница — заглушка `outer_right`.
     settle_stairs(pal, level, &placed);
     settle_fences(pal, level, &placed);
+    place_template_entities(level, template, rot, Mirror::None, origin, pivot, window);
     markers
 }
 
@@ -1400,6 +1603,15 @@ pub(crate) fn place_ruin(
             out.push((world, Some(meta)));
         }
     }
+    place_template_entities(
+        level,
+        template,
+        rot,
+        Mirror::None,
+        origin,
+        [0, 0, 0],
+        window,
+    );
     settle_stairs(pal, level, &placed);
     settle_fences(pal, level, &placed);
     out
@@ -1474,6 +1686,7 @@ pub(crate) fn place_with(
     }
     settle_stairs(pal, level, &placed);
     settle_fences(pal, level, &placed);
+    place_template_entities(level, template, rot, mirror, origin, pivot, window);
 }
 
 /// `getBoundingBox(position, rotation, pivot, mirror, size)`.
@@ -2434,7 +2647,7 @@ pub(crate) fn place_pool(
     }
     let index = palette_index(template.palettes.len(), place);
     let blocks = &template.palettes[index];
-    if blocks.is_empty() {
+    if blocks.is_empty() && template.entities.is_empty() {
         return false;
     }
     let air = pal.blocks.get("minecraft:air").map(|b| b.0);
@@ -2583,6 +2796,9 @@ pub(crate) fn place_pool(
             place_template_nbt(pal, level, world, state, nbt, r);
         }
     }
+    // `SinglePoolElement.getSettings().setFinalizeEntities(true)`:
+    // `placeEntities` идёт после блоков. `ignore_air` и процессоры его не меняют.
+    place_template_entities(level, template, rot, Mirror::None, place, [0, 0, 0], window);
     true
 }
 
@@ -2825,9 +3041,12 @@ fn predicate_kind(v: &Value) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bits, Heightmap, Level, Palette, Piece, Processor, Rot, Template, TemplateFeature,
-        Weighted, Worldgen, load_template, place_in_world, rotate_state, sort_pieces, transform,
+        Bits, Bounds, Heightmap, Level, Piece, Processor, ROTS, Rot, Template, TemplateFeature,
+        Weighted, Worldgen, load_template, place_anchored, place_in_world, place_pool,
+        rotate_entity_yaw, rotate_state, sort_pieces, transform, transform_pivot, transform_vec,
     };
+    use crate::feature::Palette;
+    use crate::templates::Mirror;
     use serde_json::Value;
     use std::sync::Arc;
 
@@ -2849,6 +3068,8 @@ mod tests {
         floor: i32,
         /// `Level.setBlockEntity`: так же, как у чанка конвейера.
         entities: Vec<([i32; 3], String, chunkwake_world::nbt::Compound)>,
+        /// `Level.add_entity`: сущности структур.
+        spawned: Vec<chunkwake_world::nbt::Compound>,
     }
 
     impl Grid {
@@ -2862,6 +3083,7 @@ mod tests {
                 height: size[1],
                 floor: origin[1] + size[1] / 2,
                 entities: Vec::new(),
+                spawned: Vec::new(),
             }
         }
 
@@ -2919,6 +3141,9 @@ mod tests {
         ) {
             self.entities.push(([x, y, z], id.to_owned(), nbt));
         }
+        fn add_entity(&mut self, nbt: chunkwake_world::nbt::Compound) {
+            self.spawned.push(nbt);
+        }
     }
 
     /// Размер колодца, угол без поворота, `structure_void` не пишется,
@@ -2959,6 +3184,7 @@ mod tests {
         let synthetic = Template {
             size: [2, 1, 1],
             jigsaws: Vec::new(),
+            entities: Vec::new(),
             palettes: vec![sort_pieces(
                 &pal,
                 vec![
@@ -3143,6 +3369,183 @@ mod tests {
             pools.iter().any(|p| p.contains("village/plains")),
             "{pools:?}"
         );
+    }
+
+    fn nbt_list_f64(nbt: &chunkwake_world::nbt::Compound, key: &str) -> Vec<f64> {
+        nbt.get(key)
+            .and_then(chunkwake_world::nbt::Tag::as_list)
+            .map(|l| {
+                l.iter()
+                    .filter_map(|t| match t {
+                        chunkwake_world::nbt::Tag::Double(v) => Some(*v),
+                        chunkwake_world::nbt::Tag::Float(v) => Some(f64::from(*v)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn template_entities_parse() {
+        let Some((data, pal)) = palette() else {
+            return;
+        };
+        let v =
+            load_template(&data, &pal, "minecraft:village/plains/villagers/unemployed").unwrap();
+        assert_eq!(v.entities.len(), 1);
+        assert_eq!(
+            v.entities[0].nbt.get("id").and_then(|t| t.as_str()),
+            Some("minecraft:villager")
+        );
+        assert_eq!(v.entities[0].block_pos, [0, 1, 0]);
+        assert!((v.entities[0].pos[0] - 0.720_498_6).abs() < 1e-4);
+
+        let igloo = load_template(&data, &pal, "minecraft:igloo/bottom").unwrap();
+        assert_eq!(igloo.entities.len(), 2);
+        let ids: Vec<_> = igloo
+            .entities
+            .iter()
+            .filter_map(|e| e.nbt.get("id").and_then(|t| t.as_str()))
+            .collect();
+        assert!(ids.contains(&"minecraft:villager"));
+        assert!(ids.contains(&"minecraft:zombie_villager"));
+
+        let outpost = load_template(
+            &data,
+            &pal,
+            "minecraft:pillager_outpost/feature_cage_with_allays",
+        )
+        .unwrap();
+        assert_eq!(outpost.entities.len(), 2);
+        assert!(
+            outpost
+                .entities
+                .iter()
+                .all(|e| e.nbt.get("id").and_then(|t| t.as_str()) == Some("minecraft:allay"))
+        );
+    }
+
+    #[test]
+    fn place_pool_transforms_template_entities() {
+        let Some((data, pal)) = palette() else {
+            return;
+        };
+        let template =
+            load_template(&data, &pal, "minecraft:village/plains/villagers/unemployed").unwrap();
+        let stone = pal
+            .state(&serde_json::Value::String("minecraft:stone".into()))
+            .unwrap();
+        let air = pal
+            .state(&serde_json::Value::String("minecraft:air".into()))
+            .unwrap();
+        let place = [2, 5, 3];
+        let window = Bounds {
+            min: [-24, 0, -24],
+            max: [23, 47, 23],
+        };
+        let entity = template.entities[0].clone();
+        for rot in ROTS {
+            let mut grid = Grid::new([-24, 0, -24], [48, 48, 48], stone, air);
+            let ok = place_pool(
+                &pal,
+                &mut grid,
+                &template,
+                rot,
+                place,
+                &[],
+                false,
+                false,
+                &mut Worldgen::new(0),
+                window,
+                1,
+                place,
+                false,
+            );
+            assert!(ok, "{rot:?}");
+            assert_eq!(grid.spawned.len(), 1, "{rot:?}");
+            let nbt = &grid.spawned[0];
+            assert!(nbt.get("UUID").is_none());
+            let expected = transform_vec(Mirror::None, rot, entity.pos, [0, 0, 0]);
+            let pos = nbt_list_f64(nbt, "Pos");
+            for axis in 0..3 {
+                let want = f64::from(place[axis]) + expected[axis];
+                assert!(
+                    (pos[axis] - want).abs() < 1e-6,
+                    "{rot:?} axis {axis}: {} vs {want}",
+                    pos[axis]
+                );
+            }
+            let old_yaw = nbt_list_f64(&entity.nbt, "Rotation")[0] as f32;
+            let yaw = nbt_list_f64(nbt, "Rotation")[0] as f32;
+            let want = rotate_entity_yaw(Mirror::None, rot, old_yaw);
+            assert!((yaw - want).abs() < 1e-4, "{rot:?}: yaw {yaw} vs {want}");
+        }
+    }
+
+    #[test]
+    fn place_anchored_transforms_igloo_entities() {
+        let Some((data, pal)) = palette() else {
+            return;
+        };
+        let template = load_template(&data, &pal, "minecraft:igloo/bottom").unwrap();
+        let stone = pal
+            .state(&serde_json::Value::String("minecraft:stone".into()))
+            .unwrap();
+        let air = pal
+            .state(&serde_json::Value::String("minecraft:air".into()))
+            .unwrap();
+        let pivot = [3, 0, 5];
+        let origin = [4, 10, 6];
+        let rot = Rot::Cw90;
+        let window = Bounds {
+            min: [-32, 0, -32],
+            max: [31, 63, 31],
+        };
+        let mut grid = Grid::new([-32, 0, -32], [64, 64, 64], stone, air);
+        place_anchored(
+            &pal,
+            &mut grid,
+            &template,
+            rot,
+            pivot,
+            origin,
+            false,
+            false,
+            &mut Worldgen::new(0),
+            window,
+        );
+        assert_eq!(grid.spawned.len(), template.entities.len());
+        for te in &template.entities {
+            let block = transform_pivot(
+                rot,
+                te.block_pos[0],
+                te.block_pos[1],
+                te.block_pos[2],
+                pivot,
+            );
+            let world_block = [
+                origin[0] + block[0],
+                origin[1] + block[1],
+                origin[2] + block[2],
+            ];
+            let id = te.nbt.get("id").and_then(|t| t.as_str()).unwrap();
+            let nbt = grid
+                .spawned
+                .iter()
+                .find(|n| n.get("id").and_then(|t| t.as_str()) == Some(id))
+                .unwrap_or_else(|| panic!("нет сущности {id}"));
+            let pos = nbt_list_f64(nbt, "Pos");
+            let local = transform_vec(Mirror::None, rot, te.pos, pivot);
+            for axis in 0..3 {
+                let want = f64::from(origin[axis]) + local[axis];
+                assert!(
+                    (pos[axis] - want).abs() < 1e-6,
+                    "{id} axis {axis}: {} vs {want} (block {world_block:?})",
+                    pos[axis]
+                );
+            }
+        }
     }
 }
 

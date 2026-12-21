@@ -59,22 +59,98 @@ impl Piece {
         );
         for (pos, meta) in markers {
             let Some(meta) = meta else { continue };
-            if !meta.starts_with("Chest") {
+            if meta.starts_with("Chest") {
+                let chest = [pos[0], pos[1] - 1, pos[2]];
+                if !window.contains(chest) || !level.can_write(chest[0], chest[2]) {
+                    continue;
+                }
+                // `RandomizableContainer.setBlockEntityLootTable`: только если
+                // под маркером контейнер.
+                let block = pal.block_name(level.get(chest[0], chest[1], chest[2]));
+                if block != Some("minecraft:chest") {
+                    continue;
+                }
+                let seed = r.next_long();
+                template::set_loot(level, chest, "minecraft:chests/end_city_treasure", seed);
                 continue;
             }
-            let chest = [pos[0], pos[1] - 1, pos[2]];
-            if !window.contains(chest) || !level.can_write(chest[0], chest[2]) {
+            if !window.contains(pos) || !level.can_write(pos[0], pos[2]) {
                 continue;
             }
-            // `RandomizableContainer.setBlockEntityLootTable`: только если
-            // под маркером контейнер.
-            let block = pal.block_name(level.get(chest[0], chest[1], chest[2]));
-            if block != Some("minecraft:chest") {
-                continue;
+            if meta.starts_with("Sentry") {
+                // `handleDataMarker`: `Sentry` → шалкер в центре блока.
+                let mut nbt = template::entity_nbt(
+                    "minecraft:shulker",
+                    [
+                        f64::from(pos[0]) + 0.5,
+                        f64::from(pos[1]),
+                        f64::from(pos[2]) + 0.5,
+                    ],
+                    0.0,
+                    0.0,
+                );
+                nbt.remove("Rotation");
+                level.add_entity(nbt);
+            } else if meta.starts_with("Elytra") {
+                // `Elytra` → рамка с элитрами на южной (после поворота) стороне.
+                let facing = rotate_facing(self.rot, 3);
+                let mut nbt = template::entity_nbt(
+                    "minecraft:item_frame",
+                    [
+                        f64::from(pos[0]) + 0.5,
+                        f64::from(pos[1]) + 0.5,
+                        f64::from(pos[2]) + 0.5,
+                    ],
+                    0.0,
+                    0.0,
+                );
+                nbt.insert(
+                    "block_pos".into(),
+                    chunkwake_world::nbt::Tag::IntArray(pos.to_vec()),
+                );
+                nbt.insert("Facing".into(), chunkwake_world::nbt::Tag::Byte(facing));
+                let mut item = chunkwake_world::nbt::Compound::new();
+                item.insert(
+                    "id".into(),
+                    chunkwake_world::nbt::Tag::String("minecraft:elytra".into()),
+                );
+                item.insert("count".into(), chunkwake_world::nbt::Tag::Int(1));
+                nbt.insert("Item".into(), chunkwake_world::nbt::Tag::Compound(item));
+                level.add_entity(nbt);
             }
-            let seed = r.next_long();
-            template::set_loot(level, chest, "minecraft:chests/end_city_treasure", seed);
         }
+    }
+}
+
+/// `Rotation.rotate(Direction)` для горизонтальной стороны (0..5, как
+/// `Direction` id: north=2, south=3, west=4, east=5).
+fn rotate_facing(rot: Rot, facing: i8) -> i8 {
+    match facing {
+        2 => match rot {
+            Rot::None => 2,
+            Rot::Cw90 => 5,
+            Rot::Cw180 => 3,
+            Rot::Ccw90 => 4,
+        },
+        3 => match rot {
+            Rot::None => 3,
+            Rot::Cw90 => 4,
+            Rot::Cw180 => 2,
+            Rot::Ccw90 => 5,
+        },
+        4 => match rot {
+            Rot::None => 4,
+            Rot::Cw90 => 2,
+            Rot::Cw180 => 5,
+            Rot::Ccw90 => 3,
+        },
+        5 => match rot {
+            Rot::None => 5,
+            Rot::Cw90 => 3,
+            Rot::Cw180 => 4,
+            Rot::Ccw90 => 2,
+        },
+        _ => facing,
     }
 }
 
@@ -373,6 +449,76 @@ impl Builder<'_> {
                 }
                 self.add(pieces, last, [-2, 8, -2], "fat_tower_top", rot, true);
                 true
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feature::Worldgen;
+    use crate::feature::test_support::RecordLevel;
+    use chunkwake_world::nbt::Tag;
+
+    #[test]
+    fn ship_markers_spawn_shulker_and_elytra_frame() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let pal = Palette::new(&data, &blocks.states(), &state);
+        let air = pal
+            .state(&serde_json::Value::String("minecraft:air".into()))
+            .unwrap();
+        let template = template::load_template(&data, &pal, "minecraft:end_city/ship").unwrap();
+        let window = Bounds {
+            min: [-100, -64, -100],
+            max: [100, 200, 100],
+        };
+        for (rot, facing) in [
+            (Rot::None, 3i64),
+            (Rot::Cw90, 4),
+            (Rot::Cw180, 2),
+            (Rot::Ccw90, 5),
+        ] {
+            let origin = [0, 10, 0];
+            let piece = Piece {
+                name: "ship".into(),
+                template: Arc::new(template.clone()),
+                origin,
+                rot,
+                overwrite: true,
+                min: [0, 0, 0],
+                max: [0, 0, 0],
+                gen_depth: 0,
+            };
+            let mut level = RecordLevel::air(-64, 384, 63, air);
+            piece.place(&pal, &mut level, &mut Worldgen::new(0), window);
+            let ids = level.ids();
+            assert!(
+                ids.iter().filter(|&&s| s == "minecraft:shulker").count() >= 1,
+                "{rot:?}: {ids:?}"
+            );
+            let frames: Vec<_> = level
+                .entities
+                .iter()
+                .filter(|n| n.get("id").and_then(Tag::as_str) == Some("minecraft:item_frame"))
+                .collect();
+            assert!(!frames.is_empty(), "{rot:?}: {ids:?}");
+            for frame in frames {
+                assert!(
+                    matches!(frame.get("Facing"), Some(Tag::Byte(f)) if i64::from(*f) == facing)
+                );
+                let item = frame.get("Item").and_then(Tag::as_compound).unwrap();
+                assert_eq!(
+                    item.get("id").and_then(Tag::as_str),
+                    Some("minecraft:elytra")
+                );
+                assert_eq!(item.get("count").and_then(Tag::as_i64), Some(1));
+                let bp = frame.get("block_pos").and_then(Tag::as_int_array).unwrap();
+                assert_eq!(bp.len(), 3);
             }
         }
     }

@@ -3092,6 +3092,9 @@ pub(crate) struct DimSim {
     populated: Mutex<FastSet<(i32, i32)>>,
     /// Прочитанные с диска мобы: тик заберёт их в `mobs` (регион может читаться из самого тика).
     mobs_loaded: Mutex<Vec<mobs::LoadedMob>>,
+    /// Сущности из генерации (шаблоны структур и `postProcess` кусков):
+    /// сырой NBT, тик создаст их как `EntitySpawnReason.STRUCTURE`.
+    structure_entities: Mutex<Vec<Compound>>,
     /// Чанки `entities/`, где по последней записи были мобы.
     entity_written: Mutex<FastSet<(i32, i32)>>,
     /// Новые заселённые чанки, ещё не записанные.
@@ -9296,6 +9299,7 @@ impl PlayPlan {
         // родники текут, как только чанк стал полным.
         let fluids = std::mem::take(&mut column.fluid_posts);
         let block_ticks = std::mem::take(&mut column.block_ticks);
+        let structure_entities = std::mem::take(&mut column.entities);
         let mut world = self.dim_state().edited.write().unwrap();
         if let std::collections::hash_map::Entry::Vacant(e) = world.entry((x, z)) {
             e.insert((column, 0));
@@ -9313,6 +9317,9 @@ impl PlayPlan {
             // прото-чанк хранит задержку 1, полный чанк ставит её от «сейчас».
             for pos in block_ticks {
                 self.schedule(pos, 1);
+            }
+            if !structure_entities.is_empty() {
+                self.queue_structure_entities(structure_entities);
             }
             if !fluids.is_empty() {
                 let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
@@ -19063,6 +19070,7 @@ impl DimSim {
             || !self.mobs.lock().unwrap().is_empty()
             || !self.minecarts.lock().unwrap().is_empty()
             || !self.mobs_loaded.lock().unwrap().is_empty()
+            || !self.structure_entities.lock().unwrap().is_empty()
             || !self.falling_blocks.lock().unwrap().is_empty()
             || !self.displays.lock().unwrap().is_empty()
             || !self.dropped.lock().unwrap().is_empty()
@@ -21583,6 +21591,7 @@ impl PlayPlan {
                                         conn.send(&chunkwake_protocol::inventory::container_close(ids.container_close, w.id)).await?;
                                     }
                                     self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
+                                    self.unpack_minecart_loot(uuid, it.entity);
                                     next_window = next_window % 100 + 1;
                                     let menu = if size == 5 { self.survival.menu_hopper } else { self.survival.menu_chest };
                                     let pos = cart_pos(it.entity);
@@ -32211,6 +32220,63 @@ impl PlayPlan {
             self.set_block_entity(pos, Some(be));
         }
         self.save_container(pos, &slots);
+        self.advancement_container_loot(uuid, &table);
+    }
+
+    /// `MinecartChest.unpackLootTable`: первое открытие вагонетки с
+    /// `LootTable` в NBT генерирует добычу и снимает таблицу.
+    fn unpack_minecart_loot(&self, uuid: Uuid, cart: i32) {
+        let Some((table, seed)) = self.minecart_loot(cart) else {
+            return;
+        };
+        if self.survival.loot.table(&table).is_none() {
+            self.clear_minecart_loot(cart);
+            return;
+        }
+        let ctx = crate::loot::Ctx {
+            prop: &|_| None,
+            table: &table,
+            block: "",
+            tool: None,
+            level: &|_| 0,
+            entity: None,
+            killed_by_player: false,
+            smelt: &|_| None,
+        };
+        let drops = if seed != 0 {
+            use rand::SeedableRng;
+            let mut rng = rand::rngs::StdRng::seed_from_u64(seed as u64);
+            self.roll_with_modifiers(&ctx, None, None, &mut rng)
+        } else {
+            self.roll_with_modifiers(&ctx, None, None, &mut rand::thread_rng())
+        };
+        let mut slots = self.minecart_slots(cart).unwrap_or_default();
+        let mut next = 0usize;
+        for drop in drops {
+            let Some(item) = self.item_id(&drop.name) else {
+                continue;
+            };
+            let Some(map) = self.loot_extra(&drop, None) else {
+                continue;
+            };
+            let max = self.max_stack(item).max(1);
+            let mut left = drop.count;
+            while left > 0 && next < slots.len() {
+                if slots[next].is_some() {
+                    next += 1;
+                    continue;
+                }
+                let n = left.min(max);
+                let mut stack = Stack::new(item, n);
+                stack.damage = drop.damage;
+                stack.extra = commands::loot_cmd::combine_extra(drop.extra, map);
+                slots[next] = Some(stack);
+                left -= n;
+                next += 1;
+            }
+        }
+        self.clear_minecart_loot(cart);
+        self.set_minecart_slots(cart, &slots);
         self.advancement_container_loot(uuid, &table);
     }
     /// Слоты контейнера в позиции (`/loot insert|replace`): сундук, бочка, воронка.

@@ -746,6 +746,23 @@ impl PlayPlan {
             self,
         );
         read_items(c.get("HandItems"), &mut items, &[MAINHAND, OFFHAND], self);
+        // 26.3: `equipment` вместо `ArmorItems`/`HandItems` (шаблоны структур).
+        if let Some(Tag::Compound(eq)) = c.get("equipment") {
+            for (key, slot) in [
+                ("mainhand", MAINHAND),
+                ("offhand", OFFHAND),
+                ("feet", FEET),
+                ("legs", LEGS),
+                ("chest", CHEST),
+                ("head", HEAD),
+            ] {
+                if let Some(Tag::Compound(item)) = eq.get(key)
+                    && item.contains_key("id")
+                {
+                    items[slot] = crate::stack_nbt::from_nbt(item, |n| self.item_id(n));
+                }
+            }
+        }
         st.items = items;
         self.add_armor_stand(st);
         true

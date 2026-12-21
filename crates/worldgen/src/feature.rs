@@ -50,6 +50,9 @@ pub trait Level {
         _nbt: chunkwake_world::nbt::Compound,
     ) {
     }
+    /// `ServerLevelAccessor.addFreshEntity`: сущность из шаблона или
+    /// `postProcess` куска структуры. `Pos` в NBT уже мировые координаты.
+    fn add_entity(&mut self, _nbt: chunkwake_world::nbt::Compound) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3772,6 +3775,75 @@ pub fn place_jigsaw(
         surface,
         keep_jigsaws,
     ))
+}
+
+/// Мир-запись для тестов фич и структур: блоки в карте, сущности списком.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::{Heightmap, Level};
+    use chunkwake_world::nbt::Compound;
+    use std::collections::HashMap;
+
+    pub(crate) struct RecordLevel {
+        pub blocks: HashMap<[i32; 3], u32>,
+        pub entities: Vec<Compound>,
+        pub min_y: i32,
+        pub height: i32,
+        pub sea_level: i32,
+        pub air: u32,
+        pub floor: i32,
+    }
+
+    impl RecordLevel {
+        pub(crate) fn air(min_y: i32, height: i32, sea_level: i32, air: u32) -> Self {
+            Self {
+                blocks: HashMap::new(),
+                entities: Vec::new(),
+                min_y,
+                height,
+                sea_level,
+                air,
+                floor: 64,
+            }
+        }
+
+        pub(crate) fn ids(&self) -> Vec<&str> {
+            self.entities
+                .iter()
+                .filter_map(|n| n.get("id").and_then(|t| t.as_str()))
+                .collect()
+        }
+    }
+
+    impl Level for RecordLevel {
+        fn min_y(&self) -> i32 {
+            self.min_y
+        }
+        fn height(&self) -> i32 {
+            self.height
+        }
+        fn get(&self, x: i32, y: i32, z: i32) -> u32 {
+            self.blocks.get(&[x, y, z]).copied().unwrap_or(self.air)
+        }
+        fn set(&mut self, x: i32, y: i32, z: i32, state: u32) {
+            self.blocks.insert([x, y, z], state);
+        }
+        fn can_write(&self, x: i32, z: i32) -> bool {
+            x.abs() < 30_000_000 && z.abs() < 30_000_000
+        }
+        fn surface(&self, _kind: Heightmap, _x: i32, _z: i32) -> i32 {
+            self.floor
+        }
+        fn sea_level(&self) -> i32 {
+            self.sea_level
+        }
+        fn biome(&self, _x: i32, _y: i32, _z: i32) -> u32 {
+            0
+        }
+        fn add_entity(&mut self, nbt: Compound) {
+            self.entities.push(nbt);
+        }
+    }
 }
 
 #[cfg(test)]

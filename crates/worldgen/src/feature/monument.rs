@@ -2,7 +2,7 @@
 //! Страж и древний страж не пишутся. Броски комнат остаются.
 
 use super::structure::Columns;
-use super::template::Bounds;
+use super::template::{self, Bounds};
 use super::{Bits, Legacy, Level, Palette, Worldgen};
 use std::collections::HashSet;
 
@@ -109,6 +109,14 @@ impl Piece {
             Body::Dz { south, north } => double_z(&mut draw, *south, *north),
             Body::Dx { west, east } => double_x(&mut draw, *west, *east),
             Body::Dy { low, high } => double_y(&mut draw, *low, *high),
+        }
+        // `OceanMonumentPenthouse.postProcess` / `OceanMonumentWingRoom`:
+        // `spawnElder` в локальных координатах куска (с поворотом `facing`).
+        match &self.body {
+            Body::Penthouse => draw.spawn_elder(6, 1, 6),
+            Body::Wing(0) => draw.spawn_elder(11, 2, 16),
+            Body::Wing(_) => draw.spawn_elder(11, 5, 13),
+            _ => {}
         }
     }
 }
@@ -720,6 +728,29 @@ impl<'a> Draw<'a> {
             return self.air;
         }
         self.level.get(pos[0], pos[1], pos[2])
+    }
+
+    /// `OceanMonumentPiece.spawnElder`: постоянный страж в центре блока.
+    fn spawn_elder(&mut self, x: i32, y: i32, z: i32) {
+        let pos = self.world(x, y, z);
+        if !self.window.contains(pos) || !self.level.can_write(pos[0], pos[2]) {
+            return;
+        }
+        let mut nbt = template::entity_nbt(
+            "minecraft:elder_guardian",
+            [
+                f64::from(pos[0]) + 0.5,
+                f64::from(pos[1]),
+                f64::from(pos[2]) + 0.5,
+            ],
+            0.0,
+            0.0,
+        );
+        nbt.insert(
+            "PersistenceRequired".into(),
+            chunkwake_world::nbt::Tag::Byte(1),
+        );
+        self.level.add_entity(nbt);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1854,6 +1885,7 @@ fn double_y(d: &mut Draw, low: Snap, high: Snap) {
 mod tests {
     use super::super::Bits;
     use super::*;
+    use crate::feature::test_support::RecordLevel;
 
     #[test]
     fn wings_of_one_roll_differ() {
@@ -1916,5 +1948,58 @@ mod tests {
         eprintln!("monument {pos:?}");
         assert_eq!(pos[0].rem_euclid(16), 0);
         assert_eq!(pos[2].rem_euclid(16), 0);
+    }
+
+    #[test]
+    fn monument_spawns_elder_guardians() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let pal = Palette::new(&data, &blocks.states(), &state);
+        let air = pal
+            .state(&serde_json::Value::String("minecraft:air".into()))
+            .unwrap();
+        let mut rng = Legacy::new(0);
+        rng.set_large_feature_seed(12345, 0, 0);
+        let pieces = build(&mut rng, 0, 0);
+        let expected = pieces
+            .iter()
+            .filter(|p| matches!(p.body, Body::Penthouse | Body::Wing(_)))
+            .count();
+        assert!(expected >= 3, "{expected}");
+        let window = Bounds {
+            min: [-64, 0, -64],
+            max: [64, 100, 64],
+        };
+        let mut level = RecordLevel::air(-64, 384, 63, air);
+        let mut decor = Worldgen::new(1);
+        for piece in &pieces {
+            piece.place(&pal, &mut level, &mut decor, window);
+        }
+        let ids = level.ids();
+        assert_eq!(
+            ids.iter()
+                .filter(|&&s| s == "minecraft:elder_guardian")
+                .count(),
+            expected,
+            "{ids:?}"
+        );
+        let mut seen = std::collections::HashSet::new();
+        for e in &level.entities {
+            assert_eq!(
+                e.get("id").and_then(|t| t.as_str()),
+                Some("minecraft:elder_guardian")
+            );
+            assert_eq!(
+                e.get("PersistenceRequired")
+                    .and_then(chunkwake_world::nbt::Tag::as_i64),
+                Some(1)
+            );
+            let pos = e.get("Pos").and_then(|t| t.as_list()).unwrap();
+            let key = format!("{pos:?}");
+            assert!(seen.insert(key), "дубль сторожа: {pos:?}");
+        }
     }
 }

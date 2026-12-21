@@ -1148,6 +1148,9 @@ impl Level for Live<'_> {
             }),
         );
     }
+    fn add_entity(&mut self, nbt: Compound) {
+        self.plan.queue_structure_entities(vec![nbt]);
+    }
 }
 
 pub(super) fn specs() -> Vec<super::dispatch::Spec> {

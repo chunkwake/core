@@ -320,6 +320,7 @@ pub fn chunk_from_nbt(
         fluid_posts: Vec::new(),
         block_ticks: Vec::new(),
         saved_ticks: Vec::new(),
+        entities: Vec::new(),
     };
     // Свет из файла только у чанков, сохранённых со светом (`isLightOn`).
     let mut lit = root.get("isLightOn").and_then(Tag::as_i64) == Some(1);

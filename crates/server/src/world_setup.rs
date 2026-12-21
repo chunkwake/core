@@ -144,6 +144,7 @@ fn terrain_from_pipeline(
                 },
             );
         }
+        column.entities = chunk.entities;
         Some(column)
     })
 }
@@ -2693,6 +2694,7 @@ fn build_dimension_with_state(
                 },
             );
         }
+        column.entities = chunk.entities;
         Some(column)
     });
     let locate_world = built.clone();

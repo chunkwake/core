@@ -30,6 +30,23 @@ fn register_queued_mobs(known: &mut std::collections::HashSet<u128>, queued: &[L
     }
 }
 
+/// Чанк сущности по `Pos` из NBT (`floor(x) >> 4`, `floor(z) >> 4`).
+fn structure_entity_chunk(nbt: &Compound) -> Option<(i32, i32)> {
+    let Some(Tag::List(pos)) = nbt.get("Pos") else {
+        return None;
+    };
+    let num = |t: &Tag| match t {
+        Tag::Double(v) => Some(*v),
+        Tag::Float(v) => Some(f64::from(*v)),
+        Tag::Int(v) => Some(f64::from(*v)),
+        Tag::Long(v) => Some(*v as f64),
+        _ => None,
+    };
+    let x = num(pos.first()?)?.floor() as i32;
+    let z = num(pos.get(2)?)?.floor() as i32;
+    Some((x >> 4, z >> 4))
+}
+
 fn jockey_pair(mount: Species, rider: &Mob) -> bool {
     match mount {
         Species::ZombieNautilus => rider.species == Species::Drowned,
@@ -1849,6 +1866,8 @@ impl PlayPlan {
             Species::Pillager => gear.push((0, "minecraft:crossbow")),
             // `Illusioner.finalizeSpawn`: лук в главной руке.
             Species::Illusioner => gear.push((0, "minecraft:bow")),
+            // `Vindicator.populateDefaultEquipmentSlots`: железный топор.
+            Species::Vindicator => gear.push((0, "minecraft:iron_axe")),
             // `Piglin.finalizeSpawn`/`populateDefaultEquipmentSlots`: взрослому
             // арбалет (½) или золотое копьё (1/10 остального) / меч, и каждая
             // золотая броня с шансом 0.1.
@@ -2597,6 +2616,10 @@ impl PlayPlan {
     }
 
     pub(super) fn tick_mobs(&self) {
+        let pending = std::mem::take(&mut *self.sim().structure_entities.lock().unwrap());
+        for nbt in &pending {
+            self.spawn_structure_entity_tag(nbt);
+        }
         let loaded = std::mem::take(&mut *self.sim().mobs_loaded.lock().unwrap());
         if !loaded.is_empty() {
             // Все пакеты появления с диска — одной рассылкой.
@@ -15045,6 +15068,75 @@ impl PlayPlan {
             .unwrap()
             .push((MobEntry::saved(m, c), riders));
         true
+    }
+
+    /// Сущности генерации: сырой NBT в очередь тика и пометка чанков для
+    /// `entities/*.mca` (`entity_new`). Поток генерации не трогает `mobs`.
+    pub(crate) fn queue_structure_entities(&self, entities: Vec<Compound>) {
+        if entities.is_empty() {
+            return;
+        }
+        let mut chunks = Vec::new();
+        for nbt in &entities {
+            if let Some(chunk) = structure_entity_chunk(nbt) {
+                chunks.push(chunk);
+            }
+        }
+        self.sim()
+            .structure_entities
+            .lock()
+            .unwrap()
+            .extend(entities);
+        {
+            let mut new = self.sim().entity_new.lock().unwrap();
+            for chunk in chunks {
+                new.insert(chunk);
+            }
+        }
+        self.mark_work();
+    }
+
+    /// Одна сущность структуры (`EntitySpawnReason.STRUCTURE`): жители,
+    /// вагонетки, рамки и прочее — штатными загрузчиками; мобы — через
+    /// `spawn_mob_final_saved` с `finalizeSpawn` и NBT шаблона.
+    pub(super) fn spawn_structure_entity_tag(&self, nbt: &Compound) {
+        if self.load_boat(nbt)
+            || self.load_minecart(nbt)
+            || self.load_item_frame(nbt)
+            || self.load_painting(nbt)
+            || self.load_armor_stand(nbt)
+            || self.load_villager(nbt)
+        {
+            return;
+        }
+        let Some(id) = nbt.get("id").and_then(Tag::as_str) else {
+            return;
+        };
+        let Some(species) = Species::from_name(id) else {
+            return;
+        };
+        let Ok(pos): Result<[f64; 3], _> = list_f64(nbt.get("Pos")).try_into() else {
+            return;
+        };
+        if !pos.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let yaw = list_f64(nbt.get("Rotation"))
+            .first()
+            .copied()
+            .unwrap_or(0.0) as f32;
+        self.spawn_mob_final_saved(
+            species,
+            pos,
+            yaw,
+            false,
+            Some("STRUCTURE"),
+            true,
+            Some(nbt),
+            |m| {
+                self.apply_mob_nbt(m, nbt);
+            },
+        );
     }
 
     /// Регион читают снова, а файл сущностей — нет: мобы остались в `parked_mobs`.

@@ -407,6 +407,7 @@ pub(crate) struct BufLevel<'a> {
     plan: &'a PlayPlan,
     blocks: HashMap<[i32; 3], u32>,
     entities: HashMap<[i32; 3], (String, chunkwake_world::nbt::Compound)>,
+    spawns: Vec<chunkwake_world::nbt::Compound>,
     air: u32,
 }
 
@@ -421,6 +422,7 @@ impl<'a> BufLevel<'a> {
             plan,
             blocks: HashMap::new(),
             entities: HashMap::new(),
+            spawns: Vec::new(),
             air,
         }
     }
@@ -433,6 +435,7 @@ impl<'a> BufLevel<'a> {
             self.plan
                 .set_block_entity(pos, Some(chunkwake_world::BlockEntity { id, nbt }));
         }
+        self.plan.queue_structure_entities(self.spawns);
     }
 }
 
@@ -499,6 +502,9 @@ impl Level for BufLevel<'_> {
         nbt: chunkwake_world::nbt::Compound,
     ) {
         self.entities.insert([x, y, z], (id.to_owned(), nbt));
+    }
+    fn add_entity(&mut self, nbt: chunkwake_world::nbt::Compound) {
+        self.spawns.push(nbt);
     }
 }
 

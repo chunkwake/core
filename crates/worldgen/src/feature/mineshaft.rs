@@ -753,9 +753,29 @@ impl Piece {
             mats.rail_ew
         };
         self.paint(pal, level, window, mats, x, y, z, rail);
-        // `createMinecart`: вагонетка с сундуком — сущность, а не блок-сущность.
-        // Сущности не пишутся, поэтому здесь только расход семени.
-        r.next_raw_long();
+        // `createChest` → `createMinecart`: вагонетка с сундуком — сущность, а не
+        // блок-сущность; таблица добычи и её сид. `setInitialPos` — центр блока
+        // (`+0.5` по всем осям), затем `random.nextLong()` на сид.
+        let seed = r.next_raw_long();
+        let mut nbt = super::template::entity_nbt(
+            "minecraft:chest_minecart",
+            [
+                f64::from(pos[0]) + 0.5,
+                f64::from(pos[1]) + 0.5,
+                f64::from(pos[2]) + 0.5,
+            ],
+            0.0,
+            0.0,
+        );
+        nbt.insert(
+            "LootTable".into(),
+            chunkwake_world::nbt::Tag::String("minecraft:chests/abandoned_mineshaft".into()),
+        );
+        nbt.insert(
+            "LootTableSeed".into(),
+            chunkwake_world::nbt::Tag::Long(seed),
+        );
+        level.add_entity(nbt);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1990,4 +2010,95 @@ fn block_id(pal: &Palette, state: u32) -> u32 {
         .get(state as usize)
         .copied()
         .unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feature::test_support::RecordLevel;
+    use chunkwake_world::nbt::Tag;
+
+    #[test]
+    fn chest_spawns_chest_minecart_with_loot() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let pal = Palette::new(&data, &blocks.states(), &state);
+        let air = pal
+            .state(&serde_json::Value::String("minecraft:air".into()))
+            .unwrap();
+        let stone = pal
+            .state(&serde_json::Value::String("minecraft:stone".into()))
+            .unwrap();
+        let piece = Piece {
+            min: [10, 40, 10],
+            max: [12, 42, 20],
+            facing: None,
+            kind: PlaceKind::Room {
+                entrances: Vec::new(),
+            },
+            mesa: false,
+            blocking: Arc::new(HashSet::new()),
+            spider: Mutex::new(false),
+        };
+        let mats = Mats::of(&pal, false);
+        let window = Bounds {
+            min: [0, 0, 0],
+            max: [64, 80, 64],
+        };
+        let pos = piece.world(10, 40, 10);
+        let mut level = RecordLevel::air(-64, 128, 63, air);
+        level.set(pos[0], pos[1] - 1, pos[2], stone);
+        let seed = 12345;
+        let mut r = Worldgen::new(seed);
+        piece.chest(&pal, &mut level, &mut r, window, &mats, 10, 40, 10);
+        assert_eq!(level.entities.len(), 1, "{:?}", level.ids());
+        let nbt = &level.entities[0];
+        assert_eq!(
+            nbt.get("id").and_then(Tag::as_str),
+            Some("minecraft:chest_minecart")
+        );
+        assert_eq!(
+            nbt.get("LootTable").and_then(Tag::as_str),
+            Some("minecraft:chests/abandoned_mineshaft")
+        );
+        let mut want_rng = Worldgen::new(seed);
+        let _ = want_rng.next_boolean();
+        let want_seed = want_rng.next_raw_long();
+        assert_eq!(
+            nbt.get("LootTableSeed").and_then(Tag::as_i64),
+            Some(want_seed)
+        );
+        let p = nbt.get("Pos").and_then(Tag::as_list).unwrap();
+        let got: Vec<f64> = p
+            .iter()
+            .map(|t| match t {
+                Tag::Double(v) => *v,
+                _ => panic!("не Double: {t:?}"),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                f64::from(pos[0]) + 0.5,
+                f64::from(pos[1]) + 0.5,
+                f64::from(pos[2]) + 0.5
+            ]
+        );
+        // Под блоком без опоры сущность не появляется.
+        let mut level2 = RecordLevel::air(-64, 128, 63, air);
+        piece.chest(
+            &pal,
+            &mut level2,
+            &mut Worldgen::new(seed),
+            window,
+            &mats,
+            10,
+            40,
+            10,
+        );
+        assert!(level2.entities.is_empty());
+    }
 }

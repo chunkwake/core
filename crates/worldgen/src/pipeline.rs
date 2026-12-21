@@ -44,6 +44,9 @@ pub struct Blocks<S = u32> {
     shape_posts: Vec<[i32; 3]>,
     /// Блок-сущности структур (LootTable + LootTableSeed у сундуков).
     pub block_entities: Vec<([i32; 3], String, chunkwake_world::nbt::Compound)>,
+    /// Сущности структур: шаблоны (`entities` NBT) и мобы кусков
+    /// (`postProcess`). `Pos` в NBT — мировые координаты.
+    pub entities: Vec<chunkwake_world::nbt::Compound>,
     /// Жидкость, которую сервер тикнет, когда чанк станет полным
     /// (`postProcessGeneration` и `fluid_ticks` прото-чанка): стыки уровней
     /// акифера и родники. Мировые координаты.
@@ -66,6 +69,7 @@ impl Blocks<u32> {
             live_heights,
             shape_posts,
             block_entities,
+            entities,
             fluid_posts,
             block_ticks,
         } = self;
@@ -79,6 +83,7 @@ impl Blocks<u32> {
             live_heights,
             shape_posts,
             block_entities,
+            entities,
             fluid_posts,
             block_ticks,
         }
@@ -95,6 +100,7 @@ impl Proto {
             live_heights,
             shape_posts,
             block_entities,
+            entities,
             fluid_posts,
             block_ticks,
         } = self;
@@ -105,6 +111,7 @@ impl Proto {
             live_heights,
             shape_posts,
             block_entities,
+            entities,
             fluid_posts,
             block_ticks,
         }
@@ -1108,6 +1115,7 @@ impl Overworld {
             live_heights: None,
             shape_posts: Vec::new(),
             block_entities: Vec::new(),
+            entities: Vec::new(),
             fluid_posts: std::mem::take(&mut terrain.fluid_posts),
             block_ticks: Vec::new(),
         }
@@ -1292,6 +1300,28 @@ impl Region<'_> {
     }
 }
 
+/// Чанк сущности по `Pos` из NBT (`floor(x) >> 4`, `floor(z) >> 4`).
+fn entity_pos_block(nbt: &chunkwake_world::nbt::Compound) -> Option<(i32, i32, i32)> {
+    use chunkwake_world::nbt::Tag;
+    let Some(Tag::List(pos)) = nbt.get("Pos") else {
+        return None;
+    };
+    let num = |t: &Tag| match t {
+        Tag::Double(v) => Some(*v),
+        Tag::Float(v) => Some(f64::from(*v)),
+        Tag::Int(v) => Some(f64::from(*v)),
+        Tag::Long(v) => Some(*v as f64),
+        _ => None,
+    };
+    let x = num(pos.first()?)?;
+    let y = num(pos.get(1)?)?;
+    let z = num(pos.get(2)?)?;
+    if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+        return None;
+    }
+    Some((x.floor() as i32, y.floor() as i32, z.floor() as i32))
+}
+
 impl feature::Level for Region<'_> {
     fn min_y(&self) -> i32 {
         self.noise.min_y
@@ -1427,6 +1457,17 @@ impl feature::Level for Region<'_> {
         };
         if let Some(c) = self.chunks[s].as_mut() {
             c.block_entities.push(([x, y, z], id.to_owned(), nbt));
+        }
+    }
+    fn add_entity(&mut self, nbt: chunkwake_world::nbt::Compound) {
+        let Some((x, _, z)) = entity_pos_block(&nbt) else {
+            return;
+        };
+        let Some(s) = self.slot(x, z) else {
+            return;
+        };
+        if let Some(c) = self.chunks[s].as_mut() {
+            c.entities.push(nbt);
         }
     }
     fn biome(&self, x: i32, y: i32, z: i32) -> u32 {
@@ -1583,5 +1624,70 @@ mod rle_tests {
         assert!(rle.len() < 20);
         assert_eq!(super::rle_decode(&rle), v);
         assert!(super::rle_decode(&super::rle_encode(&[])).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    /// Сущности хижины ведьмы доезжают из декорации через `Blocks::entities`
+    /// до отданного столбца (до сервера их несёт `ChunkColumn::entities`).
+    #[test]
+    fn pipeline_carries_structure_entities() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let registries = chunkwake_data::registries::RegistryData::load(&data).unwrap();
+        let biome_ids: HashMap<String, u32> = registries
+            .synchronized
+            .iter()
+            .find(|r| r.name == "worldgen/biome")
+            .map(|r| {
+                r.entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (n.clone(), i as u32))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let states = blocks.states();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let mut noise = crate::Generator::load_with_version(&data, 12345, None).unwrap();
+        noise.bind_biomes(biome_ids.clone());
+        let world = Overworld::new(Arc::new(noise), &state, &biome_ids)
+            .unwrap()
+            .with_features(&data, &states, &state, &biome_ids)
+            .unwrap();
+        let start = world
+            .locate_structure("minecraft:swamp_hut", [0, 64, 0], &HashSet::new())
+            .expect("хижина ведьмы на сиде 12345");
+        let (sx, sz) = (start[0].div_euclid(16), start[2].div_euclid(16));
+        let mut ids = Vec::new();
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                if let Some(chunk) = world.chunk(sx + dx, sz + dz) {
+                    for e in &chunk.entities {
+                        if let Some(id) = e.get("id").and_then(chunkwake_world::nbt::Tag::as_str) {
+                            ids.push(id.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            ids.iter()
+                .filter(|s| s.as_str() == "minecraft:witch")
+                .count()
+                == 1,
+            "{start:?}: {ids:?}"
+        );
+        assert!(
+            ids.iter().filter(|s| s.as_str() == "minecraft:cat").count() == 1,
+            "{start:?}: {ids:?}"
+        );
     }
 }

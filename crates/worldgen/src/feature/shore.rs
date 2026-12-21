@@ -423,3 +423,72 @@ fn is_block(pal: &Palette, state: u32, name: &str) -> bool {
         .get(name)
         .is_some_and(|(id, _)| pal.block_index(state) == Some(*id))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feature::structure::CommandGround;
+    use crate::feature::test_support::RecordLevel;
+    use chunkwake_world::nbt::Tag;
+
+    #[test]
+    fn igloo_basement_spawns_villager_and_zombie_villager() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let pal = Palette::new(&data, &blocks.states(), &state);
+        let air = pal
+            .state(&serde_json::Value::String("minecraft:air".into()))
+            .unwrap();
+        let body = load_igloo(&data, &pal).unwrap();
+        let surface = |_x: i32, _z: i32| 64;
+        let cols = CommandGround {
+            seed: 12345,
+            min_y: -64,
+            max_y: 320,
+            sea_level: 63,
+            biome: 0,
+            surface: &surface,
+        };
+        let window = Bounds {
+            min: [-64, -64, -64],
+            max: [128, 320, 128],
+        };
+        let mut tested = 0;
+        for seed in 0..64 {
+            let mut rng = Legacy::new(0);
+            rng.set_large_feature_seed(seed, 0, 0);
+            let pieces = build(&body, 0, 0, &mut rng, &cols);
+            if pieces.len() <= 1 {
+                continue;
+            }
+            let mut level = RecordLevel::air(-64, 384, 63, air);
+            level.floor = 64;
+            let mut decor = Worldgen::new(1);
+            for piece in &pieces {
+                piece.place(&pal, &mut level, &mut decor, window);
+            }
+            let ids = level.ids();
+            assert!(
+                ids.iter().filter(|&&s| s == "minecraft:villager").count() >= 1,
+                "seed {seed}: {ids:?}"
+            );
+            assert!(
+                ids.iter()
+                    .filter(|&&s| s == "minecraft:zombie_villager")
+                    .count()
+                    >= 1,
+                "seed {seed}: {ids:?}"
+            );
+            for e in &level.entities {
+                let id = e.get("id").and_then(Tag::as_str).unwrap();
+                assert!(id == "minecraft:villager" || id == "minecraft:zombie_villager");
+            }
+            tested += 1;
+            break;
+        }
+        assert!(tested == 1, "не нашли сид с подвалом иглу");
+    }
+}

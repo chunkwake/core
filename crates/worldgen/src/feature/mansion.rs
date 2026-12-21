@@ -539,37 +539,67 @@ impl Piece {
         );
         for (pos, meta) in markers {
             let Some(meta) = meta else { continue };
-            if !meta.starts_with("Chest") || !window.contains(pos) {
+            if !window.contains(pos) || !level.can_write(pos[0], pos[2]) {
                 continue;
             }
-            if !level.can_write(pos[0], pos[2]) {
-                continue;
-            }
-            let facing = match meta.as_str() {
-                "ChestWest" => Some(West),
-                "ChestEast" => Some(East),
-                "ChestSouth" => Some(South),
-                "ChestNorth" => Some(North),
-                _ => None,
-            };
-            let mut state = pal.defaults["minecraft:chest"];
-            if let Some(dir) = facing {
-                let dir = dir.rotated(self.rot);
-                let name = match dir {
-                    North => "north",
-                    East => "east",
-                    South => "south",
-                    West => "west",
+            if meta.starts_with("Chest") {
+                let facing = match meta.as_str() {
+                    "ChestWest" => Some(West),
+                    "ChestEast" => Some(East),
+                    "ChestSouth" => Some(South),
+                    "ChestNorth" => Some(North),
+                    _ => None,
                 };
-                if let Some(next) = pal.with_prop(state, "facing", name) {
-                    state = next;
+                let mut state = pal.defaults["minecraft:chest"];
+                if let Some(dir) = facing {
+                    let dir = dir.rotated(self.rot);
+                    let name = match dir {
+                        North => "north",
+                        East => "east",
+                        South => "south",
+                        West => "west",
+                    };
+                    if let Some(next) = pal.with_prop(state, "facing", name) {
+                        state = next;
+                    }
                 }
+                level.set(pos[0], pos[1], pos[2], state);
+                // `createChest(..., BuiltInLootTables.WOODLAND_MANSION)`: свой
+                // `nextLong` на маркер, помимо съеденного за шаблонный NBT.
+                let seed = r.next_long();
+                template::set_loot(level, pos, "minecraft:chests/woodland_mansion", seed);
+                continue;
             }
-            level.set(pos[0], pos[1], pos[2], state);
-            // `createChest(..., BuiltInLootTables.WOODLAND_MANSION)`: свой
-            // `nextLong` на маркер, помимо съеденного за шаблонный NBT.
-            let seed = r.next_long();
-            template::set_loot(level, pos, "minecraft:chests/woodland_mansion", seed);
+            // `WoodlandMansionPiece.handleDataMarker`: `Mage` → эвокер,
+            // `Warrior` → виндикатор, `Group of Allays` → 1..3 аллея;
+            // все постоянные, `snapTo(pos, 0, 0)`, затем блок стирается в воздух.
+            let mobs: Vec<&str> = match meta.as_str() {
+                "Mage" => vec!["minecraft:evoker"],
+                "Warrior" => vec!["minecraft:vindicator"],
+                "Group of Allays" => {
+                    let count = 1 + r.next_int_bound(3);
+                    vec!["minecraft:allay"; count as usize]
+                }
+                _ => continue,
+            };
+            for id in mobs {
+                let mut nbt = template::entity_nbt(
+                    id,
+                    [
+                        f64::from(pos[0]) + 0.5,
+                        f64::from(pos[1]),
+                        f64::from(pos[2]) + 0.5,
+                    ],
+                    0.0,
+                    0.0,
+                );
+                nbt.insert(
+                    "PersistenceRequired".into(),
+                    chunkwake_world::nbt::Tag::Byte(1),
+                );
+                level.add_entity(nbt);
+            }
+            level.set(pos[0], pos[1], pos[2], pal.defaults["minecraft:air"]);
         }
     }
 }
@@ -1503,6 +1533,80 @@ mod tests {
         // Коробка особняка на сиде 12345 из NBT старта: 487 кусков.
         assert_eq!(pieces.len(), 487);
         assert!(!pieces.is_empty());
+    }
+
+    #[test]
+    fn mansion_markers_spawn_illagers_and_allays() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let pal = Palette::new(&data, &blocks.states(), &state);
+        let air = pal
+            .state(&serde_json::Value::String("minecraft:air".into()))
+            .unwrap();
+        let window = Bounds {
+            min: [-200, -64, -200],
+            max: [200, 300, 200],
+        };
+        let place = |name: &str, seed: i64, pal: &Palette| {
+            let template =
+                template::load_template(&data, pal, &format!("minecraft:woodland_mansion/{name}"))
+                    .unwrap();
+            let origin = [0, 10, 0];
+            let (min, max) =
+                template::mirrored_bounds(origin, Mirror::None, Rot::None, template.size);
+            let piece = Piece {
+                name: name.to_owned(),
+                template: Arc::new(template),
+                origin,
+                mirror: Mirror::None,
+                rot: Rot::None,
+                min,
+                max,
+            };
+            let mut level = crate::feature::test_support::RecordLevel::air(-64, 384, 63, air);
+            piece.place(
+                pal,
+                &mut level,
+                &mut super::super::Worldgen::new(seed),
+                window,
+            );
+            level
+        };
+        let level = place("1x2_d3", 1, &pal);
+        let ids = level.ids();
+        assert_eq!(
+            ids.iter().filter(|&&s| s == "minecraft:evoker").count(),
+            1,
+            "{ids:?}"
+        );
+        assert!(
+            ids.iter().filter(|&&s| s == "minecraft:vindicator").count() >= 1,
+            "{ids:?}"
+        );
+        for e in &level.entities {
+            assert_eq!(
+                e.get("PersistenceRequired")
+                    .and_then(chunkwake_world::nbt::Tag::as_i64),
+                Some(1)
+            );
+            let rot = e
+                .get("Rotation")
+                .and_then(chunkwake_world::nbt::Tag::as_list)
+                .unwrap();
+            assert!(matches!(&rot[0], chunkwake_world::nbt::Tag::Float(v) if *v == 0.0));
+        }
+
+        let level = place("2x2_a1", 7, &pal);
+        let ids = level.ids();
+        let allays = ids.iter().filter(|&&s| s == "minecraft:allay").count();
+        assert!(allays > 0, "{ids:?}");
+        assert!(
+            ids.iter().filter(|&&s| s == "minecraft:vindicator").count() >= 1,
+            "{ids:?}"
+        );
     }
 }
 

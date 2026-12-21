@@ -359,6 +359,9 @@ pub(crate) struct MinecartEntry {
     last_activated: i64,
     /// `MinecartSpawner` → `BaseSpawner`.
     spawner: SpawnerState,
+    /// `MinecartChest`: `LootTable` + `LootTableSeed` до первого открытия.
+    loot_table: Option<String>,
+    loot_seed: i64,
 }
 
 impl MinecartEntry {
@@ -408,6 +411,8 @@ impl MinecartEntry {
             success_count: 0,
             last_activated: i64::MIN / 2,
             spawner: SpawnerState::default(),
+            loot_table: None,
+            loot_seed: 0,
         }
     }
 
@@ -818,6 +823,21 @@ impl PlayPlan {
         {
             e.slots = slots.to_vec();
             e.cart.drag = Drag::Container(signal as u8);
+        }
+    }
+
+    /// `MinecartChest`: таблица добычи и её сид (до первого открытия).
+    pub(super) fn minecart_loot(&self, cart: i32) -> Option<(String, i64)> {
+        let carts = self.sim().minecarts.lock().unwrap();
+        let e = carts.get(&cart)?;
+        Some((e.loot_table.clone()?, e.loot_seed))
+    }
+
+    /// Снять `LootTable`/`LootTableSeed` после распаковки.
+    pub(super) fn clear_minecart_loot(&self, cart: i32) {
+        if let Some(e) = self.sim().minecarts.lock().unwrap().get_mut(&cart) {
+            e.loot_table = None;
+            e.loot_seed = 0;
         }
     }
 
@@ -1912,6 +1932,10 @@ impl PlayPlan {
         if let Some(Tag::String(n)) = c.get("CustomName") {
             e.custom_name = Some(n.clone());
         }
+        if let Some(Tag::String(t)) = c.get("LootTable") {
+            e.loot_table = Some(t.clone());
+            e.loot_seed = c.get("LootTableSeed").and_then(Tag::as_i64).unwrap_or(0);
+        }
         // `Passengers`: сохраняем UUID, посадку восстановим после загрузки
         // мобов/входа игрока.
         if let Some(uuid) = first_passenger(c) {
@@ -2180,6 +2204,10 @@ impl PlayPlan {
         }
         if let Some(n) = &e.custom_name {
             c.insert("CustomName".into(), Tag::String(n.clone()));
+        }
+        if let Some(table) = &e.loot_table {
+            c.insert("LootTable".into(), Tag::String(table.clone()));
+            c.insert("LootTableSeed".into(), Tag::Long(e.loot_seed));
         }
         match e.variant {
             Variant::Hopper => {

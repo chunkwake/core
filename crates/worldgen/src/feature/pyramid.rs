@@ -1144,6 +1144,44 @@ impl Draw<'_> {
         for (x, y, z) in [(2, 3, 2), (3, 3, 7), (1, 2, 1), (5, 2, 1)] {
             self.connect_fence(x, y, z);
         }
+        // `postProcess`: ведьма и чёрная кошка в (2, 2, 5), обе постоянные.
+        self.spawn_entity("minecraft:witch", 2, 2, 5, 0.0, 0.0, |_| {});
+        self.spawn_entity("minecraft:cat", 2, 2, 5, 0.0, 0.0, |nbt| {
+            nbt.insert(
+                "variant".into(),
+                chunkwake_world::nbt::Tag::String("minecraft:all_black".into()),
+            );
+        });
+    }
+
+    /// `EntityType.create(STRUCTURE)` + `setPersistenceRequired` + `snapTo`
+    /// в точке блока куска (мировые координаты через [`Self::world`]).
+    fn spawn_entity(
+        &mut self,
+        id: &str,
+        x: i32,
+        y: i32,
+        z: i32,
+        yaw: f32,
+        pitch: f32,
+        edit: impl FnOnce(&mut chunkwake_world::nbt::Compound),
+    ) {
+        let block = self.world(x, y, z);
+        if !self.chunk.contains(block) || !self.level.can_write(block[0], block[2]) {
+            return;
+        }
+        let pos = [
+            f64::from(block[0]) + 0.5,
+            f64::from(block[1]),
+            f64::from(block[2]) + 0.5,
+        ];
+        let mut nbt = template::entity_nbt(id, pos, yaw, pitch);
+        nbt.insert(
+            "PersistenceRequired".into(),
+            chunkwake_world::nbt::Tag::Byte(1),
+        );
+        edit(&mut nbt);
+        self.level.add_entity(nbt);
     }
 
     /// `FenceBlock.connectsTo`: сторона смотрит, прочна ли грань соседа к забору.
@@ -1291,4 +1329,66 @@ fn reorient(pal: &Palette, level: &dyn Level, p: [i32; 3], chest: u32) -> u32 {
     };
     pal.with_prop(chest, "facing", FACES[facing])
         .unwrap_or(chest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feature::test_support::RecordLevel;
+    use chunkwake_world::nbt::Tag;
+
+    #[test]
+    fn swamp_spawns_witch_and_cat() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let pal = Palette::new(&data, &blocks.states(), &state);
+        let air = pal
+            .state(&serde_json::Value::String("minecraft:air".into()))
+            .unwrap();
+        let window = Bounds {
+            min: [-200, -200, -200],
+            max: [200, 200, 200],
+        };
+        for facing in 0..4 {
+            let piece = Piece::new(Which::Swamp, facing, 0, 0);
+            let mut level = RecordLevel::air(-200, 400, 63, air);
+            let mut decor = Worldgen::new(0);
+            piece.place(&pal, &mut level, &mut decor, window);
+            let ids = level.ids();
+            assert_eq!(
+                ids.iter().filter(|&&s| s == "minecraft:witch").count(),
+                1,
+                "facing {facing}: {ids:?}"
+            );
+            assert_eq!(
+                ids.iter().filter(|&&s| s == "minecraft:cat").count(),
+                1,
+                "facing {facing}: {ids:?}"
+            );
+            for e in &level.entities {
+                assert_eq!(e.get("PersistenceRequired").and_then(Tag::as_i64), Some(1));
+                let rot = e.get("Rotation").and_then(Tag::as_list).unwrap();
+                assert!(matches!(&rot[0], Tag::Float(v) if *v == 0.0));
+                assert!(matches!(&rot[1], Tag::Float(v) if *v == 0.0));
+            }
+            let cat = level
+                .entities
+                .iter()
+                .find(|e| e.get("id").and_then(Tag::as_str) == Some("minecraft:cat"))
+                .unwrap();
+            assert_eq!(
+                cat.get("variant").and_then(Tag::as_str),
+                Some("minecraft:all_black")
+            );
+            let witch = level
+                .entities
+                .iter()
+                .find(|e| e.get("id").and_then(Tag::as_str) == Some("minecraft:witch"))
+                .unwrap();
+            assert_eq!(witch.get("Pos"), cat.get("Pos"));
+        }
+    }
 }
