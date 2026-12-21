@@ -478,6 +478,105 @@ fn scoreboard_round_trip() {
 }
 
 #[test]
+fn scoreboard_players_get_and_operation_follow_vanilla() {
+    let plan = world!();
+    assert!(run(&plan, "scoreboard objectives add num dummy").contains("success"));
+    assert!(run(&plan, "scoreboard objectives add other dummy").contains("success"));
+    assert!(run(&plan, "scoreboard players set A num 10").contains("success"));
+    let got = run(&plan, "scoreboard players get A num");
+    assert!(
+        got.contains("commands.scoreboard.players.get.success"),
+        "{got}"
+    );
+    assert!(
+        got.contains('A') && got.contains("10") && got.contains("num"),
+        "{got}"
+    );
+    // `store result` получает само значение счёта, даже если оно ноль.
+    let stored = run(
+        &plan,
+        "execute store result score B other run scoreboard players get A num",
+    );
+    assert!(
+        stored.contains("commands.scoreboard.players.get.success"),
+        "{stored}"
+    );
+    assert_eq!(plan.score("B", "other"), Some(10));
+    // Отсутствие счёта и цели — красные ошибки `get.null` / notFound.
+    let missing = raw(&plan, "scoreboard players get Nobody num");
+    assert!(
+        missing.contains("commands.scoreboard.players.get.null"),
+        "{missing}"
+    );
+    assert!(missing.contains("\"red\""), "{missing}");
+    let no_objective = raw(&plan, "scoreboard players get A nope");
+    assert!(
+        no_objective.contains("arguments.objective.notFound"),
+        "{no_objective}"
+    );
+    assert!(no_objective.contains("\"red\""), "{no_objective}");
+
+    run(&plan, "scoreboard players set A num 10");
+    run(&plan, "scoreboard players set S num 4");
+    let op = |line: &str| run(&plan, &format!("scoreboard players operation {line}"));
+    assert!(op("A num -= S num").contains("operation.success.single"));
+    assert_eq!(plan.score("A", "num"), Some(6));
+    let _ = op("A num *= S num");
+    assert_eq!(plan.score("A", "num"), Some(24));
+    let _ = op("A num /= S num");
+    assert_eq!(plan.score("A", "num"), Some(6));
+    let _ = op("A num %= S num");
+    assert_eq!(plan.score("A", "num"), Some(2));
+    run(&plan, "scoreboard players set S num 5");
+    let _ = op("A num < S num");
+    assert_eq!(plan.score("A", "num"), Some(2));
+    run(&plan, "scoreboard players set A num 3");
+    let _ = op("A num > S num");
+    assert_eq!(plan.score("A", "num"), Some(5));
+    run(&plan, "scoreboard players set A num 12");
+    run(&plan, "scoreboard players set S num 34");
+    let _ = op("A num >< S num");
+    assert_eq!(plan.score("A", "num"), Some(34));
+    assert_eq!(plan.score("S", "num"), Some(12));
+    run(&plan, "scoreboard players set S num 99");
+    let _ = op("A num = S num");
+    assert_eq!(plan.score("A", "num"), Some(99));
+    // Округление к минус бесконечности и остаток знака делителя.
+    run(&plan, "scoreboard players set A num -7");
+    run(&plan, "scoreboard players set S num 3");
+    let _ = op("A num /= S num");
+    assert_eq!(plan.score("A", "num"), Some(-3));
+    run(&plan, "scoreboard players set A num -7");
+    let _ = op("A num %= S num");
+    assert_eq!(plan.score("A", "num"), Some(2));
+    // Деление на ноль и неверная операция — ошибки, значение не меняется.
+    run(&plan, "scoreboard players set S num 0");
+    let divided = raw(&plan, "scoreboard players operation A num /= S num");
+    assert!(divided.contains("arguments.operation.div0"), "{divided}");
+    assert!(divided.contains("\"red\""), "{divided}");
+    assert_eq!(plan.score("A", "num"), Some(2));
+    let invalid = raw(&plan, "scoreboard players operation A num ?? S num");
+    assert!(invalid.contains("arguments.operation.invalid"), "{invalid}");
+    assert!(invalid.contains("\"red\""), "{invalid}");
+
+    // Несколько целей через селектор: сообщение множественное.
+    let ada = chunkwake_net::Uuid::from_u128(101);
+    let bob = chunkwake_net::Uuid::from_u128(102);
+    plan.present_player(ada, "Ada");
+    plan.present_player(bob, "Bob");
+    run(&plan, "scoreboard players set Ada num 4");
+    run(&plan, "scoreboard players set Bob num 5");
+    run(&plan, "scoreboard players set S num 2");
+    let multi = run(&plan, "scoreboard players operation @a num *= S num");
+    assert!(
+        multi.contains("commands.scoreboard.players.operation.success.multiple"),
+        "{multi}"
+    );
+    assert_eq!(plan.score("Ada", "num"), Some(8));
+    assert_eq!(plan.score("Bob", "num"), Some(10));
+}
+
+#[test]
 fn unknown_command_is_not_ours() {
     let plan = world!();
     let source = Source::console();

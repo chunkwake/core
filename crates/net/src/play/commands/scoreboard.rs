@@ -738,6 +738,30 @@ pub(super) fn players(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             }
         }
         "enable" => return enable_scores(ctx, &holders, objective),
+        "get" => {
+            // `ScoreboardCommand.getScore`: одна цель, значение и цель в
+            // ответе; отсутствие счёта — `commands.scoreboard.players.get.null`.
+            let Some(display) = ctx.plan.objective_display_name(objective) else {
+                return objective_not_found(objective);
+            };
+            let Some(holder) = holders.first() else {
+                return score_error("argument.entity.notfound.entity", Vec::new());
+            };
+            let Some(value) = ctx.plan.score(holder, objective) else {
+                return score_error(
+                    "commands.scoreboard.players.get.null",
+                    vec![json!({"text": objective}), json!({"text": holder})],
+                );
+            };
+            return Outcome::Feedback(translate(
+                "commands.scoreboard.players.get.success",
+                vec![json!({"text": holder}), Value::from(value), display],
+            ));
+        }
+        "operation" => {
+            let target_objective = objective.to_owned();
+            return players_operation(ctx, &holders, &target_objective, &mut input);
+        }
         "list" => {
             for holder in &holders {
                 let scores = ctx.plan.score_list(holder);
@@ -766,6 +790,154 @@ pub(super) fn players(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             json!({"text": objective}),
         ],
     ))
+}
+
+/// Красная ошибка команды счёта.
+fn score_error(key: &str, with: Vec<Value>) -> Outcome {
+    let mut component = json!({"translate": key});
+    if !with.is_empty() {
+        component["with"] = Value::Array(with);
+    }
+    component["color"] = Value::String("red".into());
+    Outcome::Feedback(component)
+}
+
+fn objective_not_found(name: &str) -> Outcome {
+    score_error("arguments.objective.notFound", vec![json!({"text": name})])
+}
+
+/// `OperationArgument$SimpleOperation` и обмен `><`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScoreOp {
+    Assign,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Min,
+    Max,
+    Swap,
+}
+
+impl ScoreOp {
+    fn parse(token: &str) -> Option<Self> {
+        Some(match token {
+            "=" => Self::Assign,
+            "+=" => Self::Add,
+            "-=" => Self::Sub,
+            "*=" => Self::Mul,
+            "/=" => Self::Div,
+            "%=" => Self::Mod,
+            "<" => Self::Min,
+            ">" => Self::Max,
+            "><" => Self::Swap,
+            _ => return None,
+        })
+    }
+}
+
+/// `Math.floorDiv` для `int`: округление к минус бесконечности.
+fn floor_div(a: i32, b: i32) -> i32 {
+    let q = a.wrapping_div(b);
+    let r = a.wrapping_rem(b);
+    if r != 0 && ((r < 0) != (b < 0)) {
+        q.wrapping_sub(1)
+    } else {
+        q
+    }
+}
+
+/// `Mth.positiveModulo` (`Math.floorMod`): остаток знака делителя.
+fn floor_mod(a: i32, b: i32) -> i32 {
+    let r = a.wrapping_rem(b);
+    if r != 0 && ((r < 0) != (b < 0)) {
+        r.wrapping_add(b)
+    } else {
+        r
+    }
+}
+
+/// `/scoreboard players operation <targets> <targetObjective> <op> <source>
+/// <sourceObjective>`: операции по байткоду `OperationArgument`, включая
+/// `><` (обмен) и `arguments.operation.div0` при нулевом источнике.
+fn players_operation(
+    ctx: &Context<'_>,
+    targets: &[String],
+    target_objective: &str,
+    input: &mut super::args::Input<'_>,
+) -> Outcome {
+    const USAGE: &str = "/scoreboard players operation <targets> <targetObjective> <operation> <source> <sourceObjective>";
+    let Some(op_token) = input.word() else {
+        return usage(USAGE);
+    };
+    let Some(op) = ScoreOp::parse(op_token) else {
+        return score_error("arguments.operation.invalid", Vec::new());
+    };
+    let (Some(source), Some(source_objective)) = (input.word(), input.word()) else {
+        return usage(USAGE);
+    };
+    let Some(target_display) = ctx.plan.objective_display_name(target_objective) else {
+        return objective_not_found(target_objective);
+    };
+    if ctx.plan.objective_display_name(source_objective).is_none() {
+        return objective_not_found(source_objective);
+    }
+    let sources = ctx.plan.score_holders(source);
+    if targets.is_empty() || sources.is_empty() {
+        return score_error("argument.entity.notfound.entity", Vec::new());
+    }
+    let mut last_value = 0;
+    for target in targets {
+        let mut current = ctx.plan.score(target, target_objective).unwrap_or(0);
+        for source_holder in &sources {
+            let source_value = ctx.plan.score(source_holder, source_objective).unwrap_or(0);
+            match op {
+                ScoreOp::Assign => current = source_value,
+                ScoreOp::Add => current = current.wrapping_add(source_value),
+                ScoreOp::Sub => current = current.wrapping_sub(source_value),
+                ScoreOp::Mul => current = current.wrapping_mul(source_value),
+                ScoreOp::Div => {
+                    if source_value == 0 {
+                        return score_error("arguments.operation.div0", Vec::new());
+                    }
+                    current = floor_div(current, source_value);
+                }
+                ScoreOp::Mod => {
+                    if source_value == 0 {
+                        return score_error("arguments.operation.div0", Vec::new());
+                    }
+                    current = floor_mod(current, source_value);
+                }
+                ScoreOp::Min => current = current.min(source_value),
+                ScoreOp::Max => current = current.max(source_value),
+                ScoreOp::Swap => {
+                    // `OperationArgument.lambda$getOperation$0`: обменять
+                    // значения цели и источника.
+                    ctx.plan
+                        .set_score(source_holder, source_objective, Some(current));
+                    current = source_value;
+                }
+            }
+        }
+        ctx.plan.set_score(target, target_objective, Some(current));
+        last_value = current;
+    }
+    if let [only] = targets {
+        Outcome::Feedback(translate(
+            "commands.scoreboard.players.operation.success.single",
+            vec![
+                target_display,
+                json!({"text": only}),
+                Value::from(last_value),
+            ],
+        ))
+    } else {
+        Outcome::Feedback(translate(
+            "commands.scoreboard.players.operation.success.multiple",
+            vec![target_display, Value::from(targets.len() as i32)],
+        ))
+    }
 }
 
 /// `/scoreboard players enable <targets> <objective>`: открывает trigger.
@@ -1141,6 +1313,53 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
                     players_branch("remove", Some(int(i32::MIN, i32::MAX))),
                     players_branch("set", Some(int(i32::MIN, i32::MAX))),
                     players_branch("reset", None),
+                    Spec::exec(
+                        "get",
+                        GAMEMASTERS,
+                        players,
+                        vec![Spec::arg(
+                            "target",
+                            GAMEMASTERS,
+                            score_holder(false),
+                            vec![Spec::arg_leaf(
+                                "objective",
+                                GAMEMASTERS,
+                                objective(),
+                                players,
+                            )],
+                        )],
+                    ),
+                    Spec::exec(
+                        "operation",
+                        GAMEMASTERS,
+                        players,
+                        vec![Spec::arg(
+                            "targets",
+                            GAMEMASTERS,
+                            score_holder(true),
+                            vec![Spec::arg(
+                                "targetObjective",
+                                GAMEMASTERS,
+                                objective(),
+                                vec![Spec::arg(
+                                    "operation",
+                                    GAMEMASTERS,
+                                    chunkwake_protocol::text::Parser::Operation,
+                                    vec![Spec::arg(
+                                        "source",
+                                        GAMEMASTERS,
+                                        score_holder(true),
+                                        vec![Spec::arg_leaf(
+                                            "sourceObjective",
+                                            GAMEMASTERS,
+                                            objective(),
+                                            players,
+                                        )],
+                                    )],
+                                )],
+                            )],
+                        )],
+                    ),
                     Spec::group(
                         "enable",
                         GAMEMASTERS,

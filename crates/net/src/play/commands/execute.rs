@@ -1308,6 +1308,9 @@ fn succeeded_with_zero(outcome: &Outcome) -> bool {
             | "commands.execute.conditional.pass_count"
             | "commands.scoreboard.objectives.modify.displayAutoUpdate.enable"
             | "commands.scoreboard.objectives.modify.displayAutoUpdate.disable"
+            | "commands.scoreboard.players.get.success"
+            | "commands.scoreboard.players.operation.success.single"
+            | "commands.scoreboard.players.operation.success.multiple"
     ) || compute_success(key)
 }
 
@@ -1338,6 +1341,30 @@ pub(super) fn command_result(outcome: &Outcome) -> i32 {
         .get("translate")
         .and_then(|k| k.as_str())
         .unwrap_or("");
+    if key == "commands.scoreboard.players.get.success" {
+        return value
+            .get("with")
+            .and_then(|with| with.as_array())
+            .and_then(|items| items.get(1))
+            .and_then(|score| score.as_i64())
+            .unwrap_or(0) as i32;
+    }
+    if key == "commands.scoreboard.players.operation.success.single" {
+        return value
+            .get("with")
+            .and_then(|with| with.as_array())
+            .and_then(|items| items.get(2))
+            .and_then(|score| score.as_i64())
+            .unwrap_or(0) as i32;
+    }
+    if key == "commands.scoreboard.players.operation.success.multiple" {
+        return value
+            .get("with")
+            .and_then(|with| with.as_array())
+            .and_then(|items| items.get(1))
+            .and_then(|count| count.as_i64())
+            .unwrap_or(0) as i32;
+    }
     if key == "commands.function.success" {
         return super::function::published_result();
     }
