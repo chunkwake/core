@@ -11,6 +11,16 @@ public class ContextKeySet {
             return this;
         }
 
+        /** {@code ContextKeySet.Builder.required(ContextKey)} (26.3). */
+        public Builder required(ContextKey<?> key) {
+            return this;
+        }
+
+        /** {@code ContextKeySet.Builder.optional(ContextKey)} (26.3). */
+        public Builder optional(ContextKey<?> key) {
+            return this;
+        }
+
         public ContextKeySet build() {
             return new ContextKeySet();
         }

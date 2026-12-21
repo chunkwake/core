@@ -26,8 +26,11 @@ public class ItemStack implements net.minecraft.core.component.DataComponentHold
             new net.minecraft.core.component.PatchedDataComponentMap(null);
 
     public static final ItemStack EMPTY = new ItemStack("minecraft:air", 0);
-    public static final Object OPTIONAL_STREAM_CODEC = null;
-    public static final Object OPTIONAL_UNTRUSTED_STREAM_CODEC = null;
+    public static final net.minecraft.network.codec.StreamCodec<Object> OPTIONAL_STREAM_CODEC =
+            net.minecraft.network.codec.StreamCodec.unit(java.util.Optional.empty());
+    public static final net.minecraft.network.codec.StreamCodec<Object>
+            OPTIONAL_UNTRUSTED_STREAM_CODEC =
+            net.minecraft.network.codec.StreamCodec.unit(java.util.Optional.empty());
     public static final net.minecraft.network.codec.StreamCodec<Object> STREAM_CODEC =
             net.minecraft.network.codec.SimpleStreamCodec.INSTANCE;
 

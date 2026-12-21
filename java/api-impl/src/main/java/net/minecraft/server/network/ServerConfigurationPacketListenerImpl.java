@@ -23,4 +23,11 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
     public ServerConfigurationPacketListenerImpl() {
         super();
     }
+
+    /** Поле, которое ищет CraftEngine (getCurrentTask). */
+    private Object currentTask;
+
+    /** {@code finishCurrentTask(ConfigurationTask.Type)} (CraftEngine). */
+    public void finishCurrentTask(ConfigurationTask.Type type) {
+    }
 }

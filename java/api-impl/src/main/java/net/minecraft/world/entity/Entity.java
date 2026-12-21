@@ -9,6 +9,10 @@ import net.minecraft.world.phys.Vec3;
 
 /** NMS {@code Entity} (минимальная, но настоящая база). */
 public class Entity implements net.minecraft.network.syncher.SyncedDataHolder {
+    /** {@code Entity.isPickable()} (26.3, CraftEngine). */
+    public boolean isPickable() {
+        return true;
+    }
     private static int nextId = 1;
     private final int id = nextId++;
     private UUID uuid;

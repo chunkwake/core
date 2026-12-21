@@ -21,6 +21,10 @@ public final class LootContextParams {
     public static final ContextKey<Object> LOOTING_MOD = new ContextKey<>("looting_mod");
     public static final ContextKey<Object> ENCHANTMENT_LEVEL = new ContextKey<>("enchantment_level");
     public static final ContextKey<Object> ENCHANTMENT_ACTIVE = new ContextKey<>("enchantment_active");
+    /** Поля 26.3 из LootContextParams, которые читают датапаки/CraftEngine. */
+    public static final ContextKey<Object> ADDITIONAL_COST_COMPONENT_ALLOWED =
+            new ContextKey<>("additional_cost_component_allowed");
+    public static final ContextKey<Object> CONTAINER = new ContextKey<>("container");
 
     private LootContextParams() {
     }

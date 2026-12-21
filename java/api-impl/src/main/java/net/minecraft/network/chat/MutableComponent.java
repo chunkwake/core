@@ -50,6 +50,11 @@ public class MutableComponent implements Component {
         return this.setStyle(style);
     }
 
+    /** {@code MutableComponent.withStyle(ChatFormatting)} (26.3, ArmorTrim). */
+    public MutableComponent withStyle(net.minecraft.ChatFormatting format) {
+        return this.withStyle(new net.minecraft.ChatFormatting[] {format});
+    }
+
     public MutableComponent withStyle(net.minecraft.ChatFormatting... formats) {
         Style style = this.getStyle();
         for (net.minecraft.ChatFormatting format : formats) {

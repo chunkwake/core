@@ -1,16 +1,13 @@
 package net.minecraft.core.particles;
 
-/** NMS-заглушка {@code ParticleOptions} (CommandAPI проверяет наличие). */
-public class ParticleOptions {
-    public ParticleOptions() {
+/** NMS {@code ParticleOptions} (интерфейс, как в 26.x). */
+public interface ParticleOptions {
+    /** {@code ParticleOptions.getType()} (CraftEngine). */
+    default ParticleType getType() {
+        return null;
     }
 
     /** {@code ParticleOptions.writeToNetwork(FriendlyByteBuf)} (CraftEngine). */
-    public void writeToNetwork(net.minecraft.network.FriendlyByteBuf buffer) {
-    }
-
-    /** {@code ParticleOptions.getType()} (CraftEngine). */
-    public ParticleType getType() {
-        return null;
+    default void writeToNetwork(net.minecraft.network.FriendlyByteBuf buffer) {
     }
 }

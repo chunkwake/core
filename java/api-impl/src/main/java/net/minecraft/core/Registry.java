@@ -37,10 +37,23 @@ public interface Registry<T> extends HolderLookup.RegistryLookup<T>, Iterable<T>
         return this;
     }
 
+    /** {@code Registry.byNameCodec()} (CraftEngine LootTableProxy). */
+    default com.mojang.serialization.Codec<T> byNameCodec() {
+        return net.minecraft.resources.Identifier.CODEC.xmap(
+                this::getValue, value -> Identifier.parse("minecraft:air"));
+    }
+
     /** {@code Registry.getKey(T)} (CraftEngine). */
     Identifier getKey(T value);
 
     /** {@code Registry.registerForHolder(...)} (CraftEngine). */
+    @SuppressWarnings("unchecked")
+    static <T> T register(Registry<T> registry, net.minecraft.resources.ResourceKey<T> key,
+            T value) {
+        registry.register(key.location(), value);
+        return value;
+    }
+
     @SuppressWarnings("unchecked")
     static <R, T extends R> Holder.Reference<T> registerForHolder(
             Registry<R> registry, net.minecraft.resources.ResourceKey<R> key, T value) {

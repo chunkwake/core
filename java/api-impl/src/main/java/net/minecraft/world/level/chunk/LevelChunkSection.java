@@ -13,6 +13,15 @@ public class LevelChunkSection {
     private final net.minecraft.server.level.ServerLevel level;
     private final int chunkX;
     private final int chunkZ;
+    /** Поля счётчиков 26.3, которые читает/пишет CraftEngine. */
+    private short nonEmptyBlockCount;
+    private short tickingBlockCount;
+    private short tickingFluidCount;
+    private short fluidCount;
+    private short waterFluids;
+    private short lavaFluids;
+    private Object tickingBlocks;
+    private Object biomes;
 
     public LevelChunkSection(int sectionY) {
         this(null, 0, sectionY, 0);
@@ -39,6 +48,10 @@ public class LevelChunkSection {
     }
 
     public BlockState setBlockState(int x, int y, int z, BlockState state) {
+        return Blocks.AIR.defaultBlockState();
+    }
+
+    public BlockState setBlockState(int x, int y, int z, BlockState state, boolean moved) {
         return Blocks.AIR.defaultBlockState();
     }
 

@@ -24,4 +24,17 @@ public class AttributeInstance {
     public double getBaseValue() {
         return this.baseValue;
     }
+
+    /** {@code AttributeInstance.removeModifier(Identifier)} (1.21+, CraftEngine). */
+    public boolean removeModifier(net.minecraft.resources.Identifier id) {
+        return false;
+    }
+
+    public void addTransientModifier(
+            net.minecraft.world.entity.ai.attributes.AttributeModifier modifier) {
+    }
+
+    public void addOrUpdateTransientModifier(
+            net.minecraft.world.entity.ai.attributes.AttributeModifier modifier) {
+    }
 }

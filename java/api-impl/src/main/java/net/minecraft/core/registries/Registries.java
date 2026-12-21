@@ -25,6 +25,27 @@ public final class Registries {
     public static final ResourceKey<Registry<Object>> recipeType =
             ResourceKey.createRegistryKey(Identifier.parse("minecraft:recipe_type"));
     public static final ResourceKey<Registry<Object>> RECIPE_TYPE = recipeType;
+    /** Поля 26.3, которые читают CraftEngine и Block-классы. */
+    public static final ResourceKey<Registry<Object>> CONTEXT_KEY_SET =
+            ResourceKey.createRegistryKey(Identifier.parse("minecraft:context_key_set"));
+    public static final ResourceKey<Registry<Object>> DIALOG =
+            ResourceKey.createRegistryKey(Identifier.parse("minecraft:dialog"));
+    public static final ResourceKey<Registry<Object>> DIALOG_TYPE =
+            ResourceKey.createRegistryKey(Identifier.parse("minecraft:dialog_type"));
+    public static final ResourceKey<Registry<Object>> DIALOG_BODY_TYPE =
+            ResourceKey.createRegistryKey(Identifier.parse("minecraft:dialog_body_type"));
+    public static final ResourceKey<Registry<Object>> DIALOG_ACTION_TYPE =
+            ResourceKey.createRegistryKey(Identifier.parse("minecraft:dialog_action_type"));
+    public static final ResourceKey<Registry<Object>> INPUT_CONTROL_TYPE =
+            ResourceKey.createRegistryKey(Identifier.parse("minecraft:input_control_type"));
+    public static final ResourceKey<Registry<Object>> NUMBER_FORMAT_TYPE =
+            ResourceKey.createRegistryKey(Identifier.parse("minecraft:number_format_type"));
+    public static final ResourceKey<Registry<Object>> RECIPE_DISPLAY =
+            ResourceKey.createRegistryKey(Identifier.parse("minecraft:recipe_display"));
+    public static final ResourceKey<Registry<Object>> RECIPE_BOOK_CATEGORY =
+            ResourceKey.createRegistryKey(Identifier.parse("minecraft:recipe_book_category"));
+    public static final ResourceKey<Registry<Object>> SLOT_DISPLAY =
+            ResourceKey.createRegistryKey(Identifier.parse("minecraft:slot_display"));
     public static final ResourceKey<Registry<Object>> particleType =
             ResourceKey.createRegistryKey(Identifier.parse("minecraft:particle_type"));
     public static final ResourceKey<Registry<Object>> PARTICLE_TYPE = particleType;

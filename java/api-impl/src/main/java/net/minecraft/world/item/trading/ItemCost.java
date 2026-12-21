@@ -10,9 +10,12 @@ import net.minecraft.world.item.ItemStack;
 
 /** NMS {@code ItemCost}: стаб для CraftEngine ItemCostProxy. */
 public class ItemCost {
-    public static final Codec<ItemCost> CODEC = null;
-    public static final StreamCodec<ItemCost> STREAM_CODEC = null;
-    public static final StreamCodec<Optional<ItemCost>> OPTIONAL_STREAM_CODEC = null;
+    /** {@code Codec.fieldOf} вызывается из MerchantOffer при связывании прокси. */
+    public static final Codec<ItemCost> CODEC = net.minecraft.util.ExtraCodecs.unit(
+            new ItemCost(null, 1, new DataComponentExactPredicate()));
+    public static final StreamCodec<ItemCost> STREAM_CODEC = StreamCodec.unit(null);
+    public static final StreamCodec<Optional<ItemCost>> OPTIONAL_STREAM_CODEC =
+            StreamCodec.unit(Optional.empty());
     public static final Class<ItemCost> CLASS = ItemCost.class;
 
     private final Holder<Item> item;
@@ -21,10 +24,15 @@ public class ItemCost {
     private final ItemStack itemStack;
 
     public ItemCost(Holder<Item> item, int count, DataComponentExactPredicate components) {
+        this(item, count, components, ItemStack.EMPTY);
+    }
+
+    public ItemCost(Holder<Item> item, int count, DataComponentExactPredicate components,
+            ItemStack itemStack) {
         this.item = item;
         this.count = count;
         this.components = components;
-        this.itemStack = null;
+        this.itemStack = itemStack == null ? ItemStack.EMPTY : itemStack;
     }
 
     public Holder<Item> item() {
@@ -41,5 +49,9 @@ public class ItemCost {
 
     public ItemStack itemStack() {
         return this.itemStack;
+    }
+
+    public boolean test(ItemStack stack) {
+        return false;
     }
 }

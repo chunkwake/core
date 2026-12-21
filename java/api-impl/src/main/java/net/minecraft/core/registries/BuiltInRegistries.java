@@ -36,6 +36,17 @@ public final class BuiltInRegistries {
     public static final net.minecraft.core.Registry<Object> soundEvent =
             new net.minecraft.core.SimpleRegistry<>();
     public static final net.minecraft.core.Registry<Object> SOUND_EVENT = soundEvent;
+    /** {@code BuiltInRegistries.CONTEXT_KEY_SET} (26.3, CraftEngine LootContextParamSets). */
+    public static final net.minecraft.core.Registry<net.minecraft.util.context.ContextKeySet>
+            CONTEXT_KEY_SET = new net.minecraft.core.SimpleRegistry<>();
+    public static final net.minecraft.core.Registry<Object> DIALOG_TYPE =
+            new net.minecraft.core.SimpleRegistry<>();
+    public static final net.minecraft.core.Registry<Object> NUMBER_FORMAT_TYPE =
+            new net.minecraft.core.SimpleRegistry<>();
+    public static final net.minecraft.core.Registry<Object> RECIPE_DISPLAY =
+            new net.minecraft.core.SimpleRegistry<>();
+    public static final net.minecraft.core.Registry<Object> SLOT_DISPLAY =
+            new net.minecraft.core.SimpleRegistry<>();
     public static final net.minecraft.core.Registry<Object> BLOCK_ENTITY_TYPE =
             new net.minecraft.core.SimpleRegistry<>();
     public static final net.minecraft.core.Registry<Object> DATA_COMPONENT_PREDICATE_TYPE =

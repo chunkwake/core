@@ -18,4 +18,10 @@ public class DisplayInfo {
             Object background, AdvancementType type, boolean showToast,
             boolean announceChat, boolean hidden) {
     }
+
+    /** Конструктор 26.1+ (ItemStackTemplate первым параметром, CraftEngine). */
+    public DisplayInfo(net.minecraft.world.item.ItemStackTemplate icon, Component title,
+            Component description, Optional<Object> background, AdvancementType type,
+            boolean showToast, boolean announceChat, boolean hidden) {
+    }
 }

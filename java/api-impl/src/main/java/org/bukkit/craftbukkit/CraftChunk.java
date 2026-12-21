@@ -2,9 +2,14 @@ package org.bukkit.craftbukkit;
 
 /** CraftBukkit {@code CraftChunk} (CraftEngine). */
 public class CraftChunk {
-    private Object world;
+    /** Поля {@code level}/{@code worldServer}, которые ищет CraftChunkProxy. */
+    private Object level;
 
     public CraftChunk() {
+    }
+
+    /** Конструктор 26.x: {@code CraftChunk(LevelChunk)}. */
+    public CraftChunk(net.minecraft.world.level.chunk.LevelChunk chunk) {
     }
 
     public static org.bukkit.Chunk newInstance(Object handle) {
@@ -12,10 +17,10 @@ public class CraftChunk {
     }
 
     public Object getWorld() {
-        return this.world;
+        return this.level;
     }
 
     public void setWorld(Object world) {
-        this.world = world;
+        this.level = world;
     }
 }

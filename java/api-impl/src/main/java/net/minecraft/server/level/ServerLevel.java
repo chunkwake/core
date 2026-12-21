@@ -63,7 +63,7 @@ public class ServerLevel extends net.minecraft.world.level.Level implements Comm
     private final net.minecraft.world.level.levelgen.structure.StructureManager structureManager =
             new net.minecraft.world.level.levelgen.structure.StructureManager();
     private final FeatureFlagSet features = FeatureFlagSet.of();
-    private final EnvironmentAttributeReader attributes = new EnvironmentAttributeReader();
+    private final EnvironmentAttributeReader attributes = EnvironmentAttributeReader.EMPTY;
 
     private volatile org.bukkit.craftbukkit.CraftWorld world;
     private volatile String dimensionKey = "minecraft:overworld";

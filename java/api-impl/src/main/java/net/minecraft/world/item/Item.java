@@ -11,6 +11,10 @@ public class Item implements ProjectileItem, net.minecraft.world.level.ItemLike 
     public final net.minecraft.core.Holder.Reference<Item> builtInRegistryHolder =
             new net.minecraft.core.Holder.Reference<>(this);
 
+    /** {@code Item.STREAM_CODEC} (26.3). */
+    public static final net.minecraft.network.codec.StreamCodec<Item> STREAM_CODEC =
+            net.minecraft.network.codec.StreamCodec.unit(null);
+
     /** {@code Item.getDescriptionId()} (CraftEngine). */
     public String getDescriptionId() {
         return "item.minecraft.air";

@@ -64,6 +64,25 @@ public class Connection {
         }
     }
 
+    /** {@code Connection.send(Packet, ChannelFutureListener)} (1.21.6+, CraftEngine). */
+    public void send(Packet packet, io.netty.channel.ChannelFutureListener listener) {
+        this.send(packet);
+    }
+
+    /** {@code Connection.send(Packet, ChannelFutureListener, boolean)}. */
+    public void send(Packet packet, io.netty.channel.ChannelFutureListener listener,
+            boolean flush) {
+        this.send(packet);
+    }
+
+    /** {@code Connection.handleDisconnection()} (CraftEngine). */
+    public void handleDisconnection() {
+    }
+
+    public void disconnect(Component reason, boolean flush) {
+        this.disconnect(reason);
+    }
+
     /** Игрок-владелец этого соединения (для NMS-моста). */
     public java.util.UUID owner() {
         return this.owner;

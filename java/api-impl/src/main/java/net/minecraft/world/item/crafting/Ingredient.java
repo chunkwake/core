@@ -2,6 +2,12 @@ package net.minecraft.world.item.crafting;
 
 /** NMS {@code Ingredient}: набор входных предметов. */
 public class Ingredient {
+    /** {@code Ingredient.CONTENTS_STREAM_CODEC} (26.3, ClientboundUpdateRecipesPacket). */
+    public static final net.minecraft.network.codec.StreamCodec<Object> CONTENTS_STREAM_CODEC =
+            net.minecraft.network.codec.StreamCodec.unit(null);
+    public static final net.minecraft.network.codec.StreamCodec<Ingredient> STREAM_CODEC =
+            net.minecraft.network.codec.StreamCodec.unit(null);
+
     public Ingredient() {
     }
 

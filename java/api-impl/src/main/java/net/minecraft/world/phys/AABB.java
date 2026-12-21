@@ -29,6 +29,11 @@ public class AABB {
         return this.move(offset.x, offset.y, offset.z);
     }
 
+    /** {@code AABB.move(BlockPos)} (26.3, CraftEngine AABBProxy#move$1). */
+    public AABB move(net.minecraft.core.BlockPos offset) {
+        return this.move(offset.getX(), offset.getY(), offset.getZ());
+    }
+
     /** {@code AABB.move(double,double,double)} (CraftEngine). */
     public AABB move(double dx, double dy, double dz) {
         return new AABB(this.minX + dx, this.minY + dy, this.minZ + dz,
@@ -53,6 +58,16 @@ public class AABB {
     /** {@code AABB.setMinX(double)} (CraftEngine). */
     public AABB setMinX(double minX) {
         return new AABB(minX, this.minY, this.minZ, this.maxX, this.maxY, this.maxZ);
+    }
+
+    /** {@code AABB.setMaxY(double)} (CraftEngine). */
+    public AABB setMaxY(double maxY) {
+        return new AABB(this.minX, this.minY, this.minZ, this.maxX, maxY, this.maxZ);
+    }
+
+    /** {@code AABB.setMaxZ(double)}. */
+    public AABB setMaxZ(double maxZ) {
+        return new AABB(this.minX, this.minY, this.minZ, this.maxX, this.maxY, maxZ);
     }
 
     public AABB(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {

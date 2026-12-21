@@ -1,11 +1,15 @@
 package net.minecraft.world.item.equipment.trim;
 
+import com.mojang.serialization.Codec;
+import net.minecraft.network.codec.StreamCodec;
+
 /** NMS {@code TrimMaterial}. */
 public class TrimMaterial {
-    public static final Object DIRECT_CODEC = null;
-    public static final Object DIRECT_STREAM_CODEC = null;
-    public static final Object CODEC = null;
-    public static final Object STREAM_CODEC = null;
+    public static final Codec<TrimMaterial> DIRECT_CODEC = net.minecraft.util.ExtraCodecs.unit(null);
+    public static final StreamCodec<TrimMaterial> DIRECT_STREAM_CODEC = StreamCodec.unit(null);
+    public static final Codec<Object> CODEC = net.minecraft.util.ExtraCodecs.unit(null);
+    public static final StreamCodec<Object> STREAM_CODEC = StreamCodec.unit(null);
+    public static final Class<TrimMaterial> CLASS = TrimMaterial.class;
 
     private final net.minecraft.resources.Identifier paletteId;
     private final net.minecraft.network.chat.Component description;

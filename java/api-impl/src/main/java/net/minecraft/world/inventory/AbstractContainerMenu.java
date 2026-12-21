@@ -14,14 +14,19 @@ public class AbstractContainerMenu {
     /** Поле, которое ищет CraftEngine (getCheckReachable). */
     private boolean checkReachable = true;
 
+    /** Поле, которое ищет CraftEngine (AbstractContainerMenuProxy#getDataSlots). */
+    public java.util.List<DataSlot> dataSlots = new java.util.ArrayList<>();
+
     /** {@code AbstractContainerMenu.getDataSlots()} (CraftEngine). */
     public java.util.List<DataSlot> getDataSlots() {
-        return java.util.List.of();
+        return this.dataSlots;
     }
 
     /** {@code AbstractContainerMenu.getMenuType()} (CraftEngine). */
-    public net.minecraft.world.inventory.MenuType<?> getMenuType() {
-        return null;
+    private MenuType<?> menuType;
+
+    public MenuType<?> getMenuType() {
+        return this.menuType;
     }
 
     /** {@code AbstractContainerMenu.getCarried()} (CraftEngine). */

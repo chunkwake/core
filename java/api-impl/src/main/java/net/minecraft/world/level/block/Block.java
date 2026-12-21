@@ -10,6 +10,56 @@ import net.minecraft.world.level.block.state.StateDefinition;
  * плагины (Orebfuscator, Axiom) видят ванильные блоки и их состояния.
  */
 public class Block extends net.minecraft.world.level.block.state.BlockBehaviour {
+    /** {@code Block.column(double, double, double)} (26.3, CraftEngine). */
+    public static net.minecraft.world.phys.shapes.VoxelShape column(double radius,
+            double height) {
+        return net.minecraft.world.phys.shapes.VoxelShape.EMPTY;
+    }
+
+    public static net.minecraft.world.phys.shapes.VoxelShape column(double radius,
+            double height, double yOffset) {
+        return net.minecraft.world.phys.shapes.VoxelShape.EMPTY;
+    }
+
+    public static net.minecraft.world.phys.shapes.VoxelShape column(double minX, double minZ,
+            double maxX, double maxZ) {
+        return net.minecraft.world.phys.shapes.VoxelShape.EMPTY;
+    }
+
+    /** {@code Block.cube(double, double, double)} (26.3, CraftEngine). */
+    public static net.minecraft.world.phys.shapes.VoxelShape cube(double x, double y,
+            double z) {
+        return net.minecraft.world.phys.shapes.VoxelShape.EMPTY;
+    }
+
+    public static net.minecraft.world.phys.shapes.VoxelShape cube(double size) {
+        return net.minecraft.world.phys.shapes.VoxelShape.EMPTY;
+    }
+
+    /** {@code Block.boxes(int, IntFunction)} (26.3, CraftEngine). */
+    public static net.minecraft.world.phys.shapes.VoxelShape[] boxes(int count,
+            java.util.function.IntFunction<net.minecraft.world.phys.shapes.VoxelShape> factory) {
+        net.minecraft.world.phys.shapes.VoxelShape[] out =
+                new net.minecraft.world.phys.shapes.VoxelShape[count];
+        for (int i = 0; i < count; i++) {
+            out[i] = factory == null ? net.minecraft.world.phys.shapes.VoxelShape.EMPTY
+                    : factory.apply(i);
+        }
+        return out;
+    }
+
+    /** {@code Block.box(x1, y1, z1, x2, y2, z2)} (26.3, CraftEngine). */
+    public static net.minecraft.world.phys.shapes.VoxelShape box(double x1, double y1,
+            double z1, double x2, double y2, double z2) {
+        return net.minecraft.world.phys.shapes.VoxelShape.EMPTY;
+    }
+
+    /** {@code Block.boxZ(double, double, double, double, double)} (26.3). */
+    public static net.minecraft.world.phys.shapes.VoxelShape boxZ(double minZ, double maxZ,
+            double minY, double minX, double maxX) {
+        return net.minecraft.world.phys.shapes.VoxelShape.EMPTY;
+    }
+
     public static final net.minecraft.core.IdMapper<BlockState> BLOCK_STATE_REGISTRY =
             new net.minecraft.core.IdMapper<>();
 

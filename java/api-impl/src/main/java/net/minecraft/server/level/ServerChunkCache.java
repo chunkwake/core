@@ -4,7 +4,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
 
 /** NMS {@code ServerChunkCache}. */
-public class ServerChunkCache {
+public class ServerChunkCache extends net.minecraft.world.level.chunk.ChunkSource {
     /** {@code ServerChunkCache.randomState()} (CraftEngine). */
     public net.minecraft.world.level.chunk.RandomState randomState() {
         return null;

@@ -23,6 +23,13 @@ public final class TagKey<T> {
         return new TagKey<>(registry, location);
     }
 
+    /** {@code TagKey.hashedCodec(ResourceKey)} (26.3, ClientboundShowDialogPacket). */
+    public static <T> com.mojang.serialization.Codec<TagKey<T>> hashedCodec(
+            net.minecraft.resources.ResourceKey<? extends net.minecraft.core.Registry<T>> registry) {
+        return Identifier.CODEC.xmap(location -> new TagKey<>(registry, location),
+                TagKey::location);
+    }
+
     public Identifier location() {
         return this.location;
     }

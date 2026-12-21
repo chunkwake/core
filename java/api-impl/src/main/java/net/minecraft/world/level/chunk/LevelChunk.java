@@ -9,6 +9,10 @@ import net.minecraft.world.level.block.state.BlockState;
  * плагинам, которые обходят чанки.
  */
 public class LevelChunk extends ChunkAccess {
+    /** NMS {@code LevelChunk.UnsavedListener} (WorldGenContext 1.21.2+). */
+    public interface UnsavedListener {
+        void setUnsaved(boolean unsaved);
+    }
     private final net.minecraft.server.level.ServerLevel level;
     private final int x;
     private final int z;

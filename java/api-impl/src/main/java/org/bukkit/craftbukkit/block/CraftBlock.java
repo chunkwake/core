@@ -9,4 +9,10 @@ public class CraftBlock {
             net.minecraft.core.BlockPos pos) {
         return null;
     }
+
+    /** {@code CraftBlock.at(LevelAccessor, BlockPos)} (26.x, CraftEngine). */
+    public static org.bukkit.block.Block at(net.minecraft.world.level.LevelAccessor level,
+            net.minecraft.core.BlockPos pos) {
+        return null;
+    }
 }

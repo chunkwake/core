@@ -1,11 +1,146 @@
 package net.minecraft.core.particles;
 
-/** NMS {@code ParticleTypes} (CraftEngine). */
+import com.mojang.serialization.Codec;
+import net.minecraft.network.codec.StreamCodec;
+
+/** NMS {@code ParticleTypes} (CraftEngine/MobEffects): все ванильные частицы 26.3. */
 public final class ParticleTypes {
     private ParticleTypes() {
     }
 
+    public static final SimpleParticleType ANGRY_VILLAGER = new SimpleParticleType(false);
+    public static final ParticleType BLOCK = new ParticleType();
+    public static final ParticleType BLOCK_MARKER = new ParticleType();
+    public static final SimpleParticleType BUBBLE = new SimpleParticleType(false);
+    public static final SimpleParticleType SULFUR_BUBBLES = new SimpleParticleType(false);
+    public static final SimpleParticleType NOXIOUS_GAS = new SimpleParticleType(false);
+    public static final SimpleParticleType NOXIOUS_GAS_CLOUD = new SimpleParticleType(false);
+    public static final ParticleType GEYSER = new ParticleType();
+    public static final ParticleType GEYSER_BASE = new ParticleType();
+    public static final ParticleType GEYSER_POOF = new ParticleType();
+    public static final ParticleType GEYSER_PLUME = new ParticleType();
+    public static final SimpleParticleType CLOUD = new SimpleParticleType(false);
+    public static final SimpleParticleType COPPER_FIRE_FLAME = new SimpleParticleType(false);
+    public static final SimpleParticleType CRIT = new SimpleParticleType(false);
+    public static final SimpleParticleType DAMAGE_INDICATOR = new SimpleParticleType(false);
+    public static final ParticleType DRAGON_BREATH = new ParticleType();
+    public static final SimpleParticleType DRIPPING_LAVA = new SimpleParticleType(false);
+    public static final SimpleParticleType FALLING_LAVA = new SimpleParticleType(false);
+    public static final SimpleParticleType LANDING_LAVA = new SimpleParticleType(false);
+    public static final SimpleParticleType DRIPPING_WATER = new SimpleParticleType(false);
+    public static final SimpleParticleType FALLING_WATER = new SimpleParticleType(false);
+    public static final ParticleType DUST = new ParticleType();
+    public static final ParticleType DUST_COLOR_TRANSITION = new ParticleType();
+    public static final ParticleType EFFECT = new ParticleType();
+    public static final SimpleParticleType ELDER_GUARDIAN = new SimpleParticleType(false);
+    public static final SimpleParticleType ENCHANTED_HIT = new SimpleParticleType(false);
+    public static final SimpleParticleType ENCHANT = new SimpleParticleType(false);
+    public static final SimpleParticleType END_ROD = new SimpleParticleType(false);
+    public static final ParticleType ENTITY_EFFECT = new ParticleType();
+    public static final SimpleParticleType EXPLOSION_EMITTER = new SimpleParticleType(false);
+    public static final SimpleParticleType EXPLOSION = new SimpleParticleType(false);
+    public static final SimpleParticleType GUST = new SimpleParticleType(false);
+    public static final SimpleParticleType SMALL_GUST = new SimpleParticleType(false);
+    public static final SimpleParticleType GUST_EMITTER_LARGE = new SimpleParticleType(false);
+    public static final SimpleParticleType GUST_EMITTER_SMALL = new SimpleParticleType(false);
+    public static final SimpleParticleType SONIC_BOOM = new SimpleParticleType(false);
+    public static final ParticleType FALLING_DUST = new ParticleType();
+    public static final SimpleParticleType FIREWORK = new SimpleParticleType(false);
+    public static final SimpleParticleType FISHING = new SimpleParticleType(false);
+    public static final SimpleParticleType FLAME = new SimpleParticleType(false);
+    public static final SimpleParticleType INFESTED = new SimpleParticleType(false);
+    public static final SimpleParticleType CHERRY_LEAVES = new SimpleParticleType(false);
+    public static final SimpleParticleType PALE_OAK_LEAVES = new SimpleParticleType(false);
+    public static final SimpleParticleType RED_POPLAR_LEAVES = new SimpleParticleType(false);
+    public static final SimpleParticleType ORANGE_POPLAR_LEAVES = new SimpleParticleType(false);
+    public static final SimpleParticleType YELLOW_POPLAR_LEAVES = new SimpleParticleType(false);
+    public static final ParticleType TINTED_LEAVES = new ParticleType();
+    public static final SimpleParticleType SCULK_SOUL = new SimpleParticleType(false);
+    public static final ParticleType SCULK_CHARGE = new ParticleType();
+    public static final SimpleParticleType SCULK_CHARGE_POP = new SimpleParticleType(false);
+    public static final SimpleParticleType SOUL_FIRE_FLAME = new SimpleParticleType(false);
+    public static final SimpleParticleType SOUL = new SimpleParticleType(false);
+    public static final ParticleType FLASH = new ParticleType();
+    public static final SimpleParticleType HAPPY_VILLAGER = new SimpleParticleType(false);
+    public static final SimpleParticleType COMPOSTER = new SimpleParticleType(false);
+    public static final SimpleParticleType HEART = new SimpleParticleType(false);
+    public static final ParticleType INSTANT_EFFECT = new ParticleType();
+    public static final ParticleType ITEM = new ParticleType();
+    public static final ParticleType VIBRATION = new ParticleType();
+    public static final ParticleType TRAIL = new ParticleType();
+    public static final SimpleParticleType PAUSE_MOB_GROWTH = new SimpleParticleType(false);
+    public static final SimpleParticleType RESET_MOB_GROWTH = new SimpleParticleType(false);
+    public static final SimpleParticleType ITEM_SLIME = new SimpleParticleType(false);
+    public static final SimpleParticleType ITEM_COBWEB = new SimpleParticleType(false);
+    public static final SimpleParticleType ITEM_SNOWBALL = new SimpleParticleType(false);
+    public static final SimpleParticleType LARGE_SMOKE = new SimpleParticleType(false);
+    public static final SimpleParticleType LAVA = new SimpleParticleType(false);
+    public static final SimpleParticleType MYCELIUM = new SimpleParticleType(false);
+    public static final SimpleParticleType NOTE = new SimpleParticleType(false);
+    public static final SimpleParticleType POOF = new SimpleParticleType(false);
+    public static final SimpleParticleType PORTAL = new SimpleParticleType(false);
+    public static final SimpleParticleType RAIN = new SimpleParticleType(false);
+    public static final SimpleParticleType SMOKE = new SimpleParticleType(false);
+    public static final SimpleParticleType WHITE_SMOKE = new SimpleParticleType(false);
+    public static final SimpleParticleType SNEEZE = new SimpleParticleType(false);
+    public static final SimpleParticleType SPIT = new SimpleParticleType(false);
+    public static final SimpleParticleType SQUID_INK = new SimpleParticleType(false);
+    public static final SimpleParticleType SWEEP_ATTACK = new SimpleParticleType(false);
+    public static final SimpleParticleType TOTEM_OF_UNDYING = new SimpleParticleType(false);
+    public static final SimpleParticleType UNDERWATER = new SimpleParticleType(false);
+    public static final SimpleParticleType SPLASH = new SimpleParticleType(false);
+    public static final SimpleParticleType WITCH = new SimpleParticleType(false);
+    public static final SimpleParticleType BUBBLE_POP = new SimpleParticleType(false);
+    public static final SimpleParticleType CURRENT_DOWN = new SimpleParticleType(false);
+    public static final SimpleParticleType BUBBLE_COLUMN_UP = new SimpleParticleType(false);
+    public static final SimpleParticleType NAUTILUS = new SimpleParticleType(false);
+    public static final SimpleParticleType DOLPHIN = new SimpleParticleType(false);
+    public static final SimpleParticleType CAMPFIRE_COSY_SMOKE = new SimpleParticleType(false);
+    public static final SimpleParticleType CAMPFIRE_SIGNAL_SMOKE = new SimpleParticleType(false);
+    public static final SimpleParticleType DRIPPING_HONEY = new SimpleParticleType(false);
+    public static final SimpleParticleType FALLING_HONEY = new SimpleParticleType(false);
+    public static final SimpleParticleType LANDING_HONEY = new SimpleParticleType(false);
+    public static final SimpleParticleType FALLING_NECTAR = new SimpleParticleType(false);
+    public static final SimpleParticleType FALLING_SPORE_BLOSSOM = new SimpleParticleType(false);
+    public static final SimpleParticleType ASH = new SimpleParticleType(false);
+    public static final SimpleParticleType CRIMSON_SPORE = new SimpleParticleType(false);
+    public static final SimpleParticleType WARPED_SPORE = new SimpleParticleType(false);
+    public static final SimpleParticleType SPORE_BLOSSOM_AIR = new SimpleParticleType(false);
+    public static final SimpleParticleType DRIPPING_OBSIDIAN_TEAR = new SimpleParticleType(false);
+    public static final SimpleParticleType FALLING_OBSIDIAN_TEAR = new SimpleParticleType(false);
+    public static final SimpleParticleType LANDING_OBSIDIAN_TEAR = new SimpleParticleType(false);
+    public static final SimpleParticleType REVERSE_PORTAL = new SimpleParticleType(false);
+    public static final SimpleParticleType WHITE_ASH = new SimpleParticleType(false);
+    public static final SimpleParticleType SMALL_FLAME = new SimpleParticleType(false);
+    public static final SimpleParticleType SNOWFLAKE = new SimpleParticleType(false);
+    public static final SimpleParticleType DRIPPING_DRIPSTONE_LAVA = new SimpleParticleType(false);
+    public static final SimpleParticleType FALLING_DRIPSTONE_LAVA = new SimpleParticleType(false);
+    public static final SimpleParticleType DRIPPING_DRIPSTONE_WATER = new SimpleParticleType(false);
+    public static final SimpleParticleType FALLING_DRIPSTONE_WATER = new SimpleParticleType(false);
+    public static final SimpleParticleType GLOW_SQUID_INK = new SimpleParticleType(false);
+    public static final SimpleParticleType GLOW = new SimpleParticleType(false);
+    public static final SimpleParticleType WAX_ON = new SimpleParticleType(false);
+    public static final SimpleParticleType WAX_OFF = new SimpleParticleType(false);
+    public static final SimpleParticleType ELECTRIC_SPARK = new SimpleParticleType(false);
+    public static final SimpleParticleType SCRAPE = new SimpleParticleType(false);
+    public static final ParticleType SHRIEK = new ParticleType();
+    public static final SimpleParticleType EGG_CRACK = new SimpleParticleType(false);
+    public static final SimpleParticleType DUST_PLUME = new SimpleParticleType(false);
+    public static final SimpleParticleType TRIAL_SPAWNER_DETECTED_PLAYER = new SimpleParticleType(false);
+    public static final SimpleParticleType TRIAL_SPAWNER_DETECTED_PLAYER_OMINOUS = new SimpleParticleType(false);
+    public static final SimpleParticleType VAULT_CONNECTION = new SimpleParticleType(false);
+    public static final ParticleType DUST_PILLAR = new ParticleType();
+    public static final SimpleParticleType OMINOUS_SPAWNING = new SimpleParticleType(false);
+    public static final SimpleParticleType RAID_OMEN = new SimpleParticleType(false);
+    public static final SimpleParticleType TRIAL_OMEN = new SimpleParticleType(false);
+    public static final ParticleType BLOCK_CRUMBLE = new ParticleType();
+    public static final SimpleParticleType FIREFLY = new SimpleParticleType(false);
+    public static final SimpleParticleType SULFUR_CUBE_GOO = new SimpleParticleType(false);
+
+    public static final Codec<ParticleOptions> CODEC = net.minecraft.util.ExtraCodecs.unit(null);
+    public static final StreamCodec<ParticleOptions> STREAM_CODEC = StreamCodec.unit(null);
+
     public static Object getStreamCodec() {
-        return null;
+        return STREAM_CODEC;
     }
 }

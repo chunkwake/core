@@ -23,6 +23,15 @@ public class ClientboundSectionBlocksUpdatePacket implements Packet {
         this.states = states == null ? new int[0] : states;
     }
 
+    /** Конструктор 26.3: {@code (SectionPos, ShortSet, BlockState[])}. */
+    public ClientboundSectionBlocksUpdatePacket(net.minecraft.core.SectionPos sectionPos,
+            it.unimi.dsi.fastutil.shorts.ShortSet positions,
+            net.minecraft.world.level.block.state.BlockState[] states) {
+        this.sectionPos = sectionPos == null ? 0L : sectionPos.asLong();
+        this.positions = positions == null ? new short[0] : positions.toShortArray();
+        this.states = new int[this.positions.length];
+    }
+
 
     /** Paper/ProtocolLib-конвертеры ищут getter-формы. */
     public long getSectionPos() { return this.sectionPos; }

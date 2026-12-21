@@ -5,7 +5,15 @@ import java.util.Map;
 
 /** NMS {@code SynchedEntityData} (минимально) + DataValue/DataItem. */
 public class SynchedEntityData {
+    private static final java.util.concurrent.atomic.AtomicInteger NEXT_ID =
+            new java.util.concurrent.atomic.AtomicInteger();
     private final Map<EntityDataAccessor<?>, Object> values = new HashMap<>();
+
+    /** {@code SynchedEntityData.defineId(Class, EntityDataSerializer)} (26.3). */
+    public static <T> EntityDataAccessor<T> defineId(Class<?> owner,
+            EntityDataSerializer<T> serializer) {
+        return new EntityDataAccessor<>(NEXT_ID.getAndIncrement(), serializer);
+    }
 
     public <T> T get(EntityDataAccessor<T> accessor) {
         @SuppressWarnings("unchecked")

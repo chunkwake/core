@@ -7,6 +7,10 @@ public class AdvancementProgress {
     public AdvancementProgress() {
     }
 
+    /** {@code AdvancementProgress.update(AdvancementRequirements)} (1.20.2+). */
+    public void update(AdvancementRequirements requirements) {
+    }
+
     public void update(AdvancementRequirements requirements,
             Map<String, CriterionProgress> progress) {
     }

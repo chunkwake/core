@@ -31,6 +31,11 @@ public class VoxelShape {
         return this;
     }
 
+    /** {@code VoxelShape.optimize()} (26.3, CraftEngine Shapes). */
+    public VoxelShape optimize() {
+        return this;
+    }
+
     @Override
     public String toString() {
         return "VoxelShape[empty]";

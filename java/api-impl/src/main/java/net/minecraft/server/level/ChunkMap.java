@@ -11,4 +11,9 @@ public class ChunkMap {
 
     public ChunkMap() {
     }
+
+    /** {@code ChunkMap.getVisibleChunkIfPresent(long)} (CraftEngine). */
+    public Object getVisibleChunkIfPresent(long key) {
+        return null;
+    }
 }
