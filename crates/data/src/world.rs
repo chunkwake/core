@@ -1289,13 +1289,19 @@ pub struct DimensionType {
 
 impl DimensionType {
     /// `name` — `overworld`, `minecraft:overworld` или `ns:path`.
-    pub fn load(root: &Path, name: &str) -> Result<Self, DataError> {
-        let (ns, name) = name.split_once(':').unwrap_or(("minecraft", name));
+    pub fn load(root: &Path, id: &str) -> Result<Self, DataError> {
+        let (ns, name) = id.split_once(':').unwrap_or(("minecraft", id));
         let path = root
             .join("data")
             .join(ns)
             .join("dimension_type")
             .join(format!("{name}.json"));
+        if !valid_resource_part(ns, false) || !valid_resource_part(name, true) {
+            return Err(DataError::Format {
+                file: path.display().to_string(),
+                msg: format!("invalid dimension type id '{id}'"),
+            });
+        }
         let json = read_json(&path)?;
         let int = |k: &str| {
             json[k]
@@ -1316,6 +1322,21 @@ impl DimensionType {
     pub fn sections(&self) -> usize {
         (self.height / 16) as usize
     }
+}
+
+/// Часть `ResourceLocation`: строчные символы Minecraft, путь через `/` без
+/// пустых сегментов и `.`/`..` (иначе id из датапака выводил бы путь из `data/`).
+fn valid_resource_part(part: &str, slash: bool) -> bool {
+    !part.is_empty()
+        && part
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.ends_with('.'))
+        && part.chars().all(|c| {
+            c.is_ascii_lowercase()
+                || c.is_ascii_digit()
+                || matches!(c, '_' | '-' | '.')
+                || (slash && c == '/')
+        })
 }
 
 /// Сводка из тысяч мелких файлов (лут, компоненты предметов) в одном файле
@@ -2066,6 +2087,17 @@ mod tests {
             (kind.min_y, kind.height, kind.has_skylight),
             (-128, 256, false)
         );
+        for bad in [
+            "../escape",
+            "custom:../escape",
+            "a/../../escape",
+            "/abs",
+            "custom:a//b",
+            "custom:Upper",
+            "custom:pack.",
+        ] {
+            assert!(DimensionType::load(&dir, bad).is_err(), "{bad:?}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
