@@ -102,6 +102,27 @@ fn namespaced(name: &str) -> String {
     }
 }
 
+/// Путь ресурса внутри `data/`: без пустых сегментов, `.`/`..` и верхнего
+/// регистра, иначе id пресета из `level-type`/`generator-settings`/датапака
+/// читал бы JSON за пределами `data/`.
+fn valid_resource_part(part: &str, slash: bool) -> bool {
+    !part.is_empty()
+        && part
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.ends_with('.'))
+        && part.chars().all(|c| {
+            c.is_ascii_lowercase()
+                || c.is_ascii_digit()
+                || matches!(c, '_' | '-' | '.')
+                || (slash && c == '/')
+        })
+}
+
+fn valid_resource_id(id: &str) -> bool {
+    let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    valid_resource_part(ns, false) && valid_resource_part(path, true)
+}
+
 fn preset_key(level_type: &str) -> &str {
     level_type
         .trim()
@@ -142,6 +163,9 @@ fn flat_from_json(v: &Value) -> Result<Flat, String> {
 /// Пресет `worldgen/flat_level_generator_preset/<имя>.json`.
 fn preset(data_dir: &Path, name: &str) -> Result<Flat, String> {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    if !valid_resource_part(name, true) {
+        return Err(format!("flat preset {name}: invalid id"));
+    }
     let path = data_dir.join(format!(
         "data/minecraft/worldgen/flat_level_generator_preset/{name}.json"
     ));
@@ -271,6 +295,9 @@ fn is_default_dimension(name: &str, over: &DimensionOverride) -> bool {
 /// Оверворлд пресета `worldgen/world_preset/<ns>/<имя>.json`.
 fn noise_preset(data_dir: &Path, preset: &str, generator_settings: &str) -> Result<Noise, String> {
     let name = namespaced(preset);
+    if !valid_resource_id(&name) {
+        return Err(format!("world preset {name}: invalid id"));
+    }
     let (ns, path) = name.split_once(':').unwrap_or(("minecraft", &name));
     let file = data_dir
         .join("data")
@@ -1054,6 +1081,13 @@ pub fn custom_dimensions(data_dir: &Path) -> Vec<CustomDimension> {
 /// `nether_wastes`/`the_end` для Ада и Края, иначе `plains`.
 pub fn noise_defaults(data_dir: &Path, settings: &str) -> (String, String, String) {
     let name = namespaced(settings);
+    if !valid_resource_id(&name) {
+        return (
+            "minecraft:stone".into(),
+            "minecraft:water".into(),
+            "minecraft:plains".into(),
+        );
+    }
     let (ns, path) = name.split_once(':').unwrap_or(("minecraft", &name));
     let file = data_dir
         .join("data")
@@ -1102,6 +1136,26 @@ mod tests {
                 .chars()
                 .fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32))
         );
+    }
+
+    #[test]
+    fn preset_ids_reject_traversal() {
+        let root = Path::new("data-root");
+        for bad in [
+            "../escape",
+            "minecraft:../../escape",
+            "custom:../escape",
+            "custom:a//b",
+            "custom:Upper",
+            "custom:pack.",
+            "custom:a\\b",
+            "/abs",
+        ] {
+            assert!(flat_settings(root, bad).is_err(), "{bad:?}");
+            assert!(noise_preset(root, bad, "").is_err(), "{bad:?}");
+            let defaults = noise_defaults(root, bad);
+            assert_eq!(defaults.0, "minecraft:stone", "{bad:?}");
+        }
     }
 
     #[test]
