@@ -1285,6 +1285,52 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, serde_json::Value)>) {
 }
 
 /// Прочитать все достижения из `data/minecraft/advancement`.
+/// Достижения из data-пака, загружаемые при первом обращении.
+///
+/// Разбор почти двух тысяч файлов занимает больше десяти мегабайт, а до
+/// первого игрока и команды `/advancement` они серверу не нужны.
+pub struct Advancements {
+    data_dir: std::path::PathBuf,
+    defs: std::sync::OnceLock<Vec<AdvancementDef>>,
+    ids: std::sync::OnceLock<FastMap<String, usize>>,
+}
+
+impl Advancements {
+    pub fn new(data_dir: &Path) -> Self {
+        Self {
+            data_dir: data_dir.to_path_buf(),
+            defs: std::sync::OnceLock::new(),
+            ids: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Индекс определения по id (с префиксом или без).
+    pub fn index(&self, id: &str) -> Option<usize> {
+        self.ids
+            .get_or_init(|| {
+                self.defs()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| (a.id.clone(), i))
+                    .collect()
+            })
+            .get(id)
+            .copied()
+    }
+
+    fn defs(&self) -> &Vec<AdvancementDef> {
+        self.defs.get_or_init(|| load_advancements(&self.data_dir))
+    }
+}
+
+impl std::ops::Deref for Advancements {
+    type Target = Vec<AdvancementDef>;
+
+    fn deref(&self) -> &Self::Target {
+        self.defs()
+    }
+}
+
 pub fn load_advancements(data_dir: &Path) -> Vec<AdvancementDef> {
     let mut raw = Vec::new();
     let root = data_dir.join("data/minecraft/advancement");
@@ -1340,14 +1386,12 @@ pub fn load_advancements(data_dir: &Path) -> Vec<AdvancementDef> {
 
 impl PlayPlan {
     fn adv(&self, id: &str) -> Option<&AdvancementDef> {
-        self.survival
-            .advancement_ids
-            .get(id)
-            .and_then(|&i| self.survival.advancements.get(i))
+        let i = self.survival.advancements.index(id)?;
+        self.survival.advancements.get(i)
     }
 
     pub(crate) fn advancement_index(&self, id: &str) -> Option<usize> {
-        self.survival.advancement_ids.get(id).copied()
+        self.survival.advancements.index(id)
     }
 
     fn adv_done(progress: &FastMap<String, i64>, def: &AdvancementDef) -> bool {
@@ -2199,7 +2243,7 @@ impl PlayPlan {
             // выполненный родитель открывает своих детей в этом же событии.
             loop {
                 let mut pass = false;
-                for def in &self.survival.advancements {
+                for def in self.survival.advancements.iter() {
                     // Событие чаще всего не относится к этому достижению:
                     // без дешёвой проверки триггера мы бы заводили запись в
                     // карте прогресса и клонировали id на каждое событие.
@@ -2497,7 +2541,7 @@ impl PlayPlan {
         let mut i = 0;
         while i < out.len() {
             let parent = out[i].clone();
-            for def in &self.survival.advancements {
+            for def in self.survival.advancements.iter() {
                 if def.parent.as_deref() == Some(parent.as_str()) {
                     out.push(def.id.clone());
                 }

@@ -333,7 +333,7 @@ pub struct PlayPlan {
     /// спрашивает их тысячи раз за тик.
     mob_cells: std::sync::OnceLock<Vec<kinds::MobCell>>,
     /// Состояние блока → имя (`minecraft:stone`), для событий плагинов.
-    block_names: Arc<Vec<String>>,
+    block_names: Arc<Vec<Arc<str>>>,
     /// ID `brigadier:string` в `command_argument_type`.
     parsers: text::CommandParsers,
     survival: SurvivalData,
@@ -3398,7 +3398,7 @@ pub struct WorldSpec {
     /// Свойства света состояний блоков (шаблон уже освещён).
     pub light: Arc<LightTable>,
     /// Состояние блока → имя блока.
-    pub block_names: Arc<Vec<String>>,
+    pub block_names: Arc<Vec<Arc<str>>>,
     /// ID `brigadier:string` в `command_argument_type`.
     pub parsers: text::CommandParsers,
     pub survival: SurvivalData,
@@ -4049,7 +4049,7 @@ mod section_order;
 mod signs;
 mod stats;
 mod world_effects;
-pub use advancements::load_advancements;
+pub use advancements::{Advancements, load_advancements};
 pub use recipe_book::load as load_recipe_book;
 mod stream;
 mod swing;
@@ -4401,10 +4401,8 @@ pub struct SurvivalData {
     pub stat_types: HashMap<String, i32>,
     /// Пользовательские счётчики (`custom_stat`) по именам.
     pub custom_stats: HashMap<String, i32>,
-    /// Определения достижений из `data/minecraft/advancement`.
-    pub advancements: Vec<advancements::AdvancementDef>,
-    /// Индекс `advancement id → позиция в `advancements`.
-    pub advancement_ids: HashMap<String, usize>,
+    /// Определения достижений из `data/minecraft/advancement` (грузятся лениво).
+    pub advancements: Advancements,
     /// `recipe_book_category` по именам.
     pub recipe_book_categories: HashMap<String, i32>,
     /// Рецепты для книги (`RecipeManager.allDisplays` + раскладка).
@@ -4445,7 +4443,7 @@ pub struct SurvivalData {
     /// Компонент `minecraft:tool` по ID предмета.
     pub tools: Vec<Option<chunkwake_data::tools::Tool>>,
     /// Имя блока по состоянию (для правил инструментов).
-    pub block_names: Arc<Vec<String>>,
+    pub block_names: Arc<Vec<Arc<str>>>,
     /// Состояние блока по умолчанию по имени (`Block.setType` у плагинов).
     pub block_defaults: HashMap<String, u32>,
     /// ID типа блока в реестре `block` (для `block_event`, не состояние).
@@ -7272,7 +7270,7 @@ impl PlayPlan {
                 .survival
                 .block_names
                 .iter()
-                .position(|n| n == name)
+                .position(|n| n.as_ref() == name)
                 .or_else(|| {
                     self.survival
                         .block_names
@@ -7495,7 +7493,7 @@ impl PlayPlan {
                 .survival
                 .block_names
                 .iter()
-                .position(|n| n == name)
+                .position(|n| n.as_ref() == name)
                 .or_else(|| {
                     self.survival
                         .block_names
@@ -25273,7 +25271,7 @@ impl PlayPlan {
         self.survival
             .block_names
             .get(state as usize)
-            .map_or("minecraft:air", String::as_str)
+            .map_or("minecraft:air", |n| &**n)
     }
 
     /// Предмет средней кнопки: блок в досягаемости, тот же предмет, что у блока.
@@ -36670,7 +36668,7 @@ impl PlayPlan {
         let name = self
             .block_names
             .get(state as usize)
-            .map_or("minecraft:air", String::as_str);
+            .map_or("minecraft:air", |n| &**n);
         let Some(rx) = h.block_break(uuid, pos, name) else {
             return false;
         };

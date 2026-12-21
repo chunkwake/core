@@ -174,8 +174,10 @@ impl Survive {
 pub struct Palette {
     /// Состояние → номер блока.
     block_of: Arc<Vec<u32>>,
-    /// Состояние → свойства.
-    props: Arc<Vec<Vec<(String, String)>>>,
+    /// Состояние → свойства: пары индексов в [`Self::strings`].
+    props: Arc<Vec<Vec<(u32, u32)>>>,
+    /// Пул строк ключей и значений свойств: одна строка на все состояния.
+    strings: Arc<Vec<String>>,
     /// Имя блока → номер и его состояния по порядку.
     blocks: Arc<HashMap<String, (u32, Vec<u32>)>>,
     /// Номер блока → его имя.
@@ -222,21 +224,28 @@ type StateLayout = Vec<(String, Vec<String>, u32)>;
 
 /// Раскладка состояний блока, если номер состояния — `первый + Σ индекс
 /// значения × шаг`; проверяется на всех состояниях, иначе `None`.
-fn state_layout(list: &[u32], props: &[Vec<(String, String)>]) -> Option<StateLayout> {
+fn state_layout(
+    list: &[u32],
+    props: &[Vec<(u32, u32)>],
+    strings: &[String],
+) -> Option<StateLayout> {
     let &first = list.first()?;
     if list.iter().enumerate().any(|(i, &s)| s != first + i as u32) {
         return None;
     }
     let base = props.get(first as usize)?;
     let mut layout: StateLayout = Vec::with_capacity(base.len());
-    for (k, (key, value)) in base.iter().enumerate() {
+    for (k, &(ki, vi)) in base.iter().enumerate() {
+        let key = strings.get(ki as usize)?;
+        let value = strings.get(vi as usize)?;
         let mut values: Vec<String> = Vec::new();
         let mut stride = 0;
         for (i, &s) in list.iter().enumerate() {
-            let (k2, v) = props[s as usize].get(k)?;
-            if k2 != key {
+            let &(k2, v2) = props.get(s as usize)?.get(k)?;
+            if strings.get(k2 as usize)? != key {
                 return None;
             }
+            let v = strings.get(v2 as usize)?;
             if !values.contains(v) {
                 values.push(v.clone());
             }
@@ -247,9 +256,11 @@ fn state_layout(list: &[u32], props: &[Vec<(String, String)>]) -> Option<StateLa
         layout.push((key.clone(), values, stride));
     }
     for (i, &s) in list.iter().enumerate() {
+        let row = props.get(s as usize)?;
         let mut at = 0;
         for (k, (_, values, stride)) in layout.iter().enumerate() {
-            let v = &props[s as usize][k].1;
+            let &(_, vi) = row.get(k)?;
+            let v = strings.get(vi as usize)?;
             at += values.iter().position(|x| x == v)? as u32 * stride;
         }
         if at != i as u32 {
@@ -369,14 +380,9 @@ impl Palette {
         let props = self
             .props
             .iter()
-            .map(|row| {
-                row.capacity() * std::mem::size_of::<(String, String)>()
-                    + row
-                        .iter()
-                        .map(|(k, v)| k.capacity() + v.capacity())
-                        .sum::<usize>()
-            })
-            .sum::<usize>();
+            .map(|row| row.capacity() * std::mem::size_of::<(u32, u32)>())
+            .sum::<usize>()
+            + self.strings.iter().map(String::capacity).sum::<usize>();
         let blocks = self
             .blocks
             .iter()
@@ -409,6 +415,17 @@ impl Palette {
         let mut blocks: HashMap<String, (u32, Vec<u32>)> = HashMap::new();
         let mut block_of = Vec::with_capacity(states.len());
         let mut props = Vec::with_capacity(states.len());
+        let mut strings: Vec<String> = Vec::new();
+        let mut string_ids: HashMap<String, u32> = HashMap::new();
+        let mut intern = |s: &str| -> u32 {
+            if let Some(&id) = string_ids.get(s) {
+                return id;
+            }
+            let id = strings.len() as u32;
+            strings.push(s.to_owned());
+            string_ids.insert(s.to_owned(), id);
+            id
+        };
         for (id, s) in states.iter().enumerate() {
             match s {
                 Some((name, p)) => {
@@ -416,7 +433,11 @@ impl Palette {
                     let e = blocks.entry(name.clone()).or_insert((next, Vec::new()));
                     e.1.push(id as u32);
                     block_of.push(e.0);
-                    props.push(p.clone());
+                    props.push(
+                        p.iter()
+                            .map(|(k, v)| (intern(k), intern(v)))
+                            .collect::<Vec<_>>(),
+                    );
                 }
                 None => {
                     block_of.push(u32::MAX);
@@ -424,6 +445,7 @@ impl Palette {
                 }
             }
         }
+        drop(string_ids);
         let defaults = blocks
             .keys()
             .filter_map(|n| default(n).map(|s| (n.clone(), s)))
@@ -451,6 +473,7 @@ impl Palette {
             layouts: Arc::new(Vec::new()),
             block_of: Arc::new(block_of),
             props: Arc::new(props),
+            strings: Arc::new(strings),
             block_names: Arc::new({
                 let mut v = vec![String::new(); blocks.len()];
                 for (name, (id, _)) in &blocks {
@@ -469,7 +492,7 @@ impl Palette {
         p.layouts = Arc::new(
             p.by_block
                 .iter()
-                .map(|list| state_layout(list, &p.props))
+                .map(|list| state_layout(list, &p.props, &p.strings))
                 .collect(),
         );
         for name in ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"] {
@@ -610,20 +633,25 @@ impl Palette {
         self.props
             .get(state as usize)?
             .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
+            .find(|(k, _)| self.strings[*k as usize] == key)
+            .map(|(_, v)| self.strings[*v as usize].as_str())
     }
 
     /// То же состояние с другим значением свойства (`trySetValue`): без
     /// такого свойства — `None`.
     pub fn with_prop(&self, state: u32, key: &str, value: &str) -> Option<u32> {
         let props = self.props.get(state as usize)?;
-        let k = props.iter().position(|(k, _)| k == key)?;
+        let k = props
+            .iter()
+            .position(|(k, _)| self.strings[*k as usize] == key)?;
         let block = *self.block_of.get(state as usize)?;
         if let Some(Some(layout)) = self.layouts.get(block as usize) {
             let (_, values, stride) = &layout[k];
             let new = values.iter().position(|v| v == value)? as u32;
-            let old = values.iter().position(|v| *v == props[k].1)? as u32;
+            let old = values
+                .iter()
+                .position(|v| *v == self.strings[props[k].1 as usize])?
+                as u32;
             return Some(state - old * stride + new * stride);
         }
         self.with_prop_scan(state, key, value)
@@ -632,15 +660,23 @@ impl Palette {
     /// `with_prop` перебором состояний блока: для раскладок не подряд.
     fn with_prop_scan(&self, state: u32, key: &str, value: &str) -> Option<u32> {
         let props = self.props.get(state as usize)?;
-        props.iter().find(|(k, _)| k == key)?;
+        props
+            .iter()
+            .find(|(k, _)| self.strings[*k as usize] == key)?;
         let list = self
             .by_block
             .get(*self.block_of.get(state as usize)? as usize)?;
         list.iter().copied().find(|&s| {
-            self.props[s as usize]
-                .iter()
-                .zip(props)
-                .all(|((k, v), (k0, v0))| k == k0 && if k == key { v == value } else { v == v0 })
+            let row = &self.props[s as usize];
+            row.len() == props.len()
+                && row.iter().zip(props).all(|(&(k, v), &(k0, v0))| {
+                    k == k0
+                        && if self.strings[k as usize] == key {
+                            self.strings[v as usize] == value
+                        } else {
+                            v == v0
+                        }
+                })
         })
     }
 
@@ -744,21 +780,25 @@ impl Palette {
         let Some(overrides) = overrides.filter(|o| !o.is_empty()) else {
             return Ok(base);
         };
-        let want: Vec<(String, String)> = self.props[base as usize]
-            .iter()
-            .map(|(k, v)| {
-                let v = overrides
-                    .get(k)
-                    .and_then(|x| x.as_str())
-                    .map_or_else(|| v.clone(), str::to_owned);
-                (k.clone(), v)
-            })
-            .collect();
+        let base_row = &self.props[base as usize];
         self.blocks[name]
             .1
             .iter()
             .copied()
-            .find(|&s| self.props[s as usize] == want)
+            .find(|&s| {
+                let row = &self.props[s as usize];
+                row.len() == base_row.len()
+                    && row.iter().zip(base_row).all(|(&(ki, vi), &(bk, bv))| {
+                        ki == bk
+                            && match overrides
+                                .get(self.strings[ki as usize].as_str())
+                                .and_then(|x| x.as_str())
+                            {
+                                Some(want) => self.strings[vi as usize] == want,
+                                None => self.strings[vi as usize] == self.strings[bv as usize],
+                            }
+                    })
+            })
             .ok_or_else(|| format!("no state {v}"))
     }
 

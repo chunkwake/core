@@ -13667,7 +13667,7 @@ pub(super) fn mob_to_nbt_with_blocks(
     m: &Mob,
     effects: &std::collections::HashMap<String, i32>,
     item_names: &[String],
-    block_names: &[String],
+    block_names: &[Arc<str>],
 ) -> Compound {
     let mut c = Compound::new();
     let u = m.uuid;
@@ -14256,7 +14256,7 @@ pub(super) fn mob_to_nbt_with_blocks(
     {
         let name = block_names
             .get(state as usize)
-            .map_or("minecraft:air", String::as_str);
+            .map_or("minecraft:air", |n| &**n);
         let mut state_nbt = Compound::new();
         state_nbt.insert("Name".into(), Tag::String(name.to_owned()));
         c.insert("carriedBlockState".into(), Tag::Compound(state_nbt));
@@ -20807,9 +20807,9 @@ mod tests {
     fn enderman_carried_block_round_trips_nbt() {
         let mut m = Mob::new(Species::Enderman, [0.5, 64.0, 0.5], 1);
         m.carried_block = Some(2);
-        let names: Vec<String> = ["minecraft:air", "minecraft:dirt", "minecraft:grass_block"]
+        let names: Vec<Arc<str>> = ["minecraft:air", "minecraft:dirt", "minecraft:grass_block"]
             .into_iter()
-            .map(str::to_owned)
+            .map(Arc::from)
             .collect();
         let nbt = mob_to_nbt_with_blocks(&m, &std::collections::HashMap::new(), &[], &names);
         let state = nbt

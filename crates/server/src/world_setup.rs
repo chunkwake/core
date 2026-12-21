@@ -983,6 +983,10 @@ pub fn build_play_plan(
         memory,
         palette.clone(),
     ));
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("перед WorldSpec");
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("trees готовы");
     let world = WorldSpec {
         template: chunk.clone(),
         dimensions: {
@@ -1185,7 +1189,7 @@ pub fn build_play_plan(
         )?,
     };
     #[cfg(feature = "alloc-count")]
-    chunkwake_server::alloc_count::log_phase("перед PlayPlan::build");
+    chunkwake_server::alloc_count::log_phase("после survival_data и WorldSpec");
     let plan = PlayPlan::build(&packets, login, world, props.compression_threshold).map_err(s)?;
     #[cfg(feature = "alloc-count")]
     chunkwake_server::alloc_count::log_phase("после PlayPlan::build");
@@ -1229,12 +1233,24 @@ pub fn build_play_plan(
 }
 
 /// Имя блока по каждому состоянию: пустая строка у пропущенных ID.
-fn state_names(blocks: &Blocks) -> Vec<String> {
+///
+/// Строка одна на блок: состояния одного блока ссылаются на общий `Arc<str>`.
+fn state_names(blocks: &Blocks) -> Vec<Arc<str>> {
+    let mut shared: HashMap<&str, Arc<str>> = HashMap::new();
     (0..blocks.state_count() as u32)
         .map(|id| {
-            blocks
-                .state(id)
-                .map_or_else(String::new, |(n, _)| n.to_owned())
+            blocks.state(id).map_or_else(
+                || Arc::from(""),
+                |(n, _)| {
+                    if let Some(name) = shared.get(n) {
+                        Arc::clone(name)
+                    } else {
+                        let name: Arc<str> = Arc::from(n);
+                        shared.insert(n, Arc::clone(&name));
+                        name
+                    }
+                },
+            )
         })
         .collect()
 }
@@ -1334,7 +1350,7 @@ fn stand_on_solid(
 fn survival_data(
     data_dir: &Path,
     blocks: &Blocks,
-    block_names: &Arc<Vec<String>>,
+    block_names: &Arc<Vec<Arc<str>>>,
     items: &std::collections::HashMap<String, i32>,
     builtin: &Builtin,
     registries: &RegistryData,
@@ -1566,14 +1582,15 @@ fn survival_data(
     // Типы сущностей из `server.jar`: дальность слежения и данные видов мобов.
     let entity_types_info = chunkwake_data::world::load_entity_types(data_dir).map_err(s)?;
     chunkwake_net::mobs::install_species_data(&entity_types_info);
-    // Жители и торговля уже загружены; достижения читаются из data-пака.
-    let advancements = chunkwake_net::play::load_advancements(data_dir);
-    let advancement_ids = advancements
-        .iter()
-        .enumerate()
-        .map(|(i, a)| (a.id.clone(), i))
-        .collect();
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("survival_data: типы сущностей");
+    // Жители и торговля уже загружены; достижения читаются лениво при первом обращении.
+    let advancements = chunkwake_net::play::Advancements::new(data_dir);
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("survival_data: достижения");
     let item_tags = chunkwake_net::play::load_registry_tags(data_dir, "item");
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("survival_data: теги предметов");
     let recipe_book_categories =
         chunkwake_data::registries::builtin_entries_of(builtin, "recipe_book_category")
             .map_err(s)?;
@@ -1595,6 +1612,7 @@ fn survival_data(
     chunkwake_protocol::components::install_component_types(&data_components);
     #[cfg(feature = "alloc-count")]
     chunkwake_server::alloc_count::log_phase("survival_data: достижения, теги, сущности");
+    let block_tags = chunkwake_net::play::load_registry_tags(data_dir, "block");
     let recipe_book = chunkwake_net::play::load_recipe_book(
         data_dir,
         items,
@@ -1626,7 +1644,6 @@ fn survival_data(
         custom_stats: chunkwake_data::registries::builtin_entries_of(builtin, "custom_stat")
             .map_err(s)?,
         advancements,
-        advancement_ids,
         recipe_book_categories,
         recipe_book,
         menu_rows: [
@@ -1957,9 +1974,9 @@ fn survival_data(
             .ok()
             .map(std::sync::Arc::new),
         path_cells: None,
-        item_tags: item_tags.clone(),
+        item_tags,
         effect_tags: chunkwake_net::play::load_registry_tags(data_dir, "mob_effect"),
-        block_tags: chunkwake_net::play::load_registry_tags(data_dir, "block"),
+        block_tags: block_tags.clone(),
         damage_tags: chunkwake_net::play::load_registry_tags(data_dir, "damage_type"),
         entity_type_tags: chunkwake_net::play::load_registry_tags(data_dir, "entity_type"),
         biome_names: registries
@@ -1980,16 +1997,14 @@ fn survival_data(
         biome_tags: chunkwake_net::play::load_registry_tags(data_dir, "worldgen/biome"),
         data_dir: data_dir.to_owned(),
         block_states: blocks.states(),
-        transforms: chunkwake_net::transform::load(
-            data_dir,
-            &chunkwake_net::play::load_registry_tags(data_dir, "block"),
-            &blocks.defaults(),
-        )?,
+        transforms: chunkwake_net::transform::load(data_dir, &block_tags, &blocks.defaults())?,
     };
     // Клетки поиска пути: теги, которых нет в выгрузке, — по состояниям мира.
     survival.path_cells =
         chunkwake_net::mobs::path::load_cells(data_dir, &survival.placement, &survival.block_tags)
             .map(std::sync::Arc::new);
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("survival_data: конец");
     Ok(survival)
 }
 
