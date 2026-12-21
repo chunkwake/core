@@ -146,9 +146,9 @@ pub(super) fn disable(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
 /// создать каталог и записать `pack.mcmeta` за пределами мира.
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
-        && id.split('/').all(|seg| {
-            !seg.is_empty() && seg != "." && seg != ".." && !seg.ends_with('.')
-        })
+        && id
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.ends_with('.'))
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
