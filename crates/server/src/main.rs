@@ -215,6 +215,12 @@ async fn serve(dir: &Path) -> Result<(), String> {
     let (props, version) = cli::check(dir)?;
     let budget = config::MemoryBudget::resolve(props.memory_profile, props.view_distance);
     chunkwake_bridge::set_jvm_max_heap(budget.jvm_xmx);
+    if budget.profile == config::MemoryProfile::Low {
+        // low-профиль считает сущности последовательно: каждый поток пула
+        // тика несёт стек и арену аллокатора, а пул поднимается на первой же
+        // стае мобов.
+        chunkwake_net::par::set_thread_limit(1);
+    }
     init_logging(dir, props.log_level)?;
     #[cfg(feature = "alloc-count")]
     chunkwake_server::alloc_count::init_trace();

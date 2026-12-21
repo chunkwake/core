@@ -9,19 +9,31 @@
 
 use rayon::prelude::*;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Верхний предел потоков пула из профиля памяти (0 — авто).
+static LIMIT: AtomicUsize = AtomicUsize::new(0);
+
+/// Ограничить число потоков пула до первого обращения к нему.
+/// Нужно low-профилю: каждый поток rayon — стек и арена аллокатора.
+pub fn set_thread_limit(n: usize) {
+    LIMIT.store(n.max(1), Ordering::Relaxed);
+}
 
 fn pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
+        let limit = LIMIT.load(Ordering::Relaxed);
         let threads = std::env::var("CHUNKWAKE_TICK_THREADS")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|&n| n > 0)
             .unwrap_or_else(|| {
-                std::thread::available_parallelism()
+                let auto = std::thread::available_parallelism()
                     .map_or(1, |n| n.get())
                     .div_ceil(2)
-                    .clamp(1, 16)
+                    .clamp(1, 16);
+                if limit == 0 { auto } else { auto.min(limit) }
             });
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -57,8 +69,13 @@ pub fn chunks<T: Send, R: Send>(
     min_chunk: usize,
     f: impl Fn(&mut [T]) -> R + Sync,
 ) -> Vec<R> {
+    // Проверяем длину до `threads()`: иначе пул потоков строился бы даже
+    // на одном мобе, хотя параллелить там нечего.
+    if items.len() < min_chunk.max(1) * 2 || LIMIT.load(Ordering::Relaxed) == 1 {
+        return vec![f(items)];
+    }
     let n = threads();
-    if n <= 1 || items.len() < min_chunk.max(1) * 2 {
+    if n <= 1 {
         return vec![f(items)];
     }
     // Кусков в 4 раза больше потоков: мобы неравны по цене (поиск пути), и
@@ -110,6 +127,12 @@ pub fn regions<T: Send, R: Send>(
 ) -> Vec<R> {
     if items.is_empty() {
         return Vec::new();
+    }
+    let limit = LIMIT.load(Ordering::Relaxed);
+    if items.len() < 2 || limit == 1 {
+        // Параллелить нечего или профиль прямо запретил: пул не поднимаем.
+        items.sort_by_key(|it| chunk(it));
+        return vec![f(items)];
     }
     let n = threads();
     if n <= 1 {
@@ -191,8 +214,11 @@ pub fn regions_strict<T: Send, K: Ord + Copy + Send, R: Send>(
         }
     }
     bounds.push(items.len());
+    if bounds.len() <= 2 || LIMIT.load(Ordering::Relaxed) == 1 {
+        return vec![f(items)];
+    }
     let n = threads();
-    if n <= 1 || bounds.len() <= 2 {
+    if n <= 1 {
         return vec![f(items)];
     }
     let mut slices = Vec::new();
