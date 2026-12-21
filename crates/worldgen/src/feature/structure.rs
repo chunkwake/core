@@ -532,14 +532,19 @@ fn union_bounds<'a>(
 pub(crate) struct Structures {
     sets: Vec<Set>,
     pools: HashMap<String, Pool>,
-    /// Шаблоны `woodland_mansion/*` по имени без префикса и `end_city/*`.
-    templates: HashMap<String, Arc<template::Template>>,
+    /// Шаблоны `woodland_mansion/*` и `end_city/*` грузятся при первом обращении:
+    /// большинство измерений и плоские миры их не ставят, а на диске это
+    /// десятки мегабайт разобранных блоков.
+    templates: std::sync::OnceLock<Result<HashMap<String, Arc<template::Template>>, String>>,
     /// Шаблоны руин портала.
-    portals: portal::Loaded,
+    portals: std::sync::OnceLock<Result<portal::Loaded, String>>,
     /// Климат биомов для `Properties.cold` руин портала.
     climate: Arc<Vec<super::Climate>>,
     /// Шаблоны океанских руин.
-    ruins: ocean_ruin::Loaded,
+    ruins: std::sync::OnceLock<Result<ocean_ruin::Loaded, String>>,
+    /// Исходные данные для отложенной загрузки шаблонов выше.
+    data_dir: std::path::PathBuf,
+    palette: Palette,
     empty: Arc<Elem>,
     cache: LayoutCache,
     /// Рамки кусков по чанку для `getStructureAt` (`location.structures`).
@@ -611,18 +616,23 @@ impl Structures {
             }
         }
         loader.close_pools()?;
+        let pools = std::mem::take(&mut loader.pools);
+        drop(loader);
         let names: Vec<String> = sets.iter().map(|s| s.name.clone()).collect();
         let sets = sets
             .into_iter()
             .map(|s| s.finish(&names))
             .collect::<Result<Vec<_>, _>>()?;
+        let palette_copy = palette.clone();
         Ok(Self {
             sets,
-            pools: loader.pools,
-            templates: load_mansion_templates(data_dir, palette)?,
-            portals: portal::load(data_dir, palette)?,
+            pools,
+            templates: std::sync::OnceLock::new(),
+            portals: std::sync::OnceLock::new(),
             climate: palette.climate(),
-            ruins: ocean_ruin::load(data_dir, palette)?,
+            ruins: std::sync::OnceLock::new(),
+            data_dir: data_dir.to_path_buf(),
+            palette: palette_copy,
             empty: Arc::new(Elem::Empty),
             cache: Mutex::new(HashMap::new()),
             at_cache: Mutex::new(HashMap::new()),
@@ -631,6 +641,30 @@ impl Structures {
             tags: load_structure_tags(data_dir)?,
             failures,
         })
+    }
+
+    /// Шаблоны особняков и городов Края (при первом обращении).
+    fn templates(&self) -> Result<&HashMap<String, Arc<template::Template>>, String> {
+        self.templates
+            .get_or_init(|| load_mansion_templates(&self.data_dir, &self.palette))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Шаблоны руин портала (при первом обращении).
+    fn portals(&self) -> Result<&portal::Loaded, String> {
+        self.portals
+            .get_or_init(|| portal::load(&self.data_dir, &self.palette))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Шаблоны океанских руин (при первом обращении).
+    fn ruins(&self) -> Result<&ocean_ruin::Loaded, String> {
+        self.ruins
+            .get_or_init(|| ocean_ruin::load(&self.data_dir, &self.palette))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     /// Наборы, которые не разобрались: имя и причина.
@@ -1225,7 +1259,7 @@ impl Structures {
         }
         if kind.portal.is_some() {
             let piece = portal::build(
-                &self.portals,
+                self.portals().ok()?,
                 kind.portal.as_ref()?,
                 sx,
                 sz,
@@ -1924,7 +1958,7 @@ impl Structures {
         let mut rng = Legacy::new(0);
         rng.set_large_feature_seed(seed, sx, sz);
         let _ = rng.next_int_bound(4);
-        let built = end_city::build(&self.templates, start, rot, &mut rng);
+        let built = end_city::build(self.templates().ok()?, start, rot, &mut rng);
         if built.is_empty() {
             return None;
         }
@@ -1973,7 +2007,7 @@ impl Structures {
         // `findGenerationPoint` уже снял `Rotation.getRandom`; куски продолжают
         // тот же генератор.
         let _ = rng.next_int_bound(4);
-        let built = mansion::build(&self.templates, sx, sz, start[1], rot, &mut rng);
+        let built = mansion::build(self.templates().ok()?, sx, sz, start[1], rot, &mut rng);
         if built.is_empty() {
             return None;
         }
@@ -2019,7 +2053,7 @@ impl Structures {
     ) -> Option<Layout> {
         let cfg = kind.ruin?;
         ocean_ruin::can_start(columns, sx, sz, &kind.biomes)?;
-        let built = ocean_ruin::build(&self.ruins, cfg, sx, sz, seed);
+        let built = ocean_ruin::build(self.ruins().ok()?, cfg, sx, sz, seed);
         if built.is_empty() {
             return None;
         }
@@ -2063,7 +2097,7 @@ impl Structures {
         columns: &dyn Columns,
     ) -> Option<Layout> {
         let setups = kind.portal.as_ref()?;
-        let mut piece = portal::build(&self.portals, setups, sx, sz, seed, columns)?;
+        let mut piece = portal::build(self.portals().ok()?, setups, sx, sz, seed, columns)?;
         // `isValidBiome`: биом в точке старта.
         let biome = columns.biome_at(piece.origin[0], piece.origin[1], piece.origin[2])?;
         if !kind.biomes.contains(&biome) {

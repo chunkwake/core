@@ -50,7 +50,7 @@ fn traced(ptr: *mut u8, size: usize, alloc: bool) {
         return;
     }
     if alloc {
-        if SEEN.fetch_add(1, Ordering::Relaxed) % 64 == 0 {
+        if SEEN.fetch_add(1, Ordering::Relaxed) % 1 == 0 {
             let bt = std::backtrace::Backtrace::force_capture().to_string();
             // Только кадры нашего кода: короче и группируется лучше.
             let frames: Vec<&str> = bt
@@ -137,6 +137,13 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
+/// Отчёт по живой куче в журнал, если включён `CHUNKWAKE_MEMSTATS`.
+pub fn log_phase(name: &str) {
+    if std::env::var_os("CHUNKWAKE_MEMSTATS").is_some() {
+        tracing::info!("memstats phase {name}: {}", report());
+    }
+}
+
 /// Живые байты и объекты по классам размера: `≤2^k Б: N МБ в M объектах`.
 pub fn report() -> String {
     let mut total = 0i64;
@@ -147,8 +154,8 @@ pub fn report() -> String {
             COUNT[c].load(Ordering::Relaxed),
         );
         total += b;
-        if b >= 4 << 20 {
-            parts.push(format!("<{}: {} MB/{}", 1u64 << c, b >> 20, n));
+        if b >= 1 << 20 {
+            parts.push(format!("<{}: {} KB/{}", 1u64 << c, b >> 10, n));
         }
     }
     format!("live {} MB; {}", total >> 20, parts.join(", "))

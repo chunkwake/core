@@ -488,13 +488,13 @@ impl Overworld {
         origin: [i32; 3],
         excluded: &std::collections::HashSet<[i32; 3]>,
     ) -> Option<[i32; 3]> {
-        let structures = self.features.as_ref()?.structures.as_ref()?;
+        let structures = self.features.as_ref()?.structures()?;
         structures.nearest(&self.columns()?, origin, name, excluded)
     }
 
     /// `StructureManager.getStructureAt`: структуры, в которые попадает точка.
     pub fn structures_at(&self, pos: [i32; 3]) -> HashSet<String> {
-        let Some(structures) = self.features.as_ref().and_then(|f| f.structures.as_ref()) else {
+        let Some(structures) = self.features.as_ref().and_then(|f| f.structures()) else {
             return HashSet::new();
         };
         let Some(columns) = self.columns() else {
@@ -506,14 +506,14 @@ impl Overworld {
     /// `StructureManager.getStructureAt` + `addReference`: старт структуры,
     /// в рамку куска которой попадает точка (`ExplorationMapFunction`).
     pub fn structure_start_at(&self, name: &str, pos: [i32; 3]) -> Option<[i32; 3]> {
-        let structures = self.features.as_ref()?.structures.as_ref()?;
+        let structures = self.features.as_ref()?.structures()?;
         structures.start_at(&self.columns()?, pos, name)
     }
 
     /// `StructureManager.getAllStructuresAt` с рамкой всего старта
     /// (`spawn_overrides` с `bounding_box: full`).
     pub fn structures_full_at(&self, pos: [i32; 3]) -> HashSet<String> {
-        let Some(structures) = self.features.as_ref().and_then(|f| f.structures.as_ref()) else {
+        let Some(structures) = self.features.as_ref().and_then(|f| f.structures()) else {
             return HashSet::new();
         };
         let Some(columns) = self.columns() else {
@@ -596,12 +596,12 @@ impl Overworld {
         let layouts = self
             .features
             .as_ref()
-            .and_then(|f| f.structures.as_ref())
+            .and_then(|f| f.structures_loaded())
             .map_or(0, |s| s.layout_count());
         let rings = self
             .features
             .as_ref()
-            .and_then(|f| f.structures.as_ref())
+            .and_then(|f| f.structures_loaded())
             .map_or(0, |s| s.ring_count());
         let palette_bytes = self.features.as_ref().map_or(0, |f| f.palette.heap_bytes());
         format!(
@@ -1005,7 +1005,9 @@ impl Overworld {
     fn proto_at(&self, cx: i32, cz: i32, features: Option<&Features>) -> Blocks {
         let prof = crate::prof();
         let t0 = std::time::Instant::now();
-        let structures = features.and_then(|f| f.structures.clone());
+        let structures = features
+            .and_then(|f| f.structures.as_ref())
+            .and_then(|s| s.get());
         let beard = if let Some(structures) = &structures {
             let features = features.expect("features");
             let cols = Cols {

@@ -1,4 +1,4 @@
-//! Мир: плоский overworld по `level.dat` / `server.properties` и параметры входа игрока.
+﻿//! Мир: плоский overworld по `level.dat` / `server.properties` и параметры входа игрока.
 
 mod level;
 
@@ -641,6 +641,8 @@ pub fn build_play_plan(
     let palette = chunkwake_worldgen::feature::Palette::new(data_dir, &blocks.states(), &|name| {
         blocks.default_state(name).ok().map(|s| s as u32)
     });
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("после Palette::new");
     // Ад и Край: у ванили они есть в любом пресете `world_preset`, плоский
     // мир и пустота тоже получают обычные `nether` и `end`. Строятся в своих
     // потоках, пока этот строит оверворлд: генераторы независимы, а старт
@@ -828,6 +830,8 @@ pub fn build_play_plan(
             .map_err(|_| "end generator build panicked".to_owned())?;
         Ok::<_, String>((overworld?, nether_dim?, end_dim?))
     })?;
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("после генераторов измерений");
     let (
         terrain,
         trim_idle,
@@ -1180,7 +1184,11 @@ pub fn build_play_plan(
             props.difficulty,
         )?,
     };
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("перед PlayPlan::build");
     let plan = PlayPlan::build(&packets, login, world, props.compression_threshold).map_err(s)?;
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("после PlayPlan::build");
     let mut plan = plan;
     // Командам нужны настройки сервера: правила, белый список и каталог `/reload`.
     // Каталог сервера — родитель каталога мира: там `ops.json` и `server.properties`.
@@ -1334,6 +1342,8 @@ fn survival_data(
     difficulty: Difficulty,
 ) -> Result<SurvivalData, String> {
     let s = |e: chunkwake_data::DataError| e.to_string();
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("начало survival_data");
     // `AbstractNautilus.canBeAffected`/`ChargeAttack.dealKnockBack`: id эффектов
     // из реестра `mob_effect`.
     {
@@ -1496,6 +1506,8 @@ fn survival_data(
         loaded.enchanting.defs.iter().filter(|d| d.in_table).count(),
         loaded.enchanting.enchantable.len()
     );
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("survival_data: реестры и компоненты");
     let menu = |name| chunkwake_data::registries::builtin_id_of(builtin, "menu", name).map_err(s);
     let banner_tags = registries
         .tags
@@ -1581,6 +1593,8 @@ fn survival_data(
         chunkwake_data::registries::builtin_entries_of(builtin, "data_component_type")
             .map_err(s)?;
     chunkwake_protocol::components::install_component_types(&data_components);
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("survival_data: достижения, теги, сущности");
     let recipe_book = chunkwake_net::play::load_recipe_book(
         data_dir,
         items,
@@ -1589,6 +1603,8 @@ fn survival_data(
         &trim_patterns,
         &data_components,
     );
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("survival_data: книга рецептов");
     let mut survival = SurvivalData {
         enchantments: loaded.enchantment_lines,
         recipes,
@@ -2648,6 +2664,8 @@ fn build_dimension_with_state(
     let locate_structure: Locate = std::sync::Arc::new(move |name, origin, excluded| {
         locate_struct_world.locate_structure(name, origin, excluded)
     });
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase(&format!("генератор {settings} готов"));
     tracing::info!(
         "{settings}: генератор готов (min_y {min_y}, высота {height}, море {sea_level})"
     );

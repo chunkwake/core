@@ -1201,7 +1201,72 @@ pub struct Features {
     pub palette: Palette,
     seed: i64,
     min_y: i32,
-    pub(crate) structures: Option<Arc<structure::Structures>>,
+    /// Структуры измерения грузятся при первом обращении: их пулы и шаблоны
+    /// занимают десятки мегабайт, а измерения без игроков в них не нуждаются.
+    pub(crate) structures: Option<LazyStructures>,
+}
+
+/// Отложенная загрузка структур измерения.
+pub(crate) struct LazyStructures {
+    data_dir: std::path::PathBuf,
+    palette: Palette,
+    biome_order: Vec<String>,
+    biome_ids: HashMap<String, u32>,
+    min_y: i32,
+    height: i32,
+    loaded: std::sync::OnceLock<Result<Arc<structure::Structures>, String>>,
+}
+
+impl LazyStructures {
+    fn new(
+        data_dir: &Path,
+        palette: Palette,
+        biome_order: &[String],
+        biome_ids: &HashMap<String, u32>,
+        min_y: i32,
+        height: i32,
+    ) -> Self {
+        Self {
+            data_dir: data_dir.to_path_buf(),
+            palette,
+            biome_order: biome_order.to_vec(),
+            biome_ids: biome_ids.clone(),
+            min_y,
+            height,
+            loaded: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn build(&self) -> Result<Arc<structure::Structures>, String> {
+        let data_dir = &self.data_dir;
+        let read = |dir: &str, name: &str| -> Result<Value, String> {
+            let path = crate::worldgen_file(data_dir, dir, name)
+                .ok_or_else(|| format!("{dir} {name}: invalid id"))?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("{dir} {name}: {e}"))?;
+            serde_json::from_slice(&bytes).map_err(|e| format!("{dir} {name}: {e}"))
+        };
+        let mut palette = self.palette.clone();
+        structure::Structures::load(
+            data_dir,
+            &mut palette,
+            &self.biome_order,
+            &self.biome_ids,
+            &read,
+            self.min_y,
+            self.height,
+        )
+        .map(Arc::new)
+    }
+
+    /// Загрузить (если ещё нет) и вернуть структуры.
+    pub(crate) fn get(&self) -> Option<&Arc<structure::Structures>> {
+        self.loaded.get_or_init(|| self.build()).as_ref().ok()
+    }
+
+    /// Только уже загруженные структуры, без запуска загрузки.
+    pub(crate) fn loaded(&self) -> Option<&Arc<structure::Structures>> {
+        self.loaded.get()?.as_ref().ok()
+    }
 }
 
 /// Деревья из конфигурации для роста саженцев в уже загруженном мире.
@@ -1396,16 +1461,14 @@ impl Features {
             }
             by_biome.insert(*id, per);
         }
-        let structures = structure::Structures::load(
+        let structures = LazyStructures::new(
             data_dir,
-            &mut palette,
+            palette.clone(),
             biome_order,
             biome_ids,
-            &read,
             min_y,
             height,
-        )?;
-        failures.extend(structures.failures().iter().cloned());
+        );
         Ok(Self {
             steps,
             by_biome,
@@ -1415,8 +1478,18 @@ impl Features {
             palette,
             seed,
             min_y,
-            structures: Some(Arc::new(structures)),
+            structures: Some(structures),
         })
+    }
+
+    /// Структуры измерения, при необходимости загружая их.
+    pub(crate) fn structures(&self) -> Option<&structure::Structures> {
+        self.structures.as_ref()?.get().map(Arc::as_ref)
+    }
+
+    /// Только уже загруженные структуры (для статистики без загрузки).
+    pub(crate) fn structures_loaded(&self) -> Option<&structure::Structures> {
+        self.structures.as_ref()?.loaded().map(Arc::as_ref)
     }
 
     /// Фичи, которые не разобрались: имя и причина.
@@ -1451,7 +1524,8 @@ impl Features {
         for step in 0..self.steps.len().min(DECORATION_STEPS) {
             // Куски структур шага пишутся до его фич (крепость Ада — шаг 7,
             // `underground_decoration`). У каждой структуры свой `setFeatureSeed`.
-            if let (Some(structures), Some(columns)) = (&self.structures, columns) {
+            let structures = columns.and_then(|_| self.structures());
+            if let (Some(structures), Some(columns)) = (structures, columns) {
                 structures.place(self, level, cx, cz, columns, &mut r, seed, step as i32);
             }
             let t_step = prof.then(Instant::now);
@@ -3779,7 +3853,7 @@ mod tests {
         let (done, all) = features.coverage();
         assert_eq!(done, all, "{done} из {all}");
         assert_eq!(all, 171);
-        let structures = features.structures.as_ref().expect("structures");
+        let structures = features.structures().expect("structures");
         assert_eq!(structures.structure_count(), 48);
         assert_eq!(
             structures.feature_seed("minecraft:village_plains"),

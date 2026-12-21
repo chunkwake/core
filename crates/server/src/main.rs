@@ -216,6 +216,8 @@ async fn serve(dir: &Path) -> Result<(), String> {
     let budget = config::MemoryBudget::resolve(props.memory_profile, props.view_distance);
     chunkwake_bridge::set_jvm_max_heap(budget.jvm_xmx);
     init_logging(dir, props.log_level)?;
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::init_trace();
     tracing::info!(
         "memory profile: {:?}, gen workers {}, Tokio workers {}, blocking {}, proto limit {}, base columns {}",
         budget.profile,
@@ -255,6 +257,8 @@ async fn serve(dir: &Path) -> Result<(), String> {
         );
         boot
     };
+    #[cfg(feature = "alloc-count")]
+    chunkwake_server::alloc_count::log_phase("после boot");
     let packets = &boot.packets;
     packets.verify_hardcoded().map_err(|e| e.to_string())?;
     let registries = &boot.registries;
@@ -326,8 +330,6 @@ async fn serve(dir: &Path) -> Result<(), String> {
     let autosave_task = storage.spawn_autosave(play.clone());
     let unload_task = storage.spawn_unloader(play.clone());
     if std::env::var_os("CHUNKWAKE_MEMSTATS").is_some() {
-        #[cfg(feature = "alloc-count")]
-        chunkwake_server::alloc_count::init_trace();
         let plan = play.clone();
         std::thread::spawn(move || {
             loop {

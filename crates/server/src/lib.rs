@@ -4,6 +4,10 @@
 //! `cargo bench` мог построить настоящий `PlayPlan` и мерить тик, а не
 //! подделку. Всё, что не нужно снаружи, остаётся приватным.
 
+// Имя крейта нужно и внутри библиотеки: модуль `world_setup` общий с бинарником
+// и обращается к `chunkwake_server::alloc_count` из обоих крейтов.
+extern crate self as chunkwake_server;
+
 pub mod config;
 pub mod datapack;
 pub mod players;
