@@ -875,6 +875,11 @@ fn clear_removes_one_stack_item() {
 #[test]
 fn list_uuids_prints_the_player_uuid() {
     let plan = world!();
+    let empty = run(&plan, "list");
+    assert!(
+        empty.contains("There are 0 of a max of ") && !empty.contains("max of 0 players online"),
+        "{empty}"
+    );
     let uuid = chunkwake_net::Uuid::from_u128(7);
     plan.present_player(uuid, "Ada");
     let text = run(&plan, "list uuids");

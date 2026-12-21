@@ -206,7 +206,10 @@ pub(super) fn list(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let players = ctx.plan.online_players();
     let uuids = call.path.iter().any(|p| p == "uuids");
     if players.is_empty() {
-        return Outcome::text("There are 0 of a max of 0 players online:");
+        return Outcome::text(format!(
+            "There are 0 of a max of {} players online:",
+            ctx.plan.max_players()
+        ));
     }
     let mut names: Vec<String> = players
         .iter()
