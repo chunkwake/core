@@ -402,6 +402,29 @@ pub fn resource_name(token: &str) -> String {
     }
 }
 
+/// Проверенный `namespace:path` для путей к данным ресурсов: только строчные
+/// символы Minecraft и ни одного `.`/`..`-сегмента, иначе путь из команды
+/// (`/place`, `/function`) мог бы выйти за пределы каталога `data`.
+pub fn safe_resource(token: &str) -> Option<String> {
+    let name = resource_name(token);
+    let (namespace, path) = name.split_once(':')?;
+    let ok_ns = !namespace.is_empty()
+        && namespace != "."
+        && namespace != ".."
+        && !namespace.ends_with('.')
+        && namespace
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.'));
+    let ok_path = !path.is_empty()
+        && path
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.ends_with('.'))
+        && path.chars().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.' | '/')
+        });
+    (ok_ns && ok_path).then_some(name)
+}
+
 /// Число с плавающей точкой в диапазоне.
 pub fn float(token: &str, min: f64, max: f64) -> Option<f64> {
     token
@@ -525,6 +548,22 @@ mod tests {
         assert_eq!(gamemode("bogus"), None);
         assert_eq!(resource_name("stone"), "minecraft:stone");
         assert_eq!(resource_name("mod:thing"), "mod:thing");
+        assert_eq!(safe_resource("stone").as_deref(), Some("minecraft:stone"));
+        assert_eq!(safe_resource("mod:a/b.json"), Some("mod:a/b.json".into()));
+        for bad in [
+            "..",
+            "../secret",
+            "minecraft:../secret",
+            "minecraft:a/../b",
+            "minecraft:/absolute",
+            "minecraft:a//b",
+            "minecraft:a\\b",
+            "../..:x",
+            "MOD:thing",
+            "minecraft:",
+        ] {
+            assert!(safe_resource(bad).is_none(), "must reject {bad:?}");
+        }
     }
 
     #[test]

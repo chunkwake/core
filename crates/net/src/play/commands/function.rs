@@ -97,18 +97,8 @@ impl Drop for DepthGuard {
 const MAX_DEPTH: u32 = 64;
 
 /// Имя ресурса `namespace:path` (без ведущего `#`).
-fn resource(name: &str) -> Option<(&str, &str)> {
-    let name = name.trim();
-    let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
-    if namespace.is_empty()
-        || path.is_empty()
-        || namespace.contains('/')
-        || path.contains("..")
-        || path.starts_with('/')
-    {
-        return None;
-    }
-    Some((namespace, path))
+fn resource(name: &str) -> Option<String> {
+    super::args::safe_resource(name.trim())
 }
 
 fn usage() -> Outcome {
@@ -188,8 +178,10 @@ fn run_file(
     name: &str,
     args: Option<&Compound>,
 ) -> Result<Ran, String> {
-    let (namespace, path) =
-        resource(name).ok_or_else(|| format!("invalid function name: {name}"))?;
+    let canonical = resource(name).ok_or_else(|| format!("invalid function name: {name}"))?;
+    let (namespace, path) = canonical
+        .split_once(':')
+        .ok_or_else(|| format!("invalid function name: {name}"))?;
     let root = data_root(plan)?;
     let file = root
         .join("data")
@@ -244,8 +236,10 @@ fn run_file(
 }
 
 fn run_tag(plan: &PlayPlan, source: &Source, name: &str) -> Result<Ran, String> {
-    let (namespace, path) =
-        resource(name).ok_or_else(|| format!("invalid function tag: #{name}"))?;
+    let canonical = resource(name).ok_or_else(|| format!("invalid function tag: #{name}"))?;
+    let (namespace, path) = canonical
+        .split_once(':')
+        .ok_or_else(|| format!("invalid function tag: #{name}"))?;
     let root = data_root(plan)?;
     let file = root
         .join("data")
@@ -474,6 +468,29 @@ fn data_root(plan: &PlayPlan) -> Result<std::path::PathBuf, String> {
         .as_deref()
         .ok_or_else(|| "world directory is not configured".to_owned())?;
     Ok(dir.join(".chunkwake-datapack-data"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resource_rejects_path_traversal() {
+        assert_eq!(resource("demo:pack/run").as_deref(), Some("demo:pack/run"));
+        assert_eq!(resource("run").as_deref(), Some("minecraft:run"));
+        for bad in [
+            "",
+            "..:x",
+            "..\\..:x",
+            "minecraft:../x",
+            "minecraft:a\\..\\b",
+            "minecraft:/abs",
+            "minecraft:a//b",
+            "Minecraft:x",
+        ] {
+            assert!(resource(bad).is_none(), "must reject {bad:?}");
+        }
+    }
 }
 
 pub(super) fn specs() -> Vec<Spec> {
