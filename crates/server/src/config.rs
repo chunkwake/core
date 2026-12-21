@@ -129,7 +129,9 @@ impl MemoryBudget {
             profile,
             gen_workers,
             tokio_workers: if low { 2 } else { cores },
-            blocking_threads: if low { 16 } else { 512 },
+            // В low-профиле блокирующих задач немного (допуск входа, выгрузка,
+            // сохранение игроков), а каждый лишний поток — стек и арена mimalloc.
+            blocking_threads: if low { 2 } else { 512 },
             proto_limit: (gen_workers * 192 + view * 32).clamp(256, if low { 1024 } else { 2048 }),
             base_column_limit: (gen_workers * 1024 + view * 256)
                 .clamp(1024, if low { 4096 } else { 16_384 }),
@@ -749,7 +751,7 @@ mod tests {
         let normal = MemoryBudget::resolve(MemoryProfile::Normal, p.view_distance);
         assert_eq!(low.profile, MemoryProfile::Low);
         assert!(low.gen_workers <= 2);
-        assert_eq!((low.tokio_workers, low.blocking_threads), (2, 16));
+        assert_eq!((low.tokio_workers, low.blocking_threads), (2, 2));
         assert!(low.proto_limit <= normal.proto_limit);
         assert!(low.base_column_limit <= normal.base_column_limit);
         assert_eq!(low.jvm_xmx, Some("-Xmx256m"));

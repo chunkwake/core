@@ -391,7 +391,7 @@ impl PlayPlan {
         let tx = s.lit_tx.clone();
         s.lighting = true;
         let dim = self.active_dim();
-        tokio::task::spawn_blocking(move || {
+        let light = move || {
             super::with_dim(dim, || {
                 plan.light_ring(&batch);
                 // Кадры — в кэш `chunk_frames`: отправка возьмёт их оттуда.
@@ -400,7 +400,19 @@ impl PlayPlan {
                 }
             });
             let _ = tx.send(batch);
-        });
+        };
+        // Свет идёт на пул генерации: `spawn_blocking` на быстрых порциях
+        // плодил до `max_blocking_threads` потоков (каждый со стеком и своей
+        // ареной аллокатора), которые потом жили из-за периодических задач.
+        if let Some(pool) = self.gen_pool.get().cloned() {
+            let task_pool = pool.clone();
+            pool.submit(Box::new(move || {
+                light();
+                task_pool.done();
+            }));
+        } else {
+            tokio::task::spawn_blocking(light);
+        }
     }
 
     /// Пачка освещена: в очередь отправки, и начать следующую.
