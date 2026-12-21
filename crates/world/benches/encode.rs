@@ -4,7 +4,9 @@
 //! сжимается отдельно, поэтому мс на чанк здесь умножаются на 96 чанков
 //! пачки при входе игрока.
 
-use chunkwake_world::{Biomes, ChunkColumn, OCEAN_FLOOR, Section, set_height_classes};
+use chunkwake_world::{
+    Biomes, ChunkColumn, OCEAN_FLOOR, Section, set_fluid_states, set_height_classes,
+};
 use criterion::{Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
 
@@ -51,6 +53,8 @@ fn column() -> ChunkColumn {
 }
 
 fn encode(c: &mut Criterion) {
+    // Чтобы `fluids()` реально считал воду, а не выходил по отсутствию таблицы.
+    set_fluid_states(vec![false, false, false, false, true, false, false]);
     let column = column();
     let mut mixed = column.clone();
     // В половине секций проходит граница трёх биомов.

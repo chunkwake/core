@@ -726,6 +726,11 @@ impl Section {
         let Some(table) = FLUID_STATES.get() else {
             return 0;
         };
+        self.fluids_with(table)
+    }
+
+    /// Счёт жидкостей по палитре и счётчикам записей — без обхода 4096 клеток.
+    fn fluids_with(&self, table: &[bool]) -> u16 {
         let is = |s: u32| table.get(s as usize).copied().unwrap_or(false);
         match &self.storage {
             Storage::Single(s) => {
@@ -735,11 +740,18 @@ impl Section {
                     0
                 }
             }
-            Storage::Paletted(_) => {
+            Storage::Paletted(p) => {
                 if self.non_air == 0 {
                     return 0;
                 }
-                (0..4096).filter(|&i| is(self.get(i))).count() as u16
+                let count: u32 = p
+                    .palette
+                    .iter()
+                    .zip(&p.counts)
+                    .filter(|(s, _)| is(**s))
+                    .map(|(_, c)| u32::from(*c))
+                    .sum();
+                count.min(4096) as u16
             }
         }
     }
@@ -1837,6 +1849,37 @@ mod tests {
                 .filter(|&(_, s)| ticks(s))
                 .collect();
             assert_eq!(got, want, "kinds {kinds}");
+        }
+    }
+
+    #[test]
+    fn fluids_count_matches_cells_for_all_index_widths() {
+        let mut table = vec![false; 700];
+        for state in (2..700).step_by(7) {
+            table[state] = true;
+        }
+        let uniform = Section::filled(9, 0);
+        assert_eq!(uniform.fluids_with(&table), 4096);
+        assert_eq!(Section::filled(AIR, 0).fluids_with(&table), 0);
+        for kinds in [5u32, 40, 600] {
+            let blocks: Vec<u32> = (0..4096u32).map(|i| (i * 7919) % kinds).collect();
+            let mut section = Section::from_blocks(blocks.clone(), 0);
+            let want = blocks
+                .iter()
+                .filter(|&&s| table.get(s as usize).copied().unwrap_or(false))
+                .count() as u16;
+            assert_eq!(section.fluids_with(&table), want, "kinds {kinds}");
+            // После записи счётчики палитры обязаны остаться согласованными.
+            section.set(17, 2);
+            section.set(18, AIR);
+            let mut changed = blocks;
+            changed[17] = 2;
+            changed[18] = AIR;
+            let want = changed
+                .iter()
+                .filter(|&&s| table.get(s as usize).copied().unwrap_or(false))
+                .count() as u16;
+            assert_eq!(section.fluids_with(&table), want, "kinds {kinds} set");
         }
     }
 
