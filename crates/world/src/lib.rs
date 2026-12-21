@@ -556,6 +556,44 @@ impl Section {
                 }
             }
             Storage::Paletted(p) => {
+                // При штатных 3 выборках и длинной палитре строить маску по
+                // всем состояниям дороже, чем спросить `ticks` у выбранной
+                // клетки. Маска оправдана, когда выборок больше палитры
+                // (`randomTickSpeed` 4096), и тогда она одна на вызов.
+                let by_mask = draws > p.palette.len();
+                if !by_mask {
+                    match &p.idx {
+                        Indices::Nibble(a) => {
+                            for _ in 0..draws {
+                                let i = cell() & 4095;
+                                let slot = ((a[i >> 1] >> ((i & 1) * 4)) & 0xf) as usize;
+                                let state = p.palette[slot];
+                                if ticks(state) {
+                                    hit(i, state);
+                                }
+                            }
+                        }
+                        Indices::Narrow(a) => {
+                            for _ in 0..draws {
+                                let i = cell() & 4095;
+                                let state = p.palette[a[i] as usize];
+                                if ticks(state) {
+                                    hit(i, state);
+                                }
+                            }
+                        }
+                        Indices::Wide(a) => {
+                            for _ in 0..draws {
+                                let i = cell() & 4095;
+                                let state = p.palette[a[i] as usize];
+                                if ticks(state) {
+                                    hit(i, state);
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
                 let mask: Vec<bool> = p
                     .palette
                     .iter()
@@ -1759,6 +1797,32 @@ mod tests {
             let section = Section::from_blocks(blocks.clone(), 0);
             let ticks = |s: u32| s % 3 == 1;
             let cells: Vec<usize> = (0..5000usize).map(|k| (k * 2654435761) % 4096).collect();
+            let mut next = cells.iter().copied();
+            let mut got = Vec::new();
+            section.sample(
+                cells.len(),
+                ticks,
+                || next.next().unwrap(),
+                |i, s| got.push((i, s)),
+            );
+            let want: Vec<(usize, u32)> = cells
+                .iter()
+                .map(|&i| (i, section.get(i)))
+                .filter(|&(_, s)| ticks(s))
+                .collect();
+            assert_eq!(got, want, "kinds {kinds}");
+        }
+    }
+
+    #[test]
+    fn sample_small_draws_matches_get() {
+        // При малом числе выборок маска по палитре не строится — сверяем
+        // ветку «ticks на клетку» для нибблов, байтов и широких индексов.
+        for kinds in [2u32, 5, 40, 600] {
+            let blocks: Vec<u32> = (0..4096u32).map(|i| (i * 7919) % kinds).collect();
+            let section = Section::from_blocks(blocks, 0);
+            let ticks = |s: u32| s % 3 == 1;
+            let cells = [0usize, 1, 137, 2048, 4095];
             let mut next = cells.iter().copied();
             let mut got = Vec::new();
             section.sample(

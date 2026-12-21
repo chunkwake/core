@@ -4,7 +4,7 @@
 //! сжимается отдельно, поэтому мс на чанк здесь умножаются на 96 чанков
 //! пачки при входе игрока.
 
-use chunkwake_world::{Biomes, ChunkColumn, OCEAN_FLOOR, set_height_classes};
+use chunkwake_world::{Biomes, ChunkColumn, OCEAN_FLOOR, Section, set_height_classes};
 use criterion::{Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
 
@@ -100,5 +100,31 @@ fn heightmaps(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, encode, heightmaps);
+/// `Section::sample` вызывается на каждую тикающую секцию каждый тик.
+fn section_sample(c: &mut Criterion) {
+    let nibble = Section::from_blocks((0..4096u32).map(|i| (i * 7) % 16).collect(), 0);
+    let narrow = Section::from_blocks((0..4096u32).map(|i| (i * 37) % 200).collect(), 0);
+    let mut group = c.benchmark_group("section_sample");
+    for (name, section) in [("nibble", &nibble), ("narrow", &narrow)] {
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let mut hits = 0u32;
+                let mut cell = 0usize;
+                section.sample(
+                    3,
+                    |state| state & 1 == 0,
+                    || {
+                        cell = cell.wrapping_mul(2654435761).wrapping_add(12345);
+                        cell
+                    },
+                    |_, state| hits = hits.wrapping_add(state),
+                );
+                black_box(hits)
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, encode, heightmaps, section_sample);
 criterion_main!(benches);
