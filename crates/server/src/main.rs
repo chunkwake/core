@@ -289,6 +289,7 @@ async fn serve(dir: &Path) -> Result<(), String> {
 
     let started = std::time::Instant::now();
     let (play, storage) = world_setup::build_play_plan(&gen_data_dir, boot, &props, &world_dir)?;
+    play.warm();
     let (play, storage) = (std::sync::Arc::new(play), std::sync::Arc::new(storage));
     // Измерения, объявленные клиенту, сразу получают свои каталоги регионов.
     for (dimension, template, min_y) in play.dimension_layouts() {

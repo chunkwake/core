@@ -14885,16 +14885,9 @@ impl PlayPlan {
     }
 
     /// Случайные выборки активных секций для растений, листвы и поджога лавой.
-    fn tick_random_blocks(&self) {
-        let speed = self.vars.number("random_tick_speed").clamp(0, 4096) as usize;
-        if speed == 0 {
-            return;
-        }
-        let simulated = self.block_ticking_set();
-        if simulated.is_empty() {
-            return;
-        }
-        let ticking = self.random_ticking.get_or_init(|| {
+    /// Маска состояний со случайным тиком; строится один раз.
+    fn random_ticking_mask(&self) -> &[bool] {
+        self.random_ticking.get_or_init(|| {
             (0..self.survival.block_names.len() as u32)
                 .map(|state| {
                     let name = self.state_name(state);
@@ -14927,7 +14920,27 @@ impl PlayPlan {
                             && self.survival.placement.prop(state, "lit") == Some("true"))
                 })
                 .collect()
-        });
+        })
+    }
+
+    /// Прогревает таблицы состояний до приёма игроков: иначе первый вход
+    /// собирает их в тике и даёт всплеск MSPT.
+    pub fn warm(&self) {
+        let _ = self.mob_cells();
+        let _ = self.kinds();
+        let _ = self.random_ticking_mask();
+    }
+
+    fn tick_random_blocks(&self) {
+        let speed = self.vars.number("random_tick_speed").clamp(0, 4096) as usize;
+        if speed == 0 {
+            return;
+        }
+        let simulated = self.block_ticking_set();
+        if simulated.is_empty() {
+            return;
+        }
+        let ticking = self.random_ticking_mask();
         let ticks = |state: u32| ticking.get(state as usize).copied().unwrap_or(false);
         let mut sampled = Vec::new();
         {

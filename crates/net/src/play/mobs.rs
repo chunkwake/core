@@ -6634,25 +6634,57 @@ impl PlayPlan {
             let mut found = Vec::new();
             self.with_world(|w| {
                 let mut seen = std::collections::HashSet::new();
+                let min_y = self.min_y();
+                let is_heart = |s: u32| self.state_name(s) == "minecraft:creaking_heart";
                 for player in &players {
                     let base = [
                         player[0].floor() as i32,
                         player[1].floor() as i32,
                         player[2].floor() as i32,
                     ];
-                    // Радиус 32: сердце поднимает защитника, пока игрок в
-                    // 32 блоках, а вокруг него ещё есть место для спавна.
-                    for dx in -32..=32 {
-                        for dy in -32..=32 {
-                            for dz in -32..=32 {
-                                let p = [base[0] + dx, base[1] + dy, base[2] + dz];
-                                if !seen.insert(p) {
+                    let (x0, x1) = (base[0] - 32, base[0] + 32);
+                    let (y0, y1) = (base[1] - 32, base[1] + 32);
+                    let (z0, z1) = (base[2] - 32, base[2] + 32);
+                    for cx in (x0 >> 4)..=(x1 >> 4) {
+                        for cz in (z0 >> 4)..=(z1 >> 4) {
+                            let column = match w.columns.get(&(cx, cz)) {
+                                Some((column, _)) => column,
+                                None if w.flat => w.template,
+                                None => continue,
+                            };
+                            for (sy, section) in column.sections.iter().enumerate() {
+                                let base_y = min_y + sy as i32 * 16;
+                                if base_y + 15 < y0 || base_y > y1 {
                                     continue;
                                 }
-                                if w.block(p).is_some_and(|s| {
-                                    self.state_name(s) == "minecraft:creaking_heart"
-                                }) {
-                                    found.push(p);
+                                // Секции без сердца в палитре пропускаются целиком:
+                                // плоский мир в ясную погоду не сканирует 274 тыс. клеток.
+                                if !section.any_state(is_heart) {
+                                    continue;
+                                }
+                                for ly in 0..16 {
+                                    let y = base_y + ly as i32;
+                                    if y < y0 || y > y1 {
+                                        continue;
+                                    }
+                                    for lz in 0..16 {
+                                        let z = cz * 16 + lz as i32;
+                                        if z < z0 || z > z1 {
+                                            continue;
+                                        }
+                                        for lx in 0..16 {
+                                            let x = cx * 16 + lx as i32;
+                                            if x < x0 || x > x1 {
+                                                continue;
+                                            }
+                                            if is_heart(section.get(ly * 256 + lz * 16 + lx)) {
+                                                let p = [x, y, z];
+                                                if seen.insert(p) {
+                                                    found.push(p);
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
