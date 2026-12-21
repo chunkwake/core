@@ -1586,6 +1586,7 @@ fn survival_data(
     chunkwake_server::alloc_count::log_phase("survival_data: типы сущностей");
     // Жители и торговля уже загружены; достижения читаются лениво при первом обращении.
     let advancements = chunkwake_net::play::Advancements::new(data_dir);
+    advancements.warm();
     #[cfg(feature = "alloc-count")]
     chunkwake_server::alloc_count::log_phase("survival_data: достижения");
     let item_tags = chunkwake_net::play::load_registry_tags(data_dir, "item");

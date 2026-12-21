@@ -1304,6 +1304,12 @@ impl Advancements {
         }
     }
 
+    /// Прогреть таблицу на старте сервера: первый вход игрока не должен
+    /// разбирать две тысячи JSON-файлов посреди тика.
+    pub fn warm(&self) {
+        let _ = self.index("");
+    }
+
     /// Индекс определения по id (с префиксом или без).
     pub fn index(&self, id: &str) -> Option<usize> {
         self.ids

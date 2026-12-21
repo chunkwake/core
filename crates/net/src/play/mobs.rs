@@ -2642,6 +2642,14 @@ impl PlayPlan {
         // Мобы вне радиуса симуляции спят: как в ванили, где тик идёт только
         // по чанкам рядом с игроками.
         let simulated = self.simulated_set();
+        // Без игроков, форсед-чанков и набора симуляции мобы спят: пустой
+        // набор — это ещё и режим лабораторий, но не «тикать всё».
+        if simulated.is_empty()
+            && self.hub.players.lock().unwrap().is_empty()
+            && self.sim().forced.lock().unwrap().is_empty()
+        {
+            return;
+        }
         let awake = |pos: [f64; 3]| {
             simulated.is_empty()
                 || simulated.contains(&((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4))
@@ -19105,6 +19113,21 @@ impl PlayPlan {
         {
             return self.water_spawn_fits(w, species, pos, light, rng);
         }
+        let sky = w.sky_light_at(pos).unwrap_or(0);
+        let block = w.block_light_at(pos).unwrap_or(0);
+        // Днём на поверхности монстры (кроме слизней и магмовых кубов) не
+        // спавнятся при любом броске: отсекаем до расчёта формы и опоры,
+        // иначе перебор всех чанков в ясный полдень стоял сотни микроссекунд.
+        if species.category() == mb::Category::Monster
+            && !matches!(species, Species::Slime | Species::MagmaCube)
+        {
+            let darken = if light.thundering { 10 } else { light.darken };
+            if i32::from(mb::raw_brightness(sky, block, darken)) > i32::from(light.rules.level.1)
+                || (light.rules.block_limit < 15 && block > light.rules.block_limit)
+            {
+                return false;
+            }
+        }
         let below = [pos[0], pos[1] - 1, pos[2]];
         let Some(floor) = w.block(below) else {
             return false;
@@ -19130,8 +19153,6 @@ impl PlayPlan {
         if !mb::box_free(feet, width, height, &shape) {
             return false;
         }
-        let sky = w.sky_light_at(pos).unwrap_or(0);
-        let block = w.block_light_at(pos).unwrap_or(0);
         // `Bat.checkBatSpawnRules`: ниже поверхности, 50 %, не ярче
         // `nextInt(4)`, опора из `#minecraft:bats_spawnable_on`.
         if species.category() == mb::Category::Ambient {
