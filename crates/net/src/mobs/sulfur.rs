@@ -88,7 +88,7 @@ pub struct Archetype {
 }
 
 impl Archetype {
-    pub fn matches(&self, item: &str, tags: &HashMap<String, HashSet<String>>) -> bool {
+    pub fn matches(&self, item: &str, tags: &chunkwake_data::world::TagMap) -> bool {
         let check_tags = |name: &str| {
             if let Some(tag) = name.strip_prefix('#') {
                 tags.get(tag).is_some_and(|set| set.contains(item))
@@ -246,7 +246,7 @@ pub struct BucketLoad {
 pub fn apply_bucket(
     m: &mut Mob,
     load: &BucketLoad,
-    tags: &HashMap<String, HashSet<String>>,
+    tags: &chunkwake_data::world::TagMap,
     archetypes: &[Archetype],
 ) {
     if m.species != Species::SulfurCube {
@@ -433,7 +433,7 @@ pub fn load_archetypes(data_dir: &Path) -> Vec<Archetype> {
 
 fn matching<'a>(
     item: &str,
-    tags: &'a HashMap<String, HashSet<String>>,
+    tags: &'a chunkwake_data::world::TagMap,
     archetypes: &'a [Archetype],
 ) -> impl Iterator<Item = &'a Archetype> + 'a {
     let item = item.to_owned();
@@ -443,7 +443,7 @@ fn matching<'a>(
 pub fn refresh_equipment(
     m: &mut Mob,
     item_name: Option<&str>,
-    tags: &HashMap<String, HashSet<String>>,
+    tags: &chunkwake_data::world::TagMap,
     archetypes: &[Archetype],
 ) {
     let was = m.sulfur.body_filled;
@@ -477,17 +477,17 @@ pub fn refresh_equipment(
 pub fn refresh_equipment_default(
     m: &mut Mob,
     item_name: Option<&str>,
-    tags: &HashMap<String, HashSet<String>>,
+    tags: &chunkwake_data::world::TagMap,
 ) {
     refresh_equipment(m, item_name, tags, active_archetypes());
 }
 
-pub fn can_swallow(item: &str, tags: &HashMap<String, HashSet<String>>) -> bool {
+pub fn can_swallow(item: &str, tags: &chunkwake_data::world::TagMap) -> bool {
     tags.get("minecraft:sulfur_cube_swallowable")
         .is_some_and(|t| t.contains(item))
 }
 
-pub fn is_food(item: &str, tags: &HashMap<String, HashSet<String>>) -> bool {
+pub fn is_food(item: &str, tags: &chunkwake_data::world::TagMap) -> bool {
     tags.get("minecraft:sulfur_cube_food")
         .is_some_and(|t| t.contains(item))
 }
@@ -918,19 +918,19 @@ pub fn knockback_with_body(
 mod tests {
     use super::*;
 
-    fn tags() -> HashMap<String, HashSet<String>> {
+    fn tags() -> chunkwake_data::world::TagMap {
         HashMap::from([
             (
                 "minecraft:sulfur_cube_swallowable".to_owned(),
-                HashSet::from(["minecraft:tnt".to_owned(), "minecraft:wool".to_owned()]),
+                HashSet::from(["minecraft:tnt".into(), "minecraft:wool".into()]),
             ),
             (
                 "minecraft:sulfur_cube_food".to_owned(),
-                HashSet::from(["minecraft:slime_ball".to_owned()]),
+                HashSet::from(["minecraft:slime_ball".into()]),
             ),
             (
                 "minecraft:sulfur_cube_archetype/explosive".to_owned(),
-                HashSet::from(["minecraft:tnt".to_owned()]),
+                HashSet::from(["minecraft:tnt".into()]),
             ),
         ])
     }

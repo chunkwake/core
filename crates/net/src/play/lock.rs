@@ -14,7 +14,7 @@ pub(crate) fn can_unlock(
     lock: &Compound,
     stack: Option<Stack>,
     item_name: &str,
-    item_tags: &HashMap<String, HashSet<String>>,
+    item_tags: &chunkwake_data::world::TagMap,
 ) -> bool {
     let (count, extra) = match stack {
         Some(s) => (s.count, components::get(s.extra)),
@@ -54,7 +54,7 @@ fn normalize_id(id: &str) -> String {
     }
 }
 
-fn items_match(spec: &Tag, item_name: &str, item_tags: &HashMap<String, HashSet<String>>) -> bool {
+fn items_match(spec: &Tag, item_name: &str, item_tags: &chunkwake_data::world::TagMap) -> bool {
     match spec {
         Tag::String(id) => one_item_matches(id, item_name, item_tags),
         Tag::List(list) => list
@@ -70,11 +70,7 @@ fn items_match(spec: &Tag, item_name: &str, item_tags: &HashMap<String, HashSet<
     }
 }
 
-fn one_item_matches(
-    id: &str,
-    item_name: &str,
-    item_tags: &HashMap<String, HashSet<String>>,
-) -> bool {
+fn one_item_matches(id: &str, item_name: &str, item_tags: &chunkwake_data::world::TagMap) -> bool {
     if item_name.is_empty() {
         return false;
     }
@@ -152,7 +148,7 @@ mod tests {
         Stack::new(1, 1)
     }
 
-    fn tags() -> HashMap<String, HashSet<String>> {
+    fn tags() -> chunkwake_data::world::TagMap {
         HashMap::from([(
             "minecraft:keys".into(),
             HashSet::from(["minecraft:paper".into()]),

@@ -2390,7 +2390,7 @@ fn one_holder(
         let Some(set) = plan.survival.item_tags.get(&tag) else {
             return Err(ModifierError::Message(format!("unknown item tag {tag}")));
         };
-        let mut names: Vec<String> = set.iter().cloned().collect();
+        let mut names: Vec<String> = set.iter().map(|n| n.to_string()).collect();
         names.sort();
         return Ok(names);
     }

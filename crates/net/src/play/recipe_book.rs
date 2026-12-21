@@ -734,7 +734,7 @@ fn firework_shape_id(name: &str) -> Option<u8> {
 fn firework_shapes(
     json: &serde_json::Value,
     items: &HashMap<String, i32>,
-    tags: &HashMap<String, HashSet<String>>,
+    tags: &chunkwake_data::world::TagMap,
 ) -> Vec<(u8, Vec<i32>)> {
     json.get("shapes")
         .and_then(|v| v.as_object())
@@ -1042,7 +1042,7 @@ fn item_of(name: &str, items: &HashMap<String, i32>) -> Option<i32> {
 fn expand(
     name: &str,
     items: &HashMap<String, i32>,
-    tags: &HashMap<String, HashSet<String>>,
+    tags: &chunkwake_data::world::TagMap,
 ) -> Vec<i32> {
     if let Some(tag) = name.strip_prefix('#') {
         let mut out: Vec<i32> = tags
@@ -1062,7 +1062,7 @@ fn expand(
 fn ingredient(
     v: &serde_json::Value,
     items: &HashMap<String, i32>,
-    tags: &HashMap<String, HashSet<String>>,
+    tags: &chunkwake_data::world::TagMap,
 ) -> Vec<i32> {
     match v {
         serde_json::Value::String(s) => expand(s, items, tags),
@@ -1159,7 +1159,7 @@ fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 pub fn load(
     data_dir: &Path,
     items: &HashMap<String, i32>,
-    tags: &HashMap<String, HashSet<String>>,
+    tags: &chunkwake_data::world::TagMap,
     categories: &HashMap<String, i32>,
     trim_patterns: &HashMap<String, i32>,
     components: &HashMap<String, i32>,
@@ -1904,7 +1904,7 @@ fn special_of(
     type_name: &str,
     json: &serde_json::Value,
     items: &HashMap<String, i32>,
-    tags: &HashMap<String, HashSet<String>>,
+    tags: &chunkwake_data::world::TagMap,
 ) -> Option<SpecialCraft> {
     match type_name {
         "crafting_transmute" => {

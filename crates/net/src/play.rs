@@ -10,6 +10,7 @@ use crate::survival::{self, Cause, Difficulty, Inventory, PlayerSave, PlayerStat
 use crate::{Connection, LoggedIn, NetError};
 use chunkwake_data::DataError;
 use chunkwake_data::packets::{Direction, PacketTable, State};
+pub use chunkwake_data::world::{TagMap, TagSet};
 use chunkwake_protocol::configuration::ClientInfo;
 use chunkwake_protocol::frame::FrameCodec;
 use chunkwake_protocol::inventory::{self as inv, Slot, Stack};
@@ -2065,21 +2066,28 @@ pub fn load_poi_tags(data_dir: &std::path::Path) -> HashMap<String, HashSet<Stri
 }
 
 /// Теги `data/minecraft/tags/<folder>`, вместе с вложенными папками и `#тегами`.
-pub fn load_registry_tags(
-    data_dir: &std::path::Path,
-    folder: &str,
-) -> HashMap<String, HashSet<String>> {
+pub fn load_registry_tags(data_dir: &std::path::Path, folder: &str) -> TagMap {
     let dir = data_dir.join("data/minecraft/tags").join(folder);
     let mut raw: HashMap<String, Vec<String>> = HashMap::new();
     collect_tag_files(&dir, "", &mut raw);
-    let mut out = HashMap::new();
+    let mut out = TagMap::new();
+    let mut pool: TagSet = TagSet::new();
     for name in raw.keys() {
-        let mut set = HashSet::new();
+        let mut set = TagSet::new();
         let mut seen = HashSet::new();
-        expand_tag(&raw, name, &mut set, &mut seen);
+        expand_tag(&raw, name, &mut set, &mut seen, &mut pool);
         out.insert(name.clone(), set);
     }
     out
+}
+
+fn intern_tag(pool: &mut TagSet, text: String) -> Arc<str> {
+    if let Some(hit) = pool.get(text.as_str()) {
+        return Arc::clone(hit);
+    }
+    let arc: Arc<str> = Arc::from(text);
+    pool.insert(Arc::clone(&arc));
+    arc
 }
 
 fn collect_tag_files(dir: &std::path::Path, prefix: &str, raw: &mut HashMap<String, Vec<String>>) {
@@ -2136,8 +2144,9 @@ fn collect_tag_files(dir: &std::path::Path, prefix: &str, raw: &mut HashMap<Stri
 fn expand_tag(
     raw: &HashMap<String, Vec<String>>,
     name: &str,
-    set: &mut HashSet<String>,
+    set: &mut TagSet,
     seen: &mut HashSet<String>,
+    pool: &mut TagSet,
 ) {
     if !seen.insert(name.to_owned()) {
         return;
@@ -2152,11 +2161,11 @@ fn expand_tag(
             } else {
                 format!("minecraft:{tag}")
             };
-            expand_tag(raw, &tag, set, seen);
+            expand_tag(raw, &tag, set, seen, pool);
         } else if value.contains(':') {
-            set.insert(value.clone());
+            set.insert(intern_tag(pool, value.clone()));
         } else if !value.is_empty() {
-            set.insert(format!("minecraft:{value}"));
+            set.insert(intern_tag(pool, format!("minecraft:{value}")));
         }
     }
 }
@@ -4523,21 +4532,21 @@ pub struct SurvivalData {
     /// Клетки поиска пути по id состояния (`path_types.csv`); `None` — по форме.
     pub path_cells: Option<Arc<Vec<crate::mobs::path::Cell>>>,
     /// Тег предмета (`minecraft:dirt`) → id предметов.
-    pub item_tags: HashMap<String, HashSet<String>>,
+    pub item_tags: chunkwake_data::world::TagMap,
     /// Тег эффекта (`minecraft:…`) → id эффектов. В 26.3 ванильных тегов нет.
-    pub effect_tags: HashMap<String, HashSet<String>>,
+    pub effect_tags: chunkwake_data::world::TagMap,
     /// Тег блока → id блоков. `/fill … replace #тег`.
-    pub block_tags: HashMap<String, HashSet<String>>,
+    pub block_tags: chunkwake_data::world::TagMap,
     /// Теги типов урона (`#minecraft:bypasses_shield`).
-    pub damage_tags: HashMap<String, HashSet<String>>,
+    pub damage_tags: chunkwake_data::world::TagMap,
     /// Теги видов сущностей (`#minecraft:arrows`).
-    pub entity_type_tags: HashMap<String, HashSet<String>>,
+    pub entity_type_tags: chunkwake_data::world::TagMap,
     /// Имя биома по сетевому ID (`worldgen/biome`).
     pub biome_names: Vec<String>,
     /// Осадки и базовая температура из `worldgen/biome`.
     pub weather_biomes: Vec<crate::weather::BiomeWeather>,
     /// Тег биома (`minecraft:is_forest`) → имена биомов.
-    pub biome_tags: HashMap<String, HashSet<String>>,
+    pub biome_tags: chunkwake_data::world::TagMap,
     /// Каталог данных: `/place template` читает из него `.nbt`.
     pub data_dir: std::path::PathBuf,
     /// Состояния блоков (`reports/blocks.json`): палитра шаблонов.
@@ -7857,7 +7866,7 @@ impl PlayPlan {
             return tags.map_or_else(
                 || "!".into(),
                 |set| {
-                    let mut ids: Vec<&str> = set.iter().map(String::as_str).collect();
+                    let mut ids: Vec<&str> = set.iter().map(|n| n.as_ref()).collect();
                     ids.sort_unstable();
                     ids.join(" ")
                 },
@@ -25263,7 +25272,7 @@ impl PlayPlan {
                     .find(|(prop, _)| prop == key)
                     .map(|(_, value)| value.as_str())
             },
-            |tag| tags.get(tag).is_some_and(|set| set.contains(&name)),
+            |tag| tags.get(tag).is_some_and(|set| set.contains(name.as_str())),
         )
     }
 
@@ -35156,7 +35165,7 @@ impl PlayPlan {
                             self.survival
                                 .effect_tags
                                 .get(tag)
-                                .map(|set| set.iter().cloned().collect())
+                                .map(|set| set.iter().map(|n| n.to_string()).collect())
                                 .unwrap_or_default()
                         } else {
                             vec![name.clone()]
@@ -35865,7 +35874,7 @@ impl PlayPlan {
                             self.survival
                                 .effect_tags
                                 .get(tag)
-                                .map(|set| set.iter().cloned().collect())
+                                .map(|set| set.iter().map(|n| n.to_string()).collect())
                                 .unwrap_or_default()
                         } else {
                             vec![name.clone()]
@@ -36938,7 +36947,7 @@ fn equip_swap_plan(held: Stack, worn: Option<Stack>, creative: bool, binding: bo
 /// `minecraft:tool` стопки: тег раскрывается в имена блоков, id — в имя.
 fn resolved_tool(
     spec: &chunkwake_protocol::components::ItemTool,
-    tag_blocks: impl Fn(&str) -> Option<std::collections::HashSet<String>>,
+    tag_blocks: impl Fn(&str) -> Option<chunkwake_data::world::TagSet>,
     block_name: impl Fn(i32) -> Option<String>,
 ) -> chunkwake_data::tools::Tool {
     use chunkwake_data::tools::{Tool, ToolRule};
@@ -36948,7 +36957,9 @@ fn resolved_tool(
         .iter()
         .map(|rule| {
             let blocks = match &rule.blocks {
-                BlockSet::Tag(tag) => tag_blocks(tag).unwrap_or_default(),
+                BlockSet::Tag(tag) => tag_blocks(tag)
+                    .map(|set| set.iter().map(|n| n.to_string()).collect())
+                    .unwrap_or_default(),
                 BlockSet::Blocks(list) => list
                     .iter()
                     .filter_map(|(name, id)| {
@@ -37098,7 +37109,7 @@ fn food_component_overrides_the_item_and_makes_a_plain_item_edible() {
         &spec,
         |tag| {
             (tag == "minecraft:mineable/pickaxe")
-                .then(|| ["minecraft:stone".to_owned()].into_iter().collect())
+                .then(|| ["minecraft:stone".into()].into_iter().collect())
         },
         |_| None,
     );

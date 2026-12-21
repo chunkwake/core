@@ -439,13 +439,7 @@ pub struct BlockDamageReduction {
 
 impl BlockDamageReduction {
     /// `DamageReduction.resolve`: угол, тип и `base + factor × урон`.
-    pub fn resolve(
-        self,
-        damage: f32,
-        angle: f64,
-        damage_type: &str,
-        tags: &HashMap<String, HashSet<String>>,
-    ) -> f32 {
+    pub fn resolve(self, damage: f32, angle: f64, damage_type: &str, tags: &TagMap) -> f32 {
         if angle > f64::from(self.angle_deg).to_radians() {
             return 0.0;
         }
@@ -489,13 +483,7 @@ impl BlocksAttacksInfo {
     }
 
     /// `resolveBlockedDamage`: сумма правил, не больше самого урона.
-    pub fn resolve_blocked(
-        self,
-        damage: f32,
-        angle: f64,
-        damage_type: &str,
-        tags: &HashMap<String, HashSet<String>>,
-    ) -> f32 {
+    pub fn resolve_blocked(self, damage: f32, angle: f64, damage_type: &str, tags: &TagMap) -> f32 {
         self.reductions
             .iter()
             .map(|r| r.resolve(damage, angle, damage_type, tags))
@@ -504,7 +492,7 @@ impl BlocksAttacksInfo {
     }
 
     /// `bypassedBy.contains(source.typeHolder())`.
-    pub fn bypasses(self, damage_type: &str, tags: &HashMap<String, HashSet<String>>) -> bool {
+    pub fn bypasses(self, damage_type: &str, tags: &TagMap) -> bool {
         self.bypassed_by.is_some_and(|kind| {
             if let Some(tag) = kind.strip_prefix('#') {
                 tags.get(tag).is_some_and(|set| set.contains(damage_type))
@@ -1118,6 +1106,11 @@ pub fn read_json(path: &Path) -> Result<serde_json::Value, DataError> {
 /// Свойства состояния блока: пары `(ключ, значение)`, отсортированные по ключу.
 pub type Properties = Vec<(String, String)>;
 
+/// Множество записей тега: строки общие на все теги одного реестра.
+pub type TagSet = std::collections::HashSet<std::sync::Arc<str>>;
+/// Карта тегов реестра (`имя тега → записи`).
+pub type TagMap = std::collections::HashMap<String, TagSet>;
+
 /// ID состояний блоков по умолчанию: `minecraft:stone` → сетевой ID.
 #[derive(Debug, Default)]
 pub struct Blocks {
@@ -1449,6 +1442,8 @@ fn collect_json(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 /// Лут, разбираемый в фоне: сервер принимает игроков, не дожидаясь таблиц,
 /// а первый дроп ждёт готовности.
 pub struct LootSource {
+    /// Корень данных для отложенной загрузки при первом обращении.
+    root: std::sync::Mutex<Option<std::path::PathBuf>>,
     value: std::sync::OnceLock<BlockLoot>,
     ready: std::sync::Mutex<bool>,
     signal: std::sync::Condvar,
@@ -1476,6 +1471,10 @@ impl std::ops::Deref for LootSource {
         if let Some(v) = self.value.get() {
             return v;
         }
+        self.ensure_loaded();
+        if let Some(v) = self.value.get() {
+            return v;
+        }
         let mut ready = self.ready.lock().unwrap();
         while !*ready {
             ready = self.signal.wait(ready).unwrap();
@@ -1489,10 +1488,34 @@ impl std::ops::Deref for LootSource {
 impl LootSource {
     pub fn new() -> Self {
         Self {
+            root: std::sync::Mutex::new(None),
             value: std::sync::OnceLock::new(),
             ready: std::sync::Mutex::new(false),
             signal: std::sync::Condvar::new(),
         }
+    }
+
+    /// Таблицы лута грузятся при первом обращении: до первого дропа блока или
+    /// команды `/loot` они не занимают память (разобранный JSON — мегабайты).
+    pub fn lazy(root: &Path) -> Arc<Self> {
+        Arc::new(Self {
+            root: std::sync::Mutex::new(Some(root.to_path_buf())),
+            value: std::sync::OnceLock::new(),
+            ready: std::sync::Mutex::new(false),
+            signal: std::sync::Condvar::new(),
+        })
+    }
+
+    fn ensure_loaded(&self) {
+        let root = self.root.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(root) = root else { return };
+        let loot = load_block_loot_cached(&root).unwrap_or_else(|error| {
+            tracing::warn!("loot tables: {error}");
+            BlockLoot::default()
+        });
+        let _ = self.value.set(loot);
+        *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.signal.notify_all();
     }
 
     /// Загружает таблицы на своём потоке; ошибки уходят в лог, лут остаётся пустым.
@@ -2457,7 +2480,7 @@ mod loot_tests {
         assert_eq!(blocks.reductions.len(), 1);
         let tags = HashMap::from([(
             "minecraft:bypasses_shield".to_owned(),
-            HashSet::from(["minecraft:on_fire".to_owned()]),
+            HashSet::from([std::sync::Arc::from("minecraft:on_fire")]),
         )]);
         assert!(blocks.bypasses("minecraft:on_fire", &tags));
         assert!(!blocks.bypasses("minecraft:mob_attack", &tags));

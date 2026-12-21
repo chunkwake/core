@@ -1550,7 +1550,7 @@ fn biome_test<'a>(
             .survival
             .biome_tags
             .get(&tag)
-            .is_some_and(|set| set.contains(&found))
+            .is_some_and(|set| set.contains(found.as_str()))
     } else {
         found == args::resource_name(name)
     };

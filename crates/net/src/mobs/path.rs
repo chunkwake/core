@@ -194,7 +194,7 @@ pub fn cell(w: &World, p: [i32; 3]) -> Cell {
 pub fn load_cells(
     data_dir: &std::path::Path,
     pl: &crate::placement::Placement,
-    tags: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    tags: &chunkwake_data::world::TagMap,
 ) -> Option<Vec<Cell>> {
     let text = std::fs::read_to_string(data_dir.join("reports/path_types.csv")).ok()?;
     let tag = |name: &str, block: &str| tags.get(name).is_some_and(|t| t.contains(block));

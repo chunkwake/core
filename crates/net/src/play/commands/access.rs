@@ -15,18 +15,18 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
 /// `replace <filter>`: имя блока или `#тег` из каталога блоков.
-fn block_filter_matches(name: &str, filter: &str, tags: &HashMap<String, HashSet<String>>) -> bool {
+fn block_filter_matches(name: &str, filter: &str, tags: &chunkwake_data::world::TagMap) -> bool {
     BlockFilter::new(filter, tags).matches(name)
 }
 
 /// Разобранный фильтр `/fill … replace`: сравнение на каждый блок без `format!`.
 enum BlockFilter<'a> {
-    Tag(&'a HashSet<String>),
+    Tag(&'a chunkwake_data::world::TagSet),
     Name(String),
 }
 
 impl<'a> BlockFilter<'a> {
-    fn new(filter: &str, tags: &'a HashMap<String, HashSet<String>>) -> Self {
+    fn new(filter: &str, tags: &'a chunkwake_data::world::TagMap) -> Self {
         if let Some(tag) = filter.strip_prefix('#') {
             let tag = if tag.contains(':') {
                 tag.to_owned()
@@ -4125,7 +4125,7 @@ mod tests {
     fn block_filter_parses_once_and_matches() {
         let tags = HashMap::from([(
             "minecraft:dirt".to_owned(),
-            HashSet::from(["minecraft:stone".to_owned()]),
+            HashSet::from([std::sync::Arc::from("minecraft:stone")]),
         )]);
         let by_name = BlockFilter::new("stone", &tags);
         assert!(by_name.matches("minecraft:stone"));

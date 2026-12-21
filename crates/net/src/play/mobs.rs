@@ -2003,7 +2003,7 @@ impl PlayPlan {
                 self.survival
                     .biome_tags
                     .get(tag)
-                    .is_some_and(|set| set.contains(&name))
+                    .is_some_and(|set| set.contains(name.as_str()))
             })
     }
 
@@ -2179,7 +2179,7 @@ impl PlayPlan {
                     self.survival
                         .biome_tags
                         .get(name)
-                        .is_some_and(|set| set.contains(b))
+                        .is_some_and(|set| set.contains(b.as_str()))
                 })
             };
             m.wolf_variant = mb::wolf_variant_for_spawn(
@@ -2208,7 +2208,7 @@ impl PlayPlan {
                     self.survival
                         .biome_tags
                         .get(name)
-                        .is_some_and(|set| set.contains(b))
+                        .is_some_and(|set| set.contains(b.as_str()))
                 })
             };
             let variant = mb::farm_variant_for_biome(
@@ -10491,7 +10491,7 @@ impl PlayPlan {
                     .survival
                     .item_tags
                     .get("minecraft:parrot_food")
-                    .is_some_and(|tag| tag.contains(&name))
+                    .is_some_and(|tag| tag.contains(name.as_str()))
             {
                 // `Parrot.mobInteract`: зёрна приручают с шансом `nextInt(10)==0`.
                 let tamed = mb::parrot_tame_roll(rand::random());
@@ -10505,7 +10505,7 @@ impl PlayPlan {
                     .survival
                     .item_tags
                     .get("minecraft:parrot_poisonous_food")
-                    .is_some_and(|tag| tag.contains(&name))
+                    .is_some_and(|tag| tag.contains(name.as_str()))
             {
                 if let Some(&poison) = self.survival.effects.get("minecraft:poison") {
                     m.add_effect(crate::survival::Effect::plain(poison, 0, 900));
@@ -10528,7 +10528,7 @@ impl PlayPlan {
                     .survival
                     .item_tags
                     .get("minecraft:camel_husk_food")
-                    .is_some_and(|tag| tag.contains(&name))
+                    .is_some_and(|tag| tag.contains(name.as_str()))
                 {
                     return (!sneaking && camel_free).then_some(MobUse::Ride);
                 }
@@ -10746,7 +10746,7 @@ impl PlayPlan {
                     .survival
                     .item_tags
                     .get("minecraft:wolf_food")
-                    .is_some_and(|tag| tag.contains(&name))
+                    .is_some_and(|tag| tag.contains(name.as_str()))
             {
                 if !m.tamed {
                     return None;
@@ -10831,7 +10831,7 @@ impl PlayPlan {
                     .survival
                     .item_tags
                     .get("minecraft:axes")
-                    .is_some_and(|tag| tag.contains(&name))
+                    .is_some_and(|tag| tag.contains(name.as_str()))
             {
                 // Топор снимает воск (`#minecraft:axes`).
                 m.next_weather_age = -1;
@@ -10881,7 +10881,7 @@ impl PlayPlan {
                     .survival
                     .item_tags
                     .get("minecraft:nautilus_food")
-                    .is_some_and(|tag| tag.contains(&name))
+                    .is_some_and(|tag| tag.contains(name.as_str()))
             {
                 return Some(MobUse::Ride);
             } else {
@@ -12468,12 +12468,12 @@ impl PlayPlan {
                                     .survival
                                     .biome_tags
                                     .get("minecraft:spawns_cold_variant_frogs")
-                                    .is_some_and(|tag| tag.contains(&name));
+                                    .is_some_and(|tag| tag.contains(name.as_str()));
                                 let warm = self
                                     .survival
                                     .biome_tags
                                     .get("minecraft:spawns_warm_variant_frogs")
-                                    .is_some_and(|tag| tag.contains(&name));
+                                    .is_some_and(|tag| tag.contains(name.as_str()));
                                 crate::mobs::frog_variant_for_biome(cold, warm)
                             },
                         );
@@ -19162,7 +19162,7 @@ impl PlayPlan {
                     .get("minecraft:allows_surface_slime_spawns");
                 names
                     .get(b as usize)
-                    .is_some_and(|n| tags.is_some_and(|t| t.contains(n)))
+                    .is_some_and(|n| tags.is_some_and(|t| t.contains(n.as_str())))
             });
             if swamp && pos[1] > 50 && pos[1] < 70 {
                 let chance = mb::cube::surface_spawn_chance(self.day_time.load(Ordering::Relaxed));
@@ -19301,7 +19301,7 @@ impl PlayPlan {
                     self.survival
                         .biome_tags
                         .get(FREQUENT_DROWNED)
-                        .is_some_and(|s| s.contains(name))
+                        .is_some_and(|s| s.contains(name.as_str()))
                 });
             if !drowned_spawn_roll(pos[1], sea, frequent, |n| rng.gen_range(0..n)) {
                 return false;

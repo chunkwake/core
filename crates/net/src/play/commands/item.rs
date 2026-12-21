@@ -981,7 +981,7 @@ fn split_top(text: &str, sep: char) -> Vec<&str> {
 
 /// Id предметов тега `#minecraft:dirt`. `None` — такого тега нет.
 pub fn tag_ids(
-    tags: &HashMap<String, std::collections::HashSet<String>>,
+    tags: &chunkwake_data::world::TagMap,
     ids: &HashMap<String, i32>,
     token: &str,
 ) -> Option<Vec<i32>> {
@@ -990,7 +990,7 @@ pub fn tag_ids(
     let set = tags.get(&name)?;
     let mut out: Vec<i32> = set
         .iter()
-        .filter_map(|item| ids.get(item).copied())
+        .filter_map(|item| ids.get(item.as_ref()).copied())
         .collect();
     out.sort_unstable();
     out.dedup();

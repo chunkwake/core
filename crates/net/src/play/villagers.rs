@@ -7658,7 +7658,9 @@ impl PlayPlan {
             .survival
             .biome_tags
             .get("minecraft:without_wandering_trader_spawns")
-            && self.biome_name_at(p).is_some_and(|b| names.contains(&b))
+            && self
+                .biome_name_at(p)
+                .is_some_and(|b| names.contains(b.as_str()))
         {
             return false;
         }

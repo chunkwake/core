@@ -184,11 +184,16 @@ fn ns(id: &str) -> String {
     }
 }
 
-fn holder_set(v: &Value, tags: &HashMap<String, HashSet<String>>) -> HashSet<String> {
+fn holder_set(v: &Value, tags: &chunkwake_data::world::TagMap) -> HashSet<String> {
     let mut out = HashSet::new();
     let mut add = |s: &str| {
         if let Some(tag) = s.strip_prefix('#') {
-            out.extend(tags.get(&ns(tag)).into_iter().flatten().cloned());
+            out.extend(
+                tags.get(&ns(tag))
+                    .into_iter()
+                    .flatten()
+                    .map(|n| n.to_string()),
+            );
         } else {
             out.insert(ns(s));
         }
@@ -213,7 +218,7 @@ fn offset(v: &Value) -> [i32; 3] {
     ]
 }
 
-fn parse_pred(v: &Value, tags: &HashMap<String, HashSet<String>>) -> Result<Pred, String> {
+fn parse_pred(v: &Value, tags: &chunkwake_data::world::TagMap) -> Result<Pred, String> {
     let list = |key: &str| -> Result<Vec<Pred>, String> {
         v[key]
             .as_array()
@@ -226,7 +231,12 @@ fn parse_pred(v: &Value, tags: &HashMap<String, HashSet<String>>) -> Result<Pred
         "minecraft:matching_blocks" => Pred::Blocks(holder_set(&v["blocks"], tags), offset(v)),
         "minecraft:matching_block_tag" => {
             let tag = ns(v["tag"].as_str().unwrap_or(""));
-            Pred::Blocks(tags.get(&tag).cloned().unwrap_or_default(), offset(v))
+            Pred::Blocks(
+                tags.get(&tag)
+                    .map(|t| t.iter().map(|n| n.to_string()).collect())
+                    .unwrap_or_default(),
+                offset(v),
+            )
         }
         "minecraft:all_of" => Pred::All(list("predicates")?),
         "minecraft:any_of" => Pred::Any(list("predicates")?),
@@ -254,10 +264,7 @@ fn parse_prov(v: &Value) -> Result<Prov, String> {
     }
 }
 
-fn parse_transform(
-    v: &Value,
-    tags: &HashMap<String, HashSet<String>>,
-) -> Result<Transform, String> {
+fn parse_transform(v: &Value, tags: &chunkwake_data::world::TagMap) -> Result<Transform, String> {
     let p = &v["block_state_provider"];
     let rules = match p["type"].as_str() {
         Some("minecraft:rule_based") => p["rules"]
@@ -297,7 +304,7 @@ fn parse_transform(
 /// превращают блоки.
 pub fn load(
     data_dir: &Path,
-    block_tags: &HashMap<String, HashSet<String>>,
+    block_tags: &chunkwake_data::world::TagMap,
     blocks: &HashMap<String, u32>,
 ) -> Result<Transforms, String> {
     let mut out = Transforms::default();

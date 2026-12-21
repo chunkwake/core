@@ -1,4 +1,4 @@
-﻿//! Мир: плоский overworld по `level.dat` / `server.properties` и параметры входа игрока.
+//! Мир: плоский overworld по `level.dat` / `server.properties` и параметры входа игрока.
 
 mod level;
 
@@ -1372,7 +1372,7 @@ fn survival_data(
         );
     }
     // Таблицы лута разбираются в фоне: приём игроков их не ждёт.
-    let loot = chunkwake_data::world::LootSource::load_in_background(data_dir);
+    let loot = chunkwake_data::world::LootSource::lazy(data_dir);
     let damage = chunkwake_data::registries::builtin_id_of(
         builtin,
         "data_component_type",
@@ -1670,17 +1670,33 @@ fn survival_data(
         loom_basic,
         loom_special,
         banner_patterns,
-        trades: chunkwake_data::trades::load(data_dir).map_err(s)?,
+        trades: {
+            let v = chunkwake_data::trades::load(data_dir).map_err(s)?;
+            #[cfg(feature = "alloc-count")]
+            chunkwake_server::alloc_count::log_phase("survival_data: trades");
+            v
+        },
         map_decorations: chunkwake_data::registries::builtin_ids_of(builtin, "map_decoration_type")
             .map_err(s)?,
         anvil_repair: chunkwake_data::enchanting::repair_materials(data_dir, items),
-        smithing: chunkwake_data::recipes::load_smithing(data_dir, items, registries).map_err(s)?,
-        brewing: chunkwake_data::recipes::load_brewing(
-            data_dir,
-            items,
-            &chunkwake_data::registries::builtin_entries_of(builtin, "potion").map_err(s)?,
-        )
-        .map_err(s)?,
+        smithing: {
+            let v =
+                chunkwake_data::recipes::load_smithing(data_dir, items, registries).map_err(s)?;
+            #[cfg(feature = "alloc-count")]
+            chunkwake_server::alloc_count::log_phase("survival_data: smithing");
+            v
+        },
+        brewing: {
+            let v = chunkwake_data::recipes::load_brewing(
+                data_dir,
+                items,
+                &chunkwake_data::registries::builtin_entries_of(builtin, "potion").map_err(s)?,
+            )
+            .map_err(s)?;
+            #[cfg(feature = "alloc-count")]
+            chunkwake_server::alloc_count::log_phase("survival_data: brewing");
+            v
+        },
         enchanting: loaded.enchanting,
         menu_furnace: [
             menu("minecraft:furnace")?,
@@ -1688,8 +1704,13 @@ fn survival_data(
             menu("minecraft:smoker")?,
         ],
         furnace_lit,
-        registry_keys: chunkwake_data::registries::all_keys(data_dir, builtin, registries)
-            .map_err(s)?,
+        registry_keys: {
+            let v =
+                chunkwake_data::registries::all_keys(data_dir, builtin, registries).map_err(s)?;
+            #[cfg(feature = "alloc-count")]
+            chunkwake_server::alloc_count::log_phase("survival_data: registry_keys");
+            v
+        },
         effects: chunkwake_data::registries::builtin_entries_of(builtin, "mob_effect")
             .map_err(s)?,
         attributes: chunkwake_data::registries::builtin_entries_of(builtin, "attribute")
@@ -1970,9 +1991,14 @@ fn survival_data(
         water_creature_spawns: biome_spawns(data_dir, registries, "water_creature"),
         water_ambient_spawns: biome_spawns(data_dir, registries, "water_ambient"),
         structure_spawns: structure_spawns(data_dir),
-        physics: chunkwake_data::world::load_physics(data_dir)
-            .ok()
-            .map(std::sync::Arc::new),
+        physics: {
+            let v = chunkwake_data::world::load_physics(data_dir)
+                .ok()
+                .map(std::sync::Arc::new);
+            #[cfg(feature = "alloc-count")]
+            chunkwake_server::alloc_count::log_phase("survival_data: physics");
+            v
+        },
         path_cells: None,
         item_tags,
         effect_tags: chunkwake_net::play::load_registry_tags(data_dir, "mob_effect"),
@@ -1997,7 +2023,12 @@ fn survival_data(
         biome_tags: chunkwake_net::play::load_registry_tags(data_dir, "worldgen/biome"),
         data_dir: data_dir.to_owned(),
         block_states: blocks.states(),
-        transforms: chunkwake_net::transform::load(data_dir, &block_tags, &blocks.defaults())?,
+        transforms: {
+            let v = chunkwake_net::transform::load(data_dir, &block_tags, &blocks.defaults())?;
+            #[cfg(feature = "alloc-count")]
+            chunkwake_server::alloc_count::log_phase("survival_data: transforms");
+            v
+        },
     };
     // Клетки поиска пути: теги, которых нет в выгрузке, — по состояниям мира.
     survival.path_cells =
