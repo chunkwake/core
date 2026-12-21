@@ -3572,6 +3572,25 @@ impl PlayPlan {
         true
     }
 
+    /// Снимает все счета держателя во всех целях (`/scoreboard players reset
+    /// <targets>`), рассылая `reset_score` по каждой существующей цели.
+    pub(crate) fn reset_holder_scores(&self, holder: &str) -> bool {
+        let objectives: Vec<String> = {
+            let board = self.scoreboard.lock().unwrap();
+            board
+                .scores
+                .iter()
+                .filter(|(_, scores)| scores.contains_key(holder))
+                .map(|(objective, _)| objective.clone())
+                .collect()
+        };
+        let mut changed = false;
+        for objective in objectives {
+            changed |= self.set_score(holder, &objective, None);
+        }
+        changed
+    }
+
     /// Счёт держателя по всем целям (`/scoreboard players list`).
     pub(crate) fn score_list(&self, holder: &str) -> Vec<(String, i32)> {
         let board = self.scoreboard.lock().unwrap();

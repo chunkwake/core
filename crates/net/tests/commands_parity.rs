@@ -476,7 +476,6 @@ fn compare_node(
 const SHAPE_SUBSET: &[&str] = &[
     "execute",
     "data",
-    "scoreboard",
     "title",
     "playsound",
     "stopsound",

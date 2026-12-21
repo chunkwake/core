@@ -708,6 +708,17 @@ pub(super) fn players(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     else {
         return usage("/scoreboard players <set|add|remove|reset|list>");
     };
+    if sub == "list" {
+        return players_list(ctx, &mut input);
+    }
+    if sub == "reset" {
+        let Some(holder) = input.word() else {
+            return usage("/scoreboard players reset <targets> [<objective>]");
+        };
+        let holders = ctx.plan.score_holders(holder);
+        let objective = input.word().map(str::to_owned);
+        return reset_scores(ctx, &holders, objective.as_deref());
+    }
     let (Some(holder), Some(objective)) = (input.word(), input.word()) else {
         return usage("/scoreboard players <set|add|remove|reset|list> <targets> <objective>");
     };
@@ -726,13 +737,6 @@ pub(super) fn players(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                     _ => current.saturating_sub(value),
                 };
                 if ctx.plan.set_score(holder, objective, Some(next)) {
-                    changed += 1;
-                }
-            }
-        }
-        "reset" => {
-            for holder in &holders {
-                if ctx.plan.set_score(holder, objective, None) {
                     changed += 1;
                 }
             }
@@ -762,19 +766,6 @@ pub(super) fn players(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             let target_objective = objective.to_owned();
             return players_operation(ctx, &holders, &target_objective, &mut input);
         }
-        "list" => {
-            for holder in &holders {
-                let scores = ctx.plan.score_list(holder);
-                let text: Vec<String> = scores
-                    .into_iter()
-                    .map(|(objective, value)| format!("{objective}: {value}"))
-                    .collect();
-                if !text.is_empty() {
-                    return Outcome::text(format!("{holder} has {} [{text:?}]", text.len()));
-                }
-            }
-            return Outcome::text(format!("{holder} has no scores"));
-        }
         _ => return usage("/scoreboard players <set|add|remove|reset|enable|list>"),
     }
     if changed == 0 {
@@ -790,6 +781,112 @@ pub(super) fn players(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             json!({"text": objective}),
         ],
     ))
+}
+
+/// `/scoreboard players reset <targets> [<objective>]`: без цели снимает все
+/// счета держателей, с целью — один счёт. Как `resetScore`/`resetScores`,
+/// сообщение об успехе уходит даже без существовавшего счёта.
+fn reset_scores(ctx: &Context<'_>, holders: &[String], objective: Option<&str>) -> Outcome {
+    if holders.is_empty() {
+        return score_error("argument.entity.notfound.entity", Vec::new());
+    }
+    let count = holders.len() as i32;
+    let multiple = holders.len() != 1;
+    if let Some(objective) = objective {
+        let Some(display) = ctx.plan.objective_display_name(objective) else {
+            return objective_not_found(objective);
+        };
+        for holder in holders {
+            ctx.plan.set_score(holder, objective, None);
+        }
+        let (key, with) = if multiple {
+            (
+                "commands.scoreboard.players.reset.specific.multiple",
+                vec![display, Value::from(count)],
+            )
+        } else {
+            (
+                "commands.scoreboard.players.reset.specific.single",
+                vec![display, json!({"text": &holders[0]})],
+            )
+        };
+        Outcome::Feedback(translate(key, with))
+    } else {
+        for holder in holders {
+            ctx.plan.reset_holder_scores(holder);
+        }
+        let (key, with) = if multiple {
+            (
+                "commands.scoreboard.players.reset.all.multiple",
+                vec![Value::from(count)],
+            )
+        } else {
+            (
+                "commands.scoreboard.players.reset.all.single",
+                vec![json!({"text": &holders[0]})],
+            )
+        };
+        Outcome::Feedback(translate(key, with))
+    }
+}
+
+/// `/scoreboard players list [target]`: без цели — все отслеживаемые
+/// держатели счёта, с целью — её счета по целям. Заголовок и строки
+/// отдаются одним составным компонентом (в ванили — несколько сообщений).
+fn players_list(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
+    match input.word() {
+        None => {
+            let holders = ctx.plan.objective_holders();
+            if holders.is_empty() {
+                return Outcome::Feedback(translate(
+                    "commands.scoreboard.players.list.empty",
+                    Vec::new(),
+                ));
+            }
+            let count = holders.len();
+            let list = holders.join(", ");
+            Outcome::Feedback(translate(
+                "commands.scoreboard.players.list.success",
+                vec![Value::from(count as i32), json!({"text": list})],
+            ))
+        }
+        Some(token) => {
+            let holders = ctx.plan.score_holders(token);
+            let Some(holder) = holders.first() else {
+                return score_error("argument.entity.notfound.entity", Vec::new());
+            };
+            let scores = ctx.plan.score_list(holder);
+            if scores.is_empty() {
+                return Outcome::Feedback(translate(
+                    "commands.scoreboard.players.list.entity.empty",
+                    vec![json!({"text": holder})],
+                ));
+            }
+            let count = scores.len();
+            let mut entries = Vec::new();
+            for (index, (objective, value)) in scores.iter().enumerate() {
+                if index > 0 {
+                    entries.push(json!({"text": "\n"}));
+                }
+                let display = ctx
+                    .plan
+                    .objective_display_name(objective)
+                    .unwrap_or_else(|| json!({"text": objective}));
+                entries.push(translate(
+                    "commands.scoreboard.players.list.entity.entry",
+                    vec![display, Value::from(*value)],
+                ));
+            }
+            let mut header = translate(
+                "commands.scoreboard.players.list.entity.success",
+                vec![json!({"text": holder}), Value::from(count as i32)],
+            );
+            if let Some(object) = header.as_object_mut() {
+                object.insert("extra".into(), Value::Array(entries));
+            }
+            Outcome::Feedback(header)
+        }
+    }
 }
 
 /// Красная ошибка команды счёта.
@@ -1184,263 +1281,273 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
     }
 
     // `<targets> <objective> [score]` — общий хвост `/scoreboard players`.
-    let scored = |value: Option<chunkwake_protocol::text::Parser>| {
-        let objective = Spec::arg_leaf("objective", GAMEMASTERS, objective(), players);
-        match value {
-            Some(parser) => {
-                objective.with_children(vec![Spec::arg_leaf("score", GAMEMASTERS, parser, players)])
-            }
-            None => objective,
-        }
+    let scored = |value: Option<chunkwake_protocol::text::Parser>| match value {
+        Some(parser) => Spec::arg_group("objective", GAMEMASTERS, objective(), players)
+            .with_children(vec![Spec::arg_leaf("score", GAMEMASTERS, parser, players)]),
+        None => Spec::arg_leaf("objective", GAMEMASTERS, objective(), players),
     };
     let players_branch = |name: &str, value: Option<chunkwake_protocol::text::Parser>| {
-        Spec::exec(
+        Spec::group(
             name,
             GAMEMASTERS,
-            players,
             vec![
-                Spec::arg_leaf("targets", GAMEMASTERS, score_holder(true), players)
+                Spec::arg_group("targets", GAMEMASTERS, score_holder(true), players)
                     .with_children(vec![scored(value)]),
             ],
         )
+        .with_handler(players)
     };
-    vec![Spec::exec(
-        "scoreboard",
-        GAMEMASTERS,
-        dispatch,
-        vec![
-            Spec::group(
-                "objectives",
-                GAMEMASTERS,
-                vec![
-                    Spec::group(
-                        "add",
-                        GAMEMASTERS,
-                        vec![
-                            Spec::arg_leaf("objective", GAMEMASTERS, word(), objectives)
-                                .with_children(vec![
-                                    Spec::arg_leaf(
-                                        "criteria",
-                                        GAMEMASTERS,
-                                        objective_criteria(),
-                                        objectives,
-                                    )
+    vec![
+        Spec::group(
+            "scoreboard",
+            GAMEMASTERS,
+            vec![
+                Spec::group(
+                    "objectives",
+                    GAMEMASTERS,
+                    vec![
+                        Spec::group(
+                            "add",
+                            GAMEMASTERS,
+                            vec![
+                                Spec::arg_group("objective", GAMEMASTERS, word(), objectives)
                                     .with_children(vec![
                                         Spec::arg_leaf(
-                                            "displayName",
+                                            "criteria",
                                             GAMEMASTERS,
-                                            super::registry::component_parser(),
+                                            objective_criteria(),
                                             objectives,
+                                        )
+                                        .with_children(
+                                            vec![Spec::arg_leaf(
+                                                "displayName",
+                                                GAMEMASTERS,
+                                                super::registry::component_parser(),
+                                                objectives,
+                                            )],
                                         ),
                                     ]),
-                                ]),
-                        ],
-                    ),
-                    Spec::exec("list", GAMEMASTERS, objectives, Vec::new()),
-                    Spec::group(
-                        "remove",
-                        GAMEMASTERS,
-                        vec![Spec::arg_leaf(
-                            "objective",
+                            ],
+                        ),
+                        Spec::exec("list", GAMEMASTERS, objectives, Vec::new()),
+                        Spec::group(
+                            "remove",
                             GAMEMASTERS,
-                            objective(),
-                            objectives,
-                        )],
-                    ),
-                    Spec::group(
-                        "modify",
-                        GAMEMASTERS,
-                        vec![
-                            super::dispatch::Spec::arg_group(
+                            vec![Spec::arg_leaf(
                                 "objective",
                                 GAMEMASTERS,
                                 objective(),
                                 objectives,
-                            )
-                            .with_children(vec![
-                                Spec::group(
-                                    "displayname",
-                                    GAMEMASTERS,
-                                    vec![Spec::arg_leaf(
-                                        "displayName",
-                                        GAMEMASTERS,
-                                        super::registry::component_parser(),
-                                        objectives,
-                                    )],
-                                ),
-                                Spec::group(
-                                    "rendertype",
-                                    GAMEMASTERS,
-                                    vec![
-                                        Spec::literal_leaf("integer", GAMEMASTERS, objectives),
-                                        Spec::literal_leaf("hearts", GAMEMASTERS, objectives),
-                                    ],
-                                ),
-                                number_format(objectives),
-                                Spec::group(
-                                    "displayautoupdate",
-                                    GAMEMASTERS,
-                                    vec![Spec::arg_leaf(
-                                        "value",
-                                        GAMEMASTERS,
-                                        super::registry::boolean(),
-                                        objectives,
-                                    )],
-                                ),
-                            ]),
-                        ],
-                    ),
-                    Spec::group(
-                        "setdisplay",
-                        GAMEMASTERS,
-                        vec![
-                            Spec::arg_leaf("slot", GAMEMASTERS, scoreboard_slot(), objectives)
-                                .with_children(vec![Spec::arg_leaf(
+                            )],
+                        ),
+                        Spec::group(
+                            "modify",
+                            GAMEMASTERS,
+                            vec![
+                                super::dispatch::Spec::arg_group(
                                     "objective",
                                     GAMEMASTERS,
                                     objective(),
                                     objectives,
-                                )]),
-                        ],
-                    ),
-                ],
-            ),
-            Spec::group(
-                "players",
-                GAMEMASTERS,
-                vec![
-                    players_branch("add", Some(int(i32::MIN, i32::MAX))),
-                    players_branch("remove", Some(int(i32::MIN, i32::MAX))),
-                    players_branch("set", Some(int(i32::MIN, i32::MAX))),
-                    players_branch("reset", None),
-                    Spec::exec(
-                        "get",
-                        GAMEMASTERS,
-                        players,
-                        vec![Spec::arg(
-                            "target",
-                            GAMEMASTERS,
-                            score_holder(false),
-                            vec![Spec::arg_leaf(
-                                "objective",
-                                GAMEMASTERS,
-                                objective(),
-                                players,
-                            )],
-                        )],
-                    ),
-                    Spec::exec(
-                        "operation",
-                        GAMEMASTERS,
-                        players,
-                        vec![Spec::arg(
-                            "targets",
-                            GAMEMASTERS,
-                            score_holder(true),
-                            vec![Spec::arg(
-                                "targetObjective",
-                                GAMEMASTERS,
-                                objective(),
-                                vec![Spec::arg(
-                                    "operation",
-                                    GAMEMASTERS,
-                                    chunkwake_protocol::text::Parser::Operation,
-                                    vec![Spec::arg(
-                                        "source",
+                                )
+                                .with_children(vec![
+                                    Spec::group(
+                                        "displayname",
                                         GAMEMASTERS,
-                                        score_holder(true),
                                         vec![Spec::arg_leaf(
-                                            "sourceObjective",
+                                            "displayName",
                                             GAMEMASTERS,
-                                            objective(),
-                                            players,
+                                            super::registry::component_parser(),
+                                            objectives,
+                                        )],
+                                    ),
+                                    Spec::group(
+                                        "rendertype",
+                                        GAMEMASTERS,
+                                        vec![
+                                            Spec::literal_leaf("integer", GAMEMASTERS, objectives),
+                                            Spec::literal_leaf("hearts", GAMEMASTERS, objectives),
+                                        ],
+                                    ),
+                                    number_format(objectives),
+                                    Spec::group(
+                                        "displayautoupdate",
+                                        GAMEMASTERS,
+                                        vec![Spec::arg_leaf(
+                                            "value",
+                                            GAMEMASTERS,
+                                            super::registry::boolean(),
+                                            objectives,
+                                        )],
+                                    ),
+                                ]),
+                            ],
+                        ),
+                        Spec::group(
+                            "setdisplay",
+                            GAMEMASTERS,
+                            vec![
+                                Spec::arg_leaf("slot", GAMEMASTERS, scoreboard_slot(), objectives)
+                                    .with_children(vec![Spec::arg_leaf(
+                                        "objective",
+                                        GAMEMASTERS,
+                                        objective(),
+                                        objectives,
+                                    )]),
+                            ],
+                        ),
+                    ],
+                ),
+                Spec::group(
+                    "players",
+                    GAMEMASTERS,
+                    vec![
+                        players_branch("add", Some(int(0, i32::MAX))),
+                        players_branch("remove", Some(int(0, i32::MAX))),
+                        players_branch("set", Some(int(i32::MIN, i32::MAX))),
+                        Spec::group(
+                            "reset",
+                            GAMEMASTERS,
+                            vec![
+                                Spec::arg_leaf("targets", GAMEMASTERS, score_holder(true), players)
+                                    .with_children(vec![Spec::arg_leaf(
+                                        "objective",
+                                        GAMEMASTERS,
+                                        objective(),
+                                        players,
+                                    )]),
+                            ],
+                        )
+                        .with_handler(players),
+                        Spec::group(
+                            "get",
+                            GAMEMASTERS,
+                            vec![
+                                Spec::arg_group(
+                                    "target",
+                                    GAMEMASTERS,
+                                    score_holder(false),
+                                    players,
+                                )
+                                .with_children(vec![
+                                    Spec::arg_leaf("objective", GAMEMASTERS, objective(), players),
+                                ]),
+                            ],
+                        )
+                        .with_handler(players),
+                        Spec::group(
+                            "operation",
+                            GAMEMASTERS,
+                            vec![Spec::arg(
+                                "targets",
+                                GAMEMASTERS,
+                                score_holder(true),
+                                vec![Spec::arg(
+                                    "targetObjective",
+                                    GAMEMASTERS,
+                                    objective(),
+                                    vec![Spec::arg(
+                                        "operation",
+                                        GAMEMASTERS,
+                                        chunkwake_protocol::text::Parser::Operation,
+                                        vec![Spec::arg(
+                                            "source",
+                                            GAMEMASTERS,
+                                            score_holder(true),
+                                            vec![Spec::arg_leaf(
+                                                "sourceObjective",
+                                                GAMEMASTERS,
+                                                objective(),
+                                                players,
+                                            )],
                                         )],
                                     )],
                                 )],
                             )],
-                        )],
-                    ),
-                    Spec::group(
-                        "enable",
-                        GAMEMASTERS,
-                        vec![Spec::arg(
-                            "targets",
+                        )
+                        .with_handler(players),
+                        Spec::group(
+                            "enable",
                             GAMEMASTERS,
-                            score_holder(true),
-                            vec![Spec::arg_leaf(
-                                "objective",
+                            vec![Spec::arg(
+                                "targets",
                                 GAMEMASTERS,
-                                objective(),
+                                score_holder(true),
+                                vec![Spec::arg_leaf(
+                                    "objective",
+                                    GAMEMASTERS,
+                                    objective(),
+                                    players,
+                                )],
+                            )],
+                        )
+                        .with_handler(players),
+                        // `list` исполняется и без цели; цель — один держатель.
+                        Spec::exec(
+                            "list",
+                            GAMEMASTERS,
+                            players,
+                            vec![Spec::arg_leaf(
+                                "target",
+                                GAMEMASTERS,
+                                score_holder(false),
                                 players,
                             )],
-                        )],
-                    ),
-                    // `list` берёт держателя без цели.
-                    Spec::exec(
-                        "list",
-                        GAMEMASTERS,
-                        players,
-                        vec![Spec::arg_leaf(
-                            "targets",
+                        ),
+                        Spec::group(
+                            "display",
                             GAMEMASTERS,
-                            score_holder(true),
-                            players,
-                        )],
-                    ),
-                    Spec::group(
-                        "display",
-                        GAMEMASTERS,
-                        vec![
-                            Spec::group(
-                                "name",
-                                GAMEMASTERS,
-                                vec![Spec::arg(
-                                    "targets",
+                            vec![
+                                Spec::group(
+                                    "name",
                                     GAMEMASTERS,
-                                    score_holder(true),
-                                    vec![
-                                        Spec::arg_leaf(
-                                            "objective",
-                                            GAMEMASTERS,
-                                            objective(),
-                                            players,
-                                        )
-                                        .with_children(
-                                            vec![Spec::arg_leaf(
+                                    vec![Spec::arg(
+                                        "targets",
+                                        GAMEMASTERS,
+                                        score_holder(true),
+                                        vec![
+                                            Spec::arg_leaf(
+                                                "objective",
+                                                GAMEMASTERS,
+                                                objective(),
+                                                players,
+                                            )
+                                            .with_children(vec![Spec::arg_leaf(
                                                 "name",
                                                 GAMEMASTERS,
                                                 super::registry::component_parser(),
                                                 players,
-                                            )],
-                                        ),
-                                    ],
-                                )],
-                            ),
-                            Spec::exec(
-                                "numberformat",
-                                GAMEMASTERS,
-                                players,
-                                vec![Spec::arg(
-                                    "targets",
+                                            )]),
+                                        ],
+                                    )],
+                                ),
+                                Spec::group(
+                                    "numberformat",
                                     GAMEMASTERS,
-                                    score_holder(true),
-                                    vec![
-                                        Spec::arg_leaf(
-                                            "objective",
-                                            GAMEMASTERS,
-                                            objective(),
-                                            players,
-                                        )
-                                        .with_children(format_choices(players)),
-                                    ],
-                                )],
-                            ),
-                        ],
-                    ),
-                ],
-            ),
-        ],
-    )]
+                                    vec![Spec::arg(
+                                        "targets",
+                                        GAMEMASTERS,
+                                        score_holder(true),
+                                        vec![
+                                            Spec::arg_leaf(
+                                                "objective",
+                                                GAMEMASTERS,
+                                                objective(),
+                                                players,
+                                            )
+                                            .with_children(format_choices(players)),
+                                        ],
+                                    )],
+                                )
+                                .with_handler(players),
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+        )
+        .with_handler(dispatch),
+    ]
 }
 
 /// `/scoreboard <objectives|players> …`.

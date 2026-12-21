@@ -1311,6 +1311,8 @@ fn succeeded_with_zero(outcome: &Outcome) -> bool {
             | "commands.scoreboard.players.get.success"
             | "commands.scoreboard.players.operation.success.single"
             | "commands.scoreboard.players.operation.success.multiple"
+            | "commands.scoreboard.players.list.empty"
+            | "commands.scoreboard.players.list.entity.empty"
     ) || compute_success(key)
 }
 
@@ -1355,6 +1357,38 @@ pub(super) fn command_result(outcome: &Outcome) -> i32 {
             .and_then(|with| with.as_array())
             .and_then(|items| items.get(2))
             .and_then(|score| score.as_i64())
+            .unwrap_or(0) as i32;
+    }
+    if key == "commands.scoreboard.players.list.success" {
+        return value
+            .get("with")
+            .and_then(|with| with.as_array())
+            .and_then(|items| items.first())
+            .and_then(|count| count.as_i64())
+            .unwrap_or(0) as i32;
+    }
+    if key == "commands.scoreboard.players.list.entity.success" {
+        return value
+            .get("with")
+            .and_then(|with| with.as_array())
+            .and_then(|items| items.get(1))
+            .and_then(|count| count.as_i64())
+            .unwrap_or(0) as i32;
+    }
+    if key == "commands.scoreboard.players.list.empty"
+        || key == "commands.scoreboard.players.list.entity.empty"
+    {
+        return 0;
+    }
+    if key == "commands.scoreboard.players.reset.specific.multiple"
+        || key == "commands.scoreboard.players.reset.all.multiple"
+    {
+        let index = usize::from(key.ends_with("specific.multiple"));
+        return value
+            .get("with")
+            .and_then(|with| with.as_array())
+            .and_then(|items| items.get(index))
+            .and_then(|count| count.as_i64())
             .unwrap_or(0) as i32;
     }
     if key == "commands.scoreboard.players.operation.success.multiple" {

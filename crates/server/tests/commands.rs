@@ -577,6 +577,107 @@ fn scoreboard_players_get_and_operation_follow_vanilla() {
 }
 
 #[test]
+fn scoreboard_players_list_and_reset_follow_vanilla() {
+    let plan = world!();
+    assert!(
+        run(&plan, "scoreboard players list").contains("commands.scoreboard.players.list.empty")
+    );
+    assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
+    assert!(run(&plan, "scoreboard objectives add obj2 dummy").contains("success"));
+    let empty = run(&plan, "scoreboard players list Nobody");
+    assert!(
+        empty.contains("commands.scoreboard.players.list.entity.empty"),
+        "{empty}"
+    );
+    run(&plan, "scoreboard players set Alice obj 7");
+    run(&plan, "scoreboard players set Alice obj2 9");
+    let all = run(&plan, "scoreboard players list");
+    assert!(
+        all.contains("commands.scoreboard.players.list.success"),
+        "{all}"
+    );
+    assert!(all.contains('1'), "{all}");
+    assert!(all.contains("Alice"), "{all}");
+    let one = run(&plan, "scoreboard players list Alice");
+    assert!(
+        one.contains("commands.scoreboard.players.list.entity.success"),
+        "{one}"
+    );
+    assert!(
+        one.contains("obj") && one.contains("obj2") && one.contains('7') && one.contains('9'),
+        "{one}"
+    );
+    // `execute store result` получает число строк списка/счетов.
+    let stored = run(
+        &plan,
+        "execute store result score Alice obj2 run scoreboard players list",
+    );
+    assert!(
+        stored.contains("commands.scoreboard.players.list.success"),
+        "{stored}"
+    );
+    assert_eq!(plan.score("Alice", "obj2"), Some(1));
+    run(&plan, "scoreboard players set Alice obj2 9");
+    let _ = run(
+        &plan,
+        "execute store result score Alice obj run scoreboard players list Alice",
+    );
+    assert_eq!(plan.score("Alice", "obj"), Some(2));
+
+    // Сброс одной цели — `reset.specific.single`, без цели — `reset.all.single`.
+    let reset = run(&plan, "scoreboard players reset Alice obj");
+    assert!(
+        reset.contains("commands.scoreboard.players.reset.specific.single"),
+        "{reset}"
+    );
+    assert!(reset.contains("obj") && reset.contains("Alice"), "{reset}");
+    assert_eq!(plan.score("Alice", "obj"), None);
+    assert_eq!(plan.score("Alice", "obj2"), Some(9));
+    let reset_all = run(&plan, "scoreboard players reset Alice");
+    assert!(
+        reset_all.contains("commands.scoreboard.players.reset.all.single"),
+        "{reset_all}"
+    );
+    assert_eq!(plan.score("Alice", "obj2"), None);
+    // Повторный сброс без счёта тоже успешен.
+    let again = run(&plan, "scoreboard players reset Alice");
+    assert!(
+        again.contains("commands.scoreboard.players.reset.all.single"),
+        "{again}"
+    );
+    let after = run(&plan, "scoreboard players list Alice");
+    assert!(
+        after.contains("commands.scoreboard.players.list.entity.empty"),
+        "{after}"
+    );
+
+    // Несколько целей через @a: сообщения multiple и счётчики.
+    let a = chunkwake_net::Uuid::from_u128(201);
+    let b = chunkwake_net::Uuid::from_u128(202);
+    plan.present_player(a, "Ann");
+    plan.present_player(b, "Ben");
+    run(&plan, "scoreboard players set Ann obj 1");
+    let multi = run(&plan, "scoreboard players reset @a obj");
+    assert!(
+        multi.contains("commands.scoreboard.players.reset.specific.multiple"),
+        "{multi}"
+    );
+    assert!(multi.contains('2'), "{multi}");
+    assert_eq!(plan.score("Ann", "obj"), None);
+    run(&plan, "scoreboard players set Ann obj 4");
+    run(&plan, "scoreboard players set Ben obj 5");
+    let list = run(&plan, "scoreboard players list");
+    assert!(list.contains('2'), "{list}");
+    let multi_all = run(&plan, "scoreboard players reset @a");
+    assert!(
+        multi_all.contains("commands.scoreboard.players.reset.all.multiple"),
+        "{multi_all}"
+    );
+    assert_eq!(plan.score("Ann", "obj"), None);
+    assert_eq!(plan.score("Ben", "obj"), None);
+}
+
+#[test]
 fn unknown_command_is_not_ours() {
     let plan = world!();
     let source = Source::console();
