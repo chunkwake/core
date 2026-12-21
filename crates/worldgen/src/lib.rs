@@ -231,19 +231,51 @@ fn cache_path(data_dir: &Path) -> std::path::PathBuf {
     data_dir.join(CACHE_DIR).join(CACHE_FILE)
 }
 
-/// `data/<ns>/<folder>/<path>.<ext>` (без `:` — `minecraft`).
-pub(crate) fn data_file(data_dir: &Path, folder: &str, id: &str, ext: &str) -> std::path::PathBuf {
+/// Идентификатор ресурса `namespace:path` (без `:` — `minecraft`): только
+/// строчные латинские буквы, цифры и `_-.`, путь может содержать `/`, но без
+/// пустых сегментов и `.`/`..`. Иначе файл из JSON датапака мог бы выйти за
+/// каталог `data/`.
+pub(crate) fn valid_id(id: &str) -> bool {
     let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
-    data_dir
-        .join("data")
-        .join(ns)
-        .join(folder)
-        .join(path)
-        .with_extension(ext)
+    let part_ok = |part: &str, slash: bool| {
+        !part.is_empty()
+            && part
+                .split('/')
+                .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.ends_with('.'))
+            && part.chars().all(|c| {
+                c.is_ascii_lowercase()
+                    || c.is_ascii_digit()
+                    || matches!(c, '_' | '-' | '.')
+                    || (slash && c == '/')
+            })
+    };
+    part_ok(ns, false) && part_ok(path, true)
+}
+
+/// `data/<ns>/<folder>/<path>.<ext>` (без `:` — `minecraft`). `None` — id не
+/// прошёл [`valid_id`].
+pub(crate) fn data_file(
+    data_dir: &Path,
+    folder: &str,
+    id: &str,
+    ext: &str,
+) -> Option<std::path::PathBuf> {
+    if !valid_id(id) {
+        return None;
+    }
+    let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    Some(
+        data_dir
+            .join("data")
+            .join(ns)
+            .join(folder)
+            .join(path)
+            .with_extension(ext),
+    )
 }
 
 /// `data/<ns>/worldgen/<kind>/<path>.json` (без `:` — `minecraft`).
-pub(crate) fn worldgen_file(data_dir: &Path, kind: &str, id: &str) -> std::path::PathBuf {
+pub(crate) fn worldgen_file(data_dir: &Path, kind: &str, id: &str) -> Option<std::path::PathBuf> {
     data_file(data_dir, &format!("worldgen/{kind}"), id, "json")
 }
 
@@ -1808,6 +1840,39 @@ mod tests {
         assert!(void_platform_chunk(-1, 1));
         assert!(!void_platform_chunk(2, 0));
         assert_eq!(void_platform_y(-64), -61);
+    }
+
+    #[test]
+    fn data_file_rejects_traversal_ids() {
+        let root = Path::new("data-root");
+        for id in [
+            "../escape",
+            "minecraft:../escape",
+            "custom:a/../../escape",
+            "/absolute",
+            "custom:/absolute",
+            "custom:a//b",
+            "custom:./a",
+            "custom:a/",
+            "custom:a\\b",
+            "custom:Upper",
+            "custom:pack.",
+            "custom:a:b",
+            "custom:",
+            ":path",
+        ] {
+            assert!(data_file(root, "structure", id, "nbt").is_none(), "{id:?}");
+        }
+        for id in [
+            "path",
+            "minecraft:overworld",
+            "custom:folder/sub/file-1.2",
+            "custom:a_b/c.d",
+        ] {
+            assert!(data_file(root, "structure", id, "nbt").is_some(), "{id:?}");
+        }
+        let path = data_file(root, "structure", "custom:folder/sub/file", "nbt").unwrap();
+        assert!(path.starts_with(root.join("data").join("custom").join("structure")));
     }
 
     #[test]

@@ -664,7 +664,8 @@ impl Structures {
             .map(|(i, name)| (name.clone(), i as u32))
             .collect();
         let read = |dir: &str, name: &str| -> Result<Value, String> {
-            let path = crate::worldgen_file(data_dir, dir, name);
+            let path = crate::worldgen_file(data_dir, dir, name)
+                .ok_or_else(|| format!("{dir} {name}: invalid id"))?;
             let text =
                 std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -2944,7 +2945,8 @@ fn feature_seeds(data_dir: &Path) -> Result<HashMap<String, (i32, i32)>, String>
     let names = crate::json_names(data_dir, "worldgen/structure")?;
     let mut rows = Vec::new();
     for name in names {
-        let path = crate::worldgen_file(data_dir, "structure", &name);
+        let path = crate::worldgen_file(data_dir, "structure", &name)
+            .ok_or_else(|| format!("{name}: invalid id"))?;
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{name}: {e}"))?;
         let v: Value = serde_json::from_str(&text).map_err(|e| format!("{name}: {e}"))?;
         let step_name = v["step"].as_str().unwrap_or("surface_structures");
@@ -3852,7 +3854,8 @@ impl Loader<'_> {
             if !seen.insert(tag.clone()) {
                 return Ok(());
             }
-            let file = crate::data_file(self.data_dir, "tags/worldgen/biome", &tag, "json");
+            let file = crate::data_file(self.data_dir, "tags/worldgen/biome", &tag, "json")
+                .ok_or_else(|| format!("biome tag {tag}: invalid id"))?;
             let text =
                 std::fs::read_to_string(&file).map_err(|e| format!("biome tag {tag}: {e}"))?;
             let v: Value =
@@ -4270,7 +4273,8 @@ fn normalize_id(raw: &str) -> String {
 fn load_structure_tags(data_dir: &Path) -> Result<HashMap<String, HashSet<String>>, String> {
     let mut raw: HashMap<String, Vec<String>> = HashMap::new();
     for name in crate::json_names(data_dir, "tags/worldgen/structure")? {
-        let path = crate::data_file(data_dir, "tags/worldgen/structure", &name, "json");
+        let path = crate::data_file(data_dir, "tags/worldgen/structure", &name, "json")
+            .ok_or_else(|| format!("{name}: invalid id"))?;
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{name}: {e}"))?;
         let v: Value = serde_json::from_str(&text).map_err(|e| format!("{name}: {e}"))?;
         let values = v["values"]

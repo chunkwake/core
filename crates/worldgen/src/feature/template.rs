@@ -526,7 +526,8 @@ pub(crate) fn load_template(
     palette: &Palette,
     id: &str,
 ) -> Result<Template, String> {
-    let file = crate::data_file(data_dir, "structure", id, "nbt");
+    let file = crate::data_file(data_dir, "structure", id, "nbt")
+        .ok_or_else(|| format!("{id}: invalid id"))?;
     // `getOrCreate`: шаблона нет — пустой, без блоков и стыков. Так в 26.3
     // пул `ancient_city/walls/no_corners` ссылается на несуществующий файл.
     let Some(root) = nbt::read_gzip_file(&file)? else {
@@ -598,7 +599,8 @@ pub(crate) fn load_public(
 ) -> Result<Template, String> {
     // `/place template` берёт `StructureTemplateManager.get`: нет файла — ошибка,
     // а не пустой шаблон `getOrCreate`, как у пулов генерации.
-    let file = crate::data_file(data_dir, "structure", id, "nbt");
+    let file = crate::data_file(data_dir, "structure", id, "nbt")
+        .ok_or_else(|| format!("{id}: invalid id"))?;
     if !file.is_file() {
         return Err(format!("{id}: no such template"));
     }

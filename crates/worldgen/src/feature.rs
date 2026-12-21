@@ -1231,8 +1231,9 @@ impl RuntimeTrees {
         height: i32,
     ) -> Result<Self, String> {
         let read = |dir: &str, name: &str| -> Result<Value, String> {
-            let bytes = std::fs::read(crate::worldgen_file(data_dir, dir, name))
-                .map_err(|e| format!("{dir} {name}: {e}"))?;
+            let path = crate::worldgen_file(data_dir, dir, name)
+                .ok_or_else(|| format!("{dir} {name}: invalid id"))?;
+            let bytes = std::fs::read(path).map_err(|e| format!("{dir} {name}: {e}"))?;
             serde_json::from_slice(&bytes).map_err(|e| format!("{dir} {name}: {e}"))
         };
         const NAMES: &[&str] = &[
@@ -1305,8 +1306,9 @@ impl Features {
     ) -> Result<Self, String> {
         palette.world_seed = seed;
         let read = |dir: &str, name: &str| -> Result<Value, String> {
-            let text = std::fs::read_to_string(crate::worldgen_file(data_dir, dir, name))
-                .map_err(|e| format!("{dir} {name}: {e}"))?;
+            let path = crate::worldgen_file(data_dir, dir, name)
+                .ok_or_else(|| format!("{dir} {name}: invalid id"))?;
+            let text = std::fs::read_to_string(path).map_err(|e| format!("{dir} {name}: {e}"))?;
             serde_json::from_str(&text).map_err(|e| format!("{dir} {name}: {e}"))
         };
         // Списки фич биомов в порядке источника.
@@ -3565,7 +3567,8 @@ pub fn place_configured(
     height: i32,
 ) -> Result<bool, String> {
     let read = |dir: &str, name: &str| -> Result<Value, String> {
-        let path = crate::worldgen_file(data_dir, dir, name);
+        let path = crate::worldgen_file(data_dir, dir, name)
+            .ok_or_else(|| format!("{dir} {name}: invalid id"))?;
         let text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
