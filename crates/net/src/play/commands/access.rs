@@ -1457,21 +1457,32 @@ impl PlayPlan {
             .map(str::to_owned)
             .or_else(|| self.block_entity(pos).map(|be| be.id))
             .or_else(|| {
-                self.block_name_at(pos)
-                    .as_deref()
-                    .and_then(super::super::container_entity)
+                let name = self.block_name_at(pos)?;
+                super::super::container_entity(&name)
                     .map(str::to_owned)
+                    .or_else(|| {
+                        matches!(
+                            name.as_str(),
+                            "minecraft:command_block"
+                                | "minecraft:chain_command_block"
+                                | "minecraft:repeating_command_block"
+                        )
+                        .then(|| "minecraft:command_block".to_owned())
+                    })
             });
         let Some(id) = id else {
             return false;
         };
-        if self.block_entity(pos).is_none()
-            && self
-                .block_name_at(pos)
-                .as_deref()
-                .and_then(super::super::container_entity)
-                .is_none()
-        {
+        let is_block_entity_block = self.block_name_at(pos).is_some_and(|name| {
+            super::super::container_entity(&name).is_some()
+                || matches!(
+                    name.as_str(),
+                    "minecraft:command_block"
+                        | "minecraft:chain_command_block"
+                        | "minecraft:repeating_command_block"
+                )
+        });
+        if self.block_entity(pos).is_none() && !is_block_entity_block {
             return false;
         }
         for key in ["id", "x", "y", "z"] {
@@ -1488,11 +1499,18 @@ impl PlayPlan {
         let id = super::super::container_entity(&name).or(match name.as_str() {
             "minecraft:beehive" => Some("minecraft:beehive"),
             "minecraft:bee_nest" => Some("minecraft:bee_nest"),
+            "minecraft:command_block"
+            | "minecraft:chain_command_block"
+            | "minecraft:repeating_command_block" => Some("minecraft:command_block"),
             _ => None,
         })?;
         let be = BlockEntity {
             id: id.into(),
-            nbt: Compound::new(),
+            nbt: if id == "minecraft:command_block" {
+                super::super::command_blocks::default_nbt(&name)
+            } else {
+                Compound::new()
+            },
         };
         self.set_block_entity(pos, Some(be.clone()));
         Some(be)

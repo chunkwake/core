@@ -6026,6 +6026,212 @@ fn advancement_chat_follows_the_gamerule() {
     );
 }
 
+#[test]
+fn command_block_runs_on_redstone_front_and_tracks_output() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    assert!(run(&plan, "scoreboard objectives add cbo dummy").contains("success"));
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 40 {y} 40 minecraft:command_block[facing=east,conditional=false]")
+        )
+        .contains("commands.setblock.success")
+    );
+    let merged = run(
+        &plan,
+        &format!(
+            r#"data merge block 40 {y} 40 {{Command:"scoreboard players set A cbo 7",TrackOutput:1b,auto:0b}}"#
+        ),
+    );
+    assert!(merged.contains("commands.data.block.modified"), "{merged}");
+    // Без сигнала импульсный блок не тикает.
+    plan.tick_once();
+    assert_eq!(plan.score("A", "cbo"), None);
+    // Соседний редстоун-блок — фронт сигнала.
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 39 {y} 40 minecraft:redstone_block")
+        )
+        .contains("commands.setblock.success")
+    );
+    plan.tick_once();
+    assert_eq!(plan.score("A", "cbo"), Some(7));
+    let success = run(&plan, &format!("data get block 40 {y} 40 SuccessCount"));
+    assert!(success.contains('1'), "{success}");
+    let output = run(&plan, &format!("data get block 40 {y} 40 LastOutput"));
+    assert!(
+        output.contains("cbo") || output.contains('7'),
+        "вывод команды должен попасть в LastOutput: {output}"
+    );
+    // Второй тик без нового фронта не повторяет импульс.
+    run(&plan, "scoreboard players set A cbo 0");
+    plan.tick_once();
+    assert_eq!(plan.score("A", "cbo"), Some(0));
+    // Сняли и снова подали сигнал — блок выполняется ещё раз.
+    let _ = run(&plan, &format!("setblock 39 {y} 40 minecraft:air"));
+    let _ = run(
+        &plan,
+        &format!(r#"data merge block 40 {y} 40 {{Command:"scoreboard players set A cbo 9"}}"#),
+    );
+    let _ = run(
+        &plan,
+        &format!("setblock 39 {y} 40 minecraft:redstone_block"),
+    );
+    plan.tick_once();
+    assert_eq!(plan.score("A", "cbo"), Some(9));
+    let output = run(&plan, &format!("data get block 40 {y} 40 LastOutput"));
+    assert!(output.contains("cbo") || output.contains('9'), "{output}");
+}
+
+#[test]
+fn repeating_command_block_runs_every_tick_when_automatic() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    assert!(run(&plan, "scoreboard objectives add cbr dummy").contains("success"));
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 50 {y} 50 minecraft:repeating_command_block[facing=north]")
+        )
+        .contains("commands.setblock.success")
+    );
+    let merged = run(
+        &plan,
+        &format!(
+            r#"data merge block 50 {y} 50 {{Command:"scoreboard players add R cbr 1",TrackOutput:0b,auto:1b}}"#
+        ),
+    );
+    assert!(merged.contains("commands.data.block.modified"), "{merged}");
+    for _ in 0..4 {
+        plan.tick_once();
+    }
+    assert_eq!(plan.score("R", "cbr"), Some(4));
+    // auto=false без сигнала: последний запланированный тик проходит и блок
+    // останавливается.
+    let _ = run(&plan, &format!(r#"data merge block 50 {y} 50 {{auto:0b}}"#));
+    plan.tick_once();
+    plan.tick_once();
+    let stopped = plan.score("R", "cbr").unwrap_or(0);
+    plan.tick_once();
+    plan.tick_once();
+    assert_eq!(plan.score("R", "cbr"), Some(stopped));
+    assert!(stopped >= 4, "{stopped}");
+}
+
+#[test]
+fn conditional_and_chain_command_blocks_follow_vanilla_rules() {
+    let plan = world!();
+    let y = plan.spawn_point()[1].floor() as i32;
+    assert!(run(&plan, "scoreboard objectives add cbc dummy").contains("success"));
+    // A в (60, y, 61) смотрит на север, B в (60, y, 60) условный — его
+    // предыдущий блок A стоит позади (южнее).
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 60 {y} 61 minecraft:command_block[facing=north,conditional=false]")
+        )
+        .contains("commands.setblock.success")
+    );
+    assert!(
+        run(
+            &plan,
+            &format!(r#"data merge block 60 {y} 61 {{Command:"nope",TrackOutput:1b,auto:0b}}"#)
+        )
+        .contains("commands.data.block.modified")
+    );
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 60 {y} 60 minecraft:command_block[facing=north,conditional=true]")
+        )
+        .contains("commands.setblock.success")
+    );
+    assert!(
+        run(
+            &plan,
+            &format!(
+                r#"data merge block 60 {y} 60 {{Command:"scoreboard players set B cbc 1",TrackOutput:0b,auto:0b}}"#
+            )
+        )
+        .contains("commands.data.block.modified")
+    );
+    // A падает (неизвестная команда) — SuccessCount 0.
+    let _ = run(
+        &plan,
+        &format!("setblock 60 {y} 62 minecraft:redstone_block"),
+    );
+    plan.tick_once();
+    let success = run(&plan, &format!("data get block 60 {y} 61 SuccessCount"));
+    assert!(success.contains('0'), "{success}");
+    // Условный B при провале A не выполняется.
+    let _ = run(
+        &plan,
+        &format!("setblock 60 {y} 59 minecraft:redstone_block"),
+    );
+    plan.tick_once();
+    assert_eq!(plan.score("B", "cbc"), None);
+    // Снимаем сигнал с B, чиним A и запускаем A первым, затем B.
+    let _ = run(&plan, &format!("setblock 60 {y} 59 minecraft:air"));
+    let _ = run(&plan, &format!("setblock 60 {y} 62 minecraft:air"));
+    let _ = run(
+        &plan,
+        &format!(r#"data merge block 60 {y} 61 {{Command:"scoreboard players set A cbc 1"}}"#),
+    );
+    let _ = run(
+        &plan,
+        &format!("setblock 60 {y} 62 minecraft:redstone_block"),
+    );
+    plan.tick_once();
+    let _ = run(
+        &plan,
+        &format!("setblock 60 {y} 59 minecraft:redstone_block"),
+    );
+    plan.tick_once();
+    assert_eq!(plan.score("B", "cbc"), Some(1));
+
+    // Цепочка от повторяющегося блока: оба цепных выполняются, но
+    // max_command_sequence_length=1 пропускает только первый.
+    assert!(
+        run(
+            &plan,
+            &format!("setblock 70 {y} 40 minecraft:repeating_command_block[facing=east]")
+        )
+        .contains("commands.setblock.success")
+    );
+    for (x, expect) in [(71, "C1"), (72, "C2")] {
+        assert!(
+            run(
+                &plan,
+                &format!("setblock {x} {y} 40 minecraft:chain_command_block[facing=east]")
+            )
+            .contains("commands.setblock.success")
+        );
+        let _ = run(
+            &plan,
+            &format!(
+                r#"data merge block {x} {y} 40 {{Command:"scoreboard players add {expect} cbc 1",TrackOutput:0b,auto:1b}}"#
+            ),
+        );
+    }
+    let _ = run(
+        &plan,
+        &format!(
+            r#"data merge block 70 {y} 40 {{Command:"scoreboard players add CH cbc 1",TrackOutput:0b,auto:1b}}"#
+        ),
+    );
+    plan.tick_once();
+    assert_eq!(plan.score("CH", "cbc"), Some(1));
+    assert_eq!(plan.score("C1", "cbc"), Some(1));
+    assert_eq!(plan.score("C2", "cbc"), Some(1));
+    assert!(run(&plan, "gamerule max_command_sequence_length 1").contains("commands.gamerule.set"));
+    plan.tick_once();
+    assert_eq!(plan.score("CH", "cbc"), Some(2));
+    assert_eq!(plan.score("C1", "cbc"), Some(2));
+    assert_eq!(plan.score("C2", "cbc"), Some(1));
+}
+
 fn uuid_ints(uuid: chunkwake_net::Uuid) -> String {
     let value = uuid.as_u128();
     let parts: Vec<i32> = (0..4)

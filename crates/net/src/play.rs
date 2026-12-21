@@ -151,6 +151,7 @@ struct Ids {
     sb_player_action: i32,
     sb_use_item_on: i32,
     sb_set_command_minecart: i32,
+    sb_set_command_block: i32,
     sb_custom_click_action: i32,
     sb_bundle_item_selected: i32,
     show_dialog: i32,
@@ -4027,6 +4028,7 @@ mod boats;
 mod books;
 mod bundles;
 mod client_info;
+mod command_blocks;
 mod command_storage;
 /// Ванильные команды: дерево, права, селекторы и обработчики.
 pub mod commands;
@@ -4785,6 +4787,7 @@ impl PlayPlan {
                 sb_player_action: sb("player_action")?,
                 sb_use_item_on: sb("use_item_on")?,
                 sb_set_command_minecart: sb("set_command_minecart")?,
+                sb_set_command_block: sb("set_command_block")?,
                 sb_custom_click_action: sb("custom_click_action")?,
                 sb_bundle_item_selected: sb("bundle_item_selected")?,
                 sb_set_creative_mode_slot: sb("set_creative_mode_slot")?,
@@ -21990,6 +21993,60 @@ impl PlayPlan {
                         self.refresh_glide(conn, me, state, sneaking, flying, &mut gliding).await?;
                         continue;
                     }
+                    if id == ids.sb_set_command_block {
+                        // `ServerboundSetCommandBlockPacket`: позиция, строка
+                        // команды, режим (`SEQUENCE`/`AUTO`/`REDSTONE`) и байт
+                        // флагов `TrackOutput|Conditional|Automatic`.
+                        let pos = play::unpack_block_pos(r.i64()?);
+                        let command = r.string(32767)?.to_owned();
+                        let mode = r.var_int()?;
+                        let flags = r.u8()?;
+                        let track = flags & 1 != 0;
+                        let conditional = flags & 2 != 0;
+                        let automatic = flags & 4 != 0;
+                        if state.vitals.dead
+                            || !command_blocks::can_use_game_master_blocks(
+                                self,
+                                uuid,
+                                login.spawn.game_mode,
+                            )
+                        {
+                            let msg = serde_json::json!({"translate": "advMode.notAllowed"});
+                            conn.send(&text::system_chat_json(
+                                ids.system_chat,
+                                &msg.to_string(),
+                                false,
+                            ))
+                            .await?;
+                            continue;
+                        }
+                        if self.apply_set_command_block(
+                            pos,
+                            &command,
+                            track,
+                            conditional,
+                            automatic,
+                            mode,
+                        ) && !command.is_empty()
+                        {
+                            let key = if self.vars.flag("command_blocks_work") {
+                                "advMode.setCommand.success"
+                            } else {
+                                "advMode.setCommand.disabled"
+                            };
+                            let msg = serde_json::json!({
+                                "translate": key,
+                                "with": [{"text": command}],
+                            });
+                            conn.send(&text::system_chat_json(
+                                ids.system_chat,
+                                &msg.to_string(),
+                                false,
+                            ))
+                            .await?;
+                        }
+                        continue;
+                    }
                     if id == ids.sb_set_command_minecart {
                         let entity = r.var_int()?;
                         let command = r.string(32767)?.trim_start_matches('/').to_owned();
@@ -23179,6 +23236,35 @@ impl PlayPlan {
                             }
                         }
                         let clicked = self.state_name(self.block(u.pos).unwrap_or(AIR)).to_owned();
+                        // `CommandBlock.useWithoutItem`: редактор открывает
+                        // gamemaster из творческого режима; предмет-блок в руке
+                        // ванила ставит раньше, чем доходит до блока.
+                        if !state.vitals.dead
+                            && command_blocks::is_command_block(&clicked)
+                            && command_blocks::can_use_game_master_blocks(
+                                self,
+                                uuid,
+                                login.spawn.game_mode,
+                            )
+                        {
+                            let slot = if u.hand == 0 {
+                                state.inv.held_slot()
+                            } else {
+                                survival::OFFHAND
+                            };
+                            let holding_block = state.inv.slots[slot]
+                                .and_then(|s| self.item_blocks.get(s.item as usize).copied().flatten())
+                                .is_some();
+                            if !holding_block
+                                && let Some(packet) = self.command_block_open_packet(u.pos)
+                            {
+                                conn.send(&packet).await?;
+                                conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence))
+                                    .await?;
+                                self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut swing);
+                                continue;
+                            }
+                        }
                         // `DecoratedPotBlock.useItemOn`/`useWithoutItem`: один слот;
                         // вставка только совместимого предмета, забрать рукой в 26.3
                         // нельзя (только воронкой/поломкой), на отказ — fail-звук.
@@ -24407,32 +24493,35 @@ impl PlayPlan {
                                 // продолжают сохранённую песню без события 1010.
                                 // `CommandBlock`/`ChainCommandBlock`/`RepeatingCommandBlock`:
                                 // блок-сущность создаётся при установке, `SuccessCount`
-                                // читает компаратор.
-                                if matches!(
-                                    name.as_str(),
-                                    "minecraft:command_block"
-                                        | "minecraft:chain_command_block"
-                                        | "minecraft:repeating_command_block"
-                                ) {
-                                    let mut nbt = Compound::new();
-                                    if let Some(extra) = hand_slot
+                                // читает компаратор; `setPlacedBy` включает вывод по
+                                // `send_command_feedback`, `auto` — по типу блока.
+                                if command_blocks::is_command_block(&name) {
+                                    let component = hand_slot
                                         .and_then(|i| state.inv.slots[i])
-                                        .map(|s| s.extra)
-                                        && let Some((bed_id, data)) =
-                                            chunkwake_protocol::components::get(extra)
+                                        .and_then(|s| {
+                                            chunkwake_protocol::components::get(s.extra)
                                                 .block_entity_data
                                                 .as_ref()
                                                 .and_then(block_entity_data_nbt)
-                                        && bed_id == "minecraft:command_block"
-                                    {
-                                        for (key, value) in data {
-                                            nbt.insert(key, value);
-                                        }
-                                    }
+                                        })
+                                        .filter(|(bed_id, _)| {
+                                            bed_id == command_blocks::ENTITY_ID
+                                        })
+                                        .map(|(_, data)| data);
+                                    let existing = self
+                                        .block_entity(target)
+                                        .filter(|be| be.id == command_blocks::ENTITY_ID)
+                                        .map(|be| be.nbt);
+                                    let nbt = command_blocks::placed_nbt(
+                                        &name,
+                                        existing,
+                                        component,
+                                        self.vars.flag("send_command_feedback"),
+                                    );
                                     self.set_block_entity(
                                         target,
                                         Some(BlockEntity {
-                                            id: "minecraft:command_block".into(),
+                                            id: command_blocks::ENTITY_ID.into(),
                                             nbt,
                                         }),
                                     );
@@ -29290,6 +29379,8 @@ impl PlayPlan {
                 self.redstone_update(&rs::around(pos));
                 self.redstone_update(&rs::around(front));
             }
+        } else if command_blocks::is_command_block(&name) {
+            self.command_block_tick(pos, state, &w);
         }
     }
 
@@ -29419,6 +29510,11 @@ impl PlayPlan {
                     continue;
                 }
                 let name = self.state_name(s);
+                // `CommandBlock.neighborChanged`: фронт сигнала и авто-повтор.
+                if command_blocks::is_command_block(name) {
+                    self.command_block_update(p, &w);
+                    continue;
+                }
                 // `PoweredRailBlock.updateState`: свой сигнал или сигнал по
                 // цепочке того же рельса до 8 звеньев.
                 if (name == "minecraft:powered_rail" || name == "minecraft:activator_rail")

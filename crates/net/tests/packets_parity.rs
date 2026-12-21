@@ -22,7 +22,6 @@ const UNHANDLED: &[&str] = &[
     "debug_subscription_request",
     "jigsaw_generate",
     "pong",
-    "set_command_block",
     "set_jigsaw_block",
     "set_structure_block",
     "set_test_block",
