@@ -785,6 +785,9 @@ impl Palette {
             return Ok(());
         }
         let path = name.strip_prefix("minecraft:").unwrap_or(name);
+        if !crate::valid_path(path) {
+            return Err(format!("tag {name}: invalid id"));
+        }
         let file = self.tag_dir.join(format!("{path}.json"));
         let text = std::fs::read_to_string(&file).map_err(|e| format!("tag {name}: {e}"))?;
         let v: Value = serde_json::from_str(&text).map_err(|e| format!("tag {name}: {e}"))?;

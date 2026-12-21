@@ -237,19 +237,26 @@ fn cache_path(data_dir: &Path) -> std::path::PathBuf {
 /// каталог `data/`.
 pub(crate) fn valid_id(id: &str) -> bool {
     let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
-    let part_ok = |part: &str, slash: bool| {
-        !part.is_empty()
-            && part
-                .split('/')
-                .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.ends_with('.'))
-            && part.chars().all(|c| {
-                c.is_ascii_lowercase()
-                    || c.is_ascii_digit()
-                    || matches!(c, '_' | '-' | '.')
-                    || (slash && c == '/')
-            })
-    };
-    part_ok(ns, false) && part_ok(path, true)
+    valid_part(ns, false) && valid_part(path, true)
+}
+
+/// Путь внутри `data/<ns>/...`: сегменты через `/` без `.`/`..`, пустых и
+/// заканчивающихся точкой (Windows их отбрасывает).
+pub(crate) fn valid_path(path: &str) -> bool {
+    valid_part(path, true)
+}
+
+fn valid_part(part: &str, slash: bool) -> bool {
+    !part.is_empty()
+        && part
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.ends_with('.'))
+        && part.chars().all(|c| {
+            c.is_ascii_lowercase()
+                || c.is_ascii_digit()
+                || matches!(c, '_' | '-' | '.')
+                || (slash && c == '/')
+        })
 }
 
 /// `data/<ns>/<folder>/<path>.<ext>` (без `:` — `minecraft`). `None` — id не
@@ -1873,6 +1880,21 @@ mod tests {
         }
         let path = data_file(root, "structure", "custom:folder/sub/file", "nbt").unwrap();
         assert!(path.starts_with(root.join("data").join("custom").join("structure")));
+        for bad in [
+            "../escape",
+            "a/../../escape",
+            "/abs",
+            "a//b",
+            "./a",
+            "a/",
+            "a\\b",
+            "A",
+        ] {
+            assert!(!valid_path(bad), "{bad:?}");
+        }
+        for good in ["leaves", "a/b-c.d", "a_b/c"] {
+            assert!(valid_path(good), "{good:?}");
+        }
     }
 
     #[test]
