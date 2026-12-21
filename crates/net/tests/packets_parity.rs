@@ -25,7 +25,6 @@ const UNHANDLED: &[&str] = &[
     "set_jigsaw_block",
     "set_structure_block",
     "set_test_block",
-    "spectator_action",
     "test_instance_block_action",
 ];
 

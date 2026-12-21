@@ -152,6 +152,7 @@ struct Ids {
     sb_use_item_on: i32,
     sb_set_command_minecart: i32,
     sb_set_command_block: i32,
+    sb_spectator_action: i32,
     sb_custom_click_action: i32,
     sb_bundle_item_selected: i32,
     show_dialog: i32,
@@ -4058,6 +4059,7 @@ mod respawn;
 mod sculk;
 mod section_order;
 mod signs;
+mod spectate;
 mod stats;
 mod world_effects;
 pub use advancements::{Advancements, load_advancements};
@@ -4788,6 +4790,7 @@ impl PlayPlan {
                 sb_use_item_on: sb("use_item_on")?,
                 sb_set_command_minecart: sb("set_command_minecart")?,
                 sb_set_command_block: sb("set_command_block")?,
+                sb_spectator_action: sb("spectator_action")?,
                 sb_custom_click_action: sb("custom_click_action")?,
                 sb_bundle_item_selected: sb("bundle_item_selected")?,
                 sb_set_creative_mode_slot: sb("set_creative_mode_slot")?,
@@ -21991,6 +21994,37 @@ impl PlayPlan {
                         self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
                         self.send_inventory(conn, &mut state.inv).await?;
                         self.refresh_glide(conn, me, state, sneaking, flying, &mut gliding).await?;
+                        continue;
+                    }
+                    if id == ids.sb_spectator_action {
+                        // `handleSpectatorAction`: `OptionalInt` (0 — пусто,
+                        // иначе id+1). Следить можно только в режиме
+                        // наблюдателя, за pickable-сущностью в своём
+                        // измерении, внутри границы мира и на расстоянии
+                        // `entity_interaction_range + 3`.
+                        let raw = r.var_int()?;
+                        if raw > 0 && login.spawn.game_mode == 3 && self.client_loaded(uuid) {
+                            let target = raw - 1;
+                            if let Some((pos, [lo, hi])) = self.spectator_entity_target(target)
+                                && let Some((feet, _, _)) = self.player_at(uuid)
+                            {
+                                let now = self.game_time.load(Ordering::Relaxed);
+                                let block = [
+                                    pos[0].floor() as i32,
+                                    pos[1].floor() as i32,
+                                    pos[2].floor() as i32,
+                                ];
+                                if self.border_at(now).contains_block(now, block)
+                                    && within_pick_range(
+                                        eye_of(feet),
+                                        [lo, hi],
+                                        self.entity_interaction_range(uuid) + 3.0,
+                                    )
+                                {
+                                    self.set_camera(uuid, target);
+                                }
+                            }
+                        }
                         continue;
                     }
                     if id == ids.sb_set_command_block {
