@@ -141,6 +141,19 @@ pub(super) fn disable(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     }
 }
 
+/// Идентификатор пака — относительный путь внутри `datapacks/`: только
+/// безопасные символы и ни одного `.`/`..`-сегмента, иначе `create` мог бы
+/// создать каталог и записать `pack.mcmeta` за пределами мира.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.split('/').all(|seg| {
+            !seg.is_empty() && seg != "." && seg != ".." && !seg.ends_with('.')
+        })
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
+}
+
 pub(super) fn create(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let mut input = call.t();
     let Some(id) = input.word() else {
@@ -150,10 +163,7 @@ pub(super) fn create(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     if description.is_empty() {
         return usage("/datapack create <id> <description>");
     }
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
-    {
+    if !valid_id(id) {
         return Outcome::Feedback(json!({"text": "Invalid data pack id"}));
     }
     let Some(dir) = datapacks_dir(ctx) else {
@@ -229,6 +239,26 @@ pub(super) fn specs() -> Vec<Spec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_rejects_path_traversal_ids() {
+        for id in [
+            "..",
+            "../escape",
+            "a/../../escape",
+            "/absolute",
+            "a//b",
+            "./pack",
+            "pack.",
+            "pack\\escape",
+            "pack:stream",
+        ] {
+            assert!(!valid_id(id), "id must be rejected: {id:?}");
+        }
+        for id in ["pack", "my_pack-1.2", "namespace/pack"] {
+            assert!(valid_id(id), "id must be accepted: {id:?}");
+        }
+    }
 
     #[test]
     fn packs_and_enabled_file_roundtrip() {
