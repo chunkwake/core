@@ -89,6 +89,21 @@ BEHAVIOR persist mode=check block=STONE
 мире сам подгружает сохранённый чанк (`WorldImpl.ensureChunk`): прогон
 `mode=check` без `getChunkAt` вернул `block=STONE`.
 
+Флаги `ChunkGenerator` и наложение базовой декорации/структур (локальный плагин
+`OverlayProbe`, не входит в репозиторий; seed 12345, хижина ведьмы):
+
+```text
+OVERLAY_PROBE overlay_ok= True mobs_on_any= True mobs_off_none= True
+OVERLAY_PROBE True
+```
+
+`overlay_ok` — `swamp_hut` даёт ведьму и кота при
+`shouldGenerateDecorations/Structures = true` и не даёт их при
+`shouldGenerateStructures = false`; `mobs_on_any` / `mobs_off_none` —
+начальные мобы появляются при `shouldGenerateMobs = true` и отсутствуют при
+`false` (7×7 forceload-чанков). Юнит-тест —
+`plugin_overlay_respects_decoration_and_structure_flags`.
+
 ## Ограничения
 
 - Сид задаётся `WorldCreator.seed()`; без него выводится стабильный FNV-1a
@@ -103,7 +118,18 @@ BEHAVIOR persist mode=check block=STONE
   (`Bridge.EVENT_CHUNK_GENERATOR`, ответ Base64 `[флаги][состояния u16 BE]
   [биомы u16 BE]`). Поддерживаются `shouldGenerateNoise/Surface/Bedrock/Caves`
   и соответствующие `generate*`, legacy `generateChunkData` с `BiomeGrid`,
-  `getDefaultBiomeProvider` и `WorldCreator.biomeProvider()`. Если генератор
+  `getDefaultBiomeProvider` и `WorldCreator.biomeProvider()`. Флаги
+  `shouldGenerateDecorations/Mobs/Structures` спрашиваются у генератора один
+  раз на чанк с тем же сидом/`Random`, что в Paper, кэшируются и едут в
+  младших битах ответа; `flags <ключ> <cx> <cz>` отдаёт их без генерации
+  чанка. При `shouldGenerateDecorations = true` базовые украшения и куски
+  структур (по базовым биомам и сиду мира) накладываются на рельеф плагина:
+  `Overworld::plugin_chunk` держит отдельную область декорации 5×5/3×3,
+  `shouldGenerateStructures = false` запрещает старты структур в чанке, а
+  структуры/их сущности и блок-сущности с `LootTable` переносятся в столбец
+  плагина (блок-сущности по умолчанию не затирают их). При
+  `shouldGenerateMobs = false` начальное заселение чанка мобами
+  (`NaturalSpawner.spawnMobsForChunkGeneration`) пропускается. Если генератор
   не ответил или упал, чанк собирает базовый генератор мира.
   `getDefaultPopulators(World)` поддерживаются: после фаз генератора
   вызываются современные `BlockPopulator.populate(WorldInfo, Random, cx, cz,
@@ -118,9 +144,8 @@ BEHAVIOR persist mode=check block=STONE
   `CookingTotalTimes`), спавнеры, командные блоки, редакторы и другие;
   они сохраняются в регионе и переживают перезапуск. Игровые данные вроде
   `LootTable`, `SpawnData` или `Items` контейнеров не заполняются.
-  Не выполняются флаги `shouldGenerateDecorations/Mobs/Structures`
-  (структуры и украшения базового генератора поверх плагинного террейна
-  не запускаются).
+  Не сделано: `LimitedRegion` с буфером (сейчас 0) и непустым
+  `getTileEntities`.
 - `World.getSeed()` возвращает сид динамического мира, но скопированный в
   каталог мира `level.dat` по-прежнему содержит сид базового мира (нужен для
   Multiverse/BlueMap). Плагины, читающие `level.dat` напрямую, увидят чужой сид.
