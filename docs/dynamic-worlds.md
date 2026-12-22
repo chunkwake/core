@@ -93,7 +93,7 @@ BEHAVIOR persist mode=check block=STONE
 `OverlayProbe`, не входит в репозиторий; seed 12345, хижина ведьмы):
 
 ```text
-OVERLAY_PROBE overlay_ok= True mobs_on_any= True mobs_off_none= True tile_ok= True buffer_ok= True
+OVERLAY_PROBE overlay_ok= True mobs_on_any= True mobs_off_none= True tile_ok= True buffer_ok= True biome_ok= True
 OVERLAY_PROBE True
 ```
 
@@ -105,10 +105,14 @@ OVERLAY_PROBE True
 популятора видит сундуки/табличку из генератора и поставленный популятором
 сундук (и не видит камень); `buffer_ok` — `getBuffer() == 16`, чтение
 блоков/высоты/блок-сущности и запись в соседние чанки 3×3, причём запись
-популятора центра видна в итоговом соседнем чанке. Юнит-тесты —
+популятора центра видна в итоговом соседнем чанке; `biome_ok` —
+`LimitedRegion.setBiome`/`getBiome` меняют клетки 4×4×4 центра и соседнего
+чанка, значения доезжают до Rust и проверяются `execute if biome` (`desert`,
+`jungle`, неизменённый `plains`). Юнит-тесты —
 `plugin_overlay_respects_decoration_and_structure_flags`,
-`BlockBootstrapTest.blockEntitiesCoverPopulatorAndVanillaBlocks` и
-`PopulatorRegionTest.bufferCoversThreeByThreeChunksAndTileEntities`.
+`BlockBootstrapTest.blockEntitiesCoverPopulatorAndVanillaBlocks`,
+`PopulatorRegionTest.bufferCoversThreeByThreeChunksAndTileEntities` и
+`PopulatorRegionTest.biomeCellsRoundTripAndInitFromProvider`.
 
 ## Ограничения
 
@@ -143,14 +147,18 @@ OVERLAY_PROBE True
   переопределённому методу). `LimitedRegion` имеет буфер 16 и покрывает 3×3
   чанка вокруг центрального: `getBuffer()`, `isInRegion`, `getBlockData`/
   `getType`/`getBlockState`, `setType`/`setBlockData`/`setBlockState`,
-  `getHighestBlockYAt`, `getBlockAt` и `getTileEntities` читают и пишут
-  соседние чанки. `ChunkGeneratorHost` держит для мира JVM-кэш базовых
-  столбцов и отметок популяторов (до 256 чанков) и перед отдачей чанка
-  запускает популяторы его самого и 8 соседей, поэтому записи популятора в
-  соседние чанки не теряются и видны при последующей генерации этих чанков.
-  Legacy `Chunk` по-прежнему проецирует центральный чанк (`getTileEntities`
-  только его). `scheduleBlockUpdate`/`scheduleFluidUpdate` и `setBiome` —
-  бездействуют (биомы берутся из `BiomeProvider`). После генератора и
+  `getHighestBlockYAt`, `getBlockAt`, `getTileEntities`, `getBiome` и
+  `setBiome` читают и пишут соседние чанки. Биомы хранятся в кэше чанка по
+  клеткам 4×4×4 (инициализируются из `BiomeProvider` или legacy
+  `BiomeGrid`), `setBiome` меняет нужную клетку (без провайдера остальные
+  клетки — `plains`), а `encode` пишет итоговую сетку в ответ генератора
+  вместе с флагами и состояниями. `ChunkGeneratorHost` держит для мира
+  JVM-кэш базовых столбцов и отметок популяторов (до 256 чанков) и перед
+  отдачей чанка запускает популяторы его самого и 8 соседей, поэтому записи
+  популятора и биомы в соседние чанки не теряются и видны при последующей
+  генерации этих чанков. Legacy `Chunk` по-прежнему проецирует центральный
+  чанк (`getTileEntities` только его). `scheduleBlockUpdate` и
+  `scheduleFluidUpdate` — бездействуют. После генератора и
   популяторов для блоков с `block_entity_type` создаются блок-сущности по
   умолчанию (`generated_block_entity`): контейнеры, таблички (`front_text`/
   `back_text`/`is_waxed`), знамёна, черепа, костры (`Items`/`CookingTimes`/
