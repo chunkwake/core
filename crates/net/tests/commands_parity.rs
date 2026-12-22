@@ -79,8 +79,8 @@ fn our_roots() -> Vec<String> {
 /// Команды, которых в ванили нет: дополнения Paper/Chunkwake.
 const EXTENSIONS: &[&str] = &["top", "tps", "mspt"];
 
-/// Команды ванили, которых у нас пока нет: этап C и позже.
-const NOT_YET: &[&str] = &["jfr"];
+/// Команды ванили, которых у нас пока нет.
+const NOT_YET: &[&str] = &[];
 
 #[test]
 fn parity_with_vanilla_tree() {
@@ -187,6 +187,8 @@ fn subcommand_literals_route_to_a_handler() {
         ("tick step stop", Some("stop")),
         ("whitelist list", Some("list")),
         ("debug start", Some("start")),
+        ("jfr start", Some("start")),
+        ("jfr stop", Some("stop")),
         ("banlist ips", Some("ips")),
         ("data get block 0 64 0", Some("block")),
         ("forceload add", Some("add")),
@@ -526,6 +528,7 @@ fn nodes_match_vanilla_shape() {
         "version",
         "save-all",
         "stop",
+        "jfr",
         "reload",
         "playsound",
         "stopsound",

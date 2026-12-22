@@ -522,6 +522,53 @@ pub(super) fn debug(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     }
 }
 
+/// `/jfr start|stop`: Java Flight Recorder во встроенной JVM.
+pub(super) fn jfr(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
+    match call.path.first().map(String::as_str) {
+        Some("start") => {
+            let result = ctx
+                .plan
+                .hooks()
+                .ok_or_else(|| "Java runtime is not available".to_owned())
+                .and_then(|hooks| hooks.jfr_start());
+            match result {
+                Ok(()) => Outcome::Feedback(translate("commands.jfr.started", Vec::new())),
+                Err(_) => Outcome::Feedback(serde_json::json!({
+                    "translate": "commands.jfr.start.failed",
+                    "color": "red",
+                })),
+            }
+        }
+        Some("stop") => {
+            let result = ctx
+                .plan
+                .hooks()
+                .ok_or_else(|| "Java runtime is not available".to_owned())
+                .and_then(|hooks| hooks.jfr_stop());
+            match result {
+                Ok(path) => Outcome::Feedback(serde_json::json!({
+                    "translate": "commands.jfr.stopped",
+                    "with": [{
+                        "text": path,
+                        "underlined": true,
+                        "click_event": {"action": "copy_to_clipboard", "value": path},
+                        "hover_event": {
+                            "action": "show_text",
+                            "value": {"translate": "chat.copy.click"}
+                        }
+                    }]
+                })),
+                Err(message) => Outcome::Feedback(serde_json::json!({
+                    "translate": "commands.jfr.dump.failed",
+                    "with": [message],
+                    "color": "red",
+                })),
+            }
+        }
+        _ => usage("/jfr start|stop"),
+    }
+}
+
 /// Узлы дерева служебных команд.
 pub(super) fn specs() -> Vec<super::dispatch::Spec> {
     use super::dispatch::Spec;
@@ -653,6 +700,14 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
             vec![
                 Spec::literal_leaf("start", ADMINS, debug),
                 Spec::literal_leaf("stop", ADMINS, debug),
+            ],
+        ),
+        Spec::group(
+            "jfr",
+            OWNERS,
+            vec![
+                Spec::literal_leaf("start", OWNERS, jfr),
+                Spec::literal_leaf("stop", OWNERS, jfr),
             ],
         ),
     ]

@@ -70,8 +70,10 @@ enum Slot {
     ArgDataDirLen = 35,
     FlagTickEvents = 36,
     FlagListeners2 = 37,
+    UpJfrStart = 38,
+    UpJfrStop = 39,
 }
-const SLOTS: usize = 38;
+const SLOTS: usize = 40;
 
 /// Буфер ответа на событие (смерть с полным инвентарём укладывается с запасом).
 const EVENT_REPLY_CAP: usize = 64 << 10;
@@ -473,6 +475,39 @@ impl PluginHooks for Bridge {
         {
             let _ = self.tx.send(Call::Tick(duration_ms));
         }
+    }
+
+    fn jfr_start(&self) -> Result<(), String> {
+        if get(self.table, Slot::UpJfrStart) == 0 {
+            return Err("Java runtime is not available".into());
+        }
+        let start = unsafe { up::<extern "C" fn() -> i32>(self.table, Slot::UpJfrStart) };
+        if start() != 0 {
+            Ok(())
+        } else {
+            Err("Java Flight Recorder is unavailable".into())
+        }
+    }
+
+    fn jfr_stop(&self) -> Result<String, String> {
+        if get(self.table, Slot::UpJfrStop) == 0 {
+            return Err("Java runtime is not available".into());
+        }
+        let stop = unsafe { up::<extern "C" fn(*mut u8, i32) -> i32>(self.table, Slot::UpJfrStop) };
+        let mut buf = vec![0u8; 4096];
+        let n = stop(buf.as_mut_ptr(), buf.len() as i32);
+        if n < 0 {
+            return Err(match n {
+                -1 => "Not currently profiling".to_owned(),
+                _ => "Failed to dump JFR recording".to_owned(),
+            });
+        }
+        let n = n as usize;
+        if n > buf.len() {
+            return Err("Failed to dump JFR recording".to_owned());
+        }
+        buf.truncate(n);
+        String::from_utf8(buf).map_err(|_| "Failed to dump JFR recording".to_owned())
     }
 }
 

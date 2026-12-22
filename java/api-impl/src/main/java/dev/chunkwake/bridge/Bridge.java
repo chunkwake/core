@@ -67,7 +67,9 @@ public final class Bridge {
     static final int ARG_DATA_DIR_LEN = 35;
     static final int FLAG_TICK_EVENTS = 36;
     static final int FLAG_LISTENERS2 = 37;
-    static final int SLOTS = 38;
+    static final int UP_JFR_START = 38;
+    static final int UP_JFR_STOP = 39;
+    static final int SLOTS = 40;
 
     /** События с ответом ({@code chunkwake_net::live::Event}). */
     static final int EVENT_DAMAGE = 1, EVENT_DEATH = 2, EVENT_DROP = 3, EVENT_PICKUP = 4, EVENT_GAME_MODE = 5,
@@ -177,6 +179,8 @@ public final class Bridge {
                 JAVA_INT, JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
         up(linker, UP_PACKET, "packet", FunctionDescriptor.of(JAVA_INT,
                 JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
+        up(linker, UP_JFR_START, "jfrStart", FunctionDescriptor.of(JAVA_INT));
+        up(linker, UP_JFR_STOP, "jfrStop", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
     }
 
     private static MethodHandle down(Linker linker, int slot, FunctionDescriptor fd) {
@@ -328,6 +332,38 @@ public final class Bridge {
         } catch (Throwable broken) {
             Logger.getLogger("Chunkwake").log(Level.WARNING, "clientbound packet bridge failed", broken);
             return 0;
+        }
+    }
+
+    /** `/jfr start`: 1 — запись пошла, 0 — JFR недоступен или уже запущен. */
+    static int jfrStart() {
+        try {
+            return JfrRecorder.start() ? 1 : 0;
+        } catch (Throwable t) {
+            Logger.getLogger("Chunkwake").log(Level.WARNING, "JFR start failed", t);
+            return 0;
+        }
+    }
+
+    /**
+     * `/jfr stop`: длина пути к файлу в {@code out}, -1 — запись не идёт,
+     * -2 — ошибка остановки или слишком маленький буфер.
+     */
+    static int jfrStop(MemorySegment out, int cap) {
+        try {
+            String path = JfrRecorder.stop();
+            if (path == null) {
+                return -1;
+            }
+            byte[] bytes = path.getBytes(StandardCharsets.UTF_8);
+            if (bytes.length > cap) {
+                return -2;
+            }
+            out.reinterpret(cap).copyFrom(MemorySegment.ofArray(bytes));
+            return bytes.length;
+        } catch (Throwable t) {
+            Logger.getLogger("Chunkwake").log(Level.WARNING, "JFR stop failed", t);
+            return -2;
         }
     }
 

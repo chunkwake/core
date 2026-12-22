@@ -81,6 +81,16 @@ pub trait PluginHooks: Send + Sync {
     fn packet(&self, _uuid: Uuid, _name: &str, data: &[u8]) -> Option<Vec<u8>> {
         Some(data.to_vec())
     }
+
+    /// `/jfr start`: запуск записи Java Flight Recorder во встроенной JVM.
+    fn jfr_start(&self) -> Result<(), String> {
+        Err("Java runtime is not available".into())
+    }
+
+    /// `/jfr stop`: остановка записи, путь к файлу для показа игроку.
+    fn jfr_stop(&self) -> Result<String, String> {
+        Err("Java runtime is not available".into())
+    }
 }
 #[derive(Debug, Clone, Copy)]
 struct Ids {
