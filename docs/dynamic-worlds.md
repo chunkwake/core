@@ -98,8 +98,16 @@ BEHAVIOR persist mode=check block=STONE
   coordinate scale. `WorldCreator.type()` поддерживает `FLAT`,
   `LARGE_BIOMES`, `AMPLIFIED` и `SINGLE_BIOME_SURFACE`;
   `generatorSettings` задаёт JSON слоёв flat-мира или `noise_settings`.
-- Кастомный `ChunkGenerator` не применяется: генератор строится из
-  `noise_settings`/`generatorSettings` базового уровня.
+- Кастомный `ChunkGenerator` (`WorldCreator.generator()`) применяется:
+  Rust синхронно зовёт Java-генератор из потока генерации чанка
+  (`Bridge.EVENT_CHUNK_GENERATOR`, ответ Base64 `[флаги][состояния u16 BE]
+  [биомы u16 BE]`). Поддерживаются `shouldGenerateNoise/Surface/Bedrock/Caves`
+  и соответствующие `generate*`, legacy `generateChunkData` с `BiomeGrid`,
+  `getDefaultBiomeProvider` и `WorldCreator.biomeProvider()`. Если генератор
+  не ответил или упал, чанк собирает базовый генератор мира. Не выполняются
+  `BlockPopulator` и флаги `shouldGenerateDecorations/Mobs/Structures`
+  (структуры и украшения базового генератора поверх плагинного террейна не
+  запускаются); блоки-сущности из сгенерированных блоков не создаются.
 - `World.getSeed()` возвращает сид динамического мира, но скопированный в
   каталог мира `level.dat` по-прежнему содержит сид базового мира (нужен для
   Multiverse/BlueMap). Плагины, читающие `level.dat` напрямую, увидят чужой сид.
