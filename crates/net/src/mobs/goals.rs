@@ -1519,6 +1519,10 @@ fn target_continue(tg: &mut TargetState, must_see: bool, m: &mut Mob, c: &mut Ct
     if m.species == Species::Ghast && (p.pos[1] - m.pos[1]).abs() > 4.0 {
         return false;
     }
+    if matches!(m.species, Species::Guardian | Species::ElderGuardian) && dist2(m.pos, p.pos) <= 9.0
+    {
+        return false;
+    }
     if must_see {
         if c.sees(m, &p) {
             tg.unseen = 0;
@@ -1911,6 +1915,11 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                     .filter(|p| {
                         !matches!(m.species, Species::Slime | Species::Ghast)
                             || (p.pos[1] - m.pos[1]).abs() <= 4.0
+                    })
+                    // `GuardianAttackSelector`: не ближе трёх блоков.
+                    .filter(|p| {
+                        !matches!(m.species, Species::Guardian | Species::ElderGuardian)
+                            || dist2(p.pos, m.pos) > 9.0
                     })
                     // `NEAREST_TARGETABLE_PLAYER_NOT_WEARING_GOLD`: пиглин не
                     // трогает игрока в золотой броне, детёныш — никого.
@@ -6008,13 +6017,15 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             );
         }
         // Летучая мышь и пчела: движение отдельной строкой.
-        // `Guardian`: `RandomSwimGoal` и преследование цели; луч ведёт
-        // `guardian_ai_step` (`GuardianAttackGoal`).
+        // `Guardian.registerGoals`: RandomStrollGoal(1.0, 80) на 1,
+        // GuardianAttackGoal(4) ведёт `guardian_ai_step`, взгляд на игрока
+        // (8) и RandomLookAround(9); цель — `NearestAttackableTargetGoal`
+        // по GuardianAttackSelector (без HurtByTargetGoal).
         Species::Guardian | Species::ElderGuardian => {
             return (
                 Selector::new(vec![
                     (
-                        4,
+                        1,
                         Goal::Stroll {
                             speed: 1.0,
                             interval: 80,
@@ -6023,10 +6034,10 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                             to: [0.0; 3],
                         },
                     ),
-                    look(6, 8.0),
-                    around(7),
+                    look(8, 8.0),
+                    around(9),
                 ]),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(vec![nearest(2, false)]),
             );
         }
         // `Silverfish.registerGoals`: Float, MeleeAttackGoal(4),
@@ -7504,6 +7515,10 @@ mod tests {
         );
         assert_eq!(pri(Species::Ghast), [(5, "stroll")]);
         assert_eq!(
+            pri(Species::Guardian),
+            [(1, "stroll"), (8, "look"), (9, "around")]
+        );
+        assert_eq!(
             pri(Species::Silverfish),
             [(1, "float"), (4, "melee"), (5, "merge")]
         );
@@ -8899,6 +8914,75 @@ mod tests {
             };
             assert_eq!(can_use(&mut g, &mut m, &mut c), !tamed);
         }
+    }
+
+    #[test]
+    fn guardian_targets_only_prey_outside_three_blocks() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell::AIR_CELL;
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut rnd = || 0.0;
+        let prey = [
+            Prey {
+                uuid: 1,
+                pos: [2.5, 64.0, 0.5],
+                swimming: false,
+                gold: false,
+                sprinting: false,
+                kind: PreyKind::Player,
+            },
+            Prey {
+                uuid: 2,
+                pos: [5.5, 64.0, 0.5],
+                swimming: false,
+                gold: false,
+                sprinting: false,
+                kind: PreyKind::Other,
+            },
+        ];
+        let mut s = Senses {
+            nautilus_targets: &[],
+            players: &[],
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut m = Mob::new(Species::Guardian, [0.5, 64.0, 0.5], 1);
+        let mut g = Goal::NearestPlayer {
+            interval: 0,
+            day_neutral: false,
+            found: None,
+            tg: TargetState::default(),
+        };
+        assert!(can_use(&mut g, &mut m, &mut c));
+        assert!(matches!(g, Goal::NearestPlayer { found: Some(2), .. }));
+        let mut tg = TargetState::default();
+        m.target = Some(1);
+        assert!(!target_continue(&mut tg, false, &mut m, &mut c));
+        m.target = Some(2);
+        assert!(target_continue(&mut tg, false, &mut m, &mut c));
+        // В цели стража только NearestAttackableTargetGoal(2), без HurtBy.
+        let (_, targets) = for_species(Species::Guardian);
+        assert_eq!(targets.goals.len(), 1);
+        assert!(matches!(targets.goals[0].goal, Goal::NearestPlayer { .. }));
     }
 
     #[test]

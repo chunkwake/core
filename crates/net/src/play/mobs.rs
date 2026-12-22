@@ -3475,6 +3475,20 @@ impl PlayPlan {
             } else {
                 Vec::new()
             };
+            // `Guardian.GuardianAttackSelector`: игроки, спруты (включая
+            // светящихся) и аксолотли; цель ближе 3 блоков не берётся.
+            let guardian_prey: Vec<mb::Prey> = if mobs.values().any(|e| {
+                e.mob.alive() && matches!(e.mob.species, Species::Guardian | Species::ElderGuardian)
+            }) {
+                let mut list = prey.clone();
+                list.extend(targets(
+                    |s| matches!(s, Species::Squid | Species::GlowSquid | Species::Axolotl),
+                    false,
+                ));
+                list
+            } else {
+                Vec::new()
+            };
             // `Zoglin` атакует почти всех живых, `PiglinBrute` — игроков и
             // големов. Игроки уже в `prey`, добавлены до захвата `mobs`.
             let zoglin_prey: Vec<mb::Prey> = if has_zoglin {
@@ -4370,6 +4384,11 @@ impl PlayPlan {
                                     &hostile_prey[..]
                                 } else if species == Species::Piglin {
                                     &piglin_prey[..]
+                                } else if matches!(
+                                    species,
+                                    Species::Guardian | Species::ElderGuardian
+                                ) {
+                                    &guardian_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
