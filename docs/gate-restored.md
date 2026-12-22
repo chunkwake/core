@@ -67,11 +67,12 @@ mob species — 25.11.2026 22:35, 100/100. Время плавает от сет
 ## Свежий прогон (22.12.2026)
 
 Повторный прогон `scripts/gate_restored.ps1` на debug-бинаре после правок
-`PlayerProfile`/SkinsRestorer и затем после `ChunkGenerator`/связи NMS `Blocks`
-(13:03:36 — 100 плагинов за 47125 ms, 0 паник):
+`PlayerProfile`/SkinsRestorer, затем после `ChunkGenerator`/связи NMS `Blocks`
+и после `BlockPopulator`/целей враждебных мобов (13:23:57 — 100 плагинов
+за 45388 ms, 0 паник):
 
 ```text
-SUMMARY: 2026-12-22 13:03:36  INFO plugins: enabled 100 plugin(s) in 47125 ms
+SUMMARY: 2026-12-22 13:23:57  INFO plugins: enabled 100 plugin(s) in 45388 ms
 FAILED: (пусто)
 LOADERR: (пусто)
 SKIPPED: (пусто)
