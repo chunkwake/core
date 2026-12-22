@@ -1492,6 +1492,46 @@ impl Generator {
         cell(qx, qy, qz)
     }
 
+    /// Все биомы, которые [`Self::zoomed_biome`] может вернуть для блоков
+    /// чанка: кандидаты лежат в его клетках и в одном ряду клеток вокруг.
+    pub fn zoomed_biomes(&self, cx: i32, cz: i32, own: &[u32], memo: &mut BiomeMemo) -> Vec<u32> {
+        let mut found: Vec<u32> = Vec::new();
+        let layers = (self.height >> 2) as usize;
+        let mut last = None;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let slot = &mut memo.near[((dz + 1) * 3 + dx + 1) as usize];
+                let biomes = if (dx, dz) == (0, 0) {
+                    own
+                } else {
+                    if slot.is_none() {
+                        *slot = self.cached_biomes(cx + dx, cz + dz);
+                    }
+                    slot.as_deref().unwrap_or(&[])
+                };
+                let edge = |d: i32| match d {
+                    -1 => 3..4,
+                    0 => 0..4,
+                    _ => 0..1usize,
+                };
+                for qy in 0..layers {
+                    for qz in edge(dz) {
+                        for qx in edge(dx) {
+                            let id = biomes.get(qy * 16 + qz * 4 + qx).copied().unwrap_or(0);
+                            if last != Some(id) {
+                                last = Some(id);
+                                if !found.contains(&id) {
+                                    found.push(id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// Биом квартовой клетки по климату; `None` — климата нет.
     pub fn biome_at(&self, qx: i32, qy: i32, qz: i32) -> Option<u32> {
         if self.biomes.is_empty() {

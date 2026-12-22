@@ -489,6 +489,104 @@ pub trait Chunk {
     /// Верхняя непустая клетка столбца (`WORLD_SURFACE_WG`), индекс от низа.
     fn surface(&self, x: usize, z: usize) -> usize;
     fn kind(&self, state: u32) -> Kind;
+    /// Слой `y` целиком из воздуха; `false` — нет или неизвестно.
+    fn empty_layer(&self, _y: usize) -> bool {
+        false
+    }
+    /// Все биомы, которые [`Self::biome`] может вернуть в этом чанке; `None` —
+    /// неизвестно. По ним правила урезаются один раз на чанк.
+    fn biomes(&self) -> Option<Vec<u32>> {
+        None
+    }
+}
+
+/// Объём плотности жилы в порядке `Volume`: `y` идёт подряд, как и обход
+/// столбца. Вне полосы `[from, from + height)` плотность равна `outside`.
+struct VeinVolume {
+    from: usize,
+    height: usize,
+    outside: f32,
+    values: Vec<f32>,
+}
+
+impl VeinVolume {
+    #[inline]
+    fn get(&self, x: usize, y: usize, z: usize) -> f32 {
+        let y = y.wrapping_sub(self.from);
+        if y < self.height {
+            self.values[(z * 16 + x) * self.height + y]
+        } else {
+            self.outside
+        }
+    }
+}
+
+impl Cond {
+    /// Ответ условия, одинаковый для всех клеток чанка с биомами `biomes`.
+    fn fixed(&self, biomes: &[u32]) -> Option<bool> {
+        match self {
+            Cond::Biome(ids) => {
+                let hits = biomes.iter().filter(|b| ids.contains(b)).count();
+                if hits == 0 {
+                    Some(false)
+                } else {
+                    (hits == biomes.len()).then_some(true)
+                }
+            }
+            Cond::Not(inner) => inner.fixed(biomes).map(|v| !v),
+            _ => None,
+        }
+    }
+}
+
+impl Rule {
+    /// Правило без веток, которые в чанке с биомами `biomes` не сработают ни в
+    /// одной клетке; `None` — не сработает ничего.
+    ///
+    /// Условия и правила — чистые функции клетки, поэтому выбросить ветку или
+    /// спросить дешёвое вложенное условие раньше биома можно без следа.
+    fn prune(&self, biomes: &[u32]) -> Option<Rule> {
+        match self {
+            Rule::Sequence(list) => {
+                let mut kept = Vec::with_capacity(list.len());
+                for rule in list.iter().filter_map(|r| r.prune(biomes)) {
+                    let last = matches!(rule, Rule::Block(_));
+                    kept.push(rule);
+                    // Безусловный блок: до следующих правил дело не дойдёт.
+                    if last {
+                        break;
+                    }
+                }
+                if kept.len() < 2 {
+                    kept.pop()
+                } else {
+                    Some(Rule::Sequence(kept))
+                }
+            }
+            Rule::Condition(cond, then) => {
+                let fixed = cond.fixed(biomes);
+                if fixed == Some(false) {
+                    return None;
+                }
+                let then = then.prune(biomes)?;
+                if fixed == Some(true) {
+                    return Some(then);
+                }
+                Some(match then {
+                    // Биом клетки — самое дорогое условие: пусть его
+                    // спрашивают после глубины, воды и высоты.
+                    Rule::Condition(inner, then)
+                        if matches!(**cond, Cond::Biome(_))
+                            && !matches!(*inner, Cond::Biome(_)) =>
+                    {
+                        Rule::Condition(inner, Box::new(Rule::Condition(cond.clone(), then)))
+                    }
+                    then => Rule::Condition(cond.clone(), Box::new(then)),
+                })
+            }
+            rule => Some(rule.clone()),
+        }
+    }
 }
 
 /// Что стадии нужно от генератора помимо чанка.
@@ -575,6 +673,9 @@ impl<'a> Stage<'a> {
                 if pending == 0 {
                     break;
                 }
+                if chunk.empty_layer(y) {
+                    continue;
+                }
                 for (column, h) in out.iter_mut().enumerate() {
                     if *h == 0 && chunk.kind(chunk.get(column % 16, y, column / 16)) != Kind::Air {
                         *h = y + 1;
@@ -589,9 +690,15 @@ impl<'a> Stage<'a> {
         // индексу шума (`f32::NAN` — ещё не считан): раньше это был `Vec` с
         // линейным поиском на **каждый блок** столбца.
         let mut noise_cache = NoiseCache::new(self.noises.len());
+        let rule = match chunk.biomes() {
+            Some(biomes) => self.rule.prune(&biomes),
+            None => Some(self.rule.clone()),
+        };
+        let Some(rule) = rule else { return };
         for z in 0..16usize {
             for x in 0..16usize {
                 self.column(
+                    &rule,
                     chunk,
                     x,
                     z,
@@ -605,17 +712,15 @@ impl<'a> Stage<'a> {
         }
     }
 
-    /// Плотности жил по всем клеткам чанка; индекс — `y * 256 + z * 16 + x`.
+    /// Плотности жил по всем клеткам чанка.
     /// `None` — плотность без интерполяции и кэшей (`gap`): по точке она
     /// равна объёму, а нужна в редких клетках, поэтому считается там же.
-    fn vein_volumes(&self, cx: i32, cz: i32) -> Vec<Option<Vec<f32>>> {
+    fn vein_volumes(&self, cx: i32, cz: i32) -> Vec<Option<VeinVolume>> {
         if self.densities.is_empty() {
             return Vec::new();
         }
         let prof = crate::prof();
         let t = std::time::Instant::now();
-        let volume =
-            crate::volume::Volume::blocks([16, self.height, 16], [cx * 16, self.min_y, cz * 16]);
         let mut ctx = crate::density::Ctx::default();
         let out = self
             .densities
@@ -637,28 +742,21 @@ impl<'a> Stage<'a> {
                     ),
                     None => (0, self.height, 0.0),
                 };
-                let mut out = vec![fill; volume.len()];
-                if y0 >= y1 {
-                    return Some(out);
+                let height = (y1 - y0).max(0) as usize;
+                let mut values = vec![0f32; height * 256];
+                if height > 0 {
+                    let band = crate::volume::Volume::blocks(
+                        [16, height as i32, 16],
+                        [cx * 16, self.min_y + y0, cz * 16],
+                    );
+                    d.volume(&mut ctx, &mut values, &band);
                 }
-                // Порядок `Volume` — `y + (x + z*16)*height`; считаем полосу
-                // высотой `y1 - y0` и раскладываем сразу в порядок клеток
-                // чанка, чтобы дальше читать напрямую.
-                let band_volume = crate::volume::Volume::blocks(
-                    [16, y1 - y0, 16],
-                    [cx * 16, self.min_y + y0, cz * 16],
-                );
-                let mut buf = vec![0f32; band_volume.len()];
-                d.volume(&mut ctx, &mut buf, &band_volume);
-                for y in y0..y1 {
-                    for z in 0..16usize {
-                        for x in 0..16usize {
-                            out[y as usize * 256 + z * 16 + x] =
-                                buf[band_volume.index(x as i32, y - y0, z as i32)];
-                        }
-                    }
-                }
-                Some(out)
+                Some(VeinVolume {
+                    from: y0 as usize,
+                    height,
+                    outside: fill,
+                    values,
+                })
             })
             .collect::<Vec<_>>();
         if prof {
@@ -698,8 +796,7 @@ impl<'a> Stage<'a> {
         };
         c.min_surface_level = self.preliminary_at(x, z) + c.surface_depth - 8;
         // Жилы здесь считаются по точке: объёма чанка у этой стадии нет.
-        let veins = vec![None; self.densities.len()];
-        let at = y * 256 + z * 16 + x;
+        let veins: Vec<_> = self.densities.iter().map(|_| None).collect();
         let mut noise_cache = NoiseCache::new(self.noises.len());
         self.eval(
             chunk,
@@ -712,7 +809,6 @@ impl<'a> Stage<'a> {
             by,
             bz,
             &veins,
-            at,
             &mut noise_cache,
         )
     }
@@ -720,16 +816,17 @@ impl<'a> Stage<'a> {
     #[allow(clippy::too_many_arguments)]
     fn column<C: Chunk>(
         &self,
+        rule: &Rule,
         chunk: &mut C,
         x: usize,
         z: usize,
         bx: i32,
         bz: i32,
-        veins: &[Option<Vec<f32>>],
+        veins: &[Option<VeinVolume>],
         heights: &[usize],
         noise_cache: &mut NoiseCache,
     ) {
-        let t_col = std::time::Instant::now();
+        let prof = crate::prof().then(std::time::Instant::now);
         noise_cache.clear();
         let mut c = Context::default();
         c.surface_depth = self.surface_depth(bx, bz);
@@ -740,8 +837,7 @@ impl<'a> Stage<'a> {
         c.water_height = i32::MIN;
 
         let mut y = heights[z * 16 + x] as i32;
-        let t_rules = std::time::Instant::now();
-        let setup = t_col.elapsed().as_secs_f64() * 1000.0;
+        let setup = prof.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         let mut evals = 0u32;
         let mut stone_above = 0;
         // `nextCeilingStoneY`: `stoneDepthBelow` пересчитывается на каждом
@@ -779,11 +875,10 @@ impl<'a> Stage<'a> {
             c.stone_below = y - ceiling + 1;
             let by = self.min_y + y;
             evals += 1;
-            let at = y as usize * 256 + z * 16 + x;
             if let Some(state) = self.eval(
                 chunk,
                 &mut c,
-                self.rule,
+                rule,
                 x,
                 y as usize,
                 z,
@@ -791,20 +886,21 @@ impl<'a> Stage<'a> {
                 by,
                 bz,
                 veins,
-                at,
                 noise_cache,
             ) {
                 chunk.set(x, y as usize, z, state);
             }
             y -= 1;
         }
-        SURF.with(|s| {
-            let mut v = s.get();
-            v.0 += setup;
-            v.1 += t_rules.elapsed().as_secs_f64() * 1000.0;
-            v.2 += evals as f64;
-            s.set(v);
-        });
+        if let Some(t) = prof {
+            SURF.with(|s| {
+                let mut v = s.get();
+                v.0 += setup;
+                v.1 += t.elapsed().as_secs_f64() * 1000.0 - setup;
+                v.2 += evals as f64;
+                s.set(v);
+            });
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -819,16 +915,14 @@ impl<'a> Stage<'a> {
         bx: i32,
         by: i32,
         bz: i32,
-        veins: &[Option<Vec<f32>>],
-        at: usize,
+        veins: &[Option<VeinVolume>],
         noise_cache: &mut NoiseCache,
     ) -> Option<u32> {
         match rule {
             Rule::Block(state) => Some(*state),
             Rule::Sequence(list) => {
                 for r in list {
-                    if let Some(s) =
-                        self.eval(chunk, c, r, x, y, z, bx, by, bz, veins, at, noise_cache)
+                    if let Some(s) = self.eval(chunk, c, r, x, y, z, bx, by, bz, veins, noise_cache)
                     {
                         return Some(s);
                     }
@@ -837,12 +931,12 @@ impl<'a> Stage<'a> {
             }
             Rule::Condition(cond, then) => {
                 if self.test(chunk, c, cond, x, y, z, bx, by, bz, noise_cache) {
-                    self.eval(chunk, c, then, x, y, z, bx, by, bz, veins, at, noise_cache)
+                    self.eval(chunk, c, then, x, y, z, bx, by, bz, veins, noise_cache)
                 } else {
                     None
                 }
             }
-            Rule::OreVein(vein) => self.vein(vein, veins, at, bx, by, bz),
+            Rule::OreVein(vein) => self.vein(vein, veins, [x, y, z], bx, by, bz),
             Rule::Bandlands(bands) => {
                 let bands = self.bands.get(*bands)?;
                 // Смещение полос шумом `clay_bands_offset`, как `getBand`.
@@ -874,14 +968,14 @@ impl<'a> Stage<'a> {
     fn vein(
         &self,
         vein: &Vein,
-        veins: &[Option<Vec<f32>>],
-        at: usize,
+        veins: &[Option<VeinVolume>],
+        [x, y, z]: [usize; 3],
         bx: i32,
         by: i32,
         bz: i32,
     ) -> Option<u32> {
         let sample = |i: usize| match veins.get(i) {
-            Some(Some(v)) => v[at],
+            Some(Some(v)) => v.get(x, y, z),
             Some(None) => self.densities[i].value(&mut crate::density::Ctx::default(), bx, by, bz),
             None => 0.0,
         };
@@ -1191,6 +1285,80 @@ mod tests {
         };
         stage.build(&mut chunk, 0, 0);
         assert_eq!(chunk.get(3, 10, 3), 9);
+    }
+
+    /// Урезанное правило отвечает как полное, какой бы набор биомов ни был.
+    #[test]
+    fn pruned_rule_matches_full() {
+        let depth = |offset| Cond::StoneDepth {
+            offset,
+            add_surface_depth: false,
+            secondary_depth_range: 0,
+            ceiling: false,
+        };
+        let when = |c: Cond, r: Rule| Rule::Condition(Box::new(c), Box::new(r));
+        let biome = |ids: &[u32]| Cond::Biome(ids.to_vec());
+        let rule = Rule::Sequence(vec![
+            when(biome(&[1]), when(depth(0), Rule::Block(10))),
+            when(
+                Cond::Not(Box::new(biome(&[2, 3]))),
+                Rule::Sequence(vec![
+                    when(depth(1), Rule::Block(11)),
+                    when(biome(&[4]), Rule::Block(12)),
+                ]),
+            ),
+            when(depth(2), when(biome(&[3]), Rule::Block(13))),
+            when(biome(&[1, 2, 3]), Rule::Block(14)),
+        ]);
+        struct One(u32);
+        impl Chunk for One {
+            fn get(&self, _: usize, _: usize, _: usize) -> u32 {
+                STONE
+            }
+            fn set(&mut self, _: usize, _: usize, _: usize, state: u32) -> u32 {
+                state
+            }
+            fn biome(&self, _: usize, _: usize, _: usize) -> u32 {
+                self.0
+            }
+            fn surface(&self, _: usize, _: usize) -> usize {
+                0
+            }
+            fn kind(&self, _: u32) -> Kind {
+                Kind::Solid
+            }
+        }
+        let random = crate::random::Xoroshiro::from_seed(1).fork_positional();
+        let stage = Stage {
+            rule: &rule,
+            min_y: 0,
+            height: 16,
+            noises: &[],
+            bands: &[],
+            densities: &[],
+            randoms: &[],
+            preliminary: &[],
+            random: &random,
+            clay_offset: None,
+        };
+        let eval = |rule: &Rule, biome: u32, stone_above: i32| {
+            let mut c = Context {
+                stone_above,
+                ..Context::default()
+            };
+            let mut noise = NoiseCache::new(0);
+            stage.eval(&One(biome), &mut c, rule, 0, 0, 0, 0, 0, 0, &[], &mut noise)
+        };
+        for set in 1u32..32 {
+            let biomes: Vec<u32> = (0..5).filter(|b| set >> b & 1 != 0).collect();
+            let pruned = rule.prune(&biomes);
+            for &b in &biomes {
+                for depth in 1..5 {
+                    let got = pruned.as_ref().and_then(|r| eval(r, b, depth));
+                    assert_eq!(got, eval(&rule, b, depth), "{biomes:?} {b} {depth}");
+                }
+            }
+        }
     }
 
     #[test]

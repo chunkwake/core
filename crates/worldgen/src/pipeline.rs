@@ -1386,6 +1386,18 @@ impl surface::Chunk for View<'_> {
             .find(|&y| self.get(x, y, z) != self.air)
             .unwrap_or(0)
     }
+    fn empty_layer(&self, y: usize) -> bool {
+        self.states
+            .get(y * 256..y * 256 + 256)
+            .is_some_and(|layer| layer.iter().fold(0, |diff, &s| diff | (s ^ self.air)) == 0)
+    }
+    fn biomes(&self) -> Option<Vec<u32>> {
+        let memo = &mut self.memo.borrow_mut();
+        Some(
+            self.noise
+                .zoomed_biomes(self.cx, self.cz, self.biomes, memo),
+        )
+    }
     fn kind(&self, state: u32) -> Kind {
         // Сравнение по двум полям дешевле `contains` по срезу на каждый блок.
         if state == self.air {
