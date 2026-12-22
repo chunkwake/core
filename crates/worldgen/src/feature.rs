@@ -532,14 +532,16 @@ impl Palette {
                 Arc::make_mut(&mut p.liquid)[s as usize] = true;
             }
         }
-        // `reports/light.csv`: шестой столбец — маска прочных граней.
+        // `reports/light.csv`: шестой столбец — маска прочных граней,
+        // седьмой — `isSolid`; для `sturdy` нужна именно маска сторон.
         let light = std::fs::read_to_string(data_dir.join("reports/light.csv")).unwrap_or_default();
         for (id, line) in light.lines().enumerate().take(n) {
             Arc::make_mut(&mut p.sturdy)[id] = line
-                .rsplit(',')
-                .next()
-                .and_then(|m| m.trim().parse().ok())
-                .unwrap_or(0);
+                .split(',')
+                .nth(5)
+                .and_then(|m| m.trim().parse::<u8>().ok())
+                .unwrap_or(0)
+                & 63;
         }
         // `reports/shapes.csv`: коробки коллизии через `|` после трёх чисел.
         // `getBlockSupportShape` совпадает с коллизией, кроме листвы (пусто).
@@ -3862,6 +3864,37 @@ mod tests {
         let out = sort_features([a.as_slice(), b.as_slice()].into_iter());
         assert_eq!(out[0], vec!["a", "b", "c"]);
         assert_eq!(out[1], vec!["x"]);
+    }
+
+    /// `light.csv`: маска прочных граней — шестой столбец, а не седьмой
+    /// (`isSolid`). Полный блок должен держать все шесть сторон, а стена —
+    /// соединяться с ним, как в `WallBlock.sideUpdate`.
+    #[test]
+    fn wall_connects_to_sturdy_full_block() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let pal = Palette::new(&data, &blocks.states(), &state);
+        let planks = pal.defaults["minecraft:dark_oak_planks"];
+        for face in 0..6 {
+            assert!(pal.sturdy(planks, face), "грань {face}");
+        }
+        let wall = pal.defaults["minecraft:cobblestone_wall"];
+        let air = pal.defaults["minecraft:air"];
+        let updates = crate::feature::mineshaft::wall_updates(&pal, &[[0, 64, 0]], |x, y, z| {
+            Some(match (x, y, z) {
+                (0, 64, 0) => wall,
+                (1, 64, 0) => planks,
+                _ => air,
+            })
+        });
+        assert_eq!(updates.len(), 1, "{updates:?}");
+        let updated = updates[0].1;
+        assert_eq!(pal.prop(updated, "east"), Some("low"));
+        assert_eq!(pal.prop(updated, "west"), Some("none"));
+        assert_eq!(pal.prop(updated, "up"), Some("true"));
     }
 
     /// Декорация не должна молча откатываться: каждая фича биомов
