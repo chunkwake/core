@@ -71,7 +71,7 @@ final class PlayerTexturesImpl implements PlayerTextures {
         skinModel = SkinModel.CLASSIC;
         cape = null;
         timestamp = 0;
-        signed = property.isSigned();
+        signed = ProfileSignatures.hasValidSignature(property);
 
         JsonObject data = decode(property.getValue());
         if (data == null) {

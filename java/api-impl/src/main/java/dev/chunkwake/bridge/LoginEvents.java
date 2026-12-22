@@ -97,7 +97,9 @@ final class LoginEvents {
             return "k " + GSON.serialize(e.kickMessage());
         }
         if (e.getPlayerProfile() instanceof ProfileImpl p) {
-            PROFILES.put(h.id(), p.clone());
+            ProfileImpl copy = p.clone();
+            PROFILES.put(h.id(), copy);
+            server.rememberProfile(copy);
         }
         return "";
     }

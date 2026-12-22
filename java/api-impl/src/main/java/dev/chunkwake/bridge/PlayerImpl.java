@@ -1237,6 +1237,7 @@ public final class PlayerImpl {
         ProfileImpl copy = new ProfileImpl(id, name);
         copy.setProperties(p.getProperties());
         profile = copy;
+        server.rememberProfile(copy);
     }
 
     /** Как {@code CraftPlayer.getAddress}: без соединения — loopback:0. */

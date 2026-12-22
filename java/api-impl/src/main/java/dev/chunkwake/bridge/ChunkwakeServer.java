@@ -705,6 +705,62 @@ final class ChunkwakeServer {
     /** Имена входов: нужны `getOfflinePlayer`/`OfflinePlayer.getName`. */
     private final Map<UUID, String> knownNames = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<UUID, Long> seen = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Заполненный кэш профилей (`completeFromCache`/`update`), как в Paper. */
+    private final Map<UUID, ProfileImpl> profileById = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, ProfileImpl> profileByName = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Запомнить профиль с именем и UUID для `completeFromCache`. */
+    void rememberProfile(ProfileImpl profile) {
+        if (profile == null || profile.getId() == null || profile.getName() == null
+                || profile.getName().isBlank()) {
+            return;
+        }
+        ProfileImpl copy = profile.clone();
+        profileById.put(copy.getId(), copy);
+        profileByName.put(copy.getName().toLowerCase(java.util.Locale.ROOT), copy);
+    }
+
+    ProfileImpl cachedProfileById(UUID id) {
+        if (id == null) {
+            return null;
+        }
+        PlayerImpl onlinePlayer = online.get(id);
+        if (onlinePlayer != null) {
+            com.destroystokyo.paper.profile.PlayerProfile p = onlinePlayer.getPlayerProfile();
+            if (p instanceof ProfileImpl impl) {
+                return impl;
+            }
+        }
+        ProfileImpl cached = profileById.get(id);
+        if (cached != null) {
+            return cached.clone();
+        }
+        String name = knownNames.get(id);
+        return name == null ? null : new ProfileImpl(id, name);
+    }
+
+    ProfileImpl cachedProfileByName(String name) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        Player onlinePlayer = getPlayerExact(name);
+        if (onlinePlayer != null) {
+            com.destroystokyo.paper.profile.PlayerProfile p = onlinePlayer.getPlayerProfile();
+            if (p instanceof ProfileImpl impl) {
+                return impl;
+            }
+        }
+        ProfileImpl cached = profileByName.get(name.toLowerCase(java.util.Locale.ROOT));
+        if (cached != null) {
+            return cached.clone();
+        }
+        for (Map.Entry<UUID, String> e : knownNames.entrySet()) {
+            if (e.getValue().equalsIgnoreCase(name)) {
+                return new ProfileImpl(e.getKey(), e.getValue());
+            }
+        }
+        return null;
+    }
 
     void join(UUID id, String name) {
         PlayerImpl pending = logins.remove(id);
@@ -713,6 +769,7 @@ final class ChunkwakeServer {
         knownNames.put(id, name);
         seen.put(id, System.currentTimeMillis());
         online.put(id, p);
+        rememberProfile(p.profile);
         Component msg = Component.translatable("multiplayer.player.joined", NamedTextColor.YELLOW,
                 Component.text(name));
         PlayerJoinEvent e = new PlayerJoinEvent(p.api, msg);

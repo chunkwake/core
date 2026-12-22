@@ -132,8 +132,9 @@ class ProfileTexturesTest {
         assertEquals(SkinModel.SLIM, textures.getSkinModel());
         assertEquals(cape, textures.getCape());
         assertEquals(12345L, textures.getTimestamp());
-        assertTrue(textures.isSigned());
-        // Чтение не переписывает исходное (подписанное) свойство.
+        // Подпись проверяется ключами Mojang, а не только наличием.
+        assertFalse(textures.isSigned());
+        // Чтение не переписывает исходное свойство.
         assertEquals(value, texturesProperty(profile).getValue());
         assertEquals("signature", texturesProperty(profile).getSignature());
 
@@ -186,7 +187,7 @@ class ProfileTexturesTest {
         assertEquals(SkinModel.SLIM, target.getTextures().getSkinModel());
         assertEquals(cape, target.getTextures().getCape());
         assertEquals(sourceProperty, texturesProperty(target));
-        assertTrue(target.getTextures().isSigned());
+        assertFalse(target.getTextures().isSigned());
 
         // Другой профиль не должен унаследовать чужую подпись/идентичность,
         // но значения скина и плаща копируются.
@@ -201,6 +202,48 @@ class ProfileTexturesTest {
         target.setTextures(null);
         assertTrue(target.getTextures().isEmpty());
         assertFalse(target.hasProperty("textures"));
+    }
+
+    @Test
+    void verifiesMojangSignatureAndDetectsTampering() {
+        ProfileImpl profile = new ProfileImpl(ProfileFixtures.ID, ProfileFixtures.NAME);
+        profile.setProperty(new ProfileProperty(
+                "textures", ProfileFixtures.TEXTURES_VALUE, ProfileFixtures.TEXTURES_SIGNATURE));
+        PlayerTextures textures = profile.getTextures();
+        assertTrue(textures.isSigned());
+        assertNotNull(textures.getSkin());
+        assertTrue(textures.getSkin().toExternalForm().startsWith(
+                "http://textures.minecraft.net/texture/"));
+        assertEquals(1797914595560L, textures.getTimestamp());
+
+        String json = new String(Base64.getDecoder().decode(ProfileFixtures.TEXTURES_VALUE),
+                StandardCharsets.UTF_8).replace("Notch", "Notct");
+        String tampered = Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8));
+        profile.setProperty(new ProfileProperty(
+                "textures", tampered, ProfileFixtures.TEXTURES_SIGNATURE));
+        assertNotNull(profile.getTextures().getSkin());
+        assertFalse(profile.getTextures().isSigned());
+
+        profile.setProperty(new ProfileProperty(
+                "textures", ProfileFixtures.TEXTURES_VALUE, "not-base64!!"));
+        assertFalse(profile.getTextures().isSigned());
+    }
+
+    @Test
+    void copiesValidSignedPropertyOnlyForSameIdentity() {
+        ProfileImpl source = new ProfileImpl(ProfileFixtures.ID, ProfileFixtures.NAME);
+        source.setProperty(new ProfileProperty(
+                "textures", ProfileFixtures.TEXTURES_VALUE, ProfileFixtures.TEXTURES_SIGNATURE));
+        ProfileImpl target = new ProfileImpl(ProfileFixtures.ID, ProfileFixtures.NAME);
+        target.setTextures(source.getTextures());
+        assertEquals(ProfileFixtures.TEXTURES_SIGNATURE,
+                texturesProperty(target).getSignature());
+        assertTrue(target.getTextures().isSigned());
+
+        ProfileImpl other = new ProfileImpl(new UUID(3, 4), "Alex");
+        other.setTextures(source.getTextures());
+        assertNull(texturesProperty(other).getSignature());
+        assertFalse(other.getTextures().isSigned());
     }
 
     @Test

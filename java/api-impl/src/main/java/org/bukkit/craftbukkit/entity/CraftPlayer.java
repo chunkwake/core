@@ -36,6 +36,14 @@ public class CraftPlayer extends CraftLivingEntity {
         return this.entity != null ? this.entity : this.fallback;
     }
 
+    /**
+     * Как {@code CraftPlayer.refreshPlayer}: переслать клиентам обновлённый
+     * профиль. Метод проверяют плагины (SkinsRestorer) через рефлексию, чтобы
+     * выбрать современный Paper-путь смены скина через {@link #setPlayerProfile}.
+     */
+    public void refreshPlayer() {
+    }
+
     /** CraftBukkit-методы каналов, которые ищет Simple Voice Chat. */
     public void addChannel(String channel) {
         PlayerCalls.call(getHandle(), "addChannel", new Class<?>[]{ String.class },
