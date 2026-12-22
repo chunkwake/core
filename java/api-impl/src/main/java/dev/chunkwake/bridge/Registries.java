@@ -418,20 +418,31 @@ public final class Registries implements RegistryAccess {
     static final class KeyedRegistry<T extends Keyed> implements Registry<T> {
         private final Function<NamespacedKey, T> factory;
         private final java.util.function.Supplier<Stream<NamespacedKey>> keys;
+        private final Function<NamespacedKey, NamespacedKey> canonical;
         private final Map<NamespacedKey, T> cache = new ConcurrentHashMap<>();
 
         KeyedRegistry(Function<NamespacedKey, T> factory, java.util.function.Supplier<Stream<NamespacedKey>> keys) {
+            this(factory, keys, Function.identity());
+        }
+
+        KeyedRegistry(Function<NamespacedKey, T> factory, java.util.function.Supplier<Stream<NamespacedKey>> keys,
+                Function<NamespacedKey, NamespacedKey> canonical) {
             this.factory = factory;
             this.keys = keys;
+            this.canonical = canonical;
         }
 
         @Override
         public T get(NamespacedKey key) {
-            T v = cache.get(key);
+            NamespacedKey lookup = key == null ? null : this.canonical.apply(key);
+            if (lookup == null) {
+                return null;
+            }
+            T v = cache.get(lookup);
             if (v == null) {
-                v = factory.apply(key);
+                v = factory.apply(lookup);
                 if (v != null) {
-                    T prev = cache.putIfAbsent(key, v);
+                    T prev = cache.putIfAbsent(lookup, v);
                     v = prev != null ? prev : v;
                 }
             }

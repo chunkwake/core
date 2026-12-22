@@ -76,7 +76,29 @@ final class RegistryValues {
         return new Registries.KeyedRegistry<>(k -> {
             Integer ordinal = index.get().get(k);
             return ordinal == null ? null : factory.make(k, ordinal);
-        }, () -> index.get().keySet().stream());
+        }, () -> index.get().keySet().stream(), k -> canonicalKey(path, k));
+    }
+
+    /** Легаси-имена шаблонов знамён (Bukkit до 1.20.5) → современные ключи. */
+    private static final Map<String, String> BANNER_PATTERN_ALIASES = Map.ofEntries(
+            Map.entry("stripe_small", "small_stripes"),
+            Map.entry("circle_middle", "circle"),
+            Map.entry("rhombus_middle", "rhombus"),
+            Map.entry("half_horizontal_mirror", "half_horizontal_bottom"),
+            Map.entry("half_vertical_mirror", "half_vertical_right"),
+            Map.entry("brick", "bricks"),
+            Map.entry("diagonal_left_mirror", "diagonal_up_right"),
+            Map.entry("diagonal_right_mirror", "diagonal_up_left"));
+
+    private static NamespacedKey canonicalKey(String registryPath, NamespacedKey key) {
+        if ("banner_pattern".equals(registryPath)
+                && NamespacedKey.MINECRAFT.equals(key.getNamespace())) {
+            String mapped = BANNER_PATTERN_ALIASES.get(key.getKey());
+            if (mapped != null) {
+                return NamespacedKey.minecraft(mapped);
+            }
+        }
+        return key;
     }
 
     /** Компоненты без значения (кодек {@code Unit}): {@code DataComponentTypes.unvalued}. */
