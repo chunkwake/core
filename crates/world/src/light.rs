@@ -16,6 +16,7 @@ pub enum LightLayer {
 }
 
 impl LightLayer {
+    #[inline]
     pub fn get(&self, i: usize) -> u8 {
         match self {
             LightLayer::Uniform(v) => *v,
@@ -24,18 +25,21 @@ impl LightLayer {
     }
 
     pub fn set(&mut self, i: usize, v: u8) {
+        if matches!(*self, LightLayer::Uniform(u) if u == v) {
+            return;
+        }
+        put_nibble(self.nibbles(), i, v);
+    }
+
+    /// Нибблы на запись: однородный слой разворачивается, общий — копируется.
+    fn nibbles(&mut self) -> &mut [u8; 2048] {
         if let LightLayer::Uniform(u) = *self {
-            if u == v {
-                return;
-            }
             *self = LightLayer::Full(Arc::new([u | u << 4; 2048]));
         }
         let LightLayer::Full(a) = self else {
             unreachable!()
         };
-        let a = Arc::make_mut(a);
-        let shift = (i & 1) * 4;
-        a[i >> 1] = (a[i >> 1] & !(15 << shift)) | v << shift;
+        Arc::make_mut(a)
     }
 
     /// Массив как в `DataLayer::getData` (2048 байт, младший ниббл — чётный индекс).
@@ -109,35 +113,64 @@ impl LightLayer {
     }
 }
 
+#[inline(always)]
+fn put_nibble(a: &mut [u8; 2048], i: usize, v: u8) {
+    let shift = (i & 1) * 4;
+    a[i >> 1] = (a[i >> 1] & !(15 << shift)) | v << shift;
+}
+
 /// Свойства света состояний блоков: излучение, затухание и
 /// «небесный свет 15 проходит вниз без ослабления» (`propagatesSkylightDown`).
 pub struct LightTable {
     /// Биты 0–3 — излучение, 4–7 — затухание.
     props: Vec<u8>,
     sky_down: Vec<bool>,
+    /// Для волны роста, одним чтением: биты 0–3 — потеря на входе в клетку
+    /// (затухание, но не меньше 1), бит 7 — небо проходит вниз без потерь.
+    entry: Vec<u8>,
 }
+
+/// Бит [`LightTable::entry`]: `propagatesSkylightDown`.
+const ENTRY_SKY_DOWN: u8 = 0x80;
 
 impl LightTable {
     /// Строки по id состояния: `(излучение, затухание, небо_вниз)`.
     pub fn new(rows: impl IntoIterator<Item = (u8, u8, bool)>) -> Self {
-        let (props, sky_down) = rows
+        let (props, sky_down): (Vec<u8>, Vec<bool>) = rows
             .into_iter()
             .map(|(e, d, s)| (e.min(15) | d.min(15) << 4, s))
             .unzip();
-        Self { props, sky_down }
+        let entry = props
+            .iter()
+            .zip(&sky_down)
+            .map(|(p, &s)| (p >> 4).max(1) | if s { ENTRY_SKY_DOWN } else { 0 })
+            .collect();
+        Self {
+            props,
+            sky_down,
+            entry,
+        }
     }
 
     /// Неизвестное состояние — непрозрачный блок без света.
+    #[inline]
     pub fn emission(&self, state: u32) -> u8 {
         self.props.get(state as usize).map_or(0, |p| p & 15)
     }
 
+    #[inline]
     pub fn dampening(&self, state: u32) -> u8 {
         self.props.get(state as usize).map_or(15, |p| p >> 4)
     }
 
+    #[inline]
     pub fn sky_down(&self, state: u32) -> bool {
         self.sky_down.get(state as usize).copied().unwrap_or(false)
+    }
+
+    #[inline]
+    fn entry(&self, state: u32) -> u8 {
+        self.entry.get(state as usize).copied().unwrap_or(15)
     }
 
     /// Излучение, затухание и проход неба вниз совпали — поле света от замены не меняется.
@@ -162,6 +195,7 @@ pub trait LightAccess {
 }
 
 impl ChunkColumn {
+    #[inline]
     pub fn light(&self, kind: Kind) -> &[LightLayer] {
         match kind {
             Kind::Sky => &self.sky_light,
@@ -178,6 +212,7 @@ impl ChunkColumn {
 }
 
 const DOWN: usize = 0;
+const UP: usize = 1;
 const DIRS: [[i32; 3]; 6] = [
     [0, -1, 0],
     [0, 1, 0],
@@ -187,6 +222,7 @@ const DIRS: [[i32; 3]; 6] = [
     [1, 0, 0],
 ];
 
+#[inline(always)]
 fn index(p: [i32; 3]) -> usize {
     ((((p[1] & 15) << 8) | ((p[2] & 15) << 4) | (p[0] & 15)) as usize) & 4095
 }
@@ -246,21 +282,6 @@ impl<'a, A: LightAccess> Engine<'a, A> {
         {
             section.set(index(p), v);
         }
-    }
-
-    /// Состояние и свет клетки внутри мира. Вне высоты и без столбца — `None`.
-    fn cell(&mut self, kind: Kind, p: [i32; 3]) -> Option<(u32, u8)> {
-        if p[1] < 0 || p[1] >= self.height {
-            return None;
-        }
-        let c = self.access.column(p[0] >> 4, p[2] >> 4)?;
-        let si = (p[1] >> 4) as usize;
-        let i = index(p);
-        // Высота движка и число секций столбца могут разойтись: у измерения
-        // своя высота. Тогда клетки просто нет, а не паника.
-        let section = c.sections.get(si)?;
-        let light = c.light(kind).get(si)?;
-        Some((section.get(i), light.get(i)))
     }
 
     /// Запись ниббла, который уже отличается от текущего. Столбец создаётся только здесь.
@@ -371,44 +392,125 @@ impl<'a, A: LightAccess> Engine<'a, A> {
         self.increase(kind);
     }
 
+    /// Шесть соседей клетки `q` в порядке [`DIRS`]: `f(сторона, столбец, секция,
+    /// индекс, уровень)`. Вне высоты и без столбца — `None`, `f` не зовётся.
+    ///
+    /// Столбец самой клетки ищется один раз: у трёх четвертей клеток все
+    /// соседи лежат в нём же.
+    #[inline(always)]
+    fn around<T: Copy>(
+        &mut self,
+        kind: Kind,
+        q: [i32; 3],
+        mut f: impl FnMut(usize, &ChunkColumn, usize, usize, u8) -> Option<T>,
+    ) -> [Option<T>; 6] {
+        let height = self.height;
+        let home = (q[0] >> 4, q[2] >> 4);
+        let mut look = |c: &ChunkColumn, dir: usize, n: [i32; 3]| {
+            let (si, i) = ((n[1] >> 4) as usize, index(n));
+            // Высота движка и число секций столбца могут разойтись: у измерения
+            // своя высота. Тогда клетки просто нет, а не паника.
+            let level = c.light(kind).get(si)?.get(i);
+            if si >= c.sections.len() {
+                return None;
+            }
+            f(dir, c, si, i, level)
+        };
+        let mut out = [None; 6];
+        let mut far = 0u8;
+        let column = self.access.column(home.0, home.1);
+        for (dir, d) in DIRS.iter().enumerate() {
+            let n = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
+            if n[1] < 0 || n[1] >= height {
+                continue;
+            }
+            if (n[0] >> 4, n[2] >> 4) != home {
+                far |= 1 << dir;
+            } else if let Some(c) = column {
+                out[dir] = look(c, dir, n);
+            }
+        }
+        while far != 0 {
+            let dir = far.trailing_zeros() as usize;
+            far &= far - 1;
+            let d = DIRS[dir];
+            let n = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
+            if let Some(c) = self.access.column(n[0] >> 4, n[2] >> 4) {
+                out[dir] = look(c, dir, n);
+            }
+        }
+        out
+    }
+
+    /// Запись уровней соседей клетки `q`: `None` — сосед не меняется.
+    #[inline(always)]
+    fn put_around(&mut self, kind: Kind, q: [i32; 3], levels: [Option<u8>; 6]) {
+        let section = |p: [i32; 3]| (p[0] >> 4, p[1] >> 4, p[2] >> 4);
+        let home = section(q);
+        let mut near = [(0usize, 0u8); 6];
+        let mut count = 0;
+        for (d, level) in DIRS.iter().zip(levels) {
+            let Some(v) = level else { continue };
+            let n = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
+            if section(n) == home {
+                near[count] = (index(n), v);
+                count += 1;
+            } else {
+                self.put_known(kind, n, v);
+            }
+        }
+        // Соседи из секции самой клетки — одной записью: столбец и право на
+        // запись в общий слой (атомарная проверка `Arc`) берутся один раз.
+        if count > 0
+            && let Some(c) = self.access.column_mut(home.0, home.2)
+            && let Some(layer) = c.light_mut(kind).get_mut(home.1 as usize)
+        {
+            let nibbles = layer.nibbles();
+            for &(i, v) in &near[..count] {
+                put_nibble(nibbles, i, v);
+            }
+        }
+    }
+
     /// Снятие света, который шёл от уже снятых клеток; остальной — в очередь роста.
     fn decrease(&mut self, kind: Kind) {
+        let table = self.table;
         while let Some((q, lvl)) = self.dec.pop_front() {
-            for (dir, d) in DIRS.iter().enumerate() {
-                let n = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
-                if n[1] < 0 || n[1] >= self.height {
-                    if n[1] >= self.height && kind == Kind::Sky {
-                        self.inc.push_back(n);
-                    }
-                    continue;
-                }
-                let Some((state, nl)) = self.cell(kind, n) else {
-                    continue;
-                };
+            // Небо над миром не гаснет: оно вернётся волной роста сверху.
+            let above = q[1] + 1 >= self.height && kind == Kind::Sky;
+            // Прежний уровень соседа и новый, если он гаснет.
+            let seen = self.around(kind, q, |dir, c, si, i, nl| {
                 if nl == 0 {
-                    continue;
+                    return None;
                 }
                 let sky_column = kind == Kind::Sky && dir == DOWN && lvl == 15 && nl == 15;
-                if nl < lvl || sky_column {
-                    // Сначала ноль: остальной BFS должен увидеть пустую клетку до излучения.
-                    // Уровень `nl` уже прочитан `cell` — второй поиск столбца не нужен.
-                    self.put_known(kind, n, 0);
-                    self.dec.push_back((n, nl));
-                    if kind == Kind::Block {
-                        let e = self.table.emission(state);
-                        if e > 0 {
-                            self.put_known(kind, n, e);
+                let left = (nl < lvl || sky_column).then(|| match kind {
+                    Kind::Sky => 0,
+                    // Погашенный источник светит дальше сам.
+                    Kind::Block => table.emission(c.sections[si].get(i)),
+                });
+                Some((nl, left))
+            });
+            self.put_around(kind, q, seen.map(|s| s.and_then(|(_, left)| left)));
+            for (dir, (d, seen)) in DIRS.iter().zip(seen).enumerate() {
+                let n = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
+                match seen {
+                    Some((nl, Some(left))) => {
+                        self.dec.push_back((n, nl));
+                        if left > 0 {
                             self.inc.push_back(n);
                         }
                     }
-                } else {
-                    self.inc.push_back(n);
+                    Some((_, None)) => self.inc.push_back(n),
+                    None if above && dir == UP => self.inc.push_back(n),
+                    None => {}
                 }
             }
         }
     }
 
     fn increase(&mut self, kind: Kind) {
+        let table = self.table;
         while let Some(q) = self.inc.pop_front() {
             let Some(lvl) = self.get(kind, q) else {
                 continue;
@@ -416,24 +518,27 @@ impl<'a, A: LightAccess> Engine<'a, A> {
             if lvl <= 1 {
                 continue;
             }
-            for (dir, d) in DIRS.iter().enumerate() {
-                let n = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
-                let Some((state, nl)) = self.cell(kind, n) else {
-                    continue;
-                };
-                let new = if kind == Kind::Sky
-                    && dir == DOWN
-                    && lvl == 15
-                    && self.table.sky_down(state)
-                {
+            let raised = self.around(kind, q, |dir, c, si, i, nl| {
+                let sky_column = kind == Kind::Sky && dir == DOWN && lvl == 15;
+                // Больше этого сосед не получит ни при каком блоке: чаще всего
+                // он уже светлее, и блок можно не читать.
+                if nl >= if sky_column { 15 } else { lvl - 1 } {
+                    return None;
+                }
+                let entry = table.entry(c.sections[si].get(i));
+                let new = if sky_column && entry & ENTRY_SKY_DOWN != 0 {
                     15
                 } else {
-                    lvl.saturating_sub(self.table.dampening(state).max(1))
+                    lvl.saturating_sub(entry & 15)
                 };
-                if new > nl {
-                    self.put_known(kind, n, new);
-                    self.inc.push_back(n);
-                }
+                (new > nl).then_some(new)
+            });
+            if raised == [None; 6] {
+                continue;
+            }
+            self.put_around(kind, q, raised);
+            for (d, _) in DIRS.iter().zip(raised).filter(|(_, r)| r.is_some()) {
+                self.inc.push_back([q[0] + d[0], q[1] + d[1], q[2] + d[2]]);
             }
         }
     }
@@ -885,6 +990,168 @@ mod tests {
         }
     }
 
+    /// Прежний BFS: каждый сосед ищется отдельно. Эталон для быстрого пути.
+    struct Naive<'a> {
+        world: &'a mut World,
+        table: &'a LightTable,
+        height: i32,
+        inc: VecDeque<[i32; 3]>,
+        dec: VecDeque<([i32; 3], u8)>,
+    }
+
+    impl Naive<'_> {
+        fn cell(&self, kind: Kind, p: [i32; 3]) -> Option<(u32, u8)> {
+            if p[1] < 0 || p[1] >= self.height {
+                return None;
+            }
+            let c = self.world.0.get(&(p[0] >> 4, p[2] >> 4))?;
+            let (si, i) = ((p[1] >> 4) as usize, index(p));
+            Some((c.sections[si].get(i), c.light(kind)[si].get(i)))
+        }
+
+        fn put(&mut self, kind: Kind, p: [i32; 3], v: u8) {
+            let c = self.world.0.get_mut(&(p[0] >> 4, p[2] >> 4)).unwrap();
+            c.light_mut(kind)[(p[1] >> 4) as usize].set(index(p), v);
+        }
+
+        fn relight(&mut self, kind: Kind, p: [i32; 3]) {
+            let (state, cur) = self.cell(kind, p).unwrap();
+            if cur > 0 {
+                self.put(kind, p, 0);
+                self.dec.push_back((p, cur));
+            }
+            while let Some((q, lvl)) = self.dec.pop_front() {
+                for (dir, d) in DIRS.iter().enumerate() {
+                    let n = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
+                    if n[1] >= self.height && kind == Kind::Sky {
+                        self.inc.push_back(n);
+                    }
+                    let Some((state, nl)) = self.cell(kind, n) else {
+                        continue;
+                    };
+                    if nl == 0 {
+                        continue;
+                    }
+                    let sky_column = kind == Kind::Sky && dir == DOWN && lvl == 15 && nl == 15;
+                    if nl < lvl || sky_column {
+                        self.put(kind, n, 0);
+                        self.dec.push_back((n, nl));
+                        let e = self.table.emission(state);
+                        if kind == Kind::Block && e > 0 {
+                            self.put(kind, n, e);
+                            self.inc.push_back(n);
+                        }
+                    } else {
+                        self.inc.push_back(n);
+                    }
+                }
+            }
+            let e = self.table.emission(state);
+            if kind == Kind::Block && e > 0 {
+                self.put(kind, p, e);
+                self.inc.push_back(p);
+            }
+            for d in DIRS {
+                self.inc.push_back([p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+            }
+            while let Some(q) = self.inc.pop_front() {
+                let lvl = if q[1] >= self.height {
+                    if kind == Kind::Sky { 15 } else { 0 }
+                } else {
+                    self.cell(kind, q).map_or(0, |c| c.1)
+                };
+                if lvl <= 1 {
+                    continue;
+                }
+                for (dir, d) in DIRS.iter().enumerate() {
+                    let n = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
+                    let Some((state, nl)) = self.cell(kind, n) else {
+                        continue;
+                    };
+                    let down = kind == Kind::Sky && dir == DOWN && lvl == 15;
+                    let new = if down && self.table.sky_down(state) {
+                        15
+                    } else {
+                        lvl.saturating_sub(self.table.dampening(state).max(1))
+                    };
+                    if new > nl {
+                        self.put(kind, n, new);
+                        self.inc.push_back(n);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Случайные правки блоков в пещеристом мире 2×2 чанка: быстрый BFS даёт
+    /// тот же свет, что прежний, в каждой клетке и после каждой пачки правок.
+    #[test]
+    fn engine_matches_naive_bfs() {
+        // Воздух, камень, факел, лист (1), вода (1, небо не проходит), лава.
+        let t = LightTable::new([
+            (0, 0, true),
+            (0, 15, false),
+            (14, 0, true),
+            (0, 1, true),
+            (0, 1, false),
+            (15, 1, false),
+        ]);
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut roll = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) % n
+        };
+        let mut columns = HashMap::new();
+        for pos in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
+            let mut c = ChunkColumn::flat(&[(1, 40)], 4, 0, 3, 0, true);
+            for _ in 0..2500 {
+                let p = [roll(16) as usize, roll(48) as usize, roll(16) as usize];
+                c.set_block(p[0], p[1], p[2], [0, 0, 0, 0, 1, 2, 3, 4][roll(8) as usize]);
+            }
+            columns.insert(pos, c);
+        }
+        let origins: HashSet<(i32, i32)> = columns.keys().copied().collect();
+        spread_wave(&mut columns, &origins, &t);
+        let mut fast = World(columns.clone());
+        let mut slow = World(columns);
+        for step in 0..600 {
+            // Каждая четвёртая правка — у самой границы чанков или у потолка.
+            let near = step % 4 == 0;
+            let x = roll(if near { 4 } else { 32 }) as i32 - if near { 2 } else { 16 };
+            let z = roll(32) as i32 - 16;
+            let y = if step % 9 == 0 { 63 } else { roll(64) as i32 };
+            let state = [0, 0, 1, 1, 2, 3, 4, 5][roll(8) as usize];
+            for world in [&mut fast, &mut slow] {
+                let c = world.0.get_mut(&(x >> 4, z >> 4)).unwrap();
+                c.set_block((x & 15) as usize, y as usize, (z & 15) as usize, state);
+            }
+            Engine::new(&mut fast, &t, 64).block_changed([x, y, z]);
+            let mut naive = Naive {
+                world: &mut slow,
+                table: &t,
+                height: 64,
+                inc: VecDeque::new(),
+                dec: VecDeque::new(),
+            };
+            naive.relight(Kind::Sky, [x, y, z]);
+            naive.relight(Kind::Block, [x, y, z]);
+            for (pos, want) in &slow.0 {
+                let got = &fast.0[pos];
+                for kind in [Kind::Sky, Kind::Block] {
+                    for (si, want) in want.light(kind).iter().enumerate() {
+                        assert_eq!(
+                            got.light(kind)[si].bytes(),
+                            want.bytes(),
+                            "правка {step} {kind:?} чанк {pos:?} секция {si}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Два чанка с пещерой через общую границу и факелом у самой границы.
     /// Факел в чанке 0, его свет должен уйти в чанк 1.
     fn seam_setup(t: &LightTable) -> HashMap<(i32, i32), ChunkColumn> {
@@ -1032,7 +1299,10 @@ mod tests {
         // Клетка выше столбца: секции 8 нет, должен быть `None`, а не паника.
         assert!(e.state([8, 130, 8]).is_none());
         assert_eq!(e.get(Kind::Block, [8, 130, 8]), None);
-        assert!(e.cell(Kind::Block, [8, 130, 8]).is_none());
+        // Сосед над верхней секцией столбца не виден, боковой — виден.
+        let seen = e.around(Kind::Block, [8, 127, 8], |_, _, _, _, level| Some(level));
+        assert_eq!(seen[UP], None);
+        assert_eq!(seen[DOWN], Some(0));
         // А внутри столбца всё работает как обычно.
         assert!(e.state([8, 40, 8]).is_some());
     }

@@ -161,6 +161,7 @@ enum Indices {
 }
 
 impl Indices {
+    #[inline]
     fn get(&self, i: usize) -> usize {
         match self {
             Indices::Nibble(a) => ((a[i / 2] >> (4 * (i % 2))) & 0xf) as usize,
@@ -510,6 +511,7 @@ impl Section {
         }
     }
 
+    #[inline]
     pub fn get(&self, i: usize) -> u32 {
         match &self.storage {
             Storage::Single(b) => *b,
