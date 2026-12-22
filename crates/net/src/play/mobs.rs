@@ -3018,6 +3018,7 @@ impl PlayPlan {
                 .map(|(uuid, l)| (uuid.as_u128(), l.health, l.effects.clone()))
                 .collect()
         };
+        let team_board = self.team_board();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let mob_uuids: FastMap<i32, u128> =
@@ -3086,9 +3087,10 @@ impl PlayPlan {
                 mut has_snow_golem,
                 mut has_iron_golem,
                 mut has_wolf,
+                mut has_shulker,
             ) = (
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             );
             for (&id, e) in mobs.iter() {
                 any_vehicle |= e.vehicle.is_some();
@@ -3130,6 +3132,7 @@ impl PlayPlan {
                     Species::SnowGolem => has_snow_golem = true,
                     Species::IronGolem => has_iron_golem = true,
                     Species::Wolf => has_wolf = true,
+                    Species::Shulker => has_shulker = true,
                     Species::Sheep if e.mob.alive() && e.mob.color == 11 => {
                         blue_sheep.push((e.mob.uuid, e.mob.pos));
                     }
@@ -3472,6 +3475,30 @@ impl PlayPlan {
                         sprinting: false,
                     })
                     .collect()
+            } else {
+                Vec::new()
+            };
+            // `ShulkerDefenseAttackGoal`: чужие `Enemy` (враждебные мобы),
+            // но не гасты (`Mob.canAttack` запрещает бить гастов).
+            let shulker_prey: Vec<mb::Prey> = if has_shulker {
+                let mut list = prey.clone();
+                list.extend(
+                    mobs.values()
+                        .filter(|e| {
+                            e.mob.alive()
+                                && e.mob.species.is_monster()
+                                && e.mob.species != Species::Ghast
+                        })
+                        .map(|e| mb::Prey {
+                            kind: crate::mobs::PreyKind::Enemy,
+                            uuid: e.mob.uuid,
+                            pos: e.mob.pos,
+                            swimming: false,
+                            gold: false,
+                            sprinting: false,
+                        }),
+                );
+                list
             } else {
                 Vec::new()
             };
@@ -4327,6 +4354,15 @@ impl PlayPlan {
                                         .add_effect(crate::survival::Effect::plain(regen, 0, 200));
                                 }
                             }
+                            let team_member = if species == Species::Shulker {
+                                uuid::Uuid::from_u128(e.mob.uuid).to_string()
+                            } else {
+                                String::new()
+                            };
+                            let team = (species == Species::Shulker).then_some(mb::TeamView {
+                                board: &team_board,
+                                member: &team_member,
+                            });
                             let mut senses = mb::Senses {
                                 players: &watchers,
                                 rand: &mut rand,
@@ -4389,6 +4425,8 @@ impl PlayPlan {
                                     Species::Guardian | Species::ElderGuardian
                                 ) {
                                     &guardian_prey[..]
+                                } else if species == Species::Shulker {
+                                    &shulker_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
@@ -4431,6 +4469,7 @@ impl PlayPlan {
                                 mob_griefing,
                                 jump_boost,
                                 nautilus_targets: &nautilus_targets,
+                                team,
                             };
                             if species == Species::Creaking {
                                 if e.mob.creaking_home.is_none()
@@ -17205,10 +17244,22 @@ impl PlayPlan {
         }) else {
             return;
         };
-        let Some(feet) = self.hub.players.lock().unwrap().get(&target).map(|p| p.pos) else {
+        let target_pos =
+            if let Some(pos) = self.hub.players.lock().unwrap().get(&target).map(|p| p.pos) {
+                Some((pos, mb::PLAYER_SIZE.1))
+            } else {
+                self.sim()
+                    .mobs
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .find(|e| e.mob.uuid == target.as_u128() && e.mob.alive())
+                    .map(|e| (e.mob.pos, e.mob.size().1))
+            };
+        let Some((feet, height)) = target_pos else {
             return;
         };
-        let goal = [feet[0], feet[1] + mb::PLAYER_SIZE.1 / 2.0, feet[2]];
+        let goal = [feet[0], feet[1] + height / 2.0, feet[2]];
         let mut arrow = crate::arrows::Arrow::flight(from, [0.0; 3], true);
         arrow.thrown_kind = Some(crate::arrows::ThrownKind::ShulkerBullet);
         arrow.homing = Some(target);

@@ -1444,10 +1444,39 @@ fn should_panic(m: &Mob) -> bool {
         .is_some_and(|(stamp, panic)| panic && m.tick_count.wrapping_sub(stamp) <= 40)
 }
 
-/// `TargetingConditions.forCombat` к игроку: в дальности (от ног моба) и
+/// `TargetingConditions.forCombat` к цели: в дальности (от ног моба) и
 /// виден, если надо.
 fn combat_ok(m: &Mob, c: &Ctx, p: &Prey, range: f64, see: bool) -> bool {
     dist2(p.pos, m.pos) <= range.max(2.0) * range.max(2.0) && (!see || c.sees(m, p))
+}
+
+/// `Shulker.ShulkerNearestAttackGoal.getTargetSearchArea` и
+/// `ShulkerDefenseAttackGoal.getTargetSearchArea`: коробка поиска вытянута
+/// вдоль оси крепления, а поперёк неё — не дальше 4 блоков.
+fn shulker_axis_area(m: &Mob, p: &Prey) -> bool {
+    let (w, h) = m.size();
+    let half_w = w / 2.0 + 0.3;
+    let half_h = h / 2.0 + 0.9;
+    let dx = (p.pos[0] - m.pos[0]).abs();
+    let dy = ((p.pos[1] + 0.9) - (m.pos[1] + h / 2.0)).abs();
+    let dz = (p.pos[2] - m.pos[2]).abs();
+    let range = m.species.follow_range();
+    // `DATA_ATTACH_FACE_ID`: 2/3 — север/юг (ось Z), 4/5 — запад/восток (X),
+    // 0/1 — низ/верх (Y).
+    let (ix, iy, iz) = match m.shulker_attach {
+        4 | 5 => (4.0, range, range),
+        2 | 3 => (range, range, 4.0),
+        _ => (range, 4.0, range),
+    };
+    dx <= ix + half_w && dz <= iz + half_w && dy <= iy + half_h
+}
+
+fn mob_has_team(c: &Ctx) -> bool {
+    c.s.team.is_some_and(|t| t.has_team())
+}
+
+fn mob_allied(c: &Ctx, uuid: u128) -> bool {
+    c.s.team.is_some_and(|t| t.allied(uuid))
 }
 
 /// `LlamaFollowCaravanGoal.firstIsLeashed`: голова каравана или её голова
@@ -1524,6 +1553,14 @@ fn target_continue(tg: &mut TargetState, must_see: bool, m: &mut Mob, c: &mut Ct
         return false;
     }
     if m.species == Species::Shulker && dist2(m.pos, p.pos) >= 400.0 {
+        return false;
+    }
+    // `ShulkerDefenseAttackGoal`: цель только из чужой команды и только
+    // пока у шалкера есть команда (`TargetGoal.canContinueToUse`).
+    if m.species == Species::Shulker
+        && p.kind == PreyKind::Enemy
+        && (!mob_has_team(c) || mob_allied(c, p.uuid))
+    {
         return false;
     }
     if must_see {
@@ -1918,6 +1955,9 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *found =
                 c.s.prey
                     .iter()
+                    // `NearestAttackableTargetGoal<Player>`: не защитная цель
+                    // `ShulkerDefenseAttackGoal` (враждебные мобы).
+                    .filter(|p| p.kind != PreyKind::Enemy)
                     // `Slime` и `Ghast`: цель не дальше 4 блоков по высоте.
                     .filter(|p| {
                         !matches!(m.species, Species::Slime | Species::Ghast)
@@ -1928,6 +1968,9 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                         !matches!(m.species, Species::Guardian | Species::ElderGuardian)
                             || dist2(p.pos, m.pos) > 9.0
                     })
+                    // `ShulkerNearestAttackGoal`: область поиска зависит от
+                    // стороны крепления.
+                    .filter(|p| m.species != Species::Shulker || shulker_axis_area(m, p))
                     // `NEAREST_TARGETABLE_PLAYER_NOT_WEARING_GOLD`: пиглин не
                     // трогает игрока в золотой броне, детёныш — никого.
                     .filter(|p| m.species != Species::Piglin || (!p.gold && !m.is_baby()))
@@ -2313,6 +2356,11 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             day_neutral,
             tg,
         } => {
+            let shulker_defense = m.species == Species::Shulker && *kind == PreyKind::Enemy;
+            // `ShulkerDefenseAttackGoal.canUse`: без команды цель не ищется.
+            if shulker_defense && !mob_has_team(c) {
+                return false;
+            }
             if *day_neutral && mob_brightness(m, c) >= 0.5 {
                 return false;
             }
@@ -2335,9 +2383,11 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 c.s.prey
                     .iter()
                     .filter(|p| *kind == PreyKind::Any || p.kind == *kind)
-                    .filter(|p| !johnny_any || p.uuid != m.uuid)
+                    .filter(|p| (!johnny_any && !shulker_defense) || p.uuid != m.uuid)
                     .filter(|p| !piglin_player || (!p.gold && !m.is_baby()))
                     .filter(|p| !cube_y || (p.pos[1] - m.pos[1]).abs() <= 4.0)
+                    .filter(|p| !shulker_defense || !mob_allied(c, p.uuid))
+                    .filter(|p| !shulker_defense || shulker_axis_area(m, p))
                     .filter(|p| combat_ok(m, c, p, range, *see))
                     .min_by(|a, b| dist2(a.pos, eye).total_cmp(&dist2(b.pos, eye)))
                     .map(|p| p.uuid);
@@ -5182,10 +5232,15 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
             );
         }
         // `Shulker`: не ходит; смотрит на игрока, атака — в `shulker_ai_step`.
+        // Цели: обидчик (1), игрок (2), защита команды от чужих `Enemy` (3).
         Species::Shulker => {
             return (
                 Selector::new(vec![look(1, 8.0), around(8)]),
-                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+                Selector::new(vec![
+                    hurt_by(1, true),
+                    nearest(2, false),
+                    of_kind(3, PreyKind::Enemy, true, false, 60),
+                ]),
             );
         }
         // `Hoglin`: ближний бой; в Верхнем мире превращается в зоглина.
@@ -7687,6 +7742,10 @@ mod tests {
             kinds(Species::Piglin),
             vec![(2, PreyKind::Player, true, false, 60)]
         );
+        assert_eq!(
+            kinds(Species::Shulker),
+            vec![(3, PreyKind::Enemy, true, false, 60)]
+        );
         assert!(
             for_species(Species::Piglin)
                 .1
@@ -7734,6 +7793,7 @@ mod tests {
             let mut rnd = || 0.0;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -7796,6 +7856,7 @@ mod tests {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -7886,6 +7947,7 @@ mod tests {
             let mut rnd = || 0.0;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -7964,6 +8026,7 @@ mod tests {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8035,6 +8098,7 @@ mod tests {
             let mut rnd = || 0.0;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -8101,6 +8165,7 @@ mod tests {
             let mut rnd = || 0.0;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -8159,6 +8224,7 @@ mod tests {
             let mut rnd = || 0.5;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players,
                 rand: &mut rnd,
                 prey: &[],
@@ -8277,6 +8343,7 @@ mod tests {
             let mut rnd = || 0.5;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players,
                 rand: &mut rnd,
                 prey: &[],
@@ -8358,6 +8425,7 @@ mod tests {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8401,6 +8469,7 @@ mod tests {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8457,6 +8526,7 @@ mod tests {
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8512,6 +8582,7 @@ mod tests {
             let mut rnd = || 0.0;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -8580,6 +8651,7 @@ mod tests {
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[player],
             rand: &mut rnd,
             prey: &[],
@@ -8642,6 +8714,7 @@ mod tests {
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8690,6 +8763,7 @@ mod tests {
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8741,6 +8815,7 @@ mod tests {
         let sight = |_: [f64; 3], _: [f64; 3]| true;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -8813,6 +8888,7 @@ mod tests {
             let mut rnd = || 0.5;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -8896,6 +8972,7 @@ mod tests {
             let mut rnd = || 0.25;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -8957,6 +9034,7 @@ mod tests {
         ];
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &prey,
@@ -8993,6 +9071,185 @@ mod tests {
     }
 
     #[test]
+    fn shulker_defense_targets_only_foreign_enemies_on_team() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell::AIR_CELL;
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let member = uuid::Uuid::from_u128(7).to_string();
+        let ally = Prey {
+            uuid: 8,
+            pos: [2.5, 64.0, 0.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+            kind: PreyKind::Enemy,
+        };
+        let foreign = Prey {
+            uuid: 9,
+            pos: [5.5, 64.0, 0.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+            kind: PreyKind::Enemy,
+        };
+        let prey = [ally, foreign];
+        let board = crate::play::commands::team::Board::from_json(Some(&serde_json::json!([
+            {
+                "name": "defenders",
+                "members": [member.clone(), uuid::Uuid::from_u128(8).to_string()]
+            }
+        ])));
+        let team = crate::mobs::TeamView {
+            board: &board,
+            member: &member,
+        };
+        let mut rnd = || 0.0;
+        let mut m = Mob::new(Species::Shulker, [0.5, 64.0, 0.5], 7);
+        let mut goal = Goal::NearestOfKind {
+            kind: PreyKind::Enemy,
+            interval: 0,
+            see: true,
+            day_neutral: false,
+            tg: TargetState::default(),
+        };
+        let mut s = Senses {
+            nautilus_targets: &[],
+            team: Some(team),
+            players: &[],
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        assert!(can_use(&mut goal, &mut m, &mut c));
+        assert!(matches!(
+            goal,
+            Goal::NearestOfKind {
+                tg: TargetState {
+                    target_mob: Some(9),
+                    ..
+                },
+                ..
+            }
+        ));
+
+        // Цель из своей команды не продолжается; чужая — продолжается.
+        let mut tg = TargetState::default();
+        m.target = Some(8);
+        assert!(!target_continue(&mut tg, true, &mut m, &mut c));
+        m.target = Some(9);
+        assert!(target_continue(&mut tg, true, &mut m, &mut c));
+
+        // Боковая сторона крепления сужает область поиска до ±4 по X.
+        m.shulker_attach = 4;
+        m.target = None;
+        let mut goal = Goal::NearestOfKind {
+            kind: PreyKind::Enemy,
+            interval: 0,
+            see: true,
+            day_neutral: false,
+            tg: TargetState::default(),
+        };
+        assert!(!can_use(&mut goal, &mut m, &mut c));
+        m.shulker_attach = 0;
+
+        // Без команды `ShulkerDefenseAttackGoal.canUse` ложна.
+        let mut no_team = Senses {
+            nautilus_targets: &[],
+            team: None,
+            players: &[],
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx {
+            w: &w,
+            s: &mut no_team,
+        };
+        let mut goal = Goal::NearestOfKind {
+            kind: PreyKind::Enemy,
+            interval: 0,
+            see: true,
+            day_neutral: false,
+            tg: TargetState::default(),
+        };
+        assert!(!can_use(&mut goal, &mut m, &mut c));
+
+        // Игрок ищется по той же оси крепления (`ShulkerNearestAttackGoal`).
+        let player = [Prey {
+            uuid: 20,
+            pos: [10.5, 64.0, 0.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+            kind: PreyKind::Player,
+        }];
+        let mut with_player = Senses {
+            nautilus_targets: &[],
+            team: None,
+            players: &[],
+            rand: &mut rnd,
+            prey: &player,
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx {
+            w: &w,
+            s: &mut with_player,
+        };
+        m.target = None;
+        let mut nearest = Goal::NearestPlayer {
+            interval: 0,
+            day_neutral: false,
+            found: None,
+            tg: TargetState::default(),
+        };
+        assert!(can_use(&mut nearest, &mut m, &mut c));
+        m.shulker_attach = 4;
+        let mut nearest = Goal::NearestPlayer {
+            interval: 0,
+            day_neutral: false,
+            found: None,
+            tg: TargetState::default(),
+        };
+        assert!(!can_use(&mut nearest, &mut m, &mut c));
+    }
+
+    #[test]
     fn ghast_targets_only_players_within_four_vertical_blocks() {
         let shape = |_: [i32; 3]| crate::mobs::FULL;
         let water = |_: [i32; 3]| false;
@@ -9026,6 +9283,7 @@ mod tests {
         ];
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &prey,
@@ -9082,6 +9340,7 @@ mod tests {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -9149,6 +9408,7 @@ mod tests {
             let mut rnd = || 0.25;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -9223,6 +9483,7 @@ mod tests {
             let mut rnd = || 0.25;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -9274,6 +9535,7 @@ mod tests {
         let mut rnd = || 0.5;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -9340,6 +9602,7 @@ mod tests {
         let mut rnd = || 0.5;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -9406,6 +9669,7 @@ mod tests {
             let mut rnd = || 0.5;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -9577,6 +9841,7 @@ mod tests {
             let mut rnd = || 0.0;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &players,
                 rand: &mut rnd,
                 prey: &players,
@@ -9710,6 +9975,7 @@ mod tests {
             let mut rnd = || 0.0;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &[],
                 rand: &mut rnd,
                 prey: &[],
@@ -9920,6 +10186,7 @@ mod tests {
             let mut rnd = || 0.0;
             let mut s = Senses {
                 nautilus_targets: &[],
+                team: None,
                 players: &players,
                 rand: &mut rnd,
                 prey: &players,
@@ -10055,6 +10322,7 @@ mod tests {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],
@@ -10100,6 +10368,7 @@ mod tests {
         let mut rnd = || 0.0;
         let mut s = Senses {
             nautilus_targets: &[],
+            team: None,
             players: &[],
             rand: &mut rnd,
             prey: &[],

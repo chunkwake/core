@@ -463,26 +463,36 @@ pub fn step_frames(
     let mut guided = false;
     if a.thrown_kind == Some(ThrownKind::ShulkerBullet)
         && let Some(target) = a.homing
-        && let Some((_, feet)) = players.iter().find(|(id, _)| *id == target)
     {
-        guided = true;
-        let goal = [feet[0], feet[1] + 0.9, feet[2]];
-        if a.flight_steps > 0 {
-            a.flight_steps -= 1;
-            if a.flight_steps == 0 {
-                shulker_select(a, goal, &solid);
+        // `ShulkerBullet`: цель — игрок или моб (командная защита шалкера).
+        let goal = players
+            .iter()
+            .find(|(id, _)| *id == target)
+            .map(|(_, feet)| [feet[0], feet[1] + 0.9, feet[2]])
+            .or_else(|| {
+                mobs.iter()
+                    .find(|(id, _, _)| *id == target.as_u128())
+                    .map(|(_, feet, (_, height))| [feet[0], feet[1] + height / 2.0, feet[2]])
+            });
+        if let Some(goal) = goal {
+            guided = true;
+            if a.flight_steps > 0 {
+                a.flight_steps -= 1;
+                if a.flight_steps == 0 {
+                    shulker_select(a, goal, &solid);
+                }
             }
+            a.target_delta = [
+                (a.target_delta[0] * 1.025).clamp(-1.0, 1.0),
+                (a.target_delta[1] * 1.025).clamp(-1.0, 1.0),
+                (a.target_delta[2] * 1.025).clamp(-1.0, 1.0),
+            ];
+            a.vel = [
+                a.vel[0] + (a.target_delta[0] - a.vel[0]) * 0.2,
+                a.vel[1] + (a.target_delta[1] - a.vel[1]) * 0.2,
+                a.vel[2] + (a.target_delta[2] - a.vel[2]) * 0.2,
+            ];
         }
-        a.target_delta = [
-            (a.target_delta[0] * 1.025).clamp(-1.0, 1.0),
-            (a.target_delta[1] * 1.025).clamp(-1.0, 1.0),
-            (a.target_delta[2] * 1.025).clamp(-1.0, 1.0),
-        ];
-        a.vel = [
-            a.vel[0] + (a.target_delta[0] - a.vel[0]) * 0.2,
-            a.vel[1] + (a.target_delta[1] - a.vel[1]) * 0.2,
-            a.vel[2] + (a.target_delta[2] - a.vel[2]) * 0.2,
-        ];
     }
     let speed = len(a.vel);
     let n = (speed / 0.1).ceil().max(1.0) as usize;
@@ -1139,6 +1149,29 @@ mod tests {
             &mut a,
             &[(target, [10.0, 63.1, 0.0])],
             &[],
+            |_, _| true,
+            |_| false,
+            |_| false,
+            |_, to| to,
+        );
+        assert!(hits.is_empty());
+        assert!(a.vel[0] > 0.0, "{:?}", a.vel);
+        assert_eq!(a.vel[1], 0.0);
+        assert!(a.pos[0] > 0.0);
+    }
+
+    #[test]
+    fn shulker_bullet_homes_to_mob_target() {
+        let target = uuid::Uuid::from_u128(9);
+        let mut a = Arrow::flight([0.0, 64.5, 0.0], [0.0; 3], true);
+        a.thrown_kind = Some(ThrownKind::ShulkerBullet);
+        a.homing = Some(target);
+        a.target_delta = [0.15, 0.0, 0.0];
+        a.flight_steps = 10;
+        let hits = step(
+            &mut a,
+            &[],
+            &[(9, [10.0, 64.0, 0.0], (0.6, 1.95))],
             |_, _| true,
             |_| false,
             |_| false,
