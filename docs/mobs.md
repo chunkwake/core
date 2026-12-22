@@ -161,6 +161,13 @@
   живых (`Johnny` в NBT); урон моба другому мобу обновляет
   его здоровье в метаданных; эффекты мобов синхронизируются клиентам.
 - Страж, древний страж, шалкер, гаст, всполох, магмовый куб.
+- Чешуйница: `SilverfishMergeWithStoneGoal` — без цели и при законченной
+  навигации с шансом `1/5 × 1/6` прячется в соседний блок-хозяин (`stone`,
+  `cobblestone`, `stone_bricks`, `mossy_stone_bricks`, `cracked_stone_bricks`,
+  `chiseled_stone_bricks`, `deepslate` с переносом `axis`), превращая его в
+  `infested_*`, шлёт событие сущности 20 и удаляется; учитывает
+  `mob_griefing`, а `getWalkTargetValue` ценит блок-хозяин под клеткой на +10.
+  Проба — [`silverfish_merge_probe`](../crates/bots/examples/silverfish_merge_probe.rs).
 - Хранитель: злость и слушатель вибраций, рык, тьма и sonic boom.
 - Breeze, creaking, bogged и parched: новые виды 26.3.
 - Разбойники: патрульные держат цель (`HoldGroundAttackGoal`), сбрасывают
@@ -202,8 +209,7 @@
 - Враждебные мобы в целом — частично: не все виды и варианты доведены до
   ванильного поведения.
 - Мирные и нейтральные — частично: остаются отдельные варианты и цели.
-  Например, бурая грибная корова, поедание морковных грядок кроликом,
-  слабая/агрессивная панда и часть редких вариантов.
+  Например, часть редких вариантов и второстепенных целей.
 - Жители и рейды — частично: мозг жителя, профессии, слухи, пополнение
   сделок и волны рейда ещё не покрыты полностью.
 - Полной поведенческой parity для всех 87 видов нет; статус вида смотрите в
@@ -223,7 +229,8 @@
   `villager_golem_probe`
 - `raid_groups_probe`, `raid_captain_probe`, `vex_raid_mounts_probe`,
   `raider_behavior_probe`, `raider_raid_goals_probe`, `illusioner_probe`,
-  `hostile_prey_probe`, `piglin_hunt_probe`, `vindicator_johnny_probe`
+  `hostile_prey_probe`, `piglin_hunt_probe`, `vindicator_johnny_probe`,
+  `silverfish_merge_probe`
 - `fox_probe`, `fox_sleep_probe`, `fox_avoid_probe`, `fox_berries_probe`,
   `fox_item_probe`
 - `cat_collar_probe`, `pet_variants_probe`, `farm_variants_probe`, `mob_sounds_probe`, `cat_behavior_probe`, `cat_blocks_probe`, `cat_gift_probe`, `ocelot_probe`, `armadillo_probe`, `goat_probe`,
