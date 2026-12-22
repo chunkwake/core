@@ -60,6 +60,19 @@ struct Index {
     /// Лист каждой точки (номер узла).
     leaf_of: Vec<usize>,
     root: usize,
+    /// Те же узлы для поиска: дети каждого лежат подряд, корень — первый.
+    flat: Vec<Flat>,
+    /// Номер листа точки в `flat`.
+    flat_leaf: Vec<u32>,
+}
+
+/// Узел [`Index`] для поиска.
+#[derive(Debug, Clone)]
+struct Flat {
+    space: [[i64; 2]; DIMS],
+    /// Дети `first..first + count`; у листа `count == 0`, `first` — номер точки.
+    first: u32,
+    count: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -99,8 +112,36 @@ impl Index {
         index.leaf_of = leaves.clone();
         if !leaves.is_empty() {
             index.root = index.node(leaves);
+            index.flatten();
         }
         index
+    }
+
+    /// Раскладывает дерево в `flat` в ширину, сохраняя порядок детей.
+    fn flatten(&mut self) {
+        let mut order = vec![self.root];
+        let mut at = 0;
+        self.flat_leaf = vec![0; self.leaf_of.len()];
+        while at < order.len() {
+            let node = &self.nodes[order[at]];
+            let (first, count) = match node.point {
+                Some(id) => {
+                    self.flat_leaf[id] = at as u32;
+                    (id, 0)
+                }
+                None => (order.len(), node.children.len()),
+            };
+            self.flat.push(Flat {
+                space: node.space,
+                first: first as u32,
+                count: count as u32,
+            });
+            order.extend_from_slice(&node.children);
+            at += 1;
+        }
+        // Узлы построения больше не нужны.
+        self.nodes = Vec::new();
+        self.leaf_of = Vec::new();
     }
 
     fn subtree(&mut self, children: Vec<usize>) -> usize {
@@ -193,36 +234,21 @@ impl Index {
         });
     }
 
-    fn distance(&self, node: usize, target: &[i64; DIMS]) -> i64 {
-        distance(&self.nodes[node].space, target)
-    }
-
     /// `SubTree.search`: строгое `>` — при равенстве остаётся прежний кандидат.
-    fn search(&self, node: usize, target: &[i64; DIMS], candidate: Option<usize>) -> Option<usize> {
-        let n = &self.nodes[node];
-        if n.point.is_some() {
-            return Some(node);
-        }
-        let mut min = candidate.map_or(i64::MAX, |c| self.distance(c, target));
-        let mut closest = candidate;
-        for &child in &n.children {
-            let d = self.distance(child, target);
-            if min > d {
-                let Some(leaf) = self.search(child, target, closest) else {
-                    continue;
-                };
-                let ld = if leaf == child {
-                    d
-                } else {
-                    self.distance(leaf, target)
-                };
-                if min > ld {
-                    min = ld;
-                    closest = Some(leaf);
-                }
+    /// `best` — лучший лист и его расстояние.
+    fn search(&self, node: u32, target: &[i64; DIMS], best: &mut (Option<u32>, i64)) {
+        let n = &self.flat[node as usize];
+        let children = n.first..n.first + n.count;
+        for (id, child) in children.clone().zip(&self.flat[children.start as usize..]) {
+            let Some(d) = nearer(&child.space, target, best.1) else {
+                continue;
+            };
+            if child.count == 0 {
+                *best = (Some(id), d);
+            } else {
+                self.search(id, target, best);
             }
         }
-        closest
     }
 
     /// Точка и штраф для `point`; `hint` — прошлый ответ (`lastResult`).
@@ -237,10 +263,20 @@ impl Index {
         }
         let mut target = [0i64; DIMS];
         target[..6].copy_from_slice(point);
-        let candidate = hint.and_then(|h| self.leaf_of.get(h).copied());
-        let leaf = self.search(self.root, &target, candidate)?;
-        let id = self.nodes[leaf].point?;
-        Some((id, self.distance(leaf, &target)))
+        let mut best = match hint.and_then(|h| self.flat_leaf.get(h).copied()) {
+            Some(leaf) => (
+                Some(leaf),
+                distance(&self.flat[leaf as usize].space, &target),
+            ),
+            None => (None, i64::MAX),
+        };
+        if self.flat[0].count == 0 {
+            // Дерево из одной точки: корень и есть лист.
+            best = (Some(0), distance(&self.flat[0].space, &target));
+        }
+        self.search(0, &target, &mut best);
+        let (leaf, d) = (best.0?, best.1);
+        Some((self.flat[leaf as usize].first as usize, d))
     }
 }
 
@@ -263,6 +299,21 @@ fn distance(space: &[[i64; 2]; DIMS], target: &[i64; DIMS]) -> i64 {
         sum += d * d;
     }
     sum
+}
+
+/// [`distance`], если она меньше `limit`: слагаемые неотрицательны, поэтому
+/// счёт бросается, как только сумма дошла до предела.
+#[inline]
+fn nearer(space: &[[i64; 2]; DIMS], target: &[i64; DIMS], limit: i64) -> Option<i64> {
+    let mut sum = 0i64;
+    for (&[min, max], &t) in space.iter().zip(target) {
+        let d = (t - max).max(min - t).max(0);
+        sum += d * d;
+        if sum >= limit {
+            return None;
+        }
+    }
+    Some(sum)
 }
 
 impl BiomeSource {

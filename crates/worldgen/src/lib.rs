@@ -844,15 +844,14 @@ impl Generator {
         let t_density = t0.elapsed().as_secs_f64() * 1000.0;
         let mut out = vec![Fill::Air; v.len()];
         let mut fluid_posts = Vec::new();
+        let mut sums = Vec::new();
         for z in 0..16 {
             for x in 0..16 {
                 let (bx, bz) = (v.block_x(x), v.block_z(z));
                 let from = v.index(x, 0, z);
                 let column = &mut density[from..from + self.height as usize];
                 if !beard.is_empty() {
-                    for (y, d) in column.iter_mut().enumerate() {
-                        *d += beard.delta(bx, v.block_y(y as i32), bz);
-                    }
+                    beard.add_column(bx, bz, self.min_y, column, &mut sums);
                 }
                 let top = aquifer.open_above(column, |y, fluid| {
                     out[((y * 16 + z) * 16 + x) as usize] = match fluid {

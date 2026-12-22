@@ -144,8 +144,77 @@ impl Beard {
         self.boxes.is_empty() && self.junctions.is_empty()
     }
 
-    /// `Beardifier.sampleValueUnchecked` для `BEARD_THIN` и стыков.
-    pub(crate) fn delta(&self, x: i32, y: i32, z: i32) -> f32 {
+    /// `Beardifier.sampleValueUnchecked` для столбца `(x, z)`: добавка к
+    /// `column[i]`, где клетка `i` лежит на высоте `min_y + i`. `sums` — рабочий
+    /// буфер вызывающего.
+    ///
+    /// Ядро достаёт на 12 блоков, поэтому кусок считается только в столбцах и
+    /// на высотах, куда дотягивается: остальные слагаемые — нули. Порядок
+    /// сложения прежний, сумма совпадает бит в бит.
+    pub(crate) fn add_column(
+        &self,
+        x: i32,
+        z: i32,
+        min_y: i32,
+        column: &mut [f32],
+        sums: &mut Vec<f32>,
+    ) {
+        let height = column.len() as i32;
+        sums.clear();
+        let mut add = |lo: i32, hi: i32, f: &dyn Fn(i32) -> f32| {
+            let (from, to) = ((lo - min_y).max(0), (hi - min_y + 1).min(height));
+            if from >= to {
+                return;
+            }
+            if sums.is_empty() {
+                sums.resize(column.len(), 0.0);
+            }
+            for i in from..to {
+                sums[i as usize] += f(min_y + i);
+            }
+        };
+        const R: i32 = 12;
+        for b in &self.boxes {
+            let dx = 0.max((b.min[0] - x).max(x - b.max[0]));
+            let dz = 0.max((b.min[2] - z).max(z - b.max[2]));
+            if dx > R || dz > R {
+                continue;
+            }
+            let (fx, fz) = (dx as f32, dz as f32);
+            match b.adapt {
+                Adapt::Encapsulate => add(b.min[1] - R, b.max[1] + R, &|y| {
+                    let dy = 0.max((b.min[1] - y).max(y - b.max[1]));
+                    bury_contrib(fx / 2.0, dy as f32 / 2.0, fz / 2.0) * 0.8
+                }),
+                Adapt::Bury => add(b.ground - R, b.ground + R, &|y| {
+                    bury_contrib(fx, (y - b.ground) as f32 / 2.0, fz)
+                }),
+                Adapt::Thin => add(b.ground - R, b.ground + R, &|y| {
+                    beard_contrib(dx, y - b.ground, dz, y - b.ground) * 0.8
+                }),
+                Adapt::Boxed => add(b.ground - R, b.max[1].max(b.ground) + R, &|y| {
+                    let dy = 0.max((b.ground - y).max(y - b.max[1]));
+                    beard_contrib(dx, dy, dz, y - b.ground) * 0.8
+                }),
+            }
+        }
+        for j in &self.junctions {
+            let (dx, dz) = (x - j[0], z - j[2]);
+            if dx.abs() > R || dz.abs() > R {
+                continue;
+            }
+            add(j[1] - R, j[1] + R, &|y| {
+                beard_contrib(dx, y - j[1], dz, y - j[1]) * 0.4
+            });
+        }
+        for (d, sum) in column.iter_mut().zip(sums.iter()) {
+            *d += sum;
+        }
+    }
+
+    /// То же для одной клетки, перебором всех кусков: эталон для теста.
+    #[cfg(test)]
+    fn delta(&self, x: i32, y: i32, z: i32) -> f32 {
         if self.is_empty() {
             return 0.0;
         }
@@ -5115,5 +5184,47 @@ mod tests {
         assert!(beard.delta(0, 63, 0) > 0.0);
         assert!(beard.delta(0, 70, 0) < 0.0);
         assert_eq!(beard.delta(80, 64, 80), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod beard_tests {
+    use super::*;
+
+    #[test]
+    fn column_matches_cell_by_cell() {
+        let boxes = |adapt| {
+            [
+                ([2, 60, 3], [9, 70, 8], 61),
+                ([-14, 5, -13], [-9, 40, 1], 12),
+                ([20, -60, 4], [40, -50, 9], -55),
+                ([0, 310, 0], [15, 330, 15], 312),
+            ]
+            .map(|(min, max, ground)| BeardBox {
+                min,
+                max,
+                ground,
+                adapt,
+            })
+        };
+        let mut beard = Beard {
+            boxes: Vec::new(),
+            junctions: vec![[4, 66, 4], [-11, 64, 15], [26, -64, 0], [8, 319, 8]],
+        };
+        for adapt in [Adapt::Thin, Adapt::Bury, Adapt::Boxed, Adapt::Encapsulate] {
+            beard.boxes.extend(boxes(adapt));
+        }
+        let mut sums = Vec::new();
+        for x in 0..16 {
+            for z in 0..16 {
+                let base = |i: usize| (i as f32 - 120.0) * 0.013;
+                let mut column: Vec<f32> = (0..384).map(base).collect();
+                beard.add_column(x, z, -64, &mut column, &mut sums);
+                for (i, got) in column.iter().enumerate() {
+                    let want = base(i) + beard.delta(x, i as i32 - 64, z);
+                    assert_eq!(got.to_bits(), want.to_bits(), "{x} {i} {z}");
+                }
+            }
+        }
     }
 }

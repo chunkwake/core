@@ -521,11 +521,66 @@ impl VeinVolume {
     }
 }
 
+/// Область, для которой урезается правило: высоты `bottom..=top` (мировые) и
+/// биомы чанка (`None` — неизвестны).
+struct Scope<'a> {
+    biomes: Option<&'a [u32]>,
+    veins: &'a [Option<VeinVolume>],
+    min_y: i32,
+    height: i32,
+    bottom: i32,
+    top: i32,
+}
+
 impl Cond {
-    /// Ответ условия, одинаковый для всех клеток чанка с биомами `biomes`.
-    fn fixed(&self, biomes: &[u32]) -> Option<bool> {
+    /// Высоты, на которых [`Self::fixed`] меняет ответ.
+    fn steps(&self, min_y: i32, height: i32, out: &mut Vec<i32>) {
         match self {
+            Cond::VerticalGradient {
+                true_at_and_below,
+                false_at_and_above,
+                ..
+            } => out.extend([*true_at_and_below + 1, *false_at_and_above]),
+            Cond::YAbove {
+                anchor,
+                add_stone_depth: false,
+                surface_depth_multiplier: 0,
+            } => out.push(anchor.resolve(min_y, height)),
+            Cond::Not(inner) => inner.steps(min_y, height, out),
+            _ => {}
+        }
+    }
+
+    /// Ответ условия, одинаковый для всех клеток области `scope`.
+    fn fixed(&self, scope: &Scope) -> Option<bool> {
+        match self {
+            Cond::VerticalGradient {
+                true_at_and_below,
+                false_at_and_above,
+                ..
+            } => {
+                if scope.top <= *true_at_and_below {
+                    Some(true)
+                } else if scope.bottom > *true_at_and_below && scope.bottom >= *false_at_and_above {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            Cond::YAbove {
+                anchor,
+                add_stone_depth: false,
+                surface_depth_multiplier: 0,
+            } => {
+                let y = anchor.resolve(scope.min_y, scope.height);
+                if scope.bottom >= y {
+                    Some(true)
+                } else {
+                    (scope.top < y).then_some(false)
+                }
+            }
             Cond::Biome(ids) => {
+                let biomes = scope.biomes?;
                 let hits = biomes.iter().filter(|b| ids.contains(b)).count();
                 if hits == 0 {
                     Some(false)
@@ -533,23 +588,41 @@ impl Cond {
                     (hits == biomes.len()).then_some(true)
                 }
             }
-            Cond::Not(inner) => inner.fixed(biomes).map(|v| !v),
+            Cond::Not(inner) => inner.fixed(scope).map(|v| !v),
             _ => None,
         }
     }
 }
 
 impl Rule {
-    /// Правило без веток, которые в чанке с биомами `biomes` не сработают ни в
-    /// одной клетке; `None` — не сработает ничего.
+    /// Высоты, на которых урезанное правило меняет вид.
+    fn steps(&self, scope: &Scope, out: &mut Vec<i32>) {
+        match self {
+            Rule::Sequence(list) => list.iter().for_each(|r| r.steps(scope, out)),
+            Rule::Condition(cond, then) => {
+                cond.steps(scope.min_y, scope.height, out);
+                then.steps(scope, out);
+            }
+            Rule::OreVein(vein) => {
+                if let Some(Some(v)) = scope.veins.get(vein.density) {
+                    let from = scope.min_y + v.from as i32;
+                    out.extend([from, from + v.height as i32]);
+                }
+            }
+            Rule::Block(_) | Rule::Bandlands(_) => {}
+        }
+    }
+
+    /// Правило без веток, которые в области `scope` не сработают ни в одной
+    /// клетке; `None` — не сработает ничего.
     ///
     /// Условия и правила — чистые функции клетки, поэтому выбросить ветку или
     /// спросить дешёвое вложенное условие раньше биома можно без следа.
-    fn prune(&self, biomes: &[u32]) -> Option<Rule> {
+    fn prune(&self, scope: &Scope) -> Option<Rule> {
         match self {
             Rule::Sequence(list) => {
                 let mut kept = Vec::with_capacity(list.len());
-                for rule in list.iter().filter_map(|r| r.prune(biomes)) {
+                for rule in list.iter().filter_map(|r| r.prune(scope)) {
                     let last = matches!(rule, Rule::Block(_));
                     kept.push(rule);
                     // Безусловный блок: до следующих правил дело не дойдёт.
@@ -564,11 +637,11 @@ impl Rule {
                 }
             }
             Rule::Condition(cond, then) => {
-                let fixed = cond.fixed(biomes);
+                let fixed = cond.fixed(scope);
                 if fixed == Some(false) {
                     return None;
                 }
-                let then = then.prune(biomes)?;
+                let then = then.prune(scope)?;
                 if fixed == Some(true) {
                     return Some(then);
                 }
@@ -584,8 +657,56 @@ impl Rule {
                     then => Rule::Condition(cond.clone(), Box::new(then)),
                 })
             }
+            Rule::OreVein(vein) => {
+                // Вне полосы жилы плотность постоянна; не выше нуля — жилы нет.
+                let absent = scope.veins.get(vein.density).is_some_and(|v| {
+                    v.as_ref().is_some_and(|v| {
+                        let from = scope.min_y + v.from as i32;
+                        let outside = scope.top < from || scope.bottom >= from + v.height as i32;
+                        outside && v.outside <= 0.0
+                    })
+                });
+                (!absent).then(|| self.clone())
+            }
             rule => Some(rule.clone()),
         }
+    }
+
+    /// Урезанные правила по полосам высот сверху вниз: `(низ полосы, правило)`.
+    fn bands(
+        &self,
+        biomes: Option<&[u32]>,
+        veins: &[Option<VeinVolume>],
+        min_y: i32,
+        height: i32,
+    ) -> Vec<(i32, Option<Rule>)> {
+        let mut scope = Scope {
+            biomes,
+            veins,
+            min_y,
+            height,
+            bottom: min_y,
+            top: min_y + height - 1,
+        };
+        // Сначала биомы: в урезанном ими дереве границ высот остаётся немного.
+        let Some(rule) = self.prune(&scope) else {
+            return vec![(min_y, None)];
+        };
+        let mut steps = vec![min_y];
+        rule.steps(&scope, &mut steps);
+        steps.retain(|y| (min_y..min_y + height).contains(y));
+        steps.sort_unstable();
+        steps.dedup();
+        let mut top = scope.top;
+        steps
+            .into_iter()
+            .rev()
+            .map(|bottom| {
+                (scope.bottom, scope.top) = (bottom, top);
+                top = bottom - 1;
+                (bottom, rule.prune(&scope))
+            })
+            .collect()
     }
 }
 
@@ -690,15 +811,14 @@ impl<'a> Stage<'a> {
         // индексу шума (`f32::NAN` — ещё не считан): раньше это был `Vec` с
         // линейным поиском на **каждый блок** столбца.
         let mut noise_cache = NoiseCache::new(self.noises.len());
-        let rule = match chunk.biomes() {
-            Some(biomes) => self.rule.prune(&biomes),
-            None => Some(self.rule.clone()),
-        };
-        let Some(rule) = rule else { return };
+        let biomes = chunk.biomes();
+        let rules = self
+            .rule
+            .bands(biomes.as_deref(), &veins, self.min_y, self.height);
         for z in 0..16usize {
             for x in 0..16usize {
                 self.column(
-                    &rule,
+                    &rules,
                     chunk,
                     x,
                     z,
@@ -816,7 +936,7 @@ impl<'a> Stage<'a> {
     #[allow(clippy::too_many_arguments)]
     fn column<C: Chunk>(
         &self,
-        rule: &Rule,
+        rules: &[(i32, Option<Rule>)],
         chunk: &mut C,
         x: usize,
         z: usize,
@@ -843,6 +963,7 @@ impl<'a> Stage<'a> {
         // `nextCeilingStoneY`: `stoneDepthBelow` пересчитывается на каждом
         // новом слое камня, когда прежний потолок оказался не выше текущего.
         let mut ceiling = i32::MAX;
+        let mut band = 0;
         while y >= 0 {
             let state = chunk.get(x, y as usize, z);
             match chunk.kind(state) {
@@ -874,6 +995,13 @@ impl<'a> Stage<'a> {
             c.stone_above = stone_above;
             c.stone_below = y - ceiling + 1;
             let by = self.min_y + y;
+            while by < rules[band].0 {
+                band += 1;
+            }
+            let Some(rule) = &rules[band].1 else {
+                y -= 1;
+                continue;
+            };
             evals += 1;
             if let Some(state) = self.eval(
                 chunk,
@@ -1298,6 +1426,16 @@ mod tests {
         };
         let when = |c: Cond, r: Rule| Rule::Condition(Box::new(c), Box::new(r));
         let biome = |ids: &[u32]| Cond::Biome(ids.to_vec());
+        let gradient = |lo, hi| Cond::VerticalGradient {
+            random: 0,
+            true_at_and_below: lo,
+            false_at_and_above: hi,
+        };
+        let above = |y| Cond::YAbove {
+            anchor: Anchor::Absolute(y),
+            add_stone_depth: false,
+            surface_depth_multiplier: 0,
+        };
         let rule = Rule::Sequence(vec![
             when(biome(&[1]), when(depth(0), Rule::Block(10))),
             when(
@@ -1308,6 +1446,9 @@ mod tests {
                 ]),
             ),
             when(depth(2), when(biome(&[3]), Rule::Block(13))),
+            when(gradient(3, 9), Rule::Block(15)),
+            when(above(12), when(biome(&[2]), Rule::Block(16))),
+            when(Cond::Not(Box::new(above(5))), Rule::Block(17)),
             when(biome(&[1, 2, 3]), Rule::Block(14)),
         ]);
         struct One(u32);
@@ -1341,21 +1482,37 @@ mod tests {
             random: &random,
             clay_offset: None,
         };
-        let eval = |rule: &Rule, biome: u32, stone_above: i32| {
+        let eval = |rule: &Rule, biome: u32, stone_above: i32, y: i32| {
             let mut c = Context {
                 stone_above,
                 ..Context::default()
             };
             let mut noise = NoiseCache::new(0);
-            stage.eval(&One(biome), &mut c, rule, 0, 0, 0, 0, 0, 0, &[], &mut noise)
+            stage.eval(
+                &One(biome),
+                &mut c,
+                rule,
+                0,
+                y as usize,
+                0,
+                0,
+                y,
+                0,
+                &[],
+                &mut noise,
+            )
         };
         for set in 1u32..32 {
             let biomes: Vec<u32> = (0..5).filter(|b| set >> b & 1 != 0).collect();
-            let pruned = rule.prune(&biomes);
-            for &b in &biomes {
-                for depth in 1..5 {
-                    let got = pruned.as_ref().and_then(|r| eval(r, b, depth));
-                    assert_eq!(got, eval(&rule, b, depth), "{biomes:?} {b} {depth}");
+            let bands = rule.bands(Some(&biomes), &[], 0, 16);
+            for y in 0..16 {
+                let pruned = bands.iter().find(|(bottom, _)| y >= *bottom).unwrap();
+                for &b in &biomes {
+                    for depth in 1..5 {
+                        let got = pruned.1.as_ref().and_then(|r| eval(r, b, depth, y));
+                        let want = eval(&rule, b, depth, y);
+                        assert_eq!(got, want, "{biomes:?} {b} {depth} y={y}");
+                    }
                 }
             }
         }
