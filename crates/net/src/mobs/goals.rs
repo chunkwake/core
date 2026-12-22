@@ -109,6 +109,9 @@ pub enum Out {
     AllayPickup(i32),
     /// `AllayAi.GoAndGiveItemsToTarget`: throw collected items at the target.
     AllayThrow([f64; 3]),
+    /// `Silverfish.SilverfishMergeWithStoneGoal.start`: спрятаться в соседний
+    /// блок-хозяин (заменить на `infested_*`, событие 20 и удалить моба).
+    SilverfishMerge { pos: [i32; 3] },
     /// `GoatAi`: звук подготовки/удара тарана.
     GoatSound(&'static str),
     /// `Frog.DATA_TONGUE_TARGET_ID`: цель языка (UUID) или сброс.
@@ -263,6 +266,8 @@ pub struct CellInfo {
     pub water: bool,
     /// Под клеткой блок `#minecraft:sand` (`TurtleEggBlock.onSand`).
     pub sand_below: bool,
+    /// Блок-хозяин заражённого варианта (`InfestedBlock.isCompatibleHostBlock`).
+    pub silverfish_host: bool,
 }
 
 impl Default for CellInfo {
@@ -279,6 +284,7 @@ impl Default for CellInfo {
             sniffable: false,
             water: false,
             sand_below: false,
+            silverfish_host: false,
         }
     }
 }
@@ -420,6 +426,10 @@ pub enum Goal {
         swim: bool,
         to: [f64; 3],
     },
+    /// `Silverfish.SilverfishMergeWithStoneGoal`: при удачном броске и
+    /// подходящем соседнем блоке прячется в него (`pos`), иначе ведёт себя
+    /// как `RandomStrollGoal` с интервалом 10.
+    SilverfishMerge { pos: Option<[i32; 3]>, to: [f64; 3] },
     /// `LookAtPlayerGoal(Player, range)`.
     LookAtPlayer {
         range: f64,
@@ -819,7 +829,7 @@ impl Goal {
         match self {
             Goal::Float => JUMP,
             Goal::Spellcast => MOVE | LOOK,
-            Goal::Panic { .. } | Goal::Stroll { .. } => MOVE,
+            Goal::Panic { .. } | Goal::Stroll { .. } | Goal::SilverfishMerge { .. } => MOVE,
             Goal::Breed { .. } | Goal::Tempt { .. } | Goal::Melee(_) => MOVE | LOOK,
             Goal::FollowParent { .. } => 0,
             Goal::FollowOwner { .. } => MOVE | LOOK,
@@ -1122,6 +1132,10 @@ fn walk_value(m: &Mob, c: &Ctx, p: [i32; 3]) -> f64 {
         return 10.0;
     }
     if m.species == Species::Turtle && info.sand_below {
+        return 10.0;
+    }
+    // `Silverfish.getWalkTargetValue`: блок-хозяин под точкой притягивает.
+    if m.species == Species::Silverfish && c.info([p[0], p[1] - 1, p[2]]).silverfish_host {
         return 10.0;
     }
     if m.species.is_animal() {
@@ -1679,6 +1693,46 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
                 }
                 None => false,
             }
+        }
+        // `Silverfish.SilverfishMergeWithStoneGoal.canUse`: без цели и при
+        // законченной навигации шанс спрятаться в соседний блок-хозяин;
+        // иначе — обычный `RandomStrollGoal` с интервалом 10.
+        Goal::SilverfishMerge { pos, to } => {
+            if m.target.is_some() || !m.nav.is_done() {
+                *pos = None;
+                return false;
+            }
+            let base = [
+                m.pos[0].floor() as i32,
+                (m.pos[1] + 0.5).floor() as i32,
+                m.pos[2].floor() as i32,
+            ];
+            if c.s.mob_griefing && c.next_int(reduced(10)) == 0 {
+                let dirs: [[i32; 3]; 6] = [
+                    [0, -1, 0],
+                    [0, 1, 0],
+                    [0, 0, -1],
+                    [0, 0, 1],
+                    [-1, 0, 0],
+                    [1, 0, 0],
+                ];
+                let dir = dirs[c.next_int(6) as usize];
+                let p = [base[0] + dir[0], base[1] + dir[1], base[2] + dir[2]];
+                if c.info(p).silverfish_host {
+                    *pos = Some(p);
+                    *to = [0.0; 3];
+                    return true;
+                }
+            }
+            *pos = None;
+            if m.no_action >= 100 || c.next_int(reduced(10)) != 0 {
+                return false;
+            }
+            let Some(p) = default_pos(m, c, 10, 7) else {
+                return false;
+            };
+            *to = p;
+            true
         }
         Goal::LookAtPlayer { range, at, .. } => {
             // `CopperGolemAi`: взгляд на игрока не перекрывает транспорт.
@@ -2599,6 +2653,7 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
     match g {
         Goal::Spellcast => m.spell_cast > 0,
         Goal::Panic { .. } | Goal::Stroll { .. } => !m.nav.is_done(),
+        Goal::SilverfishMerge { pos, .. } => pos.is_none() && !m.nav.is_done(),
         // `LlamaFollowCaravanGoal.canContinueToUse`: голова жива, цепочка
         // заканчивается поводком; дальше 26 блоков лама ускоряется.
         Goal::LlamaCaravan { speed, dist_check } => {
@@ -2926,6 +2981,16 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         Goal::Stroll { speed, to, .. } => {
             let (speed, to) = (*speed, *to);
             move_to(m, c, to, 1, speed);
+        }
+        Goal::SilverfishMerge { pos, to } => {
+            if let Some(pos) = *pos {
+                m.discard = true;
+                m.nav.stop();
+                m.out.push(Out::SilverfishMerge { pos });
+            } else {
+                let to = *to;
+                move_to(m, c, to, 1, 1.0);
+            }
         }
         Goal::LookAtPlayer { time, .. } => {
             let t = 40 + c.next_int(40);
@@ -3321,7 +3386,7 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::FollowParent { parent, .. } => *parent = None,
         Goal::FollowOwner { .. } => m.nav.stop(),
-        Goal::Stroll { .. } => m.nav.stop(),
+        Goal::Stroll { .. } | Goal::SilverfishMerge { .. } => m.nav.stop(),
         Goal::LookAtPlayer { at, .. } => *at = None,
         Goal::EatBlock { tick } => {
             *tick = 0;
@@ -4209,6 +4274,7 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::Panic { .. }
         | Goal::Stroll { .. }
+        | Goal::SilverfishMerge { .. }
         | Goal::NearestPlayer { .. }
         | Goal::HurtBy { .. }
         | Goal::NearestPrey { .. }
@@ -5964,18 +6030,38 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
-        // `Silverfish`/`Endermite`: ближний бой и обычная прогулка; пробуждение
-        // сородичей из заражённых блоков пока не реализовано.
-        Species::Silverfish | Species::Endermite => {
+        // `Silverfish.registerGoals`: Float, MeleeAttackGoal(4),
+        // SilverfishMergeWithStoneGoal(5) — он же RandomStrollGoal с
+        // интервалом 10. Пробуждение сородичей — отдельный таймер в play.
+        Species::Silverfish => {
             return (
                 Selector::new(vec![
                     (1, Goal::Float),
-                    (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
-                    stroll_at(4, 1.0),
-                    look(6, 8.0),
-                    around(6),
+                    (4, Goal::Melee(Box::new(Melee::new(1.0, false)))),
+                    (
+                        5,
+                        Goal::SilverfishMerge {
+                            pos: None,
+                            to: [0.0; 3],
+                        },
+                    ),
                 ]),
-                Selector::new(vec![hurt_by(1, false), nearest(2, false)]),
+                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
+            );
+        }
+        // `Endermite.registerGoals`: Float, MeleeAttackGoal(2),
+        // WaterAvoidingRandomStrollGoal(3), LookAtPlayerGoal(7, 8),
+        // RandomLookAroundGoal(8).
+        Species::Endermite => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::Float),
+                    (2, Goal::Melee(Box::new(Melee::new(1.0, false)))),
+                    stroll_at(3, 1.0),
+                    look(7, 8.0),
+                    around(8),
+                ]),
+                Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
         Species::Bat | Species::Bee => {
@@ -7058,6 +7144,7 @@ mod tests {
                             Goal::FoxEatBerries { .. } => "fox_eat_berries",
                             Goal::FoxSearchForItems { .. } => "fox_search_items",
                             Goal::RabbitRaidGarden { .. } => "rabbit_raid_garden",
+                            Goal::SilverfishMerge { .. } => "merge",
                             Goal::Stroll { .. } => "stroll",
                             Goal::LookAtPlayer { .. } => "look",
                             Goal::LookAround { .. } => "around",
@@ -7410,6 +7497,20 @@ mod tests {
                 (4, "cube_direction"),
                 (5, "cube_jump"),
                 (2, "cube_attack")
+            ]
+        );
+        assert_eq!(
+            pri(Species::Silverfish),
+            [(1, "float"), (4, "melee"), (5, "merge")]
+        );
+        assert_eq!(
+            pri(Species::Endermite),
+            [
+                (1, "float"),
+                (2, "melee"),
+                (3, "stroll"),
+                (7, "look"),
+                (8, "around")
             ]
         );
     }
@@ -9760,5 +9861,75 @@ mod tests {
         assert_eq!(walk_value(&m, &c, water_cell), 0.0);
         assert_eq!(walk_value(&m, &c, sand_cell), 10.0);
         let _ = &mut c;
+    }
+
+    #[test]
+    fn silverfish_merge_goal_hides_in_adjacent_host_block() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell::AIR_CELL;
+        let info = |p: [i32; 3]| CellInfo {
+            silverfish_host: p == [0, 63, 0],
+            ..CellInfo::default()
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: Some(&info),
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut rnd = || 0.0;
+        let mut s = Senses {
+            nautilus_targets: &[],
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut m = Mob::new(Species::Silverfish, [0.5, 64.0, 0.5], 1);
+        assert_eq!(walk_value(&m, &c, [0, 64, 0]), 10.0);
+        assert_eq!(walk_value(&m, &c, [1, 64, 0]), 0.0);
+        let mut g = Goal::SilverfishMerge {
+            pos: None,
+            to: [0.0; 3],
+        };
+        assert!(can_use(&mut g, &mut m, &mut c));
+        assert!(matches!(
+            g,
+            Goal::SilverfishMerge {
+                pos: Some([0, 63, 0]),
+                ..
+            }
+        ));
+        start(&mut g, &mut m, &mut c);
+        assert!(m.discard);
+        assert!(
+            m.out
+                .iter()
+                .any(|o| matches!(o, Out::SilverfishMerge { pos: [0, 63, 0] }))
+        );
+        assert!(!can_continue(&mut g, &mut m, &mut c));
+
+        // Цель с целью атаки не начинает слияние.
+        let mut m = Mob::new(Species::Silverfish, [0.5, 64.0, 0.5], 1);
+        m.target = Some(7);
+        let mut g = Goal::SilverfishMerge {
+            pos: Some([0, 63, 0]),
+            to: [0.0; 3],
+        };
+        assert!(!can_use(&mut g, &mut m, &mut c));
+        assert!(matches!(g, Goal::SilverfishMerge { pos: None, .. }));
     }
 }

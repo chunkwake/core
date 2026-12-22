@@ -3990,6 +3990,18 @@ impl PlayPlan {
                                             .get("minecraft:sand")
                                             .is_some_and(|t| t.contains(self.state_name(s)))
                                     }),
+                                    silverfish_host: state.is_some_and(|s| {
+                                        matches!(
+                                            self.state_name(s),
+                                            "minecraft:stone"
+                                                | "minecraft:cobblestone"
+                                                | "minecraft:stone_bricks"
+                                                | "minecraft:mossy_stone_bricks"
+                                                | "minecraft:cracked_stone_bricks"
+                                                | "minecraft:chiseled_stone_bricks"
+                                                | "minecraft:deepslate"
+                                        )
+                                    }),
                                 }
                             };
                             let world = mb::World {
@@ -6369,6 +6381,45 @@ impl PlayPlan {
                 );
             }
         }
+        // `SilverfishMergeWithStoneGoal.start`: блок-хозяин становится
+        // заражённым, клиентам уходит событие 20 (`Mob.spawnAnim`), и только
+        // затем сущность удаляется — иначе событие не успеет сыграть по
+        // уже удалённому id. Если блок успел измениться (две чешуйницы в
+        // одном тике выбрали один блок), моб остаётся жив.
+        let mut merged = Vec::new();
+        let mut revived = Vec::new();
+        let mut rest = Vec::with_capacity(outs.len());
+        for (id, out) in outs {
+            match out {
+                mb::goals::Out::SilverfishMerge { pos } => merged.push((id, pos)),
+                other => rest.push((id, other)),
+            }
+        }
+        let outs = rest;
+        for (id, pos) in merged {
+            if let Some(state) = self.block(pos)
+                && let Some(infested) = self.infested_state_for(state)
+            {
+                {
+                    let _edit = self.world_edit.lock().unwrap();
+                    self.set_block(pos, infested);
+                }
+                self.hub
+                    .send_about(id, inv::entity_event(self.ids.entity_event, id, 20));
+            } else {
+                revived.push(id);
+            }
+        }
+        if !revived.is_empty() {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            for id in &revived {
+                if let Some(e) = mobs.get_mut(id) {
+                    e.mob.discard = false;
+                    e.mob.out.clear();
+                }
+            }
+            despawned.retain(|id| !revived.contains(id));
+        }
         if !despawned.is_empty() {
             let released: Vec<Uuid> = {
                 let mut mobs = self.sim().mobs.lock().unwrap();
@@ -7093,6 +7144,49 @@ impl PlayPlan {
         }
     }
 
+    /// `InfestedBlock.infestedStateByHost`: заражённый вариант блока-хозяина
+    /// с переносом `axis` (у deepslate).
+    fn infested_state_for(&self, host_state: u32) -> Option<u32> {
+        let host = match self.state_name(host_state) {
+            "minecraft:stone" => "minecraft:infested_stone",
+            "minecraft:cobblestone" => "minecraft:infested_cobblestone",
+            "minecraft:stone_bricks" => "minecraft:infested_stone_bricks",
+            "minecraft:mossy_stone_bricks" => "minecraft:infested_mossy_stone_bricks",
+            "minecraft:cracked_stone_bricks" => "minecraft:infested_cracked_stone_bricks",
+            "minecraft:chiseled_stone_bricks" => "minecraft:infested_chiseled_stone_bricks",
+            "minecraft:deepslate" => "minecraft:infested_deepslate",
+            _ => return None,
+        };
+        let mut state = *self.survival.block_defaults.get(host)?;
+        if let Some(axis) = self.survival.placement.prop(host_state, "axis")
+            && let Some(next) = self.survival.placement.with_prop(state, "axis", axis)
+        {
+            state = next;
+        }
+        Some(state)
+    }
+
+    /// `InfestedBlock.hostStateByInfested`: обычный блок вместо заражённого.
+    fn host_state_for(&self, infested_state: u32) -> Option<u32> {
+        let host = match self.state_name(infested_state) {
+            "minecraft:infested_stone" => "minecraft:stone",
+            "minecraft:infested_cobblestone" => "minecraft:cobblestone",
+            "minecraft:infested_stone_bricks" => "minecraft:stone_bricks",
+            "minecraft:infested_mossy_stone_bricks" => "minecraft:mossy_stone_bricks",
+            "minecraft:infested_cracked_stone_bricks" => "minecraft:cracked_stone_bricks",
+            "minecraft:infested_chiseled_stone_bricks" => "minecraft:chiseled_stone_bricks",
+            "minecraft:infested_deepslate" => "minecraft:deepslate",
+            _ => return None,
+        };
+        let mut state = *self.survival.block_defaults.get(host)?;
+        if let Some(axis) = self.survival.placement.prop(infested_state, "axis")
+            && let Some(next) = self.survival.placement.with_prop(state, "axis", axis)
+        {
+            state = next;
+        }
+        Some(state)
+    }
+
     /// `SilverfishWakeUpFriendsGoal`: через 20 тиков после удара чешуйница
     /// ломает заражённые блоки вокруг (до 10), выпуская сородичей; без
     /// `mob_griefing` блоки просто теряют заражение.
@@ -7131,21 +7225,8 @@ impl PlayPlan {
                             let Some(state) = w.block(p) else {
                                 continue;
                             };
-                            let host = match self.state_name(state) {
-                                "minecraft:infested_stone" => "minecraft:stone",
-                                "minecraft:infested_cobblestone" => "minecraft:cobblestone",
-                                "minecraft:infested_stone_bricks" => "minecraft:stone_bricks",
-                                "minecraft:infested_mossy_stone_bricks" => {
-                                    "minecraft:mossy_stone_bricks"
-                                }
-                                "minecraft:infested_cracked_stone_bricks" => {
-                                    "minecraft:cracked_stone_bricks"
-                                }
-                                "minecraft:infested_chiseled_stone_bricks" => {
-                                    "minecraft:chiseled_stone_bricks"
-                                }
-                                "minecraft:infested_deepslate" => "minecraft:deepslate",
-                                _ => continue,
+                            let Some(host) = self.host_state_for(state) else {
+                                continue;
                             };
                             if griefing {
                                 edits.push((p, AIR));
@@ -7154,10 +7235,8 @@ impl PlayPlan {
                                     f64::from(p[1]),
                                     f64::from(p[2]) + 0.5,
                                 ]);
-                            } else if let Some(&host) = self.survival.block_defaults.get(host) {
-                                edits.push((p, host));
                             } else {
-                                continue;
+                                edits.push((p, host));
                             }
                             broken += 1;
                             if rand::random::<bool>() {
@@ -13272,6 +13351,9 @@ impl PlayPlan {
                         attribute,
                     );
                 }
+                // Обрабатывается в основном цикле до удаления сущности,
+                // чтобы событие 20 ушло раньше `remove_entities`.
+                Out::SilverfishMerge { .. } => {}
             }
         }
         for (species, pos, mother, father, cause) in births {
