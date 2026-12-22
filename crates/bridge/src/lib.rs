@@ -136,6 +136,10 @@ type PacketFn = extern "C" fn(u64, u64, *const u8, usize, *const u8, usize, *mut
 /// Сервер для downcall-ов из Java (одна JVM на процесс).
 static HOST: OnceLock<Weak<PlayPlan>> = OnceLock::new();
 
+/// Таблица upcall-ов живой JVM: нужна для синхронного вызова
+/// `ChunkGenerator` из потоков генерации чанков (`plugin_chunk`).
+static ACTIVE_TABLE: OnceLock<&'static Table> = OnceLock::new();
+
 enum Call {
     Disable(std::sync::mpsc::Sender<bool>),
     Tick(f64),
@@ -221,6 +225,7 @@ impl Bridge {
         }
         let class_path = jvm::class_path(api_dir, game_jar)?;
         let table: &'static Table = Box::leak(Box::new(std::array::from_fn(|_| AtomicU64::new(0))));
+        let _ = ACTIVE_TABLE.set(table);
         set(
             table,
             Slot::DownSendMessage,
@@ -337,10 +342,21 @@ type EventFn = extern "C" fn(i32, i64, i64, *const u8, i32, *mut u8, i32) -> i32
 
 /// Вызов `Bridge.event` в текущем потоке: ответ или пусто.
 fn call_event(event: EventFn, kind: Event, u: Uuid, arg: &str, buf: &mut [u8]) -> String {
-    ensure_stack_headroom();
     let (hi, lo) = u.as_u64_pair();
+    call_event_raw(event, kind as i32, hi, lo, arg, buf)
+}
+
+fn call_event_raw(
+    event: EventFn,
+    kind: i32,
+    hi: u64,
+    lo: u64,
+    arg: &str,
+    buf: &mut [u8],
+) -> String {
+    ensure_stack_headroom();
     let n = event(
-        kind as i32,
+        kind,
         hi as i64,
         lo as i64,
         arg.as_ptr(),
@@ -353,6 +369,59 @@ fn call_event(event: EventFn, kind: Event, u: Uuid, arg: &str, buf: &mut [u8]) -
         .and_then(|n| buf.get(..n))
         .map(|b| String::from_utf8_lossy(b).into_owned())
         .unwrap_or_default()
+}
+
+/// Номер события `ChunkGenerator` в Java (`Bridge.EVENT_CHUNK_GENERATOR`).
+const EVENT_CHUNK_GENERATOR: i32 = 71;
+
+/// Вызвать Java-`ChunkGenerator` мира в текущем потоке генерации чанка.
+/// Ответ — сырые байты (`[флаги][состояния u16 BE][биомы u16 BE]`).
+/// `None` — JVM/плагин недоступны или генератор не ответил.
+pub fn plugin_chunk(key: &str, cx: i32, cz: i32, height: usize) -> Option<Vec<u8>> {
+    let table = *ACTIVE_TABLE.get()?;
+    let event = unsafe { up::<EventFn>(table, Slot::UpEvent) };
+    let arg = format!("{key} {cx} {cz}");
+    let raw = 1 + height * 256 * 2 + (height / 16) * 64 * 2;
+    let cap = raw.div_ceil(3) * 4 + 16;
+    let mut out = vec![0u8; cap];
+    let reply = call_event_raw(event, EVENT_CHUNK_GENERATOR, 0, 0, &arg, &mut out);
+    if reply.is_empty() {
+        return None;
+    }
+    decode_base64(reply.trim())
+}
+
+/// Standard Base64 (с `=`): Java отдаёт им сжатый ответ генератора.
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let value = |b: u8| -> Option<u32> {
+        Some(match b {
+            b'A'..=b'Z' => u32::from(b - b'A'),
+            b'a'..=b'z' => u32::from(b - b'a') + 26,
+            b'0'..=b'9' => u32::from(b - b'0') + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    };
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in text.bytes() {
+        if b == b'=' {
+            break;
+        }
+        if b == b'\r' || b == b'\n' {
+            continue;
+        }
+        buf = (buf << 6) | value(b)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1u32 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 /// Цикл потока плагинов: события по порядку, как в main thread Paper.

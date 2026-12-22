@@ -91,7 +91,7 @@ public final class Bridge {
             EVENT_PROJECTILE_LAUNCH = 62, EVENT_BED_ENTER = 63, EVENT_LEAVES_DECAY = 64, EVENT_PROJECTILE_HIT = 65,
             EVENT_VEHICLE_ENTER = 66, EVENT_VEHICLE_EXIT = 67,
             EVENT_HANGING_PLACE = 68, EVENT_HANGING_BREAK = 69,
-            EVENT_ENTITY_TARGET = 70;
+            EVENT_ENTITY_TARGET = 70, EVENT_CHUNK_GENERATOR = 71;
 
     /** Биты маски слушателей. */
     static final long LISTEN_JOIN = 1, LISTEN_QUIT = 2, LISTEN_BLOCK_BREAK = 4;

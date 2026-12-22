@@ -103,6 +103,16 @@ public final class BlockDataImpl {
         return fromState(state);
     }
 
+    /** Материал состояния по сетевому ID (для `ChunkData.getType`). */
+    static Material material(int id) {
+        net.minecraft.world.level.block.state.BlockState state =
+                net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY.byId(id);
+        if (state == null) {
+            return Material.AIR;
+        }
+        return new BlockDataImpl(state.getBlock().id(), new LinkedHashMap<>(), state).getMaterial();
+    }
+
     /** Сетевой ID состояния для `BlockDisplay`. */
     static int stateId(BlockData data) {
         if (data == null) {

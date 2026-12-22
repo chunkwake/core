@@ -820,8 +820,16 @@ final class ChunkwakeServer {
         return e.isCancelled();
     }
 
+    /** `Server.createChunkData(World)` для `ChunkGenerator.createChunkData`. */
+    public org.bukkit.generator.ChunkGenerator.ChunkData createChunkData(World world) {
+        return ChunkGeneratorHost.createChunkData(world);
+    }
+
     /** Событие с ответом из Rust (формат — {@link Events}). */
     String event(int kind, UUID id, String arg) {
+        if (kind == Bridge.EVENT_CHUNK_GENERATOR) {
+            return ChunkGeneratorHost.generate(arg);
+        }
         if (kind == Bridge.EVENT_CHUNK_LOAD) {
             // `<dimension> <x> <z> <isNew>`; событие вызовется на тике.
             String[] f = arg.split(" ");
@@ -1299,13 +1307,6 @@ final class ChunkwakeServer {
             request.addProperty("generatorSettings", settings);
         }
         org.bukkit.generator.ChunkGenerator generator = creator.generator();
-        if (generator != null) {
-            // Rust генерирует чанки сам; Java-генератор смог бы только через
-            // обратный мост, которого пока нет. Не молчим: плагин увидит
-            // предупреждение, а мир соберётся по environment/type/settings.
-            logger.warning("createWorld: ChunkGenerator " + generator.getClass().getName()
-                    + " для " + creator.name() + " не применяется, используется стандартный генератор");
-        }
         String key = Bridge.world("createworld " + request);
         if (key == null || key.isBlank()) {
             logger.warning("createWorld: Rust не выдал слот для " + creator.name());
@@ -1329,6 +1330,11 @@ final class ChunkwakeServer {
             }
         } catch (java.io.IOException e) {
             logger.warning("createWorld: не создан каталог " + created.getWorldPath() + ": " + e);
+        }
+        if (generator != null) {
+            // Rust зовёт Java-генератор синхронно из потока генерации чанка;
+            // после регистрации включаем его для мира в Rust.
+            ChunkGeneratorHost.register(key, generator, created.api, creator.biomeProvider());
         }
         // Paper: `WorldInitEvent` и `WorldLoadEvent` после того, как мир и его
         // каталог готовы. События идут в потоке плагина, вызвавшего createWorld.
@@ -1378,6 +1384,7 @@ final class ChunkwakeServer {
         }
         boolean ok = "1".equals(Bridge.world("unloadworld " + impl.dim).trim());
         if (ok) {
+            ChunkGeneratorHost.unregister(impl.dim);
             // Оставляем объект в UID-таблице: Multiverse валидирует папку
             // удаляемого мира через Bukkit.getWorld(uid) уже после unload.
             // getWorld(String)/getWorlds() его скрывают.

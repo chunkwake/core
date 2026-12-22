@@ -318,6 +318,115 @@ fn dynamic_debug_generator(
     })
 }
 
+/// Декодировать ответ Java-`ChunkGenerator`:
+/// `[флаги][состояния u16 BE][биомы u16 BE]`.
+fn decode_plugin_chunk(
+    bytes: &[u8],
+    block_bits: u32,
+    biome_bits: u32,
+    fallback_biome: u32,
+    height: usize,
+    sky: bool,
+) -> Option<ChunkColumn> {
+    if height == 0 || !height.is_multiple_of(16) {
+        return None;
+    }
+    let (&flags, _) = bytes.split_first()?;
+    if flags & !1 != 0 {
+        tracing::warn!("plugin generator: неизвестные флаги {flags}");
+        return None;
+    }
+    let states_len = height * 256;
+    let biomes_len = (height / 16) * 64;
+    let has_biomes = flags & 1 != 0;
+    let expected = 1 + states_len * 2 + if has_biomes { biomes_len * 2 } else { 0 };
+    if bytes.len() != expected {
+        tracing::warn!(
+            "plugin generator: ответ {} байт, ожидалось {expected}",
+            bytes.len()
+        );
+        return None;
+    }
+    let u16_at = |offset: usize| u32::from(u16::from_be_bytes([bytes[offset], bytes[offset + 1]]));
+    let mut states = Vec::with_capacity(states_len);
+    for i in 0..states_len {
+        states.push(u16_at(1 + i * 2));
+    }
+    if has_biomes {
+        let base = 1 + states_len * 2;
+        let mut biomes = Vec::with_capacity(biomes_len);
+        for i in 0..biomes_len {
+            biomes.push(u16_at(base + i * 2));
+        }
+        Some(ChunkColumn::from_blocks_with_biomes(
+            &states, &biomes, block_bits, biome_bits, sky,
+        ))
+    } else {
+        Some(ChunkColumn::from_blocks(
+            &states,
+            fallback_biome,
+            block_bits,
+            biome_bits,
+            sky,
+        ))
+    }
+}
+
+/// Чанк от Java-`ChunkGenerator` (`chunkwake_bridge::plugin_chunk`): состояния
+/// и, если провайдер биомов был задан, биомы по клеткам 4×4×4.
+fn plugin_generator_chunk(
+    key: &str,
+    cx: i32,
+    cz: i32,
+    block_bits: u32,
+    biome_bits: u32,
+    fallback_biome: u32,
+    height: usize,
+    sky: bool,
+) -> Option<ChunkColumn> {
+    let bytes = chunkwake_bridge::plugin_chunk(key, cx, cz, height)?;
+    decode_plugin_chunk(&bytes, block_bits, biome_bits, fallback_biome, height, sky)
+}
+
+/// Обернуть террейн динамического мира: при активном Java-`ChunkGenerator`
+/// чанк отдаёт плагин, иначе (или при ошибке) — базовый генератор.
+fn wrap_plugin_terrain(
+    key: &str,
+    generator: chunkwake_net::play::DynamicGen,
+    block_bits: u32,
+    biome_bits: u32,
+    fallback_biome: u32,
+    height: i32,
+    sky: bool,
+) -> chunkwake_net::play::DynamicGen {
+    if key.is_empty() || height <= 0 {
+        return generator;
+    }
+    let key = key.to_owned();
+    let height = height as usize;
+    let base = generator.terrain.clone();
+    let terrain: chunkwake_net::play::TerrainFn = std::sync::Arc::new(move |cx, cz| {
+        if chunkwake_net::play::plugin_generator_active(&key)
+            && let Some(column) = plugin_generator_chunk(
+                &key,
+                cx,
+                cz,
+                block_bits,
+                biome_bits,
+                fallback_biome,
+                height,
+                sky,
+            )
+        {
+            return Some(column);
+        }
+        base.as_ref().and_then(|terrain| terrain(cx, cz))
+    });
+    let mut generator = generator;
+    generator.terrain = Some(terrain);
+    generator
+}
+
 /// Фабрика генераторов динамических миров (`WorldCreator`): окружение, тип,
 /// `generatorSettings` и свой сид. Строится лениво — предвыделенные слоты не
 /// держат копии генераторов до создания мира.
@@ -362,6 +471,17 @@ fn dynamic_world_factory(
             Some(base) => (base.height, base.sky),
             None => (height, sky),
         };
+        let wrap = |generator| {
+            wrap_plugin_terrain(
+                &spec.key,
+                generator,
+                block_bits,
+                biome_bits,
+                fallback_biome,
+                env_height,
+                env_sky,
+            )
+        };
         if spec.world_type == DynamicWorldType::DebugAllBlockStates {
             if spec.environment != DynamicEnvironment::Normal {
                 return Err("DEBUG_ALL_BLOCK_STATES: только обычное окружение".into());
@@ -377,7 +497,8 @@ fn dynamic_world_factory(
                 min_y,
                 height,
                 sky,
-            );
+            )
+            .map(wrap);
         }
         let flat_like = spec.world_type == DynamicWorldType::Flat
             || spec.generator_settings.as_deref().is_some_and(|settings| {
@@ -395,7 +516,8 @@ fn dynamic_world_factory(
                 spec.seed,
                 env_height,
                 env_sky,
-            );
+            )
+            .map(wrap);
         }
         if let Some(base) = base {
             let built = build_dimension_with_state(
@@ -419,7 +541,7 @@ fn dynamic_world_factory(
             let Some(dim) = built else {
                 return Err(format!("{}: генератор не собрался", base.key));
             };
-            return Ok(chunkwake_net::play::DynamicGen {
+            return Ok(wrap(chunkwake_net::play::DynamicGen {
                 seed: spec.seed,
                 terrain: dim.terrain,
                 trim_idle: dim.trim_idle,
@@ -428,7 +550,7 @@ fn dynamic_world_factory(
                 structures_at: dim.structures_at,
                 structures_full_at: dim.structures_full_at,
                 structure_start_at: dim.structure_start_at,
-            });
+            }));
         }
         let mut noise = base_noise.clone().unwrap_or_else(level::Noise::overworld);
         match spec.world_type {
@@ -495,7 +617,7 @@ fn dynamic_world_factory(
             std::sync::Arc::new(move |name, pos| {
                 structure_start_world.structure_start_at(name, pos)
             });
-        Ok(chunkwake_net::play::DynamicGen {
+        Ok(wrap(chunkwake_net::play::DynamicGen {
             seed: spec.seed,
             terrain: Some(terrain),
             trim_idle: Some(trim_idle),
@@ -504,7 +626,7 @@ fn dynamic_world_factory(
             structures_at: Some(structures_at),
             structures_full_at: Some(structures_full_at),
             structure_start_at: Some(structure_start_at),
-        })
+        }))
     })
 }
 
@@ -2785,6 +2907,31 @@ mod tests {
             vec![("minecraft:ghast".to_owned(), 0.15, 0.7)]
         );
         assert!(super::biome_spawn_costs(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn plugin_chunk_bytes_decode_states_and_biomes() {
+        let height = 16;
+        let states = height * 256;
+        let biomes = (height / 16) * 64;
+        let mut raw = vec![0u8; 1 + states * 2 + biomes * 2];
+        raw[0] = 1;
+        // Состояние 42 в (x=2, y=5, z=3): индекс `((y*16+z)*16+x)`.
+        let at = 1 + ((5 * 16 + 3) * 16 + 2) * 2;
+        raw[at..at + 2].copy_from_slice(&42u16.to_be_bytes());
+        for i in 0..biomes {
+            let o = 1 + states * 2 + i * 2;
+            raw[o..o + 2].copy_from_slice(&9u16.to_be_bytes());
+        }
+        let column = super::decode_plugin_chunk(&raw, 16, 8, 7, height, true).unwrap();
+        assert_eq!(column.block(2, 5, 3), 42);
+        assert_eq!(column.block(0, 0, 0), 0);
+        // Битый размер и неизвестные флаги отбрасываются.
+        assert!(
+            super::decode_plugin_chunk(&raw[..raw.len() - 1], 16, 8, 7, height, true).is_none()
+        );
+        raw[0] = 2;
+        assert!(super::decode_plugin_chunk(&raw, 16, 8, 7, height, true).is_none());
     }
 
     #[test]

@@ -656,10 +656,32 @@ impl DynamicWorldType {
 #[derive(Clone, Debug, Default)]
 pub struct DynamicSpec {
     pub seed: i64,
+    /// Ключ измерения (`minecraft:<имя>`): по нему подключается
+    /// Java-`ChunkGenerator` плагина.
+    pub key: String,
     pub environment: DynamicEnvironment,
     pub world_type: DynamicWorldType,
     /// `WorldCreator.generatorSettings()`: JSON плоского мира, пресет или биом.
     pub generator_settings: Option<String>,
+}
+
+/// Динамические миры с активным Java-`ChunkGenerator` (`generator <ключ> 1`).
+/// Флаг ставит Java при `WorldCreator.generator()`, чтобы фабрика террейна
+/// знала, когда звать плагин; без флага лишнего upcall на каждый чанк нет.
+static PLUGIN_GENERATORS: std::sync::OnceLock<Mutex<FastSet<String>>> = std::sync::OnceLock::new();
+
+fn plugin_generator_set() -> &'static Mutex<FastSet<String>> {
+    PLUGIN_GENERATORS.get_or_init(|| Mutex::new(FastSet::default()))
+}
+
+/// Есть ли у динамического мира активный Java-`ChunkGenerator`.
+pub fn plugin_generator_active(key: &str) -> bool {
+    plugin_generator_set().lock().unwrap().contains(key)
+}
+
+/// Снять флаг генератора (сервер без плагинов / выгрузка мира).
+fn clear_plugin_generator(key: &str) {
+    plugin_generator_set().lock().unwrap().remove(key);
 }
 
 /// `WorldCreator` целиком: имя, сид и параметры генератора.
@@ -2597,6 +2619,7 @@ fn create_dynamic_world(
     state.set_seed(seed);
     let spec = DynamicSpec {
         seed,
+        key: key.clone(),
         environment: options.environment,
         world_type: options.world_type,
         generator_settings: options.generator_settings.clone(),
@@ -7251,6 +7274,21 @@ impl PlayPlan {
             }
             .into();
         }
+        // `generator <ключ> 1|0`: у динамического мира появился/снят
+        // Java-`ChunkGenerator` (`WorldCreator.generator()`).
+        if let Some(rest) = line.strip_prefix("generator ") {
+            let mut parts = rest.split_whitespace();
+            if let (Some(key), Some(on)) = (parts.next(), parts.next()) {
+                let mut set = plugin_generator_set().lock().unwrap();
+                if on == "1" {
+                    set.insert(key.to_owned());
+                } else {
+                    set.remove(key);
+                }
+                return "1".into();
+            }
+            return String::new();
+        }
         // `environment` / `worldtype`: `World.getEnvironment()` и
         // `World.getWorldType()` динамического мира.
         if line == "environment" {
@@ -9930,6 +9968,7 @@ impl PlayPlan {
         }
         state.disable_custom();
         clear_custom_name(slot);
+        clear_plugin_generator(key);
         self.save_dynamic_worlds();
         true
     }
