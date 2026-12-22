@@ -43,8 +43,16 @@ public class CraftItemStack extends org.bukkit.inventory.ItemStack {
         if (stack == null || stack.getType() == Material.AIR) {
             return new ItemStack("minecraft:air", 0);
         }
+        if (stack instanceof CraftItemStack craft && craft.handle != null && !craft.handle.isEmpty()) {
+            return craft.handle.copy();
+        }
         ItemStack nms = new ItemStack(stack.getType().getKey().toString(), stack.getAmount());
         nms.meta = dev.chunkwake.bridge.ItemBridge.line(stack);
+        net.minecraft.nbt.CompoundTag custom = dev.chunkwake.bridge.ItemBridge.customData(stack);
+        if (custom != null && !custom.isEmpty()) {
+            nms.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                    net.minecraft.world.item.component.CustomData.of(custom));
+        }
         return nms;
     }
 
@@ -60,8 +68,7 @@ public class CraftItemStack extends org.bukkit.inventory.ItemStack {
         if (stack == null || stack.isEmpty()) {
             return new org.bukkit.inventory.ItemStack(Material.AIR);
         }
-        org.bukkit.inventory.ItemStack bukkit = asBukkitCopy(stack);
-        return new CraftItemStack(bukkit);
+        return dev.chunkwake.bridge.ItemBridge.asCraftStack(asBukkitCopy(stack));
     }
 
     /** Paper-метод {@code asBukkitMirror}: всегда CraftItemStack. */
@@ -73,14 +80,25 @@ public class CraftItemStack extends org.bukkit.inventory.ItemStack {
         if (stack == null || stack.isEmpty()) {
             return new org.bukkit.inventory.ItemStack(Material.AIR);
         }
+        org.bukkit.inventory.ItemStack result;
         if (stack.meta != null && !stack.meta.isEmpty()) {
             org.bukkit.inventory.ItemStack parsed = dev.chunkwake.bridge.ItemBridge.parse(stack.meta);
             if (parsed != null) {
-                return parsed;
+                result = parsed;
+            } else {
+                Material material = Material.matchMaterial(stack.getItemId());
+                result = new org.bukkit.inventory.ItemStack(
+                        material == null ? Material.AIR : material, stack.getCount());
             }
+        } else {
+            Material material = Material.matchMaterial(stack.getItemId());
+            result = new org.bukkit.inventory.ItemStack(
+                    material == null ? Material.AIR : material, stack.getCount());
         }
-        Material material = Material.matchMaterial(stack.getItemId());
-        return new org.bukkit.inventory.ItemStack(
-                material == null ? Material.AIR : material, stack.getCount());
+        net.minecraft.world.item.component.CustomData custom =
+                stack.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA);
+        result = dev.chunkwake.bridge.ItemBridge.withCustomData(result,
+                custom == null || custom.isEmpty() ? null : custom.copyTag());
+        return result;
     }
 }

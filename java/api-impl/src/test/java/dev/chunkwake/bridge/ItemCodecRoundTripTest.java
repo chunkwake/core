@@ -44,7 +44,8 @@ class ItemCodecRoundTripTest {
         CompoundTag tag = (CompoundTag) encoded.result().orElseThrow();
         assertEquals("minecraft:diamond_sword", tag.getStringOr("id", ""));
         assertEquals(1, tag.getIntOr("count", 0));
-        assertTrue(tag.contains("meta"), "components must be encoded");
+        assertTrue(tag.contains("components"), "components must be encoded");
+        assertTrue(tag.get("components").toString().contains("Test Lore 1"));
 
         @SuppressWarnings("unchecked")
         com.mojang.serialization.DataResult<com.mojang.datafixers.util.Pair<

@@ -74,6 +74,8 @@ public final class PatchedDataComponentMap implements DataComponentMap {
     }
 
     public PatchedDataComponentMap copy() {
-        return new PatchedDataComponentMap(this.prototype);
+        PatchedDataComponentMap copy = new PatchedDataComponentMap(this.prototype);
+        copy.patch.putAll(this.patch);
+        return copy;
     }
 }

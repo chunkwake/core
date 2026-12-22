@@ -34,10 +34,45 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
         this(type, amount, new Data());
     }
 
-    private StackImpl(Material type, int amount, Data data) {
+    StackImpl(Material type, int amount, Data data) {
         this.type = type == null ? Material.AIR : type;
         this.amount = amount;
-        this.data = data;
+        this.data = data == null ? new Data() : data;
+        this.refreshHandle();
+    }
+
+    /** Пересобрать NMS-образ стопки (handle) из текущих компонентов. */
+    void refreshHandle() {
+        String id = this.type == null || this.type == Material.AIR
+                ? "minecraft:air" : this.type.getKey().toString();
+        net.minecraft.world.item.ItemStack nms =
+                new net.minecraft.world.item.ItemStack(id, this.amount);
+        String json = this.data == null ? null : this.data.json();
+        if (json != null && !"minecraft:air".equals(id)) {
+            nms.meta = id + " " + this.amount + " " + json;
+        }
+        if (this.data != null && !this.data.customOut().isEmpty()) {
+            nms.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                    net.minecraft.world.item.component.CustomData.of(
+                            ItemNbtCodec.mapToCompound(this.data.customOut())));
+        }
+        this.handle = nms;
+    }
+
+    /** Подтянуть custom_data, изменённый плагином напрямую в NMS-handle. */
+    void syncCustomFromHandle() {
+        if (this.handle == null) {
+            return;
+        }
+        net.minecraft.world.item.component.CustomData custom =
+                this.handle.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA);
+        if (custom == null || custom.isEmpty()) {
+            if (!this.data.customOut().isEmpty()) {
+                this.data.custom = new LinkedHashMap<>();
+            }
+        } else {
+            this.data.custom = ItemNbtCodec.compoundToMap(custom.copyTag());
+        }
     }
 
     /** Стопка по имени предмета Rust-сервера ({@code minecraft:stone}); неизвестное — пусто. */
@@ -195,24 +230,26 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
     }
 
     @Override public Material getType() { return type; }
-    @Override public void setType(Material type) { this.type = Objects.requireNonNull(type, "type"); }
+    @Override public void setType(Material type) { this.type = Objects.requireNonNull(type, "type"); this.refreshHandle(); }
     @Override public int getAmount() { return amount; }
-    @Override public void setAmount(int amount) { this.amount = amount; }
+    @Override public void setAmount(int amount) { this.amount = amount; this.refreshHandle(); }
     @Override public int getMaxStackSize() { return Registries.maxStack(type); }
     @Override public boolean isEmpty() { return type == Material.AIR || amount <= 0; }
-    @Override public boolean hasItemMeta() { return !isEmpty() && !data.isEmpty(); }
-    @Override public ItemMeta getItemMeta() { return isEmpty() ? null : MetaImpl.create(data.copy(), type).api; }
+    @Override public boolean hasItemMeta() { syncCustomFromHandle(); return !isEmpty() && !data.isEmpty(); }
+    @Override public ItemMeta getItemMeta() { syncCustomFromHandle(); return isEmpty() ? null : MetaImpl.create(data.copy(), type).api; }
     @Override public short getDurability() { return (short) data.damage; }
-    @Override public void setDurability(short d) { data.damage = Math.max(0, d); }
+    @Override public void setDurability(short d) { data.damage = Math.max(0, d); this.refreshHandle(); }
 
     @Override
     public boolean setItemMeta(ItemMeta meta) {
         if (meta == null) {
             data = new Data();
+            this.refreshHandle();
             return true;
         }
         if (Stub.impl(meta) instanceof MetaImpl m) {
             data = m.data.copy();
+            this.refreshHandle();
             return true;
         }
         return false;
@@ -221,10 +258,10 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
     @Override public Map<Enchantment, Integer> getEnchantments() { return Map.copyOf(data.enchants); }
     @Override public boolean containsEnchantment(Enchantment e) { return data.enchants.containsKey(e); }
     @Override public int getEnchantmentLevel(Enchantment e) { return data.enchants.getOrDefault(e, 0); }
-    @Override public void addUnsafeEnchantment(Enchantment e, int level) { data.enchants.put(e, level); }
-    @Override public void addUnsafeEnchantments(Map<Enchantment, Integer> all) { data.enchants.putAll(all); }
+    @Override public void addUnsafeEnchantment(Enchantment e, int level) { data.enchants.put(e, level); this.refreshHandle(); }
+    @Override public void addUnsafeEnchantments(Map<Enchantment, Integer> all) { data.enchants.putAll(all); this.refreshHandle(); }
     @Override public void addEnchantments(Map<Enchantment, Integer> all) { all.forEach(this::addEnchantment); }
-    @Override public void removeEnchantments() { data.enchants.clear(); }
+    @Override public void removeEnchantments() { data.enchants.clear(); this.refreshHandle(); }
 
     @Override
     public void addEnchantment(Enchantment e, int level) {
@@ -234,24 +271,31 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
                     + ", bounds are " + e.getStartLevel() + " to " + e.getMaxLevel() + ")");
         }
         data.enchants.put(e, level);
+        this.refreshHandle();
     }
 
     @Override
     public int removeEnchantment(Enchantment e) {
         Integer old = data.enchants.remove(e);
+        this.refreshHandle();
         return old == null ? 0 : old;
     }
 
     @Override
     public boolean isSimilar(ItemStack other) {
         if (other == this) return true;
+        if (other instanceof StackImpl i) i.syncCustomFromHandle();
+        this.syncCustomFromHandle();
         if (other == null || other.getType() != type) return false;
         return data(other).equals(data);
     }
 
     /** Компоненты любой стопки: наша, обёртка Paper над нашей или чужая без меты. */
-    private static Data data(ItemStack s) {
-        if (s instanceof StackImpl i) return i.data;
+    static Data data(ItemStack s) {
+        if (s instanceof StackImpl i) {
+            i.syncCustomFromHandle();
+            return i.data;
+        }
         return s.hasItemMeta() && Stub.impl(s.getItemMeta()) instanceof MetaImpl m ? m.data : new Data();
     }
 
@@ -267,6 +311,7 @@ final class StackImpl extends org.bukkit.craftbukkit.inventory.CraftItemStack {
 
     @Override
     public StackImpl clone() {
+        this.syncCustomFromHandle();
         return new StackImpl(type, amount, data.copy());
     }
 

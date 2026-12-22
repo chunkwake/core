@@ -35,11 +35,10 @@ public class ItemStack implements net.minecraft.core.component.DataComponentHold
             net.minecraft.network.codec.SimpleStreamCodec.INSTANCE;
 
     /**
-     * Минимальный {@code ItemStack.CODEC} (поле, которое nightcore берёт
-     * рефлексией). Кодирует в настоящий CompoundTag (`id` + `count`):
-     * nightcore проверяет результат именно на CompoundTag и затем
-     * декодирует его обратно. Полные компоненты живут в Rust-модели и
-     * через этот codec пока не переносятся.
+     * {@code ItemStack.CODEC}: ванильный формат {@code {id, count, components}}.
+     * Компоненты (имя, лор, чары, {@code custom_data}) переносятся между
+     * Bukkit-метой, NMS-компонентами и NBT-API; legacy-поля {@code Count},
+     * {@code tag} и старый ключ {@code meta} читаются для совместимости.
      */
     public static final com.mojang.serialization.Codec<ItemStack> CODEC =
             new com.mojang.serialization.Codec<>() {
@@ -50,15 +49,15 @@ public class ItemStack implements net.minecraft.core.component.DataComponentHold
                     net.minecraft.nbt.CompoundTag tag = new net.minecraft.nbt.CompoundTag();
                     tag.putString("id", input.getItemId());
                     tag.putInt("count", input.getCount());
-                    if (input.meta != null && !input.meta.isEmpty()) {
-                        // Base64url без padding: строка попадает в
-                        // CompoundTag.toString() и разбирается нашим
-                        // TagParser, поэтому не должна содержать запятых,
-                        // кавычек и `=`.
-                        tag.putString("meta", java.util.Base64.getUrlEncoder()
-                                .withoutPadding()
-                                .encodeToString(input.meta.getBytes(
-                                        java.nio.charset.StandardCharsets.UTF_8)));
+                    net.minecraft.nbt.CompoundTag components =
+                            dev.chunkwake.bridge.ItemBridge.componentsFromMeta(input.meta);
+                    net.minecraft.world.item.component.CustomData custom =
+                            input.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA);
+                    if (custom != null && !custom.isEmpty()) {
+                        components.put("minecraft:custom_data", custom.copyTag());
+                    }
+                    if (!components.isEmpty()) {
+                        tag.put("components", components);
                     }
                     return com.mojang.serialization.DataResult.success((T) tag);
                 }
@@ -68,27 +67,68 @@ public class ItemStack implements net.minecraft.core.component.DataComponentHold
                         com.mojang.datafixers.util.Pair<ItemStack, T>> decode(
                         com.mojang.serialization.DynamicOps<T> ops, T input) {
                     if (input instanceof net.minecraft.nbt.CompoundTag tag) {
-                        String id = tag.getStringOr("id", "");
-                        if (id.isEmpty()) {
+                        String rawId = tag.getStringOr("id", "");
+                        if (rawId.isEmpty()) {
                             return com.mojang.serialization.DataResult.error(
                                     () -> "No element id in the map");
                         }
-                        int count = Math.max(tag.getIntOr("count", 1), 1);
-                        ItemStack stack = new ItemStack(id, count);
-                        String meta = tag.getStringOr("meta", "");
-                        if (!meta.isEmpty()) {
-                            try {
-                                stack.meta = new String(java.util.Base64.getUrlDecoder()
-                                        .decode(meta), java.nio.charset.StandardCharsets.UTF_8);
-                            } catch (IllegalArgumentException ignored) {
-                                stack.meta = "";
+                        int count = tag.getIntOr("count", 0);
+                        if (count <= 0) {
+                            count = tag.getIntOr("Count", 1);
+                        }
+                        count = Math.max(count, 1);
+                        net.minecraft.nbt.CompoundTag components =
+                                tag.get("components") instanceof net.minecraft.nbt.CompoundTag c
+                                        ? c : null;
+                        net.minecraft.nbt.CompoundTag legacy =
+                                tag.get("tag") instanceof net.minecraft.nbt.CompoundTag t
+                                        ? t : null;
+                        String meta;
+                        if (components != null || legacy != null || tag.contains("Count")) {
+                            meta = dev.chunkwake.bridge.ItemBridge.lineFromComponents(
+                                    rawId, count, components, legacy);
+                        } else {
+                            String fallback = tag.getStringOr("meta", "");
+                            if (!fallback.isEmpty()) {
+                                meta = decodeLegacyMeta(fallback);
+                            } else {
+                                String id = rawId.indexOf(':') >= 0
+                                        ? rawId : "minecraft:" + rawId;
+                                meta = id + " " + count;
                             }
+                        }
+                        String normalized = rawId.indexOf(':') >= 0 ? rawId : "minecraft:" + rawId;
+                        ItemStack stack = new ItemStack(normalized, count);
+                        stack.meta = meta == null ? "" : meta;
+                        if (components != null) {
+                            applyNmsComponents(stack, components);
                         }
                         return com.mojang.serialization.DataResult.success(
                                 com.mojang.datafixers.util.Pair.of(stack, input));
                     }
                     return com.mojang.serialization.DataResult.error(
                             () -> "ItemStack tag must be a compound");
+                }
+
+                private static String decodeLegacyMeta(String value) {
+                    if (value.startsWith("minecraft:") || value.indexOf(' ') >= 0) {
+                        return value;
+                    }
+                    try {
+                        return new String(java.util.Base64.getUrlDecoder().decode(value),
+                                java.nio.charset.StandardCharsets.UTF_8);
+                    } catch (IllegalArgumentException ignored) {
+                        return value;
+                    }
+                }
+
+                private static void applyNmsComponents(ItemStack stack,
+                        net.minecraft.nbt.CompoundTag components) {
+                    if (components.get("minecraft:custom_data")
+                            instanceof net.minecraft.nbt.CompoundTag custom) {
+                        stack.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                                net.minecraft.world.item.component.CustomData.of(custom));
+                    }
                 }
             };
 
@@ -195,11 +235,19 @@ public class ItemStack implements net.minecraft.core.component.DataComponentHold
     private net.minecraft.nbt.CompoundTag modernTag;
 
     public net.minecraft.nbt.CompoundTag getTag() {
-        return this.modernTag;
+        net.minecraft.world.item.component.CustomData custom =
+                this.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA);
+        return custom == null ? null : custom.copyTag();
     }
 
     public void setTag(net.minecraft.nbt.CompoundTag tag) {
         this.modernTag = tag;
+        if (tag == null || tag.isEmpty()) {
+            this.remove(net.minecraft.core.component.DataComponents.CUSTOM_DATA);
+        } else {
+            this.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                    net.minecraft.world.item.component.CustomData.of(tag));
+        }
     }
 
     public net.minecraft.nbt.CompoundTag getOrCreateTag() {
@@ -212,10 +260,16 @@ public class ItemStack implements net.minecraft.core.component.DataComponentHold
     }
 
     public void save(net.minecraft.nbt.CompoundTag tag) {
+        if (tag != null) {
+            net.minecraft.nbt.CompoundTag own = getTag();
+            if (own != null) {
+                tag.merge(own);
+            }
+        }
     }
 
     public boolean hasNonDefault(net.minecraft.core.component.DataComponentType<?> type) {
-        return false;
+        return this.get(type) != null;
     }
 
     public net.minecraft.core.component.DataComponentPatch getComponentsPatch() {
@@ -273,7 +327,14 @@ public class ItemStack implements net.minecraft.core.component.DataComponentHold
     }
 
     public ItemStack copy() {
-        return new ItemStack(this.item, this.count);
+        ItemStack copy = new ItemStack(this.item, this.count);
+        copy.rawId = this.rawId;
+        copy.patch = this.patch == null ? new byte[0] : this.patch.clone();
+        copy.meta = this.meta;
+        copy.legacyTag = this.legacyTag;
+        copy.modernTag = this.modernTag == null ? null : this.modernTag.copy();
+        copy.components = this.components.copy();
+        return copy;
     }
 
     @Override
@@ -281,21 +342,30 @@ public class ItemStack implements net.minecraft.core.component.DataComponentHold
         return this.item + " x " + this.count;
     }
 
-    /** DataComponent-API (ImageFrame): значения не хранятся, но API есть. */
+    /** DataComponent-API: значения хранятся в {@code components}. */
     public <T> T get(net.minecraft.core.component.DataComponentType<? extends T> type) {
-        return null;
+        return type == null ? null : this.components.get(type);
     }
 
     public <T> T getOrDefault(net.minecraft.core.component.DataComponentType<? extends T> type, T fallback) {
-        return fallback;
+        T value = this.get(type);
+        return value == null ? fallback : value;
     }
 
     public <T> void set(net.minecraft.core.component.DataComponentType<T> type, T value) {
+        if (type == null) {
+            return;
+        }
+        if (value == null) {
+            this.components.remove(type);
+        } else {
+            this.components.set(type, value);
+        }
     }
 
     /** {@code ItemStack.remove(DataComponentType)} (CraftEngine). */
     public <T> T remove(net.minecraft.core.component.DataComponentType<? extends T> type) {
-        return null;
+        return type == null ? null : this.components.remove(type);
     }
 
     public void applyComponents(net.minecraft.core.component.DataComponentPatch patch) {
