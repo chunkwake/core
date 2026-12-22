@@ -1,22 +1,27 @@
 package dev.chunkwake.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import net.kyori.adventure.text.Component;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.TagParser;
 import net.minecraft.world.item.component.CustomData;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/** Компоненты предмета (ItemStack.CODEC) и {@code custom_data} для NBT-API. */
+/** Компоненты предмета (ItemStack.CODEC) и PDC-мост для NBT-API. */
 final class ItemNbtTest {
     @BeforeAll
     static void registries() {
@@ -97,6 +102,26 @@ final class ItemNbtTest {
                 org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitCopy(copy);
         CompoundTag afterClear = ItemBridge.customData(cleared);
         assertTrue(afterClear == null || afterClear.isEmpty());
+    }
+
+    @Test
+    void pdcIsCraftPersistentDataContainerForNbtApi() {
+        PdcImpl pdc = new PdcImpl(new LinkedHashMap<>());
+        assertInstanceOf(org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer.class, pdc.api);
+        NamespacedKey key = new NamespacedKey("test", "key");
+        pdc.api.set(key, PersistentDataType.STRING, "value");
+        assertEquals("value", pdc.api.get(key, PersistentDataType.STRING));
+
+        CompoundTag root = pdc.toTagCompound();
+        assertEquals("value", root.getStringOr("test:key", ""));
+
+        CompoundTag replacement = new CompoundTag();
+        replacement.putString("Foo", "Bar");
+        replacement.put("n", IntTag.valueOf(3));
+        pdc.putAll(replacement);
+        assertEquals("Bar", pdc.toTagCompound().getStringOr("Foo", ""));
+        assertEquals(3, pdc.toTagCompound().getIntOr("n", 0));
+        assertEquals(2, pdc.tags.size());
     }
 
     @SuppressWarnings("unchecked")

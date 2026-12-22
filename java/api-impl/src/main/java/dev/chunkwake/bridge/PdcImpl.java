@@ -18,9 +18,13 @@ import org.bukkit.persistence.PersistentDataType;
  * {@link PersistentDataContainer} поверх NBT-compound ({@code PublicBukkitValues} в
  * {@code custom_data}). Значения — как NBT: Byte, Short, Integer, Long, Float, Double,
  * String, byte[], int[], long[], List и Map (вложенный compound).
+ *
+ * <p>Наследует CraftBukkit {@code CraftPersistentDataContainer}: item-nbt-api
+ * приводит PDC через рефлексию к этому классу и вызывает {@code toTagCompound()},
+ * {@code getRaw()} и {@code putAll(CompoundTag)}.
  */
-final class PdcImpl {
-    final PersistentDataContainer api = Stub.of(PersistentDataContainer.class, this);
+final class PdcImpl extends org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer {
+    final PersistentDataContainer api = this;
     final Map<String, Object> tags;
 
     /** Кому сообщить о правке (PDC игрока и мира пишутся сразу); {@code null} — никому. */
@@ -31,6 +35,7 @@ final class PdcImpl {
     }
 
     PdcImpl(Map<String, Object> tags, java.util.function.Consumer<Map<String, Object>> onChange) {
+        super();
         this.tags = tags;
         this.onChange = onChange;
     }
@@ -105,12 +110,28 @@ final class PdcImpl {
     }
 
     public void copyTo(PersistentDataContainer other, boolean replace) {
-        if (Stub.impl(other) instanceof PdcImpl o) {
+        PdcImpl o = other instanceof PdcImpl direct ? direct
+                : Stub.impl(other) instanceof PdcImpl wrapped ? wrapped : null;
+        if (o != null) {
             tags.forEach((k, v) -> {
                 if (replace || !o.tags.containsKey(k)) o.tags.put(k, copy(v));
             });
             o.changed();
         }
+    }
+
+    @Override
+    public net.minecraft.nbt.CompoundTag toTagCompound() {
+        return ItemNbtCodec.mapToCompound(tags);
+    }
+
+    @Override
+    public void putAll(net.minecraft.nbt.CompoundTag tag) {
+        tags.clear();
+        if (tag != null) {
+            tags.putAll(ItemNbtCodec.compoundToMap(tag));
+        }
+        changed();
     }
 
     public PersistentDataAdapterContext getAdapterContext() {
@@ -134,7 +155,12 @@ final class PdcImpl {
 
     @Override
     public boolean equals(Object o) {
-        return o instanceof PdcImpl p && Nbt.encode(p.tags).equals(Nbt.encode(tags));
+        if (this == o) {
+            return true;
+        }
+        PdcImpl p = o instanceof PdcImpl direct ? direct
+                : Stub.impl(o) instanceof PdcImpl wrapped ? wrapped : null;
+        return p != null && Nbt.encode(p.tags).equals(Nbt.encode(tags));
     }
 
     @Override
@@ -144,8 +170,12 @@ final class PdcImpl {
 
     /** Примитив Bukkit → значение NBT. */
     private static Object toNbt(Object prim) {
-        if (prim instanceof PersistentDataContainer c && Stub.impl(c) instanceof PdcImpl p) {
-            return copy(p.tags);
+        if (prim instanceof PersistentDataContainer c) {
+            PdcImpl p = c instanceof PdcImpl direct ? direct
+                    : Stub.impl(c) instanceof PdcImpl wrapped ? wrapped : null;
+            if (p != null) {
+                return copy(p.tags);
+            }
         }
         if (prim instanceof PersistentDataContainer[] arr) {
             List<Object> out = new ArrayList<>();
