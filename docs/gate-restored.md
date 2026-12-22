@@ -64,6 +64,26 @@ mob species — 25.11.2026 22:35, 100/100. Время плавает от сет
   `docs/plugin-commands.md` и `benchmarks/plugin-commands/`.
 - Базовый `load-gate-server` (27/27) этим прогоном не восстанавливался.
 
+## Свежий прогон (22.12.2026)
+
+Повторный прогон `scripts/gate_restored.ps1` на debug-бинаре после правок
+`PlayerProfile`/SkinsRestorer:
+
+```text
+SUMMARY: 2026-12-22 11:56:52  INFO plugins: enabled 100 plugin(s) in 59645 ms
+FAILED: (пусто)
+LOADERR: (пусто)
+SKIPPED: (пусто)
+PANICS: 0
+JARS: 103
+PROBES: folia=True cw-folia=True
+PROBE-FAIL: (пусто)
+```
+
+Все 100 доступных плагинов включились, probe-задачи Folia и ChunkwakeTest
+прошли; в текущем стенде 103 jar (два старых jar из исторического набора
+отсутствуют в окружении).
+
 ## Воспроизведение
 
 ```powershell
