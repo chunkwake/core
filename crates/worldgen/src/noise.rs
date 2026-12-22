@@ -36,8 +36,12 @@ fn wrap(x: f64) -> f64 {
     }
 }
 
+/// `Mth.floor`: то же, что `v.floor() as i32`, но без вызова libm. На базовом
+/// x86-64 нет `roundsd`, и `f64::floor` на каждой точке шума был вызовом функции.
+#[inline(always)]
 fn floor(v: f64) -> i32 {
-    v.floor() as i32
+    let i = v as i32;
+    i.saturating_sub(i32::from(v < i as f64))
 }
 
 pub fn smoothstep(x: f32) -> f32 {
@@ -70,14 +74,26 @@ pub fn lerp3(
     )
 }
 
+/// [`GRADIENT`] во float: перевод `i8 -> f32` на каждый угол не нужен.
+const GRADIENT_F: [[f32; 3]; 16] = {
+    let mut out = [[0f32; 3]; 16];
+    let mut i = 0;
+    while i < 16 {
+        let g = GRADIENT[i];
+        out[i] = [g[0] as f32, g[1] as f32, g[2] as f32];
+        i += 1;
+    }
+    out
+};
+
+#[inline(always)]
 fn grad_dot(hash: i32, x: f32, y: f32, z: f32) -> f32 {
-    let g = GRADIENT[(hash & 15) as usize];
-    g[0] as f32 * x + g[1] as f32 * y + g[2] as f32 * z
+    let g = &GRADIENT_F[(hash & 15) as usize];
+    g[0] * x + g[1] * y + g[2] * z
 }
 
-fn dot_xz(g: [i8; 3], x: f32, z: f32) -> f32 {
-    g[0] as f32 * x + g[2] as f32 * z
-}
+/// Сколько уровней `y` готовится за раз в [`Perlin::add_to_volume`].
+const ROWS: usize = 64;
 
 /// Одна октава: `PerlinNoise`, а с `smear` — `SmearedPerlinNoise` (старый шум рельефа).
 #[derive(Clone, Debug)]
@@ -215,8 +231,9 @@ impl Perlin {
         self.perms[(x & 0xFF) as usize] as i32
     }
 
-    fn grad(&self, x: i32) -> [i8; 3] {
-        GRADIENT[(self.permute(x) & 15) as usize]
+    #[inline(always)]
+    fn grad(&self, x: i32) -> &'static [f32; 3] {
+        &GRADIENT_F[(self.permute(x) & 15) as usize]
     }
 
     /// `computeFudgeY` у размазанного шума.
@@ -278,73 +295,99 @@ impl Perlin {
     }
 
     /// `PerlinNoise.addToVolume` / `SmearedPerlinNoise.addToVolume`.
+    ///
+    /// Всё, что зависит только от `y` (клетка, доля, сглаживание, `fudge` с
+    /// делением), считается один раз на объём, а не на каждый столбец.
+    /// Порядок операций над float прежний: результат совпадает бит в бит.
     pub fn add_to_volume(&self, buf: &mut [f32], v: &Volume, xz: f64, ys: f64, amp: f32) {
-        let mut dxz = [0f32; 8];
-        let mut gy = [0f32; 8];
-        let mut index = 0;
-        for iz in 0..v.size[2] {
-            let z = wrap(v.block_z(iz) as f64 * xz) + self.off[2];
-            let fz = floor(z);
-            let rz = (z - fz as f64) as f32;
-            let az = smoothstep(rz);
-            for ix in 0..v.size[0] {
-                let x = wrap(v.block_x(ix) as f64 * xz) + self.off[0];
-                let fx = floor(x);
-                let rx = (x - fx as f64) as f32;
-                let x0 = self.permute(fx);
-                let x1 = self.permute(fx.wrapping_add(1));
-                let ax = smoothstep(rx);
-                let mut last = i32::MIN;
-                for iy in 0..v.size[1] {
-                    let original_y = v.block_y(iy) as f64 * ys;
-                    let y = wrap(original_y) + self.off[1];
-                    let fy = floor(y);
-                    let ry = y - fy as f64;
-                    let ay = smoothstep(ry as f32);
-                    if last != fy {
-                        let xy00 = self.permute(x0 + fy);
-                        let xy01 = self.permute(x0 + fy + 1);
-                        let xy10 = self.permute(x1 + fy);
-                        let xy11 = self.permute(x1 + fy + 1);
-                        let corners = [
-                            (xy00 + fz, rx, rz),
-                            (xy10 + fz, rx - 1.0, rz),
-                            (xy01 + fz, rx, rz),
-                            (xy11 + fz, rx - 1.0, rz),
-                            (xy00 + fz + 1, rx, rz - 1.0),
-                            (xy10 + fz + 1, rx - 1.0, rz - 1.0),
-                            (xy01 + fz + 1, rx, rz - 1.0),
-                            (xy11 + fz + 1, rx - 1.0, rz - 1.0),
-                        ];
-                        for (i, (h, cx, cz)) in corners.into_iter().enumerate() {
-                            let g = self.grad(h);
-                            dxz[i] = dot_xz(g, cx, cz);
-                            gy[i] = g[1] as f32;
-                        }
-                        last = fy;
-                    }
-                    let r = match self.smear {
-                        None => ry as f32,
-                        Some(s) => (ry - self.fudge(s, original_y, ry)) as f32,
-                    };
-                    let r1 = r - 1.0;
-                    buf[index] += amp
-                        * lerp3(
-                            ax,
-                            ay,
-                            az,
-                            dxz[0] + gy[0] * r,
-                            dxz[1] + gy[1] * r,
-                            dxz[2] + gy[2] * r1,
-                            dxz[3] + gy[3] * r1,
-                            dxz[4] + gy[4] * r,
-                            dxz[5] + gy[5] * r,
-                            dxz[6] + gy[6] * r1,
-                            dxz[7] + gy[7] * r1,
-                        );
-                    index += 1;
+        let height = v.size[1] as usize;
+        let mut cell = [0i32; ROWS];
+        let mut frac = [0f32; ROWS];
+        let mut fade = [0f32; ROWS];
+        for from in (0..height).step_by(ROWS) {
+            let rows = (height - from).min(ROWS);
+            for i in 0..rows {
+                let original_y = v.block_y((from + i) as i32) as f64 * ys;
+                let y = wrap(original_y) + self.off[1];
+                let fy = floor(y);
+                let ry = y - fy as f64;
+                cell[i] = fy;
+                fade[i] = smoothstep(ry as f32);
+                frac[i] = match self.smear {
+                    None => ry as f32,
+                    Some(s) => (ry - self.fudge(s, original_y, ry)) as f32,
+                };
+            }
+            let (cell, frac, fade) = (&cell[..rows], &frac[..rows], &fade[..rows]);
+            let mut column = from;
+            for iz in 0..v.size[2] {
+                let z = wrap(v.block_z(iz) as f64 * xz) + self.off[2];
+                let fz = floor(z);
+                let rz = (z - fz as f64) as f32;
+                let az = smoothstep(rz);
+                for ix in 0..v.size[0] {
+                    let x = wrap(v.block_x(ix) as f64 * xz) + self.off[0];
+                    let fx = floor(x);
+                    let rx = (x - fx as f64) as f32;
+                    self.add_column(
+                        &mut buf[column..column + rows],
+                        [fx, fz],
+                        [rx, rz],
+                        [smoothstep(rx), az],
+                        (cell, frac, fade),
+                        amp,
+                    );
+                    column += height;
                 }
             }
+        }
+    }
+
+    /// Столбец [`Self::add_to_volume`]: `rows` — клетка, доля и сглаживание по `y`.
+    #[inline(always)]
+    fn add_column(
+        &self,
+        out: &mut [f32],
+        [fx, fz]: [i32; 2],
+        [rx, rz]: [f32; 2],
+        [ax, az]: [f32; 2],
+        (cell, frac, fade): (&[i32], &[f32], &[f32]),
+        amp: f32,
+    ) {
+        let x0 = self.permute(fx);
+        let x1 = self.permute(fx.wrapping_add(1));
+        // Углы парами по x: `[y0z0, y1z0, y0z1, y1z1]` для x0 и для x1.
+        let mut dxz = [[0f32; 4]; 2];
+        let mut gy = [[0f32; 4]; 2];
+        let mut last = i32::MIN;
+        for (((o, &fy), &r), &ay) in out.iter_mut().zip(cell).zip(frac).zip(fade) {
+            if last != fy {
+                for (side, (px, cx)) in [(x0, rx), (x1, rx - 1.0)].into_iter().enumerate() {
+                    let near = self.permute(px + fy) + fz;
+                    let far = self.permute(px + fy + 1) + fz;
+                    let corners = [
+                        (near, rz),
+                        (far, rz),
+                        (near + 1, rz - 1.0),
+                        (far + 1, rz - 1.0),
+                    ];
+                    for (i, (h, cz)) in corners.into_iter().enumerate() {
+                        let g = self.grad(h);
+                        dxz[side][i] = g[0] * cx + g[2] * cz;
+                        gy[side][i] = g[1];
+                    }
+                }
+                last = fy;
+            }
+            let r1 = r - 1.0;
+            let ry = [r, r1, r, r1];
+            let mut l = [0f32; 4];
+            for i in 0..4 {
+                let a = dxz[0][i] + gy[0][i] * ry[i];
+                let b = dxz[1][i] + gy[1][i] * ry[i];
+                l[i] = lerp(ax, a, b);
+            }
+            *o += amp * lerp(az, lerp(ay, l[0], l[1]), lerp(ay, l[2], l[3]));
         }
     }
 }
@@ -615,4 +658,107 @@ fn legacy_fbm_nether(r: &mut Legacy, first_octave: i32, amplitudes: &[f64]) -> S
         value_factor /= 2.0;
     }
     stack
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Прежняя запись `addToVolume`: каждая точка считается с нуля.
+    fn reference(n: &Perlin, buf: &mut [f32], v: &Volume, xz: f64, ys: f64, amp: f32) {
+        let mut index = 0;
+        for iz in 0..v.size[2] {
+            let z = wrap(v.block_z(iz) as f64 * xz) + n.off[2];
+            let fz = z.floor() as i32;
+            let rz = (z - fz as f64) as f32;
+            for ix in 0..v.size[0] {
+                let x = wrap(v.block_x(ix) as f64 * xz) + n.off[0];
+                let fx = x.floor() as i32;
+                let rx = (x - fx as f64) as f32;
+                for iy in 0..v.size[1] {
+                    let original_y = v.block_y(iy) as f64 * ys;
+                    let y = wrap(original_y) + n.off[1];
+                    let fy = y.floor() as i32;
+                    let ry = y - fy as f64;
+                    let r = match n.smear {
+                        None => ry as f32,
+                        Some(s) => (ry - n.fudge(s, original_y, ry)) as f32,
+                    };
+                    let corner = |dx: i32, dy: i32, dz: i32| {
+                        let h = n.permute(n.permute(fx.wrapping_add(dx)) + fy + dy) + fz + dz;
+                        let g = GRADIENT[(n.permute(h) & 15) as usize];
+                        let dxz = g[0] as f32 * (if dx == 1 { rx - 1.0 } else { rx })
+                            + g[2] as f32 * (if dz == 1 { rz - 1.0 } else { rz });
+                        dxz + g[1] as f32 * (if dy == 1 { r - 1.0 } else { r })
+                    };
+                    buf[index] += amp
+                        * lerp3(
+                            smoothstep(rx),
+                            smoothstep(ry as f32),
+                            smoothstep(rz),
+                            corner(0, 0, 0),
+                            corner(1, 0, 0),
+                            corner(0, 1, 0),
+                            corner(1, 1, 0),
+                            corner(0, 0, 1),
+                            corner(1, 0, 1),
+                            corner(0, 1, 1),
+                            corner(1, 1, 1),
+                        );
+                    index += 1;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn floor_matches_std() {
+        let mut r = Legacy::new(7);
+        let edges = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -0.5,
+            2147483647.0,
+            2147483647.5,
+            2147483648.0,
+            -2147483648.0,
+            -2147483648.5,
+            1e300,
+            -1e300,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -1e-300,
+        ];
+        let random = (0..100_000).map(|_| (NoiseRandom::next_double(&mut r) - 0.5) * 6e9);
+        for v in edges.into_iter().chain(random) {
+            assert_eq!(floor(v), v.floor() as i32, "{v}");
+        }
+    }
+
+    #[test]
+    fn volume_matches_point_by_point() {
+        for (seed, smear) in [(1, None), (2, Some(0.125)), (3, Some(8.0)), (4, None)] {
+            let n = Perlin::new(&mut Legacy::new(seed), smear);
+            for v in [
+                Volume::new([5, 49, 5], [-160, -64, 4096], [4, 8, 4]),
+                Volume::new([2, 2, 2], [-4, -8, 12], [4, 8, 4]),
+                Volume::blocks([3, 384, 2], [30_000_000, -64, -30_000_000]),
+                Volume::blocks([16, 1, 16], [-16, 0, 32]),
+            ] {
+                for (xz, ys) in [(684.412, 684.412), (0.25, 0.0), (0.013, 1.7)] {
+                    let mut got = vec![0.5f32; v.len()];
+                    let mut want = got.clone();
+                    n.add_to_volume(&mut got, &v, xz, ys, 0.73);
+                    reference(&n, &mut want, &v, xz, ys, 0.73);
+                    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                        assert_eq!(g.to_bits(), w.to_bits(), "seed {seed} {v:?} #{i}");
+                    }
+                }
+            }
+        }
+    }
 }
