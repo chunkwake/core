@@ -2326,7 +2326,11 @@ fn fly_move_control(m: &mut Mob) {
 pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
     if matches!(
         m.species,
-        super::Species::Bat | super::Species::Phantom | super::Species::Bee | super::Species::Allay
+        super::Species::Bat
+            | super::Species::Phantom
+            | super::Species::Bee
+            | super::Species::Allay
+            | super::Species::Ghast
     ) {
         fly_move_control(m);
         return;

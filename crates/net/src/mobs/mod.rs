@@ -6084,6 +6084,36 @@ fn blaze_ai_step(m: &mut Mob, s: &Senses) {
     }
 }
 
+/// `Ghast.faceMovementDirection` (`GhastLookGoal`): с целью ближе 64 блоков
+/// смотрит на неё, иначе — по вектору движения; при цели дальше 64 блоков
+/// направление не меняет. Вызывается после `move_control`, чтобы поворот
+/// `FlyingMoveControl` не затирал взгляд.
+fn ghast_face_movement_direction(m: &mut Mob, s: &Senses) {
+    let (dx, dz) = if let Some(target) = m.target {
+        let Some(p) = s.prey.iter().find(|p| p.uuid == target) else {
+            return;
+        };
+        let dx = p.pos[0] - m.pos[0];
+        let dz = p.pos[2] - m.pos[2];
+        if dx * dx + dz * dz >= 4096.0 {
+            return;
+        }
+        (dx, dz)
+    } else {
+        let (dx, dz) = (m.vel[0], m.vel[2]);
+        if dx * dx + dz * dz < 1.0e-7 {
+            return;
+        }
+        (dx, dz)
+    };
+    if dx * dx + dz * dz < 1.0e-7 {
+        return;
+    }
+    let yaw = (path::atan2(dz, dx) * 57.295_776 - 90.0) as f32;
+    m.yaw = yaw;
+    m.head_yaw = yaw;
+}
+
 /// `SnowGolem.aiStep`: четыре позиции снежного следа —
 /// `floor(x + (±1)·0.25)`, `floor(y)`, `floor(z + (±1)·0.25)`.
 pub fn snow_golem_trail_positions(pos: [f64; 3]) -> [[i32; 3]; 4] {
@@ -7070,6 +7100,9 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     } else {
         path::move_control(m, w, water);
         goals::look_tick(m);
+        if m.species == Species::Ghast {
+            ghast_face_movement_direction(m, s);
+        }
     }
 }
 
@@ -11510,6 +11543,60 @@ mod tests {
         assert_eq!(m.species.follow_range(), 100.0);
         assert!(m.no_gravity);
         assert!(m.species.info().fire_immune);
+
+        // `Ghast` — `FlyingMob`: MoveControl должен набирать и вертикальную
+        // скорость, а не только горизонтальную.
+        let shape = |_: [i32; 3]| FULL;
+        let water = |_: [i32; 3]| false;
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: None,
+            info: None,
+            min_y: -64,
+        };
+        let mut ghast = Mob::new(Species::Ghast, [0.5, 64.0, 0.5], 1);
+        ghast.move_ctl.set_wanted([0.5, 70.0, 0.5], 1.0);
+        path::move_control(&mut ghast, &w, false);
+        assert!(ghast.yya > 0.0);
+
+        // `GhastLookGoal`: на цель в 64 блоках, иначе по вектору движения.
+        let prey = [Prey {
+            uuid: 7,
+            pos: [10.5, 64.0, 0.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+            kind: PreyKind::Player,
+        }];
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut rnd = || 0.5;
+        let s = Senses {
+            nautilus_targets: &[],
+            players: &[],
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        ghast.target = Some(7);
+        ghast.yaw = 0.0;
+        ghast.head_yaw = 0.0;
+        ghast_face_movement_direction(&mut ghast, &s);
+        assert!((ghast.yaw + 90.0).abs() < 0.01);
+        assert_eq!(ghast.head_yaw, ghast.yaw);
+        ghast.target = None;
+        ghast.vel = [0.0, 0.0, 1.0];
+        ghast_face_movement_direction(&mut ghast, &s);
+        assert!(ghast.yaw.abs() < 0.01);
     }
 
     /// `Shulker`: 30 HP, 1×1, без гравитации, цель в 16 блоках.

@@ -1516,6 +1516,9 @@ fn target_continue(tg: &mut TargetState, must_see: bool, m: &mut Mob, c: &mut Ct
     if dist2(m.pos, p.pos) > range * range {
         return false;
     }
+    if m.species == Species::Ghast && (p.pos[1] - m.pos[1]).abs() > 4.0 {
+        return false;
+    }
     if must_see {
         if c.sees(m, &p) {
             tg.unseen = 0;
@@ -1904,8 +1907,11 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             *found =
                 c.s.prey
                     .iter()
-                    // `Slime`: цель не дальше 4 блоков по высоте.
-                    .filter(|p| m.species != Species::Slime || (p.pos[1] - m.pos[1]).abs() <= 4.0)
+                    // `Slime` и `Ghast`: цель не дальше 4 блоков по высоте.
+                    .filter(|p| {
+                        !matches!(m.species, Species::Slime | Species::Ghast)
+                            || (p.pos[1] - m.pos[1]).abs() <= 4.0
+                    })
                     // `NEAREST_TARGETABLE_PLAYER_NOT_WEARING_GOLD`: пиглин не
                     // трогает игрока в золотой броне, детёныш — никого.
                     .filter(|p| m.species != Species::Piglin || (!p.gold && !m.is_baby()))
@@ -5550,15 +5556,12 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
-        // `Ghast`: полёт и большие огненные шары; движение — `FlyingMoveControl`.
+        // `Ghast.registerGoals`: RandomFloatAroundGoal(5); GhastLookGoal(7) и
+        // GhastShootFireballGoal(7) ведёт `ghast_face_movement_direction` и
+        // зарядка шара в `tick`.
         Species::Ghast => {
             return (
-                Selector::new(vec![
-                    (1, Goal::Float),
-                    stroll_at(4, 1.0),
-                    look(5, 8.0),
-                    around(6),
-                ]),
+                Selector::new(vec![stroll_at(5, 1.0)]),
                 Selector::new(vec![nearest(1, false)]),
             );
         }
@@ -7499,6 +7502,7 @@ mod tests {
             pri(Species::Blaze),
             [(7, "stroll"), (8, "look"), (8, "around")]
         );
+        assert_eq!(pri(Species::Ghast), [(5, "stroll")]);
         assert_eq!(
             pri(Species::Silverfish),
             [(1, "float"), (4, "melee"), (5, "merge")]
@@ -8895,6 +8899,72 @@ mod tests {
             };
             assert_eq!(can_use(&mut g, &mut m, &mut c), !tamed);
         }
+    }
+
+    #[test]
+    fn ghast_targets_only_players_within_four_vertical_blocks() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell::AIR_CELL;
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: None,
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut rnd = || 0.0;
+        let prey = [
+            Prey {
+                uuid: 1,
+                pos: [0.5, 70.0, 0.5],
+                swimming: false,
+                gold: false,
+                sprinting: false,
+                kind: PreyKind::Player,
+            },
+            Prey {
+                uuid: 2,
+                pos: [0.5, 67.0, 0.5],
+                swimming: false,
+                gold: false,
+                sprinting: false,
+                kind: PreyKind::Player,
+            },
+        ];
+        let mut s = Senses {
+            nautilus_targets: &[],
+            players: &[],
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut m = Mob::new(Species::Ghast, [0.5, 64.0, 0.5], 1);
+        let mut g = Goal::NearestPlayer {
+            interval: 0,
+            day_neutral: false,
+            found: None,
+            tg: TargetState::default(),
+        };
+        assert!(can_use(&mut g, &mut m, &mut c));
+        assert!(matches!(g, Goal::NearestPlayer { found: Some(2), .. }));
+        // Цель вне высоты ±4 теряется и при продолжении.
+        m.target = Some(1);
+        let mut tg = TargetState::default();
+        assert!(!target_continue(&mut tg, false, &mut m, &mut c));
+        m.target = Some(2);
+        assert!(target_continue(&mut tg, false, &mut m, &mut c));
     }
 
     #[test]
