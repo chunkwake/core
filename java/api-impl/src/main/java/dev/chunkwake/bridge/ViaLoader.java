@@ -170,6 +170,7 @@ final class ViaLoader {
         private final PluginDescriptionFile description;
         private final File dataFolder;
         private final ChunkwakeServer server;
+        private volatile boolean enabled = true;
 
         Shadow(PluginDescriptionFile description, File dataFolder, ChunkwakeServer server) {
             this.description = description;
@@ -194,7 +195,12 @@ final class ViaLoader {
         }
 
         public boolean isEnabled() {
-            return true;
+            return enabled;
+        }
+
+        /** {@code PluginManager.disablePlugin/enablePlugin}: плагин-тень без JavaPlugin. */
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
         }
 
         public Server getServer() {

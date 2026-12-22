@@ -90,6 +90,26 @@ final class PluginManagerImpl {
     }
 
     private static void setEnabled(Plugin p, boolean on) throws ReflectiveOperationException {
+        if (!(p instanceof JavaPlugin)) {
+            // Плагин-тень Via (прокси Plugin) не наследует JavaPlugin: у него
+            // свой setEnabled в делегате Stub.
+            Object impl = Stub.impl(p);
+            if (impl != null) {
+                try {
+                    Method m = impl.getClass().getMethod("setEnabled", boolean.class);
+                    m.setAccessible(true);
+                    try {
+                        m.invoke(impl, on);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw new IllegalStateException(e.getCause());
+                    }
+                    return;
+                } catch (NoSuchMethodException ignored) {
+                    // без собственного состояния
+                }
+            }
+            return;
+        }
         Method m = JavaPlugin.class.getDeclaredMethod("setEnabled", boolean.class);
         m.setAccessible(true);
         try {
