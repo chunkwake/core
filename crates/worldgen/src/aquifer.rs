@@ -134,6 +134,8 @@ pub struct Aquifer<'a> {
     cache: Vec<Option<Status>>,
     locations: Vec<Option<(i32, i32, i32)>>,
     skip_above_y: i32,
+    /// Низ объёма, по которому построен акифер.
+    min_y: i32,
     surface_cache: HashMap<(i32, i32), i32>,
     /// `shouldScheduleFluidUpdate` последнего `substance`: жидкость на стыке
     /// разных уровней акифера потечёт после генерации. Ванила не сбрасывает
@@ -161,6 +163,7 @@ impl<'a> Aquifer<'a> {
             cache: Vec::new(),
             locations: Vec::new(),
             skip_above_y: v.max_block(1),
+            min_y: v.min[1],
             surface_cache: HashMap::new(),
             should_schedule: false,
         }
@@ -198,6 +201,7 @@ impl<'a> Aquifer<'a> {
             cache: vec![None; total],
             locations: vec![None; total],
             skip_above_y: 0,
+            min_y: v.min[1],
             surface_cache: HashMap::new(),
             should_schedule: false,
         };
@@ -262,6 +266,43 @@ impl<'a> Aquifer<'a> {
         let y = gy - self.min_grid[1];
         let z = gz - self.min_grid[2];
         ((y * self.size_z + z) * self.size_x + x) as usize
+    }
+
+    /// Верх столбца, где акифер не считается (`y > skipSamplingAboveY`).
+    ///
+    /// Там ответ [`Self::substance`] — камень по знаку плотности или глобальная
+    /// жидкость. `put(y, ответ)` зовётся только для клеток, где ответ — не
+    /// воздух. Возвращает число оставшихся снизу клеток, `y` — от низа столбца.
+    pub fn open_above(&mut self, density: &[f32], mut put: impl FnMut(i32, Option<Fluid>)) -> i32 {
+        let height = density.len() as i32;
+        if self.s.is_none() {
+            return height;
+        }
+        let top = (self.skip_above_y + 1 - self.min_y).clamp(0, height);
+        if top == height {
+            return top;
+        }
+        self.should_schedule = false;
+        let open = &density[top as usize..];
+        // Почти всегда здесь один воздух: проверка целиком идёт векторами.
+        if open.iter().fold(false, |any, &d| any | (d > 0.0)) {
+            for (y, _) in (top..).zip(open).filter(|&(_, &d)| d > 0.0) {
+                put(y, None);
+            }
+        }
+        // Ниже моря (и уровня лавы) — жидкость, выше неё только воздух.
+        let wet = (self.sea.max(LAVA_LEVEL) - self.min_y).clamp(top, height);
+        for y in top..wet {
+            if density[y as usize] > 0.0 {
+                continue;
+            }
+            let by = self.min_y + y;
+            match global(self.sea, by, self.default_fluid).at(by) {
+                Fluid::Air => {}
+                fluid => put(y, Some(fluid)),
+            }
+        }
+        top
     }
 
     /// `computeSubstance`: `None` — твёрдый блок, иначе жидкость или воздух.

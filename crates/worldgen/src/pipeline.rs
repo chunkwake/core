@@ -74,10 +74,13 @@ impl Blocks<u32> {
             block_ticks,
         } = self;
         Blocks {
-            states: states
-                .into_iter()
-                .map(|s| u16::try_from(s).expect("block state id fits u16"))
-                .collect(),
+            states: {
+                // Одна проверка на чанк вместо `expect` на клетку: цикл
+                // перевода векторизуется.
+                let bits = states.iter().fold(0, |bits, &s| bits | s);
+                assert!(bits <= u32::from(u16::MAX), "block state id fits u16");
+                states.iter().map(|&s| s as u16).collect()
+            },
             biomes,
             worldgen_heights,
             live_heights,
@@ -1187,18 +1190,26 @@ impl Overworld {
         };
         let t_noise = t0.elapsed().as_secs_f64() * 1000.0;
         let c = self.carve;
-        let mut states: Vec<u32> = terrain
-            .fills
-            .iter()
-            .map(|f| match f {
-                Fill::Air => c.air,
-                Fill::Solid => self.stone,
-                // `default_fluid` настроек: в оверворлде вода, в Аду лава.
-                Fill::Liquid => c.liquid,
-                Fill::Water => c.water,
-                Fill::Lava => c.lava,
-            })
-            .collect();
+        let state_of = |f: Fill| match f {
+            Fill::Air => c.air,
+            Fill::Solid => self.stone,
+            // `default_fluid` настроек: в оверворлде вода, в Аду лава.
+            Fill::Liquid => c.liquid,
+            Fill::Water => c.water,
+            Fill::Lava => c.lava,
+        };
+        // Слой 16×16 чаще всего однороден: он заливается целиком.
+        let mut states = vec![c.air; terrain.fills.len()];
+        for (states, fills) in states.chunks_mut(256).zip(terrain.fills.chunks(256)) {
+            let first = fills[0];
+            if fills.iter().fold(true, |same, &f| same & (f == first)) {
+                states.fill(state_of(first));
+            } else {
+                for (s, &f) in states.iter_mut().zip(fills) {
+                    *s = state_of(f);
+                }
+            }
+        }
         // Климат считается один раз на чанк: биомы нужны и стадии
         // поверхности, и палитре секций.
         let t = std::time::Instant::now();

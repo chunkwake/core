@@ -846,12 +846,25 @@ impl Generator {
         let mut fluid_posts = Vec::new();
         for z in 0..16 {
             for x in 0..16 {
-                for y in (0..self.height).rev() {
-                    let (bx, by, bz) = (v.block_x(x), v.block_y(y), v.block_z(z));
-                    let mut d = density[v.index(x, y, z)];
-                    if !beard.is_empty() {
-                        d += beard.delta(bx, by, bz);
+                let (bx, bz) = (v.block_x(x), v.block_z(z));
+                let from = v.index(x, 0, z);
+                let column = &mut density[from..from + self.height as usize];
+                if !beard.is_empty() {
+                    for (y, d) in column.iter_mut().enumerate() {
+                        *d += beard.delta(bx, v.block_y(y as i32), bz);
                     }
+                }
+                let top = aquifer.open_above(column, |y, fluid| {
+                    out[((y * 16 + z) * 16 + x) as usize] = match fluid {
+                        None => Fill::Solid,
+                        Some(Fluid::Water) => Fill::Liquid,
+                        Some(Fluid::Lava) => Fill::Lava,
+                        Some(Fluid::Air) => Fill::Air,
+                    };
+                });
+                for y in (0..top).rev() {
+                    let by = v.block_y(y);
+                    let d = column[y as usize];
                     let found = aquifer.substance(&mut ctx, bx, by, bz, d as f64);
                     if aquifer.should_schedule && matches!(found, Some(Fluid::Water | Fluid::Lava))
                     {
