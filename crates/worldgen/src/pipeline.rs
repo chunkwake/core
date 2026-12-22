@@ -140,6 +140,9 @@ pub struct Overworld {
     area_evict_slack: usize,
     base_column_limit: usize,
     area: Mutex<Area>,
+    /// Область декорации для террейна плагина (`ChunkGenerator`): отдельная
+    /// от базовой, чтобы её прото-чанки не смешивались с шумовыми.
+    plugin_area: Mutex<Area>,
     /// Будит ждущих, когда прото-чанк построен или декорация вернула область.
     wake: Condvar,
 }
@@ -397,6 +400,66 @@ impl Area {
     }
 }
 
+/// Флаги кастомного `ChunkGenerator`, влияющие на проход декорации.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PluginOverlayFlags {
+    pub decorations: bool,
+    pub structures: bool,
+}
+
+/// Источник прото-чанков для [`Overworld::chunk_locked`]: обычный шум или
+/// рельеф Java-плагина.
+trait ChunkSource {
+    fn build_proto(&self, cx: i32, cz: i32) -> Proto;
+
+    /// Нужно ли декорировать чанк (`shouldGenerateDecorations`).
+    fn decorate_chunk(&self, _cx: i32, _cz: i32) -> bool {
+        true
+    }
+
+    /// Разрешены ли старты структур в чанке (`shouldGenerateStructures`).
+    fn structures_enabled(&self, _cx: i32, _cz: i32) -> bool {
+        true
+    }
+}
+
+struct BaseSource<'a> {
+    world: &'a Overworld,
+    features: &'a Features,
+}
+
+impl ChunkSource for BaseSource<'_> {
+    fn build_proto(&self, cx: i32, cz: i32) -> Proto {
+        self.world.proto_at(cx, cz, Some(self.features)).pack()
+    }
+}
+
+struct PluginSource<'a> {
+    world: &'a Overworld,
+    features: &'a Features,
+    terrain: &'a dyn Fn(i32, i32) -> Option<Vec<u32>>,
+    flags: &'a dyn Fn(i32, i32) -> PluginOverlayFlags,
+}
+
+impl ChunkSource for PluginSource<'_> {
+    fn build_proto(&self, cx: i32, cz: i32) -> Proto {
+        match (self.terrain)(cx, cz) {
+            Some(states) => self.world.plugin_blocks(cx, cz, states).pack(),
+            // Сосед не ответил/упал: оставляем базовый рельеф, чтобы не
+            // терять весь чанк из-за одного края области.
+            None => self.world.proto_at(cx, cz, Some(self.features)).pack(),
+        }
+    }
+
+    fn decorate_chunk(&self, cx: i32, cz: i32) -> bool {
+        (self.flags)(cx, cz).decorations
+    }
+
+    fn structures_enabled(&self, cx: i32, cz: i32) -> bool {
+        (self.flags)(cx, cz).structures
+    }
+}
+
 /// Прото-чанков сверх этого — повод выбросить чистые (по ~393 КБ каждый).
 const AREA_SOFT_LIMIT: usize = 2048;
 /// Запас сверх предела, после которого чистка того стоит: обход словаря
@@ -407,6 +470,7 @@ impl Overworld {
     /// Сбрасывает только воспроизводимые кэши и холодит нужные для границ прото.
     pub fn trim_idle(&self) {
         self.area.lock().unwrap().trim_idle();
+        self.plugin_area.lock().unwrap().trim_idle();
         self.base_columns.lock().unwrap().clear();
         self.base_heights.lock().unwrap().clear();
         self.noise.trim_idle();
@@ -463,6 +527,7 @@ impl Overworld {
             area_evict_slack: AREA_EVICT_SLACK,
             base_column_limit: 16_384,
             area: Mutex::new(Area::default()),
+            plugin_area: Mutex::new(Area::default()),
             wake: Condvar::new(),
         })
     }
@@ -539,6 +604,7 @@ impl Overworld {
             heights: &self.base_heights,
             bases: &self.base_columns,
             base_limit: self.base_column_limit,
+            structures: None,
         })
     }
 
@@ -702,9 +768,13 @@ impl Overworld {
         let Some(features) = &self.features else {
             return Some(self.proto(cx, cz));
         };
+        let source = BaseSource {
+            world: self,
+            features,
+        };
         let mut area = self.area.lock().unwrap();
         *area.active.entry((cx, cz)).or_default() += 1;
-        let out = self.chunk_locked(features, area, cx, cz);
+        let out = self.chunk_locked(features, &self.area, area, cx, cz, &source);
         let mut area = self.area.lock().unwrap();
         if let std::collections::hash_map::Entry::Occupied(mut e) = area.active.entry((cx, cz)) {
             *e.get_mut() -= 1;
@@ -720,13 +790,75 @@ impl Overworld {
         out
     }
 
+    /// Чанк поверх террейна Java-плагина: `terrain` отдаёт состояния
+    /// `((y * 16 + z) * 16 + x)` для любого чанка (центр и соседи),
+    /// `flags` — `shouldGenerateDecorations/Structures`. Базовая декорация и
+    /// структуры (по базовым биомам и сиду мира) накладываются на рельеф
+    /// плагина; при `decorations = false` чанк возвращается как есть.
+    pub fn plugin_chunk(
+        &self,
+        cx: i32,
+        cz: i32,
+        terrain: &dyn Fn(i32, i32) -> Option<Vec<u32>>,
+        flags: &dyn Fn(i32, i32) -> PluginOverlayFlags,
+    ) -> Option<Blocks> {
+        let Some(features) = &self.features else {
+            return Some(self.plugin_blocks(cx, cz, terrain(cx, cz)?));
+        };
+        let source = PluginSource {
+            world: self,
+            features,
+            terrain,
+            flags,
+        };
+        let mut area = self.plugin_area.lock().unwrap();
+        *area.active.entry((cx, cz)).or_default() += 1;
+        let out = self.chunk_locked(features, &self.plugin_area, area, cx, cz, &source);
+        let mut area = self.plugin_area.lock().unwrap();
+        if let std::collections::hash_map::Entry::Occupied(mut e) = area.active.entry((cx, cz)) {
+            *e.get_mut() -= 1;
+            if *e.get() == 0 {
+                e.remove();
+            }
+        }
+        area.evict(self.area_soft_limit, self.area_evict_slack);
+        area.freeze();
+        drop(area);
+        out
+    }
+
+    /// `Blocks` рельефа плагина, обрезанный/дополненный до высоты шумового
+    /// генератора (декорация работает в его координатах). Биомы для условий
+    /// фич — базовые, как `delegate.getBiomeSource()` в Paper.
+    fn plugin_blocks(&self, cx: i32, cz: i32, mut states: Vec<u32>) -> Blocks {
+        let need = (self.noise.height.max(0) as usize) * 256;
+        if states.len() < need {
+            states.resize(need, self.carve.air);
+        } else if states.len() > need {
+            states.truncate(need);
+        }
+        Blocks {
+            states,
+            biomes: self.noise.biomes(cx, cz),
+            worldgen_heights: None,
+            live_heights: None,
+            shape_posts: Vec::new(),
+            block_entities: Vec::new(),
+            entities: Vec::new(),
+            fluid_posts: Vec::new(),
+            block_ticks: Vec::new(),
+        }
+    }
+
     /// Тело [`Self::chunk`] под замком области; `None` — чанк уже отдан.
     fn chunk_locked<'a>(
         &'a self,
         features: &Features,
+        area_lock: &'a Mutex<Area>,
         mut area: std::sync::MutexGuard<'a, Area>,
         cx: i32,
         cz: i32,
+        source: &dyn ChunkSource,
     ) -> Option<Blocks> {
         let around =
             |r: i32| (-r..=r).flat_map(move |dz| (-r..=r).map(move |dx| (cx + dx, cz + dz)));
@@ -747,8 +879,8 @@ impl Overworld {
             if let Some(p) = mine {
                 area.building.insert(p);
                 drop(area);
-                let b = self.proto_at(p.0, p.1, Some(features)).pack();
-                area = self.area.lock().unwrap();
+                let b = source.build_proto(p.0, p.1);
+                area = area_lock.lock().unwrap();
                 area.building.remove(&p);
                 area.protos.insert_if_absent(p, b);
                 self.wake.notify_all();
@@ -765,7 +897,7 @@ impl Overworld {
             // внутри. Пятна соседних чанков перекрываются, и кто первый
             // занял незерак — решает этот порядок.
             for n in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (cx + dx, cz + dz))) {
-                area = self.decorate_one(features, area, n);
+                area = self.decorate_one(features, area_lock, area, n, source);
             }
             // Декорации соседей, начатые другими потоками, должны закончиться.
             while around(1).any(|p| area.decorating.contains(&p)) {
@@ -793,8 +925,10 @@ impl Overworld {
     fn decorate_one<'a>(
         &'a self,
         features: &Features,
+        area_lock: &'a Mutex<Area>,
         mut area: std::sync::MutexGuard<'a, Area>,
         n: (i32, i32),
+        source: &dyn ChunkSource,
     ) -> std::sync::MutexGuard<'a, Area> {
         // Своя область 3×3 должна быть на месте: её может держать
         // чужая декорация.
@@ -818,8 +952,14 @@ impl Overworld {
                 }
             }
             drop(area);
-            let chunks = self.decorate(features, chunks, n);
-            area = self.area.lock().unwrap();
+            let chunks = if source.decorate_chunk(n.0, n.1) {
+                self.decorate(features, chunks, n, source)
+            } else {
+                // `shouldGenerateDecorations = false`: фичи и куски структур
+                // этого чанка не ставятся, прото-чанки возвращаются как есть.
+                chunks
+            };
+            area = area_lock.lock().unwrap();
             for (i, slot) in chunks.into_iter().enumerate() {
                 if let Some(c) = slot {
                     area.busy.remove(&at(i));
@@ -854,7 +994,11 @@ impl Overworld {
                 }
             }
         }
-        drop(self.decorate_one(features, area, (cx, cz)));
+        let source = BaseSource {
+            world: self,
+            features,
+        };
+        drop(self.decorate_one(features, &self.area, area, (cx, cz), &source));
     }
 
     /// Стороны заборов шахты и решёток крепости по уже декорированным соседям.
@@ -942,6 +1086,7 @@ impl Overworld {
         features: &Features,
         mut chunks: [Option<Proto>; 9],
         (cx, cz): (i32, i32),
+        source: &dyn ChunkSource,
     ) -> [Option<Proto>; 9] {
         for c in chunks.iter_mut().flatten() {
             if c.worldgen_heights.is_none() {
@@ -982,6 +1127,7 @@ impl Overworld {
             memo: RefCell::new(Default::default()),
             heights: RefCell::new(heights),
         };
+        let structures_enabled = |x: i32, z: i32| source.structures_enabled(x, z);
         let cols = Cols {
             noise: &self.noise,
             carve: self.carve,
@@ -990,6 +1136,7 @@ impl Overworld {
             heights: &self.base_heights,
             bases: &self.base_columns,
             base_limit: self.base_column_limit,
+            structures: Some(&structures_enabled),
         };
         features.decorate(&mut region, cx, cz, &biomes, Some(&cols));
         let mut chunks = region.chunks;
@@ -1025,6 +1172,7 @@ impl Overworld {
                 heights: &self.base_heights,
                 bases: &self.base_columns,
                 base_limit: self.base_column_limit,
+                structures: None,
             };
             structures.beard_at(&cols, cx, cz)
         } else {
@@ -1506,11 +1654,17 @@ pub(crate) struct Cols<'a> {
     pub(crate) heights: &'a BaseHeights,
     pub(crate) bases: &'a BaseColumns,
     pub(crate) base_limit: usize,
+    /// Предикат `shouldGenerateStructures` для террейна плагина; `None` —
+    /// все старты разрешены (обычный шумовой мир).
+    pub(crate) structures: Option<&'a dyn Fn(i32, i32) -> bool>,
 }
 
 impl Columns for Cols<'_> {
     fn seed(&self) -> i64 {
         self.noise.seed()
+    }
+    fn structures_enabled(&self, cx: i32, cz: i32) -> bool {
+        self.structures.is_none_or(|f| f(cx, cz))
     }
     fn min_y(&self) -> i32 {
         self.noise.min_y
@@ -1632,6 +1786,114 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::sync::Arc;
+
+    /// Террейн плагина декорируется базовыми фичами и структурами по флагам
+    /// `PluginOverlayFlags`; при `decorations = false` и `structures = false`
+    /// чанк остаётся ровно таким, каким его отдал плагин.
+    #[test]
+    fn plugin_overlay_respects_decoration_and_structure_flags() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let registries = chunkwake_data::registries::RegistryData::load(&data).unwrap();
+        let biome_ids: HashMap<String, u32> = registries
+            .synchronized
+            .iter()
+            .find(|r| r.name == "worldgen/biome")
+            .map(|r| {
+                r.entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (n.clone(), i as u32))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let states = blocks.states();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let build = || {
+            let mut noise = crate::Generator::load_with_version(&data, 12345, None).unwrap();
+            noise.bind_biomes(biome_ids.clone());
+            Overworld::new(Arc::new(noise), &state, &biome_ids)
+                .unwrap()
+                .with_features(&data, &states, &state, &biome_ids)
+                .unwrap()
+        };
+        let world = build();
+        let height = world.generator().height as usize;
+        let air = state("minecraft:air").unwrap();
+        let plugin = vec![air; height * 256];
+        let terrain = |_: i32, _: i32| Some(plugin.clone());
+        let start = world
+            .locate_structure("minecraft:swamp_hut", [0, 64, 0], &HashSet::new())
+            .expect("хижина ведьмы на сиде 12345");
+        let (sx, sz) = (start[0].div_euclid(16), start[2].div_euclid(16));
+
+        // decorations = false: ни фич, ни кусков структур даже при
+        // structures = true, состояния не меняются.
+        let flags_off = |_: i32, _: i32| PluginOverlayFlags {
+            decorations: false,
+            structures: true,
+        };
+        let chunk = world.plugin_chunk(sx, sz, &terrain, &flags_off).unwrap();
+        assert_eq!(chunk.states, plugin);
+        assert!(chunk.entities.is_empty());
+
+        // decorations = true, structures = true: куски хижины и её сущности.
+        let world = build();
+        let flags_on = |_: i32, _: i32| PluginOverlayFlags {
+            decorations: true,
+            structures: true,
+        };
+        let mut ids = Vec::new();
+        let mut changed = false;
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                if let Some(chunk) = world.plugin_chunk(sx + dx, sz + dz, &terrain, &flags_on) {
+                    changed |= chunk.states != plugin;
+                    for e in &chunk.entities {
+                        if let Some(id) = e.get("id").and_then(chunkwake_world::nbt::Tag::as_str) {
+                            ids.push(id.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            changed,
+            "декорация/структуры должны изменить террейн плагина"
+        );
+        assert!(
+            ids.iter().any(|s| s == "minecraft:witch") && ids.iter().any(|s| s == "minecraft:cat"),
+            "{ids:?}"
+        );
+
+        // decorations = true, structures = false: структуры не ставятся.
+        let world = build();
+        let flags_no_structures = |_: i32, _: i32| PluginOverlayFlags {
+            decorations: true,
+            structures: false,
+        };
+        let mut ids = Vec::new();
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                if let Some(chunk) =
+                    world.plugin_chunk(sx + dx, sz + dz, &terrain, &flags_no_structures)
+                {
+                    for e in &chunk.entities {
+                        if let Some(id) = e.get("id").and_then(chunkwake_world::nbt::Tag::as_str) {
+                            ids.push(id.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            !ids.iter()
+                .any(|s| s == "minecraft:witch" || s == "minecraft:cat"),
+            "{ids:?}"
+        );
+    }
 
     /// Сущности хижины ведьмы доезжают из декорации через `Blocks::entities`
     /// до отданного столбца (до сервера их несёт `ChunkColumn::entities`).

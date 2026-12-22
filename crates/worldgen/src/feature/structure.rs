@@ -52,6 +52,11 @@ pub(crate) trait Columns {
     fn max_y(&self) -> i32;
     /// `getSeaLevel`.
     fn sea_level(&self) -> i32;
+    /// Разрешён ли старт структуры в чанке `(cx, cz)`:
+    /// `ChunkGenerator.shouldGenerateStructures` для поверхности плагина.
+    fn structures_enabled(&self, _cx: i32, _cz: i32) -> bool {
+        true
+    }
 }
 
 /// Блок столбца `getBaseColumn`: воздух, блок по умолчанию или жидкость.
@@ -1475,6 +1480,9 @@ impl Structures {
                     if (sx - cx).abs() > radius || (sz - cz).abs() > radius {
                         continue;
                     }
+                    if !columns.structures_enabled(sx, sz) {
+                        continue;
+                    }
                     if !self.is_structure_chunk(si, sx, sz, seed) {
                         continue;
                     }
@@ -2226,6 +2234,9 @@ impl Structures {
             }
             let (sx, sz) = self.resolve_ring(seed, index, columns);
             if (sx - cx).abs() > radius || (sz - cz).abs() > radius {
+                continue;
+            }
+            if !columns.structures_enabled(sx, sz) {
                 continue;
             }
             if out
@@ -4636,6 +4647,7 @@ mod tests {
             heights: &std::sync::Mutex::new(std::collections::HashMap::new()),
             bases: &std::sync::Mutex::new(std::collections::HashMap::new()),
             base_limit: 16_384,
+            structures: None,
         };
         let (si, ki) = structures
             .sets
@@ -4741,6 +4753,7 @@ mod tests {
             heights: &std::sync::Mutex::new(std::collections::HashMap::new()),
             bases: &std::sync::Mutex::new(std::collections::HashMap::new()),
             base_limit: 16_384,
+            structures: None,
         };
         let (si, ki) = structures
             .sets

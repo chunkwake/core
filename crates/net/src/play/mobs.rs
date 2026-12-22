@@ -15324,14 +15324,20 @@ impl PlayPlan {
         }
         // Рельефа ещё нет: не сажать мобов на плоский шаблон (они оказывались
         // в океане, когда настоящий чанк приходил позже).
-        if self.terrain().is_some()
-            && !self
-                .dim_state()
-                .edited
-                .read()
-                .unwrap()
-                .contains_key(&(cx, cz))
-        {
+        let skip = {
+            let world = self.dim_state().edited.read().unwrap();
+            match world.get(&(cx, cz)) {
+                Some((column, _)) => Some(column.skip_initial_mobs),
+                None if self.terrain().is_some() => None,
+                None => Some(false),
+            }
+        };
+        let Some(skip) = skip else { return };
+        if skip {
+            // Кастомный генератор запретил начальных мобов
+            // (`ChunkGenerator.shouldGenerateMobs`): чанк считается
+            // заселённым, чтобы тик/повторная загрузка их не досыпали.
+            self.sim().populated.lock().unwrap().insert((cx, cz));
             return;
         }
         if !self.sim().populated.lock().unwrap().insert((cx, cz)) {

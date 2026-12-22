@@ -374,6 +374,14 @@ fn call_event_raw(
 /// Номер события `ChunkGenerator` в Java (`Bridge.EVENT_CHUNK_GENERATOR`).
 const EVENT_CHUNK_GENERATOR: i32 = 71;
 
+/// Биты первого байта ответа Java-`ChunkGenerator`.
+pub const CHUNK_FLAG_BIOMES: u8 = 1;
+pub const CHUNK_FLAG_DECORATIONS: u8 = 1 << 1;
+pub const CHUNK_FLAG_MOBS: u8 = 1 << 2;
+pub const CHUNK_FLAG_STRUCTURES: u8 = 1 << 3;
+pub const CHUNK_FLAG_KNOWN: u8 =
+    CHUNK_FLAG_BIOMES | CHUNK_FLAG_DECORATIONS | CHUNK_FLAG_MOBS | CHUNK_FLAG_STRUCTURES;
+
 /// Вызвать Java-`ChunkGenerator` мира в текущем потоке генерации чанка.
 /// Ответ — сырые байты (`[флаги][состояния u16 BE][биомы u16 BE]`).
 /// `None` — JVM/плагин недоступны или генератор не ответил.
@@ -389,6 +397,37 @@ pub fn plugin_chunk(key: &str, cx: i32, cz: i32, height: usize) -> Option<Vec<u8
         return None;
     }
     decode_base64(reply.trim())
+}
+
+/// Флаги `shouldGenerateDecorations/Mobs/Structures` Java-генератора для
+/// чанка без его генерации. Биты — как в [`CHUNK_FLAG_DECORATIONS`] и др.
+pub fn plugin_chunk_flags(key: &str, cx: i32, cz: i32) -> Option<u8> {
+    let table = *ACTIVE_TABLE.get()?;
+    let event = unsafe { up::<EventFn>(table, Slot::UpEvent) };
+    let arg = format!("flags {key} {cx} {cz}");
+    let mut out = [0u8; 32];
+    let reply = call_event_raw(event, EVENT_CHUNK_GENERATOR, 0, 0, &arg, &mut out);
+    let text = reply.trim();
+    let b = text.as_bytes();
+    if b.len() != 3 {
+        return None;
+    }
+    let mut bits = 0;
+    for (i, flag) in [
+        CHUNK_FLAG_DECORATIONS,
+        CHUNK_FLAG_MOBS,
+        CHUNK_FLAG_STRUCTURES,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match b[i] {
+            b'1' => bits |= flag,
+            b'0' => {}
+            _ => return None,
+        }
+    }
+    Some(bits)
 }
 
 /// Standard Base64 (с `=`): Java отдаёт им сжатый ответ генератора.

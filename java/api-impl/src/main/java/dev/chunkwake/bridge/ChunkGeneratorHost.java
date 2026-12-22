@@ -22,6 +22,26 @@ final class ChunkGeneratorHost {
 
     private static final ConcurrentHashMap<String, Entry> ENTRIES = new ConcurrentHashMap<>();
 
+    /** Биты флагов ответа генератора (младший бит занят признаком биомов). */
+    static final int FLAG_DECORATIONS = 1 << 1;
+    static final int FLAG_MOBS = 1 << 2;
+    static final int FLAG_STRUCTURES = 1 << 3;
+
+    private record Flags(boolean decorations, boolean mobs, boolean structures) {
+        int bits() {
+            return (decorations ? FLAG_DECORATIONS : 0)
+                    | (mobs ? FLAG_MOBS : 0)
+                    | (structures ? FLAG_STRUCTURES : 0);
+        }
+
+        String text() {
+            return (decorations ? "1" : "0") + (mobs ? "1" : "0")
+                    + (structures ? "1" : "0");
+        }
+    }
+
+    private static final Flags NO_FLAGS = new Flags(false, false, false);
+
     private static final class Entry {
         final ChunkGenerator generator;
         final World world;
@@ -30,11 +50,68 @@ final class ChunkGeneratorHost {
         volatile boolean providerResolved;
         volatile Boolean legacy;
         volatile java.util.List<org.bukkit.generator.BlockPopulator> populators;
+        /**
+         * Флаги {@code shouldGenerateDecorations/Mobs/Structures}: один ответ
+         * на чанк, как в Paper (иначе повторный запрос к плагину зависел бы
+         * от порядка вызовов Rust и мог измениться между соседними чанками).
+         */
+        private final ConcurrentHashMap<Long, Flags> flagCache = new ConcurrentHashMap<>();
 
         Entry(ChunkGenerator generator, World world, BiomeProvider creatorProvider) {
             this.generator = generator;
             this.world = world;
             this.creatorProvider = creatorProvider;
+        }
+
+        Flags flags(int cx, int cz) {
+            long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+            Flags cached = flagCache.get(key);
+            if (cached != null) {
+                return cached;
+            }
+            Flags computed = computeFlags(cx, cz);
+            if (flagCache.size() >= 16384) {
+                flagCache.clear();
+            }
+            Flags old = flagCache.putIfAbsent(key, computed);
+            return old == null ? computed : old;
+        }
+
+        private Flags computeFlags(int cx, int cz) {
+            if (!generator.isParallelCapable()) {
+                synchronized (generator) {
+                    return callFlags(cx, cz);
+                }
+            }
+            return callFlags(cx, cz);
+        }
+
+        private Flags callFlags(int cx, int cz) {
+            try {
+                WorldInfo info = world;
+                long seed = world.getSeed();
+                Random decorations = new Random(
+                        mthSeed(cx, "should-decoration".hashCode(), cz) ^ seed);
+                boolean dec = generator.shouldGenerateDecorations(info, decorations, cx, cz);
+                Random mobs = new Random(
+                        mthSeed(cx, "should-mobs".hashCode(), cz) ^ seed);
+                boolean mob = generator.shouldGenerateMobs(info, mobs, cx, cz);
+                Random structures = new Random(
+                        mthSeed(cx, "should-structures".hashCode(), cz) ^ seed);
+                boolean str = generator.shouldGenerateStructures(info, structures, cx, cz);
+                return new Flags(dec, mob, str);
+            } catch (Throwable t) {
+                Bridge.log(1, "ChunkGenerator " + generator.getClass().getName()
+                        + " (" + cx + ", " + cz + "): shouldGenerate*: " + t);
+                return NO_FLAGS;
+            }
+        }
+
+        /** {@code Mth.getSeed} из ванили — тот же сид, что Paper даёт флагам. */
+        private static long mthSeed(int x, int y, int z) {
+            long l = (long) (x * 3129871) ^ (long) z * 116129781L ^ (long) y;
+            l = l * l * 42317861L + l * 11L;
+            return l >> 16;
         }
 
         java.util.List<org.bukkit.generator.BlockPopulator> populators() {
@@ -118,6 +195,21 @@ final class ChunkGeneratorHost {
     /** Сгенерировать чанк для Rust-запроса {@code <ключ> <cx> <cz>}. */
     static String generate(String arg) {
         String[] parts = arg.trim().split(" ");
+        if (parts.length >= 4 && "flags".equals(parts[0])) {
+            // `<flags> <ключ> <cx> <cz>`: только флаги shouldGenerate*, без
+            // генерации чанка (нужны структурам/украшениям соседей).
+            Entry entry = ENTRIES.get(parts[1]);
+            if (entry == null) {
+                return "";
+            }
+            try {
+                int cx = Integer.parseInt(parts[2]);
+                int cz = Integer.parseInt(parts[3]);
+                return entry.flags(cx, cz).text();
+            } catch (NumberFormatException e) {
+                return "";
+            }
+        }
         if (parts.length < 3) {
             return "";
         }
@@ -207,7 +299,7 @@ final class ChunkGeneratorHost {
                 }
             }
         }
-        return encode(data, entry, world, info, cx, cz, grid);
+        return encode(data, entry, world, info, cx, cz, grid, entry.flags(cx, cz));
     }
 
     private static boolean overrides(Class<?> type, String name, Class<?>... parameters) {
@@ -230,7 +322,7 @@ final class ChunkGeneratorHost {
     }
 
     private static String encode(ChunkDataImpl data, Entry entry, World world, WorldInfo info,
-            int cx, int cz, BiomeGridImpl legacyGrid) {
+            int cx, int cz, BiomeGridImpl legacyGrid, Flags flags) {
         int height = data.height();
         char[] blocks = data.blocks;
         int sections = height / 16;
@@ -279,7 +371,7 @@ final class ChunkGeneratorHost {
         int stateCount = blocks.length;
         int biomeCount = hasBiomes ? sections * 64 : 0;
         byte[] raw = new byte[1 + stateCount * 2 + biomeCount * 2];
-        raw[0] = (byte) (hasBiomes ? 1 : 0);
+        raw[0] = (byte) ((hasBiomes ? 1 : 0) | flags.bits());
         int pos = 1;
         for (int i = 0; i < stateCount; i++) {
             int state = blocks[i] & 0xffff;

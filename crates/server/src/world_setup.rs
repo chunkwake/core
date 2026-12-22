@@ -320,27 +320,44 @@ fn dynamic_debug_generator(
     })
 }
 
-/// Декодировать ответ Java-`ChunkGenerator`:
+/// Флаги `shouldGenerateDecorations/Mobs/Structures` Java-генератора.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PluginChunkFlags {
+    decorations: bool,
+    mobs: bool,
+    structures: bool,
+}
+
+impl PluginChunkFlags {
+    fn from_bits(bits: u8) -> Self {
+        Self {
+            decorations: bits & chunkwake_bridge::CHUNK_FLAG_DECORATIONS != 0,
+            mobs: bits & chunkwake_bridge::CHUNK_FLAG_MOBS != 0,
+            structures: bits & chunkwake_bridge::CHUNK_FLAG_STRUCTURES != 0,
+        }
+    }
+}
+
+struct DecodedPluginChunk {
+    states: Vec<u32>,
+    biomes: Option<Vec<u32>>,
+    flags: PluginChunkFlags,
+}
+
+/// Разобрать ответ Java-`ChunkGenerator`:
 /// `[флаги][состояния u16 BE][биомы u16 BE]`.
-fn decode_plugin_chunk(
-    bytes: &[u8],
-    block_bits: u32,
-    biome_bits: u32,
-    fallback_biome: u32,
-    height: usize,
-    sky: bool,
-) -> Option<ChunkColumn> {
+fn decode_plugin_chunk_parts(bytes: &[u8], height: usize) -> Option<DecodedPluginChunk> {
     if height == 0 || !height.is_multiple_of(16) {
         return None;
     }
     let (&flags, _) = bytes.split_first()?;
-    if flags & !1 != 0 {
+    if flags & !chunkwake_bridge::CHUNK_FLAG_KNOWN != 0 {
         tracing::warn!("plugin generator: неизвестные флаги {flags}");
         return None;
     }
     let states_len = height * 256;
     let biomes_len = (height / 16) * 64;
-    let has_biomes = flags & 1 != 0;
+    let has_biomes = flags & chunkwake_bridge::CHUNK_FLAG_BIOMES != 0;
     let expected = 1 + states_len * 2 + if has_biomes { biomes_len * 2 } else { 0 };
     if bytes.len() != expected {
         tracing::warn!(
@@ -354,24 +371,66 @@ fn decode_plugin_chunk(
     for i in 0..states_len {
         states.push(u16_at(1 + i * 2));
     }
-    if has_biomes {
+    let biomes = if has_biomes {
         let base = 1 + states_len * 2;
         let mut biomes = Vec::with_capacity(biomes_len);
         for i in 0..biomes_len {
             biomes.push(u16_at(base + i * 2));
         }
-        Some(ChunkColumn::from_blocks_with_biomes(
-            &states, &biomes, block_bits, biome_bits, sky,
-        ))
+        Some(biomes)
     } else {
-        Some(ChunkColumn::from_blocks(
-            &states,
-            fallback_biome,
+        None
+    };
+    Some(DecodedPluginChunk {
+        states,
+        biomes,
+        flags: PluginChunkFlags::from_bits(flags),
+    })
+}
+
+fn column_from_plugin(
+    decoded: &DecodedPluginChunk,
+    block_bits: u32,
+    biome_bits: u32,
+    fallback_biome: u32,
+    sky: bool,
+) -> ChunkColumn {
+    match &decoded.biomes {
+        Some(biomes) => ChunkColumn::from_blocks_with_biomes(
+            &decoded.states,
+            biomes,
             block_bits,
             biome_bits,
             sky,
-        ))
+        ),
+        None => {
+            ChunkColumn::from_blocks(&decoded.states, fallback_biome, block_bits, biome_bits, sky)
+        }
     }
+}
+
+#[cfg(test)]
+fn decode_plugin_chunk(
+    bytes: &[u8],
+    block_bits: u32,
+    biome_bits: u32,
+    fallback_biome: u32,
+    height: usize,
+    sky: bool,
+) -> Option<ChunkColumn> {
+    let decoded = decode_plugin_chunk_parts(bytes, height)?;
+    Some(column_from_plugin(
+        &decoded,
+        block_bits,
+        biome_bits,
+        fallback_biome,
+        sky,
+    ))
+}
+
+fn plugin_raw_chunk(key: &str, cx: i32, cz: i32, height: usize) -> Option<DecodedPluginChunk> {
+    let bytes = chunkwake_bridge::plugin_chunk(key, cx, cz, height)?;
+    decode_plugin_chunk_parts(&bytes, height)
 }
 
 /// Создать блок-сущности по умолчанию для блоков, которые генератор или
@@ -397,11 +456,15 @@ fn attach_plugin_block_entities(
                         .and_then(|name| chunkwake_net::play::generated_block_entity(name))
                 });
                 if let Some(be) = entity {
-                    column.block_entities.insert(
-                        [cx * 16 + x as i32, min_y + y as i32, cz * 16 + z as i32],
-                        be.clone(),
-                    );
-                    added += 1;
+                    let pos = [cx * 16 + x as i32, min_y + y as i32, cz * 16 + z as i32];
+                    // Структуры/генератор могли уже положить сюда NBT с
+                    // LootTable/Items — не затираем игровые данные.
+                    if let std::collections::btree_map::Entry::Vacant(slot) =
+                        column.block_entities.entry(pos)
+                    {
+                        slot.insert(be.clone());
+                        added += 1;
+                    }
                 }
             }
         }
@@ -409,8 +472,9 @@ fn attach_plugin_block_entities(
     added
 }
 
-/// Чанк от Java-`ChunkGenerator` (`chunkwake_bridge::plugin_chunk`): состояния
-/// и, если провайдер биомов был задан, биомы по клеткам 4×4×4.
+/// Чанк от Java-`ChunkGenerator` (`chunkwake_bridge::plugin_chunk`): состояния,
+/// биомы (если провайдер задан) и наложенные базовые украшения/структуры,
+/// когда `shouldGenerateDecorations` вернул true.
 #[allow(clippy::too_many_arguments)]
 fn plugin_generator_chunk(
     key: &str,
@@ -423,11 +487,73 @@ fn plugin_generator_chunk(
     height: usize,
     sky: bool,
     state_names: &[Arc<str>],
+    overlay: Option<&Arc<chunkwake_worldgen::pipeline::Overworld>>,
 ) -> Option<ChunkColumn> {
-    let bytes = chunkwake_bridge::plugin_chunk(key, cx, cz, height)?;
-    let mut column =
-        decode_plugin_chunk(&bytes, block_bits, biome_bits, fallback_biome, height, sky)?;
+    let mut decoded = plugin_raw_chunk(key, cx, cz, height)?;
+    let flags = decoded.flags;
+    let overlay_chunk = match overlay {
+        Some(world) if flags.decorations => {
+            let center_flags = chunkwake_worldgen::pipeline::PluginOverlayFlags {
+                decorations: flags.decorations,
+                structures: flags.structures,
+            };
+            let neighbor_flags = std::sync::Mutex::new(HashMap::<
+                (i32, i32),
+                chunkwake_worldgen::pipeline::PluginOverlayFlags,
+            >::new());
+            let overlay_chunk = {
+                let center_states = &decoded.states;
+                let terrain = |fcx: i32, fcz: i32| -> Option<Vec<u32>> {
+                    if fcx == cx && fcz == cz {
+                        return Some(center_states.clone());
+                    }
+                    plugin_raw_chunk(key, fcx, fcz, height).map(|d| d.states)
+                };
+                let flags_fn =
+                    |fcx: i32, fcz: i32| -> chunkwake_worldgen::pipeline::PluginOverlayFlags {
+                        if fcx == cx && fcz == cz {
+                            return center_flags;
+                        }
+                        let pos = (fcx, fcz);
+                        if let Some(found) = neighbor_flags.lock().unwrap().get(&pos).copied() {
+                            return found;
+                        }
+                        let bits = chunkwake_bridge::plugin_chunk_flags(key, fcx, fcz).unwrap_or(0);
+                        let parsed = chunkwake_worldgen::pipeline::PluginOverlayFlags {
+                            decorations: bits & chunkwake_bridge::CHUNK_FLAG_DECORATIONS != 0,
+                            structures: bits & chunkwake_bridge::CHUNK_FLAG_STRUCTURES != 0,
+                        };
+                        neighbor_flags.lock().unwrap().insert(pos, parsed);
+                        parsed
+                    };
+                world.plugin_chunk(cx, cz, &terrain, &flags_fn)
+            };
+            overlay_chunk
+        }
+        _ => None,
+    };
+    if let Some(overlay_chunk) = &overlay_chunk {
+        let n = overlay_chunk.states.len().min(decoded.states.len());
+        decoded.states[..n].copy_from_slice(&overlay_chunk.states[..n]);
+    }
+    let mut column = column_from_plugin(&decoded, block_bits, biome_bits, fallback_biome, sky);
+    if let Some(mut overlay_chunk) = overlay_chunk {
+        for (pos, id, nbt) in overlay_chunk.block_entities.drain(..) {
+            column
+                .block_entities
+                .entry(pos)
+                .or_insert(chunkwake_world::BlockEntity { id, nbt });
+        }
+        column.entities.extend(overlay_chunk.entities.drain(..));
+        column
+            .fluid_posts
+            .extend(overlay_chunk.fluid_posts.drain(..));
+        column
+            .block_ticks
+            .extend(overlay_chunk.block_ticks.drain(..));
+    }
     attach_plugin_block_entities(&mut column, cx, cz, min_y, state_names);
+    column.skip_initial_mobs = !flags.mobs;
     Some(column)
 }
 
@@ -443,6 +569,7 @@ fn wrap_plugin_terrain(
     height: i32,
     sky: bool,
     state_names: &Arc<Vec<Arc<str>>>,
+    overlay: Option<Arc<chunkwake_worldgen::pipeline::Overworld>>,
 ) -> chunkwake_net::play::DynamicGen {
     if key.is_empty() || height <= 0 {
         return generator;
@@ -464,6 +591,7 @@ fn wrap_plugin_terrain(
                 height,
                 sky,
                 &state_names,
+                overlay.as_ref(),
             )
         {
             return Some(column);
@@ -521,7 +649,7 @@ fn dynamic_world_factory(
             Some(base) => (base.min_y, base.height, base.sky),
             None => (min_y, height, sky),
         };
-        let wrap = |generator| {
+        let wrap = |generator, overlay| {
             wrap_plugin_terrain(
                 &spec.key,
                 generator,
@@ -532,6 +660,7 @@ fn dynamic_world_factory(
                 env_height,
                 env_sky,
                 &state_names,
+                overlay,
             )
         };
         if spec.world_type == DynamicWorldType::DebugAllBlockStates {
@@ -550,7 +679,7 @@ fn dynamic_world_factory(
                 height,
                 sky,
             )
-            .map(wrap);
+            .map(|generator| wrap(generator, None));
         }
         let flat_like = spec.world_type == DynamicWorldType::Flat
             || spec.generator_settings.as_deref().is_some_and(|settings| {
@@ -569,7 +698,7 @@ fn dynamic_world_factory(
                 env_height,
                 env_sky,
             )
-            .map(wrap);
+            .map(|generator| wrap(generator, None));
         }
         if let Some(base) = base {
             let built = build_dimension_with_state(
@@ -590,19 +719,22 @@ fn dynamic_world_factory(
                 memory,
                 palette.clone(),
             )?;
-            let Some(dim) = built else {
+            let Some((dim, overlay_world)) = built else {
                 return Err(format!("{}: генератор не собрался", base.key));
             };
-            return Ok(wrap(chunkwake_net::play::DynamicGen {
-                seed: spec.seed,
-                terrain: dim.terrain,
-                trim_idle: dim.trim_idle,
-                locate_biome: dim.locate_biome,
-                locate_structure: dim.locate_structure,
-                structures_at: dim.structures_at,
-                structures_full_at: dim.structures_full_at,
-                structure_start_at: dim.structure_start_at,
-            }));
+            return Ok(wrap(
+                chunkwake_net::play::DynamicGen {
+                    seed: spec.seed,
+                    terrain: dim.terrain,
+                    trim_idle: dim.trim_idle,
+                    locate_biome: dim.locate_biome,
+                    locate_structure: dim.locate_structure,
+                    structures_at: dim.structures_at,
+                    structures_full_at: dim.structures_full_at,
+                    structure_start_at: dim.structure_start_at,
+                },
+                Some(overlay_world),
+            ));
         }
         let mut noise = base_noise.clone().unwrap_or_else(level::Noise::overworld);
         match spec.world_type {
@@ -643,6 +775,7 @@ fn dynamic_world_factory(
             &palette,
         )?;
         let world = pipeline.world;
+        let overlay_world = world.clone();
         let terrain =
             terrain_from_pipeline(world.clone(), block_bits, biome_bits, fallback_biome, sky);
         let trim_world = world.clone();
@@ -669,16 +802,19 @@ fn dynamic_world_factory(
             std::sync::Arc::new(move |name, pos| {
                 structure_start_world.structure_start_at(name, pos)
             });
-        Ok(wrap(chunkwake_net::play::DynamicGen {
-            seed: spec.seed,
-            terrain: Some(terrain),
-            trim_idle: Some(trim_idle),
-            locate_biome: Some(locate_biome),
-            locate_structure: Some(locate_structure),
-            structures_at: Some(structures_at),
-            structures_full_at: Some(structures_full_at),
-            structure_start_at: Some(structure_start_at),
-        }))
+        Ok(wrap(
+            chunkwake_net::play::DynamicGen {
+                seed: spec.seed,
+                terrain: Some(terrain),
+                trim_idle: Some(trim_idle),
+                locate_biome: Some(locate_biome),
+                locate_structure: Some(locate_structure),
+                structures_at: Some(structures_at),
+                structures_full_at: Some(structures_full_at),
+                structure_start_at: Some(structure_start_at),
+            },
+            Some(overlay_world),
+        ))
     })
 }
 
@@ -2742,6 +2878,7 @@ fn build_dimension(
         memory,
         palette,
     )
+    .map(|built| built.map(|(spec, _)| spec))
 }
 
 /// [`build_dimension`] без `Blocks`: фабрике динамических миров нужна только
@@ -2764,7 +2901,13 @@ fn build_dimension_with_state(
     fixed_biome: Option<&str>,
     memory: crate::config::MemoryBudget,
     palette: chunkwake_worldgen::feature::Palette,
-) -> Result<Option<chunkwake_net::play::DimSpec>, String> {
+) -> Result<
+    Option<(
+        chunkwake_net::play::DimSpec,
+        Arc<chunkwake_worldgen::pipeline::Overworld>,
+    )>,
+    String,
+> {
     let mut noise = match chunkwake_worldgen::Generator::load_settings(
         data_dir,
         seed,
@@ -2884,6 +3027,7 @@ fn build_dimension_with_state(
     let structure_start_world = built.clone();
     let structure_start_at: chunkwake_net::play::StructureStartAtFn =
         std::sync::Arc::new(move |name, pos| structure_start_world.structure_start_at(name, pos));
+    let overlay_world = built.clone();
     let locate_struct_world = built;
     let locate_structure: Locate = std::sync::Arc::new(move |name, origin, excluded| {
         locate_struct_world.locate_structure(name, origin, excluded)
@@ -2893,20 +3037,23 @@ fn build_dimension_with_state(
     tracing::info!(
         "{settings}: генератор готов (min_y {min_y}, высота {height}, море {sea_level})"
     );
-    Ok(Some(chunkwake_net::play::DimSpec {
-        dimension_type,
-        template,
-        terrain: Some(terrain),
-        trim_idle: Some(trim_idle),
-        locate_biome: Some(locate_biome),
-        locate_structure: Some(locate_structure),
-        structures_at: Some(structures_at),
-        structures_full_at: Some(structures_full_at),
-        structure_start_at: Some(structure_start_at),
-        void_platform: None,
-        min_y,
-        seed,
-    }))
+    Ok(Some((
+        chunkwake_net::play::DimSpec {
+            dimension_type,
+            template,
+            terrain: Some(terrain),
+            trim_idle: Some(trim_idle),
+            locate_biome: Some(locate_biome),
+            locate_structure: Some(locate_structure),
+            structures_at: Some(structures_at),
+            structures_full_at: Some(structures_full_at),
+            structure_start_at: Some(structure_start_at),
+            void_platform: None,
+            min_y,
+            seed,
+        },
+        overlay_world,
+    )))
 }
 
 #[cfg(test)]
@@ -2981,11 +3128,24 @@ mod tests {
         let column = super::decode_plugin_chunk(&raw, 16, 8, 7, height, true).unwrap();
         assert_eq!(column.block(2, 5, 3), 42);
         assert_eq!(column.block(0, 0, 0), 0);
+        raw[0] = chunkwake_bridge::CHUNK_FLAG_BIOMES
+            | chunkwake_bridge::CHUNK_FLAG_DECORATIONS
+            | chunkwake_bridge::CHUNK_FLAG_MOBS
+            | chunkwake_bridge::CHUNK_FLAG_STRUCTURES;
+        let decoded = super::decode_plugin_chunk_parts(&raw, height).unwrap();
+        assert_eq!(
+            decoded.flags,
+            super::PluginChunkFlags {
+                decorations: true,
+                mobs: true,
+                structures: true,
+            }
+        );
         // Битый размер и неизвестные флаги отбрасываются.
         assert!(
             super::decode_plugin_chunk(&raw[..raw.len() - 1], 16, 8, 7, height, true).is_none()
         );
-        raw[0] = 2;
+        raw[0] = 0x80;
         assert!(super::decode_plugin_chunk(&raw, 16, 8, 7, height, true).is_none());
     }
 
@@ -3046,6 +3206,36 @@ mod tests {
             .get(&[-32 + 7, -64 + 1, 48 + 15])
             .expect("висячая табличка");
         assert_eq!(hanging.id, "minecraft:hanging_sign");
+    }
+
+    #[test]
+    fn plugin_block_entities_preserve_structure_nbt() {
+        let height = 16;
+        let states = height * 256;
+        let mut raw = vec![0u8; 1 + states * 2];
+        let at = 1 + ((5 * 16 + 3) * 16 + 2) * 2;
+        raw[at..at + 2].copy_from_slice(&42u16.to_be_bytes());
+        let mut names: Vec<Arc<str>> = vec![Arc::from(""); 43];
+        names[0] = Arc::from("minecraft:air");
+        names[42] = Arc::from("minecraft:chest");
+        let mut column = super::decode_plugin_chunk(&raw, 16, 8, 7, height, true).unwrap();
+        let pos = [-32 + 2, -64 + 5, 48 + 3];
+        let mut nbt = chunkwake_world::nbt::Compound::new();
+        nbt.insert(
+            "LootTable".into(),
+            Tag::String("minecraft:chests/simple_dungeon".into()),
+        );
+        column.block_entities.insert(
+            pos,
+            chunkwake_world::BlockEntity {
+                id: "minecraft:chest".into(),
+                nbt,
+            },
+        );
+        let added = super::attach_plugin_block_entities(&mut column, -2, 3, -64, &names);
+        assert_eq!(added, 0);
+        let chest = column.block_entities.get(&pos).expect("сундук структуры");
+        assert!(chest.nbt.contains_key("LootTable"));
     }
 
     #[test]

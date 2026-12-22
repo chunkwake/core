@@ -987,6 +987,9 @@ pub struct ChunkColumn {
     /// и мобы кусков структур). Сервер разбирает их при вставке столбца в мир;
     /// в сохранение чанка они не попадают и после переноса пусты.
     pub entities: Vec<nbt::Compound>,
+    /// Не заселять чанк начальными мобами при генерации: кастомный
+    /// `ChunkGenerator.shouldGenerateMobs` вернул false.
+    pub skip_initial_mobs: bool,
 }
 
 const AIR: u32 = 0;
@@ -1066,6 +1069,7 @@ impl ChunkColumn {
             block_ticks: Vec::new(),
             saved_ticks: Vec::new(),
             entities: Vec::new(),
+            skip_initial_mobs: false,
         }
     }
 
@@ -1132,6 +1136,7 @@ impl ChunkColumn {
             block_ticks: Vec::new(),
             saved_ticks: Vec::new(),
             entities: Vec::new(),
+            skip_initial_mobs: false,
         }
     }
 
