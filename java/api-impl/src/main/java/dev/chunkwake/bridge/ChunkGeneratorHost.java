@@ -339,6 +339,12 @@ final class ChunkGeneratorHost {
                 copyLegacy(result, data);
             }
         }
+        try {
+            data.initBiomes(entry.provider(), world, cx, cz);
+        } catch (Throwable t) {
+            Bridge.log(1, "ChunkGenerator " + entry.generator.getClass().getName()
+                    + ": BiomeProvider: " + t);
+        }
         return data;
     }
 
@@ -399,8 +405,7 @@ final class ChunkGeneratorHost {
         }
         CachedChunk center = cachedChunk(entry, cx, cz);
         evictChunks(entry, cx, cz);
-        return encode(center.data, entry, entry.world, entry.world, cx, cz,
-                center.data.biomeGrid, entry.flags(cx, cz));
+        return encode(center.data, cx, cz, entry.flags(cx, cz));
     }
 
     private static boolean overrides(Class<?> type, String name, Class<?>... parameters) {
@@ -422,52 +427,11 @@ final class ChunkGeneratorHost {
         }
     }
 
-    private static String encode(ChunkDataImpl data, Entry entry, World world, WorldInfo info,
-            int cx, int cz, BiomeGridImpl legacyGrid, Flags flags) {
+    private static String encode(ChunkDataImpl data, int cx, int cz, Flags flags) {
         int height = data.height();
         char[] blocks = data.blocks;
         int sections = height / 16;
-        short[] biomes = null;
-        BiomeProvider provider = entry.provider();
-        if (provider != null) {
-            try {
-                int vertical = height / 4;
-                biomes = new short[vertical * 16];
-                int minY = data.minY;
-                int pos = 0;
-                for (int yc = 0; yc < vertical; yc++) {
-                    for (int z4 = 0; z4 < 4; z4++) {
-                        for (int x4 = 0; x4 < 4; x4++) {
-                            Biome biome = provider.getBiome(info,
-                                    cx * 16 + x4 * 4,
-                                    minY + yc * 4,
-                                    cz * 16 + z4 * 4);
-                            biomes[pos++] = (short) biomeId(biome);
-                        }
-                    }
-                }
-            } catch (Throwable t) {
-                Bridge.log(1, "ChunkGenerator " + entry.generator.getClass().getName()
-                        + ": BiomeProvider: " + t);
-                biomes = null;
-            }
-        } else if (legacyGrid != null && legacyGrid.any()) {
-            try {
-                int vertical = height / 4;
-                biomes = new short[vertical * 16];
-                int pos = 0;
-                for (int yc = 0; yc < vertical; yc++) {
-                    for (int z4 = 0; z4 < 4; z4++) {
-                        for (int x4 = 0; x4 < 4; x4++) {
-                            biomes[pos++] = (short) biomeId(
-                                    legacyGrid.getBiome(x4 * 4, z4 * 4));
-                        }
-                    }
-                }
-            } catch (Throwable t) {
-                biomes = null;
-            }
-        }
+        short[] biomes = data.biomes;
         boolean hasBiomes = biomes != null;
         int stateCount = blocks.length;
         int biomeCount = hasBiomes ? sections * 64 : 0;
@@ -487,14 +451,6 @@ final class ChunkGeneratorHost {
             }
         }
         return Base64.getEncoder().encodeToString(raw);
-    }
-
-    private static int biomeId(Biome biome) {
-        if (biome == null) {
-            biome = Biome.PLAINS;
-        }
-        int id = biome.ordinal();
-        return id < 0 ? Biome.PLAINS.ordinal() : id;
     }
 
     /** Legacy {@link ChunkGenerator.BiomeGrid}: 16×16 биомов чанка. */

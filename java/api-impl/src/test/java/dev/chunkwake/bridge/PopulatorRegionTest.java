@@ -11,12 +11,15 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
+import org.bukkit.block.Biome;
+import org.bukkit.generator.BiomeProvider;
 import org.bukkit.generator.LimitedRegion;
+import org.bukkit.generator.WorldInfo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/** Буфер 16 и соседние чанки 3×3 у LimitedRegion популятора. */
+/** Буфер 16, соседние чанки 3×3 и биомы у LimitedRegion популятора. */
 final class PopulatorRegionTest {
     private static final long CHUNK_STONE = 1;
     private static final long CHUNK_CHEST = 2;
@@ -83,5 +86,55 @@ final class PopulatorRegionTest {
 
         east.setState(2, 9, 3, (int) CHUNK_STONE);
         assertEquals(9, limited.getHighestBlockYAt(18, 3));
+    }
+
+    @Test
+    void biomeCellsRoundTripAndInitFromProvider() {
+        Map<Long, ChunkDataImpl> chunks = new HashMap<>();
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                chunks.put(key(dx, dz), new ChunkDataImpl(0, 16));
+            }
+        }
+        ChunkDataImpl center = chunks.get(key(0, 0));
+        ChunkDataImpl east = chunks.get(key(1, 0));
+        PopulatorRegion region = new PopulatorRegion(center, null, null, 0, 0, null,
+                (cx, cz) -> chunks.get(key(cx, cz)));
+        LimitedRegion limited = region.limited();
+
+        assertEquals(Biome.PLAINS, limited.getBiome(2, 8, 2));
+        limited.setBiome(2, 8, 2, Biome.DESERT);
+        assertEquals(Biome.DESERT, limited.getBiome(2, 8, 2));
+        // Та же клетка 4×4×4 (x 0..3, y 8..11, z 0..3) — тот же биом.
+        assertEquals(Biome.DESERT, limited.getBiome(3, 9, 3));
+        assertEquals(Biome.PLAINS, limited.getBiome(4, 8, 2));
+
+        // Запись биома в соседний чанк (world 18,6,3 = chunk 1,0 local 2,6,3).
+        limited.setBiome(18, 6, 3, Biome.JUNGLE);
+        assertEquals(Biome.JUNGLE, limited.getBiome(18, 6, 3));
+        assertEquals(Biome.JUNGLE, limited.getBiome(16, 4, 0));
+        assertEquals(Biome.JUNGLE, east.biomeCell(0, 1, 0));
+
+        // Вне области 3×3 запись игнорируется.
+        limited.setBiome(32, 6, 3, Biome.SWAMP);
+        assertEquals(Biome.PLAINS, limited.getBiome(31, 7, 3));
+
+        assertEquals(Biome.DESERT, ChunkDataImpl.biomeFromId(
+                ChunkDataImpl.biomeId(Biome.DESERT)));
+
+        ChunkDataImpl fresh = new ChunkDataImpl(0, 16);
+        fresh.initBiomes(new BiomeProvider() {
+            @Override
+            public Biome getBiome(WorldInfo info, int x, int y, int z) {
+                return Biome.DESERT;
+            }
+
+            @Override
+            public List<Biome> getBiomes(WorldInfo info) {
+                return List.of(Biome.DESERT);
+            }
+        }, null, 0, 0);
+        assertEquals(Biome.DESERT, fresh.biomeCell(0, 0, 0));
+        assertEquals(Biome.DESERT, fresh.biomeCell(3, 3, 3));
     }
 }

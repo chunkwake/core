@@ -5,7 +5,9 @@ import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Biome;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.generator.BiomeProvider;
 import org.bukkit.generator.ChunkGenerator;
+import org.bukkit.generator.WorldInfo;
 import org.bukkit.material.MaterialData;
 
 /**
@@ -17,6 +19,12 @@ final class ChunkDataImpl implements ChunkGenerator.ChunkData {
     final int maxY;
     final char[] blocks;
     ChunkGeneratorHost.BiomeGridImpl biomeGrid;
+    /**
+     * Биомы по клеткам 4×4×4 (`x + 4*z + 16*y` от низа чанка), сетевые id
+     * {@code Biome.ordinal()}. {@code null} — биомы ещё не заданы (провайдера
+     * нет и популятор их не менял), как и раньше в ответе генератора.
+     */
+    short[] biomes;
 
     ChunkDataImpl(World world) {
         this(world.getMinHeight(), world.getMaxHeight());
@@ -36,6 +44,90 @@ final class ChunkDataImpl implements ChunkGenerator.ChunkData {
 
     int height() {
         return Math.max(0, maxY - minY);
+    }
+
+    static int biomeId(Biome biome) {
+        if (biome == null) {
+            biome = Biome.PLAINS;
+        }
+        int id = biome.ordinal();
+        return id < 0 ? Biome.PLAINS.ordinal() : id;
+    }
+
+    static Biome biomeFromId(int id) {
+        Biome[] all = Biome.values();
+        return id >= 0 && id < all.length ? all[id] : Biome.PLAINS;
+    }
+
+    /** Заполнить сетку биомов из провайдера или legacy {@code BiomeGrid}. */
+    void initBiomes(BiomeProvider provider, WorldInfo info, int cx, int cz) {
+        if (biomes != null) {
+            return;
+        }
+        int vertical = height() / 4;
+        if (vertical <= 0) {
+            return;
+        }
+        if (provider != null) {
+            short[] out = new short[vertical * 16];
+            int pos = 0;
+            for (int yc = 0; yc < vertical; yc++) {
+                for (int z4 = 0; z4 < 4; z4++) {
+                    for (int x4 = 0; x4 < 4; x4++) {
+                        Biome biome = provider.getBiome(info,
+                                cx * 16 + x4 * 4,
+                                minY + yc * 4,
+                                cz * 16 + z4 * 4);
+                        out[pos++] = (short) biomeId(biome);
+                    }
+                }
+            }
+            biomes = out;
+        } else if (biomeGrid != null && biomeGrid.any()) {
+            short[] out = new short[vertical * 16];
+            int pos = 0;
+            for (int yc = 0; yc < vertical; yc++) {
+                for (int z4 = 0; z4 < 4; z4++) {
+                    for (int x4 = 0; x4 < 4; x4++) {
+                        out[pos++] = (short) biomeId(
+                                biomeGrid.getBiome(x4 * 4, z4 * 4));
+                    }
+                }
+            }
+            biomes = out;
+        }
+    }
+
+    private void defaultBiomes() {
+        if (biomes != null) {
+            return;
+        }
+        int vertical = height() / 4;
+        short[] out = new short[Math.max(0, vertical) * 16];
+        java.util.Arrays.fill(out, (short) biomeId(Biome.PLAINS));
+        biomes = out;
+    }
+
+    /** Биом клетки 4×4×4 или {@code null}, если сетка ещё не задана. */
+    Biome biomeCell(int qx, int qy, int qz) {
+        if (biomes == null || qx < 0 || qx > 3 || qz < 0 || qz > 3) {
+            return null;
+        }
+        int vertical = height() / 4;
+        if (qy < 0 || qy >= vertical) {
+            return null;
+        }
+        return biomeFromId(biomes[qy * 16 + qz * 4 + qx] & 0xffff);
+    }
+
+    /** Записать биом клетки 4×4×4 (для {@code LimitedRegion.setBiome}). */
+    void setBiomeCell(int qx, int qy, int qz, Biome biome) {
+        int vertical = height() / 4;
+        if (qx < 0 || qx > 3 || qz < 0 || qz > 3 || qy < 0 || qy >= vertical) {
+            return;
+        }
+        defaultBiomes();
+        biomes[qy * 16 + qz * 4 + qx] = (short) biomeId(biome);
     }
 
     int index(int x, int y, int z) {

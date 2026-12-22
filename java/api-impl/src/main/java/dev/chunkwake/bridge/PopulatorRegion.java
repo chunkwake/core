@@ -136,6 +136,18 @@ final class PopulatorRegion {
     }
 
     private Biome biomeAt(int x, int y, int z) {
+        if (inside(x, y, z)) {
+            ChunkDataImpl chunk = chunks.chunk(x >> 4, z >> 4);
+            if (chunk != null) {
+                int qx = (x >> 2) & 3;
+                int qz = (z >> 2) & 3;
+                int qy = (y - chunk.minY) >> 2;
+                Biome stored = chunk.biomeCell(qx, qy, qz);
+                if (stored != null) {
+                    return stored;
+                }
+            }
+        }
         if (provider != null) {
             try {
                 Biome biome = provider.getBiome(info, x, y, z);
@@ -182,8 +194,17 @@ final class PopulatorRegion {
         public Biome getBiome(int x, int y, int z) { return biomeAt(x, y, z); }
         public Biome getComputedBiome(int x, int y, int z) { return biomeAt(x, y, z); }
         public void setBiome(int x, int y, int z, Biome biome) {
-            // Биомы попадают в ответ только из BiomeProvider; отдельной
-            // записи в ChunkData у Bukkit нет.
+            if (!inside(x, y, z)) {
+                return;
+            }
+            ChunkDataImpl chunk = chunks.chunk(x >> 4, z >> 4);
+            if (chunk == null) {
+                return;
+            }
+            int qx = (x >> 2) & 3;
+            int qz = (z >> 2) & 3;
+            int qy = (y - chunk.minY) >> 2;
+            chunk.setBiomeCell(qx, qy, qz, biome);
         }
         public void setBlockData(int x, int y, int z, BlockData blockData) {
             setState(x, y, z, blockData == null ? 0 : BlockDataImpl.stateId(blockData));
