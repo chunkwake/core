@@ -5806,17 +5806,12 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 ]),
             );
         }
-        // `Blaze`: залпы малых огненных шаров ведёт `blaze_ai_step`
-        // (`BlazeAttackGoal`), в селекторе — ближний бой и прогулка.
+        // `Blaze.registerGoals`: BlazeAttackGoal(4) — ближний бой и залпы
+        // ведёт `blaze_ai_step` каждый тик; в селекторе остаются
+        // RandomStrollGoal(7), LookAtPlayer(8), RandomLookAround(8).
         Species::Blaze => {
             return (
-                Selector::new(vec![
-                    (1, Goal::Float),
-                    (3, Goal::Melee(Box::new(Melee::new(1.0, false)))),
-                    stroll_at(5, 1.0),
-                    look(6, 8.0),
-                    around(6),
-                ]),
+                Selector::new(vec![stroll_at(7, 1.0), look(8, 8.0), around(8)]),
                 Selector::new(vec![hurt_by(1, true), nearest(2, false)]),
             );
         }
@@ -7499,6 +7494,10 @@ mod tests {
                 (5, "cube_jump"),
                 (2, "cube_attack")
             ]
+        );
+        assert_eq!(
+            pri(Species::Blaze),
+            [(7, "stroll"), (8, "look"), (8, "around")]
         );
         assert_eq!(
             pri(Species::Silverfish),

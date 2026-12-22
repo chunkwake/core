@@ -6025,10 +6025,10 @@ fn pufferfish_tick(m: &mut Mob, s: &mut Senses) {
 
 /// `Dolphin`: плыть к предмету в воде, пока `ItemGoal` его не подберёт.
 /// `Blaze.BlazeAttackGoal`: заряд 60 тиков, затем три залпа по одному
-/// `SmallFireball` с шагом 6, после — 100 тиков покоя.
+/// `SmallFireball` с шагом 6, после — 100 тиков покоя. Ближний бой
+/// (`d² < 4`) ведёт `blaze_ai_step` без `MeleeAttackGoal`.
 fn blaze_attack_tick(m: &mut Mob, seen: bool, d2: f64) -> bool {
     m.blaze_time -= 1;
-    // Ближний бой ведёт `MeleeAttackGoal`; здесь только дальняя атака.
     if d2 < 4.0 {
         return false;
     }
@@ -6069,8 +6069,18 @@ fn blaze_ai_step(m: &mut Mob, s: &Senses) {
     } else {
         m.blaze_last_seen += 1;
     }
-    if blaze_attack_tick(m, seen, dist2(m.pos, p.pos)) {
+    let d2 = dist2(m.pos, p.pos);
+    if blaze_attack_tick(m, seen, d2) {
         m.out.push(goals::Out::BlazeFireball { target });
+    }
+    // `BlazeAttackGoal.tick`: в двух блоках (`d² < 4`) бьёт в упор раз в
+    // 20 тиков и подлетает к цели; вне этой дистанции не идёт за ней.
+    if d2 < 4.0 && seen {
+        if m.blaze_time <= 0 {
+            m.blaze_time = 20;
+            m.strike = Some(target);
+        }
+        m.move_ctl.set_wanted([p.pos[0], p.pos[1], p.pos[2]], 1.0);
     }
 }
 
@@ -11445,6 +11455,48 @@ mod tests {
         assert!(!blaze_attack_tick(&mut m, false, far));
         m.blaze_time = 1;
         assert!(!blaze_attack_tick(&mut m, true, 2.0));
+
+        // Ближний бой: BlazeAttackGoal бьёт в упор раз в 20 тиков и
+        // подлетает к цели, не выходя из `d² < 4`.
+        let target = Prey {
+            uuid: 7,
+            pos: [1.5, 64.0, 0.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+            kind: PreyKind::Player,
+        };
+        let prey = [target];
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut rnd = || 0.5;
+        let s = Senses {
+            nautilus_targets: &[],
+            players: &[],
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        m.target = Some(7);
+        m.blaze_time = 0;
+        m.strike = None;
+        blaze_ai_step(&mut m, &s);
+        assert_eq!(m.blaze_time, 20);
+        assert_eq!(m.strike, Some(7));
+        assert_eq!(m.move_ctl.wanted, [1.5, 64.0, 0.5]);
+        m.blaze_time = 5;
+        m.strike = None;
+        blaze_ai_step(&mut m, &s);
+        assert_eq!(m.blaze_time, 4);
+        assert_eq!(m.strike, None);
     }
 
     /// `Ghast`: 4×4, 10 HP, без гравитации, дальность цели 100.
@@ -11696,7 +11748,7 @@ mod tests {
         let has = |s: Species, f: fn(&goals::Goal) -> bool| {
             goals::for_species(s).0.goals.iter().any(|g| f(&g.goal))
         };
-        assert!(has(Species::Blaze, |g| matches!(g, goals::Goal::Melee(_))));
+        assert!(!has(Species::Blaze, |g| matches!(g, goals::Goal::Melee(_))));
         assert!(has(Species::WitherSkeleton, |g| matches!(
             g,
             goals::Goal::Melee(_)
