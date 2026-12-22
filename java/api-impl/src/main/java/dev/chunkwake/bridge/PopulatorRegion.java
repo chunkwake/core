@@ -15,52 +15,76 @@ import org.bukkit.generator.LimitedRegion;
 import org.bukkit.generator.WorldInfo;
 
 /**
- * {@link LimitedRegion} и legacy {@link Chunk} для {@link org.bukkit.generator.BlockPopulator}
- * без буфера: чтение и запись идут в текущий {@link ChunkDataImpl}.
- * Методы вне центрального чанка возвращают воздух/ничего не делают.
+ * {@link LimitedRegion} и legacy {@link Chunk} для {@link org.bukkit.generator.BlockPopulator}.
+ * Как {@code CraftLimitedRegion} в Paper, регион — 3×3 чанка вокруг центра
+ * (буфер 16 блоков в каждую сторону): чтение и запись идут в нужный чанк
+ * подготовленной области, а не только в центральный {@link ChunkDataImpl}.
+ * Вне области чтение даёт воздух, запись игнорируется.
  */
 final class PopulatorRegion {
-    private final ChunkDataImpl data;
+    /** {@code CraftLimitedRegion.getBuffer()} — ровно один чанк в сторону. */
+    static final int BUFFER = 16;
+
+    interface Chunks {
+        ChunkDataImpl chunk(int cx, int cz);
+    }
+
     private final World world;
     private final WorldInfo info;
     private final int cx;
     private final int cz;
+    private final int minY;
+    private final int maxY;
     private final BiomeProvider provider;
+    private final Chunks chunks;
     private LimitedRegion regionProxy;
     private Chunk legacyChunk;
 
-    PopulatorRegion(ChunkDataImpl data, World world, WorldInfo info, int cx, int cz,
-            BiomeProvider provider) {
-        this.data = data;
+    PopulatorRegion(ChunkDataImpl center, World world, WorldInfo info, int cx, int cz,
+            BiomeProvider provider, Chunks chunks) {
         this.world = world;
         this.info = info;
         this.cx = cx;
         this.cz = cz;
+        this.minY = center.minY;
+        this.maxY = center.maxY;
         this.provider = provider;
+        this.chunks = chunks;
+    }
+
+    private boolean insideXZ(int x, int z) {
+        return x >= cx * 16 - BUFFER && x < cx * 16 + 16 + BUFFER
+                && z >= cz * 16 - BUFFER && z < cz * 16 + 16 + BUFFER;
     }
 
     private boolean inside(int x, int y, int z) {
-        int lx = x - cx * 16;
-        int lz = z - cz * 16;
-        return lx >= 0 && lx < 16 && lz >= 0 && lz < 16
-                && y >= data.minY && y < data.maxY;
+        return insideXZ(x, z) && y >= minY && y < maxY;
     }
 
     private int state(int x, int y, int z) {
         if (!inside(x, y, z)) {
             return 0;
         }
-        int lx = x - cx * 16;
-        int lz = z - cz * 16;
-        return data.blocks[(y - data.minY) * 256 + lz * 16 + lx] & 0xffff;
+        ChunkDataImpl chunk = chunks.chunk(x >> 4, z >> 4);
+        if (chunk == null) {
+            return 0;
+        }
+        int lx = x & 15;
+        int lz = z & 15;
+        return chunk.blocks[(y - chunk.minY) * 256 + lz * 16 + lx] & 0xffff;
     }
 
     private void setState(int x, int y, int z, int state) {
-        if (inside(x, y, z)) {
-            int lx = x - cx * 16;
-            int lz = z - cz * 16;
-            data.blocks[(y - data.minY) * 256 + lz * 16 + lx] = (char) state;
+        if (!inside(x, y, z)) {
+            return;
         }
+        ChunkDataImpl chunk = chunks.chunk(x >> 4, z >> 4);
+        if (chunk == null) {
+            return;
+        }
+        int lx = x & 15;
+        int lz = z & 15;
+        chunk.blocks[(y - chunk.minY) * 256 + lz * 16 + lx] = (char) state;
     }
 
     LimitedRegion limited() {
@@ -81,17 +105,29 @@ final class PopulatorRegion {
         return Stub.of(Block.class, new BlockDelegate(this, x, y, z));
     }
 
-    /** `getTileEntities`: блоки региона с block entity (пока только центр. чанк). */
-    private List<BlockState> tileEntities() {
+    /** `getTileEntities`: блоки области с block entity (центр ± {@code radius} чанков). */
+    private List<BlockState> tileEntities(int radius) {
         java.util.ArrayList<BlockState> out = new java.util.ArrayList<>();
-        int x0 = cx * 16;
-        int z0 = cz * 16;
-        for (int y = data.minY; y < data.maxY; y++) {
-            for (int z = z0; z < z0 + 16; z++) {
-                for (int x = x0; x < x0 + 16; x++) {
-                    int state = state(x, y, z);
-                    if (state != 0 && BlockDataImpl.hasBlockEntity(state)) {
-                        out.add(Stub.of(BlockState.class, new StateDelegate(x, y, z)));
+        for (int dz = -radius; dz <= radius; dz++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                int ccx = cx + dx;
+                int ccz = cz + dz;
+                ChunkDataImpl chunk = chunks.chunk(ccx, ccz);
+                if (chunk == null) {
+                    continue;
+                }
+                int x0 = ccx * 16;
+                int z0 = ccz * 16;
+                for (int y = chunk.minY; y < chunk.maxY; y++) {
+                    int base = (y - chunk.minY) * 256;
+                    for (int z = 0; z < 16; z++) {
+                        for (int x = 0; x < 16; x++) {
+                            int state = chunk.blocks[base + z * 16 + x] & 0xffff;
+                            if (state != 0 && BlockDataImpl.hasBlockEntity(state)) {
+                                out.add(Stub.of(BlockState.class,
+                                        new StateDelegate(x0 + x, y, z0 + z)));
+                            }
+                        }
                     }
                 }
             }
@@ -114,22 +150,26 @@ final class PopulatorRegion {
     }
 
     private int highest(int x, int z) {
-        if (x < cx * 16 || x >= cx * 16 + 16 || z < cz * 16 || z >= cz * 16 + 16) {
-            return data.minY;
+        if (!insideXZ(x, z)) {
+            return minY;
         }
-        return data.getHeight(org.bukkit.HeightMap.WORLD_SURFACE, x - cx * 16, z - cz * 16) - 1;
+        ChunkDataImpl chunk = chunks.chunk(x >> 4, z >> 4);
+        if (chunk == null) {
+            return minY;
+        }
+        return chunk.getHeight(org.bukkit.HeightMap.WORLD_SURFACE, x & 15, z & 15) - 1;
     }
 
     private final class LimitedDelegate {
-        public int getMinHeight() { return data.minY; }
-        public int getMaxHeight() { return data.maxY; }
+        public int getMinHeight() { return minY; }
+        public int getMaxHeight() { return maxY; }
         public boolean isInRegion(int x, int y, int z) { return inside(x, y, z); }
         public boolean isInRegion(Location loc) {
             return loc != null && loc.getWorld() == world && isInRegion(
                     loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
         }
-        public int getBuffer() { return 0; }
-        public List<BlockState> getTileEntities() { return tileEntities(); }
+        public int getBuffer() { return BUFFER; }
+        public List<BlockState> getTileEntities() { return tileEntities(1); }
         public World getWorld() { return world; }
         public int getCenterChunkX() { return cx; }
         public int getCenterChunkZ() { return cz; }
@@ -177,7 +217,7 @@ final class PopulatorRegion {
         public boolean load() { return false; }
         public boolean unload() { return false; }
         public boolean unload(boolean save) { return false; }
-        public List<org.bukkit.block.BlockState> getTileEntities() { return tileEntities(); }
+        public List<org.bukkit.block.BlockState> getTileEntities() { return tileEntities(0); }
         public List<org.bukkit.entity.Entity> getEntities() { return List.of(); }
         public List<org.bukkit.entity.Player> getPlayers() { return List.of(); }
     }

@@ -42,6 +42,23 @@ final class ChunkGeneratorHost {
 
     private static final Flags NO_FLAGS = new Flags(false, false, false);
 
+    /** Сколько чанков базового рельефа/популяторов держим в JVM-кэше мира. */
+    private static final int MAX_CACHED_CHUNKS = 256;
+
+    private static long chunkKey(int cx, int cz) {
+        return ((long) cx << 32) ^ (cz & 0xffffffffL);
+    }
+
+    private static final class CachedChunk {
+        final ChunkDataImpl data;
+        boolean populated;
+        long used;
+
+        CachedChunk(ChunkDataImpl data) {
+            this.data = data;
+        }
+    }
+
     private static final class Entry {
         final ChunkGenerator generator;
         final World world;
@@ -56,6 +73,15 @@ final class ChunkGeneratorHost {
          * от порядка вызовов Rust и мог измениться между соседними чанками).
          */
         private final ConcurrentHashMap<Long, Flags> flagCache = new ConcurrentHashMap<>();
+        /**
+         * Базовые столбцы и следы популяторов для буфера 16 (3×3 чанка).
+         * Популятор чанка пишет в соседей, поэтому столбцы живут между
+         * запросами Rust — как ProtoChunk-область в Paper.
+         */
+        private final java.util.HashMap<Long, CachedChunk> chunkCache =
+                new java.util.HashMap<>();
+        private long cacheClock;
+        final Object generationLock = new Object();
 
         Entry(ChunkGenerator generator, World world, BiomeProvider creatorProvider) {
             this.generator = generator;
@@ -64,7 +90,7 @@ final class ChunkGeneratorHost {
         }
 
         Flags flags(int cx, int cz) {
-            long key = ((long) cx << 32) ^ (cz & 0xffffffffL);
+            long key = chunkKey(cx, cz);
             Flags cached = flagCache.get(key);
             if (cached != null) {
                 return cached;
@@ -226,10 +252,12 @@ final class ChunkGeneratorHost {
             return "";
         }
         try {
-            if (entry.generator.isParallelCapable()) {
-                return generateChunk(entry, cx, cz);
-            }
-            synchronized (entry.generator) {
+            synchronized (entry.generationLock) {
+                if (!entry.generator.isParallelCapable()) {
+                    synchronized (entry.generator) {
+                        return generateChunk(entry, cx, cz);
+                    }
+                }
                 return generateChunk(entry, cx, cz);
             }
         } catch (Throwable t) {
@@ -239,7 +267,42 @@ final class ChunkGeneratorHost {
         }
     }
 
-    private static String generateChunk(Entry entry, int cx, int cz) {
+    private static CachedChunk cachedChunk(Entry entry, int cx, int cz) {
+        long key = chunkKey(cx, cz);
+        CachedChunk cached = entry.chunkCache.get(key);
+        if (cached == null) {
+            cached = new CachedChunk(generateBase(entry, cx, cz));
+            entry.chunkCache.put(key, cached);
+        }
+        cached.used = ++entry.cacheClock;
+        return cached;
+    }
+
+    /** Оставить в кэше текущую область 5×5 и вытеснить самые старые чанки. */
+    private static void evictChunks(Entry entry, int cx, int cz) {
+        while (entry.chunkCache.size() > MAX_CACHED_CHUNKS) {
+            long oldestKey = 0;
+            long oldestUsed = Long.MAX_VALUE;
+            for (var e : entry.chunkCache.entrySet()) {
+                long key = e.getKey();
+                int kx = (int) (key >> 32);
+                int kz = (int) key;
+                if (Math.abs(kx - cx) <= 2 && Math.abs(kz - cz) <= 2) {
+                    continue;
+                }
+                if (e.getValue().used < oldestUsed) {
+                    oldestUsed = e.getValue().used;
+                    oldestKey = key;
+                }
+            }
+            if (oldestUsed == Long.MAX_VALUE) {
+                break;
+            }
+            entry.chunkCache.remove(oldestKey);
+        }
+    }
+
+    private static ChunkDataImpl generateBase(Entry entry, int cx, int cz) {
         World world = entry.world;
         ChunkDataImpl data = new ChunkDataImpl(world);
         long seed = world.getSeed()
@@ -276,10 +339,23 @@ final class ChunkGeneratorHost {
                 copyLegacy(result, data);
             }
         }
+        return data;
+    }
+
+    private static void populateChunk(Entry entry, CachedChunk center, int cx, int cz) {
         java.util.List<org.bukkit.generator.BlockPopulator> populators = entry.populators();
         if (!populators.isEmpty()) {
+            World world = entry.world;
+            WorldInfo info = world;
+            PopulatorRegion.Chunks chunks = (qx, qz) -> {
+                CachedChunk cached = entry.chunkCache.get(chunkKey(qx, qz));
+                return cached == null ? null : cached.data;
+            };
             PopulatorRegion region = new PopulatorRegion(
-                    data, world, info, cx, cz, entry.provider());
+                    center.data, world, info, cx, cz, entry.provider(), chunks);
+            long seed = world.getSeed()
+                    + (long) cx * 341873128712L
+                    + (long) cz * 132897987541L;
             for (int i = 0; i < populators.size(); i++) {
                 org.bukkit.generator.BlockPopulator populator = populators.get(i);
                 Random randomPopulator = new Random(
@@ -299,7 +375,32 @@ final class ChunkGeneratorHost {
                 }
             }
         }
-        return encode(data, entry, world, info, cx, cz, grid, entry.flags(cx, cz));
+        center.populated = true;
+    }
+
+    private static String generateChunk(Entry entry, int cx, int cz) {
+        // Популятор чанка видит буфер 16 (радиус 1 чанка), поэтому для 3×3
+        // центров вокруг запрошенного чанка нужен базовый рельеф 5×5.
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                cachedChunk(entry, cx + dx, cz + dz);
+            }
+        }
+        // Перед отдачей чанка запускаем популяторы всех чанков, которые могут
+        // в него писать (он сам и 8 соседей). Повторно они уже не запустятся,
+        // а их записи в соседей сохраняются в кэше.
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                CachedChunk n = cachedChunk(entry, cx + dx, cz + dz);
+                if (!n.populated) {
+                    populateChunk(entry, n, cx + dx, cz + dz);
+                }
+            }
+        }
+        CachedChunk center = cachedChunk(entry, cx, cz);
+        evictChunks(entry, cx, cz);
+        return encode(center.data, entry, entry.world, entry.world, cx, cz,
+                center.data.biomeGrid, entry.flags(cx, cz));
     }
 
     private static boolean overrides(Class<?> type, String name, Class<?>... parameters) {
