@@ -1854,8 +1854,8 @@ fn settle_stairs(pal: &Palette, level: &mut dyn Level, placed: &[[i32; 3]]) {
     refresh_neighbors(pal, level, placed, &mut seen, apply_stair_shape);
 }
 
-/// `Block.updateFromNeighbourShapes` для стен в порядке шаблона, затем
-/// соседи поставленных блоков, как `updateShapeAtEdge`.
+/// `updateShapeAtEdge` по граням формы из поставленных блоков, затем
+/// `Block.updateFromNeighbourShapes` в порядке блоков шаблона.
 fn settle_walls(pal: &Palette, level: &mut dyn Level, placed: &[[i32; 3]]) {
     let mut seen = HashSet::new();
     for pos in placed {
@@ -1872,13 +1872,16 @@ fn settle_walls(pal: &Palette, level: &mut dyn Level, placed: &[[i32; 3]]) {
     for pos in placed {
         for delta in around {
             let n = [pos[0] + delta[0], pos[1] + delta[1], pos[2] + delta[2]];
-            if seen.contains(&(n[0], n[1], n[2])) || !level.can_write(n[0], n[2]) {
+            if seen.contains(&(n[0], n[1], n[2])) {
                 continue;
             }
-            apply_wall(pal, level, n);
+            apply_wall(pal, level, *pos);
+            if level.can_write(n[0], n[2]) {
+                apply_wall(pal, level, n);
+            }
         }
     }
-    for pos in placed.iter().rev() {
+    for pos in placed {
         apply_wall(pal, level, *pos);
     }
 }
