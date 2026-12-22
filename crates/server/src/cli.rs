@@ -985,7 +985,7 @@ mod tests {
             .unwrap();
         zip.finish().unwrap();
         let props = Properties::parse(&format!(
-            "server-port={port}\njava-path=missing-chunkwake-java-command"
+            "server-port={port}\nvanilla-jar=server.jar\njava-path=missing-chunkwake-java-command"
         ))
         .unwrap();
         let issues = diagnose(&props, &dir);
