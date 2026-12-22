@@ -29,11 +29,35 @@ final class ChunkGeneratorHost {
         volatile BiomeProvider provider;
         volatile boolean providerResolved;
         volatile Boolean legacy;
+        volatile java.util.List<org.bukkit.generator.BlockPopulator> populators;
 
         Entry(ChunkGenerator generator, World world, BiomeProvider creatorProvider) {
             this.generator = generator;
             this.world = world;
             this.creatorProvider = creatorProvider;
+        }
+
+        java.util.List<org.bukkit.generator.BlockPopulator> populators() {
+            java.util.List<org.bukkit.generator.BlockPopulator> list = populators;
+            if (list == null) {
+                synchronized (this) {
+                    list = populators;
+                    if (list == null) {
+                        try {
+                            java.util.List<org.bukkit.generator.BlockPopulator> raw =
+                                    generator.getDefaultPopulators(world);
+                            list = raw == null ? java.util.List.of()
+                                    : raw.stream().filter(java.util.Objects::nonNull).toList();
+                        } catch (Throwable t) {
+                            Bridge.log(1, "ChunkGenerator " + generator.getClass().getName()
+                                    + ": getDefaultPopulators: " + t);
+                            list = java.util.List.of();
+                        }
+                        populators = list;
+                    }
+                }
+            }
+            return list;
         }
 
         BiomeProvider provider() {
@@ -160,7 +184,39 @@ final class ChunkGeneratorHost {
                 copyLegacy(result, data);
             }
         }
+        java.util.List<org.bukkit.generator.BlockPopulator> populators = entry.populators();
+        if (!populators.isEmpty()) {
+            PopulatorRegion region = new PopulatorRegion(
+                    data, world, info, cx, cz, entry.provider());
+            for (int i = 0; i < populators.size(); i++) {
+                org.bukkit.generator.BlockPopulator populator = populators.get(i);
+                Random randomPopulator = new Random(
+                        seed ^ (0x9E3779B97F4A7C15L * (i + 1L)));
+                try {
+                    if (overrides(populator.getClass(), "populate",
+                            WorldInfo.class, Random.class, int.class, int.class,
+                            org.bukkit.generator.LimitedRegion.class)) {
+                        populator.populate(info, randomPopulator, cx, cz, region.limited());
+                    } else if (overrides(populator.getClass(), "populate",
+                            World.class, Random.class, org.bukkit.Chunk.class)) {
+                        populator.populate(world, randomPopulator, region.legacyChunk());
+                    }
+                } catch (Throwable t) {
+                    Bridge.log(1, "BlockPopulator " + populator.getClass().getName()
+                            + " (" + cx + ", " + cz + "): " + t);
+                }
+            }
+        }
         return encode(data, entry, world, info, cx, cz, grid);
+    }
+
+    private static boolean overrides(Class<?> type, String name, Class<?>... parameters) {
+        try {
+            return type.getMethod(name, parameters).getDeclaringClass()
+                    != org.bukkit.generator.BlockPopulator.class;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static void copyLegacy(ChunkGenerator.ChunkData from, ChunkDataImpl to) {
