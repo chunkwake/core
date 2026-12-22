@@ -1012,6 +1012,25 @@ fn mirror_block(pal: &Palette, state: u32, mirror: crate::templates::Mirror) -> 
             state = next;
         }
     }
+    // `CrossCollisionBlock.mirror` и `WallBlock.mirror`: стороны north/south
+    // (LEFT_RIGHT) или east/west (FRONT_BACK) меняются местами.
+    if let (Some(n), Some(e), Some(s), Some(w)) = (
+        pal.prop(state, "north").map(str::to_owned),
+        pal.prop(state, "east").map(str::to_owned),
+        pal.prop(state, "south").map(str::to_owned),
+        pal.prop(state, "west").map(str::to_owned),
+    ) {
+        let (n, e, s, w) = match mirror {
+            Mirror::LeftRight => (s, e, n, w),
+            Mirror::FrontBack => (n, w, s, e),
+            Mirror::None => (n, e, s, w),
+        };
+        for (key, value) in [("north", n), ("east", e), ("south", s), ("west", w)] {
+            if let Some(next) = pal.with_prop(state, key, &value) {
+                state = next;
+            }
+        }
+    }
     if let Some(value) = pal.prop(state, "rotation")
         && let Ok(n) = value.parse::<i32>()
     {
@@ -1614,6 +1633,7 @@ pub(crate) fn place_ruin(
     );
     settle_stairs(pal, level, &placed);
     settle_fences(pal, level, &placed);
+    settle_walls(pal, level, &placed);
     out
 }
 
@@ -1670,14 +1690,6 @@ pub(crate) fn place_with(
             waterlog(pal, level, world, state),
         );
         placed.push(world);
-        if let Some(block) = pal.block_index(state)
-            && pal
-                .blocks
-                .iter()
-                .any(|(name, (id, _))| *id == block && name.ends_with("_wall"))
-        {
-            level.mark_shape(world[0], world[1], world[2]);
-        }
         // `placeInWorld`: NBT шаблона. У руин портала таблица приходит из
         // шаблона, а семя — общий `random.nextLong()` фичи.
         if let Some(nbt) = &piece.nbt {
@@ -1686,6 +1698,7 @@ pub(crate) fn place_with(
     }
     settle_stairs(pal, level, &placed);
     settle_fences(pal, level, &placed);
+    settle_walls(pal, level, &placed);
     place_template_entities(level, template, rot, mirror, origin, pivot, window);
 }
 
@@ -1771,15 +1784,6 @@ pub(crate) fn place_mirrored(
         let state = mirror_state(pal, piece.state, mirror, rot);
         level.set(world[0], world[1], world[2], state);
         placed.push(world);
-        // `WallBlock` пересобирает стороны в пост-обработке чанка.
-        if let Some(block) = pal.block_index(state)
-            && pal
-                .blocks
-                .iter()
-                .any(|(name, (id, _))| *id == block && name.ends_with("_wall"))
-        {
-            level.mark_shape(world[0], world[1], world[2]);
-        }
         if let Some(nbt) = &piece.nbt
             && place_template_nbt(pal, level, world, state, nbt, r)
         {
@@ -1789,6 +1793,7 @@ pub(crate) fn place_mirrored(
     }
     settle_stairs(pal, level, &placed);
     settle_fences(pal, level, &placed);
+    settle_walls(pal, level, &placed);
     out
 }
 
@@ -1847,6 +1852,59 @@ fn settle_stairs(pal: &Palette, level: &mut dyn Level, placed: &[[i32; 3]]) {
         apply_stair_shape(pal, level, *pos);
     }
     refresh_neighbors(pal, level, placed, &mut seen, apply_stair_shape);
+}
+
+/// `Block.updateFromNeighbourShapes` для стен в порядке шаблона, затем
+/// соседи поставленных блоков, как `updateShapeAtEdge`.
+fn settle_walls(pal: &Palette, level: &mut dyn Level, placed: &[[i32; 3]]) {
+    let mut seen = HashSet::new();
+    for pos in placed {
+        seen.insert((pos[0], pos[1], pos[2]));
+    }
+    let around = [
+        [0, 1, 0],
+        [0, -1, 0],
+        [0, 0, -1],
+        [1, 0, 0],
+        [0, 0, 1],
+        [-1, 0, 0],
+    ];
+    for pos in placed {
+        for delta in around {
+            let n = [pos[0] + delta[0], pos[1] + delta[1], pos[2] + delta[2]];
+            if seen.contains(&(n[0], n[1], n[2])) || !level.can_write(n[0], n[2]) {
+                continue;
+            }
+            apply_wall(pal, level, n);
+        }
+    }
+    for pos in placed.iter().rev() {
+        apply_wall(pal, level, *pos);
+    }
+}
+
+fn apply_wall(pal: &Palette, level: &mut dyn Level, pos: [i32; 3]) {
+    let current = level.get(pos[0], pos[1], pos[2]);
+    let Some(id) = pal.block_index(current) else {
+        return;
+    };
+    if !pal
+        .blocks
+        .iter()
+        .any(|(name, (block, _))| *block == id && name.ends_with("_wall"))
+    {
+        return;
+    }
+    let next = {
+        let get = |x: i32, y: i32, z: i32| Some(level.get(x, y, z));
+        crate::feature::mineshaft::wall_updates(pal, std::slice::from_ref(&pos), get)
+            .into_iter()
+            .next()
+            .map(|(_, state)| state)
+    };
+    if let Some(state) = next {
+        level.set(pos[0], pos[1], pos[2], state);
+    }
 }
 
 /// `FenceBlock.updateShape`: сторона включается от такого же забора или прочной грани.
@@ -3042,8 +3100,9 @@ fn predicate_kind(v: &Value) -> &str {
 mod tests {
     use super::{
         Bits, Bounds, Heightmap, Level, Piece, Processor, ROTS, Rot, Template, TemplateFeature,
-        Weighted, Worldgen, load_template, place_anchored, place_in_world, place_pool,
-        rotate_entity_yaw, rotate_state, sort_pieces, transform, transform_pivot, transform_vec,
+        Weighted, Worldgen, load_template, mirror_state, place_anchored, place_in_world,
+        place_pool, rotate_entity_yaw, rotate_state, sort_pieces, transform, transform_pivot,
+        transform_vec,
     };
     use crate::feature::Palette;
     use crate::templates::Mirror;
@@ -3144,6 +3203,28 @@ mod tests {
         fn add_entity(&mut self, nbt: chunkwake_world::nbt::Compound) {
             self.spawned.push(nbt);
         }
+    }
+
+    /// `CrossCollisionBlock.mirror` и `WallBlock.mirror`: зеркало меняет
+    /// местами north/south или east/west у стен, заборов и стёкол.
+    #[test]
+    fn mirror_swaps_wall_sides() {
+        let Some((_, pal)) = palette() else {
+            return;
+        };
+        let mut wall = pal.defaults["minecraft:cobblestone_wall"];
+        wall = pal.with_prop(wall, "north", "low").unwrap();
+        wall = pal.with_prop(wall, "east", "tall").unwrap();
+
+        let mirrored = mirror_state(&pal, wall, Mirror::LeftRight, Rot::None);
+        assert_eq!(pal.prop(mirrored, "north"), Some("none"));
+        assert_eq!(pal.prop(mirrored, "south"), Some("low"));
+        assert_eq!(pal.prop(mirrored, "east"), Some("tall"));
+
+        let mirrored = mirror_state(&pal, wall, Mirror::FrontBack, Rot::None);
+        assert_eq!(pal.prop(mirrored, "north"), Some("low"));
+        assert_eq!(pal.prop(mirrored, "east"), Some("none"));
+        assert_eq!(pal.prop(mirrored, "west"), Some("tall"));
     }
 
     /// Размер колодца, угол без поворота, `structure_void` не пишется,
