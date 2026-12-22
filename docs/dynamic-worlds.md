@@ -104,10 +104,17 @@ BEHAVIOR persist mode=check block=STONE
   [биомы u16 BE]`). Поддерживаются `shouldGenerateNoise/Surface/Bedrock/Caves`
   и соответствующие `generate*`, legacy `generateChunkData` с `BiomeGrid`,
   `getDefaultBiomeProvider` и `WorldCreator.biomeProvider()`. Если генератор
-  не ответил или упал, чанк собирает базовый генератор мира. Не выполняются
-  `BlockPopulator` и флаги `shouldGenerateDecorations/Mobs/Structures`
-  (структуры и украшения базового генератора поверх плагинного террейна не
-  запускаются); блоки-сущности из сгенерированных блоков не создаются.
+  не ответил или упал, чанк собирает базовый генератор мира.
+  `getDefaultPopulators(World)` поддерживаются: после фаз генератора
+  вызываются современные `BlockPopulator.populate(WorldInfo, Random, cx, cz,
+  LimitedRegion)` и legacy `populate(World, Random, Chunk)` (выбор по
+  переопределённому методу); `LimitedRegion`/`Chunk`/`Block`/`BlockState`
+  работают с блоками текущего чанка, буфер равен 0 (запись вне центрального
+  чанка игнорируется), `getTileEntities` пуст, `scheduleBlockUpdate` и
+  `scheduleFluidUpdate` — бездействуют. Не выполняются флаги
+  `shouldGenerateDecorations/Mobs/Structures` (структуры и украшения
+  базового генератора поверх плагинного террейна не запускаются);
+  блоки-сущности из сгенерированных блоков не создаются.
 - `World.getSeed()` возвращает сид динамического мира, но скопированный в
   каталог мира `level.dat` по-прежнему содержит сид базового мира (нужен для
   Multiverse/BlueMap). Плагины, читающие `level.dat` напрямую, увидят чужой сид.
