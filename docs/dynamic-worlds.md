@@ -93,7 +93,7 @@ BEHAVIOR persist mode=check block=STONE
 `OverlayProbe`, не входит в репозиторий; seed 12345, хижина ведьмы):
 
 ```text
-OVERLAY_PROBE overlay_ok= True mobs_on_any= True mobs_off_none= True
+OVERLAY_PROBE overlay_ok= True mobs_on_any= True mobs_off_none= True tile_ok= True
 OVERLAY_PROBE True
 ```
 
@@ -101,8 +101,11 @@ OVERLAY_PROBE True
 `shouldGenerateDecorations/Structures = true` и не даёт их при
 `shouldGenerateStructures = false`; `mobs_on_any` / `mobs_off_none` —
 начальные мобы появляются при `shouldGenerateMobs = true` и отсутствуют при
-`false` (7×7 forceload-чанков). Юнит-тест —
-`plugin_overlay_respects_decoration_and_structure_flags`.
+`false` (7×7 forceload-чанков); `tile_ok` — `LimitedRegion.getTileEntities()`
+популятора видит сундуки/табличку из генератора и поставленный популятором
+сундук (и не видит камень). Юнит-тест —
+`plugin_overlay_respects_decoration_and_structure_flags` и
+`BlockBootstrapTest.blockEntitiesCoverPopulatorAndVanillaBlocks`.
 
 ## Ограничения
 
@@ -136,7 +139,8 @@ OVERLAY_PROBE True
   LimitedRegion)` и legacy `populate(World, Random, Chunk)` (выбор по
   переопределённому методу); `LimitedRegion`/`Chunk`/`Block`/`BlockState`
   работают с блоками текущего чанка, буфер равен 0 (запись вне центрального
-  чанка игнорируется), `getTileEntities` пуст, `scheduleBlockUpdate` и
+  чанка игнорируется), `getTileEntities` обходит блоки центрального чанка с
+  block entity (`chest`, таблички, спавнеры и т. п.), `scheduleBlockUpdate` и
   `scheduleFluidUpdate` — бездействуют. После генератора и популяторов
   для блоков с `block_entity_type` создаются блок-сущности по умолчанию
   (`generated_block_entity`): контейнеры, таблички (`front_text`/`back_text`/
@@ -144,8 +148,8 @@ OVERLAY_PROBE True
   `CookingTotalTimes`), спавнеры, командные блоки, редакторы и другие;
   они сохраняются в регионе и переживают перезапуск. Игровые данные вроде
   `LootTable`, `SpawnData` или `Items` контейнеров не заполняются.
-  Не сделано: `LimitedRegion` с буфером (сейчас 0) и непустым
-  `getTileEntities`.
+  Не сделано: `LimitedRegion` с буфером 16 и доступом к соседним чанкам
+  (сейчас буфер 0).
 - `World.getSeed()` возвращает сид динамического мира, но скопированный в
   каталог мира `level.dat` по-прежнему содержит сид базового мира (нужен для
   Multiverse/BlueMap). Плагины, читающие `level.dat` напрямую, увидят чужой сид.
