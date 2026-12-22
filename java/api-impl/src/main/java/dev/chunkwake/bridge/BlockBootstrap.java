@@ -26,6 +26,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FireBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
@@ -79,7 +80,7 @@ final class BlockBootstrap {
                 }
                 Map<String, Property<?>> properties = parseProperties(name,
                         definition.getAsJsonObject("properties"));
-                Block block = new Block(name);
+                Block block = createBlock(name);
                 List<BlockState> list = new ArrayList<>(stateArray.size());
                 BlockState defaultState = null;
                 for (JsonElement element : stateArray) {
@@ -107,6 +108,14 @@ final class BlockBootstrap {
         } catch (Throwable broken) {
             Bridge.log(1, "blocks: bootstrap failed: " + broken);
         }
+    }
+
+    /** Блок реестра: огонь должен остаться {@code FireBlock} (CraftEngine кастует). */
+    static Block createBlock(String name) {
+        if ("minecraft:fire".equals(name)) {
+            return new FireBlock(name);
+        }
+        return new Block(name);
     }
 
     /** Создаёт Property-объекты по секции {@code properties} из blocks.json. */

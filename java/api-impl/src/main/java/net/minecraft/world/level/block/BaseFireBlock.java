@@ -5,6 +5,10 @@ public class BaseFireBlock extends Block {
     public BaseFireBlock() {
     }
 
+    public BaseFireBlock(String name) {
+        super(name);
+    }
+
     public BaseFireBlock(net.minecraft.world.level.block.state.BlockBehaviour.Properties properties) {
         super(properties);
     }
