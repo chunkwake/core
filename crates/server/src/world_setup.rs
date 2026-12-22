@@ -3163,19 +3163,21 @@ mod tests {
         put(4, 6, 5, 45); // костёр
         put(7, 1, 15, 46); // висячая табличка
         put(0, 0, 0, 44); // камень — без сущности
+        put(6, 2, 4, 47); // спавнер
 
-        let mut names: Vec<Arc<str>> = vec![Arc::from(""); 47];
+        let mut names: Vec<Arc<str>> = vec![Arc::from(""); 48];
         names[0] = Arc::from("minecraft:air");
         names[42] = Arc::from("minecraft:chest");
         names[43] = Arc::from("minecraft:oak_wall_sign");
         names[44] = Arc::from("minecraft:stone");
         names[45] = Arc::from("minecraft:campfire");
         names[46] = Arc::from("minecraft:oak_hanging_sign");
+        names[47] = Arc::from("minecraft:spawner");
 
         let mut column = super::decode_plugin_chunk(&raw, 16, 8, 7, height, true).unwrap();
         let added = super::attach_plugin_block_entities(&mut column, -2, 3, -64, &names);
-        assert_eq!(added, 4);
-        assert_eq!(column.block_entities.len(), 4);
+        assert_eq!(added, 5);
+        assert_eq!(column.block_entities.len(), 5);
         assert!(!column.block_entities.contains_key(&[-32, -64, 48]));
 
         let chest = column
@@ -3183,7 +3185,19 @@ mod tests {
             .get(&[-32 + 2, -64 + 5, 48 + 3])
             .expect("сундук");
         assert_eq!(chest.id, "minecraft:chest");
-        assert!(chest.nbt.is_empty());
+        assert_eq!(chest.nbt.get("Items"), Some(&Tag::List(Vec::new())));
+
+        let spawner = column
+            .block_entities
+            .get(&[-32 + 6, -64 + 2, 48 + 4])
+            .expect("спавнер");
+        assert_eq!(spawner.id, "minecraft:mob_spawner");
+        assert_eq!(spawner.nbt.get("Delay"), Some(&Tag::Short(20)));
+        assert_eq!(
+            spawner.nbt.get("SpawnPotentials"),
+            Some(&Tag::List(Vec::new()))
+        );
+        assert!(!spawner.nbt.contains_key("SpawnData"));
 
         let sign = column
             .block_entities
@@ -3215,15 +3229,22 @@ mod tests {
         let mut raw = vec![0u8; 1 + states * 2];
         let at = 1 + ((5 * 16 + 3) * 16 + 2) * 2;
         raw[at..at + 2].copy_from_slice(&42u16.to_be_bytes());
-        let mut names: Vec<Arc<str>> = vec![Arc::from(""); 43];
+        let spawner_at = 1 + ((2 * 16 + 6) * 16 + 4) * 2;
+        raw[spawner_at..spawner_at + 2].copy_from_slice(&43u16.to_be_bytes());
+        let mut names: Vec<Arc<str>> = vec![Arc::from(""); 44];
         names[0] = Arc::from("minecraft:air");
         names[42] = Arc::from("minecraft:chest");
+        names[43] = Arc::from("minecraft:spawner");
         let mut column = super::decode_plugin_chunk(&raw, 16, 8, 7, height, true).unwrap();
         let pos = [-32 + 2, -64 + 5, 48 + 3];
         let mut nbt = chunkwake_world::nbt::Compound::new();
         nbt.insert(
             "LootTable".into(),
             Tag::String("minecraft:chests/simple_dungeon".into()),
+        );
+        nbt.insert(
+            "Items".into(),
+            Tag::List(vec![Tag::Compound(chunkwake_world::nbt::Compound::new())]),
         );
         column.block_entities.insert(
             pos,
@@ -3232,10 +3253,41 @@ mod tests {
                 nbt,
             },
         );
+        let spawner_pos = [-32 + 4, -64 + 2, 48 + 6];
+        let mut spawner_nbt = chunkwake_world::nbt::Compound::new();
+        let mut entity = chunkwake_world::nbt::Compound::new();
+        entity.insert("id".into(), Tag::String("minecraft:silverfish".into()));
+        let mut spawn_data = chunkwake_world::nbt::Compound::new();
+        spawn_data.insert("entity".into(), Tag::Compound(entity));
+        spawner_nbt.insert("SpawnData".into(), Tag::Compound(spawn_data));
+        column.block_entities.insert(
+            spawner_pos,
+            chunkwake_world::BlockEntity {
+                id: "minecraft:mob_spawner".into(),
+                nbt: spawner_nbt,
+            },
+        );
         let added = super::attach_plugin_block_entities(&mut column, -2, 3, -64, &names);
         assert_eq!(added, 0);
         let chest = column.block_entities.get(&pos).expect("сундук структуры");
         assert!(chest.nbt.contains_key("LootTable"));
+        assert!(chest.nbt.contains_key("Items"));
+        let spawner = column
+            .block_entities
+            .get(&spawner_pos)
+            .expect("спавнер структуры");
+        assert_eq!(spawner.id, "minecraft:mob_spawner");
+        assert!(
+            spawner
+                .nbt
+                .get("SpawnData")
+                .and_then(Tag::as_compound)
+                .and_then(|data| data.get("entity"))
+                .and_then(Tag::as_compound)
+                .and_then(|entity| entity.get("id"))
+                .and_then(Tag::as_str)
+                == Some("minecraft:silverfish")
+        );
     }
 
     #[test]
