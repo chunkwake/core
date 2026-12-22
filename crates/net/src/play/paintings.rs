@@ -238,8 +238,7 @@ impl PlayPlan {
         let mut w = Writer::new();
         w.var_int(self.ids.set_entity_data)
             .var_int(id)
-            .var_int(1)
-            .var_int(9)
+            .u8(9)
             .var_int(34);
         // `ByteBufCodecs.holder`: 0 — direct holder, дальше `DIRECT_STREAM_CODEC`.
         w.var_int(0)
@@ -247,7 +246,8 @@ impl PlayPlan {
             .var_int(p.variant.height)
             .string(&p.variant.asset)
             .bool(false)
-            .bool(false);
+            .bool(false)
+            .u8(0xff);
         out.push(w.buf);
         out
     }

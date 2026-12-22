@@ -2599,10 +2599,10 @@ pub fn set_entity_flags(id: i32, entity_id: i32, flags: u8) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id)
         .var_int(entity_id)
-        .var_int(1)
+        .u8(0)
         .var_int(0)
-        .var_int(0)
-        .u8(flags);
+        .u8(flags)
+        .u8(0xff);
     w.buf
 }
 
@@ -2616,14 +2616,14 @@ pub fn set_player_model(
     skin_parts: Option<u8>,
 ) -> Vec<u8> {
     let mut w = Writer::new();
-    let count = i32::from(main_hand.is_some()) + i32::from(skin_parts.is_some());
-    w.var_int(id).var_int(entity_id).var_int(count);
+    w.var_int(id).var_int(entity_id);
     if let Some(hand) = main_hand {
-        w.var_int(15).var_int(42).var_int(i32::from(hand));
+        w.u8(15).var_int(42).var_int(i32::from(hand));
     }
     if let Some(skin) = skin_parts {
-        w.var_int(16).var_int(0).u8(skin);
+        w.u8(16).var_int(0).u8(skin);
     }
+    w.u8(0xff);
     w.buf
 }
 
@@ -2646,10 +2646,10 @@ fn set_entity_float(id: i32, entity_id: i32, index: u8, value: f32) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id)
         .var_int(entity_id)
-        .var_int(1)
-        .var_int(i32::from(index))
+        .u8(index)
         .var_int(3)
-        .f32(value);
+        .f32(value)
+        .u8(0xff);
     w.buf
 }
 
@@ -2657,10 +2657,10 @@ fn set_entity_int(id: i32, entity_id: i32, index: u8, value: i32) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id)
         .var_int(entity_id)
+        .u8(index)
         .var_int(1)
-        .var_int(i32::from(index))
-        .var_int(1)
-        .var_int(value);
+        .var_int(value)
+        .u8(0xff);
     w.buf
 }
 
@@ -2670,16 +2670,16 @@ pub fn set_entity_sleeping(id: i32, entity_id: i32, bed: Option<[i32; 3]>) -> Ve
     let mut w = Writer::new();
     w.var_int(id)
         .var_int(entity_id)
-        .var_int(2)
-        .var_int(6)
+        .u8(6)
         .var_int(20)
         .var_int(if bed.is_some() { 2 } else { 0 })
-        .var_int(14)
+        .u8(14)
         .var_int(11)
         .bool(bed.is_some());
     if let Some(pos) = bed {
         w.i64(crate::play::pack_block_pos(pos));
     }
+    w.u8(0xff);
     w.buf
 }
 
@@ -2687,12 +2687,9 @@ pub fn set_entity_sleeping(id: i32, entity_id: i32, bed: Option<[i32; 3]>) -> Ve
 /// сериализатор `ITEM_STACK` = 7).
 pub fn set_entity_item(id: i32, entity_id: i32, stack: Slot) -> Vec<u8> {
     let mut w = Writer::new();
-    w.var_int(id)
-        .var_int(entity_id)
-        .var_int(1)
-        .var_int(8)
-        .var_int(7);
+    w.var_int(id).var_int(entity_id).u8(8).var_int(7);
     write_stack(&mut w, stack);
+    w.u8(0xff);
     w.buf
 }
 
@@ -2702,10 +2699,10 @@ pub fn set_arrow_effect_color(id: i32, entity_id: i32, color: i32) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id)
         .var_int(entity_id)
+        .u8(11)
         .var_int(1)
-        .var_int(11)
-        .var_int(1)
-        .var_int(color);
+        .var_int(color)
+        .u8(0xff);
     w.buf
 }
 
@@ -2714,10 +2711,10 @@ pub fn set_orb_value(id: i32, entity_id: i32, value: i32) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id)
         .var_int(entity_id)
+        .u8(8)
         .var_int(1)
-        .var_int(8)
-        .var_int(1)
-        .var_int(value);
+        .var_int(value)
+        .u8(0xff);
     w.buf
 }
 
@@ -2728,10 +2725,10 @@ pub fn set_firework_attached(id: i32, entity_id: i32, attached: i32) -> Vec<u8> 
     let mut w = Writer::new();
     w.var_int(id)
         .var_int(entity_id)
-        .var_int(1)
-        .var_int(9)
+        .u8(9)
         .var_int(19)
-        .var_int(attached + 1);
+        .var_int(attached + 1)
+        .u8(0xff);
     w.buf
 }
 
@@ -2740,10 +2737,10 @@ pub fn set_tnt_fuse(id: i32, entity_id: i32, fuse: i32) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id)
         .var_int(entity_id)
+        .u8(8)
         .var_int(1)
-        .var_int(8)
-        .var_int(1)
-        .var_int(fuse);
+        .var_int(fuse)
+        .u8(0xff);
     w.buf
 }
 
@@ -2758,22 +2755,24 @@ pub fn boat_data(
     paddles: (bool, bool),
 ) -> Vec<u8> {
     let mut w = Writer::new();
-    w.var_int(id).var_int(entity_id).var_int(5);
-    w.var_int(8).var_int(1).var_int(hurt);
-    w.var_int(9).var_int(1).var_int(hurt_dir);
-    w.var_int(10).var_int(3).f32(damage);
-    w.var_int(11).var_int(8).bool(paddles.0);
-    w.var_int(12).var_int(8).bool(paddles.1);
+    w.var_int(id).var_int(entity_id);
+    w.u8(8).var_int(1).var_int(hurt);
+    w.u8(9).var_int(1).var_int(hurt_dir);
+    w.u8(10).var_int(3).f32(damage);
+    w.u8(11).var_int(8).bool(paddles.0);
+    w.u8(12).var_int(8).bool(paddles.1);
+    w.u8(0xff);
     w.buf
 }
 
 /// Удар по транспорту (`VehicleEntity`): время удара (8), сторона (9), урон (10).
 pub fn boat_data_hurt(id: i32, entity_id: i32, hurt: i32, hurt_dir: i32, damage: f32) -> Vec<u8> {
     let mut w = Writer::new();
-    w.var_int(id).var_int(entity_id).var_int(3);
-    w.var_int(8).var_int(1).var_int(hurt);
-    w.var_int(9).var_int(1).var_int(hurt_dir);
-    w.var_int(10).var_int(3).f32(damage);
+    w.var_int(id).var_int(entity_id);
+    w.u8(8).var_int(1).var_int(hurt);
+    w.u8(9).var_int(1).var_int(hurt_dir);
+    w.u8(10).var_int(3).f32(damage);
+    w.u8(0xff);
     w.buf
 }
 
@@ -2790,24 +2789,21 @@ pub fn item_frame_data(
     invisible: Option<bool>,
 ) -> Vec<u8> {
     let mut w = Writer::new();
-    let count = i32::from(invisible.is_some())
-        + i32::from(facing.is_some())
-        + i32::from(item.is_some())
-        + i32::from(rotation.is_some());
-    w.var_int(id).var_int(entity_id).var_int(count);
+    w.var_int(id).var_int(entity_id);
     if let Some(v) = invisible {
-        w.var_int(0).var_int(0).u8(if v { 0x20 } else { 0 });
+        w.u8(0).var_int(0).u8(if v { 0x20 } else { 0 });
     }
     if let Some(v) = facing {
-        w.var_int(8).var_int(12).var_int(v);
+        w.u8(8).var_int(12).var_int(v);
     }
     if let Some(v) = item {
-        w.var_int(9).var_int(7);
+        w.u8(9).var_int(7);
         write_stack(&mut w, v);
     }
     if let Some(v) = rotation {
-        w.var_int(10).var_int(1).var_int(v);
+        w.u8(10).var_int(1).var_int(v);
     }
+    w.u8(0xff);
     w.buf
 }
 
@@ -2816,10 +2812,10 @@ pub fn furnace_cart_fuel(id: i32, entity_id: i32, lit: bool) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id)
         .var_int(entity_id)
-        .var_int(1)
-        .var_int(13)
+        .u8(13)
         .var_int(8)
-        .bool(lit);
+        .bool(lit)
+        .u8(0xff);
     w.buf
 }
 
@@ -2869,27 +2865,27 @@ mod tests {
         let mut r = Reader::new(&packet);
         assert_eq!(r.var_int().unwrap(), 42);
         assert_eq!(r.var_int().unwrap(), 7);
-        assert_eq!(r.var_int().unwrap(), 2);
-        assert_eq!(r.var_int().unwrap(), 6);
+        assert_eq!(r.u8().unwrap(), 6);
         assert_eq!(r.var_int().unwrap(), 20);
         assert_eq!(r.var_int().unwrap(), 2);
-        assert_eq!(r.var_int().unwrap(), 14);
+        assert_eq!(r.u8().unwrap(), 14);
         assert_eq!(r.var_int().unwrap(), 11);
         assert!(r.bool().unwrap());
         assert_eq!(r.i64().unwrap(), crate::play::pack_block_pos(bed));
+        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
 
         let packet = set_entity_sleeping(42, 7, None);
         let mut r = Reader::new(&packet);
         assert_eq!(r.var_int().unwrap(), 42);
         assert_eq!(r.var_int().unwrap(), 7);
-        assert_eq!(r.var_int().unwrap(), 2);
-        assert_eq!(r.var_int().unwrap(), 6);
+        assert_eq!(r.u8().unwrap(), 6);
         assert_eq!(r.var_int().unwrap(), 20);
         assert_eq!(r.var_int().unwrap(), 0);
-        assert_eq!(r.var_int().unwrap(), 14);
+        assert_eq!(r.u8().unwrap(), 14);
         assert_eq!(r.var_int().unwrap(), 11);
         assert!(!r.bool().unwrap());
+        assert_eq!(r.u8().unwrap(), 0xff);
         assert!(r.remaining().is_empty());
     }
 
@@ -3999,7 +3995,10 @@ mod tests {
     #[test]
     fn arrow_effect_color_uses_index_eleven() {
         let bytes = set_arrow_effect_color(64, 7, -1);
-        assert_eq!(bytes, vec![0x40, 7, 1, 11, 1, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+        assert_eq!(
+            bytes,
+            vec![0x40, 7, 11, 1, 0xff, 0xff, 0xff, 0xff, 0x0f, 0xff]
+        );
     }
 
     #[test]

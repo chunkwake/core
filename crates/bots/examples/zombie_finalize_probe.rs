@@ -77,11 +77,14 @@ impl Probe {
                 let Some(&ty) = self.entities.get(&entity) else {
                     continue;
                 };
-                let Ok(n) = r.var_int() else {
-                    continue;
-                };
-                for _ in 0..n {
-                    let (Ok(idx), Ok(kind)) = (r.var_int(), r.var_int()) else {
+                loop {
+                    let Ok(idx) = r.u8() else {
+                        break;
+                    };
+                    if idx == 0xff {
+                        break;
+                    }
+                    let Ok(kind) = r.var_int() else {
                         break;
                     };
                     let ok = match kind {

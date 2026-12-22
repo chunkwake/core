@@ -65,10 +65,12 @@ impl Probe {
                 if r.var_int().is_err() {
                     continue;
                 }
-                let Ok(len) = r.var_int() else { continue };
                 let mut ok = false;
-                for _ in 0..len.min(64) {
-                    let Ok(index) = r.var_int() else { break };
+                loop {
+                    let Ok(index) = r.u8() else { break };
+                    if index == 0xff {
+                        break;
+                    }
                     let Ok(serializer) = r.var_int() else {
                         break;
                     };

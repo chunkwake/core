@@ -59,11 +59,10 @@ impl Probe {
                 if r.var_int().is_err() {
                     continue;
                 }
-                let Ok(count) = r.var_int() else { continue };
-                if count == 0 {
+                let Ok(index) = r.u8() else { continue };
+                if index == 0xff {
                     continue;
                 }
-                let Ok(index) = r.var_int() else { continue };
                 let Ok(serializer) = r.var_int() else {
                     continue;
                 };

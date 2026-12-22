@@ -39,11 +39,13 @@ impl Probe {
                 }
             } else if id == self.cb_entity_data {
                 let mut r = Reader::new(&body);
-                if let Ok(entity) = r.var_int()
-                    && let Ok(count) = r.var_int()
-                {
-                    for _ in 0..count {
-                        let key = r.var_int().unwrap_or(-1);
+                if let Ok(entity) = r.var_int() {
+                    loop {
+                        let Ok(key) = r.u8() else { break };
+                        if key == 0xff {
+                            break;
+                        }
+                        let key = i32::from(key);
                         let serializer = r.var_int().unwrap_or(-1);
                         match serializer {
                             0 => {
@@ -79,7 +81,7 @@ impl Probe {
                                     );
                                 }
                             }
-                            10 => {
+                            8 => {
                                 let _ = r.bool();
                             }
                             39 => {

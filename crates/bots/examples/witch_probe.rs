@@ -81,15 +81,17 @@ impl Probe {
                 let Some(ent) = var_int(&body, &mut i) else {
                     continue;
                 };
-                let Some(count) = var_int(&body, &mut i) else {
-                    continue;
-                };
                 let mut ok = true;
-                for _ in 0..count {
-                    let Some(index) = var_int(&body, &mut i) else {
+                loop {
+                    let Some(&index) = body.get(i) else {
                         ok = false;
                         break;
                     };
+                    i += 1;
+                    if index == 0xff {
+                        break;
+                    }
+                    let index = i32::from(index);
                     let Some(serializer) = var_int(&body, &mut i) else {
                         ok = false;
                         break;

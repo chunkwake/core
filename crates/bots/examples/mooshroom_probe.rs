@@ -66,14 +66,12 @@ impl Probe {
                 if self.cow != Some(ent) {
                     continue;
                 }
-                let Ok(count) = r.var_int() else { continue };
-                if count == 0 {
+                // `refresh_mob_meta` шлёт один `DATA_TYPE`
+                // (индекс 17, `INT` = 1) до маркера 0xFF.
+                let Ok(index) = r.u8() else { continue };
+                if index == 0xff {
                     continue;
                 }
-                // Список полей начинается со счётчика (count), затем
-                // индекс и сериализатор; `refresh_mob_meta` шлёт один
-                // `DATA_TYPE` (индекс 17, `INT` = 1).
-                let Ok(index) = r.var_int() else { continue };
                 let Ok(serializer) = r.var_int() else {
                     continue;
                 };

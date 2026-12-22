@@ -14,13 +14,19 @@ fn take_boost(c: &mut Client, cb_meta: i32, strider: i32) -> Option<i32> {
             continue;
         }
         let mut r = Reader::new(&body);
-        let (Ok(entity), Ok(count)) = (r.var_int(), r.var_int()) else {
+        let Ok(entity) = r.var_int() else {
             continue;
         };
-        if entity != strider || count <= 0 {
+        if entity != strider {
             continue;
         }
-        let (Ok(index), Ok(kind)) = (r.var_int(), r.var_int()) else {
+        let Ok(index) = r.u8() else {
+            continue;
+        };
+        if index == 0xff {
+            continue;
+        }
+        let Ok(kind) = r.var_int() else {
             continue;
         };
         if index == 18

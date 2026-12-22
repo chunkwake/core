@@ -76,11 +76,14 @@ impl Probe {
                 if Some(entity) != self.cow {
                     continue;
                 }
-                let Ok(n) = r.var_int() else {
-                    continue;
-                };
-                for _ in 0..n {
-                    let (Ok(idx), Ok(ty)) = (r.var_int(), r.var_int()) else {
+                loop {
+                    let Ok(idx) = r.u8() else {
+                        break;
+                    };
+                    if idx == 0xff {
+                        break;
+                    }
+                    let Ok(ty) = r.var_int() else {
                         break;
                     };
                     let ok = match ty {

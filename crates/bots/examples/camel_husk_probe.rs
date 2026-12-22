@@ -102,8 +102,11 @@ impl Probe {
             if id != meta || r.var_int().ok()? != entity {
                 return None;
             }
-            for _ in 0..r.var_int().ok()? {
-                let key = r.var_int().ok()?;
+            loop {
+                let key = r.u8().ok()?;
+                if key == 0xff {
+                    break;
+                }
                 let ty = r.var_int().ok()?;
                 let value = match ty {
                     0 => i64::from(r.u8().ok()?),
@@ -113,7 +116,7 @@ impl Probe {
                     8 => i64::from(u8::from(r.bool().ok()?)),
                     _ => return None,
                 };
-                if key == index && ty == kind {
+                if i32::from(key) == index && ty == kind {
                     return matches(value).then_some(());
                 }
             }

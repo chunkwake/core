@@ -127,8 +127,11 @@ async fn main() {
                     drowned.insert(entity);
                 }
             } else if id == meta && (Some(entity) == baby || Some(entity) == mount) {
-                for _ in 0..r.var_int().unwrap() {
-                    let idx = r.var_int().unwrap();
+                loop {
+                    let idx = r.u8().unwrap();
+                    if idx == 0xff {
+                        break;
+                    }
                     match r.var_int().unwrap() {
                         0 => {
                             r.u8().unwrap();

@@ -61,13 +61,15 @@ impl Probe {
                     self.pillagers.entry(entity).or_insert(0.0);
                 }
             } else if id == self.cb_meta {
-                let (Ok(entity), Ok(count)) = (r.var_int(), r.var_int()) else {
+                let Ok(entity) = r.var_int() else {
                     continue;
                 };
-                for _ in 0..count {
-                    let (Ok(index), Ok(kind)) = (r.var_int(), r.var_int()) else {
+                loop {
+                    let Ok(index) = r.u8() else { break };
+                    if index == 0xff {
                         break;
-                    };
+                    }
+                    let Ok(kind) = r.var_int() else { break };
                     match kind {
                         0 => {
                             if r.u8().is_err() {

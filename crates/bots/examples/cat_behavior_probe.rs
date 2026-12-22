@@ -54,13 +54,12 @@ impl Probe {
         let Ok(entity_id) = r.var_int() else {
             return;
         };
-        let Ok(count) = r.var_int() else {
-            return;
-        };
-        for _ in 0..count {
-            let (Ok(index), Ok(kind)) = (r.var_int(), r.var_int()) else {
-                return;
-            };
+        loop {
+            let Ok(index) = r.u8() else { break };
+            if index == 0xff {
+                break;
+            }
+            let Ok(kind) = r.var_int() else { break };
             match kind {
                 0 | 8 => {
                     let Ok(b) = r.u8() else { return };

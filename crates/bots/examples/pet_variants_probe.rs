@@ -57,10 +57,13 @@ fn flatten(v: &Value) -> String {
 fn parse_meta(body: &[u8]) -> Option<Vec<(i32, i32, i32)>> {
     let mut r = Reader::new(body);
     let _entity_id = r.var_int().ok()?;
-    let count = r.var_int().ok()?;
     let mut out = Vec::new();
-    for _ in 0..count {
-        let index = r.var_int().ok()?;
+    loop {
+        let index = r.u8().ok()?;
+        if index == 0xff {
+            break;
+        }
+        let index = i32::from(index);
         let kind = r.var_int().ok()?;
         match kind {
             0 | 8 => {

@@ -110,13 +110,16 @@ impl Probe {
             if id != meta || r.var_int().ok()? != mount {
                 return None;
             }
-            for _ in 0..r.var_int().ok()? {
-                let key = r.var_int().ok()?;
+            loop {
+                let key = r.u8().ok()?;
+                if key == 0xff {
+                    break;
+                }
                 let kind = r.var_int().ok()?;
                 match kind {
                     0 | 8 => {
                         let value = r.u8().ok()?;
-                        if key == index && kind == ty && matches(value) {
+                        if i32::from(key) == index && kind == ty && matches(value) {
                             return Some(());
                         }
                     }
