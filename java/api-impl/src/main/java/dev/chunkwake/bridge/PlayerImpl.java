@@ -1238,6 +1238,22 @@ public final class PlayerImpl {
         copy.setProperties(p.getProperties());
         profile = copy;
         server.rememberProfile(copy);
+        if (Bridge.world != null) {
+            String value = "";
+            String signature = "";
+            for (com.destroystokyo.paper.profile.ProfileProperty property : copy.getProperties()) {
+                if ("textures".equals(property.getName())) {
+                    value = property.getValue();
+                    signature = property.getSignature() == null ? "" : property.getSignature();
+                    break;
+                }
+            }
+            try {
+                Bridge.world("setprofile " + id + " " + value + " " + signature);
+            } catch (RuntimeException ignored) {
+                // Без Rust-ядра (юнит-тесты) профиль остаётся только в Java.
+            }
+        }
     }
 
     /** Как {@code CraftPlayer.getAddress}: без соединения — loopback:0. */

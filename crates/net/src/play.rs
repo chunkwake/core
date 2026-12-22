@@ -7064,6 +7064,41 @@ impl PlayPlan {
         );
     }
 
+    /// `Player.setPlayerProfile`: заменить `textures` в записи таб-листа и
+    /// разослать `player_info_remove` + `player_info_add`, чтобы клиенты
+    /// перерисовали скин игрока (как `CraftPlayer.setPlayerProfile`).
+    fn set_player_profile(&self, rest: &str) -> String {
+        let mut parts = rest.splitn(3, ' ');
+        let Some(uuid) = parts.next().and_then(|s| Uuid::parse_str(s).ok()) else {
+            return "0".into();
+        };
+        let value = parts.next().unwrap_or("");
+        let signature = parts.next().unwrap_or("");
+        let entry = {
+            let mut players = self.hub.players.lock().unwrap();
+            let Some(online) = players.get_mut(&uuid) else {
+                return "0".into();
+            };
+            online.entry.properties.retain(|p| p.name != "textures");
+            if !value.is_empty() {
+                online
+                    .entry
+                    .properties
+                    .push(chunkwake_protocol::packets::ProfileProperty {
+                        name: "textures".to_owned(),
+                        value: value.to_owned(),
+                        signature: (!signature.is_empty()).then(|| signature.to_owned()),
+                    });
+            }
+            online.entry.clone()
+        };
+        let remove = play::player_info_remove(self.ids.player_info_remove, &[uuid]);
+        let add = play::player_info_add(self.ids.player_info_update, std::slice::from_ref(&entry));
+        self.hub.send_global(remove);
+        self.hub.send_global(add);
+        "1".into()
+    }
+
     /// Снимок игрока для плагинов (формат — [`Live::render`]); `None` — не онлайн.
     ///
     /// Текст кэшируется по [`Live::fingerprint`]: плагин, читающий несколько
@@ -7183,6 +7218,11 @@ impl PlayPlan {
     /// `blocks с` → имена блоков по порядку начиная с номера `с` (кусок до 7 КБ),
     /// `entity …` → немобовые сущности (формат — `play/entities.rs`).
     pub fn world_request(&self, line: &str) -> String {
+        // `setprofile <uuid> <textures value> <signature>`: `Player.setPlayerProfile`
+        // обновил текстуры — меняем запись таб-листа и пересоздаём её у клиентов.
+        if let Some(rest) = line.strip_prefix("setprofile ") {
+            return self.set_player_profile(rest);
+        }
         // `sb …`: scoreboard плагинов (Bukkit `Scoreboard`/`Objective`/`Score`).
         // Счёт общий для измерений, префикс `@<мир>` для него не нужен.
         if let Some(rest) = line.strip_prefix("sb ") {
