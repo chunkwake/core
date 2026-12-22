@@ -1523,6 +1523,9 @@ fn target_continue(tg: &mut TargetState, must_see: bool, m: &mut Mob, c: &mut Ct
     {
         return false;
     }
+    if m.species == Species::Shulker && dist2(m.pos, p.pos) >= 400.0 {
+        return false;
+    }
     if must_see {
         if c.sees(m, &p) {
             tg.unseen = 0;
@@ -1900,6 +1903,10 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             found,
             ..
         } => {
+            // `ShulkerNearestAttackGoal.canUse`: на мирной сложности не цель.
+            if m.species == Species::Shulker && c.s.difficulty == 0 {
+                return false;
+            }
             if *day_neutral && mob_brightness(m, c) >= 0.5 {
                 return false;
             }

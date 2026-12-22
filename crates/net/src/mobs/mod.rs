@@ -4113,7 +4113,7 @@ impl Mob {
             shulker_peek: 0,
             shulker_peek_amount: 0.0,
             shulker_color: 16,
-            shulker_attack_time: 0,
+            shulker_attack_time: 20,
             shulker_peek_time: 0,
             shulker_teleport: false,
             endermite_life: 0,
@@ -6372,6 +6372,11 @@ fn shulker_ai_step(m: &mut Mob, s: &mut Senses) {
     m.vel = [0.0; 3];
     m.zza = 0.0;
     m.xxa = 0.0;
+    // На мирной сложности ShulkerAttackGoal и ShulkerNearestAttackGoal не
+    // работают; остаётся только случайный подъём крышки.
+    if s.difficulty == 0 {
+        m.target = None;
+    }
     let target = m
         .target
         .and_then(|t| s.prey.iter().find(|p| p.uuid == t))
@@ -6389,7 +6394,9 @@ fn shulker_ai_step(m: &mut Mob, s: &mut Senses) {
             m.shulker_peek = 30;
             m.shulker_peek_time = 20 * (1 + ((s.rand)() * 3.0) as i32);
         }
-        m.shulker_attack_time = 0;
+        // ShulkerAttackGoal.start ставит 20; без цели тика нет, но при
+        // следующей цели отсчёт снова начинается с 20.
+        m.shulker_attack_time = 20;
         return;
     };
     m.shulker_peek = 100;
@@ -6404,7 +6411,13 @@ fn shulker_ai_step(m: &mut Mob, s: &mut Senses) {
     if m.shulker_attack_time > 0 {
         m.shulker_attack_time -= 1;
     }
-    if dist2(p.pos, m.pos) < 400.0 && m.shulker_attack_time <= 0 && (s.sight)(m.eye(), p.eye()) {
+    let d2 = dist2(p.pos, m.pos);
+    if d2 >= 400.0 {
+        // `ShulkerAttackGoal.tick`: цель дальше 20 блоков сбрасывается.
+        m.target = None;
+        return;
+    }
+    if m.shulker_attack_time <= 0 {
         m.shulker_attack_time = 20 + ((s.rand)() * 10.0) as i32 * 10;
         m.out.push(goals::Out::ShulkerBullet { target: p.uuid });
     }
@@ -11622,6 +11635,103 @@ mod tests {
         assert_eq!(m.size().1, 2.0);
         m.shulker_attach = 1;
         assert_eq!(m.size().1, 1.0);
+    }
+
+    #[test]
+    fn shulker_attack_timing_range_peaceful_and_peek() {
+        let prey = [Prey {
+            uuid: 7,
+            pos: [5.5, 64.0, 0.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+            kind: PreyKind::Player,
+        }];
+        // ShulkerAttackGoal не проверяет прямую видимость перед выстрелом.
+        let sight = |_: [f64; 3], _: [f64; 3]| false;
+        let mut rnd = || 0.0;
+        let mut s = Senses {
+            nautilus_targets: &[],
+            players: &[],
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut m = Mob::new(Species::Shulker, [0.5, 64.0, 0.5], 1);
+        assert_eq!(m.shulker_attack_time, 20);
+        m.target = Some(7);
+        for tick in 0..19 {
+            m.out.clear();
+            shulker_ai_step(&mut m, &mut s);
+            assert!(
+                !m.out.iter().any(|o| matches!(o, Out::ShulkerBullet { .. })),
+                "преждевременный выстрел на тике {tick}"
+            );
+        }
+        m.out.clear();
+        shulker_ai_step(&mut m, &mut s);
+        assert!(
+            m.out
+                .iter()
+                .any(|o| matches!(o, Out::ShulkerBullet { target: 7 }))
+        );
+        assert_eq!(m.shulker_attack_time, 20);
+        assert_eq!(m.shulker_peek, 100);
+
+        // Дальше 20 блоков цель сбрасывается.
+        m.pos = [30.5, 64.0, 0.5];
+        m.target = Some(7);
+        m.out.clear();
+        shulker_ai_step(&mut m, &mut s);
+        assert_eq!(m.target, None);
+        assert!(m.out.is_empty());
+
+        // На мирной сложности цель снимается и выстрелов нет.
+        m.pos = [0.5, 64.0, 0.5];
+        m.target = Some(7);
+        s.difficulty = 0;
+        m.out.clear();
+        shulker_ai_step(&mut m, &mut s);
+        assert_eq!(m.target, None);
+        assert!(m.out.is_empty());
+        s.difficulty = 1;
+
+        // Без цели ShulkerPeekGoal с шансом 1/40 поднимает крышку на 20–60 тиков.
+        m.shulker_peek = 0;
+        m.shulker_peek_time = 0;
+        let mut peek_rnd = || 0.0;
+        let mut peek_s = Senses {
+            nautilus_targets: &[],
+            players: &[],
+            rand: &mut peek_rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        shulker_ai_step(&mut m, &mut peek_s);
+        assert_eq!(m.shulker_peek, 30);
+        assert_eq!(m.shulker_peek_time, 20);
+        for _ in 0..20 {
+            shulker_ai_step(&mut m, &mut peek_s);
+        }
+        assert_eq!(m.shulker_peek, 0);
     }
 
     /// Размеры, здоровье и солнечный ожог новых враждебных видов.
