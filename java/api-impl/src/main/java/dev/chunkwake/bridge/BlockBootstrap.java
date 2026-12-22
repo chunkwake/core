@@ -58,6 +58,14 @@ final class BlockBootstrap {
         int stateCount = 0;
         try (Reader reader = Files.newBufferedReader(reports)) {
             JsonObject root = JsonParser.parseReader(reader).getAsJsonObject();
+            // Сначала инициализируем Blocks (его <clinit> заводит заглушки
+            // в реестре), затем очищаем реестр и наполняем реальными id.
+            // Поля Blocks не final: linkBlocksFields подменит их ниже.
+            try {
+                Class.forName(Blocks.class.getName());
+            } catch (Throwable broken) {
+                Bridge.log(1, "blocks: Blocks init failed: " + broken);
+            }
             // В Blocks.<clinit> уже лежат заглушки с id 0..N. Реальные id
             // начинаются с нуля, поэтому реестр нужно очистить, иначе
             // состояние с id 0 останется заглушкой air.
