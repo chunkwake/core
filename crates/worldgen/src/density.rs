@@ -551,39 +551,35 @@ struct Cell {
 #[derive(Default)]
 pub struct Ctx {
     cells: Vec<Cell>,
-    /// Буферы для промежуточных объёмов `volume`, по глубине вложенности.
+    /// Свободные буферы промежуточных объёмов `volume`.
     ///
-    /// Раньше на каждый узел дерева брался свежий `vec![0f32; n]`. Свежий
-    /// `Vec` приходит нулём от `calloc`, а следующий узел пишет в него
-    /// целиком — занулять его не нужно, нужен только буфер. Пул на глубину
-    /// вложенности переиспользует их между вызовами, не зануляя: каждый
-    /// `volume` перезаписывает весь срез.
+    /// Объём чанка — 384 КиБ, и свежий `vec![0f32; n]` на каждый узел дерева
+    /// стоил похода к ОС за страницами и их зануления. Каждый `volume`
+    /// перезаписывает весь срез, поэтому содержимое буфера не важно.
     scratch: Vec<Vec<f32>>,
 }
 
 impl Ctx {
-    /// Берёт буфер `depth`-го уровня вложенности на `n` значений.
-    ///
-    /// Вызывающий заполняет его целиком (обычно `fill` или результат
-    /// вложенного `volume`) и возвращает обратно через [`Self::give_back`],
-    /// поэтому зануление здесь не делается: переиспользуется содержимое.
-    fn take_scratch(&mut self, depth: usize, n: usize) -> Vec<f32> {
-        while self.scratch.len() <= depth {
-            self.scratch.push(Vec::new());
-        }
-        let mut buf = std::mem::take(&mut self.scratch[depth]);
-        if buf.len() != n {
-            buf.clear();
-            buf.resize(n, 0.0);
-        }
+    /// Буфер на `n` значений с произвольным содержимым: вызывающий заполняет
+    /// его целиком и возвращает через [`Self::give_back`].
+    fn take_scratch(&mut self, n: usize) -> Vec<f32> {
+        // Подходит последний достаточно большой: малые объёмы (углы клеток)
+        // не должны занимать и растить буферы чанка.
+        let fit = self
+            .scratch
+            .iter()
+            .rposition(|b| b.capacity() >= n && b.capacity() / 8 <= n);
+        let mut buf = match fit {
+            Some(i) => self.scratch.swap_remove(i),
+            None => Vec::with_capacity(n),
+        };
+        buf.resize(n, 0.0);
         buf
     }
 
     /// Возвращает буфер, взятый [`Self::take_scratch`].
-    fn give_back(&mut self, depth: usize, buf: Vec<f32>) {
-        if self.scratch[depth].len() < buf.len() {
-            self.scratch[depth] = buf;
-        }
+    fn give_back(&mut self, buf: Vec<f32>) {
+        self.scratch.push(buf);
     }
 
     fn cell(&mut self, id: usize) -> &mut Cell {
@@ -1034,26 +1030,45 @@ fn unary(u: Unary, x: f32) -> f32 {
     }
 }
 
-fn binary(op: Bin, l: f32, r: f32) -> f32 {
+/// Операция над объёмами: выбор `op` вынесен из цикла, чтобы тот векторизовался.
+fn binary_volume(op: Bin, out: &mut [f32], right: &[f32]) {
+    #[inline(always)]
+    fn each(out: &mut [f32], right: &[f32], f: impl Fn(f32, f32) -> f32) {
+        for (o, &r) in out.iter_mut().zip(right) {
+            *o = f(*o, r);
+        }
+    }
     match op {
-        Bin::Add => l + r,
-        Bin::Sub => l + -r,
-        Bin::Mul => l * r,
-        Bin::Div => l / r,
-        Bin::Min => {
-            if r < l {
-                r
-            } else {
-                l
-            }
-        }
-        Bin::Max => {
-            if r > l {
-                r
-            } else {
-                l
-            }
-        }
+        Bin::Add => each(out, right, |l, r| l + r),
+        Bin::Sub => each(out, right, |l, r| l + -r),
+        Bin::Mul => each(out, right, |l, r| l * r),
+        Bin::Div => each(out, right, |l, r| l / r),
+        Bin::Min => each(out, right, |l, r| if r < l { r } else { l }),
+        Bin::Max => each(out, right, |l, r| if r > l { r } else { l }),
+    }
+}
+
+/// Унарная функция над объёмом: частые случаи — отдельными циклами.
+fn unary_volume(u: Unary, out: &mut [f32]) {
+    #[inline(always)]
+    fn each(out: &mut [f32], f: impl Fn(f32) -> f32) {
+        out.iter_mut().for_each(|o| *o = f(*o));
+    }
+    match u {
+        Unary::Abs => each(out, f32::abs),
+        Unary::Square => each(out, |x| x * x),
+        Unary::Cube => each(out, |x| x * x * x),
+        Unary::HalfNegative => each(out, |x| if x > 0.0 { x } else { x * 0.5 }),
+        Unary::QuarterNegative => each(out, |x| if x > 0.0 { x } else { x * 0.25 }),
+        Unary::Negate => each(out, |x| -x),
+        // `clampf(x, -1, 1)`: верхняя граница не ноль, поэтому `jmin` здесь —
+        // простое сравнение, а NaN проходит насквозь в обоих видах.
+        Unary::Squeeze => each(out, |x| {
+            let c = if x < -1.0 { -1.0 } else { x };
+            let c = if c > 1.0 { 1.0 } else { c };
+            c / 2.0 - c * c * c / 24.0
+        }),
+        _ => each(out, |x| unary(u, x)),
     }
 }
 
@@ -1298,7 +1313,15 @@ impl S {
                 find_top(&ch[0], ctx, x, z, upper, *lo, *h)
             }
             S::Spline(spl, coords) => {
-                let mut memo = vec![f32::NAN; coords.len()];
+                // Координат у ванильных сплайнов единицы: хватает стека.
+                let mut small = [f32::NAN; 8];
+                let mut large = Vec::new();
+                let memo = if coords.len() <= small.len() {
+                    &mut small[..]
+                } else {
+                    large.resize(coords.len(), f32::NAN);
+                    &mut large[..]
+                };
                 spline_eval(spl, &mut |i| {
                     if memo[i].is_nan() {
                         memo[i] = coords[i].value(ctx, x, y, z);
@@ -1336,9 +1359,7 @@ impl S {
             }
             S::ShiftedXz(sh, noise, xz, ys) => {
                 sh[0].volume(ctx, out, v);
-                // Буферы промежуточных объёмов — из пула `Ctx` по глубине
-                // вложенности: `volume` заполняет их целиком, занулять нечего.
-                let mut bz = ctx.take_scratch(0, n);
+                let mut bz = ctx.take_scratch(n);
                 sh[1].volume(ctx, &mut bz, v);
                 let mut i = 0;
                 for z in 0..v.size[2] {
@@ -1354,13 +1375,13 @@ impl S {
                         }
                     }
                 }
-                ctx.give_back(0, bz);
+                ctx.give_back(bz);
             }
             S::ShiftedXyz(sh, noise, xz, ys) => {
                 sh[0].volume(ctx, out, v);
-                let mut by = ctx.take_scratch(0, n);
+                let mut by = ctx.take_scratch(n);
                 sh[1].volume(ctx, &mut by, v);
-                let mut bz = ctx.take_scratch(1, n);
+                let mut bz = ctx.take_scratch(n);
                 sh[2].volume(ctx, &mut bz, v);
                 let mut i = 0;
                 for z in 0..v.size[2] {
@@ -1376,8 +1397,8 @@ impl S {
                         }
                     }
                 }
-                ctx.give_back(0, by);
-                ctx.give_back(1, bz);
+                ctx.give_back(by);
+                ctx.give_back(bz);
             }
             S::ShiftB(noise) => {
                 let t = Volume::new(
@@ -1430,15 +1451,14 @@ impl S {
             }
             S::Binary(op, ch) => {
                 ch[0].volume(ctx, out, v);
-                let mut r = vec![0f32; n];
+                let mut r = ctx.take_scratch(n);
                 ch[1].volume(ctx, &mut r, v);
-                for (o, r) in out.iter_mut().zip(&r) {
-                    *o = binary(*op, *o, *r);
-                }
+                binary_volume(*op, out, &r);
+                ctx.give_back(r);
             }
             S::Unary(u, s) => {
                 s.volume(ctx, out, v);
-                out.iter_mut().for_each(|o| *o = unary(*u, *o));
+                unary_volume(*u, out);
             }
             S::Clamp(s, lo, hi) => {
                 s.volume(ctx, out, v);
@@ -1446,25 +1466,23 @@ impl S {
             }
             S::RangeChoice(ch, lo, hi) => {
                 ch[1].volume(ctx, out, v);
-                let mut input = vec![0f32; n];
+                let mut input = ctx.take_scratch(n);
                 ch[0].volume(ctx, &mut input, v);
-                let mut other = vec![0f32; n];
+                let mut other = ctx.take_scratch(n);
                 ch[2].volume(ctx, &mut other, v);
-                for i in 0..n {
-                    let x = input[i];
-                    #[allow(clippy::neg_cmp_op_on_partial_ord)]
-                    let outside = !(x >= *lo) || !(x < *hi);
-                    if outside {
-                        out[i] = other[i];
-                    }
+                for ((o, &x), &other) in out.iter_mut().zip(&input).zip(&other) {
+                    let inside = (x >= *lo) & (x < *hi);
+                    *o = if inside { *o } else { other };
                 }
+                ctx.give_back(other);
+                ctx.give_back(input);
             }
             S::IntervalSelect(input, t, fs) => {
                 input.volume(ctx, out, v);
                 let bufs: Vec<Vec<f32>> = fs
                     .iter()
                     .map(|f| {
-                        let mut b = vec![0f32; n];
+                        let mut b = ctx.take_scratch(n);
                         f.volume(ctx, &mut b, v);
                         b
                     })
@@ -1472,12 +1490,13 @@ impl S {
                 for i in 0..n {
                     out[i] = bufs[select(t, fs.len(), out[i])][i];
                 }
+                bufs.into_iter().for_each(|b| ctx.give_back(b));
             }
             S::Lerp(ch) => {
                 ch[0].volume(ctx, out, v);
-                let mut first = vec![0f32; n];
+                let mut first = ctx.take_scratch(n);
                 ch[1].volume(ctx, &mut first, v);
-                let mut second = vec![0f32; n];
+                let mut second = ctx.take_scratch(n);
                 ch[2].volume(ctx, &mut second, v);
                 for i in 0..n {
                     let a = out[i];
@@ -1489,6 +1508,8 @@ impl S {
                         lerp(a, first[i], second[i])
                     };
                 }
+                ctx.give_back(second);
+                ctx.give_back(first);
             }
             S::Distance(..) | S::EndIslands(_) => {
                 let mut i = 0;
@@ -1502,13 +1523,28 @@ impl S {
                 }
             }
             S::Gradient(axis, g, from, factor) => {
-                let mut i = 0;
-                for z in 0..v.size[2] {
-                    for x in 0..v.size[0] {
-                        for y in 0..v.size[1] {
-                            let c = [v.block_x(x), v.block_y(y), v.block_z(z)][*axis];
-                            out[i] = g.compute(c, *from, *factor);
-                            i += 1;
+                let sy = v.size[1] as usize;
+                let at = |i: i32| g.compute(v.min[*axis] + i * v.step[*axis], *from, *factor);
+                match *axis {
+                    // Столбцы одинаковы: считается первый, остальные — копии.
+                    1 => {
+                        let (first, rest) = out.split_at_mut(sy);
+                        for (y, o) in first.iter_mut().enumerate() {
+                            *o = at(y as i32);
+                        }
+                        for column in rest.chunks_exact_mut(sy) {
+                            column.copy_from_slice(first);
+                        }
+                    }
+                    axis => {
+                        for (i, column) in out.chunks_exact_mut(sy).enumerate() {
+                            let i = i as i32;
+                            let c = if axis == 0 {
+                                i % v.size[0]
+                            } else {
+                                i / v.size[0]
+                            };
+                            column.fill(at(c));
                         }
                     }
                 }
@@ -1597,13 +1633,14 @@ impl S {
                 for (i, o) in out.iter_mut().enumerate() {
                     *o = spline_eval(spl, &mut |c| {
                         if bufs[c].is_none() {
-                            let mut b = vec![0f32; n];
+                            let mut b = ctx.take_scratch(n);
                             coords[c].volume(ctx, &mut b, v);
                             bufs[c] = Some(b);
                         }
                         bufs[c].as_ref().unwrap()[i]
                     });
                 }
+                bufs.into_iter().flatten().for_each(|b| ctx.give_back(b));
             }
             S::Cached(id, input) => {
                 let cell = ctx.cell(*id);
@@ -1705,10 +1742,12 @@ fn interpolate_blocks(input: &S, cxz: i32, cy: i32, ctx: &mut Ctx, out: &mut [f3
         [min_cell[0] * cxz, min_cell[1] * cy, min_cell[2] * cxz],
         cs,
     );
-    let mut cb = vec![0f32; cv.len()];
-    let t = std::time::Instant::now();
+    let mut cb = ctx.take_scratch(cv.len());
+    let t = crate::prof().then(std::time::Instant::now);
     input.volume(ctx, &mut cb, &cv);
-    CORNERS.with(|c| c.set(c.get() + t.elapsed().as_secs_f64() * 1000.0));
+    if let Some(t) = t {
+        CORNERS.with(|c| c.set(c.get() + t.elapsed().as_secs_f64() * 1000.0));
+    }
     let inv_xz = 1.0 / cxz as f32;
     let inv_y = 1.0 / cy as f32;
     for cz in 0..count[2] {
@@ -1747,12 +1786,10 @@ fn interpolate_blocks(input: &S, cxz: i32, cy: i32, ctx: &mut Ctx, out: &mut [f3
                         let a1 = lerp(ax, v01, v11);
                         let step = (a1 - a0) * inv_y;
                         let mut val = a0 + step * y0 as f32;
+                        // Отрезок столбца лежит подряд: одна проверка границ.
                         let at = v.index(ox + x, oy + y0, oz + z);
-                        // Индекс идёт подряд: это то же, что `index(.., y0, ..) + k`,
-                        // и счётчик `at` считается один раз на весь столбец.
-                        let start = at;
-                        for (k, _) in (y0..=y1).enumerate() {
-                            out[start + k] = val;
+                        for o in &mut out[at..at + (y1 - y0 + 1) as usize] {
+                            *o = val;
                             val += step;
                         }
                     }
@@ -1764,6 +1801,7 @@ fn interpolate_blocks(input: &S, cxz: i32, cy: i32, ctx: &mut Ctx, out: &mut [f3
             }
         }
     }
+    ctx.give_back(cb);
 }
 
 /// `EndIslandFunction.getHeightValue`: деление и остаток — как в Java, к нулю.
