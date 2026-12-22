@@ -81,6 +81,7 @@ final class BlockBootstrap {
                 Map<String, Property<?>> properties = parseProperties(name,
                         definition.getAsJsonObject("properties"));
                 Block block = createBlock(name);
+                boolean blockEntity = isBlockEntityBlock(name);
                 List<BlockState> list = new ArrayList<>(stateArray.size());
                 BlockState defaultState = null;
                 for (JsonElement element : stateArray) {
@@ -88,7 +89,7 @@ final class BlockBootstrap {
                     int id = stateJson.get("id").getAsInt();
                     Map<Property<?>, Comparable<?>> values = parseValues(stateJson, properties);
                     boolean air = isAir(name);
-                    BlockState state = new BlockState(block, id, air, !air, false,
+                    BlockState state = new BlockState(block, id, air, !air, blockEntity,
                             fluidOf(name), values);
                     Block.BLOCK_STATE_REGISTRY.addMapping(state, id);
                     list.add(state);
@@ -116,6 +117,47 @@ final class BlockBootstrap {
             return new FireBlock(name);
         }
         return new Block(name);
+    }
+
+    /**
+     * Блоки с block entity (как {@code generated_block_entity} в Rust):
+     * {@code reports/blocks.json} этого флага не содержит, а плагинам
+     * (популяторы, {@code LimitedRegion.getTileEntities}) он нужен.
+     */
+    static boolean isBlockEntityBlock(String fullName) {
+        if (fullName == null) {
+            return false;
+        }
+        String name = fullName.startsWith("minecraft:")
+                ? fullName.substring("minecraft:".length()) : fullName;
+        if (name.endsWith("_shulker_box") || name.endsWith("_shelf")
+                || name.endsWith("_sign") || name.endsWith("_banner")
+                || name.endsWith("copper_golem_statue")) {
+            return true;
+        }
+        return switch (name) {
+            case "chest", "trapped_chest", "barrel", "brewing_stand", "hopper",
+                    "dispenser", "dropper", "furnace", "blast_furnace", "smoker",
+                    "lectern", "crafter", "decorated_pot", "chiseled_bookshelf",
+                    "ender_chest", "beacon", "beehive", "bee_nest", "bell",
+                    "comparator", "conduit", "daylight_detector", "enchanting_table",
+                    "end_gateway", "end_portal", "jukebox", "spawner",
+                    "sculk_catalyst", "sculk_sensor", "calibrated_sculk_sensor",
+                    "sculk_shrieker", "creaking_heart", "potent_sulfur",
+                    "trial_spawner", "vault", "campfire", "soul_campfire",
+                    "moving_piston", "jigsaw", "structure_block", "test_block",
+                    "test_instance_block", "command_block", "chain_command_block",
+                    "repeating_command_block", "suspicious_sand", "suspicious_gravel",
+                    "player_head", "player_wall_head", "skeleton_skull",
+                    "skeleton_wall_skull", "wither_skeleton_skull",
+                    "wither_skeleton_wall_skull", "zombie_head", "zombie_wall_head",
+                    "creeper_head", "creeper_wall_head", "dragon_head",
+                    "dragon_wall_head", "piglin_head", "piglin_wall_head" -> true;
+            default -> {
+                // Медные сундуки: exposed/weathered/oxidized/waxed_*.
+                yield name.endsWith("_copper_chest") || name.equals("copper_chest");
+            }
+        };
     }
 
     /** Создаёт Property-объекты по секции {@code properties} из blocks.json. */

@@ -113,6 +113,13 @@ public final class BlockDataImpl {
         return new BlockDataImpl(state.getBlock().id(), new LinkedHashMap<>(), state).getMaterial();
     }
 
+    /** Есть ли у состояния блок-сущность (флаг из {@link BlockBootstrap}). */
+    static boolean hasBlockEntity(int id) {
+        net.minecraft.world.level.block.state.BlockState state =
+                net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY.byId(id);
+        return state != null && state.hasBlockEntity();
+    }
+
     /** Сетевой ID состояния для `BlockDisplay`. */
     static int stateId(BlockData data) {
         if (data == null) {

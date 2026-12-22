@@ -81,6 +81,24 @@ final class PopulatorRegion {
         return Stub.of(Block.class, new BlockDelegate(this, x, y, z));
     }
 
+    /** `getTileEntities`: блоки региона с block entity (пока только центр. чанк). */
+    private List<BlockState> tileEntities() {
+        java.util.ArrayList<BlockState> out = new java.util.ArrayList<>();
+        int x0 = cx * 16;
+        int z0 = cz * 16;
+        for (int y = data.minY; y < data.maxY; y++) {
+            for (int z = z0; z < z0 + 16; z++) {
+                for (int x = x0; x < x0 + 16; x++) {
+                    int state = state(x, y, z);
+                    if (state != 0 && BlockDataImpl.hasBlockEntity(state)) {
+                        out.add(Stub.of(BlockState.class, new StateDelegate(x, y, z)));
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     private Biome biomeAt(int x, int y, int z) {
         if (provider != null) {
             try {
@@ -111,7 +129,7 @@ final class PopulatorRegion {
                     loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
         }
         public int getBuffer() { return 0; }
-        public List<BlockState> getTileEntities() { return List.of(); }
+        public List<BlockState> getTileEntities() { return tileEntities(); }
         public World getWorld() { return world; }
         public int getCenterChunkX() { return cx; }
         public int getCenterChunkZ() { return cz; }
@@ -159,7 +177,7 @@ final class PopulatorRegion {
         public boolean load() { return false; }
         public boolean unload() { return false; }
         public boolean unload(boolean save) { return false; }
-        public List<org.bukkit.block.BlockState> getTileEntities() { return List.of(); }
+        public List<org.bukkit.block.BlockState> getTileEntities() { return tileEntities(); }
         public List<org.bukkit.entity.Entity> getEntities() { return List.of(); }
         public List<org.bukkit.entity.Player> getPlayers() { return List.of(); }
     }
