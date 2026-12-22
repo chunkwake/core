@@ -2025,10 +2025,11 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             m.species.is_raider() && m.alive() && m.target.is_none() && m.raider_raid_lost
         }
         Goal::Patrol { cooldown_until, .. } => patrol_can_use(m, *cooldown_until),
-        // Голова пуста: шлемов у мобов пока нет.
-        Goal::RestrictSun => c.s.bright_outside,
+        // `RestrictSunGoal.canUse`: при светлом времени суток и пустом слоте
+        // головы (шлем отменяет страх солнца).
+        Goal::RestrictSun => c.s.bright_outside && m.equipment[5].is_none(),
         Goal::FleeSun { to, .. } => {
-            if m.target.is_some() || !c.s.bright_outside || !m.on_fire {
+            if m.target.is_some() || !c.s.bright_outside || !m.on_fire || m.equipment[5].is_some() {
                 return false;
             }
             let b = m.pos.map(|v| v.floor() as i32);
@@ -8895,6 +8896,62 @@ mod tests {
             };
             assert_eq!(can_use(&mut g, &mut m, &mut c), !tamed);
         }
+    }
+
+    #[test]
+    fn sun_goals_skip_mobs_with_head_equipment() {
+        let shape = |_: [i32; 3]| crate::mobs::FULL;
+        let water = |_: [i32; 3]| false;
+        let cell = |_: [i32; 3]| path::Cell::AIR_CELL;
+        let info = |p: [i32; 3]| {
+            let here = p == [0, 64, 0];
+            CellInfo {
+                sky: here,
+                brightness: if here { 0.5 } else { 1.0 },
+                ..CellInfo::default()
+            }
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: Some(&cell),
+            info: Some(&info),
+            min_y: -64,
+        };
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut rnd = || 0.0;
+        let mut s = Senses {
+            nautilus_targets: &[],
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 1,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: true,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut m = Mob::new(Species::Skeleton, [0.5, 64.0, 0.5], 1);
+        m.on_fire = true;
+        let mut restrict = Goal::RestrictSun;
+        let mut flee = Goal::FleeSun {
+            speed: 1.0,
+            to: [0.0; 3],
+        };
+        assert!(can_use(&mut restrict, &mut m, &mut c));
+        assert!(can_use(&mut flee, &mut m, &mut c));
+        m.equipment[5] = Some(chunkwake_protocol::inventory::Stack::new(1, 1));
+        assert!(!can_use(&mut restrict, &mut m, &mut c));
+        assert!(!can_use(&mut flee, &mut m, &mut c));
+        m.equipment[5] = None;
+        assert!(can_use(&mut restrict, &mut m, &mut c));
+        assert!(can_use(&mut flee, &mut m, &mut c));
     }
 
     #[test]
