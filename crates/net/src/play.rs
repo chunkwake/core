@@ -3925,24 +3925,135 @@ pub fn generated_block_entity(block: &str) -> Option<BlockEntity> {
             },
         }
     };
-    let nbt = match id {
+    let mut nbt = match id {
         "minecraft:sign" | "minecraft:hanging_sign" => signs::new_sign_nbt(),
         "minecraft:campfire" => {
             let mut nbt = Compound::new();
             nbt.insert("Items".into(), Tag::List(Vec::new()));
             nbt.insert("CookingTimes".into(), Tag::IntArray(vec![0; 4]));
             nbt.insert("CookingTotalTimes".into(), Tag::IntArray(vec![0; 4]));
+            // `Paper.StopCooking` — ByteBuffer из четырёх байт.
+            nbt.insert("Paper.StopCooking".into(), Tag::ByteArray(vec![0; 4]));
             nbt
         }
         "minecraft:command_block" => command_blocks::default_nbt(block),
         "minecraft:chiseled_bookshelf" => {
             let mut nbt = Compound::new();
+            nbt.insert("Items".into(), Tag::List(Vec::new()));
             nbt.insert("last_interacted_slot".into(), Tag::Int(-1));
             nbt
         }
+        "minecraft:shelf" => {
+            let mut nbt = Compound::new();
+            nbt.insert("Items".into(), Tag::List(Vec::new()));
+            nbt.insert("align_items_to_bottom".into(), Tag::Byte(0));
+            nbt
+        }
+        "minecraft:hopper" => {
+            let mut nbt = Compound::new();
+            nbt.insert("Items".into(), Tag::List(Vec::new()));
+            nbt.insert("TransferCooldown".into(), Tag::Int(-1));
+            nbt
+        }
+        "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => {
+            let mut nbt = Compound::new();
+            nbt.insert("Items".into(), Tag::List(Vec::new()));
+            nbt.insert("cooking_time_spent".into(), Tag::Int(0));
+            nbt.insert("cooking_total_time".into(), Tag::Int(0));
+            nbt.insert("lit_time_remaining".into(), Tag::Int(0));
+            nbt.insert("lit_total_time".into(), Tag::Int(0));
+            nbt.insert("speed_multiplier".into(), Tag::Float(1.0));
+            nbt.insert("RecipesUsed".into(), Tag::Compound(Compound::new()));
+            nbt.insert("Paper.CookSpeedMultiplier".into(), Tag::Double(1.0));
+            nbt
+        }
+        "minecraft:brewing_stand" => {
+            let mut nbt = Compound::new();
+            nbt.insert("Items".into(), Tag::List(Vec::new()));
+            nbt.insert("BrewTime".into(), Tag::Int(0));
+            nbt.insert("total_brew_time".into(), Tag::Int(400));
+            nbt.insert("Fuel".into(), Tag::Int(0));
+            nbt.insert("total_fuel".into(), Tag::Int(20));
+            nbt.insert("speed_multiplier".into(), Tag::Float(1.0));
+            nbt
+        }
+        "minecraft:beacon" => {
+            let mut nbt = Compound::new();
+            nbt.insert("Levels".into(), Tag::Int(0));
+            nbt.insert("Paper.Range".into(), Tag::Double(-1.0));
+            nbt
+        }
+        "minecraft:end_gateway" => {
+            let mut nbt = Compound::new();
+            nbt.insert("Age".into(), Tag::Long(0));
+            nbt
+        }
+        "minecraft:potent_sulfur" => {
+            let mut nbt = Compound::new();
+            nbt.insert("countdown".into(), Tag::Int(-1));
+            nbt
+        }
+        "minecraft:sculk_catalyst" => {
+            let mut nbt = Compound::new();
+            nbt.insert("cursors".into(), Tag::List(Vec::new()));
+            nbt
+        }
+        "minecraft:sculk_sensor" | "minecraft:calibrated_sculk_sensor" => {
+            let mut nbt = Compound::new();
+            nbt.insert("last_vibration_frequency".into(), Tag::Int(0));
+            nbt
+        }
+        "minecraft:sculk_shrieker" => {
+            let mut nbt = Compound::new();
+            nbt.insert("warning_level".into(), Tag::Int(0));
+            nbt
+        }
+        "minecraft:beehive" | "minecraft:bee_nest" => {
+            let mut nbt = Compound::new();
+            nbt.insert("bees".into(), Tag::List(Vec::new()));
+            nbt.insert("Bukkit.MaxEntities".into(), Tag::Int(3));
+            nbt
+        }
+        "minecraft:crafter" => {
+            let mut nbt = Compound::new();
+            nbt.insert("crafting_ticks_remaining".into(), Tag::Int(0));
+            nbt.insert("disabled_slots".into(), Tag::IntArray(Vec::new()));
+            nbt.insert("triggered".into(), Tag::Int(0));
+            nbt
+        }
+        "minecraft:comparator" => {
+            let mut nbt = Compound::new();
+            nbt.insert("OutputSignal".into(), Tag::Int(0));
+            nbt
+        }
+        "minecraft:mob_spawner" => generated_spawner_nbt(),
         _ => Compound::new(),
     };
+    // Item-контейнеры в 26.3 всегда сохраняют `Items` (пустой список, если
+    // пусто); исключения: лектерн (`Book`) и украшенный горшок (`item`).
+    if container_entity(block)
+        .is_some_and(|c| !matches!(c, "minecraft:lectern" | "minecraft:decorated_pot"))
+        && !nbt.contains_key("Items")
+    {
+        nbt.insert("Items".into(), Tag::List(Vec::new()));
+    }
     Some(BlockEntity { id: id.into(), nbt })
+}
+
+/// `BaseSpawner.save` по умолчанию: без `SpawnData` (его ставит структура
+/// через `setEntityId`), с пустыми `SpawnPotentials` и штатными задержками.
+fn generated_spawner_nbt() -> Compound {
+    let mut nbt = Compound::new();
+    nbt.insert("SpawnPotentials".into(), Tag::List(Vec::new()));
+    // `Paper.*` Paper пишет только при выходе значений за short (32767).
+    nbt.insert("Delay".into(), Tag::Short(20));
+    nbt.insert("MinSpawnDelay".into(), Tag::Short(200));
+    nbt.insert("MaxSpawnDelay".into(), Tag::Short(800));
+    nbt.insert("SpawnCount".into(), Tag::Short(4));
+    nbt.insert("MaxNearbyEntities".into(), Tag::Short(6));
+    nbt.insert("RequiredPlayerRange".into(), Tag::Short(16));
+    nbt.insert("SpawnRange".into(), Tag::Short(4));
+    nbt
 }
 
 /// `RotationSegment.convertToSegment(Direction)`: север 0, восток 4,
@@ -38417,6 +38528,10 @@ mod tests {
             campfire.nbt.get("CookingTotalTimes"),
             Some(&Tag::IntArray(vec![0; 4]))
         );
+        assert_eq!(
+            campfire.nbt.get("Paper.StopCooking"),
+            Some(&Tag::ByteArray(vec![0; 4]))
+        );
 
         let command = generated_block_entity("minecraft:repeating_command_block").unwrap();
         assert_eq!(
@@ -38426,6 +38541,94 @@ mod tests {
         assert_eq!(command.nbt.get("auto"), Some(&Tag::Byte(1)));
         let shelf = generated_block_entity("minecraft:chiseled_bookshelf").unwrap();
         assert_eq!(shelf.nbt.get("last_interacted_slot"), Some(&Tag::Int(-1)));
+        assert_eq!(shelf.nbt.get("Items"), Some(&Tag::List(Vec::new())));
+
+        for block in [
+            "minecraft:chest",
+            "minecraft:barrel",
+            "minecraft:hopper",
+            "minecraft:dispenser",
+            "minecraft:crafter",
+            "minecraft:acacia_shelf",
+            "minecraft:brewing_stand",
+        ] {
+            let be = generated_block_entity(block).unwrap();
+            assert_eq!(
+                be.nbt.get("Items"),
+                Some(&Tag::List(Vec::new())),
+                "{block}: Items"
+            );
+        }
+        let shelf = generated_block_entity("minecraft:acacia_shelf").unwrap();
+        assert_eq!(shelf.nbt.get("align_items_to_bottom"), Some(&Tag::Byte(0)));
+        // Пустой лектерн (`LecternBlockEntity.saveAdditional`) не пишет ни
+        // `Book`, ни `Page`; `Items` у него тоже нет.
+        let lectern = generated_block_entity("minecraft:lectern").unwrap();
+        assert!(lectern.nbt.is_empty(), "{:?}", lectern.nbt);
+        let hopper = generated_block_entity("minecraft:hopper").unwrap();
+        assert_eq!(hopper.nbt.get("TransferCooldown"), Some(&Tag::Int(-1)));
+        let furnace = generated_block_entity("minecraft:furnace").unwrap();
+        assert_eq!(furnace.nbt.get("cooking_time_spent"), Some(&Tag::Int(0)));
+        assert_eq!(furnace.nbt.get("speed_multiplier"), Some(&Tag::Float(1.0)));
+        assert_eq!(
+            furnace.nbt.get("RecipesUsed"),
+            Some(&Tag::Compound(Compound::new()))
+        );
+        assert_eq!(
+            furnace.nbt.get("Paper.CookSpeedMultiplier"),
+            Some(&Tag::Double(1.0))
+        );
+        let brewing = generated_block_entity("minecraft:brewing_stand").unwrap();
+        assert_eq!(brewing.nbt.get("BrewTime"), Some(&Tag::Int(0)));
+        assert_eq!(brewing.nbt.get("total_brew_time"), Some(&Tag::Int(400)));
+        assert_eq!(brewing.nbt.get("Fuel"), Some(&Tag::Int(0)));
+        assert_eq!(brewing.nbt.get("total_fuel"), Some(&Tag::Int(20)));
+        assert_eq!(brewing.nbt.get("speed_multiplier"), Some(&Tag::Float(1.0)));
+        let beacon = generated_block_entity("minecraft:beacon").unwrap();
+        assert_eq!(beacon.nbt.get("Levels"), Some(&Tag::Int(0)));
+        assert_eq!(beacon.nbt.get("Paper.Range"), Some(&Tag::Double(-1.0)));
+        let crafter = generated_block_entity("minecraft:crafter").unwrap();
+        assert_eq!(
+            crafter.nbt.get("crafting_ticks_remaining"),
+            Some(&Tag::Int(0))
+        );
+        assert_eq!(
+            crafter.nbt.get("disabled_slots"),
+            Some(&Tag::IntArray(Vec::new()))
+        );
+        assert_eq!(crafter.nbt.get("triggered"), Some(&Tag::Int(0)));
+        let comparator = generated_block_entity("minecraft:comparator").unwrap();
+        assert_eq!(comparator.nbt.get("OutputSignal"), Some(&Tag::Int(0)));
+        let hive = generated_block_entity("minecraft:beehive").unwrap();
+        assert_eq!(hive.nbt.get("bees"), Some(&Tag::List(Vec::new())));
+        assert_eq!(hive.nbt.get("Bukkit.MaxEntities"), Some(&Tag::Int(3)));
+        let gateway = generated_block_entity("minecraft:end_gateway").unwrap();
+        assert_eq!(gateway.nbt.get("Age"), Some(&Tag::Long(0)));
+        let sulfur = generated_block_entity("minecraft:potent_sulfur").unwrap();
+        assert_eq!(sulfur.nbt.get("countdown"), Some(&Tag::Int(-1)));
+        let catalyst = generated_block_entity("minecraft:sculk_catalyst").unwrap();
+        assert_eq!(catalyst.nbt.get("cursors"), Some(&Tag::List(Vec::new())));
+        let sensor = generated_block_entity("minecraft:calibrated_sculk_sensor").unwrap();
+        assert_eq!(
+            sensor.nbt.get("last_vibration_frequency"),
+            Some(&Tag::Int(0))
+        );
+        let shrieker = generated_block_entity("minecraft:sculk_shrieker").unwrap();
+        assert_eq!(shrieker.nbt.get("warning_level"), Some(&Tag::Int(0)));
+        let spawner = generated_block_entity("minecraft:spawner").unwrap();
+        assert_eq!(spawner.nbt.get("Delay"), Some(&Tag::Short(20)));
+        assert_eq!(spawner.nbt.get("MinSpawnDelay"), Some(&Tag::Short(200)));
+        assert_eq!(spawner.nbt.get("MaxSpawnDelay"), Some(&Tag::Short(800)));
+        assert_eq!(spawner.nbt.get("SpawnCount"), Some(&Tag::Short(4)));
+        assert_eq!(spawner.nbt.get("SpawnRange"), Some(&Tag::Short(4)));
+        assert_eq!(
+            spawner.nbt.get("SpawnPotentials"),
+            Some(&Tag::List(Vec::new()))
+        );
+        assert!(!spawner.nbt.contains_key("SpawnData"));
+        assert!(!spawner.nbt.contains_key("Paper.Delay"));
+        assert!(!spawner.nbt.contains_key("Paper.MinSpawnDelay"));
+        assert!(!spawner.nbt.contains_key("Paper.MaxSpawnDelay"));
     }
 
     #[test]
