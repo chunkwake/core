@@ -1421,6 +1421,12 @@ final class ProtocolBridge {
         if (initialized) {
             return;
         }
+        // Поток обновления FLAG_PACKETS стартует из Bridge.boot ещё до
+        // создания ChunkwakeServer и Bukkit.setServer; без сервера
+        // PluginManager ещё недоступен — повторим попытку на следующем тике.
+        if (org.bukkit.Bukkit.getServer() == null) {
+            return;
+        }
         initialized = true;
         Bridge.log(2, "protocol: component ids=" + ComponentIds.count());
         try {
