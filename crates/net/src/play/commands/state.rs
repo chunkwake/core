@@ -1113,7 +1113,12 @@ impl ServerVars {
     }
 
     pub fn border(&self, dim: Dimension) -> WorldBorder {
-        self.borders.lock().unwrap()[&dim].clone()
+        self.borders
+            .lock()
+            .unwrap()
+            .get(&dim)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn border_at(&self, dim: Dimension, now: i64) -> WorldBorder {
@@ -1135,7 +1140,7 @@ impl ServerVars {
         adding: bool,
     ) -> BorderResize {
         let mut borders = self.borders.lock().unwrap();
-        let border = borders.get_mut(&dim).unwrap();
+        let border = borders.entry(dim).or_insert_with(WorldBorder::default);
         let current = border.size_at(now);
         let next = if adding { current + distance } else { distance };
         if next < 1.0 {
@@ -1177,7 +1182,7 @@ impl ServerVars {
             return false;
         }
         let mut borders = self.borders.lock().unwrap();
-        let border = borders.get_mut(&dim).unwrap();
+        let border = borders.entry(dim).or_insert_with(WorldBorder::default);
         let size = border.size_at(now).max(border.to);
         if !border_fits(x, z, size) {
             return false;
@@ -1200,7 +1205,7 @@ impl ServerVars {
         buffer: Option<f32>,
     ) -> bool {
         let mut borders = self.borders.lock().unwrap();
-        let border = borders.get_mut(&dim).unwrap();
+        let border = borders.entry(dim).or_insert_with(WorldBorder::default);
         let mut changed = false;
         if let Some(value) = per_block
             && (border.damage - value).abs() > 1e-6
@@ -1229,7 +1234,7 @@ impl ServerVars {
         time: Option<i32>,
     ) -> bool {
         let mut borders = self.borders.lock().unwrap();
-        let border = borders.get_mut(&dim).unwrap();
+        let border = borders.entry(dim).or_insert_with(WorldBorder::default);
         let mut changed = false;
         if let Some(value) = blocks
             && border.warning_blocks != value
@@ -1763,6 +1768,18 @@ mod tests {
         assert_eq!(reloaded.border(Dimension::End).center_x, 12.0);
         assert_eq!(reloaded.border(Dimension::End).warning_blocks, 9);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn border_for_dynamic_dimension_without_saved_entry_gets_default() {
+        let vars = ServerVars::ephemeral();
+        let dim = Dimension::Custom(7);
+        assert_eq!(vars.border(dim).to, BORDER_MAX_SIZE);
+        assert_eq!(
+            vars.resize_border(dim, 128.0, 0, 0, false),
+            BorderResize::Immediate(128.0)
+        );
+        assert_eq!(vars.border(dim).to, 128.0);
     }
 
     #[test]
