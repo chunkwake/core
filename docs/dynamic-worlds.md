@@ -93,7 +93,7 @@ BEHAVIOR persist mode=check block=STONE
 `OverlayProbe`, не входит в репозиторий; seed 12345, хижина ведьмы):
 
 ```text
-OVERLAY_PROBE overlay_ok= True mobs_on_any= True mobs_off_none= True tile_ok= True
+OVERLAY_PROBE overlay_ok= True mobs_on_any= True mobs_off_none= True tile_ok= True buffer_ok= True
 OVERLAY_PROBE True
 ```
 
@@ -103,9 +103,12 @@ OVERLAY_PROBE True
 начальные мобы появляются при `shouldGenerateMobs = true` и отсутствуют при
 `false` (7×7 forceload-чанков); `tile_ok` — `LimitedRegion.getTileEntities()`
 популятора видит сундуки/табличку из генератора и поставленный популятором
-сундук (и не видит камень). Юнит-тест —
-`plugin_overlay_respects_decoration_and_structure_flags` и
-`BlockBootstrapTest.blockEntitiesCoverPopulatorAndVanillaBlocks`.
+сундук (и не видит камень); `buffer_ok` — `getBuffer() == 16`, чтение
+блоков/высоты/блок-сущности и запись в соседние чанки 3×3, причём запись
+популятора центра видна в итоговом соседнем чанке. Юнит-тесты —
+`plugin_overlay_respects_decoration_and_structure_flags`,
+`BlockBootstrapTest.blockEntitiesCoverPopulatorAndVanillaBlocks` и
+`PopulatorRegionTest.bufferCoversThreeByThreeChunksAndTileEntities`.
 
 ## Ограничения
 
@@ -137,19 +140,23 @@ OVERLAY_PROBE True
   `getDefaultPopulators(World)` поддерживаются: после фаз генератора
   вызываются современные `BlockPopulator.populate(WorldInfo, Random, cx, cz,
   LimitedRegion)` и legacy `populate(World, Random, Chunk)` (выбор по
-  переопределённому методу); `LimitedRegion`/`Chunk`/`Block`/`BlockState`
-  работают с блоками текущего чанка, буфер равен 0 (запись вне центрального
-  чанка игнорируется), `getTileEntities` обходит блоки центрального чанка с
-  block entity (`chest`, таблички, спавнеры и т. п.), `scheduleBlockUpdate` и
-  `scheduleFluidUpdate` — бездействуют. После генератора и популяторов
-  для блоков с `block_entity_type` создаются блок-сущности по умолчанию
-  (`generated_block_entity`): контейнеры, таблички (`front_text`/`back_text`/
-  `is_waxed`), знамёна, черепа, костры (`Items`/`CookingTimes`/
+  переопределённому методу). `LimitedRegion` имеет буфер 16 и покрывает 3×3
+  чанка вокруг центрального: `getBuffer()`, `isInRegion`, `getBlockData`/
+  `getType`/`getBlockState`, `setType`/`setBlockData`/`setBlockState`,
+  `getHighestBlockYAt`, `getBlockAt` и `getTileEntities` читают и пишут
+  соседние чанки. `ChunkGeneratorHost` держит для мира JVM-кэш базовых
+  столбцов и отметок популяторов (до 256 чанков) и перед отдачей чанка
+  запускает популяторы его самого и 8 соседей, поэтому записи популятора в
+  соседние чанки не теряются и видны при последующей генерации этих чанков.
+  Legacy `Chunk` по-прежнему проецирует центральный чанк (`getTileEntities`
+  только его). `scheduleBlockUpdate`/`scheduleFluidUpdate` и `setBiome` —
+  бездействуют (биомы берутся из `BiomeProvider`). После генератора и
+  популяторов для блоков с `block_entity_type` создаются блок-сущности по
+  умолчанию (`generated_block_entity`): контейнеры, таблички (`front_text`/
+  `back_text`/`is_waxed`), знамёна, черепа, костры (`Items`/`CookingTimes`/
   `CookingTotalTimes`), спавнеры, командные блоки, редакторы и другие;
   они сохраняются в регионе и переживают перезапуск. Игровые данные вроде
   `LootTable`, `SpawnData` или `Items` контейнеров не заполняются.
-  Не сделано: `LimitedRegion` с буфером 16 и доступом к соседним чанкам
-  (сейчас буфер 0).
 - `World.getSeed()` возвращает сид динамического мира, но скопированный в
   каталог мира `level.dat` по-прежнему содержит сид базового мира (нужен для
   Multiverse/BlueMap). Плагины, читающие `level.dat` напрямую, увидят чужой сид.
