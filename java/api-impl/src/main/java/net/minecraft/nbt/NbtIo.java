@@ -116,6 +116,16 @@ public final class NbtIo {
             case 10 -> readCompound(input, accounter);
             case 11 -> {
                 int length = input.readInt();
+                accounter.accountBytes(length * 4);
+                int[] values = new int[length];
+                for (int i = 0; i < length; i++) {
+                    values[i] = input.readInt();
+                }
+                yield new net.minecraft.nbt.IntArrayTag(values);
+            }
+            case 12 -> {
+                int length = input.readInt();
+                accounter.accountBytes(length * 8);
                 long[] values = new long[length];
                 for (int i = 0; i < length; i++) {
                     values[i] = input.readLong();
@@ -168,6 +178,11 @@ public final class NbtIo {
             }
         } else if (value instanceof CompoundTag compound) {
             writeCompound(compound, output, accounter);
+        } else if (value instanceof IntArrayTag t) {
+            output.writeInt(t.getAsIntArray().length);
+            for (int element : t.getAsIntArray()) {
+                output.writeInt(element);
+            }
         } else if (value instanceof LongArrayTag t) {
             output.writeInt(t.getAsLongArray().length);
             for (long element : t.getAsLongArray()) {

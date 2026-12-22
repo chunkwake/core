@@ -107,6 +107,11 @@ public class Entity implements net.minecraft.network.syncher.SyncedDataHolder {
         return this.type;
     }
 
+    /** {@code Entity.getEncodeId()} (NBT-API). */
+    public String getEncodeId() {
+        return this.type == null ? null : this.type.getId();
+    }
+
     public Level level() {
         return this.level;
     }

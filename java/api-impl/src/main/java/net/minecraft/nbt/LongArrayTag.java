@@ -13,7 +13,12 @@ public final class LongArrayTag implements Tag {
     }
 
     @Override
+    public LongArrayTag copy() {
+        return new LongArrayTag(this.value == null ? null : this.value.clone());
+    }
+
+    @Override
     public byte getId() {
-        return 11;
+        return TAG_LONG_ARRAY;
     }
 }

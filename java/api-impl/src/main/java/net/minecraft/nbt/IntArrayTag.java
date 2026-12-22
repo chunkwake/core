@@ -13,6 +13,11 @@ public class IntArrayTag implements Tag {
     }
 
     @Override
+    public IntArrayTag copy() {
+        return new IntArrayTag(this.data.clone());
+    }
+
+    @Override
     public byte getId() {
         return 11;
     }

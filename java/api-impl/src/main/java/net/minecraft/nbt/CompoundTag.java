@@ -2,6 +2,7 @@ package net.minecraft.nbt;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /** NBT-соединение (словарь тегов). */
@@ -50,31 +51,109 @@ public final class CompoundTag implements Tag {
         this.put(key, StringTag.valueOf(value));
     }
 
-    /** {@code CompoundTag.merge(CompoundTag)} (CraftEngine). */
-    public CompoundTag merge(CompoundTag other) {
-        CompoundTag merged = this.copy();
-        if (other != null) {
-            for (String key : other.keySet()) {
-                merged.put(key, other.get(key));
-            }
-        }
-        return merged;
+    public void putByteArray(String key, byte[] value) {
+        this.put(key, new ByteArrayTag(value == null ? new byte[0] : value.clone()));
     }
 
+    public void putIntArray(String key, int[] value) {
+        this.put(key, new IntArrayTag(value == null ? new int[0] : value.clone()));
+    }
+
+    public void putLongArray(String key, long[] value) {
+        this.put(key, new LongArrayTag(value == null ? new long[0] : value.clone()));
+    }
+
+    /** {@code CompoundTag.merge(CompoundTag)}: рекурсивно дописывает вложенные compound'ы. */
+    public CompoundTag merge(CompoundTag other) {
+        if (other == null) {
+            return this;
+        }
+        for (String key : other.keySet()) {
+            Tag incoming = other.get(key);
+            Tag existing = this.get(key);
+            if (incoming instanceof CompoundTag incomingCompound
+                    && existing instanceof CompoundTag existingCompound) {
+                existingCompound.merge(incomingCompound);
+            } else {
+                this.put(key, incoming == null ? null : incoming.copy());
+            }
+        }
+        return this;
+    }
+
+    @Override
     public CompoundTag copy() {
         CompoundTag copy = new CompoundTag();
-        copy.tags.putAll(this.tags);
+        for (Map.Entry<String, Tag> entry : this.tags.entrySet()) {
+            Tag value = entry.getValue();
+            copy.tags.put(entry.getKey(), value == null ? null : value.copy());
+        }
         return copy;
     }
 
-    public java.util.Optional<CompoundTag> getCompound(String key) {
-        return this.get(key) instanceof CompoundTag tag
-                ? java.util.Optional.of(tag) : java.util.Optional.empty();
+    public Optional<Byte> getByte(String key) {
+        return this.get(key) instanceof ByteTag tag
+                ? Optional.of(tag.getAsByte()) : Optional.empty();
     }
 
-    public java.util.Optional<long[]> getLongArray(String key) {
+    public Optional<Boolean> getBoolean(String key) {
+        return this.get(key) instanceof ByteTag tag
+                ? Optional.of(tag.getAsBoolean()) : Optional.empty();
+    }
+
+    public Optional<Short> getShort(String key) {
+        return this.get(key) instanceof ShortTag tag
+                ? Optional.of(tag.getAsShort()) : Optional.empty();
+    }
+
+    public Optional<Integer> getInt(String key) {
+        return this.get(key) instanceof IntTag tag
+                ? Optional.of(tag.getAsInt()) : Optional.empty();
+    }
+
+    public Optional<Long> getLong(String key) {
+        return this.get(key) instanceof LongTag tag
+                ? Optional.of(tag.getAsLong()) : Optional.empty();
+    }
+
+    public Optional<Float> getFloat(String key) {
+        return this.get(key) instanceof FloatTag tag
+                ? Optional.of(tag.getAsFloat()) : Optional.empty();
+    }
+
+    public Optional<Double> getDouble(String key) {
+        return this.get(key) instanceof DoubleTag tag
+                ? Optional.of(tag.getAsDouble()) : Optional.empty();
+    }
+
+    public Optional<String> getString(String key) {
+        return this.get(key) instanceof StringTag tag
+                ? Optional.of(tag.getAsString()) : Optional.empty();
+    }
+
+    public Optional<byte[]> getByteArray(String key) {
+        return this.get(key) instanceof ByteArrayTag tag
+                ? Optional.of(tag.getAsByteArray()) : Optional.empty();
+    }
+
+    public Optional<int[]> getIntArray(String key) {
+        return this.get(key) instanceof IntArrayTag tag
+                ? Optional.of(tag.getAsIntArray()) : Optional.empty();
+    }
+
+    public Optional<long[]> getLongArray(String key) {
         return this.get(key) instanceof LongArrayTag tag
-                ? java.util.Optional.of(tag.getAsLongArray()) : java.util.Optional.empty();
+                ? Optional.of(tag.getAsLongArray()) : Optional.empty();
+    }
+
+    public Optional<ListTag> getList(String key) {
+        return this.get(key) instanceof ListTag tag
+                ? Optional.of(tag) : Optional.empty();
+    }
+
+    public Optional<CompoundTag> getCompound(String key) {
+        return this.get(key) instanceof CompoundTag tag
+                ? Optional.of(tag) : Optional.empty();
     }
 
     public <T> java.util.Optional<T> read(String key,
@@ -139,6 +218,10 @@ public final class CompoundTag implements Tag {
         return this.get(key) instanceof StringTag tag ? tag.getAsString() : fallback;
     }
 
+    public boolean getBooleanOr(String key, boolean fallback) {
+        return this.get(key) instanceof ByteTag tag ? tag.getAsBoolean() : fallback;
+    }
+
     public CompoundTag getCompoundOrEmpty(String key) {
         return this.get(key) instanceof CompoundTag tag ? tag : new CompoundTag();
     }
@@ -149,11 +232,113 @@ public final class CompoundTag implements Tag {
 
     @Override
     public byte getId() {
-        return 10;
+        return TAG_COMPOUND;
+    }
+
+    @Override
+    public TagType<?> getType() {
+        return TagType.COMPOUND;
     }
 
     @Override
     public String toString() {
-        return this.tags.toString();
+        StringBuilder out = new StringBuilder("{");
+        boolean first = true;
+        for (Map.Entry<String, Tag> entry : this.tags.entrySet()) {
+            if (!first) {
+                out.append(',');
+            }
+            first = false;
+            appendKey(out, entry.getKey());
+            out.append(':');
+            appendSnbt(out, entry.getValue());
+        }
+        return out.append('}').toString();
+    }
+
+    private static void appendKey(StringBuilder out, String key) {
+        if (key != null && key.matches("[A-Za-z0-9._+-]+")) {
+            out.append(key);
+            return;
+        }
+        out.append('"');
+        appendEscaped(out, key);
+        out.append('"');
+    }
+
+    private static void appendEscaped(StringBuilder out, String text) {
+        if (text == null) {
+            return;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '"' || c == '\\') {
+                out.append('\\');
+            }
+            out.append(c);
+        }
+    }
+
+    private static void appendSnbt(StringBuilder out, Tag tag) {
+        if (tag == null) {
+            out.append("null");
+        } else if (tag instanceof CompoundTag compound) {
+            out.append(compound.toString());
+        } else if (tag instanceof ListTag list) {
+            out.append('[');
+            for (int i = 0; i < list.size(); i++) {
+                if (i > 0) {
+                    out.append(',');
+                }
+                appendSnbt(out, list.get(i));
+            }
+            out.append(']');
+        } else if (tag instanceof StringTag string) {
+            out.append('"');
+            appendEscaped(out, string.getAsString());
+            out.append('"');
+        } else if (tag instanceof ByteTag value) {
+            out.append(value.getAsByte()).append('b');
+        } else if (tag instanceof ShortTag value) {
+            out.append(value.getAsShort()).append('s');
+        } else if (tag instanceof LongTag value) {
+            out.append(value.getAsLong()).append('L');
+        } else if (tag instanceof FloatTag value) {
+            out.append(value.getAsFloat()).append('f');
+        } else if (tag instanceof DoubleTag value) {
+            out.append(value.getAsDouble()).append('d');
+        } else if (tag instanceof ByteArrayTag value) {
+            out.append("[B;");
+            byte[] bytes = value.getAsByteArray();
+            for (int i = 0; i < bytes.length; i++) {
+                if (i > 0) {
+                    out.append(',');
+                }
+                out.append(bytes[i]).append('b');
+            }
+            out.append(']');
+        } else if (tag instanceof IntArrayTag value) {
+            out.append("[I;");
+            int[] ints = value.getAsIntArray();
+            for (int i = 0; i < ints.length; i++) {
+                if (i > 0) {
+                    out.append(',');
+                }
+                out.append(ints[i]);
+            }
+            out.append(']');
+        } else if (tag instanceof LongArrayTag value) {
+            out.append("[L;");
+            long[] longs = value.getAsLongArray();
+            for (int i = 0; i < longs.length; i++) {
+                if (i > 0) {
+                    out.append(',');
+                }
+                out.append(longs[i]).append('L');
+            }
+            out.append(']');
+        } else {
+            out.append(tag);
+        }
     }
 }
