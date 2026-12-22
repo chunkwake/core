@@ -432,6 +432,13 @@ impl Server {
         // Плагин вправе снять отказ из-за полного сервера, как PlayerLoginEvent.
         conn.online = Some(slot.unwrap_or_else(|| OnlineGuard::override_full(self.clone())));
 
+        // Рассылки play кодируются общим `Hub.codec` с порогом сервера. У
+        // клиентов Via (например, 1.7.10) проводной кодек может быть без
+        // сжатия, поэтому входящие общие кадры разбираем именно этим кодеком.
+        conn.shared_codec = FrameCodec {
+            threshold: (self.config.compression_threshold >= 0)
+                .then_some(self.config.compression_threshold as usize),
+        };
         // Клиенты до 1.8 (протокол 47) сжатия не знают: ViaRewind гасит пакет
         // set_compression, и кадры должны остаться несжатыми.
         if self.config.compression_threshold >= 0
@@ -603,6 +610,10 @@ pub struct Connection {
     stream: TcpStream,
     buf: BytesMut,
     pub codec: FrameCodec,
+    /// Кодек общих (широковещательных) кадров play: порог сервера, а не
+    /// клиента. Нужен для `send_frames_translated`, когда Via-клиент без
+    /// сжатия (до 1.8) получает кадры, закодированные `Hub.codec`.
+    shared_codec: FrameCodec,
     cipher: Option<StreamCipher>,
     /// Закодированные, ещё не отправленные кадры (шифруются при `flush`).
     out: Vec<u8>,
@@ -719,6 +730,7 @@ impl Connection {
             stream,
             buf: BytesMut::with_capacity(4096),
             codec: FrameCodec::default(),
+            shared_codec: FrameCodec::default(),
             cipher: None,
             out: Vec::new(),
             out_pos: 0,
@@ -788,7 +800,8 @@ impl Connection {
     /// пакету через переводчик.
     fn send_frames_translated(&mut self, frames: &[u8]) -> Result<(), NetError> {
         let mut buf = BytesMut::from(frames);
-        while let Some(packet) = self.codec.decode(&mut buf)? {
+        let decode = self.shared_codec;
+        while let Some(packet) = decode.decode(&mut buf)? {
             self.translate(translate::Dir::Clientbound, Some(&packet))?;
         }
         Ok(())

@@ -273,3 +273,42 @@ async fn legacy_client_logs_in_without_compression() {
     assert_eq!(conn.client_protocol(), Some(LEGACY));
     assert!(conn.codec.threshold.is_none());
 }
+
+/// Общие кадры play закодированы `Hub.codec` с порогом сервера, а клиент до
+/// 1.8 сжатия не знает: переводчик обязан разобрать сжатые кадры и отдать их
+/// клиенту без сжатия, иначе байты сжатого кадра уйдут как пакет.
+#[tokio::test]
+async fn legacy_client_reads_shared_compressed_frames_uncompressed() {
+    let fake = Arc::new(Fake::default());
+    let (addr, mut rx) = start(64, fake.clone()).await;
+    let mut c = connect(addr, LEGACY, NextState::Login).await;
+    let mut w = Writer::new();
+    w.var_int(0x00).string("Steve").uuid(uuid::Uuid::nil());
+    c.send(&w.buf).await.unwrap();
+    assert_eq!(c.read_packet().await.unwrap(), vec![SCHEDULED]);
+    let p = c.read_packet().await.unwrap();
+    assert_eq!(Reader::new(&p).var_int().unwrap(), 0x02);
+    c.send(&[0x03]).await.unwrap();
+    c.flush().await.unwrap();
+    let (_, mut conn) = rx.recv().await.unwrap();
+    assert!(c.codec.threshold.is_none());
+
+    let mut frames = Vec::new();
+    let hub = chunkwake_protocol::frame::FrameCodec {
+        threshold: Some(64),
+    };
+    let big = {
+        let mut w = Writer::new();
+        w.var_int(0x40);
+        w.buf.extend_from_slice(&[7u8; 300]);
+        w.buf
+    };
+    hub.encode(&big, &mut frames);
+    hub.encode(&[0x41, 1], &mut frames);
+    conn.send_frames(&frames).await.unwrap();
+    conn.send_owned_frames(frames).await.unwrap();
+
+    for expected in [&big, &vec![0x41, 1], &big, &vec![0x41, 1]] {
+        assert_eq!(&c.read_packet().await.unwrap(), expected);
+    }
+}
