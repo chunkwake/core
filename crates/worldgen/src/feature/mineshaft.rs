@@ -537,6 +537,13 @@ impl Piece {
                         *placed = true;
                         drop(placed);
                         self.put(level, pos[0], pos[1], pos[2], mats.spawner);
+                        level.set_block_entity(
+                            pos[0],
+                            pos[1],
+                            pos[2],
+                            "minecraft:mob_spawner",
+                            super::spawner_nbt(Some("minecraft:cave_spider")),
+                        );
                     }
                 }
             }
@@ -2100,5 +2107,55 @@ mod tests {
             10,
         );
         assert!(level2.entities.is_empty());
+    }
+
+    #[test]
+    fn corridor_spider_spawner_has_cave_spider_data() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let pal = Palette::new(&data, &blocks.states(), &state);
+        let air = pal
+            .state(&serde_json::Value::String("minecraft:air".into()))
+            .unwrap();
+        let piece = Piece {
+            min: [10, 40, 10],
+            max: [12, 42, 19],
+            facing: Some(Dir::South),
+            kind: PlaceKind::Corridor {
+                rails: false,
+                spider: true,
+                sections: 2,
+            },
+            mesa: false,
+            blocking: Arc::new(HashSet::new()),
+            spider: Mutex::new(false),
+        };
+        let window = Bounds {
+            min: [0, 0, 0],
+            max: [64, 80, 64],
+        };
+        let mut level = RecordLevel::air(-64, 128, 63, air);
+        piece.place(&pal, &mut level, &mut Worldgen::new(12345), window);
+        let (_, id, nbt) = level
+            .block_entities
+            .iter()
+            .find(|(_, id, _)| id == "minecraft:mob_spawner")
+            .expect("спавнер шахты");
+        assert_eq!(id, "minecraft:mob_spawner");
+        let spawn = nbt
+            .get("SpawnData")
+            .and_then(Tag::as_compound)
+            .expect("SpawnData");
+        let entity = spawn
+            .get("entity")
+            .and_then(Tag::as_compound)
+            .expect("SpawnData.entity");
+        assert_eq!(
+            entity.get("id").and_then(Tag::as_str),
+            Some("minecraft:cave_spider")
+        );
     }
 }

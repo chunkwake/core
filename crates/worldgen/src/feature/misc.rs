@@ -409,19 +409,18 @@ impl MonsterRoom {
     }
 
     pub(super) fn place(&self, f: &Features, level: &mut dyn Level, r: &mut Worldgen, o: Pos) {
-        monster_room(f, level, r, o, &self.blocked, &self.leaves);
+        monster_room(&f.palette, level, r, o, &self.blocked, &self.leaves);
     }
 }
 
 fn monster_room(
-    f: &Features,
+    pal: &Palette,
     level: &mut dyn Level,
     r: &mut Worldgen,
     o: Pos,
     blocked: &[bool],
     leaves: &[bool],
 ) {
-    let pal = &f.palette;
     let solid = |level: &dyn Level, p: Pos| Palette::flag(&pal.solid, get(level, p));
     let air_at = |level: &dyn Level, p: Pos| pal.is_air(get(level, p));
     let safe = |level: &mut dyn Level, p: Pos, s: u32| {
@@ -510,8 +509,22 @@ fn monster_room(
     let placed = !Palette::flag(blocked, get(level, o));
     safe(level, o, spawner);
     if placed {
-        // `Util.getRandom(MOBS)`: скелет, зомби, зомби, паук.
-        r.next_int_bound(4);
+        // `MonsterRoomFeature.MOBS` + `Util.getRandom`: скелет, зомби, зомби,
+        // паук; выбранный моб пишется в `SpawnData` спавнера.
+        const MOBS: [&str; 4] = [
+            "minecraft:skeleton",
+            "minecraft:zombie",
+            "minecraft:zombie",
+            "minecraft:spider",
+        ];
+        let roll = r.next_int_bound(4) as usize;
+        level.set_block_entity(
+            o[0],
+            o[1],
+            o[2],
+            "minecraft:mob_spawner",
+            super::spawner_nbt(Some(MOBS[roll % MOBS.len()])),
+        );
     }
 }
 
@@ -3100,4 +3113,74 @@ fn decay_penalty(p: Pos, o: Pos, charge: i32) -> i32 {
     let reach = ((24 - NO_GROWTH_RADIUS) * (24 - NO_GROWTH_RADIUS)) as f32;
     let factor = (outer / reach).min(1.0);
     ((charge as f32 * factor * 0.5) as i32).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feature::test_support::RecordLevel;
+    use chunkwake_world::nbt::Tag;
+
+    /// Спавнер данжа получает `SpawnData` с одним из `MonsterRoomFeature.MOBS`
+    /// (скелет, зомби, зомби, паук) и штатные поля `BaseSpawner`.
+    #[test]
+    fn monster_room_spawner_has_selected_mob() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let mut pal = Palette::new(&data, &blocks.states(), &state);
+        let blocked = pal.tag("minecraft:features_cannot_replace").unwrap();
+        let leaves = pal.tag("minecraft:leaves").unwrap();
+        let air = pal.state(&Value::String("minecraft:air".into())).unwrap();
+        let stone = pal.state(&Value::String("minecraft:stone".into())).unwrap();
+        let o = [32, 64, 32];
+        let seed = 12345;
+        let mut probe = Worldgen::new(seed);
+        let xr = probe.next_int_bound(2) + 2;
+        let zr = probe.next_int_bound(2) + 2;
+        let (min_x, max_x, min_z, max_z) = (-xr - 1, xr + 1, -zr - 1, zr + 1);
+        let mut level = RecordLevel::air(-64, 128, 63, air);
+        for dx in min_x..=max_x {
+            for dz in min_z..=max_z {
+                level.blocks.insert([o[0] + dx, o[1] - 1, o[2] + dz], stone);
+                level.blocks.insert([o[0] + dx, o[1] + 4, o[2] + dz], stone);
+                if dx == min_x || dx == max_x || dz == min_z || dz == max_z {
+                    for dy in 0..=3 {
+                        let hole = dx == min_x && dz == 0 && dy <= 1;
+                        if !hole {
+                            level
+                                .blocks
+                                .insert([o[0] + dx, o[1] + dy, o[2] + dz], stone);
+                        }
+                    }
+                }
+            }
+        }
+        let mut rng = Worldgen::new(seed);
+        monster_room(&pal, &mut level, &mut rng, o, &blocked, &leaves);
+        let (pos, id, nbt) = level
+            .block_entities
+            .iter()
+            .find(|(_, id, _)| id == "minecraft:mob_spawner")
+            .expect("спавнер данжа");
+        assert_eq!(pos, &o);
+        assert_eq!(id, "minecraft:mob_spawner");
+        let spawn = nbt
+            .get("SpawnData")
+            .and_then(Tag::as_compound)
+            .expect("SpawnData");
+        let entity = spawn
+            .get("entity")
+            .and_then(Tag::as_compound)
+            .expect("SpawnData.entity");
+        let mob = entity.get("id").and_then(Tag::as_str).expect("id моба");
+        assert!(
+            ["minecraft:skeleton", "minecraft:zombie", "minecraft:spider"].contains(&mob),
+            "неожиданный моб: {mob}"
+        );
+        assert_eq!(nbt.get("Delay"), Some(&Tag::Short(20)));
+        assert_eq!(nbt.get("SpawnPotentials"), Some(&Tag::List(Vec::new())));
+    }
 }

@@ -1198,12 +1198,19 @@ impl<'a> Draw<'a> {
         with_prop(self.pal, self.chest, "facing", lock)
     }
 
-    pub(super) fn spawner_at(&mut self, x: i32, y: i32, z: i32) {
+    pub(super) fn spawner_at(&mut self, x: i32, y: i32, z: i32, entity: &str) {
         let p = self.world(x, y, z);
         if !self.window.contains(p) {
             return;
         }
         self.level.set(p[0], p[1], p[2], self.spawner);
+        self.level.set_block_entity(
+            p[0],
+            p[1],
+            p[2],
+            "minecraft:mob_spawner",
+            super::spawner_nbt(Some(entity)),
+        );
         let _roll = self.rng.next_int_bound(1);
     }
 
@@ -1629,7 +1636,7 @@ impl<'a> Draw<'a> {
                 }
             }
         }
-        self.spawner_at(5, 3, 6);
+        self.spawner_at(5, 3, 6, "minecraft:silverfish");
     }
 
     fn filler(&mut self, steps: i32) {
@@ -1784,6 +1791,53 @@ mod tests {
             pieces.len()
         );
         assert!(pieces.len() > 8, "{}", pieces.len());
+    }
+
+    #[test]
+    fn portal_room_spawner_has_silverfish_data() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let pal = crate::feature::Palette::new(&data, &blocks.states(), &state);
+        let air = pal
+            .state(&serde_json::Value::String("minecraft:air".into()))
+            .unwrap();
+        let pieces = build(12345, 0, 0, 63, -64);
+        let portal = pieces
+            .iter()
+            .find(|p| matches!(p.body, Body::Portal))
+            .expect("портал");
+        let mut level = crate::feature::test_support::RecordLevel::air(-64, 384, 63, air);
+        let window = crate::feature::template::Bounds {
+            min: [portal.min[0] - 1, portal.min[1] - 1, portal.min[2] - 1],
+            max: [portal.max[0] + 1, portal.max[1] + 1, portal.max[2] + 1],
+        };
+        portal.place(
+            &pal,
+            &mut level,
+            &mut crate::random::Worldgen::new(12345),
+            window,
+        );
+        let (_, id, nbt) = level
+            .block_entities
+            .iter()
+            .find(|(_, id, _)| id == "minecraft:mob_spawner")
+            .expect("спавнер портала");
+        assert_eq!(id, "minecraft:mob_spawner");
+        let spawn = nbt
+            .get("SpawnData")
+            .and_then(chunkwake_world::nbt::Tag::as_compound)
+            .expect("SpawnData");
+        let entity = spawn
+            .get("entity")
+            .and_then(chunkwake_world::nbt::Tag::as_compound)
+            .expect("SpawnData.entity");
+        assert_eq!(
+            entity.get("id").and_then(chunkwake_world::nbt::Tag::as_str),
+            Some("minecraft:silverfish")
+        );
     }
 
     #[test]

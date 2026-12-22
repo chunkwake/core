@@ -362,6 +362,32 @@ pub(crate) fn cold_enough_to_snow(
     )
 }
 
+/// NBT спавнера моба в формате `BaseSpawner.save` 26.3: значения по
+/// умолчанию и `SpawnData.entity.id`, если структура заранее задаёт моба
+/// (`setEntityId`). `SpawnPotentials` при этом пуст.
+pub(crate) fn spawner_nbt(entity: Option<&str>) -> chunkwake_world::nbt::Compound {
+    use chunkwake_world::nbt::{Compound, Tag};
+    let mut nbt = Compound::new();
+    if let Some(id) = entity {
+        let mut entity_tag = Compound::new();
+        entity_tag.insert("id".into(), Tag::String(id.to_owned()));
+        let mut spawn = Compound::new();
+        spawn.insert("entity".into(), Tag::Compound(entity_tag));
+        nbt.insert("SpawnData".into(), Tag::Compound(spawn));
+    }
+    nbt.insert("SpawnPotentials".into(), Tag::List(Vec::new()));
+    // `Paper.Delay/MinSpawnDelay/MaxSpawnDelay` пишутся только при выходе за
+    // short (32767); у умолчаний их нет, как у `BaseSpawner.save`.
+    nbt.insert("Delay".into(), Tag::Short(20));
+    nbt.insert("MinSpawnDelay".into(), Tag::Short(200));
+    nbt.insert("MaxSpawnDelay".into(), Tag::Short(800));
+    nbt.insert("SpawnCount".into(), Tag::Short(4));
+    nbt.insert("MaxNearbyEntities".into(), Tag::Short(6));
+    nbt.insert("RequiredPlayerRange".into(), Tag::Short(16));
+    nbt.insert("SpawnRange".into(), Tag::Short(4));
+    nbt
+}
+
 #[derive(Clone, Default)]
 struct Support {
     vegetation: Arc<Vec<bool>>,
@@ -3789,6 +3815,7 @@ pub(crate) mod test_support {
     pub(crate) struct RecordLevel {
         pub blocks: HashMap<[i32; 3], u32>,
         pub entities: Vec<Compound>,
+        pub block_entities: Vec<([i32; 3], String, Compound)>,
         pub min_y: i32,
         pub height: i32,
         pub sea_level: i32,
@@ -3801,6 +3828,7 @@ pub(crate) mod test_support {
             Self {
                 blocks: HashMap::new(),
                 entities: Vec::new(),
+                block_entities: Vec::new(),
                 min_y,
                 height,
                 sea_level,
@@ -3842,6 +3870,9 @@ pub(crate) mod test_support {
         fn biome(&self, _x: i32, _y: i32, _z: i32) -> u32 {
             0
         }
+        fn set_block_entity(&mut self, x: i32, y: i32, z: i32, id: &str, nbt: Compound) {
+            self.block_entities.push(([x, y, z], id.to_owned(), nbt));
+        }
         fn add_entity(&mut self, nbt: Compound) {
             self.entities.push(nbt);
         }
@@ -3851,6 +3882,33 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spawner_nbt_has_defaults_and_entity() {
+        use chunkwake_world::nbt::Tag;
+        let plain = spawner_nbt(None);
+        assert!(!plain.contains_key("SpawnData"));
+        assert_eq!(plain.get("SpawnPotentials"), Some(&Tag::List(Vec::new())));
+        assert_eq!(plain.get("Delay"), Some(&Tag::Short(20)));
+        assert_eq!(plain.get("MaxSpawnDelay"), Some(&Tag::Short(800)));
+        assert!(!plain.contains_key("Paper.Delay"));
+        assert!(!plain.contains_key("Paper.MinSpawnDelay"));
+        assert!(!plain.contains_key("Paper.MaxSpawnDelay"));
+        let blaze = spawner_nbt(Some("minecraft:blaze"));
+        let data = blaze
+            .get("SpawnData")
+            .and_then(Tag::as_compound)
+            .expect("SpawnData");
+        let entity = data
+            .get("entity")
+            .and_then(Tag::as_compound)
+            .expect("entity");
+        assert_eq!(
+            entity.get("id").and_then(Tag::as_str),
+            Some("minecraft:blaze")
+        );
+        assert_eq!(blaze.get("SpawnPotentials"), Some(&Tag::List(Vec::new())));
+    }
 
     #[test]
     fn sorter_merges_chains() {

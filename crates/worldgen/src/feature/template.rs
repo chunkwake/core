@@ -3437,6 +3437,108 @@ mod tests {
         }
     }
 
+    /// Готовые `Items` контейнеров из шаблона не теряются при постановке
+    /// структуры (в отличие от `LootTable`, которую заполняет игра).
+    #[test]
+    fn template_containers_keep_ready_items() {
+        let Some((data, pal)) = palette() else {
+            return;
+        };
+        let stone = pal.state(&Value::String("minecraft:stone".into())).unwrap();
+        let air = pal.state(&Value::String("minecraft:air".into())).unwrap();
+        let template = load_template(&data, &pal, "minecraft:igloo/bottom").expect("igloo/bottom");
+        let with_items = template.palettes[0]
+            .iter()
+            .filter(|p| {
+                p.nbt
+                    .as_ref()
+                    .and_then(|n| n.get("Items"))
+                    .and_then(chunkwake_world::nbt::Tag::as_list)
+                    .is_some_and(|list| !list.is_empty())
+            })
+            .count();
+        assert!(with_items > 0, "в шаблоне нет контейнеров с Items");
+        let size = template.size;
+        let mut grid = Grid::new(
+            [-size[0] - 2, 0, -size[2] - 2],
+            [size[0] * 2 + 4, 64, size[2] * 2 + 4],
+            stone,
+            air,
+        );
+        place_in_world(
+            &pal,
+            &mut grid,
+            &template,
+            Rot::None,
+            [0, 2, 0],
+            &[],
+            &mut Worldgen::new(31),
+            None,
+        );
+        let placed = grid
+            .entities
+            .iter()
+            .filter(|(_, _, nbt)| {
+                nbt.get("Items")
+                    .and_then(chunkwake_world::nbt::Tag::as_list)
+                    .is_some_and(|list| !list.is_empty())
+            })
+            .count();
+        assert_eq!(placed, with_items, "Items контейнеров потерялись");
+    }
+
+    /// Спавнер шаблона переносится с `SpawnData`/`SpawnPotentials` как есть
+    /// (а не пустым `BaseSpawner` по умолчанию).
+    #[test]
+    fn template_spawner_keeps_spawn_data() {
+        let Some((data, pal)) = palette() else {
+            return;
+        };
+        let stone = pal.state(&Value::String("minecraft:stone".into())).unwrap();
+        let air = pal.state(&Value::String("minecraft:air".into())).unwrap();
+        let template =
+            load_template(&data, &pal, "minecraft:woodland_mansion/1x1_as2").expect("1x1_as2");
+        let size = template.size;
+        let mut grid = Grid::new(
+            [-size[0] - 2, 0, -size[2] - 2],
+            [size[0] * 2 + 4, 64, size[2] * 2 + 4],
+            stone,
+            air,
+        );
+        place_in_world(
+            &pal,
+            &mut grid,
+            &template,
+            Rot::None,
+            [0, 2, 0],
+            &[],
+            &mut Worldgen::new(31),
+            None,
+        );
+        let (_, id, nbt) = grid
+            .entities
+            .iter()
+            .find(|(_, id, _)| id == "minecraft:mob_spawner")
+            .expect("спавнер особняка");
+        assert_eq!(id, "minecraft:mob_spawner");
+        assert_eq!(nbt.get("Delay").and_then(|t| t.as_i64()), Some(0));
+        let entity = nbt
+            .get("SpawnData")
+            .and_then(chunkwake_world::nbt::Tag::as_compound)
+            .and_then(|data| data.get("entity"))
+            .and_then(chunkwake_world::nbt::Tag::as_compound)
+            .expect("SpawnData.entity");
+        assert_eq!(
+            entity.get("id").and_then(chunkwake_world::nbt::Tag::as_str),
+            Some("minecraft:spider")
+        );
+        assert!(
+            nbt.get("SpawnPotentials")
+                .and_then(chunkwake_world::nbt::Tag::as_list)
+                .is_some_and(|list| list.len() == 1)
+        );
+    }
+
     #[test]
     fn meeting_point_has_jigsaw_pools() {
         let Some((data, pal)) = palette() else {

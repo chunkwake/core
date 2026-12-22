@@ -814,7 +814,7 @@ fn monster_throne(p: &mut Paint) {
     p.put(e, 2, 8, 8);
     p.put(we, 3, 8, 8);
     p.put(w, 4, 8, 8);
-    p.d.spawner_at(3, 5, 5);
+    p.d.spawner_at(3, 5, 5, "minecraft:blaze");
     p.cols(6, 6);
 }
 
@@ -880,5 +880,61 @@ mod tests {
         assert!((48..=70).contains(&lo));
         let again = build(12345, 10, 10);
         assert_eq!(pieces.len(), again.len());
+    }
+
+    #[test]
+    fn monster_throne_spawner_has_blaze_data() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let pal = crate::feature::Palette::new(&data, &blocks.states(), &state);
+        let air = pal
+            .state(&serde_json::Value::String("minecraft:air".into()))
+            .unwrap();
+        let mut level = crate::feature::test_support::RecordLevel::air(0, 256, 32, air);
+        let mut tested = false;
+        for (cx, cz) in [(10, 10), (11, 10), (10, 11), (12, 12)] {
+            for piece in build(12345, cx, cz) {
+                if !matches!(piece.body, Body::Kind(PKind::MonsterThrone)) {
+                    continue;
+                }
+                let window = crate::feature::template::Bounds {
+                    min: [piece.min[0] - 1, piece.min[1] - 1, piece.min[2] - 1],
+                    max: [piece.max[0] + 1, piece.max[1] + 1, piece.max[2] + 1],
+                };
+                piece.place(
+                    &pal,
+                    &mut level,
+                    &mut crate::random::Worldgen::new(12345),
+                    window,
+                );
+                tested = true;
+                break;
+            }
+            if tested {
+                break;
+            }
+        }
+        assert!(tested, "не найден MonsterThrone");
+        let (_, id, nbt) = level
+            .block_entities
+            .iter()
+            .find(|(_, id, _)| id == "minecraft:mob_spawner")
+            .expect("спавнер трона");
+        assert_eq!(id, "minecraft:mob_spawner");
+        let spawn = nbt
+            .get("SpawnData")
+            .and_then(chunkwake_world::nbt::Tag::as_compound)
+            .expect("SpawnData");
+        let entity = spawn
+            .get("entity")
+            .and_then(chunkwake_world::nbt::Tag::as_compound)
+            .expect("SpawnData.entity");
+        assert_eq!(
+            entity.get("id").and_then(chunkwake_world::nbt::Tag::as_str),
+            Some("minecraft:blaze")
+        );
     }
 }

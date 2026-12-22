@@ -1918,6 +1918,116 @@ mod tests {
         );
     }
 
+    /// Игровые данные контейнеров структур (`LootTable` сундука и готовые
+    /// `Items` шаблона) доезжают через наложение на террейн плагина.
+    #[test]
+    fn plugin_overlay_keeps_structure_container_data() {
+        let Some(data) = std::env::var_os("CHUNKWAKE_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let registries = chunkwake_data::registries::RegistryData::load(&data).unwrap();
+        let biome_ids: HashMap<String, u32> = registries
+            .synchronized
+            .iter()
+            .find(|r| r.name == "worldgen/biome")
+            .map(|r| {
+                r.entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (n.clone(), i as u32))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let blocks = chunkwake_data::world::Blocks::load(&data).unwrap();
+        let states = blocks.states();
+        let state = |n: &str| blocks.default_state(n).ok().map(|s| s as u32);
+        let mut noise = crate::Generator::load_with_version(&data, 12345, None).unwrap();
+        noise.bind_biomes(biome_ids.clone());
+        let world = Overworld::new(Arc::new(noise), &state, &biome_ids)
+            .unwrap()
+            .with_features(&data, &states, &state, &biome_ids)
+            .unwrap();
+        let height = world.generator().height as usize;
+        let air = state("minecraft:air").unwrap();
+        let stone = state("minecraft:stone").unwrap();
+        let min_y = world.generator().min_y;
+        let mut plugin = vec![air; height * 256];
+        for (ry, y) in (min_y..min_y + height as i32).enumerate() {
+            if y <= 63 {
+                plugin[ry * 256..(ry + 1) * 256].fill(stone);
+            }
+        }
+        let terrain = |_: i32, _: i32| Some(plugin.clone());
+        let flags = |_: i32, _: i32| PluginOverlayFlags {
+            decorations: true,
+            structures: true,
+        };
+        let start = world
+            .locate_structure("minecraft:desert_pyramid", [0, 64, 0], &HashSet::new())
+            .expect("пустынная пирамида на сиде 12345");
+        let (sx, sz) = (start[0].div_euclid(16), start[2].div_euclid(16));
+        let mut loot = false;
+        for dz in -4..=4 {
+            for dx in -4..=4 {
+                if let Some(chunk) = world.plugin_chunk(sx + dx, sz + dz, &terrain, &flags) {
+                    for (_, id, nbt) in &chunk.block_entities {
+                        if id == "minecraft:chest" && nbt.contains_key("LootTable") {
+                            loot = true;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(loot, "у сундука структуры нет LootTable");
+
+        // Шаблон иглу с подвалом несёт готовые `Items` (варочная стойка):
+        // они должны доехать до столбца плагина через наложение. Подвал
+        // выбирается при сборке кусков, поэтому перебираем старты иглу.
+        let mut excluded = HashSet::new();
+        let mut items = false;
+        let mut spawned = false;
+        for _ in 0..12 {
+            let Some(igloo) = world.locate_structure("minecraft:igloo", [0, 64, 0], &excluded)
+            else {
+                break;
+            };
+            excluded.insert(igloo);
+            let (ix, iz) = (igloo[0].div_euclid(16), igloo[2].div_euclid(16));
+            for dz in -3..=3 {
+                for dx in -3..=3 {
+                    if let Some(chunk) = world.plugin_chunk(ix + dx, iz + dz, &terrain, &flags) {
+                        for (_, id, nbt) in &chunk.block_entities {
+                            if nbt
+                                .get("Items")
+                                .and_then(chunkwake_world::nbt::Tag::as_list)
+                                .is_some_and(|list| !list.is_empty())
+                            {
+                                items = true;
+                            }
+                            if id == "minecraft:mob_spawner"
+                                && nbt
+                                    .get("SpawnData")
+                                    .and_then(chunkwake_world::nbt::Tag::as_compound)
+                                    .and_then(|data| data.get("entity"))
+                                    .and_then(chunkwake_world::nbt::Tag::as_compound)
+                                    .and_then(|entity| entity.get("id"))
+                                    .and_then(chunkwake_world::nbt::Tag::as_str)
+                                    .is_some()
+                            {
+                                spawned = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if items && spawned {
+                break;
+            }
+        }
+        assert!(items, "у контейнера структуры потерялись готовые Items");
+        assert!(spawned, "у спавнера структуры/фичи потерялся SpawnData");
+    }
+
     /// Сущности хижины ведьмы доезжают из декорации через `Blocks::entities`
     /// до отданного столбца (до сервера их несёт `ChunkColumn::entities`).
     #[test]
