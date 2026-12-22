@@ -561,19 +561,30 @@ final class ChunkwakeServer {
     }
 
     private static org.bukkit.command.Command vanillaCommand(String name) {
-        return new org.bukkit.command.Command(name) {
-            @Override
-            public boolean execute(org.bukkit.command.CommandSender sender, String label,
-                    String[] args) {
-                return false;
-            }
+        return new VanillaCommand(name);
+    }
 
-            @Override
-            public java.util.List<String> tabComplete(org.bukkit.command.CommandSender sender,
-                    String alias, String[] args) {
-                return java.util.List.of();
-            }
-        };
+    /**
+     * Заглушка ванильной команды для {@code CommandMap}: исполняет команду
+     * Rust-дерево, поэтому в {@link #publishCommands()} она не должна
+     * перекрывать встроенную команду.
+     */
+    private static final class VanillaCommand extends org.bukkit.command.Command {
+        VanillaCommand(String name) {
+            super(name);
+        }
+
+        @Override
+        public boolean execute(org.bukkit.command.CommandSender sender, String label,
+                String[] args) {
+            return false;
+        }
+
+        @Override
+        public java.util.List<String> tabComplete(org.bukkit.command.CommandSender sender,
+                String alias, String[] args) {
+            return java.util.List.of();
+        }
     }
 
     /**
@@ -648,6 +659,11 @@ final class ChunkwakeServer {
     private void publishCommands() {
         StringBuilder sb = new StringBuilder();
         for (var e : commands.getKnownCommands().entrySet()) {
+            // Заглушки ванильных команд видны Bukkit API, но исполняет их
+            // Rust-дерево; перекрывать ими встроенные команды нельзя.
+            if (e.getValue() instanceof VanillaCommand) {
+                continue;
+            }
             if (!sb.isEmpty()) sb.append('\n');
             sb.append(e.getKey()).append('\t').append(access(e.getValue()));
         }
