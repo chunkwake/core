@@ -93,7 +93,7 @@ BEHAVIOR persist mode=check block=STONE
 `OverlayProbe`, не входит в репозиторий; seed 12345, хижина ведьмы):
 
 ```text
-OVERLAY_PROBE overlay_ok= True mobs_on_any= True mobs_off_none= True tile_ok= True buffer_ok= True biome_ok= True
+OVERLAY_PROBE overlay_ok= True mobs_on_any= True mobs_off_none= True tile_ok= True buffer_ok= True biome_ok= True be_ok= True
 OVERLAY_PROBE True
 ```
 
@@ -108,11 +108,21 @@ OVERLAY_PROBE True
 популятора центра видна в итоговом соседнем чанке; `biome_ok` —
 `LimitedRegion.setBiome`/`getBiome` меняют клетки 4×4×4 центра и соседнего
 чанка, значения доезжают до Rust и проверяются `execute if biome` (`desert`,
-`jungle`, неизменённый `plains`). Юнит-тесты —
+`jungle`, неизменённый `plains`); `be_ok` — поставленные популятором печь,
+варочная стойка, воронка, лектерн, полка, улей, спавнер и крафтер отвечают
+`data get block` с игровыми данными по умолчанию (`cooking_time_spent`,
+`Paper.CookSpeedMultiplier`, `Items:[]`, `total_brew_time`, `total_fuel`,
+`TransferCooldown:-1`, пустой лектерн, `align_items_to_bottom:0b`, `bees:[]`/
+`Bukkit.MaxEntities:3`, `Delay:20s`/`SpawnPotentials:[]`,
+`crafting_ticks_remaining:0`). Юнит-тесты —
 `plugin_overlay_respects_decoration_and_structure_flags`,
+`plugin_overlay_keeps_structure_container_data`,
 `BlockBootstrapTest.blockEntitiesCoverPopulatorAndVanillaBlocks`,
 `PopulatorRegionTest.bufferCoversThreeByThreeChunksAndTileEntities` и
 `PopulatorRegionTest.biomeCellsRoundTripAndInitFromProvider`.
+`GeneratorProbe` (`gen_be_probe.py`) проверяет те же поля у современного и
+legacy-генератора/популятора до и после перезапуска (NBT переживает
+сохранение региона).
 
 ## Ограничения
 
@@ -136,8 +146,9 @@ OVERLAY_PROBE True
   структур (по базовым биомам и сиду мира) накладываются на рельеф плагина:
   `Overworld::plugin_chunk` держит отдельную область декорации 5×5/3×3,
   `shouldGenerateStructures = false` запрещает старты структур в чанке, а
-  структуры/их сущности и блок-сущности с `LootTable` переносятся в столбец
-  плагина (блок-сущности по умолчанию не затирают их). При
+  структуры/их сущности и блок-сущности с `LootTable`/`LootTableSeed`,
+  готовыми `Items` и `SpawnData` переносятся в столбец плагина (блок-сущности
+  по умолчанию не затирают их). При
   `shouldGenerateMobs = false` начальное заселение чанка мобами
   (`NaturalSpawner.spawnMobsForChunkGeneration`) пропускается. Если генератор
   не ответил или упал, чанк собирает базовый генератор мира.
@@ -160,11 +171,31 @@ OVERLAY_PROBE True
   чанк (`getTileEntities` только его). `scheduleBlockUpdate` и
   `scheduleFluidUpdate` — бездействуют. После генератора и
   популяторов для блоков с `block_entity_type` создаются блок-сущности по
-  умолчанию (`generated_block_entity`): контейнеры, таблички (`front_text`/
-  `back_text`/`is_waxed`), знамёна, черепа, костры (`Items`/`CookingTimes`/
-  `CookingTotalTimes`), спавнеры, командные блоки, редакторы и другие;
-  они сохраняются в регионе и переживают перезапуск. Игровые данные вроде
-  `LootTable`, `SpawnData` или `Items` контейнеров не заполняются.
+  умолчанию (`generated_block_entity`) с полями `saveAdditional` Paper 26.3:
+  контейнеры (включая печь/плавильню/коптильню, варочную стойку, воронку,
+  крафтер, полку и точеный книжный шкаф) сохраняют пустой `Items` (у лектерна
+  до книги NBT пуст, у украшенного горшка — `item`/`sherds`), печь пишет
+  `cooking_time_spent`/`cooking_total_time`/`lit_time_remaining`/
+  `lit_total_time`/`speed_multiplier`/`RecipesUsed`/`Paper.CookSpeedMultiplier`,
+  варочная стойка — `BrewTime`/`total_brew_time`/`Fuel`/`total_fuel`/
+  `speed_multiplier`, воронка — `TransferCooldown: -1`, полка —
+  `align_items_to_bottom`, точеный шкаф — `last_interacted_slot: -1`,
+  крафтер — `crafting_ticks_remaining`/`disabled_slots`/`triggered`,
+  компаратор — `OutputSignal`, маяк — `Levels`/`Paper.Range`, улей —
+  `bees`/`Bukkit.MaxEntities`, костёр — `Items`/`CookingTimes`/
+  `CookingTotalTimes`/`Paper.StopCooking`, спавнер — короткие `Delay`/
+  `MinSpawnDelay`/`MaxSpawnDelay`/`SpawnCount`/`MaxNearbyEntities`/
+  `RequiredPlayerRange`/`SpawnRange` и пустые `SpawnPotentials` (без
+  `Paper.*` в пределах short, как `BaseSpawner.save`), таблички
+  (`front_text`/`back_text`/`is_waxed`), знамёна, черепа, командные блоки,
+  редакторы и другие; они сохраняются в регионе и переживают перезапуск.
+  Структуры пишут `LootTable`/`LootTableSeed` сундуков и раздатчиков
+  (шаблоны также сохраняют готовые `Items`), а спавнеры получают
+  `SpawnData.entity.id` (серебряная рыба портала крепости, ифрит трона
+  Нижнего мира, пещерный паук шахты, скелет/зомби/паук данжа;
+  `SpawnData`/`SpawnPotentials` шаблонов копируются как есть). Наложение на
+  чанк плагина переносит эти блок-сущности вместе с NBT, а дефолтные
+  блок-сущности не затирают существующие.
 - `World.getSeed()` возвращает сид динамического мира, но скопированный в
   каталог мира `level.dat` по-прежнему содержит сид базового мира (нужен для
   Multiverse/BlueMap). Плагины, читающие `level.dat` напрямую, увидят чужой сид.
