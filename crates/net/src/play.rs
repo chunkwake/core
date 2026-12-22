@@ -3877,6 +3877,74 @@ fn container_entity(block: &str) -> Option<&'static str> {
     }
 }
 
+/// Блок-сущность по умолчанию для блока, пришедшего из генератора или
+/// популятора плагина: такой чанк не проходит через `LevelChunk.setBlockState`,
+/// который в ванили сам создаёт блок-сущность по состоянию блока.
+pub fn generated_block_entity(block: &str) -> Option<BlockEntity> {
+    let id = if let Some(id) = container_entity(block) {
+        id
+    } else if let Some(id) = signs::sign_entity(block) {
+        id
+    } else {
+        match block {
+            "minecraft:ender_chest" => "minecraft:ender_chest",
+            "minecraft:beacon" => "minecraft:beacon",
+            "minecraft:beehive" => "minecraft:beehive",
+            "minecraft:bee_nest" => "minecraft:bee_nest",
+            "minecraft:bell" => "minecraft:bell",
+            "minecraft:comparator" => "minecraft:comparator",
+            "minecraft:conduit" => "minecraft:conduit",
+            "minecraft:daylight_detector" => "minecraft:daylight_detector",
+            "minecraft:enchanting_table" => "minecraft:enchanting_table",
+            "minecraft:end_gateway" => "minecraft:end_gateway",
+            "minecraft:end_portal" => "minecraft:end_portal",
+            "minecraft:jukebox" => "minecraft:jukebox",
+            "minecraft:spawner" => "minecraft:mob_spawner",
+            "minecraft:sculk_catalyst" => "minecraft:sculk_catalyst",
+            "minecraft:sculk_sensor" => "minecraft:sculk_sensor",
+            "minecraft:calibrated_sculk_sensor" => "minecraft:calibrated_sculk_sensor",
+            "minecraft:sculk_shrieker" => "minecraft:sculk_shrieker",
+            "minecraft:creaking_heart" => "minecraft:creaking_heart",
+            "minecraft:potent_sulfur" => "minecraft:potent_sulfur",
+            "minecraft:trial_spawner" => "minecraft:trial_spawner",
+            "minecraft:vault" => "minecraft:vault",
+            "minecraft:command_block"
+            | "minecraft:chain_command_block"
+            | "minecraft:repeating_command_block" => "minecraft:command_block",
+            "minecraft:campfire" | "minecraft:soul_campfire" => "minecraft:campfire",
+            "minecraft:moving_piston" => "minecraft:piston",
+            "minecraft:suspicious_sand" | "minecraft:suspicious_gravel" => {
+                "minecraft:brushable_block"
+            }
+            n if n.ends_with("_banner") => "minecraft:banner",
+            n if is_skull_block(n) => "minecraft:skull",
+            n if n.ends_with("copper_golem_statue") => "minecraft:copper_golem_statue",
+            n => match block_editors::default_generated_entity(n) {
+                Some(be) => return Some(be),
+                None => return None,
+            },
+        }
+    };
+    let nbt = match id {
+        "minecraft:sign" | "minecraft:hanging_sign" => signs::new_sign_nbt(),
+        "minecraft:campfire" => {
+            let mut nbt = Compound::new();
+            nbt.insert("Items".into(), Tag::List(Vec::new()));
+            nbt.insert("CookingTimes".into(), Tag::IntArray(vec![0; 4]));
+            nbt.insert("CookingTotalTimes".into(), Tag::IntArray(vec![0; 4]));
+            nbt
+        }
+        "minecraft:command_block" => command_blocks::default_nbt(block),
+        "minecraft:chiseled_bookshelf" => {
+            let mut nbt = Compound::new();
+            nbt.insert("last_interacted_slot".into(), Tag::Int(-1));
+            nbt
+        }
+        _ => Compound::new(),
+    };
+    Some(BlockEntity { id: id.into(), nbt })
+}
+
 /// `RotationSegment.convertToSegment(Direction)`: север 0, восток 4,
 /// юг 8, запад 12 (порядок `DIRS`: низ, верх, север, юг, запад, восток).
 fn skull_rotation(facing: usize) -> i32 {
@@ -37636,9 +37704,9 @@ mod tests {
         bump_container_revisions, chiseled_shelf_slot, chunks_around, command_block_signal,
         container_entity, container_revision_of, container_size, creaking_heart_signal,
         create_dynamic_world, derived_seed, dominant_axis, dragon_fight_nbt, dynamic_world_args,
-        end_crystal_positions, entity_uuid, game_mode_change, in_view, lectern_page_request,
-        parse_dragon_fight, poi_kind_changed, shelf_analog_signal, shelf_slot,
-        update_container_viewers, within_pick_range,
+        end_crystal_positions, entity_uuid, game_mode_change, generated_block_entity, in_view,
+        lectern_page_request, parse_dragon_fight, poi_kind_changed, shelf_analog_signal,
+        shelf_slot, update_container_viewers, within_pick_range,
     };
     use crate::survival::PlayerState;
     use chunkwake_protocol::inventory::Stack;
@@ -38231,6 +38299,133 @@ mod tests {
         assert_eq!(container_revision_of(&revisions, &halves), 1);
         bump_container_revisions(&mut revisions, &halves);
         assert_eq!(container_revision_of(&revisions, &halves), 2);
+    }
+
+    #[test]
+    fn generated_block_entities_cover_vanilla_block_entity_types() {
+        let cases = [
+            ("minecraft:chest", "minecraft:chest"),
+            ("minecraft:copper_chest", "minecraft:chest"),
+            ("minecraft:waxed_oxidized_copper_chest", "minecraft:chest"),
+            ("minecraft:trapped_chest", "minecraft:trapped_chest"),
+            ("minecraft:ender_chest", "minecraft:ender_chest"),
+            ("minecraft:barrel", "minecraft:barrel"),
+            ("minecraft:furnace", "minecraft:furnace"),
+            ("minecraft:blast_furnace", "minecraft:blast_furnace"),
+            ("minecraft:smoker", "minecraft:smoker"),
+            ("minecraft:hopper", "minecraft:hopper"),
+            ("minecraft:dispenser", "minecraft:dispenser"),
+            ("minecraft:dropper", "minecraft:dropper"),
+            ("minecraft:shulker_box", "minecraft:shulker_box"),
+            ("minecraft:red_shulker_box", "minecraft:shulker_box"),
+            ("minecraft:brewing_stand", "minecraft:brewing_stand"),
+            ("minecraft:lectern", "minecraft:lectern"),
+            ("minecraft:crafter", "minecraft:crafter"),
+            ("minecraft:decorated_pot", "minecraft:decorated_pot"),
+            (
+                "minecraft:chiseled_bookshelf",
+                "minecraft:chiseled_bookshelf",
+            ),
+            ("minecraft:acacia_shelf", "minecraft:shelf"),
+            ("minecraft:beacon", "minecraft:beacon"),
+            ("minecraft:beehive", "minecraft:beehive"),
+            ("minecraft:bee_nest", "minecraft:bee_nest"),
+            ("minecraft:bell", "minecraft:bell"),
+            ("minecraft:comparator", "minecraft:comparator"),
+            ("minecraft:conduit", "minecraft:conduit"),
+            ("minecraft:daylight_detector", "minecraft:daylight_detector"),
+            ("minecraft:enchanting_table", "minecraft:enchanting_table"),
+            ("minecraft:end_gateway", "minecraft:end_gateway"),
+            ("minecraft:end_portal", "minecraft:end_portal"),
+            ("minecraft:jukebox", "minecraft:jukebox"),
+            ("minecraft:spawner", "minecraft:mob_spawner"),
+            ("minecraft:sculk_catalyst", "minecraft:sculk_catalyst"),
+            ("minecraft:sculk_sensor", "minecraft:sculk_sensor"),
+            (
+                "minecraft:calibrated_sculk_sensor",
+                "minecraft:calibrated_sculk_sensor",
+            ),
+            ("minecraft:sculk_shrieker", "minecraft:sculk_shrieker"),
+            ("minecraft:creaking_heart", "minecraft:creaking_heart"),
+            ("minecraft:potent_sulfur", "minecraft:potent_sulfur"),
+            ("minecraft:trial_spawner", "minecraft:trial_spawner"),
+            ("minecraft:vault", "minecraft:vault"),
+            ("minecraft:command_block", "minecraft:command_block"),
+            ("minecraft:chain_command_block", "minecraft:command_block"),
+            (
+                "minecraft:repeating_command_block",
+                "minecraft:command_block",
+            ),
+            ("minecraft:campfire", "minecraft:campfire"),
+            ("minecraft:soul_campfire", "minecraft:campfire"),
+            ("minecraft:moving_piston", "minecraft:piston"),
+            ("minecraft:suspicious_sand", "minecraft:brushable_block"),
+            ("minecraft:suspicious_gravel", "minecraft:brushable_block"),
+            ("minecraft:white_banner", "minecraft:banner"),
+            ("minecraft:red_wall_banner", "minecraft:banner"),
+            ("minecraft:oak_sign", "minecraft:sign"),
+            ("minecraft:oak_wall_sign", "minecraft:sign"),
+            ("minecraft:oak_hanging_sign", "minecraft:hanging_sign"),
+            ("minecraft:oak_wall_hanging_sign", "minecraft:hanging_sign"),
+            ("minecraft:player_head", "minecraft:skull"),
+            ("minecraft:dragon_wall_head", "minecraft:skull"),
+            (
+                "minecraft:copper_golem_statue",
+                "minecraft:copper_golem_statue",
+            ),
+            (
+                "minecraft:waxed_oxidized_copper_golem_statue",
+                "minecraft:copper_golem_statue",
+            ),
+            ("minecraft:jigsaw", "minecraft:jigsaw"),
+            ("minecraft:structure_block", "minecraft:structure_block"),
+            ("minecraft:test_block", "minecraft:test_block"),
+            (
+                "minecraft:test_instance_block",
+                "minecraft:test_instance_block",
+            ),
+        ];
+        for (block, id) in cases {
+            let be =
+                generated_block_entity(block).unwrap_or_else(|| panic!("{block}: нет сущности"));
+            assert_eq!(be.id, id, "{block}");
+        }
+        // Блоки без `BlockEntity`: сущность не выдумывается.
+        for block in [
+            "minecraft:stone",
+            "minecraft:oak_planks",
+            "minecraft:air",
+            "minecraft:oak_stairs",
+            "minecraft:bookshelf",
+            "minecraft:shelf_mushroom",
+        ] {
+            assert!(generated_block_entity(block).is_none(), "{block}");
+        }
+
+        let sign = generated_block_entity("minecraft:oak_sign").unwrap();
+        assert!(sign.nbt.contains_key("front_text"));
+        assert!(sign.nbt.contains_key("back_text"));
+        assert_eq!(sign.nbt.get("is_waxed"), Some(&Tag::Byte(0)));
+
+        let campfire = generated_block_entity("minecraft:soul_campfire").unwrap();
+        assert_eq!(campfire.nbt.get("Items"), Some(&Tag::List(Vec::new())));
+        assert_eq!(
+            campfire.nbt.get("CookingTimes"),
+            Some(&Tag::IntArray(vec![0; 4]))
+        );
+        assert_eq!(
+            campfire.nbt.get("CookingTotalTimes"),
+            Some(&Tag::IntArray(vec![0; 4]))
+        );
+
+        let command = generated_block_entity("minecraft:repeating_command_block").unwrap();
+        assert_eq!(
+            command.nbt.get("Command"),
+            Some(&Tag::String(String::new()))
+        );
+        assert_eq!(command.nbt.get("auto"), Some(&Tag::Byte(1)));
+        let shelf = generated_block_entity("minecraft:chiseled_bookshelf").unwrap();
+        assert_eq!(shelf.nbt.get("last_interacted_slot"), Some(&Tag::Int(-1)));
     }
 
     #[test]

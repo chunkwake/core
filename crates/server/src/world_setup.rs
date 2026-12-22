@@ -161,6 +161,7 @@ struct DynamicBase {
     fallback_biome: String,
     biome_source: Option<String>,
     fixed_biome: Option<String>,
+    min_y: i32,
     height: i32,
     sky: bool,
 }
@@ -188,6 +189,7 @@ impl DynamicBase {
             fallback_biome: fallback_biome.to_owned(),
             biome_source: biome_source.map(str::to_owned),
             fixed_biome: fixed_biome.map(str::to_owned),
+            min_y: dim.as_ref().map_or(-64, |dim| dim.min_y),
             height: dim.as_ref().map_or(256, |dim| dim.height),
             sky: dim.as_ref().is_some_and(|dim| dim.has_skylight),
         }
@@ -372,8 +374,44 @@ fn decode_plugin_chunk(
     }
 }
 
+/// Создать блок-сущности по умолчанию для блоков, которые генератор или
+/// популятор плагина записал напрямую в `ChunkData` (без прохода через
+/// `LevelChunk.setBlockState`). Возвращает число добавленных блок-сущностей.
+fn attach_plugin_block_entities(
+    column: &mut ChunkColumn,
+    cx: i32,
+    cz: i32,
+    min_y: i32,
+    state_names: &[Arc<str>],
+) -> usize {
+    let height = column.sections.len() * 16;
+    let mut cache: HashMap<u32, Option<chunkwake_world::BlockEntity>> = HashMap::new();
+    let mut added = 0;
+    for y in 0..height {
+        for z in 0..16 {
+            for x in 0..16 {
+                let state = column.block(x, y, z);
+                let entity = cache.entry(state).or_insert_with(|| {
+                    state_names
+                        .get(state as usize)
+                        .and_then(|name| chunkwake_net::play::generated_block_entity(name))
+                });
+                if let Some(be) = entity {
+                    column.block_entities.insert(
+                        [cx * 16 + x as i32, min_y + y as i32, cz * 16 + z as i32],
+                        be.clone(),
+                    );
+                    added += 1;
+                }
+            }
+        }
+    }
+    added
+}
+
 /// Чанк от Java-`ChunkGenerator` (`chunkwake_bridge::plugin_chunk`): состояния
 /// и, если провайдер биомов был задан, биомы по клеткам 4×4×4.
+#[allow(clippy::too_many_arguments)]
 fn plugin_generator_chunk(
     key: &str,
     cx: i32,
@@ -381,11 +419,16 @@ fn plugin_generator_chunk(
     block_bits: u32,
     biome_bits: u32,
     fallback_biome: u32,
+    min_y: i32,
     height: usize,
     sky: bool,
+    state_names: &[Arc<str>],
 ) -> Option<ChunkColumn> {
     let bytes = chunkwake_bridge::plugin_chunk(key, cx, cz, height)?;
-    decode_plugin_chunk(&bytes, block_bits, biome_bits, fallback_biome, height, sky)
+    let mut column =
+        decode_plugin_chunk(&bytes, block_bits, biome_bits, fallback_biome, height, sky)?;
+    attach_plugin_block_entities(&mut column, cx, cz, min_y, state_names);
+    Some(column)
 }
 
 /// Обернуть террейн динамического мира: при активном Java-`ChunkGenerator`
@@ -396,14 +439,17 @@ fn wrap_plugin_terrain(
     block_bits: u32,
     biome_bits: u32,
     fallback_biome: u32,
+    min_y: i32,
     height: i32,
     sky: bool,
+    state_names: &Arc<Vec<Arc<str>>>,
 ) -> chunkwake_net::play::DynamicGen {
     if key.is_empty() || height <= 0 {
         return generator;
     }
     let key = key.to_owned();
     let height = height as usize;
+    let state_names = Arc::clone(state_names);
     let base = generator.terrain.clone();
     let terrain: chunkwake_net::play::TerrainFn = std::sync::Arc::new(move |cx, cz| {
         if chunkwake_net::play::plugin_generator_active(&key)
@@ -414,8 +460,10 @@ fn wrap_plugin_terrain(
                 block_bits,
                 biome_bits,
                 fallback_biome,
+                min_y,
                 height,
                 sky,
+                &state_names,
             )
         {
             return Some(column);
@@ -436,6 +484,7 @@ fn dynamic_world_factory(
     data_version: i32,
     base_noise: Option<&level::Noise>,
     blocks: &Blocks,
+    state_names: &Arc<Vec<Arc<str>>>,
     biome_ids: &HashMap<String, u32>,
     fallback_biome: u32,
     dim: chunkwake_data::world::DimensionType,
@@ -454,6 +503,7 @@ fn dynamic_world_factory(
             .filter(|id| blocks.state(*id).is_some())
             .collect::<Vec<u32>>(),
     );
+    let state_names = Arc::clone(state_names);
     let biome_ids = std::sync::Arc::new(biome_ids.clone());
     let block_bits = bits_for(blocks.state_count());
     let biome_bits = bits_for(biome_ids.len());
@@ -467,9 +517,9 @@ fn dynamic_world_factory(
             DynamicEnvironment::Nether => nether.as_ref(),
             DynamicEnvironment::End => end.as_ref(),
         };
-        let (env_height, env_sky) = match base {
-            Some(base) => (base.height, base.sky),
-            None => (height, sky),
+        let (env_min_y, env_height, env_sky) = match base {
+            Some(base) => (base.min_y, base.height, base.sky),
+            None => (min_y, height, sky),
         };
         let wrap = |generator| {
             wrap_plugin_terrain(
@@ -478,8 +528,10 @@ fn dynamic_world_factory(
                 block_bits,
                 biome_bits,
                 fallback_biome,
+                env_min_y,
                 env_height,
                 env_sky,
+                &state_names,
             )
         };
         if spec.world_type == DynamicWorldType::DebugAllBlockStates {
@@ -1098,6 +1150,7 @@ pub fn build_play_plan(
             level::Kind::Flat(_) => None,
         },
         &blocks,
+        &block_names,
         &biome_ids,
         biome as u32,
         dim,
@@ -2859,6 +2912,8 @@ fn build_dimension_with_state(
 #[cfg(test)]
 mod tests {
     use super::{block_name_for_item, chest_states};
+    use chunkwake_world::nbt::Tag;
+    use std::sync::Arc;
 
     #[test]
     fn all_copper_chest_variants_have_container_states() {
@@ -2932,6 +2987,65 @@ mod tests {
         );
         raw[0] = 2;
         assert!(super::decode_plugin_chunk(&raw, 16, 8, 7, height, true).is_none());
+    }
+
+    #[test]
+    fn plugin_generator_creates_default_block_entities() {
+        let height = 16;
+        let states = height * 256;
+        let mut raw = vec![0u8; 1 + states * 2];
+        let mut put = |x: usize, y: usize, z: usize, state: u16| {
+            let at = 1 + ((y * 16 + z) * 16 + x) * 2;
+            raw[at..at + 2].copy_from_slice(&state.to_be_bytes());
+        };
+        put(2, 5, 3, 42); // сундук
+        put(1, 4, 2, 43); // табличка
+        put(4, 6, 5, 45); // костёр
+        put(7, 1, 15, 46); // висячая табличка
+        put(0, 0, 0, 44); // камень — без сущности
+
+        let mut names: Vec<Arc<str>> = vec![Arc::from(""); 47];
+        names[0] = Arc::from("minecraft:air");
+        names[42] = Arc::from("minecraft:chest");
+        names[43] = Arc::from("minecraft:oak_wall_sign");
+        names[44] = Arc::from("minecraft:stone");
+        names[45] = Arc::from("minecraft:campfire");
+        names[46] = Arc::from("minecraft:oak_hanging_sign");
+
+        let mut column = super::decode_plugin_chunk(&raw, 16, 8, 7, height, true).unwrap();
+        let added = super::attach_plugin_block_entities(&mut column, -2, 3, -64, &names);
+        assert_eq!(added, 4);
+        assert_eq!(column.block_entities.len(), 4);
+        assert!(!column.block_entities.contains_key(&[-32, -64, 48]));
+
+        let chest = column
+            .block_entities
+            .get(&[-32 + 2, -64 + 5, 48 + 3])
+            .expect("сундук");
+        assert_eq!(chest.id, "minecraft:chest");
+        assert!(chest.nbt.is_empty());
+
+        let sign = column
+            .block_entities
+            .get(&[-32 + 1, -64 + 4, 48 + 2])
+            .expect("табличка");
+        assert_eq!(sign.id, "minecraft:sign");
+        assert!(sign.nbt.contains_key("front_text"));
+        assert!(sign.nbt.contains_key("back_text"));
+        assert_eq!(sign.nbt.get("is_waxed").and_then(Tag::as_i64), Some(0));
+
+        let campfire = column
+            .block_entities
+            .get(&[-32 + 4, -64 + 6, 48 + 5])
+            .expect("костёр");
+        assert_eq!(campfire.id, "minecraft:campfire");
+        assert_eq!(campfire.nbt.get("Items"), Some(&Tag::List(Vec::new())));
+
+        let hanging = column
+            .block_entities
+            .get(&[-32 + 7, -64 + 1, 48 + 15])
+            .expect("висячая табличка");
+        assert_eq!(hanging.id, "minecraft:hanging_sign");
     }
 
     #[test]
@@ -3040,11 +3154,13 @@ mod tests {
             None,
             None,
         );
+        let block_names = std::sync::Arc::new(super::state_names(&blocks));
         let factory = super::dynamic_world_factory(
             &data,
             0,
             Some(&super::level::Noise::overworld()),
             &blocks,
+            &block_names,
             &biome_ids,
             1,
             dim,

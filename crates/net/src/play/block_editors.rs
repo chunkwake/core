@@ -346,49 +346,71 @@ impl TestBlockData {
     }
 }
 
+fn jigsaw_default_entity() -> BlockEntity {
+    let mut nbt = Compound::new();
+    JigsawData::default().save(&mut nbt);
+    BlockEntity {
+        id: JIGSAW_ENTITY.into(),
+        nbt,
+    }
+}
+
+fn structure_default_entity(mode: &'static str) -> BlockEntity {
+    let mut nbt = Compound::new();
+    StructureData::new(mode).save(&mut nbt);
+    BlockEntity {
+        id: STRUCTURE_ENTITY.into(),
+        nbt,
+    }
+}
+
+fn test_default_entity(mode: &'static str) -> BlockEntity {
+    let mut nbt = Compound::new();
+    TestBlockData::new(mode).save(&mut nbt);
+    BlockEntity {
+        id: TEST_ENTITY.into(),
+        nbt,
+    }
+}
+
+fn test_instance_default_entity() -> BlockEntity {
+    let mut body = Compound::new();
+    body.insert("size".into(), Tag::IntArray(vec![0, 0, 0]));
+    body.insert("rotation".into(), Tag::String("none".into()));
+    body.insert("ignore_entities".into(), Tag::Byte(0));
+    body.insert("status".into(), Tag::String("cleared".into()));
+    let mut nbt = Compound::new();
+    nbt.insert("data".into(), Tag::Compound(body));
+    BlockEntity {
+        id: TEST_INSTANCE_ENTITY.into(),
+        nbt,
+    }
+}
+
 /// Блок-сущность по умолчанию для только что поставленного блока редактора.
 /// Вызывается под замком `edited` из [`PlayPlan::set_block`], поэтому не
 /// читает мир.
 pub(super) fn default_entity_for_state(plan: &PlayPlan, state: u32) -> Option<BlockEntity> {
     let name = plan.state_name(state);
     match name {
-        JIGSAW_BLOCK => {
-            let mut nbt = Compound::new();
-            JigsawData::default().save(&mut nbt);
-            Some(BlockEntity {
-                id: JIGSAW_ENTITY.into(),
-                nbt,
-            })
-        }
-        STRUCTURE_BLOCK => {
-            let mut nbt = Compound::new();
-            StructureData::new(mode_of_state(plan, state)).save(&mut nbt);
-            Some(BlockEntity {
-                id: STRUCTURE_ENTITY.into(),
-                nbt,
-            })
-        }
-        TEST_BLOCK => {
-            let mut nbt = Compound::new();
-            TestBlockData::new(test_mode_of_state(plan, state)).save(&mut nbt);
-            Some(BlockEntity {
-                id: TEST_ENTITY.into(),
-                nbt,
-            })
-        }
-        TEST_INSTANCE_BLOCK => {
-            let mut body = Compound::new();
-            body.insert("size".into(), Tag::IntArray(vec![0, 0, 0]));
-            body.insert("rotation".into(), Tag::String("none".into()));
-            body.insert("ignore_entities".into(), Tag::Byte(0));
-            body.insert("status".into(), Tag::String("cleared".into()));
-            let mut nbt = Compound::new();
-            nbt.insert("data".into(), Tag::Compound(body));
-            Some(BlockEntity {
-                id: TEST_INSTANCE_ENTITY.into(),
-                nbt,
-            })
-        }
+        JIGSAW_BLOCK => Some(jigsaw_default_entity()),
+        STRUCTURE_BLOCK => Some(structure_default_entity(mode_of_state(plan, state))),
+        TEST_BLOCK => Some(test_default_entity(test_mode_of_state(plan, state))),
+        TEST_INSTANCE_BLOCK => Some(test_instance_default_entity()),
+        _ => None,
+    }
+}
+
+/// Редакторская блок-сущность по имени блока, когда состояния нет
+/// (чанк пришёл от генератора или популятора плагина).
+pub(super) fn default_generated_entity(name: &str) -> Option<BlockEntity> {
+    match name {
+        JIGSAW_BLOCK => Some(jigsaw_default_entity()),
+        // `mode_of_state` без состояния даёт режим по умолчанию `load`.
+        STRUCTURE_BLOCK => Some(structure_default_entity("load")),
+        // `test_mode_of_state` без состояния даёт режим по умолчанию `start`.
+        TEST_BLOCK => Some(test_default_entity("start")),
+        TEST_INSTANCE_BLOCK => Some(test_instance_default_entity()),
         _ => None,
     }
 }
