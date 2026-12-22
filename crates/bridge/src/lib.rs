@@ -28,6 +28,54 @@ use std::sync::{Arc, OnceLock, Weak};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+thread_local! {
+    /// Нижняя граница зафиксированных страниц стека этого потока.
+    static STACK_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// Сколько зафиксированного стека нужно оставить под upcall в JVM.
+const STACK_HEADROOM: usize = 64 * 1024;
+
+/// Готовит запас зафиксированных страниц стека под FFM upcall.
+///
+/// JIT-код HotSpot при входе в метод щупает `rsp - 32 КиБ`. У потока Rust
+/// (например, tokio-worker с большой async-рамкой) эти страницы ещё не
+/// зафиксированы Windows, и запись падает с access violation. Щупаем страницы
+/// сверху вниз, чтобы не перепрыгнуть guard page, и не повторяем, пока запас
+/// под текущей глубиной стека не меньше [`STACK_HEADROOM`].
+pub(crate) fn ensure_stack_headroom() {
+    let here = 0u8;
+    let here = std::hint::black_box(&here as *const u8 as usize);
+    STACK_FLOOR.with(|floor| {
+        let current = floor.get();
+        if current != 0 && here.saturating_sub(current) >= STACK_HEADROOM {
+            return;
+        }
+        let base = probe_stack_pages();
+        floor.set(if current == 0 {
+            base
+        } else {
+            base.min(current)
+        });
+    });
+}
+
+/// Опускает указатель стека на 128 КиБ и трогает каждую страницу сверху вниз.
+#[inline(never)]
+fn probe_stack_pages() -> usize {
+    let mut buf = [0u8; 128 * 1024];
+    let base = buf.as_mut_ptr() as usize;
+    let mut i = buf.len() - 1;
+    loop {
+        buf[i] = (i >> 12) as u8;
+        if i < 4096 {
+            break;
+        }
+        i -= 4096;
+    }
+    std::hint::black_box(&mut buf);
+    base
+}
+
 /// Раскладка таблицы; совпадает с `dev.chunkwake.bridge.Bridge`.
 #[derive(Clone, Copy)]
 #[repr(usize)]
@@ -289,6 +337,7 @@ type EventFn = extern "C" fn(i32, i64, i64, *const u8, i32, *mut u8, i32) -> i32
 
 /// Вызов `Bridge.event` в текущем потоке: ответ или пусто.
 fn call_event(event: EventFn, kind: Event, u: Uuid, arg: &str, buf: &mut [u8]) -> String {
+    ensure_stack_headroom();
     let (hi, lo) = u.as_u64_pair();
     let n = event(
         kind as i32,
@@ -328,6 +377,7 @@ fn run(table: &'static Table, rx: mpsc::Receiver<Call>, tick_queued: &AtomicBool
         (hi as i64, lo as i64)
     };
     for call in rx {
+        ensure_stack_headroom();
         match call {
             Call::Disable(reply) => {
                 let ok = unsafe { up::<extern "C" fn() -> i32>(table, Slot::UpDisable)() } != 0;
@@ -443,6 +493,7 @@ impl PluginHooks for Bridge {
     /// Clientbound-мост: Java получает событие ProtocolLib синхронно в этом
     /// потоке (как netty-поток в Paper) и возвращает байты или отмену.
     fn packet(&self, uuid: Uuid, name: &str, data: &[u8]) -> Option<Vec<u8>> {
+        ensure_stack_headroom();
         let call = unsafe { up::<PacketFn>(self.table, Slot::UpPacket) };
         let (hi, lo) = uuid.as_u64_pair();
         let cap = data.len() + 4096;
@@ -481,6 +532,7 @@ impl PluginHooks for Bridge {
         if get(self.table, Slot::UpJfrStart) == 0 {
             return Err("Java runtime is not available".into());
         }
+        ensure_stack_headroom();
         let start = unsafe { up::<extern "C" fn() -> i32>(self.table, Slot::UpJfrStart) };
         if start() != 0 {
             Ok(())
@@ -493,6 +545,7 @@ impl PluginHooks for Bridge {
         if get(self.table, Slot::UpJfrStop) == 0 {
             return Err("Java runtime is not available".into());
         }
+        ensure_stack_headroom();
         let stop = unsafe { up::<extern "C" fn(*mut u8, i32) -> i32>(self.table, Slot::UpJfrStop) };
         let mut buf = vec![0u8; 4096];
         let n = stop(buf.as_mut_ptr(), buf.len() as i32);

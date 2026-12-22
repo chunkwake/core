@@ -6,7 +6,7 @@
 //! upcall-е. Java отдаёт результат по пакету через downcall [`emit`] в
 //! коллектор этого потока — без промежуточного буфера фиксированного размера.
 
-use super::{Slot, Table, get, up};
+use super::{Slot, Table, ensure_stack_headroom, get, up};
 use chunkwake_net::translate::{Dir, Translated, Translator};
 use std::cell::RefCell;
 use std::net::SocketAddr;
@@ -63,6 +63,7 @@ impl ViaTranslator {
 
     /// Вызов Java с коллектором этого потока; результат — в `out`.
     fn collect(&self, out: &mut Translated, call: impl FnOnce() -> i32) -> Result<(), String> {
+        ensure_stack_headroom();
         COLLECTOR.with_borrow_mut(|c| {
             c.out.clear();
             c.closed = None;
@@ -86,6 +87,7 @@ type CloseFn = extern "C" fn(i64);
 
 impl Translator for ViaTranslator {
     fn open(&self, protocol: i32, addr: SocketAddr) -> Option<u64> {
+        ensure_stack_headroom();
         let addr = addr.to_string();
         let open = unsafe { up::<OpenFn>(self.table, Slot::UpViaOpen) };
         let id = open(protocol, addr.as_ptr(), addr.len() as i32);
@@ -115,6 +117,7 @@ impl Translator for ViaTranslator {
     }
 
     fn close(&self, id: u64) {
+        ensure_stack_headroom();
         let close = unsafe { up::<CloseFn>(self.table, Slot::UpViaClose) };
         close(id as i64);
     }
