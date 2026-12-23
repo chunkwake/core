@@ -115,6 +115,35 @@ final class Events {
         public boolean isDead() { return false; }
     }
 
+    /**
+     * `PhantomPreSpawnEvent` из `PhantomSpawner`: аргумент
+     * `&lt;измерение&gt; &lt;x&gt; &lt;y&gt; &lt;z&gt; &lt;uuid игрока&gt;`.
+     * Ответ `c` — пропустить этого фантома, `a` — отменить и прервать
+     * оставшуюся группу, пусто — спавнить.
+     */
+    static String phantomPreSpawn(PluginManager plugins, ChunkwakeServer server, String arg) {
+        String[] f = arg.trim().split(" ");
+        if (f.length < 5) {
+            return "";
+        }
+        WorldImpl world = server.world(f[0]);
+        if (world == null) {
+            return "";
+        }
+        UUID uuid = UUID.fromString(f[4]);
+        PlayerImpl p = server.playerById(uuid);
+        Entity spawning = p != null ? p.api : new PlayerImpl(server, uuid, "").api;
+        Location location = new Location(world.api,
+                Integer.parseInt(f[1]), Integer.parseInt(f[2]), Integer.parseInt(f[3]));
+        var event = new com.destroystokyo.paper.event.entity.PhantomPreSpawnEvent(
+                location, spawning, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL);
+        plugins.callEvent(event);
+        if (!event.isCancelled()) {
+            return "";
+        }
+        return event.shouldAbortSpawn() ? "a" : "c";
+    }
+
     static String fire(PluginManager plugins, PlayerImpl p, int kind, String arg) {
         return switch (kind) {
             case Bridge.EVENT_DAMAGE -> damage(plugins, p, arg);

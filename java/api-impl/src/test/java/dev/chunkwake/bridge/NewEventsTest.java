@@ -14,6 +14,7 @@ import org.bukkit.Material;
 import org.bukkit.event.Event;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
+import org.bukkit.entity.Player;
 import org.bukkit.event.Listener;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
@@ -293,6 +294,40 @@ class NewEventsTest {
                 + "minecraft:wheat 20\nminecraft:emerald 1\nminecraft:bread 1";
         assertEquals("c", server.event(Bridge.EVENT_VILLAGER_REPLENISH, new UUID(0, 0), arg));
         assertTrue(seen[0]);
+    }
+
+    @Test
+    void phantomPreSpawnEvent() {
+        Bridge.server = server;
+        boolean[] seen = new boolean[1];
+        on(com.destroystokyo.paper.event.entity.PhantomPreSpawnEvent.class,
+                com.destroystokyo.paper.event.entity.PhantomPreSpawnEvent.getHandlerList(), e -> {
+                    assertEquals(org.bukkit.entity.EntityType.PHANTOM, e.getType());
+                    assertEquals(org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL, e.getReason());
+                    assertEquals(10, e.getSpawnLocation().getBlockX());
+                    assertEquals(70, e.getSpawnLocation().getBlockY());
+                    assertEquals(-3, e.getSpawnLocation().getBlockZ());
+                    assertSame(server.overworld.api, e.getSpawnLocation().getWorld());
+                    assertInstanceOf(Player.class, e.getSpawningEntity());
+                    assertEquals(org.bukkit.entity.EntityType.PLAYER, e.getSpawningEntity().getType());
+                    assertEquals(ID, e.getSpawningEntity().getUniqueId());
+                    seen[0] = true;
+                });
+        assertEquals("", server.event(Bridge.EVENT_PHANTOM_PRE_SPAWN, new UUID(0, 0),
+                "minecraft:overworld 10 70 -3 " + ID));
+        assertTrue(seen[0]);
+
+        boolean[] abort = new boolean[1];
+        on(com.destroystokyo.paper.event.entity.PhantomPreSpawnEvent.class,
+                com.destroystokyo.paper.event.entity.PhantomPreSpawnEvent.getHandlerList(), e -> {
+                    e.setCancelled(true);
+                    e.setShouldAbortSpawn(abort[0]);
+                });
+        assertEquals("c", server.event(Bridge.EVENT_PHANTOM_PRE_SPAWN, new UUID(0, 0),
+                "minecraft:overworld 10 70 -3 " + ID));
+        abort[0] = true;
+        assertEquals("a", server.event(Bridge.EVENT_PHANTOM_PRE_SPAWN, new UUID(0, 0),
+                "minecraft:overworld 10 70 -3 " + ID));
     }
 
     @Test

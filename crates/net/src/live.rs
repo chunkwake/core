@@ -636,6 +636,10 @@ pub enum Event {
     /// `<uses> <maxUses> <xp> <priceMultiplier> <demand> <specialPrice> <rewardExp 0|1> <ignoreDiscounts 0|1>\n`
     /// `<цена A>\n<цена B|->\n<результат>` → `c` (не сбрасывать `uses`) или пусто.
     VillagerReplenish = 72,
+    /// `PhantomPreSpawnEvent` (`PhantomSpawner`): `<измерение> <x> <y> <z>
+    /// <uuid игрока>` → `c` (пропустить фантома), `a` (отменить и прервать
+    /// группу) или пусто.
+    PhantomPreSpawn = 73,
 }
 
 impl Event {
@@ -673,6 +677,7 @@ mod tests {
         assert_eq!(Event::Burn.listener_bit(), (0, 1 << 63));
         assert_eq!(Event::ProjectileLaunch.listener_bit(), (1, 1));
         assert_eq!(Event::VillagerReplenish.listener_bit(), (1, 1 << 10));
+        assert_eq!(Event::PhantomPreSpawn.listener_bit(), (1, 1 << 11));
     }
 
     fn ids(name: &str) -> Option<i32> {

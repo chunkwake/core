@@ -337,6 +337,9 @@ final class PluginManagerImpl {
         if (has(org.bukkit.event.entity.VillagerReplenishTradeEvent.getHandlerList())) {
             mask2 |= Bridge.listenBit2(Bridge.EVENT_VILLAGER_REPLENISH);
         }
+        if (has(com.destroystokyo.paper.event.entity.PhantomPreSpawnEvent.getHandlerList())) {
+            mask2 |= Bridge.listenBit2(Bridge.EVENT_PHANTOM_PRE_SPAWN);
+        }
         if (has(org.bukkit.event.hanging.HangingPlaceEvent.getHandlerList())) {
             mask2 |= Bridge.listenBit2(Bridge.EVENT_HANGING_PLACE);
         }

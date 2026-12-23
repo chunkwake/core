@@ -19444,6 +19444,168 @@ impl PlayPlan {
         }
     }
 
+    /// `PhantomSpawner.tick`: раз в 60..119 секунд (Paper defaults) проверяет
+    /// бессонных игроков (`time_since_rest`: `nextInt(t) >= 72000`), ночью и
+    /// выше `sea_level` с открытым небом; над каждым с шансом по
+    /// `DifficultyInstance` пытается призвать 1..(сложность+1) фантомов в
+    /// `pos.above(20 + nextInt(15)).east(±10).south(±10)`. На каждого —
+    /// отменяемое `PhantomPreSpawnEvent` (`c` — пропустить, `a` — прервать
+    /// группу), затем спавн `NATURAL` с `Paper.SpawningEntity` = UUID игрока.
+    pub(super) fn tick_phantom_spawner(&self) {
+        use rand::Rng;
+        if !self.vars.flag("spawn_phantoms") {
+            return;
+        }
+        let dim = self.active_dim();
+        // `PhantomSpawner` есть только у мира с небом (`Overworld`-подобные);
+        // у Ада и Края `hasSkyLight` false и спавнера нет.
+        if dim.environment() != DynamicEnvironment::Normal {
+            return;
+        }
+        let state = self.dim_state();
+        let prev = state.phantom_next_tick.load(Ordering::Relaxed);
+        let now = prev.wrapping_sub(1);
+        state.phantom_next_tick.store(now, Ordering::Relaxed);
+        if now > 0 {
+            return;
+        }
+        let mut rng = rand::thread_rng();
+        let min = mb::PHANTOM_SPAWN_MIN_SECONDS;
+        let max = mb::PHANTOM_SPAWN_MAX_SECONDS;
+        let delay = (min + rng.gen_range(0..=(max - min).max(0))) * 20;
+        state.phantom_next_tick.store(now + delay, Ordering::Relaxed);
+        let has_sky = self.template().has_skylight;
+        let weather = self.vars.weather();
+        let darken = self.sky_darken_now(dim, weather.rain, weather.thunder);
+        if darken < 5 && has_sky {
+            return;
+        }
+        let players: Vec<(Uuid, [f64; 3], u8)> = {
+            let players = self.hub.players.lock().unwrap();
+            players
+                .values()
+                .filter(|p| p.collects && p.dimension == dim)
+                .map(|p| (p.entry.uuid, p.pos, p.entry.game_mode as u8))
+                .collect()
+        };
+        if players.is_empty() {
+            return;
+        }
+        let difficulty = self.difficulty();
+        let effective = mb::phantom_effective_difficulty(
+            difficulty.id(),
+            self.game_time.load(Ordering::Relaxed),
+        );
+        let key = (
+            "minecraft:custom".to_owned(),
+            "minecraft:time_since_rest".to_owned(),
+        );
+        let rests: Vec<i32> = {
+            let stats = self.stats.lock().unwrap();
+            players
+                .iter()
+                .map(|(uuid, _, _)| {
+                    stats
+                        .get(uuid)
+                        .and_then(|s| s.get(&key))
+                        .copied()
+                        .unwrap_or(0)
+                        .clamp(1, i32::MAX)
+                })
+                .collect()
+        };
+        let sea_level = self.login.spawn.sea_level;
+        let mut plans: Vec<([i32; 3], i32, Uuid)> = Vec::new();
+        for (idx, &(uuid, pos, game_mode)) in players.iter().enumerate() {
+            // `phantomsDoNotSpawnOnCreativePlayers` и наблюдатели — не спавнят.
+            if game_mode == 1 || game_mode == 3 {
+                continue;
+            }
+            let block = [
+                pos[0].floor() as i32,
+                pos[1].floor() as i32,
+                pos[2].floor() as i32,
+            ];
+            if has_sky {
+                if block[1] < sea_level {
+                    continue;
+                }
+                let top = self
+                    .motion_blocking_top(block[0], block[2])
+                    .unwrap_or(block[1]);
+                if block[1] < top {
+                    continue;
+                }
+            }
+            // `difficultyInstance.isHarderThan(random.nextFloat() * 3.0F)`.
+            if !(effective > rng.r#gen::<f32>() * 3.0) {
+                continue;
+            }
+            // `if (random.nextInt(timeSinceRest) < playerInsomniaStartTicks) continue;`
+            let rest = rests[idx];
+            if rest <= 1 || rng.gen_range(0..rest) < mb::PHANTOM_INSOMNIA_TICKS {
+                continue;
+            }
+            let spawn_pos = [
+                block[0] + rng.gen_range(-10..=10),
+                block[1] + 20 + rng.gen_range(0..15),
+                block[2] + rng.gen_range(-10..=10),
+            ];
+            let valid = self.with_world(|w| {
+                let Some(state) = w.block(spawn_pos) else {
+                    return false;
+                };
+                let name = self.state_name(state);
+                let full = mb::full_block(self.shape_at(Some(state), spawn_pos));
+                let fluid = crate::fluids::state_fluid(&self.survival.placement, state).is_some();
+                let signal = crate::redstone::is_signal_source(name);
+                let prevent = self
+                    .survival
+                    .block_tags
+                    .get("minecraft:prevent_mob_spawning_inside")
+                    .is_some_and(|tags| tags.contains(name));
+                mb::phantom_spawn_cell_ok(name, full, fluid, signal, prevent)
+            });
+            if !valid {
+                continue;
+            }
+            let count = 1 + rng.gen_range(0..=i32::from(difficulty.id()));
+            plans.push((spawn_pos, count, uuid));
+        }
+        drop(rng);
+        for (spawn_pos, count, uuid) in plans {
+            for _ in 0..count {
+                if let Some(reply) = self.sync_event(Event::PhantomPreSpawn, || {
+                    format!(
+                        "{} {} {} {} {}",
+                        dim.key(),
+                        spawn_pos[0],
+                        spawn_pos[1],
+                        spawn_pos[2],
+                        uuid
+                    )
+                }) {
+                    let reply = reply.trim();
+                    if reply == "a" {
+                        break;
+                    }
+                    if reply == "c" {
+                        continue;
+                    }
+                }
+                let pos = [
+                    f64::from(spawn_pos[0]) + 0.5,
+                    f64::from(spawn_pos[1]),
+                    f64::from(spawn_pos[2]) + 0.5,
+                ];
+                let spawner = uuid.as_u128();
+                self.spawn_mob_with(Species::Phantom, pos, 0.0, false, Some("NATURAL"), |m| {
+                    m.phantom_spawning_entity = Some(spawner);
+                });
+            }
+        }
+    }
+
     /// `Structure.spawnOverrides`: список мобов структуры в точке, если он есть.
     fn structure_spawn_entries(
         &self,

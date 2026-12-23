@@ -170,6 +170,11 @@ pub fn plate_sound(name: &str, on: bool) -> String {
     )
 }
 
+/// `BlockState.isSignalSource`: к блоку тянется провод.
+pub fn is_signal_source(name: &str) -> bool {
+    is_source(name)
+}
+
 /// Источник сигнала (`isSignalSource`): к нему тянется провод.
 fn is_source(name: &str) -> bool {
     is_lever(name)

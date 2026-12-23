@@ -3238,6 +3238,8 @@ pub(crate) struct DimState {
     enabled: std::sync::atomic::AtomicBool,
     /// Сущности и тики этого измерения.
     sim: DimSim,
+    /// `PhantomSpawner.nextTick`: тики до следующей попытки спавна фантомов.
+    phantom_next_tick: std::sync::atomic::AtomicI32,
 }
 
 impl DimState {
@@ -3270,6 +3272,7 @@ impl DimState {
             lending: std::sync::atomic::AtomicBool::new(false),
             generating: Mutex::new(FastSet::default()),
             generated: std::sync::Condvar::new(),
+            phantom_next_tick: std::sync::atomic::AtomicI32::new(0),
             simulated: Mutex::new(Arc::new(FastSet::default())),
             block_ticking: Mutex::new(Arc::new(FastSet::default())),
             enabled: std::sync::atomic::AtomicBool::new(enabled),
@@ -19200,6 +19203,7 @@ impl PlayPlan {
         lap(PH_MOBS, watch);
         self.tick_animals();
         self.tick_natural_spawn();
+        self.tick_phantom_spawner();
         lap(PH_ANIMALS, watch);
         self.tick_orbs();
         lap(PH_ORBS, watch);

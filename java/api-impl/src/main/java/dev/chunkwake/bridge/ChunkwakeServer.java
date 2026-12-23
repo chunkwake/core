@@ -982,6 +982,9 @@ final class ChunkwakeServer {
         if (kind == Bridge.EVENT_VILLAGER_REPLENISH) {
             return Events.villagerReplenish(api.getPluginManager(), this, arg);
         }
+        if (kind == Bridge.EVENT_PHANTOM_PRE_SPAWN) {
+            return Events.phantomPreSpawn(api.getPluginManager(), this, arg);
+        }
         if (kind == Bridge.EVENT_LEAVES_DECAY) {
             String[] f = arg.trim().split(" ");
             var e = new org.bukkit.event.block.LeavesDecayEvent(
@@ -1491,6 +1494,10 @@ final class ChunkwakeServer {
     public Player getPlayer(UUID id) {
         PlayerImpl p = online.get(id);
         return p == null ? null : p.api;
+    }
+
+    PlayerImpl playerById(UUID id) {
+        return online.get(id);
     }
 
     /** `Server.getOfflinePlayer(UUID)`: онлайн-игрок или офлайн-обёртка. */

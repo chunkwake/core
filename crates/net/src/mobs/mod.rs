@@ -184,6 +184,9 @@ pub const PHANTOM_SWOOP: u8 = 1;
 pub const PHANTOM_MAX_SIZE: i32 = 64;
 /// `Paper` `Behavior.playerInsomniaStartTicks` по умолчанию: час без сна.
 pub const PHANTOM_INSOMNIA_TICKS: i32 = 72_000;
+/// `Paper` defaults попыток `PhantomSpawner`: раз в 60..119 секунд.
+pub const PHANTOM_SPAWN_MIN_SECONDS: i32 = 60;
+pub const PHANTOM_SPAWN_MAX_SECONDS: i32 = 119;
 /// `PiglinAi`: `ADMIRING_ITEM` ставится с истечением 119 тиков, затем бартер.
 pub const PIGLIN_ADMIRE_TICKS: i32 = 119;
 /// `PiglinAi.wasHurtBy`: `ADMIRING_DISABLED` после удара — 400 тиков.
@@ -8161,6 +8164,36 @@ fn sky_light_factor(t: f32) -> f32 {
 /// Уровень — 15, умноженное на таймлайн дня, затем слои погоды
 /// (`WeatherAttributes`): дождь без грозы тянет к 4 с долей 0.3125, гроза — с
 /// долей 0.52734375. `day` — время суток, дождь и гроза — 0..1.
+/// `DifficultyInstance.calculateDifficulty` без inhabitedTime (0) и с
+/// нулевой лунной поправкой: `id × (0.75 + 0.25 × g)`, где `g` растёт от
+/// 72000 до 1440000 тиков мира (`world_time` — `getGameTime`); у Easy
+/// локальная часть ×0.5 (здесь 0).
+pub fn phantom_effective_difficulty(id: u8, world_time: i64) -> f32 {
+    if id == 0 {
+        return 0.0;
+    }
+    let global = ((world_time as f32 - 72_000.0) / 1_440_000.0).clamp(0.0, 1.0);
+    let factor = 0.75 + global * 0.25;
+    f32::from(id) * factor
+}
+
+/// `NaturalSpawner.isValidEmptySpawnBlock` для фантома: не полный блок, не
+/// источник сигнала, без жидкости, не в `#prevent_mob_spawning_inside` и не
+/// опасный блок (`isBlockDangerous` для не-огнестойкого моба).
+pub fn phantom_spawn_cell_ok(
+    name: &str,
+    full_shape: bool,
+    fluid: bool,
+    signal_source: bool,
+    prevent_mob_spawning_inside: bool,
+) -> bool {
+    !full_shape
+        && !fluid
+        && !signal_source
+        && !prevent_mob_spawning_inside
+        && !spawn_cell_forbidden(name)
+}
+
 pub fn sky_darken(day: f32, rain: f32, thunder: f32) -> i32 {
     let mut level = 15.0 * sky_light_factor(day.rem_euclid(24000.0));
     let lerp = |a: f32, from: f32, to: f32| from + a * (to - from);
@@ -13332,6 +13365,78 @@ mod tests {
         assert!((m.size().0 - 0.9 * (1.0 + 0.15 * 64.0)).abs() < 1e-9);
         assert!((m.attack_damage() - 70.0).abs() < 1e-6);
         assert!(Species::Phantom.burns_in_sun());
+    }
+
+    /// `PhantomSpawner`: DifficultyInstance без inhabitedTime/луны и
+    /// проверка клетки `NaturalSpawner.isValidEmptySpawnBlock` для фантома.
+    #[test]
+    fn phantom_spawner_difficulty_and_cell_rules() {
+        assert_eq!(phantom_effective_difficulty(0, 1_000), 0.0);
+        assert_eq!(phantom_effective_difficulty(1, 1_000), 0.75);
+        assert_eq!(phantom_effective_difficulty(2, 1_000), 1.5);
+        assert_eq!(phantom_effective_difficulty(3, 1_000), 2.25);
+        assert_eq!(
+            phantom_effective_difficulty(2, 72_000 + 1_440_000),
+            2.0
+        );
+        assert_eq!(
+            phantom_effective_difficulty(3, 72_000 + 2_880_000),
+            3.0
+        );
+        assert!(phantom_spawn_cell_ok(
+            "minecraft:air",
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(!phantom_spawn_cell_ok(
+            "minecraft:stone",
+            true,
+            false,
+            false,
+            false
+        ));
+        assert!(!phantom_spawn_cell_ok(
+            "minecraft:air",
+            false,
+            true,
+            false,
+            false
+        ));
+        assert!(!phantom_spawn_cell_ok(
+            "minecraft:air",
+            false,
+            false,
+            true,
+            false
+        ));
+        assert!(!phantom_spawn_cell_ok(
+            "minecraft:air",
+            false,
+            false,
+            false,
+            true
+        ));
+        assert!(!phantom_spawn_cell_ok(
+            "minecraft:lava",
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(!phantom_spawn_cell_ok(
+            "minecraft:sweet_berry_bush",
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(crate::redstone::is_signal_source(
+            "minecraft:redstone_block"
+        ));
+        assert!(crate::redstone::is_signal_source("minecraft:observer"));
+        assert!(!crate::redstone::is_signal_source("minecraft:stone"));
     }
 
     /// Утопленник ходит `AmphibiousPathNavigation`: вода дешевле суши,

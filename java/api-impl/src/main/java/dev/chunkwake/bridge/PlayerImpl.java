@@ -75,6 +75,7 @@ public final class PlayerImpl {
 
     public String getName() { return name; }
     public UUID getUniqueId() { return id; }
+    public org.bukkit.entity.EntityType getType() { return org.bukkit.entity.EntityType.PLAYER; }
     /** Атрибут игрока: база и модификаторы те же, что у `/attribute`. */
     public org.bukkit.attribute.AttributeInstance getAttribute(org.bukkit.attribute.Attribute a) {
         return AttributeInstanceImpl.of(() -> id, a);
