@@ -216,7 +216,14 @@
 - Мирные и нейтральные — частично: остаются отдельные варианты и цели.
   Например, часть редких вариантов и второстепенных целей.
 - Жители и рейды — частично: мозг жителя, профессии, слухи, пополнение
-  сделок и волны рейда ещё не покрыты полностью.
+  сделок и волны рейда ещё не покрыты полностью. Сверено с `Villager.class`
+  26.3: `catchUpDemand`/`restock` (сначала `updateDemand`, затем на каждую
+  сделку `VillagerReplenishTradeEvent`, отмена оставляет `uses`), лечение
+  зомби-жителя (`major_positive +20`, `minor_positive +25`) и ветки
+  `StrollToPoi*`/`StrollAroundPoi` (не запирают `RunOne` при пустой
+  памяти или паузе, поэтому житель возвращается к `WorkAtPoi`); проверки
+  `gossip_merge_decay_and_reputation`, `replenish_event_payload_has_offer_and_entity`
+  и `NewEventsTest.villagerReplenishTradeEvent`.
 - Полной поведенческой parity для всех 87 видов нет; статус вида смотрите в
   [фич-матрице](feature-matrix.md).
 
