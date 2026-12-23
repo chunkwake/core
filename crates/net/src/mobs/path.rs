@@ -2291,6 +2291,74 @@ pub fn rotlerp(from: f32, to: f32, max: f32) -> f32 {
     r
 }
 
+/// `Mth.approach`: подтянуть `from` к `to` не больше чем на `max`.
+fn approach(from: f32, to: f32, max: f32) -> f32 {
+    let max = max.abs();
+    if from < to {
+        (from + max).clamp(from, to)
+    } else {
+        (from - max).clamp(to, from)
+    }
+}
+
+/// `Mth.approachDegrees`: поворот на `max` градусов к `to` по кратчайшей дуге.
+fn approach_degrees(from: f32, to: f32, max: f32) -> f32 {
+    let d = super::wrap(to - from);
+    approach(from, from + d, max)
+}
+
+/// `Phantom.PhantomMoveControl.tick`: плавно поворачивает к
+/// `phantom_move_target`, разгоняется до 1.8 (0.2 на крутых разворотах) и
+/// подмешивает скорость с коэффициентом 0.2. При столкновении разворачивается
+/// на 180° и сбрасывает скорость. `travelFlying` гравитацию не применяет.
+fn phantom_move_control(m: &mut Mob) {
+    if m.horizontal_collision {
+        m.yaw += 180.0;
+        m.phantom_speed = 0.1;
+    }
+    let mut dx = m.phantom_move_target[0] - m.pos[0];
+    let dy = m.phantom_move_target[1] - m.pos[1];
+    let mut dz = m.phantom_move_target[2] - m.pos[2];
+    let mut horizontal = (dx * dx + dz * dz).sqrt();
+    if horizontal.abs() > 9.999_999_747_378_752E-6 {
+        let k = 1.0 - (dy * 0.7).abs() / horizontal;
+        dx *= k;
+        dz *= k;
+        horizontal = (dx * dx + dz * dz).sqrt();
+        let total = (dx * dx + dz * dz + dy * dy).sqrt();
+        let old_yaw = m.yaw;
+        let face = super::wrap(old_yaw + 90.0);
+        let wanted = super::wrap((atan2(dz, dx) as f32) * 57.295_776);
+        m.yaw = approach_degrees(face, wanted, 4.0) - 90.0;
+        // `PhantomBodyRotationControl`: тело и голова смотрят по yaw.
+        m.head_yaw = m.yaw;
+        if super::wrap(old_yaw - m.yaw).abs() < 3.0 {
+            m.phantom_speed = approach(m.phantom_speed, 1.8, 0.005 * 1.8 / m.phantom_speed);
+        } else {
+            m.phantom_speed = approach(m.phantom_speed, 0.2, 0.025);
+        }
+        let pitch = -(atan2(-dy, horizontal) * 180.0 / 3.141_592_741_012_573_2) as f32;
+        m.pitch = pitch;
+        let heading = f64::from((m.yaw + 90.0) * 0.017_453_292_f32);
+        let rad = 0.017_453_292_f32;
+        let vx = f64::from(m.phantom_speed)
+            * f64::from(chunkwake_worldgen::carver::cos(heading))
+            * (dx / total).abs();
+        let vz = f64::from(m.phantom_speed)
+            * f64::from(chunkwake_worldgen::carver::sin(heading))
+            * (dz / total).abs();
+        let vy = f64::from(m.phantom_speed)
+            * f64::from(chunkwake_worldgen::carver::sin(f64::from(pitch * rad)))
+            * (dy / total).abs();
+        let vel = m.vel;
+        m.vel = [
+            vel[0] + (vx - vel[0]) * 0.2,
+            vel[1] + (vy - vel[1]) * 0.2,
+            vel[2] + (vz - vel[2]) * 0.2,
+        ];
+    }
+}
+
 /// `FlyingMoveControl.tick`: `noGravity`, поворот, скорость полёта,
 /// вертикальный ход `yya` по знаку `dy` и тангаж.
 fn fly_move_control(m: &mut Mob) {
@@ -2324,13 +2392,13 @@ fn fly_move_control(m: &mut Mob) {
 
 /// `MoveControl.tick`: поворот к точке, скорость и прыжок на ступень.
 pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
+    if m.species == super::Species::Phantom {
+        phantom_move_control(m);
+        return;
+    }
     if matches!(
         m.species,
-        super::Species::Bat
-            | super::Species::Phantom
-            | super::Species::Bee
-            | super::Species::Allay
-            | super::Species::Ghast
+        super::Species::Bat | super::Species::Bee | super::Species::Allay | super::Species::Ghast
     ) {
         fly_move_control(m);
         return;

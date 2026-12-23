@@ -177,6 +177,13 @@ pub const INVULNERABLE: u8 = 20;
 pub const DEATH_TICKS: u16 = 20;
 /// `EnderDragon.DEATH_TICKS`: смерть длится 200 тиков, дракон поднимается.
 pub const DRAGON_DEATH_TICKS: u16 = 200;
+/// `Phantom.AttackPhase`: кружение вокруг якоря и пикирование на цель.
+pub const PHANTOM_CIRCLE: u8 = 0;
+pub const PHANTOM_SWOOP: u8 = 1;
+/// `Phantom.DATA_SIZE` ограничен 0..=64.
+pub const PHANTOM_MAX_SIZE: i32 = 64;
+/// `Paper` `Behavior.playerInsomniaStartTicks` по умолчанию: час без сна.
+pub const PHANTOM_INSOMNIA_TICKS: i32 = 72_000;
 /// `PiglinAi`: `ADMIRING_ITEM` ставится с истечением 119 тиков, затем бартер.
 pub const PIGLIN_ADMIRE_TICKS: i32 = 119;
 /// `PiglinAi.wasHurtBy`: `ADMIRING_DISABLED` после удара — 400 тиков.
@@ -1643,6 +1650,8 @@ const BUILTIN: [SpeciesInfo; 88] = [
         speed: 0.7,
         follow_range: 16.0,
         attack_damage: 2.0,
+        // `Phantom.isSunBurnTick`: `shouldBurnInDay && super.isSunBurnTick()`.
+        burns_in_sun: true,
         ..base(
             "minecraft:phantom",
             "minecraft:entity.phantom",
@@ -3602,6 +3611,21 @@ pub struct Mob {
     pub shulker_peek_time: i32,
     /// `Shulker.teleportSomewhere` отложен до тика с миром.
     pub shulker_teleport: bool,
+    /// `Phantom.ID_SIZE` (`DATA_SIZE`): размер 0..64, рамка ×(1 + 0.15·size),
+    /// урон `6 + size`.
+    pub phantom_size: i32,
+    /// `Phantom.anchorPoint`: точка кружения (`None` — ещё не выбрана).
+    pub phantom_anchor: Option<[i32; 3]>,
+    /// `Phantom.moveTargetPoint`: цель `PhantomMoveControl`.
+    pub phantom_move_target: [f64; 3],
+    /// `Phantom.AttackPhase`: 0 — CIRCLE, 1 — SWOOP.
+    pub phantom_phase: u8,
+    /// `PhantomMoveControl.speed`.
+    pub phantom_speed: f32,
+    /// `Phantom.spawningEntity` (Paper): кто призвал фантома.
+    pub phantom_spawning_entity: Option<u128>,
+    /// `Phantom.shouldBurnInDay` (Paper): горит ли на солнце.
+    pub should_burn_in_day: bool,
     /// `Endermite.life`: тики жизни (2400 — исчезнуть).
     pub endermite_life: i32,
     /// `Hoglin`/`AbstractPiglin.timeInOverworld`: тики вне Ада до превращения.
@@ -4116,6 +4140,13 @@ impl Mob {
             shulker_attack_time: 20,
             shulker_peek_time: 0,
             shulker_teleport: false,
+            phantom_size: 0,
+            phantom_anchor: None,
+            phantom_move_target: [0.0; 3],
+            phantom_phase: PHANTOM_CIRCLE,
+            phantom_speed: 0.1,
+            phantom_spawning_entity: None,
+            should_burn_in_day: true,
             endermite_life: 0,
             hoglin_overworld_time: 0,
             immune_to_zombification: false,
@@ -4396,9 +4427,23 @@ impl Mob {
         base * self.effect_speed
     }
 
+    /// `Phantom.setPhantomSize`: `Mth.clamp(size, 0, 64)`; рамка и урон
+    /// пересчитываются из поля (`refreshDimensions`/`ATTACK_DAMAGE`).
+    pub fn set_phantom_size(&mut self, size: i32) {
+        self.phantom_size = size.clamp(0, PHANTOM_MAX_SIZE);
+    }
+
+    /// `Phantom.getDefaultDimensions`: `EntityDimensions.scale(1 + 0.15 × size)`.
+    fn phantom_scale(&self) -> f64 {
+        1.0 + 0.15 * f64::from(self.phantom_size)
+    }
+
     /// Высота глаз над ногами с учётом детёныша.
     pub fn eye_height(&self) -> f64 {
         let eye = self.species.eye_height();
+        if self.species == Species::Phantom {
+            return eye * self.phantom_scale();
+        }
         if self.species.is_cube() {
             return eye * f64::from(self.cube_size);
         }
@@ -4690,6 +4735,10 @@ impl Mob {
     /// Ширина и высота с учётом детёныша (`getScale` 0.5).
     pub fn size(&self) -> (f64, f64) {
         let (w, h) = self.species.size();
+        if self.species == Species::Phantom {
+            let k = self.phantom_scale();
+            return (w * k, h * k);
+        }
         if self.species.is_cube() {
             let k = f64::from(self.cube_size);
             return (w * k, h * k);
@@ -4759,6 +4808,9 @@ impl Mob {
     pub fn attack_damage(&self) -> f32 {
         let base = if self.species == Species::SulfurCube {
             return 0.0;
+        } else if self.species == Species::Phantom {
+            // `Phantom.updatePhantomSizeInfo`: `ATTACK_DAMAGE = 6 + size`.
+            6.0 + self.phantom_size as f32
         } else if self.species.is_cube() {
             self.cube_size as f32
         } else {
@@ -5563,11 +5615,25 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
         return sulfur::travel_filled(m, forward, w);
     }
     let water = in_water(m, w);
+    let lava = !water
+        && w.cell.is_some_and(|f| {
+            f([
+                m.pos[0].floor() as i32,
+                (m.pos[1] + 0.1).floor() as i32,
+                m.pos[2].floor() as i32,
+            ])
+            .kind
+                == path::PathType::Lava
+        });
     // `moveRelative(amount, (xxa, 0, zza))`: в воде 0.02; на земле
     // `getFrictionInfluencedSpeed` — скорость моба (`Mob.setSpeed` ставит и
     // `zza`, поэтому на земле ускорение — скорость в квадрате: корова с
     // `movement_speed` 0.2 разгоняется на 0.04 за тик); в воздухе 0.02.
-    let amount = if water && m.species.is_nautilus() {
+    // `Phantom.travel` → `travelFlying(input, 0.2f)`: в воздухе 0.2,
+    // в воде и лаве 0.02.
+    let amount = if m.species == Species::Phantom {
+        if water || lava { 0.02 } else { 0.2 }
+    } else if water && m.species.is_nautilus() {
         m.move_speed
     } else if water {
         0.02
@@ -5626,7 +5692,18 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     if climb && (blocked || (m.jump && !water)) {
         m.vel[1] = 0.2;
     }
-    if water && m.species.is_nautilus() {
+    if m.species == Species::Phantom {
+        // `LivingEntity.travelFlying`: гравитации нет, сопротивление 0.91
+        // в воздухе, 0.8 в воде и 0.5 в лаве.
+        let drag = if water {
+            0.8
+        } else if lava {
+            0.5
+        } else {
+            0.91
+        };
+        m.vel = m.vel.map(|v| v * drag);
+    } else if water && m.species.is_nautilus() {
         // `AbstractNautilus.travelInWater`: нейтральная плавучесть и сопротивление 0.9.
         m.vel = m.vel.map(|v| v * 0.9);
     } else if water {
@@ -7135,7 +7212,11 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         cube::move_control(m, s.rand);
     } else {
         path::move_control(m, w, water);
-        goals::look_tick(m);
+        // `PhantomLookControl.tick` — пустой, `PhantomMoveControl` сам
+        // поворачивает тело и голову.
+        if m.species != Species::Phantom {
+            goals::look_tick(m);
+        }
         if m.species == Species::Ghast {
             ghast_face_movement_direction(m, s);
         }
@@ -13175,10 +13256,10 @@ mod tests {
         assert!(m.pos[1] > 69.0, "аллей упал без цели: {:?}", m.pos);
     }
 
-    /// Фантом (`FlyingPathNavigation` + `FlyingMoveControl`) летит по воздуху:
-    /// путь строится в 3D, `noGravity` включается управлением, высота держится.
+    /// `PhantomMoveControl`: летит к `move_target` без гравитации
+    /// (`travelFlying`), разгоняется и не падает; флаг `NoGravity` не ставится.
     #[test]
-    fn phantom_flies_along_path() {
+    fn phantom_move_control_flies_to_target() {
         let shape = |p: [i32; 3]| if p[1] < 64 { FULL } else { &[][..] };
         let water = |_: [i32; 3]| false;
         let w = World {
@@ -13192,10 +13273,7 @@ mod tests {
         m.on_ground = false;
         m.goals = Selector::default();
         m.targets = Selector::default();
-        let walk = walker(&m, &w, 2, false);
-        let found = m.nav.path_to(&w, &walk, [6.0, 68.0, 0.5], 1, 16.0);
-        assert!(found.is_some(), "no flying path");
-        assert!(m.nav.move_to(&w, &walk, found, 1.0));
+        m.phantom_move_target = [12.5, 70.0, 0.5];
         let mut rnd = || 0.99;
         let mut s = Senses {
             nautilus_targets: &[],
@@ -13218,8 +13296,42 @@ mod tests {
             tick(&mut m, &w, &mut s);
             assert!((64.0..=72.0).contains(&m.pos[1]), "{:?}", m.pos);
         }
-        assert!(m.no_gravity, "flying control must clear gravity");
-        assert!(m.pos[0] > 2.0, "did not fly: {:?}", m.pos);
+        assert!(!m.no_gravity, "Phantom не выставляет NoGravity");
+        assert!(m.pos[0] > 10.0, "не долетел: {:?}", m.pos);
+        // `PhantomMoveControl.tick`: при `horizontalCollision` разворот на
+        // 180° и сброс `speed` к 0.1.
+        let mut hit = Mob::new(Species::Phantom, [0.5, 70.0, 0.5], 1);
+        hit.yaw = 10.0;
+        hit.horizontal_collision = true;
+        hit.phantom_speed = 1.8;
+        path::move_control(&mut hit, &w, false);
+        // Разворот на 180° (`10 + 180`), затем доворот к точке на 4°:
+        // `wrapDegrees(190 + 90) = -80` → `-76`, `yRot = -166`.
+        assert_eq!(hit.yaw, -166.0);
+        // Разница 4° ≥ 3° — скорость подтягивается к 0.2 на 0.025.
+        assert!((hit.phantom_speed - 0.125).abs() < 1e-6);
+    }
+
+    /// `Phantom.getDefaultDimensions`/`updatePhantomSizeInfo`: масштаб
+    /// `1 + 0.15·size`, урон `6 + size`, размер ограничен 0..=64.
+    #[test]
+    fn phantom_size_scales_dimensions_and_damage() {
+        let mut m = Mob::new(Species::Phantom, [0.5, 64.0, 0.5], 1);
+        assert_eq!(m.species.size(), (0.9, 0.5));
+        assert!((m.attack_damage() - 6.0).abs() < 1e-6);
+        m.set_phantom_size(2);
+        let k = 1.3;
+        assert!((m.size().0 - 0.9 * k).abs() < 1e-9);
+        assert!((m.size().1 - 0.5 * k).abs() < 1e-9);
+        assert!((m.eye_height() - 0.175 * k).abs() < 1e-9);
+        assert!((m.attack_damage() - 8.0).abs() < 1e-6);
+        m.set_phantom_size(-5);
+        assert_eq!(m.phantom_size, 0);
+        m.set_phantom_size(100);
+        assert_eq!(m.phantom_size, 64);
+        assert!((m.size().0 - 0.9 * (1.0 + 0.15 * 64.0)).abs() < 1e-9);
+        assert!((m.attack_damage() - 70.0).abs() < 1e-6);
+        assert!(Species::Phantom.burns_in_sun());
     }
 
     /// Утопленник ходит `AmphibiousPathNavigation`: вода дешевле суши,

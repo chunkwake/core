@@ -516,6 +516,8 @@ struct MobMeta {
     carried_block: Option<i32>,
     /// `Ghast.DATA_IS_CHARGING`.
     ghast_charging: bool,
+    /// `Phantom.DATA_SIZE` (`ID_SIZE`, индекс 16).
+    phantom_size: i32,
     /// `Shulker.DATA_ATTACH_FACE_ID`/`DATA_PEEK_ID`/`DATA_COLOR_ID`.
     shulker_attach: u8,
     shulker_peek: u8,
@@ -644,6 +646,7 @@ impl Default for MobMeta {
             tame_flags: 0,
             carried_block: None,
             ghast_charging: false,
+            phantom_size: 0,
             shulker_attach: 0,
             shulker_peek: 0,
             shulker_color: 16,
@@ -736,6 +739,7 @@ impl MobMeta {
             tame_flags: u8::from(m.sitting) | (u8::from(m.tamed) << 2),
             carried_block: m.carried_block,
             ghast_charging: m.ghast_charging,
+            phantom_size: m.phantom_size,
             shulker_attach: m.shulker_attach,
             shulker_peek: m.shulker_peek,
             shulker_color: m.shulker_color,
@@ -1021,6 +1025,10 @@ impl MobMeta {
             // `Ghast.DATA_IS_CHARGING`: 16 после полей `Mob`.
             Species::Ghast if old.is_none_or(|m| m.ghast_charging != self.ghast_charging) => {
                 out.push((16, Meta::Bool(self.ghast_charging)));
+            }
+            // `Phantom.ID_SIZE`: 16 после полей `Mob`, INT.
+            Species::Phantom if old.is_none_or(|m| m.phantom_size != self.phantom_size) => {
+                out.push((16, Meta::Int(self.phantom_size)));
             }
             // `Entity.DATA_POSE` (6) — позы Breeze, рык Warden и `LONG_JUMPING` козы.
             Species::Breeze | Species::Goat | Species::Warden
@@ -2213,6 +2221,12 @@ impl PlayPlan {
         if finalize && species == Species::Parrot {
             m.parrot_variant = mb::parrot_random_variant(rand::random());
         }
+        // `Phantom.finalizeSpawn`: якорь на 5 блоков выше позиции, размер 0.
+        if finalize && species == Species::Phantom {
+            let b = m.pos.map(|v| v.floor() as i32);
+            m.phantom_anchor = Some([b[0], b[1] + 5, b[2]]);
+            m.set_phantom_size(0);
+        }
         // `Cow`/`Pig`/`Chicken.finalizeSpawn`: вариант по тегам биома и
         // случайный звуковой вариант.
         if finalize && matches!(species, Species::Cow | Species::Pig | Species::Chicken) {
@@ -3244,6 +3258,40 @@ impl PlayPlan {
                     }
                 });
             }
+            // `Phantom.PhantomAttackPlayerTargetGoal`: только бессонные игроки
+            // (`time_since_rest >= playerInsomniaStartTicks`, по умолчанию 72000)
+            // и уже выбранная цель (пока она в `prey`). Наблюдатели отсеиваются.
+            let phantom_prey: Vec<mb::Prey> =
+                if mobs.values().any(|e| e.mob.species == Species::Phantom) {
+                    let stats = self.stats.lock().unwrap();
+                    let key = (
+                        "minecraft:custom".to_owned(),
+                        "minecraft:time_since_rest".to_owned(),
+                    );
+                    let mut targets: FastSet<u128> = FastSet::default();
+                    for e in mobs.values() {
+                        if e.mob.species == Species::Phantom
+                            && let Some(t) = e.mob.target
+                        {
+                            targets.insert(t);
+                        }
+                    }
+                    prey.iter()
+                        .filter(|p| player_modes.get(&p.uuid).is_none_or(|&m| m != 3))
+                        .filter(|p| {
+                            targets.contains(&p.uuid)
+                                || stats
+                                    .get(&Uuid::from_u128(p.uuid))
+                                    .and_then(|s| s.get(&key))
+                                    .copied()
+                                    .unwrap_or(0)
+                                    >= mb::PHANTOM_INSOMNIA_TICKS
+                        })
+                        .copied()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
             // `EatBlockGoal.IS_EDIBLE` (`#edible_for_sheep`), вода и среда — таблицей.
             let cells = self.mob_cells();
             // Транспорт для наездников (`Ravager` + разбойник).
@@ -3985,6 +4033,9 @@ impl PlayPlan {
                                     }),
                                     brightness: mb::brightness(raw),
                                     sky: sky == 15,
+                                    sea_level: self.login.spawn.sea_level,
+                                    air: species == Species::Phantom
+                                        && state.is_some_and(|s| self.state_name(s).ends_with(":air")),
                                     sweet_berry_age: state.and_then(|s| {
                                         (self.state_name(s) == "minecraft:sweet_berry_bush")
                                             .then(|| {
@@ -4427,6 +4478,8 @@ impl PlayPlan {
                                     &guardian_prey[..]
                                 } else if species == Species::Shulker {
                                     &shulker_prey[..]
+                                } else if species == Species::Phantom {
+                                    &phantom_prey[..]
                                 } else if monster
                                     || matches!(species, Species::PolarBear | Species::Armadillo)
                                 {
@@ -4446,6 +4499,7 @@ impl PlayPlan {
                                 } else if monster
                                     && species != Species::Hoglin
                                     && species != Species::Creeper
+                                    && species != Species::Phantom
                                     && !matches!(
                                         species,
                                         Species::Skeleton
@@ -5214,7 +5268,9 @@ impl PlayPlan {
                             let descent = (old_y - e.mob.pos[1]).max(0.0);
                             let landed_fall = if !was_grounded && e.mob.on_ground {
                                 let fall = e.fall + descent;
-                                if rand() < crate::soil::trample_chance(fall) {
+                                if species != Species::Phantom
+                                    && rand() < crate::soil::trample_chance(fall)
+                                {
                                     trampling.push(e.mob.pos);
                                 }
                                 e.fall = 0.0;
@@ -5250,11 +5306,16 @@ impl PlayPlan {
                                 e.fall = 0.0;
                             } else if let Some(fall) = landed_fall {
                                 mb::creeper_fall_swell(&mut e.mob, fall);
-                                let damage = mb::fall_damage_for(
-                                    species,
-                                    fall,
-                                    mb::safe_fall_distance(species.safe_fall(), jump_boost),
-                                );
+                                // `Phantom.checkFallDamage` — пустой.
+                                let damage = if species == Species::Phantom {
+                                    0.0
+                                } else {
+                                    mb::fall_damage_for(
+                                        species,
+                                        fall,
+                                        mb::safe_fall_distance(species.safe_fall(), jump_boost),
+                                    )
+                                };
                                 if damage > 0.0
                                     && let Some(died) =
                                         mb::hurt(&mut e.mob, damage, mb::Source::default(), 0.0)
@@ -5305,6 +5366,7 @@ impl PlayPlan {
                                 let wet = view.water
                                     || (weather.rain && sees_sky && self.raining_in_view(w, cell));
                                 if species.burns_in_sun()
+                                    && (species != Species::Phantom || e.mob.should_burn_in_day)
                                     && mb::sun_burn_tick(raw, darken, sees_sky, wet, rand())
                                 {
                                     // `Mob.burnUndead`: шлем в слоте головы
@@ -8183,6 +8245,9 @@ impl PlayPlan {
             if let Some(Tag::Byte(sheared)) = nbt.get("Sheared") {
                 m.sheared = *sheared != 0;
             }
+        }
+        if m.species == Species::Phantom {
+            phantom_merge_nbt(m, nbt);
         }
         if m.species == Species::Ravager {
             if let Some(v) = nbt
@@ -12420,6 +12485,55 @@ impl PlayPlan {
                 Out::BreezeJumpTrail => self.breeze_jump_trail(id),
                 // `Breeze.playWhirlSound`: звук вихря раз в 1..=80 тиков.
                 Out::BreezeWhirl => self.breeze_whirl(id),
+                // `Phantom.PhantomAttackStrategyGoal.tick`: звук пикирования.
+                Out::PhantomSwoop => {
+                    let data = self
+                        .sim()
+                        .mobs
+                        .lock()
+                        .unwrap()
+                        .get(&id)
+                        .map(|e| (e.mob.pos, e.mob.sound("swoop")));
+                    if let Some((pos, sound)) = data {
+                        self.play_sound(
+                            None,
+                            &sound,
+                            crate::sounds::HOSTILE,
+                            pos,
+                            10.0,
+                            0.95 + rand::random::<f32>() * 0.1,
+                        );
+                    }
+                }
+                // `Phantom.PhantomSweepAttackGoal.tick`: укус (`levelEvent 1039`).
+                Out::PhantomBite => {
+                    let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
+                    if let Some(pos) = pos {
+                        let at = [
+                            pos[0].floor() as i32,
+                            pos[1].floor() as i32,
+                            pos[2].floor() as i32,
+                        ];
+                        self.hub.send(
+                            None,
+                            play::level_event(self.ids.level_event, 1039, at, 0, false),
+                        );
+                    }
+                }
+                // `Phantom.PhantomSweepAttackGoal`: `Cat.hiss()` у кошки в
+                // 16 блоках от пикирующего фантома.
+                Out::CatHiss(cat_id) => {
+                    let data = self
+                        .sim()
+                        .mobs
+                        .lock()
+                        .unwrap()
+                        .get(&cat_id)
+                        .map(|e| (e.mob.pos, e.mob.sound("hiss")));
+                    if let Some((pos, sound)) = data {
+                        self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 0.6, 1.0);
+                    }
+                }
                 // `Armadillo`: звуки roll/land/unroll_*.
                 Out::ArmadilloSound(name) => {
                     let pos = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.mob.pos);
@@ -14252,6 +14366,30 @@ pub(super) fn mob_to_nbt_with_blocks(
             c.insert("Peek".into(), Tag::Byte(m.shulker_peek as i8));
             c.insert("Color".into(), Tag::Byte(m.shulker_color as i8));
         }
+        // `Phantom.addAdditionalSaveData`: `anchor_pos` (BlockPos.CODEC —
+        // IntArray), `size`, а также поля Paper `Paper.SpawningEntity`
+        // (UUID.CODEC) и `Paper.ShouldBurnInDay`.
+        Species::Phantom => {
+            if let Some(anchor) = m.phantom_anchor {
+                c.insert("anchor_pos".into(), Tag::IntArray(anchor.to_vec()));
+            }
+            c.insert("size".into(), Tag::Int(m.phantom_size));
+            if let Some(spawning) = m.phantom_spawning_entity {
+                c.insert(
+                    "Paper.SpawningEntity".into(),
+                    Tag::IntArray(
+                        (0..4)
+                            .rev()
+                            .map(|i| (spawning >> (32 * i)) as u32 as i32)
+                            .collect(),
+                    ),
+                );
+            }
+            c.insert(
+                "Paper.ShouldBurnInDay".into(),
+                Tag::Byte(i8::from(m.should_burn_in_day)),
+            );
+        }
         Species::Endermite => {
             c.insert("Lifetime".into(), Tag::Int(m.endermite_life));
         }
@@ -14592,6 +14730,23 @@ pub(super) fn mob_from_nbt_with_blocks(
         m.shulker_attach = byte("AttachFace").unwrap_or(0).clamp(0, 5) as u8;
         m.shulker_peek = byte("Peek").unwrap_or(0).clamp(0, 100) as u8;
         m.shulker_color = byte("Color").unwrap_or(16) as u8;
+    }
+    if species == Species::Phantom {
+        let anchor = match c.get("anchor_pos") {
+            Some(Tag::IntArray(a)) if a.len() == 3 => Some([a[0], a[1], a[2]]),
+            Some(Tag::Long(v)) => Some(block_pos_from_long(*v)),
+            _ => None,
+        };
+        m.phantom_anchor = anchor;
+        m.set_phantom_size(int("size").unwrap_or(0));
+        m.phantom_spawning_entity = match c.get("Paper.SpawningEntity") {
+            Some(Tag::IntArray(a)) if a.len() == 4 => Some(
+                a.iter()
+                    .fold(0u128, |acc, &v| acc << 32 | v as u32 as u128),
+            ),
+            _ => None,
+        };
+        m.should_burn_in_day = byte("Paper.ShouldBurnInDay").unwrap_or(1) != 0;
     }
     if species == Species::Endermite {
         m.endermite_life = int("Lifetime").unwrap_or(0).max(0);
@@ -15016,6 +15171,42 @@ pub(super) fn mob_from_nbt_with_blocks(
     }
     equipment_from_nbt(&mut m, c, items);
     (m.health > 0.0).then_some(m)
+}
+
+/// `Phantom.readAdditionalSaveData` для `/data merge entity`: отсутствующие
+/// ключи не сбрасывают поля.
+fn phantom_merge_nbt(m: &mut Mob, nbt: &Compound) {
+    if let Some(tag) = nbt.get("anchor_pos") {
+        m.phantom_anchor = match tag {
+            Tag::IntArray(a) if a.len() == 3 => Some([a[0], a[1], a[2]]),
+            Tag::Long(v) => Some(block_pos_from_long(*v)),
+            _ => None,
+        };
+    }
+    if let Some(size) = nbt.get("size").and_then(Tag::as_i64) {
+        m.set_phantom_size(size as i32);
+    }
+    if let Some(tag) = nbt.get("Paper.SpawningEntity") {
+        m.phantom_spawning_entity = match tag {
+            Tag::IntArray(a) if a.len() == 4 => Some(
+                a.iter()
+                    .fold(0u128, |acc, &v| acc << 32 | v as u32 as u128),
+            ),
+            _ => None,
+        };
+    }
+    if let Some(Tag::Byte(b)) = nbt.get("Paper.ShouldBurnInDay") {
+        m.should_burn_in_day = *b != 0;
+    }
+}
+
+/// `BlockPos.asLong` → координаты (старый формат `anchor_pos` фантома).
+fn block_pos_from_long(l: i64) -> [i32; 3] {
+    [
+        (l >> 38) as i32,
+        ((l << 26) >> 52) as i32,
+        ((l << 38) >> 38) as i32,
+    ]
 }
 
 fn mob_chunk(pos: [f64; 3]) -> (i32, i32) {
@@ -23108,5 +23299,80 @@ mod tests {
         assert_eq!((stopped.xxa, stopped.yya), (0.0, 0.0));
         assert_eq!((stopped.move_speed, stopped.zza), (0.0, 0.0));
         assert_eq!(stopped.vel, [0.0, -0.1, 0.0]);
+    }
+
+    /// `Phantom`: `ID_SIZE` в метаданных 16 (INT), NBT `anchor_pos`/`size`/
+    /// `Paper.SpawningEntity`/`Paper.ShouldBurnInDay`, значения по умолчанию
+    /// `readAdditionalSaveData` и слияние `/data merge` без сброса полей.
+    #[test]
+    fn phantom_size_metadata_nbt_and_merge() {
+        let mut m = Mob::new(Species::Phantom, [0.5, 64.0, 0.5], 5);
+        let old = MobMeta::of(&m);
+        m.set_phantom_size(2);
+        let fields = MobMeta::of(&m).fields(Species::Phantom, Some(old));
+        assert!(
+            fields.contains(&(16, play::Meta::Int(2))),
+            "нет ID_SIZE: {fields:?}"
+        );
+        assert!((m.size().0 - 0.9 * 1.3).abs() < 1e-9);
+        assert!((m.eye_height() - 0.175 * 1.3).abs() < 1e-9);
+        assert!((m.attack_damage() - 8.0).abs() < 1e-6);
+
+        m.phantom_anchor = Some([1, 70, -3]);
+        m.phantom_spawning_entity = Some(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
+        m.should_burn_in_day = false;
+        let empty = std::collections::HashMap::new();
+        let nbt = mob_to_nbt(&m, &empty, &[]);
+        assert_eq!(
+            nbt.get("anchor_pos"),
+            Some(&Tag::IntArray(vec![1, 70, -3]))
+        );
+        assert_eq!(nbt.get("size"), Some(&Tag::Int(2)));
+        assert_eq!(nbt.get("Paper.ShouldBurnInDay"), Some(&Tag::Byte(0)));
+        match nbt.get("Paper.SpawningEntity") {
+            Some(Tag::IntArray(a)) if a.len() == 4 => assert_eq!(
+                a.iter().fold(0u128, |acc, &v| acc << 32 | v as u32 as u128),
+                m.phantom_spawning_entity.unwrap()
+            ),
+            other => panic!("Paper.SpawningEntity: {other:?}"),
+        }
+        let back = mob_from_nbt(&nbt, &empty, &empty).unwrap();
+        assert_eq!(back.phantom_size, 2);
+        assert_eq!(back.phantom_anchor, Some([1, 70, -3]));
+        assert_eq!(back.phantom_spawning_entity, m.phantom_spawning_entity);
+        assert!(!back.should_burn_in_day);
+
+        // Значения по умолчанию `Phantom.readAdditionalSaveData`.
+        let mut minimal = Compound::new();
+        minimal.insert("id".into(), Tag::String("minecraft:phantom".into()));
+        minimal.insert(
+            "Pos".into(),
+            Tag::List(m.pos.iter().map(|v| Tag::Double(*v)).collect()),
+        );
+        let loaded = mob_from_nbt(&minimal, &empty, &empty).unwrap();
+        assert_eq!(loaded.phantom_size, 0);
+        assert_eq!(loaded.phantom_anchor, None);
+        assert_eq!(loaded.phantom_spawning_entity, None);
+        assert!(loaded.should_burn_in_day);
+        assert!((loaded.attack_damage() - 6.0).abs() < 1e-6);
+
+        // `/data merge entity`: отсутствующие ключи не сбрасывают поля.
+        let mut merge = Compound::new();
+        merge.insert("size".into(), Tag::Int(7));
+        phantom_merge_nbt(&mut m, &merge);
+        assert_eq!(m.phantom_size, 7);
+        assert_eq!(m.phantom_anchor, Some([1, 70, -3]));
+        assert!(!m.should_burn_in_day);
+        // Старый формат `anchor_pos` (long `BlockPos.asLong`) тоже читается.
+        let packed = ((1i64 & 0x3ff_ffff) << 38)
+            | ((70i64 & 0xfff) << 26)
+            | (-3i64 & 0x3ff_ffff);
+        let mut legacy = Compound::new();
+        legacy.insert("anchor_pos".into(), Tag::Long(packed));
+        legacy.insert("Paper.ShouldBurnInDay".into(), Tag::Byte(1));
+        phantom_merge_nbt(&mut m, &legacy);
+        assert_eq!(m.phantom_anchor, Some([1, 70, -3]));
+        assert!(m.should_burn_in_day);
+        assert!(m.phantom_spawning_entity.is_some());
     }
 }

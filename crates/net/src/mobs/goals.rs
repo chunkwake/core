@@ -89,6 +89,12 @@ pub enum Out {
     BreezeJumpTrail,
     /// `Breeze.playWhirlSound`: `entity.breeze.whirl` раз в 1..=80 тиков.
     BreezeWhirl,
+    /// `Phantom.PhantomAttackStrategyGoal.tick`: звук `entity.phantom.swoop`.
+    PhantomSwoop,
+    /// `Phantom.PhantomSweepAttackGoal.tick`: укус (`levelEvent 1039`).
+    PhantomBite,
+    /// `Phantom.PhantomSweepAttackGoal`: `Cat.hiss()` у кошки в 16 блоках.
+    CatHiss(i32),
     /// `Armadillo`: звук (`roll`, `land`, `unroll_start`, `unroll_finish`).
     ArmadilloSound(&'static str),
     /// `Armadillo.customServerAiStep`: сброс `armadillo_scute`.
@@ -268,6 +274,10 @@ pub struct CellInfo {
     pub sand_below: bool,
     /// Блок-хозяин заражённого варианта (`InfestedBlock.isCompatibleHostBlock`).
     pub silverfish_host: bool,
+    /// `Level.getSeaLevel()` (`Phantom.setAnchorAboveTarget`).
+    pub sea_level: i32,
+    /// Блок в клетке — воздух (`Level.isEmptyBlock`).
+    pub air: bool,
 }
 
 impl Default for CellInfo {
@@ -285,6 +295,8 @@ impl Default for CellInfo {
             water: false,
             sand_below: false,
             silverfish_host: false,
+            sea_level: 63,
+            air: false,
         }
     }
 }
@@ -643,6 +655,28 @@ pub enum Goal {
     },
     /// `SulfurCube.SulfurCubeSearchForItemsGoal`: идёт к предмету в 8 блоках.
     SulfurSearch { target: Option<i32> },
+    /// `Phantom.PhantomAttackStrategyGoal`: фазы CIRCLE/SWOOP, якорь и
+    /// обратный отсчёт до пикирования (в полных проходах селектора).
+    PhantomAttackStrategy { next_sweep: i32 },
+    /// `Phantom.PhantomSweepAttackGoal`: пикирование на цель, проверка кошек
+    /// в 16 блоках (`cat_search_tick` — `tickCount` следующей проверки).
+    PhantomSweepAttack {
+        cat_search_tick: u32,
+        scared: bool,
+    },
+    /// `Phantom.PhantomCircleAroundAnchorGoal`: кружение вокруг якоря.
+    PhantomCircleAroundAnchor {
+        angle: f32,
+        distance: f32,
+        height: f32,
+        clockwise: f32,
+    },
+    /// `Phantom.PhantomAttackPlayerTargetGoal`: поиск ближайшего по высоте
+    /// бессонного игрока в области `inflate(16, 64, 16)`.
+    PhantomTarget {
+        next_scan: i32,
+        found: Option<u128>,
+    },
 }
 
 /// Состояние `BreakDoorGoal`.
@@ -846,7 +880,10 @@ impl Goal {
             | Goal::NearestOfKind { .. }
             | Goal::HuntHoglin { .. }
             | Goal::DefendTrusted { .. }
-            | Goal::TraderDefend { .. } => TARGET,
+            | Goal::TraderDefend { .. }
+            | Goal::PhantomTarget { .. } => TARGET,
+            Goal::PhantomAttackStrategy { .. } => 0,
+            Goal::PhantomSweepAttack { .. } | Goal::PhantomCircleAroundAnchor { .. } => MOVE,
             Goal::Swell { .. }
             | Goal::FleeSun { .. }
             | Goal::AvoidPlayer { .. }
@@ -1602,6 +1639,83 @@ fn allay_target(m: &Mob, c: &Ctx) -> Option<[f64; 3]> {
         }
     }
     allay_liked_target(m, c)
+}
+
+/// `Level.isEmptyBlock`: в клетке воздух (или пустая форма без `info`).
+fn phantom_empty_block(c: &Ctx, p: [i32; 3]) -> bool {
+    if c.w.info.is_some() {
+        c.info(p).air
+    } else {
+        (c.w.shape)(p).is_empty()
+    }
+}
+
+/// `Level.getHeightmapPos(MOTION_BLOCKING, p)`: верхний блок/вода и позиция
+/// над ним. Без `info` (тесты без рельефа) возвращает исходную точку.
+fn phantom_heightmap_pos(c: &Ctx, p: [i32; 3]) -> [i32; 3] {
+    if let Some(info) = c.w.info {
+        let mut y = c.w.min_y + 383;
+        while y >= c.w.min_y {
+            let cell = info([p[0], y, p[2]]);
+            if !cell.sky || cell.water {
+                return [p[0], y + 1, p[2]];
+            }
+            y -= 1;
+        }
+    }
+    p
+}
+
+/// `Phantom.PhantomAttackStrategyGoal.setAnchorAboveTarget`.
+fn phantom_set_anchor_above_target(m: &mut Mob, c: &mut Ctx) {
+    if m.phantom_anchor.is_none() {
+        return;
+    }
+    let Some(p) = m.target.and_then(|t| target_prey(m, c, t)) else {
+        return;
+    };
+    let base = p.pos.map(|v| v.floor() as i32);
+    let sea = c.info(base).sea_level;
+    let mut y = base[1] + 20 + c.next_int(20);
+    if y < sea {
+        y = sea + 1;
+    }
+    m.phantom_anchor = Some([base[0], y, base[2]]);
+}
+
+/// `Phantom.PhantomCircleAroundAnchorGoal.selectNext`.
+fn phantom_circle_select_next(
+    m: &mut Mob,
+    angle: &mut f32,
+    distance: f32,
+    height: f32,
+    clockwise: f32,
+) {
+    if m.phantom_anchor.is_none() {
+        m.phantom_anchor = Some(m.pos.map(|v| v.floor() as i32));
+    }
+    // 15° = `Math.PI / 12`.
+    *angle += clockwise * 0.261_799_4;
+    if let Some(a) = m.phantom_anchor {
+        let cos = chunkwake_worldgen::carver::cos(f64::from(*angle));
+        let sin = chunkwake_worldgen::carver::sin(f64::from(*angle));
+        m.phantom_move_target = [
+            f64::from(a[0]) + f64::from(distance * cos),
+            f64::from(a[1]) + f64::from(-4.0 + height),
+            f64::from(a[2]) + f64::from(distance * sin),
+        ];
+    }
+}
+
+/// `Phantom.PhantomMoveTargetGoal.touchingTarget`: точка ближе 2 блоков.
+fn phantom_touching_target(m: &Mob) -> bool {
+    dist2(m.phantom_move_target, m.pos) < 4.0
+}
+
+/// `LivingEntity.wasHurtRecently`: `hurtTime > 0` (10 тиков после урона).
+fn was_hurt_recently(m: &Mob) -> bool {
+    m.last_damage_source
+        .is_some_and(|(stamp, _)| m.tick_count.wrapping_sub(stamp) <= 10)
 }
 
 fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
@@ -2719,6 +2833,56 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             }
             c.next_int(reduced(5)) == 0
         }
+        // `Phantom.PhantomAttackPlayerTargetGoal.canUse`: сначала ждёт
+        // `nextScanTick`, затем ищет игроков в рамке `inflate(16, 64, 16)`
+        // и дальше 64 блоков; сортировка по `getY()` по убыванию.
+        Goal::PhantomTarget { next_scan, found } => {
+            if *next_scan > 0 {
+                *next_scan -= 1;
+                return false;
+            }
+            *next_scan = reduced(60);
+            let (w, h) = m.size();
+            let max_dx = w / 2.0 + 16.0;
+            let min_y = m.pos[1] - 64.0;
+            let max_y = m.pos[1] + h + 64.0;
+            let mut list: Vec<Prey> = c
+                .s
+                .prey
+                .iter()
+                .filter(|p| p.kind == PreyKind::Player)
+                .filter(|p| {
+                    (p.pos[0] - m.pos[0]).abs() <= max_dx
+                        && (p.pos[2] - m.pos[2]).abs() <= max_dx
+                        && p.pos[1] >= min_y
+                        && p.pos[1] <= max_y
+                })
+                .filter(|p| dist2(p.pos, m.pos) <= 64.0 * 64.0)
+                .copied()
+                .collect();
+            // `Comparator.comparing(Entity::getY).reversed()`, сортировка
+            // устойчивая, как `List.sort` (TimSort).
+            list.sort_by(|a, b| b.pos[1].total_cmp(&a.pos[1]));
+            *found = list
+                .into_iter()
+                .find(|p| !mob_allied(c, p.uuid) && c.sees(m, p))
+                .map(|p| p.uuid);
+            found.is_some()
+        }
+        // `Phantom.PhantomAttackStrategyGoal.canUse`: цель можно атаковать
+        // (`TargetingConditions.DEFAULT`).
+        Goal::PhantomAttackStrategy { .. } => m
+            .target
+            .and_then(|t| target_prey(m, c, t))
+            .is_some_and(|p| !mob_allied(c, p.uuid) && c.sees(m, &p)),
+        // `Phantom.PhantomSweepAttackGoal.canUse`.
+        Goal::PhantomSweepAttack { .. } => {
+            m.target.is_some() && m.phantom_phase == super::PHANTOM_SWOOP
+        }
+        // `Phantom.PhantomCircleAroundAnchorGoal.canUse`.
+        Goal::PhantomCircleAroundAnchor { .. } => {
+            m.target.is_none() || m.phantom_phase == super::PHANTOM_CIRCLE
+        }
     }
 }
 
@@ -3023,6 +3187,54 @@ fn can_continue(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
         }
         Goal::RaidCelebration => {
             m.species.is_raider() && m.alive() && m.target.is_none() && m.raider_raid_lost
+        }
+        // `Phantom.PhantomAttackPlayerTargetGoal.canContinueToUse`: цель жива,
+        // видна и не союзник (`canAttack(DEFAULT)`); `stop` цель не сбрасывает.
+        Goal::PhantomTarget { found, .. } => {
+            let Some(t) = m.target.or(*found) else {
+                return false;
+            };
+            c.s.prey
+                .iter()
+                .find(|p| p.uuid == t)
+                .is_some_and(|p| !mob_allied(c, p.uuid) && c.sees(m, p))
+        }
+        // `Phantom.PhantomSweepAttackGoal.canContinueToUse`: цель жива и не
+        // в творческом/наблюдателе, фаза SWOOP; раз в 20 тиков ищет кошек в
+        // 16 блоках (`Cat.hiss()`), при кошке пикирование прекращается.
+        Goal::PhantomSweepAttack {
+            cat_search_tick,
+            scared,
+        } => {
+            if m.target.and_then(|t| c.prey(t)).is_none() {
+                return false;
+            }
+            if !(m.target.is_some() && m.phantom_phase == super::PHANTOM_SWOOP) {
+                return false;
+            }
+            if m.tick_count > *cat_search_tick {
+                *cat_search_tick = m.tick_count.wrapping_add(20);
+                let (w, h) = m.size();
+                let mut found = false;
+                for k in c.s.kin.iter().filter(|k| k.species == Species::Cat) {
+                    if (k.pos[0] - m.pos[0]).abs() <= w / 2.0 + 16.0
+                        && (k.pos[2] - m.pos[2]).abs() <= w / 2.0 + 16.0
+                        && k.pos[1] >= m.pos[1] - 16.0
+                        && k.pos[1] <= m.pos[1] + h + 16.0
+                    {
+                        found = true;
+                        m.out.push(Out::CatHiss(k.id));
+                    }
+                }
+                *scared = found;
+            }
+            !*scared
+        }
+        // `Phantom.PhantomAttackStrategyGoal` и
+        // `PhantomCircleAroundAnchorGoal` не переопределяют
+        // `canContinueToUse` — это снова `canUse`.
+        Goal::PhantomAttackStrategy { .. } | Goal::PhantomCircleAroundAnchor { .. } => {
+            can_use(g, m, c)
         }
         // `Goal.canContinueToUse` по умолчанию — снова `canUse`.
         Goal::Float
@@ -3427,6 +3639,25 @@ fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
         }
         Goal::RaidCelebration => m.raider_celebrating = true,
         Goal::Tempt { player, anchor, .. } => *anchor = *player,
+        Goal::PhantomTarget { found, .. } => m.target = *found,
+        Goal::PhantomAttackStrategy { next_sweep } => {
+            *next_sweep = reduced(10);
+            m.phantom_phase = super::PHANTOM_CIRCLE;
+            phantom_set_anchor_above_target(m, c);
+        }
+        Goal::PhantomSweepAttack { .. } => {}
+        Goal::PhantomCircleAroundAnchor {
+            angle,
+            distance,
+            height,
+            clockwise,
+        } => {
+            *distance = 5.0 + c.next_float() * 10.0;
+            *height = -4.0 + c.next_float() * 9.0;
+            *clockwise = if c.next_float() < 0.5 { 1.0 } else { -1.0 };
+            let (d, h, cw) = (*distance, *height, *clockwise);
+            phantom_circle_select_next(m, angle, d, h, cw);
+        }
     }
 }
 
@@ -3673,6 +3904,22 @@ fn stop(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
             m.cube.set_wanted_movement(0.0);
             m.cube.move_to = true;
         }
+        Goal::PhantomTarget { found, .. } => *found = None,
+        // `PhantomAttackStrategyGoal.stop`: якорь — на высотной карте над
+        // прежней колонкой плюс 10..29 блоков.
+        Goal::PhantomAttackStrategy { .. } => {
+            if let Some(anchor) = m.phantom_anchor {
+                let h = phantom_heightmap_pos(c, anchor);
+                m.phantom_anchor = Some([h[0], h[1] + 10 + c.next_int(20), h[2]]);
+            }
+        }
+        // `PhantomSweepAttackGoal.stop`: цель сбрасывается, фаза CIRCLE.
+        Goal::PhantomSweepAttack { .. } => {
+            m.target = None;
+            m.phantom_phase = super::PHANTOM_CIRCLE;
+        }
+        // `PhantomCircleAroundAnchorGoal` своего `stop` не имеет.
+        Goal::PhantomCircleAroundAnchor { .. } => {}
     }
 }
 
@@ -4343,6 +4590,81 @@ fn tick(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
                 m.head_yaw = m.yaw;
                 m.pitch += dd(m.pitch, pitch).clamp(-10.0, 10.0);
                 m.cube.set_direction(m.yaw, true);
+            }
+        }
+        Goal::PhantomTarget { .. } => {}
+        // `PhantomAttackStrategyGoal.tick`: через `nextSweepTick` полных
+        // проходов — пикирование (`SWOOP`), новый якорь над целью,
+        // задержка `(8..11) × 20` (reduced) и звук `entity.phantom.swoop`.
+        Goal::PhantomAttackStrategy { next_sweep } => {
+            if m.phantom_phase == super::PHANTOM_CIRCLE {
+                *next_sweep -= 1;
+                if *next_sweep <= 0 {
+                    m.phantom_phase = super::PHANTOM_SWOOP;
+                    phantom_set_anchor_above_target(m, c);
+                    *next_sweep = reduced((8 + c.next_int(4)) * 20);
+                    m.out.push(Out::PhantomSwoop);
+                }
+            }
+        }
+        // `PhantomSweepAttackGoal.tick`: цель — точка `getY(0.5)` цели;
+        // пересечение рамок с запасом 0.2 — укус и возврат в CIRCLE.
+        Goal::PhantomSweepAttack { .. } => {
+            if let Some(p) = m.target.and_then(|t| c.prey(t)) {
+                m.phantom_move_target = [p.pos[0], p.pos[1] + 0.9, p.pos[2]];
+                let (w, h) = m.size();
+                let half = w / 2.0 + 0.2 + super::PLAYER_SIZE.0 / 2.0;
+                let hit = (m.pos[0] - p.pos[0]).abs() < half
+                    && (m.pos[2] - p.pos[2]).abs() < half
+                    && m.pos[1] - 0.2 < p.pos[1] + super::PLAYER_SIZE.1
+                    && m.pos[1] + h + 0.2 > p.pos[1];
+                if hit {
+                    m.strike = Some(p.uuid);
+                    m.phantom_phase = super::PHANTOM_CIRCLE;
+                    m.out.push(Out::PhantomBite);
+                } else if m.horizontal_collision || was_hurt_recently(m) {
+                    m.phantom_phase = super::PHANTOM_CIRCLE;
+                }
+            }
+        }
+        // `PhantomCircleAroundAnchorGoal.tick`.
+        Goal::PhantomCircleAroundAnchor {
+            angle,
+            distance,
+            height,
+            clockwise,
+        } => {
+            if c.next_int(reduced(350)) == 0 {
+                *height = -4.0 + c.next_float() * 9.0;
+            }
+            if c.next_int(reduced(250)) == 0 {
+                *distance += 1.0;
+                if *distance > 15.0 {
+                    *distance = 5.0;
+                    *clockwise = -*clockwise;
+                }
+            }
+            if c.next_int(reduced(450)) == 0 {
+                *angle = c.next_float() * 2.0 * std::f32::consts::PI;
+                let (d, h, cw) = (*distance, *height, *clockwise);
+                phantom_circle_select_next(m, angle, d, h, cw);
+            }
+            if phantom_touching_target(m) {
+                let (d, h, cw) = (*distance, *height, *clockwise);
+                phantom_circle_select_next(m, angle, d, h, cw);
+            }
+            let block = m.pos.map(|v| v.floor() as i32);
+            let below = [block[0], block[1] - 1, block[2]];
+            if m.phantom_move_target[1] < m.pos[1] && !phantom_empty_block(c, below) {
+                *height = (*height).max(1.0);
+                let (d, h, cw) = (*distance, *height, *clockwise);
+                phantom_circle_select_next(m, angle, d, h, cw);
+            }
+            let above = [block[0], block[1] + 1, block[2]];
+            if m.phantom_move_target[1] > m.pos[1] && !phantom_empty_block(c, above) {
+                *height = (*height).min(-1.0);
+                let (d, h, cw) = (*distance, *height, *clockwise);
+                phantom_circle_select_next(m, angle, d, h, cw);
             }
         }
         Goal::Panic { .. }
@@ -6314,11 +6636,39 @@ pub fn for_species(species: Species) -> (Selector, Selector) {
                 Selector::default(),
             );
         }
-        Species::Phantom
-        | Species::Wither
-        | Species::EnderDragon
-        | Species::EndCrystal
-        | Species::Parrot => {
+        // `Phantom.registerGoals`: стратегия (1, флагов нет), пикирование (2,
+        // MOVE), кружение (3, MOVE); цель — только бессонные игроки (1, TARGET).
+        Species::Phantom => {
+            return (
+                Selector::new(vec![
+                    (1, Goal::PhantomAttackStrategy { next_sweep: 0 }),
+                    (
+                        2,
+                        Goal::PhantomSweepAttack {
+                            cat_search_tick: 0,
+                            scared: false,
+                        },
+                    ),
+                    (
+                        3,
+                        Goal::PhantomCircleAroundAnchor {
+                            angle: 0.0,
+                            distance: 0.0,
+                            height: 0.0,
+                            clockwise: 0.0,
+                        },
+                    ),
+                ]),
+                Selector::new(vec![(
+                    1,
+                    Goal::PhantomTarget {
+                        next_scan: reduced(20),
+                        found: None,
+                    },
+                )]),
+            );
+        }
+        Species::Wither | Species::EnderDragon | Species::EndCrystal | Species::Parrot => {
             return (
                 Selector::new(vec![stroll_at(5, 1.0), look(6, 8.0), around(8)]),
                 Selector::default(),
@@ -10417,5 +10767,381 @@ mod tests {
         };
         assert!(!can_use(&mut g, &mut m, &mut c));
         assert!(matches!(g, Goal::SilverfishMerge { pos: None, .. }));
+    }
+
+    /// `PhantomAttackPlayerTargetGoal`: сначала ждёт `nextScanTick`, затем
+    /// берёт самого высокого видимого игрока в области `inflate(16, 64, 16)`.
+    #[test]
+    fn phantom_target_scans_highest_player_on_cooldown() {
+        let shape = |p: [i32; 3]| {
+            if p[1] < 64 {
+                crate::mobs::FULL
+            } else {
+                &[][..]
+            }
+        };
+        let water = |_: [i32; 3]| false;
+        let info = |p: [i32; 3]| CellInfo {
+            sky: p[1] > 63,
+            air: p[1] > 63,
+            sea_level: 63,
+            ..CellInfo::default()
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: None,
+            info: Some(&info),
+            min_y: -64,
+        };
+        let player = |uuid, pos| Prey {
+            kind: PreyKind::Player,
+            uuid,
+            pos,
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        };
+        let prey = [
+            player(10, [10.5, 64.0, 0.5]),
+            player(11, [0.5, 66.0, 0.5]),
+            // Слишком высоко и далеко — вне `inflate(16, 64, 16)`/64 блоков.
+            player(12, [70.5, 70.0, 0.5]),
+        ];
+        let visible = |_: [f64; 3], _: [f64; 3]| true;
+        let mut rnd = || 0.5;
+        let mut s = Senses {
+            nautilus_targets: &[],
+            team: None,
+            players: &[],
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &visible,
+            difficulty: 2,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: false,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut m = Mob::new(Species::Phantom, [0.5, 70.0, 0.5], 1);
+        assert_eq!(m.targets.goals.len(), 1);
+        assert_eq!(m.targets.goals[0].priority, 1);
+        let mut g = Goal::PhantomTarget {
+            next_scan: 1,
+            found: None,
+        };
+        assert!(!can_use(&mut g, &mut m, &mut c));
+        assert!(matches!(g, Goal::PhantomTarget { next_scan: 0, .. }));
+        assert!(can_use(&mut g, &mut m, &mut c));
+        assert!(matches!(
+            g,
+            Goal::PhantomTarget {
+                found: Some(11),
+                next_scan: 30
+            }
+        ));
+        start(&mut g, &mut m, &mut c);
+        assert_eq!(m.target, Some(11));
+        assert!(can_continue(&mut g, &mut m, &mut c));
+        // `stop` не сбрасывает выбранную цель (как в ванили).
+        stop(&mut g, &mut m, &mut c);
+        assert_eq!(m.target, Some(11));
+
+        // Без линии видимости canContinueToUse ложна.
+        let hidden = |_: [f64; 3], _: [f64; 3]| false;
+        let mut s_hidden = Senses {
+            nautilus_targets: &[],
+            team: None,
+            players: &[],
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &hidden,
+            difficulty: 2,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: false,
+            jump_boost: None,
+        };
+        let mut c_hidden = Ctx {
+            w: &w,
+            s: &mut s_hidden,
+        };
+        assert!(!can_continue(&mut g, &mut m, &mut c_hidden));
+    }
+
+    /// Полный цикл фантома: цель → CIRCLE → SWOOP → укус → CIRCLE и
+    /// возврат якоря на высотную карту после потери цели.
+    #[test]
+    fn phantom_swoops_hits_and_updates_anchor() {
+        let shape = |p: [i32; 3]| {
+            if p[1] < 64 {
+                crate::mobs::FULL
+            } else {
+                &[][..]
+            }
+        };
+        let water = |_: [i32; 3]| false;
+        let info = |p: [i32; 3]| CellInfo {
+            sky: p[1] > 63,
+            air: p[1] > 63,
+            sea_level: 63,
+            ..CellInfo::default()
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: None,
+            info: Some(&info),
+            min_y: -64,
+        };
+        let player = Prey {
+            kind: PreyKind::Player,
+            uuid: 7,
+            pos: [0.5, 64.0, 0.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        };
+        let prey = [player];
+        let visible = |_: [f64; 3], _: [f64; 3]| true;
+        let mut rnd = || 0.9;
+        let mut s = Senses {
+            nautilus_targets: &[],
+            team: None,
+            players: &prey,
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &visible,
+            difficulty: 2,
+            entity_id: 1,
+            bright_outside: false,
+            mob_griefing: false,
+            jump_boost: None,
+        };
+        let mut m = Mob::new(Species::Phantom, [0.5, 82.0, 0.5], 1);
+        m.on_ground = false;
+        m.set_phantom_size(2);
+        let mut saw_swoop = false;
+        let mut hit = false;
+        let mut hit_pos = None;
+        for _ in 0..300 {
+            crate::mobs::tick(&mut m, &w, &mut s);
+            if m
+                .out
+                .iter()
+                .any(|o| matches!(o, Out::PhantomSwoop))
+            {
+                saw_swoop = true;
+            }
+            if m.strike == Some(7) {
+                hit = true;
+                hit_pos = Some(m.pos);
+                assert_eq!(m.phantom_phase, crate::mobs::PHANTOM_CIRCLE);
+                assert!(m.out.iter().any(|o| matches!(o, Out::PhantomBite)));
+                break;
+            }
+        }
+        assert!(saw_swoop, "фантом не перешёл в SWOOP");
+        assert!(hit, "фантом не укусил игрока");
+        let hit_pos = hit_pos.unwrap();
+        assert!(hit_pos[1] < 70.0, "фантом не спикировал: {hit_pos:?}");
+        // После укуса цель сбрасывается, якорь уходит на высотную карту.
+        for _ in 0..40 {
+            crate::mobs::tick(&mut m, &w, &mut s);
+        }
+        assert_eq!(m.target, None);
+        let anchor = m.phantom_anchor.expect("якорь");
+        assert!(
+            (74..=93).contains(&anchor[1]),
+            "якорь не на высотной карте: {anchor:?}"
+        );
+        assert!((m.attack_damage() - 8.0).abs() < 1e-6);
+    }
+
+    /// `PhantomSweepAttackGoal`: кошка в 16 блоках шипит и сбрасывает
+    /// пикирование (`stop` очищает цель и возвращает CIRCLE).
+    #[test]
+    fn phantom_sweep_is_scared_by_cat() {
+        let shape = |_: [i32; 3]| &[][..];
+        let water = |_: [i32; 3]| false;
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: None,
+            info: None,
+            min_y: -64,
+        };
+        let player = Prey {
+            kind: PreyKind::Player,
+            uuid: 7,
+            pos: [0.5, 64.0, 0.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        };
+        let prey = [player];
+        let cat = Kin {
+            id: 42,
+            species: Species::Cat,
+            pos: [8.5, 64.0, 0.5],
+            age: 0,
+            in_love: false,
+            panicking: false,
+            tamed: false,
+            leashed: false,
+            caravan_head: None,
+            caravan_tail: false,
+            armadillo_scared: false,
+            hunted_recently: false,
+        };
+        let kin = [cat];
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut rnd = || 0.5;
+        let mut s = Senses {
+            nautilus_targets: &[],
+            team: None,
+            players: &prey,
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &kin,
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 2,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: false,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut m = Mob::new(Species::Phantom, [0.5, 66.0, 0.5], 1);
+        m.target = Some(7);
+        m.phantom_phase = crate::mobs::PHANTOM_SWOOP;
+        m.tick_count = 10;
+        let mut g = Goal::PhantomSweepAttack {
+            cat_search_tick: 0,
+            scared: false,
+        };
+        assert!(!can_continue(&mut g, &mut m, &mut c));
+        assert!(m.out.iter().any(|o| matches!(o, Out::CatHiss(42))));
+        stop(&mut g, &mut m, &mut c);
+        assert_eq!(m.target, None);
+        assert_eq!(m.phantom_phase, crate::mobs::PHANTOM_CIRCLE);
+    }
+
+    /// `PhantomCircleAroundAnchorGoal`: старт задаёт радиус/высоту/направление
+    /// и точку на окружности, препятствия поднимают/опускают высоту.
+    #[test]
+    fn phantom_circle_around_anchor_and_block_avoidance() {
+        let shape = |_: [i32; 3]| &[][..];
+        let water = |_: [i32; 3]| false;
+        // Всё не воздух: под и над фантомом есть блоки.
+        let info = |_: [i32; 3]| CellInfo {
+            air: false,
+            sky: true,
+            sea_level: 63,
+            ..CellInfo::default()
+        };
+        let w = World {
+            shape: &shape,
+            water: &water,
+            cell: None,
+            info: Some(&info),
+            min_y: -64,
+        };
+        let mut rnd = || 0.5;
+        let sight = |_: [f64; 3], _: [f64; 3]| true;
+        let mut s = Senses {
+            nautilus_targets: &[],
+            team: None,
+            players: &[],
+            rand: &mut rnd,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 2,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: false,
+            jump_boost: None,
+        };
+        let mut c = Ctx { w: &w, s: &mut s };
+        let mut m = Mob::new(Species::Phantom, [0.5, 70.0, 0.5], 1);
+        let mut g = Goal::PhantomCircleAroundAnchor {
+            angle: 0.0,
+            distance: 0.0,
+            height: 0.0,
+            clockwise: 0.0,
+        };
+        assert!(can_use(&mut g, &mut m, &mut c));
+        start(&mut g, &mut m, &mut c);
+        assert_eq!(m.phantom_anchor, Some([0, 70, 0]));
+        let (distance, height) = match &g {
+            Goal::PhantomCircleAroundAnchor { distance, height, .. } => (*distance, *height),
+            _ => unreachable!(),
+        };
+        assert!((distance - 10.0).abs() < 1e-6);
+        assert!((height - 0.5).abs() < 1e-6);
+        let target = m.phantom_move_target;
+        assert!((target[1] - 66.5).abs() < 1e-5, "{target:?}");
+        let dx = target[0] - f64::from(m.phantom_anchor.unwrap()[0]);
+        let dz = target[2] - f64::from(m.phantom_anchor.unwrap()[2]);
+        assert!(((dx * dx + dz * dz).sqrt() - 10.0).abs() < 0.05);
+
+        // Без случайных срабатываний (`rnd = 0.99`): точка ниже фантома и
+        // под ним не воздух — высота поднимается до 1.0.
+        let mut rnd2 = || 0.99;
+        let mut s2 = Senses {
+            nautilus_targets: &[],
+            team: None,
+            players: &[],
+            rand: &mut rnd2,
+            prey: &[],
+            tempters: &[],
+            kin: &[],
+            items: &[],
+            trusted_hurts: &[],
+            sight: &sight,
+            difficulty: 2,
+            entity_id: 1,
+            bright_outside: true,
+            mob_griefing: false,
+            jump_boost: None,
+        };
+        let mut c2 = Ctx { w: &w, s: &mut s2 };
+        m.phantom_move_target = [0.5, 66.0, 0.5];
+        tick(&mut g, &mut m, &mut c2);
+        let height = match &g {
+            Goal::PhantomCircleAroundAnchor { height, .. } => *height,
+            _ => unreachable!(),
+        };
+        assert!((height - 1.0).abs() < 1e-6, "height={height}");
+        assert!((m.phantom_move_target[1] - 67.0).abs() < 1e-5);
+        // Точка выше фантома и над ним не воздух — высота опускается к -1.
+        m.phantom_move_target = [0.5, 72.0, 0.5];
+        tick(&mut g, &mut m, &mut c2);
+        let height = match &g {
+            Goal::PhantomCircleAroundAnchor { height, .. } => *height,
+            _ => unreachable!(),
+        };
+        assert!((height + 1.0).abs() < 1e-6, "height={height}");
+        assert!((m.phantom_move_target[1] - 65.0).abs() < 1e-5);
     }
 }
