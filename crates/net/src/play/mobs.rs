@@ -7357,11 +7357,7 @@ impl PlayPlan {
             if let Some(starter) = m.conversion_starter
                 && let Some(v) = self.sim().villagers.lock().unwrap().get_mut(&villager)
             {
-                v.add_gossip(
-                    starter,
-                    crate::play::villagers::GossipType::MajorPositive,
-                    25,
-                );
+                v.cured_by(starter);
             }
             self.play_sound(
                 None,

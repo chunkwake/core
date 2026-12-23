@@ -257,6 +257,45 @@ class NewEventsTest {
     }
 
     @Test
+    void villagerReplenishTradeEvent() {
+        Bridge.server = server;
+        UUID villagerUuid = UUID.fromString("12345678-1234-4234-8234-123456789abc");
+        boolean[] seen = new boolean[1];
+        on(org.bukkit.event.entity.VillagerReplenishTradeEvent.class,
+                org.bukkit.event.entity.VillagerReplenishTradeEvent.getHandlerList(), e -> {
+                    assertInstanceOf(org.bukkit.entity.Villager.class, e.getEntity());
+                    assertEquals(org.bukkit.entity.EntityType.VILLAGER, e.getEntity().getType());
+                    assertEquals(villagerUuid, e.getEntity().getUniqueId());
+                    assertEquals(42, e.getEntity().getEntityId());
+                    assertEquals(10, e.getEntity().getLocation().getBlockX());
+                    var recipe = e.getRecipe();
+                    assertEquals(Material.BREAD, recipe.getResult().getType());
+                    assertEquals(1, recipe.getResult().getAmount());
+                    assertEquals(2, recipe.getUses());
+                    assertEquals(12, recipe.getMaxUses());
+                    assertTrue(recipe.hasExperienceReward());
+                    assertEquals(5, recipe.getVillagerExperience());
+                    assertEquals(0.05f, recipe.getPriceMultiplier(), 1e-6f);
+                    assertEquals(3, recipe.getDemand());
+                    assertEquals(-4, recipe.getSpecialPrice());
+                    assertTrue(recipe.shouldIgnoreDiscounts());
+                    assertEquals(2, recipe.getIngredients().size());
+                    assertEquals(Material.WHEAT, recipe.getIngredients().get(0).getType());
+                    assertEquals(20, recipe.getIngredients().get(0).getAmount());
+                    assertEquals(Material.EMERALD, recipe.getIngredients().get(1).getType());
+                    assertEquals(1, recipe.getIngredients().get(1).getAmount());
+                    seen[0] = true;
+                    e.setCancelled(true);
+                });
+        String arg = "minecraft:overworld\n42 " + villagerUuid
+                + " minecraft:villager 10.5 64.0 -3.25 90.0\n"
+                + "2 12 5 0.05 3 -4 1 1\n"
+                + "minecraft:wheat 20\nminecraft:emerald 1\nminecraft:bread 1";
+        assertEquals("c", server.event(Bridge.EVENT_VILLAGER_REPLENISH, new UUID(0, 0), arg));
+        assertTrue(seen[0]);
+    }
+
+    @Test
     void worldEvents() {
         on(org.bukkit.event.weather.WeatherChangeEvent.class,
                 org.bukkit.event.weather.WeatherChangeEvent.getHandlerList(), e -> {

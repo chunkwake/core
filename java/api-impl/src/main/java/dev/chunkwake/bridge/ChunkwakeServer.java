@@ -979,6 +979,9 @@ final class ChunkwakeServer {
             }
             return out.toString();
         }
+        if (kind == Bridge.EVENT_VILLAGER_REPLENISH) {
+            return Events.villagerReplenish(api.getPluginManager(), this, arg);
+        }
         if (kind == Bridge.EVENT_LEAVES_DECAY) {
             String[] f = arg.trim().split(" ");
             var e = new org.bukkit.event.block.LeavesDecayEvent(

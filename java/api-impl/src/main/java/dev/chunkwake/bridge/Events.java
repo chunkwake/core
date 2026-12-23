@@ -46,6 +46,75 @@ import org.bukkit.plugin.PluginManager;
 final class Events {
     private Events() {}
 
+    /**
+     * `VillagerReplenishTradeEvent` из Rust: аргумент и ответ — см.
+     * {@code live::Event::VillagerReplenish}. Возвращает {@code c} при отмене.
+     */
+    static String villagerReplenish(PluginManager plugins, ChunkwakeServer server, String arg) {
+        String[] lines = arg.split("\n", -1);
+        if (lines.length < 6) {
+            return "";
+        }
+        String dim = lines[0].trim();
+        String[] ent = lines[1].trim().split(" ");
+        if (ent.length < 7) {
+            return "";
+        }
+        int entityId = Integer.parseInt(ent[0]);
+        UUID uuid = UUID.fromString(ent[1]);
+        String kind = ent[2];
+        double x = Double.parseDouble(ent[3]);
+        double y = Double.parseDouble(ent[4]);
+        double z = Double.parseDouble(ent[5]);
+        float yaw = Float.parseFloat(ent[6]);
+        String[] meta = lines[2].trim().split(" ");
+        if (meta.length < 8) {
+            return "";
+        }
+        int uses = Integer.parseInt(meta[0]);
+        int maxUses = Integer.parseInt(meta[1]);
+        int xp = Integer.parseInt(meta[2]);
+        float priceMultiplier = Float.parseFloat(meta[3]);
+        int demand = Integer.parseInt(meta[4]);
+        int specialPrice = Integer.parseInt(meta[5]);
+        boolean rewardExp = meta[6].equals("1");
+        boolean ignoreDiscounts = meta[7].equals("1");
+        ItemStack result = StackImpl.parse(lines[5]);
+        org.bukkit.inventory.MerchantRecipe recipe = new org.bukkit.inventory.MerchantRecipe(
+                result, uses, maxUses, rewardExp, xp, priceMultiplier, demand, specialPrice, ignoreDiscounts);
+        recipe.addIngredient(StackImpl.parse(lines[3]));
+        if (!"-".equals(lines[4].trim())) {
+            recipe.addIngredient(StackImpl.parse(lines[4]));
+        }
+        WorldImpl world = server.world(dim);
+        boolean wandering = kind.equals("minecraft:wandering_trader") || kind.equals("wandering_trader");
+        Location location = new Location(world.api, x, y, z, yaw, 0.0f);
+        var villager = (org.bukkit.entity.AbstractVillager) Stub.of(
+                org.bukkit.entity.Villager.class,
+                new VillagerView(uuid, entityId, location, world.api, wandering));
+        var event = new org.bukkit.event.entity.VillagerReplenishTradeEvent(villager, recipe);
+        plugins.callEvent(event);
+        return event.isCancelled() ? "c" : "";
+    }
+
+    /** Минимальный Bukkit-житель для {@link VillagerReplenishTradeEvent}. */
+    record VillagerView(UUID uuid, int entityId, Location location, World world, boolean wandering) {
+        public UUID getUniqueId() { return uuid; }
+        public int getEntityId() { return entityId; }
+        public Location getLocation() { return location.clone(); }
+        public World getWorld() { return world; }
+        public org.bukkit.entity.EntityType getType() {
+            return wandering ? org.bukkit.entity.EntityType.WANDERING_TRADER
+                    : org.bukkit.entity.EntityType.VILLAGER;
+        }
+        public String getName() {
+            return wandering ? "Wandering Trader" : "Villager";
+        }
+        public String getCustomName() { return null; }
+        public boolean isValid() { return true; }
+        public boolean isDead() { return false; }
+    }
+
     static String fire(PluginManager plugins, PlayerImpl p, int kind, String arg) {
         return switch (kind) {
             case Bridge.EVENT_DAMAGE -> damage(plugins, p, arg);

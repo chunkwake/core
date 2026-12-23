@@ -891,6 +891,90 @@ fn restock_demand(demand: i32, uses: i32, max_uses: i32) -> i32 {
     (demand + uses - (max_uses - uses)).max(0)
 }
 
+/// Аргумент `VillagerReplenishTradeEvent` (см. `live::Event::VillagerReplenish`).
+fn replenish_event_arg<'a>(
+    dim: &str,
+    id: i32,
+    uuid: Uuid,
+    kind: &str,
+    pos: [f64; 3],
+    yaw: f32,
+    o: &Offer,
+    item_name: impl Fn(i32) -> &'a str,
+) -> String {
+    let buy_a = format!("{} {}", item_name(o.buy.0), o.buy.1);
+    let buy_b = o.buy_b.map_or_else(
+        || "-".to_owned(),
+        |(item, count)| format!("{} {count}", item_name(item)),
+    );
+    let sell = crate::stack_nbt::to_line(o.sell, item_name(o.sell.item));
+    format!(
+        "{dim}\n{id} {uuid} {kind} {:.6} {:.6} {:.6} {:.4}\n\
+         {} {} {} {} {} {} {} {}\n{buy_a}\n{buy_b}\n{sell}",
+        pos[0],
+        pos[1],
+        pos[2],
+        yaw,
+        o.uses,
+        o.max_uses,
+        o.xp,
+        o.price_mul,
+        o.demand,
+        o.special_price,
+        u8::from(o.reward_exp),
+        u8::from(o.ignore_discounts),
+    )
+}
+
+/// `Villager.shouldRestock` + `catchUpDemand` + `restock`: порядок как в
+/// `Villager.class` 26.3, с отменой сброса `uses` событием на каждую сделку.
+fn restock_trades(
+    v: &mut Villager,
+    now: i64,
+    cancelled: &mut dyn FnMut(&Villager, &Offer) -> bool,
+    update_prices: &mut dyn FnMut(&mut Villager),
+) {
+    let day = now.div_euclid(24_000);
+    let reset = restock_reset(now, v.last_restock, v.last_restock_check_day, day);
+    v.last_restock_check_day = day;
+    if reset {
+        let passes = catch_up_passes(v.restocks_today);
+        if passes > 0 {
+            // `catchUpDemand`: сначала событие и сброс `uses`, затем
+            // `updateDemand` `passes` раз (уже с новыми `uses`).
+            for idx in 0..v.offers.len() {
+                if !cancelled(v, &v.offers[idx]) {
+                    v.offers[idx].uses = 0;
+                }
+            }
+            for _ in 0..passes {
+                for o in &mut v.offers {
+                    o.demand = restock_demand(o.demand, o.uses, o.max_uses);
+                }
+            }
+            update_prices(v);
+        }
+        v.last_restock = now;
+        v.restocks_today = 0;
+    }
+    // `allowedToRestock && needsToRestock`.
+    let allowed = v.restocks_today == 0 || (v.restocks_today < 2 && now > v.last_restock + 2_400);
+    if allowed && v.offers.iter().any(|o| o.uses > 0) {
+        // `restock`: `updateDemand` до сброса `uses`, затем событие на сделку.
+        for o in &mut v.offers {
+            o.demand = restock_demand(o.demand, o.uses, o.max_uses);
+        }
+        for idx in 0..v.offers.len() {
+            if !cancelled(v, &v.offers[idx]) {
+                v.offers[idx].uses = 0;
+            }
+        }
+        update_prices(v);
+        v.last_restock = now;
+        v.restocks_today += 1;
+    }
+}
+
 /// `UseBonemeal.start/stop`: держит костную муку в руке, пока идёт сессия
 /// (`timeWorkedSoFar < 80`, т.е. пока `canStillUse` истинно).
 fn bonemeal_should_hold(work_goal: WorkGoal, activity: Activity, session_active: bool) -> bool {
@@ -1739,45 +1823,32 @@ impl PlayPlan {
     }
 
     /// `Villager.shouldRestock` + `restock` (на старте `WorkAtPoi`).
-    fn try_restock(&self, v: &mut Villager, now: i64) {
-        // `shouldRestock`: сброс по 12000 тикам или при смене дня.
-        let day = now.div_euclid(24_000);
-        let reset = restock_reset(now, v.last_restock, v.last_restock_check_day, day);
-        v.last_restock_check_day = day;
-        if reset {
-            // `resetNumberOfRestocks` -> `catchUpDemand`: сброс `uses` и
-            // `passes` обновлений спроса (перед обнулением счётчика).
-            let passes = catch_up_passes(v.restocks_today);
-            if passes > 0 {
-                for o in &mut v.offers {
-                    o.uses = 0;
-                }
-                for _ in 0..passes {
-                    for o in &mut v.offers {
-                        o.demand = restock_demand(o.demand, o.uses, o.max_uses);
-                    }
-                }
-                if let Some(player) = v.trading_player {
-                    let amplifier = self.hero_amplifier(player);
-                    let reputation = v.reputation(player.as_u128());
-                    v.update_special_prices(amplifier, reputation);
-                }
+    fn try_restock(&self, id: i32, v: &mut Villager, now: i64) {
+        let mut cancelled = |v: &Villager, o: &Offer| {
+            let Some(reply) = self.sync_event(Event::VillagerReplenish, || {
+                replenish_event_arg(
+                    self.active_dim().key(),
+                    id,
+                    v.uuid,
+                    v.trader.entity_name(),
+                    v.pos,
+                    v.yaw,
+                    o,
+                    |item| self.item_name(item),
+                )
+            }) else {
+                return false;
+            };
+            reply.trim() == "c"
+        };
+        let mut update_prices = |v: &mut Villager| {
+            if let Some(player) = v.trading_player {
+                let amplifier = self.hero_amplifier(player);
+                let reputation = v.reputation(player.as_u128());
+                v.update_special_prices(amplifier, reputation);
             }
-            v.last_restock = now;
-            v.restocks_today = 0;
-        }
-        // `allowedToRestock && needsToRestock`.
-        let allowed =
-            v.restocks_today == 0 || (v.restocks_today < 2 && now > v.last_restock + 2_400);
-        if allowed && v.offers.iter().any(|o| o.uses > 0) {
-            // `restock`: `updateDemand` (uses ещё не сброшены), затем сброс.
-            for o in &mut v.offers {
-                o.demand = restock_demand(o.demand, o.uses, o.max_uses);
-                o.uses = 0;
-            }
-            v.last_restock = now;
-            v.restocks_today += 1;
-        }
+        };
+        restock_trades(v, now, &mut cancelled, &mut update_prices);
     }
 
     /// `LivingEntity.tickEffects` для жителя: из торговли приходит только
@@ -2176,6 +2247,13 @@ impl Villager {
         } else {
             entry[idx] = value;
         }
+    }
+
+    /// `Villager.onReputationEventFrom(ZOMBIE_VILLAGER_CURED)`: два слуха
+    /// излечившему игроку.
+    pub(super) fn cured_by(&mut self, player: u128) {
+        self.add_gossip(player, GossipType::MajorPositive, 20);
+        self.add_gossip(player, GossipType::MinorPositive, 25);
     }
 
     /// `Villager.getPlayerReputation`: взвешенная сумма слухов.
@@ -3926,7 +4004,7 @@ impl PlayPlan {
                                     );
                                 }
                                 self.use_workstation(v);
-                                self.try_restock(v, now);
+                                self.try_restock(id, v, now);
                             } else {
                                 // Старт не состоялся — RunOne перевыбирает.
                                 v.goal_timer = 0;
@@ -3946,6 +4024,9 @@ impl PlayPlan {
                 }
                 WorkGoal::StrollAroundPoi => {
                     // `StrollAroundPoi(JOB_SITE, 0.4, 4)`: пауза 180.
+                    // `OneShot`-триггер не удерживает ветку: если прогулка
+                    // не началась (пауза/рядом нет места), `RunOne` вправе
+                    // выбрать другую цель, иначе житель застревает в ней.
                     let site = v.job_site.unwrap_or([
                         v.pos[0].floor() as i32,
                         v.pos[1].floor() as i32,
@@ -3953,9 +4034,8 @@ impl PlayPlan {
                     ]);
                     let center = Self::poi_center(site);
                     let dist = crate::mobs::dist2(v.pos, center);
-                    if dist >= 16.0 {
-                        v.goal_timer = 0;
-                    } else if v.move_target.is_none()
+                    if dist < 16.0
+                        && v.move_target.is_none()
                         && poi_stroll_ready(dist, 16.0, v.stroll_cooldown, now)
                     {
                         // `WalkTarget(pos, 0.4, close 1)`.
@@ -3964,16 +4044,13 @@ impl PlayPlan {
                             v.move_speed = 0.4;
                         }
                         v.stroll_cooldown = now + 180;
-                        v.goal_timer = 0;
                     }
+                    v.goal_timer = 0;
                 }
                 WorkGoal::StrollToPoiList => {
                     // `StrollToPoiList(SECONDARY_JOB_SITE, ...)`: у
-                    // не-фермеров память пуста → поведение fails.
-                    if v.profession != "minecraft:farmer" {
-                        v.goal_timer = 0;
-                        return Some((v.pos, v.yaw));
-                    }
+                    // не-фермеров память пуста → поведение fails. Пустой
+                    // список грядок тоже не должен запирать `RunOne`.
                     let site = v.job_site.unwrap_or([
                         v.pos[0].floor() as i32,
                         v.pos[1].floor() as i32,
@@ -3981,23 +4058,24 @@ impl PlayPlan {
                     ]);
                     let center = Self::poi_center(site);
                     let dist = crate::mobs::dist2(v.pos, center);
-                    if dist >= 36.0 {
-                        v.goal_timer = 0;
-                    } else if v.move_target.is_none()
+                    if v.profession == "minecraft:farmer"
+                        && dist < 36.0
+                        && v.move_target.is_none()
                         && poi_stroll_ready(dist, 36.0, v.stroll_cooldown, now)
                     {
                         let candidate = self.secondary_job_sites(v.pos);
-                        if !candidate.is_empty() {
-                            let f = candidate[rand::random::<usize>() % candidate.len()];
+                        if let Some(f) = (!candidate.is_empty())
+                            .then(|| candidate[rand::random::<usize>() % candidate.len()])
+                        {
                             // `StrollToPoiList(..., speed, 1, 6, ...)`.
                             if let Some(target) = self.stand_near(f, v.pos) {
                                 v.move_target = Some(target);
                                 v.move_speed = 0.5;
                             }
                             v.stroll_cooldown = now + 100;
-                            v.goal_timer = 0;
                         }
                     }
+                    v.goal_timer = 0;
                 }
                 WorkGoal::StrollToPoi => {
                     // `StrollToPoi(JOB_SITE, 0.4, 1, 10)`: пауза 80.
@@ -4008,9 +4086,8 @@ impl PlayPlan {
                     ]);
                     let center = Self::poi_center(site);
                     let dist = crate::mobs::dist2(v.pos, center);
-                    if dist >= 100.0 {
-                        v.goal_timer = 0;
-                    } else if v.move_target.is_none()
+                    if dist < 100.0
+                        && v.move_target.is_none()
                         && poi_stroll_ready(dist, 100.0, v.stroll_cooldown, now)
                     {
                         // `StrollToPoi(JOB_SITE, 0.4, 1, 10)`.
@@ -4019,8 +4096,8 @@ impl PlayPlan {
                             v.move_speed = 0.4;
                         }
                         v.stroll_cooldown = now + 80;
-                        v.goal_timer = 0;
                     }
+                    v.goal_timer = 0;
                 }
             }
         }
@@ -4075,9 +4152,8 @@ impl PlayPlan {
                     };
                     let center = Self::poi_center(bell);
                     let dist = crate::mobs::dist2(v.pos, center);
-                    if dist >= 1600.0 {
-                        v.goal_timer = 0;
-                    } else if v.move_target.is_none()
+                    if dist < 1600.0
+                        && v.move_target.is_none()
                         && poi_stroll_ready(dist, 1600.0, v.stroll_cooldown, now)
                     {
                         // `WalkTarget(pos, 0.4, close 1)`.
@@ -4086,8 +4162,8 @@ impl PlayPlan {
                             v.move_speed = 0.4;
                         }
                         v.stroll_cooldown = now + 180;
-                        v.goal_timer = 0;
                     }
+                    v.goal_timer = 0;
                 }
             }
         }
@@ -9752,6 +9828,91 @@ mod tests {
         v.maybe_decay_gossip(48_002);
         assert_eq!(v.gossips[&target][GossipType::Trading.id()], 21);
         assert_eq!(v.gossips[&target][GossipType::MinorNegative.id()], 0);
+        // `ZOMBIE_VILLAGER_CURED`: major_positive +20 и minor_positive +25.
+        let curer = Uuid::from_u128(8);
+        v.cured_by(curer.as_u128());
+        assert_eq!(
+            v.gossips[&curer.as_u128()][GossipType::MajorPositive.id()],
+            20
+        );
+        assert_eq!(
+            v.gossips[&curer.as_u128()][GossipType::MinorPositive.id()],
+            25
+        );
+        assert_eq!(v.reputation(curer.as_u128()), 5 * 20 + 25);
+
+        // `restock`/`catchUpDemand` с отменённым `VillagerReplenishTradeEvent`:
+        // спрос считается до сброса uses, событие решает судьбу uses.
+        v.offers[0].uses = 5;
+        v.offers[0].max_uses = 12;
+        v.offers[0].demand = 10;
+        v.last_restock = 0;
+        v.last_restock_check_day = 10;
+        v.restocks_today = 0;
+        let mut calls = 0;
+        restock_trades(
+            &mut v,
+            11 * 24_000,
+            &mut |_, _| {
+                calls += 1;
+                true
+            },
+            &mut |_| {},
+        );
+        assert_eq!(calls, 2, "catchUpDemand + restock");
+        assert_eq!(v.offers[0].uses, 5, "отменённое событие не сбрасывает uses");
+        assert_eq!(v.offers[0].demand, 4);
+        assert_eq!(v.restocks_today, 1);
+        assert_eq!(v.last_restock, 11 * 24_000);
+        // Разрешённое событие сбрасывает uses и не запускает второй restock.
+        v.offers[0].uses = 5;
+        v.offers[0].max_uses = 12;
+        v.offers[0].demand = 0;
+        v.last_restock = 0;
+        v.restocks_today = 0;
+        restock_trades(&mut v, 11 * 24_000, &mut |_, _| false, &mut |_| {});
+        assert_eq!(v.offers[0].uses, 0);
+        assert_eq!(v.restocks_today, 0);
+    }
+
+    #[test]
+    fn replenish_event_payload_has_offer_and_entity() {
+        let o = Offer {
+            buy: (1, 20),
+            buy_b: Some((2, 1)),
+            sell: Stack::new(3, 1),
+            uses: 2,
+            max_uses: 12,
+            xp: 5,
+            price_mul: 0.05,
+            demand: 3,
+            special_price: -4,
+            max_stack: 64,
+            reward_exp: true,
+            ignore_discounts: true,
+        };
+        let arg = replenish_event_arg(
+            "minecraft:overworld",
+            42,
+            Uuid::from_u128(7),
+            "minecraft:villager",
+            [10.5, 64.0, -3.25],
+            90.0,
+            &o,
+            |id| match id {
+                1 => "minecraft:wheat",
+                2 => "minecraft:emerald",
+                3 => "minecraft:bread",
+                _ => "?",
+            },
+        );
+        assert_eq!(
+            arg,
+            "minecraft:overworld\n42 00000000-0000-0000-0000-000000000007 minecraft:villager \
+             10.500000 64.000000 -3.250000 90.0000\n\
+             2 12 5 0.05 3 -4 1 1\n\
+             minecraft:wheat 20\nminecraft:emerald 1\nminecraft:bread 1"
+        );
     }
 
     #[test]

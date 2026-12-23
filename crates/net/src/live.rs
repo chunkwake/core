@@ -631,6 +631,11 @@ pub enum Event {
     /// `EntityTargetEvent` пачкой: строка `id вид ЦЕЛЬ` (`P uuid`, `M id вид`, `-`)
     /// на смену цели → строка на каждую: `c` (вернуть прежнюю) или пусто.
     EntityTarget = 70,
+    /// `VillagerReplenishTradeEvent` на сделку при пополнении:
+    /// `<измерение>\n<id> <uuid> <вид> <x> <y> <z> <yaw>\n`
+    /// `<uses> <maxUses> <xp> <priceMultiplier> <demand> <specialPrice> <rewardExp 0|1> <ignoreDiscounts 0|1>\n`
+    /// `<цена A>\n<цена B|->\n<результат>` → `c` (не сбрасывать `uses`) или пусто.
+    VillagerReplenish = 72,
 }
 
 impl Event {
@@ -667,6 +672,7 @@ mod tests {
         assert_eq!(Event::Damage.listener_bit(), (0, 4 << 1));
         assert_eq!(Event::Burn.listener_bit(), (0, 1 << 63));
         assert_eq!(Event::ProjectileLaunch.listener_bit(), (1, 1));
+        assert_eq!(Event::VillagerReplenish.listener_bit(), (1, 1 << 10));
     }
 
     fn ids(name: &str) -> Option<i32> {

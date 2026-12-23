@@ -334,6 +334,9 @@ final class PluginManagerImpl {
                 || has(org.bukkit.event.entity.EntityTargetLivingEntityEvent.getHandlerList())) {
             mask2 |= Bridge.listenBit2(Bridge.EVENT_ENTITY_TARGET);
         }
+        if (has(org.bukkit.event.entity.VillagerReplenishTradeEvent.getHandlerList())) {
+            mask2 |= Bridge.listenBit2(Bridge.EVENT_VILLAGER_REPLENISH);
+        }
         if (has(org.bukkit.event.hanging.HangingPlaceEvent.getHandlerList())) {
             mask2 |= Bridge.listenBit2(Bridge.EVENT_HANGING_PLACE);
         }
