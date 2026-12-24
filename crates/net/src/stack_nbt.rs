@@ -39,7 +39,10 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 pub fn to_nbt(s: Stack, name: &str) -> Option<Compound> {
-    named_nbt(s, name, &|_| None)
+    // Имена вложенных стопок — из общей таблицы: без них мешок и шалкер пустели бы.
+    named_nbt(s, name, &|id| {
+        components::item_type_name(id).map(str::to_owned)
+    })
 }
 
 /// Как [`to_nbt`], и вложенные снаряды арбалета по именам предметов.
@@ -213,13 +216,20 @@ pub fn named_nbt(
             Tag::Compound(component),
         );
     }
-    if e.potion.is_some() || !e.potion_effects.is_empty() || e.potion_color.is_some() {
+    if e.potion.is_some()
+        || !e.potion_effects.is_empty()
+        || e.potion_color.is_some()
+        || e.potion_name.is_some()
+    {
         let mut contents = Compound::new();
         if let Some(name) = e.potion.and_then(components::potion_name) {
             contents.insert("potion".into(), Tag::String(name.to_owned()));
         }
         if let Some(color) = e.potion_color {
             contents.insert("custom_color".into(), Tag::Int(color));
+        }
+        if let Some(name) = &e.potion_name {
+            contents.insert("custom_name".into(), Tag::String(name.clone()));
         }
         if !e.potion_effects.is_empty() {
             let effects = e
@@ -438,15 +448,69 @@ pub fn named_nbt(
     if let Some(color) = e.dyed_color {
         comps.insert("minecraft:dyed_color".into(), Tag::Int(color));
     }
+    if let Some(custom) = e.custom_data.as_deref().and_then(net_to_compound) {
+        comps.insert("minecraft:custom_data".into(), Tag::Compound(custom));
+    }
+    if let Some(v) = e.max_stack_size {
+        comps.insert("minecraft:max_stack_size".into(), Tag::Int(v));
+    }
+    if let Some(v) = e.max_damage {
+        comps.insert("minecraft:max_damage".into(), Tag::Int(v));
+    }
+    if let Some(v) = e.enchantable {
+        let value = Compound::from([("value".into(), Tag::Int(v))]);
+        comps.insert("minecraft:enchantable".into(), Tag::Compound(value));
+    }
+    if e.glider {
+        comps.insert("minecraft:glider".into(), Tag::Compound(Compound::new()));
+    }
+    if let Some(types) = &e.damage_resistant {
+        let types = match types.as_slice() {
+            [one] => Tag::String(one.clone()),
+            many => Tag::List(many.iter().cloned().map(Tag::String).collect()),
+        };
+        let value = Compound::from([("types".into(), types)]);
+        comps.insert("minecraft:damage_resistant".into(), Tag::Compound(value));
+    }
+    if let Some(song) = &e.jukebox_playable {
+        comps.insert(
+            "minecraft:jukebox_playable".into(),
+            Tag::String(song.clone()),
+        );
+    }
+    if let Some(lodestone) = &e.lodestone {
+        comps.insert(LODESTONE.into(), lodestone_tag(lodestone));
+    }
+    for name in &e.removed {
+        comps.insert(format!("!{name}"), Tag::Compound(Compound::new()));
+    }
+    for (name, value) in &e.other {
+        if !comps.contains_key(name)
+            && let Some(tag) = crate::play::commands::snbt::parse_value(value)
+        {
+            comps.insert(name.clone(), tag);
+        }
+    }
     if !comps.is_empty() {
         c.insert("components".into(), Tag::Compound(comps));
     }
-    if let Some(custom) = e.custom_data.as_deref().and_then(net_to_compound) {
-        c.entry("components".into())
-            .or_insert_with(|| Tag::Compound(Compound::new()));
-        if let Some(Tag::Compound(comps)) = c.get_mut("components") {
-            comps.insert("minecraft:custom_data".into(), Tag::Compound(custom));
-        }
+    if let Some(rest) = &e.rest {
+        c.insert("chunkwake:rest".into(), Tag::String(rest.clone()));
+    }
+    if let Some(v) = e.map_post_processing {
+        c.insert("chunkwake:map_post_processing".into(), Tag::Int(v.into()));
+    }
+    if let Some(tail) = &e.raw_tail {
+        c.insert(
+            "chunkwake:raw_tail".into(),
+            Tag::Compound(Compound::from([
+                ("added".into(), Tag::Int(tail.added)),
+                (
+                    "bytes".into(),
+                    Tag::ByteArray(tail.bytes.iter().map(|&b| b as i8).collect()),
+                ),
+            ])),
+        );
     }
     if let Some(raw) = &e.raw {
         c.insert(
@@ -782,6 +846,36 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
         if let Some(lines) = m.get("minecraft:lore").and_then(Tag::as_list) {
             e.lore = lines.iter().map(|t| tag_to_json(t).to_string()).collect();
         }
+        let int = |key: &str| m.get(key).and_then(Tag::as_i64).map(|v| v as i32);
+        e.max_stack_size = int("minecraft:max_stack_size").map(|v| v.clamp(1, 99));
+        e.max_damage = int("minecraft:max_damage").map(|v| v.max(1));
+        e.enchantable = m
+            .get("minecraft:enchantable")
+            .and_then(Tag::as_compound)
+            .and_then(|c| c.get("value"))
+            .and_then(Tag::as_i64)
+            .map(|v| v as i32);
+        e.glider = m.contains_key("minecraft:glider");
+        e.damage_resistant = m
+            .get("minecraft:damage_resistant")
+            .and_then(Tag::as_compound)
+            .and_then(|c| c.get("types"))
+            .and_then(|types| match types {
+                Tag::String(one) => Some(vec![one.clone()]),
+                Tag::List(list) => list.iter().map(|t| t.as_str().map(str::to_owned)).collect(),
+                _ => None,
+            });
+        e.jukebox_playable = m
+            .get("minecraft:jukebox_playable")
+            .and_then(Tag::as_str)
+            .map(str::to_owned);
+        e.lodestone = m.get(LODESTONE).and_then(lodestone_from_tag);
+        e.potion_name = m
+            .get("minecraft:potion_contents")
+            .and_then(Tag::as_compound)
+            .and_then(|c| c.get("custom_name"))
+            .and_then(Tag::as_str)
+            .map(str::to_owned);
         e.custom_data = m
             .get("minecraft:custom_data")
             .and_then(Tag::as_compound)
@@ -923,7 +1017,54 @@ fn from_nbt_ref(c: &Compound, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32)
                 e.container[index] = Some(stack);
             }
         }
+        for (key, tag) in m {
+            if let Some(name) = key.strip_prefix('!') {
+                e.removed.push(name.to_owned());
+                continue;
+            }
+            // Непонятый или не разобранный компонент храним как есть.
+            let lost = match key.as_str() {
+                "minecraft:can_place_on" => e.can_place_on.is_none(),
+                "minecraft:can_break" => e.can_break.is_none(),
+                "minecraft:consumable" => e.consumable.is_none(),
+                "minecraft:death_protection" => e.death_protection.is_none(),
+                "minecraft:tool" => e.tool.is_none(),
+                "minecraft:equippable" => e.equippable.is_none(),
+                "minecraft:profile" => e.profile.is_none(),
+                "minecraft:jukebox_playable" => e.jukebox_playable.is_none(),
+                "minecraft:damage_resistant" => e.damage_resistant.is_none(),
+                "minecraft:use_cooldown" => e.use_cooldown.is_none(),
+                LODESTONE => e.lodestone.is_none(),
+                name => !KNOWN_COMPONENTS.contains(&name),
+            };
+            if lost {
+                e.other
+                    .push((key.clone(), crate::play::commands::snbt::format_tag(tag)));
+            }
+        }
     }
+    e.rest = c
+        .get("chunkwake:rest")
+        .and_then(Tag::as_str)
+        .map(str::to_owned);
+    e.map_post_processing = c
+        .get("chunkwake:map_post_processing")
+        .and_then(Tag::as_i64)
+        .map(|v| v.clamp(0, 1) as u8);
+    e.raw_tail = c
+        .get("chunkwake:raw_tail")
+        .and_then(Tag::as_compound)
+        .and_then(|tail| {
+            Some(components::RawTail {
+                added: tail.get("added")?.as_i64()? as i32,
+                bytes: tail
+                    .get("bytes")?
+                    .as_byte_array()?
+                    .iter()
+                    .map(|&x| x as u8)
+                    .collect(),
+            })
+        });
     e.raw = c
         .get("chunkwake:component_patch")
         .and_then(Tag::as_byte_array)
@@ -1913,10 +2054,56 @@ pub(crate) fn food_from_tag(tag: &Tag) -> Option<components::FoodStats> {
 /// `{"damage", "enchantments": {имя: уровень}, "name", "lore"}` до конца строки.
 pub fn to_line(s: Stack, name: &str) -> String {
     let mut out = format!("{name} {}", s.count);
-    let e = components::get(s.extra);
-    if s.damage == 0 && e.is_empty() {
+    if s.damage == 0 && components::get(s.extra).is_empty() {
         return out;
     }
+    out.push(' ');
+    out += &Value::Object(line_json(s)).to_string();
+    out
+}
+
+/// Вложенная стопка: `{item, count, damage, extra}` и компоненты в `json`.
+/// Java читает `json`; `extra` — номер набора, только когда его нет.
+fn nested_json(st: Stack) -> Value {
+    let json = line_json(Stack { damage: 0, ..st });
+    let mut o = serde_json::json!({
+        "item": st.item,
+        "count": st.count,
+        "damage": st.damage,
+        "extra": if json.is_empty() { st.extra } else { 0 },
+    });
+    if !json.is_empty() {
+        o["json"] = Value::Object(json);
+    }
+    o
+}
+
+fn nested_from_json(v: &Value, item_id: &dyn Fn(&str) -> Option<i32>, depth: u32) -> Option<Stack> {
+    if depth > 4 {
+        return None;
+    }
+    let item = match v.get("id").and_then(Value::as_str) {
+        Some(name) => item_id(name)?,
+        None => v.get("item")?.as_i64()? as i32,
+    };
+    let count = v.get("count").and_then(Value::as_i64).unwrap_or(1) as i32;
+    if item < 0 || count <= 0 {
+        return None;
+    }
+    let mut st = Stack::new(item, count);
+    if let Some(Value::Object(j)) = v.get("json") {
+        apply_json(&mut st, j, item_id, depth);
+    } else {
+        st.extra = v.get("extra").and_then(Value::as_u64).unwrap_or(0) as u32;
+    }
+    if let Some(damage) = v.get("damage").and_then(Value::as_i64).filter(|d| *d > 0) {
+        st.damage = damage as i32;
+    }
+    Some(st)
+}
+
+fn line_json(s: Stack) -> serde_json::Map<String, Value> {
+    let e = components::get(s.extra);
     let mut j = serde_json::Map::new();
     if s.damage > 0 {
         j.insert("damage".into(), s.damage.into());
@@ -1935,7 +2122,14 @@ pub fn to_line(s: Stack, name: &str) -> String {
         j.insert("block_state".into(), Value::Object(state));
     }
     if !e.bees.is_empty() {
-        j.insert("bees".into(), Value::from(e.bees.len() as i64));
+        let bees = e.bees.iter().map(|bee| {
+            serde_json::json!({
+                "entity": hex(&bee.entity),
+                "ticks_in_hive": bee.ticks_in_hive,
+                "min_ticks_in_hive": bee.min_ticks_in_hive,
+            })
+        });
+        j.insert("bees".into(), bees.collect());
     }
     if let Some(id) = e.map_id {
         j.insert("map_id".into(), id.into());
@@ -2145,33 +2339,22 @@ pub fn to_line(s: Stack, name: &str) -> String {
     if !e.charged.is_empty() {
         j.insert(
             "charged".into(),
-            e.charged
+            e.charged.iter().map(|st| nested_json(*st)).collect(),
+        );
+    }
+    if !e.container.is_empty() {
+        j.insert(
+            "container".into(),
+            e.container
                 .iter()
-                .map(|st| {
-                    serde_json::json!({
-                        "item": st.item,
-                        "count": st.count,
-                        "damage": st.damage,
-                        "extra": st.extra,
-                    })
-                })
+                .map(|slot| slot.map_or(Value::Null, nested_json))
                 .collect(),
         );
     }
     if !e.bundle.is_empty() {
         j.insert(
             "bundle".into(),
-            e.bundle
-                .iter()
-                .map(|st| {
-                    serde_json::json!({
-                        "item": st.item,
-                        "count": st.count,
-                        "damage": st.damage,
-                        "extra": st.extra,
-                    })
-                })
-                .collect(),
+            e.bundle.iter().map(|st| nested_json(*st)).collect(),
         );
         j.insert("bundle_selected".into(), Value::from(e.bundle_selected));
     }
@@ -2191,26 +2374,10 @@ pub fn to_line(s: Stack, name: &str) -> String {
         j.insert("can_break".into(), tag_to_json(&adventure_tag(pred)));
     }
     if let Some(rest) = e.use_remainder {
-        j.insert(
-            "use_remainder".into(),
-            serde_json::json!({
-                "item": rest.item,
-                "count": rest.count,
-                "damage": rest.damage,
-                "extra": rest.extra,
-            }),
-        );
+        j.insert("use_remainder".into(), nested_json(rest));
     }
     if let Some(body) = e.sulfur_content {
-        j.insert(
-            "sulfur_cube_content".into(),
-            serde_json::json!({
-                "item": body.item,
-                "count": body.count,
-                "damage": body.damage,
-                "extra": body.extra,
-            }),
-        );
+        j.insert("sulfur_cube_content".into(), nested_json(body));
     }
     if let Some(bytes) = &e.bucket_entity
         && let Some(tag) = net_to_compound(bytes)
@@ -2269,17 +2436,67 @@ pub fn to_line(s: Stack, name: &str) -> String {
         );
     }
     if let Some(raw) = &e.raw {
+        j.insert("raw".into(), hex(raw).into());
+    }
+    if let Some(tail) = &e.raw_tail {
         j.insert(
-            "raw".into(),
-            raw.iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-                .into(),
+            "raw_tail".into(),
+            serde_json::json!({"added": tail.added, "hex": hex(&tail.bytes)}),
         );
     }
-    out.push(' ');
-    out += &Value::Object(j).to_string();
-    out
+    if let Some(v) = e.max_stack_size {
+        j.insert("max_stack_size".into(), v.into());
+    }
+    if let Some(v) = e.max_damage {
+        j.insert("max_damage".into(), v.into());
+    }
+    if let Some(v) = e.enchantable {
+        j.insert("enchantable".into(), v.into());
+    }
+    if e.glider {
+        j.insert("glider".into(), true.into());
+    }
+    if let Some(types) = &e.damage_resistant {
+        let value = match types.as_slice() {
+            [one] => Value::from(one.clone()),
+            many => Value::from(many.to_vec()),
+        };
+        j.insert("damage_resistant".into(), value);
+    }
+    if let Some(song) = &e.jukebox_playable {
+        j.insert("jukebox_playable".into(), song.clone().into());
+    }
+    if let Some(name) = &e.potion_name {
+        j.insert("potion_name".into(), name.clone().into());
+    }
+    if !e.removed.is_empty() {
+        j.insert("removed_components".into(), e.removed.clone().into());
+    }
+    // Компас Java читает из `nbt_components`, как и остальные незнакомые.
+    let mut nbt: serde_json::Map<String, Value> = e
+        .other
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone().into()))
+        .collect();
+    if let Some(lodestone) = &e.lodestone {
+        let text = crate::play::commands::snbt::format_tag(&lodestone_tag(lodestone));
+        nbt.insert(LODESTONE.into(), text.into());
+    }
+    if !nbt.is_empty() {
+        j.insert("nbt_components".into(), Value::Object(nbt));
+    }
+    if e.book.is_none()
+        && let Some(pages) = e.book_pages
+    {
+        j.insert("book_pages".into(), pages.into());
+    }
+    if let Some(rest) = &e.rest {
+        j.insert("chunkwake_rest".into(), rest.clone().into());
+    }
+    if let Some(v) = e.map_post_processing {
+        j.insert("map_post_processing".into(), v.into());
+    }
+    j
 }
 
 fn block_state_from_json(value: Option<&Value>) -> Option<Vec<(String, String)>> {
@@ -2301,426 +2518,580 @@ pub fn from_line(line: &str, item_id: impl Fn(&str) -> Option<i32>) -> Option<St
     }
     let mut s = Stack::new(item, count);
     if let Some(Value::Object(j)) = it.next().and_then(|t| serde_json::from_str(t).ok()) {
-        s.damage = j.get("damage").and_then(Value::as_i64).unwrap_or(0).max(0) as i32;
-        let mut e = Extra {
-            repair_cost: j
-                .get("repair_cost")
-                .and_then(Value::as_i64)
-                .unwrap_or(0)
-                .clamp(0, i32::MAX as i64) as i32,
-            ominous_amplifier: j
-                .get("ominous_bottle_amplifier")
-                .and_then(Value::as_i64)
-                .map(|v| v.clamp(0, 4) as i32),
-            block_state: block_state_from_json(j.get("block_state")),
-            ..Extra::default()
-        };
-        e.map_id = j.get("map_id").and_then(Value::as_i64).map(|v| v as i32);
-        e.trim = j.get("trim").and_then(|trim| {
-            components::trim_ids(
-                trim.get("material")?.as_str()?,
-                trim.get("pattern")?.as_str()?,
-            )
-        });
-        if let Some(layers) = j.get("banner_patterns").and_then(Value::as_array) {
-            e.banner_patterns = layers
-                .iter()
-                .filter_map(|layer| {
-                    let pattern = components::banner_pattern_id(layer.get("pattern")?.as_str()?)?;
-                    let color_name = layer.get("color")?.as_str()?;
-                    let color = components::DYE_COLORS
-                        .iter()
-                        .position(|&n| n == color_name)? as i32;
-                    Some((pattern, color))
-                })
-                .collect();
-        }
-        e.base_color = j
-            .get("base_color")
-            .and_then(Value::as_str)
-            .and_then(|name| {
-                components::DYE_COLORS
-                    .iter()
-                    .position(|&c| c == name)
-                    .map(|i| i as i32)
-            });
-        e.note_block_sound = j
-            .get("note_block_sound")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        e.dyed_color = j
-            .get("dyed_color")
-            .and_then(Value::as_i64)
-            .map(|v| v as i32);
-        e.rarity = j
-            .get("rarity")
-            .and_then(Value::as_str)
-            .and_then(|name| components::RARITY_NAMES.iter().position(|&n| n == name))
-            .map(|i| i as u8);
-        e.lock = j.get("lock").map(json_to_snbt);
-        e.container_loot = j.get("container_loot").map(json_to_snbt);
-        e.block_entity_data = j.get("block_entity_data").and_then(|v| {
-            Some(components::BlockEntityData {
-                kind: v.get("kind")?.as_i64()? as i32,
-                tag: unhex(v.get("tag")?.as_str()?)?,
-            })
-        });
-        e.entity_data = j.get("entity_data").and_then(|v| {
-            Some(components::BlockEntityData {
-                kind: v.get("kind")?.as_i64()? as i32,
-                tag: unhex(v.get("tag")?.as_str()?)?,
-            })
-        });
-        if let Some(Value::Object(levels)) = j.get("enchantments") {
-            for (name, lvl) in levels {
-                if let (Some(id), Some(lvl)) = (components::enchantment_id(name), lvl.as_i64()) {
-                    e.enchantments.push((id, lvl.clamp(1, 255) as i32));
-                }
-            }
-        }
-        if let Some(Value::Object(levels)) = j.get("stored") {
-            e.stored = levels
-                .iter()
-                .filter_map(|(name, lvl)| {
-                    Some((
-                        components::enchantment_id(name)?,
-                        lvl.as_i64()?.clamp(1, 255) as i32,
-                    ))
-                })
-                .collect();
-        }
-        e.custom_name = j.get("name").filter(|v| !v.is_null()).map(Value::to_string);
-        e.item_name = j
-            .get("item_name")
-            .filter(|v| !v.is_null())
-            .map(Value::to_string);
-        e.item_model = j
-            .get("item_model")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        e.tooltip_style = j
-            .get("tooltip_style")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        e.hide_tooltip = j
-            .get("hide_tooltip")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        e.hidden_components = j
-            .get("hidden_components")
-            .and_then(Value::as_array)
-            .map(|list| {
-                components::hidden_component_ids(
-                    list.iter()
-                        .filter_map(|name| components::component_type_id(name.as_str()?)),
-                )
-            })
-            .unwrap_or_default();
-        e.glint_override = j.get("glint_override").and_then(Value::as_bool);
-        e.attribute_modifiers = j
-            .get("attribute_modifiers")
-            .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(|m| {
-                        Some(components::AttributeModifier {
-                            attribute: m.get("attribute").and_then(Value::as_str)?.to_owned(),
-                            id: m.get("id").and_then(Value::as_str).unwrap_or("").to_owned(),
-                            amount_bits: m
-                                .get("amount")
-                                .and_then(Value::as_f64)
-                                .unwrap_or(0.0)
-                                .to_bits(),
-                            operation: m
-                                .get("operation")
-                                .and_then(Value::as_str)
-                                .unwrap_or("add_value")
-                                .to_owned(),
-                            slot: m.get("slot").and_then(Value::as_str).map(str::to_owned),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        e.potion = j
-            .get("potion")
-            .and_then(Value::as_str)
-            .and_then(components::potion_id);
-        e.potion_color = j
-            .get("potion_color")
-            .and_then(Value::as_i64)
-            .map(|v| v as i32);
-        e.potion_effects = j
-            .get("potion_effects")
-            .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(|effect| {
-                        Some(components::PotionEffect {
-                            effect: effect
-                                .get("effect")
-                                .and_then(Value::as_str)
-                                .and_then(components::effect_id)?,
-                            amplifier: effect.get("amplifier").and_then(Value::as_i64).unwrap_or(0)
-                                as i32,
-                            duration: effect.get("duration").and_then(Value::as_i64).unwrap_or(0)
-                                as i32,
-                            ambient: effect
-                                .get("ambient")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false),
-                            show_particles: effect
-                                .get("particles")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(true),
-                            show_icon: effect.get("icon").and_then(Value::as_bool).unwrap_or(true),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        e.suspicious = j
-            .get("suspicious_stew_effects")
-            .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(|effect| {
-                        Some(components::PotionEffect {
-                            effect: effect
-                                .get("effect")
-                                .and_then(Value::as_str)
-                                .and_then(components::effect_id)?,
-                            amplifier: 0,
-                            duration: effect
-                                .get("duration")
-                                .and_then(Value::as_i64)
-                                .unwrap_or(160) as i32,
-                            ambient: false,
-                            show_particles: true,
-                            show_icon: true,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        e.explosion = j.get("firework_explosion").and_then(explosion_from_json);
-        e.sign_front = j.get("sign_text_front").and_then(sign_text_from_json);
-        e.sign_back = j.get("sign_text_back").and_then(sign_text_from_json);
-        e.fireworks = j.get("fireworks").map(|fw| components::Fireworks {
-            flight: fw.get("flight").and_then(Value::as_i64).unwrap_or(0) as i32,
-            explosions: fw
-                .get("explosions")
-                .and_then(Value::as_array)
-                .map(|list| {
-                    list.iter()
-                        .map(|ex| components::Explosion {
-                            shape: ex.get("shape").and_then(Value::as_u64).unwrap_or(0) as u8,
-                            colors: json_ints(ex.get("colors")),
-                            fade: json_ints(ex.get("fade")),
-                            trail: ex.get("trail").and_then(Value::as_bool).unwrap_or(false),
-                            twinkle: ex.get("twinkle").and_then(Value::as_bool).unwrap_or(false),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-        });
-        e.instrument = j
-            .get("instrument")
-            .and_then(Value::as_str)
-            .and_then(components::instrument_id);
-        e.custom_model_data = j
-            .get("custom_model_data")
-            .and_then(|v| parse_custom_model_data(&json_to_tag(v)).ok())
-            .flatten();
-        e.unbreakable = j
-            .get("unbreakable")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if let Some(Value::Array(lore)) = j.get("lore") {
-            e.lore = lore.iter().map(Value::to_string).collect();
-        }
-        e.custom_data = j
-            .get("custom")
-            .and_then(untyped_compound)
-            .filter(|c| !c.is_empty())
-            .map(|c| compound_to_net(&c));
-        if let Some(Value::Array(list)) = j.get("charged") {
-            e.charged = list
-                .iter()
-                .filter_map(|v| {
-                    Some(Stack {
-                        item: v.get("item")?.as_i64()? as i32,
-                        count: v.get("count").and_then(Value::as_i64).unwrap_or(1) as i32,
-                        damage: v.get("damage").and_then(Value::as_i64).unwrap_or(0).max(0) as i32,
-                        extra: v.get("extra").and_then(Value::as_i64).unwrap_or(0) as u32,
-                    })
-                })
-                .filter(|st| st.count > 0)
-                .collect();
-        }
-        if let Some(Value::Array(list)) = j.get("bundle") {
-            e.bundle = list
-                .iter()
-                .filter_map(|v| {
-                    Some(Stack {
-                        item: v.get("item")?.as_i64()? as i32,
-                        count: v.get("count").and_then(Value::as_i64).unwrap_or(1) as i32,
-                        damage: v.get("damage").and_then(Value::as_i64).unwrap_or(0).max(0) as i32,
-                        extra: v.get("extra").and_then(Value::as_i64).unwrap_or(0) as u32,
-                    })
-                })
-                .filter(|st| st.count > 0)
-                .collect();
-            e.bundle_selected = j
-                .get("bundle_selected")
-                .and_then(Value::as_i64)
-                .unwrap_or(-1) as i32;
-        }
-        if let Some(Value::Array(list)) = j.get("recipes") {
-            e.recipes = list
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|id| !id.is_empty())
-                .map(components::recipe_id)
-                .collect();
-        }
-        if let Some(value) = j.get("profile")
-            && let Some(profile) = profile_from_tag(&json_to_tag(value))
-        {
-            e.profile = Some(profile);
-        }
-        if let Some(value) = j.get("can_place_on")
-            && let Some(pred) = adventure_from_tag(&json_to_tag(value))
-        {
-            e.can_place_on = Some(pred);
-        }
-        if let Some(value) = j.get("can_break")
-            && let Some(pred) = adventure_from_tag(&json_to_tag(value))
-        {
-            e.can_break = Some(pred);
-        }
-        if let Some(value) = j.get("use_remainder") {
-            let item = value.get("item").and_then(Value::as_i64).unwrap_or(-1) as i32;
-            let count = value.get("count").and_then(Value::as_i64).unwrap_or(1) as i32;
-            if item >= 0 && count > 0 {
-                let mut rest = Stack::new(item, count);
-                rest.damage = value
-                    .get("damage")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0)
-                    .max(0) as i32;
-                rest.extra = value.get("extra").and_then(Value::as_u64).unwrap_or(0) as u32;
-                e.use_remainder = Some(rest);
-            }
-        }
-        if let Some(value) = j.get("sulfur_cube_content") {
-            let item = value.get("item").and_then(Value::as_i64).unwrap_or(-1) as i32;
-            let count = value.get("count").and_then(Value::as_i64).unwrap_or(1) as i32;
-            if item >= 0 && count > 0 {
-                let mut body = Stack::new(item, count);
-                body.damage = value
-                    .get("damage")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0)
-                    .max(0) as i32;
-                body.extra = value.get("extra").and_then(Value::as_u64).unwrap_or(0) as u32;
-                e.sulfur_content = Some(body);
-            }
-        }
-        if let Some(value) = j.get("bucket_entity_data") {
-            let tag = json_to_tag(value);
-            let empty = Compound::new();
-            e.bucket_entity = Some(compound_to_net(tag.as_compound().unwrap_or(&empty)));
-        }
-        if let Some(value) = j.get("food") {
-            let nutrition = value.get("nutrition").and_then(Value::as_i64).unwrap_or(0);
-            let bits = value
-                .get("saturation_bits")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            if (0..=i32::MAX as i64).contains(&nutrition) {
-                e.food = Some(components::FoodStats {
-                    nutrition: nutrition as i32,
-                    saturation_bits: bits as u32,
-                    can_always_eat: value
-                        .get("can_always_eat")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                });
-            }
-        }
-        if let Some(value) = j.get("consumable")
-            && let Some(item) = consumable_from_line(value)
-        {
-            e.consumable = Some(item);
-        }
-        if let Some(value) = j.get("use_cooldown") {
-            let bits = value
-                .get("seconds_bits")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as u32;
-            let seconds = f32::from_bits(bits);
-            if seconds.is_finite() && seconds > 0.0 {
-                e.use_cooldown = Some(components::UseCooldown {
-                    seconds_bits: bits,
-                    group: value
-                        .get("group")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                });
-            }
-        }
-        if let Some(Value::Array(list)) = j.get("death_protection") {
-            let mut effects = Vec::new();
-            let mut ok = true;
-            for entry in list {
-                if let Some(effect) = consume_fx_from_line(entry) {
-                    effects.push(effect);
-                } else {
-                    ok = false;
-                    break;
-                }
-            }
-            if ok {
-                e.death_protection = Some(effects);
-            }
-        }
-        if let Some(value) = j.get("tool")
-            && let Some(tool) = tool_from_line(value)
-        {
-            e.tool = Some(tool);
-        }
-        if let Some(value) = j.get("equippable")
-            && let Some(eq) = equippable_from_line(value)
-        {
-            e.equippable = Some(eq);
-        }
-        if let Some(Value::Array(list)) = j.get("pot_decorations")
-            && list.len() == 4
-        {
-            let mut sides = [None; 4];
-            for (i, value) in list.iter().enumerate() {
-                if let Some(id) = value.as_i64().filter(|id| *id > 0) {
-                    sides[i] = Some(id as i32);
-                }
-            }
-            if sides.iter().any(Option::is_some) {
-                e.pot_decorations = Some(sides);
-            }
-        }
-        e.book = j.get("book").and_then(book_from_json);
-        if let Some(book) = &e.book {
-            e.book_pages = Some(book.page_count());
-        }
-        e.raw = j.get("raw").and_then(Value::as_str).and_then(|h| {
-            (0..h.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok())
-                .collect()
-        });
-        s.extra = components::intern(e);
+        apply_json(&mut s, &j, &item_id, 0);
     }
     Some(s)
+}
+
+/// Компоненты из JSON строки плагинов в стопку.
+fn apply_json(
+    s: &mut Stack,
+    j: &serde_json::Map<String, Value>,
+    item_id: &dyn Fn(&str) -> Option<i32>,
+    depth: u32,
+) {
+    s.damage = j.get("damage").and_then(Value::as_i64).unwrap_or(0).max(0) as i32;
+    let mut e = Extra {
+        repair_cost: j
+            .get("repair_cost")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .clamp(0, i32::MAX as i64) as i32,
+        ominous_amplifier: j
+            .get("ominous_bottle_amplifier")
+            .and_then(Value::as_i64)
+            .map(|v| v.clamp(0, 4) as i32),
+        block_state: block_state_from_json(j.get("block_state")),
+        ..Extra::default()
+    };
+    e.map_id = j.get("map_id").and_then(Value::as_i64).map(|v| v as i32);
+    e.trim = j.get("trim").and_then(|trim| {
+        components::trim_ids(
+            trim.get("material")?.as_str()?,
+            trim.get("pattern")?.as_str()?,
+        )
+    });
+    if let Some(layers) = j.get("banner_patterns").and_then(Value::as_array) {
+        e.banner_patterns = layers
+            .iter()
+            .filter_map(|layer| {
+                let pattern = components::banner_pattern_id(layer.get("pattern")?.as_str()?)?;
+                let color_name = layer.get("color")?.as_str()?;
+                let color = components::DYE_COLORS
+                    .iter()
+                    .position(|&n| n == color_name)? as i32;
+                Some((pattern, color))
+            })
+            .collect();
+    }
+    e.base_color = j
+        .get("base_color")
+        .and_then(Value::as_str)
+        .and_then(|name| {
+            components::DYE_COLORS
+                .iter()
+                .position(|&c| c == name)
+                .map(|i| i as i32)
+        });
+    e.note_block_sound = j
+        .get("note_block_sound")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    e.dyed_color = j
+        .get("dyed_color")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32);
+    e.rarity = j
+        .get("rarity")
+        .and_then(Value::as_str)
+        .and_then(|name| components::RARITY_NAMES.iter().position(|&n| n == name))
+        .map(|i| i as u8);
+    e.lock = j.get("lock").map(json_to_snbt);
+    e.container_loot = j.get("container_loot").map(json_to_snbt);
+    e.block_entity_data = j.get("block_entity_data").and_then(|v| {
+        Some(components::BlockEntityData {
+            kind: v.get("kind")?.as_i64()? as i32,
+            tag: unhex(v.get("tag")?.as_str()?)?,
+        })
+    });
+    e.entity_data = j.get("entity_data").and_then(|v| {
+        Some(components::BlockEntityData {
+            kind: v.get("kind")?.as_i64()? as i32,
+            tag: unhex(v.get("tag")?.as_str()?)?,
+        })
+    });
+    if let Some(Value::Object(levels)) = j.get("enchantments") {
+        for (name, lvl) in levels {
+            if let (Some(id), Some(lvl)) = (components::enchantment_id(name), lvl.as_i64()) {
+                e.enchantments.push((id, lvl.clamp(1, 255) as i32));
+            }
+        }
+    }
+    if let Some(Value::Object(levels)) = j.get("stored") {
+        e.stored = levels
+            .iter()
+            .filter_map(|(name, lvl)| {
+                Some((
+                    components::enchantment_id(name)?,
+                    lvl.as_i64()?.clamp(1, 255) as i32,
+                ))
+            })
+            .collect();
+    }
+    e.custom_name = j.get("name").filter(|v| !v.is_null()).map(Value::to_string);
+    e.item_name = j
+        .get("item_name")
+        .filter(|v| !v.is_null())
+        .map(Value::to_string);
+    e.item_model = j
+        .get("item_model")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    e.tooltip_style = j
+        .get("tooltip_style")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    e.hide_tooltip = j
+        .get("hide_tooltip")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    e.hidden_components = j
+        .get("hidden_components")
+        .and_then(Value::as_array)
+        .map(|list| {
+            components::hidden_component_ids(
+                list.iter()
+                    .filter_map(|name| components::component_type_id(name.as_str()?)),
+            )
+        })
+        .unwrap_or_default();
+    e.glint_override = j.get("glint_override").and_then(Value::as_bool);
+    e.attribute_modifiers = j
+        .get("attribute_modifiers")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|m| {
+                    Some(components::AttributeModifier {
+                        attribute: m.get("attribute").and_then(Value::as_str)?.to_owned(),
+                        id: m.get("id").and_then(Value::as_str).unwrap_or("").to_owned(),
+                        amount_bits: m
+                            .get("amount")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0)
+                            .to_bits(),
+                        operation: m
+                            .get("operation")
+                            .and_then(Value::as_str)
+                            .unwrap_or("add_value")
+                            .to_owned(),
+                        slot: m.get("slot").and_then(Value::as_str).map(str::to_owned),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    e.potion = j
+        .get("potion")
+        .and_then(Value::as_str)
+        .and_then(components::potion_id);
+    e.potion_color = j
+        .get("potion_color")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32);
+    e.potion_effects = j
+        .get("potion_effects")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|effect| {
+                    Some(components::PotionEffect {
+                        effect: effect
+                            .get("effect")
+                            .and_then(Value::as_str)
+                            .and_then(components::effect_id)?,
+                        amplifier: effect.get("amplifier").and_then(Value::as_i64).unwrap_or(0)
+                            as i32,
+                        duration: effect.get("duration").and_then(Value::as_i64).unwrap_or(0)
+                            as i32,
+                        ambient: effect
+                            .get("ambient")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        show_particles: effect
+                            .get("particles")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true),
+                        show_icon: effect.get("icon").and_then(Value::as_bool).unwrap_or(true),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    e.suspicious = j
+        .get("suspicious_stew_effects")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|effect| {
+                    Some(components::PotionEffect {
+                        effect: effect
+                            .get("effect")
+                            .and_then(Value::as_str)
+                            .and_then(components::effect_id)?,
+                        amplifier: 0,
+                        duration: effect
+                            .get("duration")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(160) as i32,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    e.explosion = j.get("firework_explosion").and_then(explosion_from_json);
+    e.sign_front = j.get("sign_text_front").and_then(sign_text_from_json);
+    e.sign_back = j.get("sign_text_back").and_then(sign_text_from_json);
+    e.fireworks = j.get("fireworks").map(|fw| components::Fireworks {
+        flight: fw.get("flight").and_then(Value::as_i64).unwrap_or(0) as i32,
+        explosions: fw
+            .get("explosions")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .map(|ex| components::Explosion {
+                        shape: ex.get("shape").and_then(Value::as_u64).unwrap_or(0) as u8,
+                        colors: json_ints(ex.get("colors")),
+                        fade: json_ints(ex.get("fade")),
+                        trail: ex.get("trail").and_then(Value::as_bool).unwrap_or(false),
+                        twinkle: ex.get("twinkle").and_then(Value::as_bool).unwrap_or(false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    });
+    e.instrument = j
+        .get("instrument")
+        .and_then(Value::as_str)
+        .and_then(components::instrument_id);
+    e.custom_model_data = j
+        .get("custom_model_data")
+        .and_then(|v| parse_custom_model_data(&json_to_tag(v)).ok())
+        .flatten();
+    e.unbreakable = j
+        .get("unbreakable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if let Some(Value::Array(lore)) = j.get("lore") {
+        e.lore = lore.iter().map(Value::to_string).collect();
+    }
+    e.custom_data = j
+        .get("custom")
+        .and_then(untyped_compound)
+        .filter(|c| !c.is_empty())
+        .map(|c| compound_to_net(&c));
+    let nested = |v: &Value| nested_from_json(v, item_id, depth + 1);
+    if let Some(Value::Array(list)) = j.get("charged") {
+        e.charged = list.iter().filter_map(nested).collect();
+    }
+    if let Some(Value::Array(list)) = j.get("container") {
+        e.container = list.iter().take(256).map(nested).collect();
+    }
+    if let Some(Value::Array(list)) = j.get("bundle") {
+        e.bundle = list.iter().filter_map(nested).collect();
+        e.bundle_selected = j
+            .get("bundle_selected")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1) as i32;
+    }
+    if let Some(Value::Array(list)) = j.get("recipes") {
+        e.recipes = list
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(components::recipe_id)
+            .collect();
+    }
+    if let Some(value) = j.get("profile")
+        && let Some(profile) = profile_from_tag(&json_to_tag(value))
+    {
+        e.profile = Some(profile);
+    }
+    if let Some(value) = j.get("can_place_on")
+        && let Some(pred) = adventure_from_tag(&json_to_tag(value))
+    {
+        e.can_place_on = Some(pred);
+    }
+    if let Some(value) = j.get("can_break")
+        && let Some(pred) = adventure_from_tag(&json_to_tag(value))
+    {
+        e.can_break = Some(pred);
+    }
+    e.use_remainder = j.get("use_remainder").and_then(nested);
+    e.sulfur_content = j.get("sulfur_cube_content").and_then(nested);
+    if let Some(value) = j.get("bucket_entity_data") {
+        let tag = json_to_tag(value);
+        let empty = Compound::new();
+        e.bucket_entity = Some(compound_to_net(tag.as_compound().unwrap_or(&empty)));
+    }
+    if let Some(value) = j.get("food") {
+        let nutrition = value.get("nutrition").and_then(Value::as_i64).unwrap_or(0);
+        let bits = value
+            .get("saturation_bits")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if (0..=i32::MAX as i64).contains(&nutrition) {
+            e.food = Some(components::FoodStats {
+                nutrition: nutrition as i32,
+                saturation_bits: bits as u32,
+                can_always_eat: value
+                    .get("can_always_eat")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            });
+        }
+    }
+    if let Some(value) = j.get("consumable")
+        && let Some(item) = consumable_from_line(value)
+    {
+        e.consumable = Some(item);
+    }
+    if let Some(value) = j.get("use_cooldown") {
+        let bits = value
+            .get("seconds_bits")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
+        let seconds = f32::from_bits(bits);
+        if seconds.is_finite() && seconds > 0.0 {
+            e.use_cooldown = Some(components::UseCooldown {
+                seconds_bits: bits,
+                group: value
+                    .get("group")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            });
+        }
+    }
+    if let Some(Value::Array(list)) = j.get("death_protection") {
+        let mut effects = Vec::new();
+        let mut ok = true;
+        for entry in list {
+            if let Some(effect) = consume_fx_from_line(entry) {
+                effects.push(effect);
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            e.death_protection = Some(effects);
+        }
+    }
+    if let Some(value) = j.get("tool")
+        && let Some(tool) = tool_from_line(value)
+    {
+        e.tool = Some(tool);
+    }
+    if let Some(value) = j.get("equippable")
+        && let Some(eq) = equippable_from_line(value)
+    {
+        e.equippable = Some(eq);
+    }
+    if let Some(Value::Array(list)) = j.get("pot_decorations")
+        && list.len() == 4
+    {
+        let mut sides = [None; 4];
+        for (i, value) in list.iter().enumerate() {
+            if let Some(id) = value.as_i64().filter(|id| *id > 0) {
+                sides[i] = Some(id as i32);
+            }
+        }
+        if sides.iter().any(Option::is_some) {
+            e.pot_decorations = Some(sides);
+        }
+    }
+    e.book = j.get("book").and_then(book_from_json);
+    if let Some(book) = &e.book {
+        e.book_pages = Some(book.page_count());
+    }
+    e.raw = j.get("raw").and_then(Value::as_str).and_then(|h| {
+        (0..h.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok())
+            .collect()
+    });
+    let int = |key: &str| j.get(key).and_then(Value::as_i64).map(|v| v as i32);
+    e.max_stack_size = int("max_stack_size").map(|v| v.clamp(1, 99));
+    e.max_damage = int("max_damage").map(|v| v.max(1));
+    e.enchantable = int("enchantable");
+    e.glider = j.get("glider").and_then(Value::as_bool).unwrap_or(false);
+    e.damage_resistant = j.get("damage_resistant").and_then(|v| match v {
+        Value::String(one) => Some(vec![one.clone()]),
+        Value::Array(list) => list.iter().map(|t| t.as_str().map(str::to_owned)).collect(),
+        _ => None,
+    });
+    let text = |key: &str| j.get(key).and_then(Value::as_str).map(str::to_owned);
+    e.jukebox_playable = text("jukebox_playable");
+    e.potion_name = text("potion_name");
+    e.rest = text("chunkwake_rest");
+    e.map_post_processing = int("map_post_processing").map(|v| v.clamp(0, 1) as u8);
+    if e.book.is_none() {
+        e.book_pages = int("book_pages");
+    }
+    if let Some(Value::Array(list)) = j.get("removed_components") {
+        e.removed = list
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+    }
+    e.raw_tail = j.get("raw_tail").and_then(|v| {
+        Some(components::RawTail {
+            added: v.get("added")?.as_i64()? as i32,
+            bytes: unhex(v.get("hex")?.as_str()?)?,
+        })
+    });
+    if let Some(Value::Array(list)) = j.get("bees") {
+        e.bees = list
+            .iter()
+            .filter_map(|v| {
+                Some(components::HiveBee {
+                    entity: unhex(v.get("entity")?.as_str()?)?,
+                    ticks_in_hive: v.get("ticks_in_hive")?.as_i64()? as i32,
+                    min_ticks_in_hive: v.get("min_ticks_in_hive")?.as_i64()? as i32,
+                })
+            })
+            .collect();
+    }
+    if let Some(Value::Object(all)) = j.get("nbt_components") {
+        apply_nbt_components(&mut e, all, item_id, depth);
+    }
+    s.extra = components::intern(e);
+}
+
+/// `nbt_components` плагина: то, что сервер понимает (компас, шалкер, пчёлы),
+/// раскладывается по полям, остальное остаётся как пришло.
+fn apply_nbt_components(
+    e: &mut Extra,
+    all: &serde_json::Map<String, Value>,
+    item_id: &dyn Fn(&str) -> Option<i32>,
+    depth: u32,
+) {
+    const PROBE: &str = "chunkwake:probe";
+    for (name, value) in all {
+        let Some(text) = value.as_str() else {
+            continue;
+        };
+        let promoted = matches!(
+            name.as_str(),
+            LODESTONE | "minecraft:container" | "minecraft:bees" | "minecraft:sulfur_cube_content"
+        );
+        let parsed = promoted
+            .then(|| crate::play::commands::snbt::parse_value(text))
+            .flatten()
+            .and_then(|tag| {
+                let probe = Compound::from([
+                    ("id".into(), Tag::String(PROBE.into())),
+                    (
+                        "components".into(),
+                        Tag::Compound(Compound::from([(name.clone(), tag)])),
+                    ),
+                ]);
+                let ids = |n: &str| if n == PROBE { Some(0) } else { item_id(n) };
+                from_nbt_ref(&probe, &ids, depth)
+            })
+            .map(|st| components::get(st.extra));
+        match parsed {
+            Some(p) if name == LODESTONE && p.lodestone.is_some() => {
+                e.lodestone = p.lodestone.clone();
+            }
+            Some(p) if name == "minecraft:container" => e.container = p.container.clone(),
+            Some(p) if name == "minecraft:bees" => e.bees = p.bees.clone(),
+            Some(p) if name == "minecraft:sulfur_cube_content" => {
+                e.sulfur_content = p.sulfur_content;
+            }
+            _ => e.other.push((name.clone(), text.to_owned())),
+        }
+    }
+}
+
+const LODESTONE: &str = "minecraft:lodestone_tracker";
+
+/// Компоненты, у которых есть своё поле в `Extra`.
+const KNOWN_COMPONENTS: &[&str] = &[
+    "minecraft:damage",
+    "minecraft:written_book_content",
+    "minecraft:writable_book_content",
+    "minecraft:repair_cost",
+    "minecraft:ominous_bottle_amplifier",
+    "minecraft:block_state",
+    "minecraft:bees",
+    "minecraft:map_id",
+    "minecraft:dyed_color",
+    "minecraft:trim",
+    "minecraft:banner_patterns",
+    "minecraft:base_color",
+    "minecraft:note_block_sound",
+    "minecraft:rarity",
+    "minecraft:lock",
+    "minecraft:container_loot",
+    "minecraft:block_entity_data",
+    "minecraft:entity_data",
+    "minecraft:enchantments",
+    "minecraft:stored_enchantments",
+    "minecraft:custom_name",
+    "minecraft:item_name",
+    "minecraft:item_model",
+    "minecraft:tooltip_style",
+    "minecraft:tooltip_display",
+    "minecraft:enchantment_glint_override",
+    "minecraft:attribute_modifiers",
+    "minecraft:potion_contents",
+    "minecraft:suspicious_stew_effects",
+    "minecraft:fireworks",
+    "minecraft:firework_explosion",
+    "minecraft:sign_text_front",
+    "minecraft:sign_text_back",
+    "minecraft:instrument",
+    "minecraft:custom_model_data",
+    "minecraft:unbreakable",
+    "minecraft:lore",
+    "minecraft:custom_data",
+    "minecraft:charged_projectiles",
+    "minecraft:bundle_contents",
+    "minecraft:recipes",
+    "minecraft:pot_decorations",
+    "minecraft:use_remainder",
+    "minecraft:sulfur_cube_content",
+    "minecraft:bucket_entity_data",
+    "minecraft:food",
+    "minecraft:container",
+    "minecraft:max_stack_size",
+    "minecraft:max_damage",
+    "minecraft:enchantable",
+    "minecraft:glider",
+];
+
+fn lodestone_tag(lodestone: &components::Lodestone) -> Tag {
+    let mut map = Compound::new();
+    if let Some((dimension, pos)) = &lodestone.target {
+        map.insert(
+            "target".into(),
+            Tag::Compound(Compound::from([
+                ("dimension".into(), Tag::String(dimension.clone())),
+                ("pos".into(), Tag::IntArray(pos.to_vec())),
+            ])),
+        );
+    }
+    // Как кодек ваниллы: `tracked` по умолчанию true и тогда не пишется.
+    if !lodestone.tracked {
+        map.insert("tracked".into(), Tag::Byte(0));
+    }
+    Tag::Compound(map)
+}
+
+fn lodestone_from_tag(tag: &Tag) -> Option<components::Lodestone> {
+    let map = tag.as_compound()?;
+    let target = match map.get("target").and_then(Tag::as_compound) {
+        None => None,
+        Some(target) => {
+            let pos = match target.get("pos")? {
+                Tag::IntArray(v) => v.clone(),
+                other => int_list(Some(other)),
+            };
+            Some((
+                target.get("dimension")?.as_str()?.to_owned(),
+                pos.try_into().ok()?,
+            ))
+        }
+    };
+    let tracked = map
+        .get("tracked")
+        .and_then(Tag::as_i64)
+        .is_none_or(|v| v != 0);
+    Some(components::Lodestone { target, tracked })
 }
 
 /// Сетевой NBT (`10` + содержимое) → compound.
@@ -3673,6 +4044,237 @@ mod tests {
 
     fn effects_guard() -> std::sync::MutexGuard<'static, ()> {
         EFFECTS_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// По стопке на компонент: line, NBT и сеть туда-обратно без потерь.
+    #[test]
+    fn every_component_survives_line_nbt_and_network() {
+        use chunkwake_protocol::inventory::{read_stack, write_stack};
+        use chunkwake_protocol::{Reader, Writer, components as c};
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let _effects = effects_guard();
+        c::install_component_types(&std::collections::HashMap::from([
+            ("minecraft:enchantments".into(), 12),
+            ("minecraft:lore".into(), 3),
+        ]));
+        for (id, component) in [
+            &c::ENCHANTMENTS_COMPONENT,
+            &c::STORED_ENCHANTMENTS_COMPONENT,
+            &c::CUSTOM_NAME_COMPONENT,
+            &c::LORE_COMPONENT,
+            &c::CUSTOM_DATA_COMPONENT,
+            &c::CONTAINER_COMPONENT,
+            &c::BUNDLE_CONTENTS_COMPONENT,
+            &c::CHARGED_PROJECTILES_COMPONENT,
+            &c::USE_REMAINDER_COMPONENT,
+            &c::MAX_STACK_SIZE_COMPONENT,
+            &c::MAX_DAMAGE_COMPONENT,
+            &c::ENCHANTABLE_COMPONENT,
+            &c::GLIDER_COMPONENT,
+            &c::DAMAGE_RESISTANT_COMPONENT,
+            &c::JUKEBOX_PLAYABLE_COMPONENT,
+            &c::LODESTONE_TRACKER_COMPONENT,
+            &c::ITEM_NAME_COMPONENT,
+            &c::ITEM_MODEL_COMPONENT,
+            &c::TOOLTIP_STYLE_COMPONENT,
+            &c::GLINT_OVERRIDE_COMPONENT,
+            &c::DYED_COLOR_COMPONENT,
+            &c::INSTRUMENT_COMPONENT,
+            &c::POTION_CONTENTS_COMPONENT,
+            &c::RECIPES_COMPONENT,
+            &c::CONTAINER_LOOT_COMPONENT,
+            &c::MAP_ID_COMPONENT,
+            &c::REPAIR_COST_COMPONENT,
+            &c::UNBREAKABLE_COMPONENT,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            component.store(400 + id as i32, Relaxed);
+        }
+        chunkwake_protocol::inventory::DAMAGE_COMPONENT.store(399, Relaxed);
+        c::set_enchantments(vec![
+            "minecraft:efficiency".into(),
+            "minecraft:unbreaking".into(),
+        ]);
+        c::set_damage_types(vec!["minecraft:in_fire".into()]);
+        c::set_jukebox_songs(vec!["minecraft:cat".into()]);
+        c::set_instruments(vec!["minecraft:ponder_goat_horn".into()]);
+        c::set_potions(vec!["minecraft:water".into()]);
+
+        let names = |id: i32| Some(format!("minecraft:i{id}"));
+        let ids = |name: &str| name.strip_prefix("minecraft:i")?.parse::<i32>().ok();
+        let stack = |item: i32, e: Extra| Stack {
+            extra: c::intern(e),
+            ..Stack::new(item, 1)
+        };
+        let enchanted = Stack {
+            damage: 7,
+            ..stack(
+                2,
+                Extra {
+                    enchantments: vec![(0, 5), (1, 3)],
+                    custom_name: Some(r#"{"text":"Кирка"}"#.into()),
+                    max_damage: Some(5000),
+                    ..Extra::default()
+                },
+            )
+        };
+        let nested = stack(
+            3,
+            Extra {
+                bundle: vec![enchanted, Stack::new(4, 9)],
+                bundle_selected: -1,
+                ..Extra::default()
+            },
+        );
+        let cases = [
+            Extra {
+                container: vec![Some(enchanted), None, Some(nested), Some(Stack::new(5, 64))],
+                ..Extra::default()
+            },
+            Extra {
+                bundle: vec![enchanted],
+                bundle_selected: -1,
+                ..Extra::default()
+            },
+            Extra {
+                charged: vec![enchanted],
+                ..Extra::default()
+            },
+            Extra {
+                use_remainder: Some(enchanted),
+                ..Extra::default()
+            },
+            Extra {
+                max_stack_size: Some(16),
+                ..Extra::default()
+            },
+            Extra {
+                max_damage: Some(300),
+                ..Extra::default()
+            },
+            Extra {
+                enchantable: Some(15),
+                ..Extra::default()
+            },
+            Extra {
+                glider: true,
+                ..Extra::default()
+            },
+            Extra {
+                damage_resistant: Some(vec!["#minecraft:is_fire".into()]),
+                ..Extra::default()
+            },
+            Extra {
+                damage_resistant: Some(vec!["minecraft:in_fire".into()]),
+                ..Extra::default()
+            },
+            Extra {
+                jukebox_playable: Some("minecraft:cat".into()),
+                ..Extra::default()
+            },
+            Extra {
+                lodestone: Some(c::Lodestone {
+                    target: Some(("minecraft:the_nether".into(), [-30_000, -64, 12])),
+                    tracked: true,
+                }),
+                ..Extra::default()
+            },
+            Extra {
+                lodestone: Some(c::Lodestone {
+                    target: None,
+                    tracked: false,
+                }),
+                ..Extra::default()
+            },
+            Extra {
+                removed: vec!["minecraft:lore".into()],
+                ..Extra::default()
+            },
+            Extra {
+                custom_data: Some(compound_to_net(&Compound::from([(
+                    "k".into(),
+                    Tag::Long(1 << 40),
+                )]))),
+                ..Extra::default()
+            },
+            Extra {
+                item_name: Some(r#""Камень""#.into()),
+                item_model: Some("minecraft:apple".into()),
+                tooltip_style: Some("minecraft:default".into()),
+                glint_override: Some(true),
+                dyed_color: Some(0x12_34_56),
+                instrument: Some(0),
+                unbreakable: true,
+                repair_cost: 3,
+                map_id: Some(4),
+                ..Extra::default()
+            },
+            Extra {
+                stored: vec![(1, 2)],
+                lore: vec![r#""строка""#.into()],
+                potion: Some(0),
+                potion_color: Some(255),
+                potion_name: Some("healing".into()),
+                ..Extra::default()
+            },
+            Extra {
+                recipes: vec!["minecraft:stick".into()],
+                container_loot: Some(r#"{loot_table:"minecraft:chests/igloo",seed:42L}"#.into()),
+                ..Extra::default()
+            },
+        ];
+        for e in cases {
+            let s = stack(1, e);
+            let line = to_line(s, "minecraft:i1");
+            assert_eq!(from_line(&line, ids), Some(s), "line: {line}");
+            let nbt = named_nbt(s, "minecraft:i1", &names).unwrap();
+            assert_eq!(from_nbt(&nbt, ids), Some(s), "nbt: {nbt:?}");
+            let mut w = Writer::new();
+            write_stack(&mut w, Some(s));
+            let mut r = Reader::new(&w.buf);
+            let back = read_stack(&mut r).unwrap();
+            assert_eq!(back, Some(s), "net: {line}");
+            assert!(r.remaining().is_empty(), "хвост: {line}");
+        }
+
+        // Непонятые компоненты: в сеть не идут, но line и NBT их не теряют.
+        let fish = stack(
+            1,
+            Extra {
+                other: vec![("minecraft:axolotl/variant".into(), "\"cyan\"".into())],
+                ..Extra::default()
+            },
+        );
+        assert_eq!(from_line(&to_line(fish, "minecraft:i1"), ids), Some(fish));
+        let nbt = named_nbt(fish, "minecraft:i1", &names).unwrap();
+        assert_eq!(from_nbt(&nbt, ids), Some(fish));
+    }
+
+    /// Строка, как её шлёт Java: вложенные компоненты в `json`, компас и шалкер
+    /// (`setData`) в `nbt_components`.
+    #[test]
+    fn java_line_nested_json_and_nbt_components() {
+        components::set_enchantments(vec![
+            "minecraft:efficiency".into(),
+            "minecraft:unbreaking".into(),
+        ]);
+        let ids = |name: &str| name.strip_prefix("minecraft:i")?.parse::<i32>().ok();
+        let line = concat!(
+            "minecraft:i1 1 {\"container\":[null,{\"item\":2,\"count\":3,\"damage\":4,\"extra\":0,",
+            "\"json\":{\"max_stack_size\":5}}],\"nbt_components\":{\"minecraft:lodestone_tracker\":",
+            "\"{target:{dimension:\\\"minecraft:overworld\\\",pos:[I;1,64,-2]},tracked:1b}\"}}"
+        );
+        let e = components::get(from_line(line, ids).unwrap().extra);
+        let inner = e.container[1].unwrap();
+        assert!(e.container[0].is_none());
+        assert_eq!((inner.item, inner.count, inner.damage), (2, 3, 4));
+        assert_eq!(components::get(inner.extra).max_stack_size, Some(5));
+        let target = e.lodestone.as_ref().unwrap().target.clone().unwrap();
+        assert_eq!(target, ("minecraft:overworld".into(), [1, 64, -2]));
+        assert!(e.other.is_empty());
     }
 
     #[test]
@@ -4690,6 +5292,16 @@ mod tests {
             equippable: None,
             sulfur_content: None,
             bucket_entity: None,
+            max_stack_size: None,
+            max_damage: None,
+            enchantable: None,
+            glider: false,
+            damage_resistant: None,
+            jukebox_playable: None,
+            lodestone: None,
+            potion_name: None,
+            removed: Vec::new(),
+            other: Vec::new(),
             custom_data: Some(compound_to_net(&Compound::from([(
                 "PublicBukkitValues".into(),
                 Tag::Compound(Compound::from([

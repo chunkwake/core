@@ -12,6 +12,13 @@ pub struct Primed {
     pub pos: [f64; 3],
     pub vel: [f64; 3],
     pub fuse: i32,
+    /// `Entity.isNoGravity`.
+    pub no_gravity: bool,
+    /// `PrimedTnt.explosionPower` и `Explosive.isIncendiary`.
+    pub power: f32,
+    pub incendiary: bool,
+    /// `PrimedTnt.owner`: кто поджёг.
+    pub source: Option<u128>,
 }
 
 impl Primed {
@@ -20,12 +27,18 @@ impl Primed {
             pos,
             vel: [-angle.sin() * 0.02, 0.2, -angle.cos() * 0.02],
             fuse,
+            no_gravity: false,
+            power: POWER,
+            incendiary: false,
+            source: None,
         }
     }
 
     /// Движение и обратный отсчёт. `true` — фитиль истёк.
     pub fn step(&mut self, solid: impl Fn([i32; 3]) -> bool) -> bool {
-        self.vel[1] -= 0.04;
+        if !self.no_gravity {
+            self.vel[1] -= 0.04;
+        }
         for axis in 0..3 {
             self.pos[axis] += self.vel[axis];
         }

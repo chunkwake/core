@@ -341,4 +341,14 @@ public final class CompoundTag implements Tag {
             out.append(tag);
         }
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof CompoundTag tag && java.util.Objects.equals(this.tags, tag.tags);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hashCode(this.tags);
+    }
 }

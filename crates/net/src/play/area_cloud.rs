@@ -62,6 +62,8 @@ pub(super) struct Cloud {
     pub victims: HashMap<u128, i32>,
     /// `AreaEffectCloud.getOwner()` — дракон; по нему флакон забирает дыхание.
     pub owner_dragon: bool,
+    /// Кто бросил зелье: виновник урона облака.
+    pub owner: Option<u128>,
     /// `DATA_PARTICLE`: своя частица облака (`dragon_breath`).
     pub particle: Option<i32>,
 }
@@ -82,6 +84,7 @@ impl Cloud {
             age: 0,
             victims: HashMap::new(),
             owner_dragon: false,
+            owner: None,
             particle: None,
         }
     }
@@ -101,6 +104,7 @@ impl Cloud {
             age: 0,
             victims: HashMap::new(),
             owner_dragon: false,
+            owner: None,
             particle: None,
         }
     }
@@ -123,6 +127,7 @@ impl Cloud {
             age: 0,
             victims: HashMap::new(),
             owner_dragon: true,
+            owner: None,
             particle,
         }
     }
@@ -148,6 +153,7 @@ impl Cloud {
             age: 0,
             victims: HashMap::new(),
             owner_dragon: false,
+            owner: None,
             particle: None,
         }
     }
@@ -183,13 +189,21 @@ fn scaled_duration(duration: i32, scale: f32) -> i32 {
 
 impl PlayPlan {
     /// `ThrownLingeringPotion.onHitAsPotion`: облако в точке попадания.
-    pub(super) fn spawn_lingering(&self, extra: u32, pos: [f64; 3]) {
+    pub(super) fn spawn_lingering(&self, extra: u32, pos: [f64; 3], owner: Option<Uuid>) {
         let effects = self.potion_effects(extra);
         if effects.is_empty() {
             return;
         }
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        self.spawn_cloud(id, Cloud::lingering(pos, effects));
+        if self.entity_cancelled(crate::live::Event::LingeringPotionSplash, || {
+            let token = self.object_token(id, "minecraft:area_effect_cloud");
+            format!("{token} {} {} {}", pos[0], pos[1], pos[2])
+        }) {
+            return;
+        }
+        let mut cloud = Cloud::lingering(pos, effects);
+        cloud.owner = owner.map(|o| o.as_u128());
+        self.spawn_cloud(id, cloud);
     }
 
     /// `Creeper.spawnLingeringCloud`: при наличии активных эффектов крипер
@@ -395,6 +409,73 @@ impl PlayPlan {
         );
     }
 
+    /// `AreaEffectCloudApplyEvent`: по облаку — ключи целей, оставленных
+    /// плагинами. Считается до основного прохода, без замка на ответе.
+    fn cloud_apply_event(
+        &self,
+        players: &[(Uuid, [f64; 3])],
+        mobs: &[(i32, [f64; 3], (f64, f64))],
+    ) -> FxHashMap<i32, FxHashSet<u128>> {
+        let mut allowed = FxHashMap::default();
+        if !self.wants(crate::live::Event::AreaEffectCloudApply) {
+            return allowed;
+        }
+        let kinds: FxHashMap<i32, crate::mobs::Species> = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(&id, e)| (id, e.mob.species))
+            .collect();
+        let mut asked = Vec::new();
+        for (&id, cloud) in self.sim().clouds.lock().unwrap().iter() {
+            let age = cloud.age + 1;
+            if age < cloud.wait || age % APPLY_EVERY != 0 || cloud.effects.is_empty() {
+                continue;
+            }
+            let free = |key: u128| cloud.victims.get(&key).is_none_or(|until| *until <= age);
+            let mut inside: Vec<(u128, String)> = players
+                .iter()
+                .filter(|p| cloud.contains(p.1, crate::mobs::PLAYER_SIZE) && free(p.0.as_u128()))
+                .map(|p| (p.0.as_u128(), format!("P:{}", p.0)))
+                .collect();
+            for &(mob, feet, size) in mobs {
+                let key = mob as u128 | 1 << 127;
+                if cloud.contains(feet, size)
+                    && free(key)
+                    && let Some(&species) = kinds.get(&mob)
+                {
+                    inside.push((key, super::entity_events::mob_token(mob, species)));
+                }
+            }
+            if !inside.is_empty() {
+                asked.push((id, inside));
+            }
+        }
+        for (id, inside) in asked {
+            let reply = self.sync_event(crate::live::Event::AreaEffectCloudApply, || {
+                let tokens: Vec<&str> = inside.iter().map(|t| t.1.as_str()).collect();
+                format!(
+                    "{}\n{}",
+                    self.object_token(id, "minecraft:area_effect_cloud"),
+                    tokens.join(" ")
+                )
+            });
+            let Some(reply) = reply.filter(|r| !r.is_empty()) else {
+                continue;
+            };
+            let kept: FxHashSet<&str> = reply.split(' ').skip(1).collect();
+            let set = inside
+                .iter()
+                .filter(|t| reply != "c" && kept.contains(t.1.as_str()))
+                .map(|t| t.0)
+                .collect();
+            allowed.insert(id, set);
+        }
+        allowed
+    }
+
     pub(super) fn tick_area_clouds(&self) {
         if self.sim().clouds.lock().unwrap().is_empty() {
             return;
@@ -417,10 +498,11 @@ impl PlayPlan {
             .filter(|(_, e)| e.mob.alive())
             .map(|(&id, e)| (id, e.mob.pos, e.mob.size()))
             .collect();
+        let allowed = self.cloud_apply_event(&players, &mobs);
         let mut meta = Vec::new();
         let mut gone = Vec::new();
-        let mut player_hits: Vec<(Uuid, survival::Effect)> = Vec::new();
-        let mut mob_hits: Vec<(i32, survival::Effect)> = Vec::new();
+        let mut player_hits: Vec<(Uuid, survival::Effect, Option<u128>)> = Vec::new();
+        let mut mob_hits: Vec<(i32, survival::Effect, Option<u128>)> = Vec::new();
         {
             let mut clouds = self.sim().clouds.lock().unwrap();
             for (&id, cloud) in clouds.iter_mut() {
@@ -470,12 +552,14 @@ impl PlayPlan {
                         continue;
                     }
                     let key = uuid.as_u128();
-                    if cloud.victims.contains_key(&key) {
+                    if cloud.victims.contains_key(&key)
+                        || allowed.get(&id).is_some_and(|set| !set.contains(&key))
+                    {
                         continue;
                     }
                     cloud.victims.insert(key, cloud.age + cloud.reapply);
                     for effect in &cloud.effects {
-                        player_hits.push((uuid, *effect));
+                        player_hits.push((uuid, *effect, cloud.owner));
                     }
                     used = true;
                 }
@@ -485,12 +569,14 @@ impl PlayPlan {
                     }
                     // Мобы не имеют UUID игрока: старший бит отделяет ключи.
                     let key = mob_id as u128 | 1 << 127;
-                    if cloud.victims.contains_key(&key) {
+                    if cloud.victims.contains_key(&key)
+                        || allowed.get(&id).is_some_and(|set| !set.contains(&key))
+                    {
                         continue;
                     }
                     cloud.victims.insert(key, cloud.age + cloud.reapply);
                     for effect in &cloud.effects {
-                        mob_hits.push((mob_id, *effect));
+                        mob_hits.push((mob_id, *effect, cloud.owner));
                     }
                     used = true;
                 }
@@ -520,7 +606,7 @@ impl PlayPlan {
             self.hub
                 .send(None, play::remove_entities(self.ids.remove_entities, &gone));
         }
-        for (uuid, effect) in player_hits {
+        for (uuid, effect, owner) in player_hits {
             let Some(name) = self.effect_name(effect.id) else {
                 continue;
             };
@@ -536,10 +622,11 @@ impl PlayPlan {
                         uuid,
                         Control::Hurt(
                             crate::potions::splash_instant_amount(amount, 0.5),
-                            Cause::Magic,
+                            Cause::Typed("minecraft:indirect_magic"),
                             None,
                             0.0,
                             0,
+                            crate::survival::Blame::owner(owner),
                         ),
                     );
                 }
@@ -558,12 +645,12 @@ impl PlayPlan {
                 }
             }
         }
-        for (id, effect) in mob_hits {
+        for (id, effect, owner) in mob_hits {
             let Some(name) = self.effect_name(effect.id) else {
                 continue;
             };
             let instant = survival::instant_effect(name, effect.amplifier);
-            self.mob_potion_effect(id, effect, instant, 0.5);
+            self.mob_potion_effect(id, effect, instant, 0.5, owner);
         }
     }
 }

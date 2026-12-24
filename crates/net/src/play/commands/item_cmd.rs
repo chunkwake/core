@@ -4,7 +4,8 @@
 //! `Control::Slot`, что и `/give`. `replace` копирует стопки по порядку и
 //! останавливается, когда источник кончился. `fill` повторяет их, пока не
 //! заполнит цель. `override` копирует и очищает хвост. `modify` применяет
-//! функцию лута к предмету, который уже лежит в слоте. У моба инвентаря нет.
+//! функцию лута к предмету, который уже лежит в слоте. У моба слоты — его
+//! снаряжение (`weapon.*`, `armor.*`).
 
 use super::Context;
 use super::dispatch::{Call, Outcome, translate};
@@ -35,6 +36,11 @@ enum Spread {
     Override,
 }
 
+/// `minecraft:air` очищает слот, а не кладёт в него предмет.
+fn filled(stack: Stack) -> Option<Stack> {
+    (stack.item != 0 && stack.count > 0).then_some(stack)
+}
+
 /// Слоты окна игрока для имени из `slot_source`.
 ///
 /// `Err` — понятная причина, почему имя не подходит.
@@ -57,13 +63,22 @@ fn window_slots(selected: usize, slot: &str) -> Result<Vec<usize>, String> {
                     "unknown slot \"{slot}\"; use weapon, weapon.mainhand, weapon.offhand, armor.head, armor.chest, armor.legs, armor.feet, hotbar.N, inventory.N or container.N"
                 ));
             };
+            // `container.*`, `hotbar.*`, `inventory.*`.
+            if index == "*" {
+                return match name {
+                    "hotbar" => Ok((36..45).collect()),
+                    "inventory" => Ok((9..36).collect()),
+                    "container" => Ok((36..45).chain(9..36).collect()),
+                    _ => Err(format!("unknown slot \"{slot}\"")),
+                };
+            }
             let Ok(index) = index.parse::<usize>() else {
                 return Err(format!("unknown slot \"{slot}\": {index} is not a number"));
             };
             match name {
                 "hotbar" if index < 9 => one(36 + index),
                 "inventory" if index < 27 => one(9 + index),
-                "container" if index < 41 => one(container_slot(index)),
+                "container" if index < 36 => one(container_slot(index)),
                 "hotbar" => Err(format!(
                     "slot \"{slot}\" is outside the hotbar: use hotbar.0 .. hotbar.8"
                 )),
@@ -71,7 +86,7 @@ fn window_slots(selected: usize, slot: &str) -> Result<Vec<usize>, String> {
                     "slot \"{slot}\" is outside the main inventory: use inventory.0 .. inventory.26"
                 )),
                 "container" => Err(format!(
-                    "slot \"{slot}\" is outside the player inventory: use container.0 .. container.40"
+                    "slot \"{slot}\" is outside the player inventory: use container.0 .. container.35"
                 )),
                 _ => Err(format!(
                     "unknown slot \"{slot}\"; this server stores the player inventory only"
@@ -81,14 +96,44 @@ fn window_slots(selected: usize, slot: &str) -> Result<Vec<usize>, String> {
     }
 }
 
-/// Слот `container.N` (`PlayerInventory`): хотбар, основной, броня, вторая рука.
+/// Слоты снаряжения моба (`Mob.getSlot` → `EquipmentSlot`) в порядке
+/// `mobs::EQUIPMENT_SLOTS`; `None` — у моба такого нет.
+pub(super) fn mob_slots(slot: &str) -> Option<Vec<usize>> {
+    Some(match slot {
+        "weapon" | "weapon.mainhand" => vec![0],
+        "weapon.offhand" => vec![1],
+        "weapon.*" => vec![0, 1],
+        "armor.feet" => vec![2],
+        "armor.legs" => vec![3],
+        "armor.chest" => vec![4],
+        "armor.head" => vec![5],
+        "armor.*" => vec![5, 4, 3, 2],
+        _ => return None,
+    })
+}
+
+/// Раскладывает стопки по снаряжению моба; число изменённых слотов.
+fn dress_mob(
+    ctx: &Context<'_>,
+    id: i32,
+    slot: &str,
+    sources: &[Slot],
+    spread: Spread,
+) -> Option<i32> {
+    let writes = paired(&mob_slots(slot)?, sources, spread);
+    let mut changed = 0;
+    for (index, stack) in writes {
+        changed += i32::from(ctx.plan.dress_mob(id, index, stack.and_then(filled)));
+    }
+    (changed > 0).then_some(changed)
+}
+
+/// Слот `container.N` (`Player.getSlot`): хотбар и основной; броня и рука — под своими именами.
 fn container_slot(index: usize) -> usize {
     match index {
         0..=8 => 36 + index,
         9..=35 => index,
-        36..=39 => 39 - index,
-        40 => OFFHAND,
-        _ => 36,
+        _ => index,
     }
 }
 
@@ -161,7 +206,7 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
         },
         None => 1,
     };
-    let extra = parsed.extra_for_potion(|p| ctx.plan.with_potion(parsed.id, parsed.extra, p));
+    let extra = parsed.extra_for_potion(|p| ctx.plan.with_potion(parsed.extra, p));
     let stack = Stack {
         item: parsed.id,
         count,
@@ -177,7 +222,11 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
     let mut last_error = None;
     for target in &targets {
         if target.game_mode.is_none() {
-            // У моба нет инвентаря игрока: слотов, которые просит команда, у него нет.
+            if let Some(n) = dress_mob(ctx, target.entity_id, slot_token, &[Some(stack)], spread) {
+                changed_slots += n;
+                changed_targets += 1;
+                continue;
+            }
             last_error = Some(failed(
                 "commands.item.target.no_such_slot",
                 vec![json!({"text": slot_token})],
@@ -197,7 +246,7 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
         };
         for window in &slots {
             ctx.plan
-                .push_control(target.uuid, Control::Slot(*window, Some(stack)));
+                .push_control(target.uuid, Control::Slot(*window, filled(stack)));
             changed_slots += 1;
         }
         changed_targets += 1;
@@ -279,7 +328,7 @@ fn replace_block(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome 
         },
         None => 1,
     };
-    let extra = parsed.extra_for_potion(|p| ctx.plan.with_potion(parsed.id, parsed.extra, p));
+    let extra = parsed.extra_for_potion(|p| ctx.plan.with_potion(parsed.extra, p));
     let stack = Stack {
         item: parsed.id,
         count,
@@ -298,15 +347,12 @@ fn replace_block(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome 
             vec![json!({"text": slot_token})],
         );
     }
-    slots[index] = Some(stack);
+    slots[index] = filled(stack);
     ctx.plan.set_container_slots(pos, &slots);
     let shown = item_name(ctx, parsed.id);
     Outcome::Feedback(translate(
         "commands.item.block.set.success",
-        vec![
-            json!({"text": format!("{} {} {}", pos[0], pos[1], pos[2])}),
-            shown,
-        ],
+        vec![json!(pos[0]), json!(pos[1]), json!(pos[2]), shown],
     ))
 }
 
@@ -334,6 +380,11 @@ fn replace_entity_from(
     let mut last_error = None;
     for target in targets {
         if target.game_mode.is_none() {
+            if let Some(n) = dress_mob(ctx, target.entity_id, slot_token, &sources, spread) {
+                changed_slots += n;
+                changed_targets += 1;
+                continue;
+            }
             last_error = Some(no_slot("commands.item.target.no_such_slot", slot_token));
             continue;
         }
@@ -425,6 +476,11 @@ fn spread_with_entity(
     let mut last_error = None;
     for target in targets {
         if target.game_mode.is_none() {
+            if let Some(n) = dress_mob(ctx, target.entity_id, slot_token, &sources, spread) {
+                changed_slots += n;
+                changed_targets += 1;
+                continue;
+            }
             last_error = Some(no_slot("commands.item.target.no_such_slot", slot_token));
             continue;
         }
@@ -536,8 +592,7 @@ fn read_stack(
         },
         None => 1,
     };
-    let extra =
-        parsed.extra_for_potion(|potion| ctx.plan.with_potion(parsed.id, parsed.extra, potion));
+    let extra = parsed.extra_for_potion(|potion| ctx.plan.with_potion(parsed.extra, potion));
     let stack = Stack {
         item: parsed.id,
         count,
@@ -625,7 +680,13 @@ fn source_entity(
     let mut out = Vec::new();
     for target in &list {
         if target.game_mode.is_none() {
-            return Err(no_slot("commands.item.source.no_such_slot", slot_token));
+            let worn =
+                mob_slots(slot_token).and_then(|slots| ctx.plan.mob_worn(target.entity_id, &slots));
+            let Some(worn) = worn else {
+                return Err(no_slot("commands.item.source.no_such_slot", slot_token));
+            };
+            out.extend(worn);
+            continue;
         }
         let indexes = match player_range(selected_slot(ctx, target.uuid), slot_token) {
             Ok(indexes) => indexes,
@@ -893,12 +954,37 @@ fn modify_entity(
         Err(error) => return modifier_error(error),
     };
     let mut planned = Vec::new();
+    let mut mob_writes = Vec::new();
     let mut changed_targets = 0i32;
     let mut changed_slots = 0i32;
     let mut last_error = None;
     for target in &targets {
         if target.game_mode.is_none() {
-            last_error = Some(no_slot("commands.item.target.no_such_slot", slot_token));
+            let slots = mob_slots(slot_token);
+            let worn = slots
+                .as_ref()
+                .and_then(|s| ctx.plan.mob_worn(target.entity_id, s));
+            let (Some(slots), Some(worn)) = (slots, worn) else {
+                last_error = Some(no_slot("commands.item.target.no_such_slot", slot_token));
+                continue;
+            };
+            let mut changed = 0i32;
+            for (index, slot) in slots.into_iter().zip(worn) {
+                let next = match apply_modifier(ctx, call.source, slot, &modifier) {
+                    Ok(next) => next,
+                    Err(error) => return modifier_error(error),
+                };
+                if next != slot {
+                    changed += 1;
+                    mob_writes.push((target.entity_id, index, next));
+                }
+            }
+            if changed == 0 {
+                last_error = Some(no_slot("commands.item.target.no_changes", slot_token));
+                continue;
+            }
+            changed_slots += changed;
+            changed_targets += 1;
             continue;
         }
         let windows = match player_range(selected_slot(ctx, target.uuid), slot_token) {
@@ -933,6 +1019,9 @@ fn modify_entity(
     if changed_targets == 0 {
         return last_error
             .unwrap_or_else(|| no_slot("commands.item.target.no_changes", slot_token));
+    }
+    for (id, index, stack) in mob_writes {
+        ctx.plan.dress_mob(id, index, stack);
     }
     for (uuid, writes) in planned {
         for (window, slot) in writes {

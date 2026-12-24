@@ -207,6 +207,21 @@ final class ChunkGeneratorHost {
         Bridge.world("generator " + key + " 1");
     }
 
+    static ChunkGenerator generator(String key) {
+        Entry e = ENTRIES.get(key);
+        return e == null ? null : e.generator;
+    }
+
+    static BiomeProvider biomes(String key) {
+        Entry e = ENTRIES.get(key);
+        return e == null ? null : e.provider();
+    }
+
+    static java.util.List<org.bukkit.generator.BlockPopulator> populators(String key) {
+        Entry e = ENTRIES.get(key);
+        return e == null ? new java.util.ArrayList<>() : e.populators();
+    }
+
     static void unregister(String key) {
         if (key != null) {
             ENTRIES.remove(key);

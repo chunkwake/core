@@ -23,7 +23,8 @@ import org.bukkit.help.IndexHelpTopic;
  * Без {@code help.yml}: своих тем и поправок у сервера нет.
  */
 final class HelpMapImpl extends org.bukkit.craftbukkit.help.SimpleHelpMap implements HelpMap {
-    private final Map<String, HelpTopic> topics = new TreeMap<>(HelpTopicComparator.topicNameComparatorInstance());
+    private final Map<String, HelpTopic> topics = new java.util.concurrent.ConcurrentSkipListMap<>(
+            HelpTopicComparator.topicNameComparatorInstance());
     private final Map<Class<?>, HelpTopicFactory<Command>> factories = new HashMap<>();
     private HelpTopic index = index(List.of());
 
@@ -33,8 +34,9 @@ final class HelpMapImpl extends org.bukkit.craftbukkit.help.SimpleHelpMap implem
     }
 
     @Override
-    public synchronized Collection<HelpTopic> getHelpTopics() {
-        return List.copyOf(topics.values());
+    public Collection<HelpTopic> getHelpTopics() {
+        // Живой вид, как у `SimpleHelpMap`: Skript удаляет через него старые темы.
+        return topics.values();
     }
 
     @Override
@@ -73,7 +75,14 @@ final class HelpMapImpl extends org.bukkit.craftbukkit.help.SimpleHelpMap implem
             }
         }
         for (Command c : unique) {
-            HelpTopic topic = topicFor(c);
+            HelpTopic topic;
+            try {
+                topic = topicFor(c);
+            } catch (Throwable broken) {
+                // Фабрика тем — код плагина: её ошибка не должна отменять запуск остальных.
+                Bridge.log(2, "help: topic for /" + c.getLabel() + " (" + owner(c) + ") failed: " + broken);
+                topic = new GenericCommandHelpTopic(c);
+            }
             if (topic == null) {
                 continue;
             }

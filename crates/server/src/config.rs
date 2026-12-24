@@ -518,6 +518,7 @@ impl Properties {
             session_server: chunkwake_net::auth::MOJANG_SESSION_SERVER.into(),
             configuration: None,
             admit: None,
+            ping: None,
         }
     }
 }

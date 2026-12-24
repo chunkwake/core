@@ -229,7 +229,9 @@ impl PlayPlan {
         let ids = self.ids;
         let mut prefix = Vec::new();
         for &(x, z) in forget {
-            s.sent.remove(&(x, z));
+            if s.sent.remove(&(x, z)) {
+                self.notify_event(Event::PlayerChunkUnload, s.viewer, || format!("{x} {z}"));
+            }
             // `dropChunk`: ещё не отправленный просто снимается с очереди.
             if s.sender.pending.remove(&(x, z)) {
                 continue;
@@ -368,8 +370,14 @@ impl PlayPlan {
     /// очередь и вызывается на тике сервера. `isNew = 0`: чанк уже
     /// существовал (генерация отмечается отдельно).
     fn notify_chunk_load(&self, x: i32, z: i32) {
+        // Событие — один раз на загрузку, а не на каждого зрителя.
+        if !self.dim_state().announced.lock().unwrap().insert((x, z)) {
+            return;
+        }
         if let Some(hooks) = self.hooks() {
-            let arg = format!("{} {x} {z} 0", self.active_dim().key());
+            // На диске столбца ещё не было: чанк только что создан.
+            let new = !self.dim_state().saved.lock().unwrap().contains_key(&(x, z));
+            let arg = format!("{} {x} {z} {}", self.active_dim().key(), u8::from(new));
             let _ = hooks.event(Event::ChunkLoad, Uuid::nil(), arg);
         }
     }
@@ -447,6 +455,7 @@ impl PlayPlan {
         s.sent.extend(batch);
         for (x, z) in fresh {
             self.notify_chunk_load(x, z);
+            self.notify_event(Event::PlayerChunkLoad, s.viewer, || format!("{x} {z}"));
         }
         self.send_batch(conn, &frames).await?;
         Ok(true)

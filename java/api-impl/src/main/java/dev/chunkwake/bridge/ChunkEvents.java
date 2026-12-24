@@ -1,7 +1,10 @@
 package dev.chunkwake.bridge;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import org.bukkit.event.world.ChunkLoadEvent;
+import org.bukkit.event.world.EntitiesLoadEvent;
 import org.bukkit.plugin.PluginManager;
 
 /**
@@ -16,29 +19,33 @@ final class ChunkEvents {
     private record Load(WorldImpl world, int x, int z, boolean isNew) {}
 
     private static final ConcurrentLinkedQueue<Load> QUEUE = new ConcurrentLinkedQueue<>();
-    /** Уже отправленные (мир, x, z): событие — один раз на загрузку. */
-    private static final java.util.Set<String> SEEN =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private ChunkEvents() {}
 
     static void queue(WorldImpl world, int x, int z, boolean isNew) {
-        if (world != null && SEEN.add(world.dim + ":" + x + ":" + z)) {
+        if (world != null) {
             QUEUE.add(new Load(world, x, z, isNew));
         }
     }
 
     /** Вызывается из {@link Bridge#tick()} (главный поток сервера). */
     static void tick(PluginManager plugins) {
-        if (ChunkLoadEvent.getHandlerList().getRegisteredListeners().length == 0) {
+        boolean chunks = ChunkLoadEvent.getHandlerList().getRegisteredListeners().length > 0;
+        boolean entities = EntitiesLoadEvent.getHandlerList().getRegisteredListeners().length > 0;
+        if (!chunks && !entities) {
             QUEUE.clear();
             return;
         }
         int fired = 0;
         Load load;
         while (fired < 512 && (load = QUEUE.poll()) != null) {
-            plugins.callEvent(new ChunkLoadEvent(
-                    ChunkImpl.api(load.world, load.x, load.z), load.isNew));
+            var chunk = ChunkImpl.api(load.world, load.x, load.z);
+            if (chunks) {
+                plugins.callEvent(new ChunkLoadEvent(chunk, load.isNew));
+            }
+            if (entities) {
+                plugins.callEvent(new EntitiesLoadEvent(chunk, new ArrayList<>(List.of(chunk.getEntities()))));
+            }
             fired++;
         }
     }

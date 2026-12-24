@@ -1,7 +1,7 @@
 //! Блоки (`reports/blocks.json`) и типы измерений (`data/minecraft/dimension_type`).
 
 use crate::DataError;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -298,6 +298,8 @@ pub struct ItemInfo {
     pub weapon: Option<WeaponInfo>,
     /// `minecraft:use_cooldown`. `None` — перезарядки нет.
     pub use_cooldown: Option<UseCooldown>,
+    /// `minecraft:compostable`: шанс слоя в процентах, 0 — не компост.
+    pub compost: u8,
 }
 
 impl Default for ItemInfo {
@@ -322,6 +324,7 @@ impl Default for ItemInfo {
             death_protection: None,
             weapon: None,
             use_cooldown: None,
+            compost: 0,
         }
     }
 }
@@ -598,6 +601,7 @@ pub fn load_items(root: &Path, items: &HashMap<String, i32>) -> Result<Vec<ItemI
             out[id as usize].max_damage = n;
         }
         out[id as usize].swing = parse_swing(&text);
+        out[id as usize].compost = parse_compost(&text);
         // Еды, зелий и копий немного: такие файлы разбираем целиком.
         if text.contains("\"minecraft:food\"")
             || text.contains("\"minecraft:potion_contents\"")
@@ -835,6 +839,24 @@ fn parse_death_protection(c: &serde_json::Value) -> Option<DeathProtectionInfo> 
 }
 
 /// `UseCooldown`: `seconds` обязательны, `cooldown_group` — нет.
+/// `minecraft:compostable`: ссылка на `context_int_provider/compostable/*`.
+fn parse_compost(text: &str) -> u8 {
+    let Some((_, rest)) = text.split_once("\"minecraft:compostable\"") else {
+        return 0;
+    };
+    match rest
+        .split_once("minecraft:compostable/")
+        .and_then(|(_, r)| r.split('"').next())
+    {
+        Some("low") => 30,
+        Some("low_medium") => 50,
+        Some("medium") => 65,
+        Some("medium_high") => 85,
+        Some("always_add_one") => 100,
+        _ => 0,
+    }
+}
+
 fn parse_use_cooldown(c: &serde_json::Value) -> Option<UseCooldown> {
     let v = c.get("minecraft:use_cooldown")?;
     let seconds = v.get("seconds").and_then(|n| n.as_f64())? as f32;
@@ -1560,21 +1582,30 @@ impl Drop for MarkReady {
     }
 }
 
-/// `load_items` через сводку `items.v9.tsv`: имя, стопка, питьё, броня, урон, копья, щит, тотем, оружие, эффекты поедания, перезарядка и для еды — сытость.
+/// `load_items` через сводку `items.v10.tsv`: имя, стопка, питьё, броня, урон, копья, щит, тотем, оружие, эффекты поедания, перезарядка и для еды — сытость.
 pub fn load_items_cached(
     root: &Path,
     items: &HashMap<String, i32>,
 ) -> Result<Vec<ItemInfo>, DataError> {
-    let path = derived(root, "items.v9.tsv");
+    let path = derived(root, "items.v10.tsv");
     let len = items.values().max().map_or(0, |&m| m as usize + 1);
     if let Ok(text) = std::fs::read_to_string(&path) {
         let mut out = vec![ItemInfo::default(); len];
-        for line in text.lines() {
-            if let Some((id, info)) = parse_item_line(line, items) {
+        // Строка другой версии — сводка чужая: предмет без свойств хуже
+        // повторного чтения отчётов.
+        let whole = text.lines().all(|line| {
+            let parsed = parse_item_line(line, items);
+            if let Some((id, info)) = parsed {
                 out[id] = info;
+                return true;
             }
+            line.split('\t')
+                .next()
+                .is_some_and(|n| !items.contains_key(n))
+        });
+        if whole {
+            return Ok(out);
         }
-        return Ok(out);
     }
     let out = load_items(root, items)?;
     let mut lines: Vec<String> = items
@@ -1718,8 +1749,9 @@ fn item_line(name: &str, i: &ItemInfo) -> String {
         i.swing.1
     );
     let head = format!(
-        "{head}\t{range}\t{kinetic}\t{piercing}\t{blocks}\t{death}\t{weapon}\t{}\t{cooldown}",
-        consume_line(i.consume)
+        "{head}\t{range}\t{kinetic}\t{piercing}\t{blocks}\t{death}\t{weapon}\t{}\t{cooldown}\t{}",
+        consume_line(i.consume),
+        i.compost
     );
     match i.food {
         Some(f) => format!(
@@ -2042,6 +2074,7 @@ fn parse_item_line(line: &str, items: &HashMap<String, i32>) -> Option<(usize, I
             })
         }
     };
+    let compost = f.next()?.parse().ok()?;
     let food = match (f.next(), f.next(), f.next(), f.next(), f.next()) {
         (Some(n), Some(s), Some(a), Some(sec), Some(rest)) => Some(Food {
             nutrition: n.parse().ok()?,
@@ -2074,6 +2107,7 @@ fn parse_item_line(line: &str, items: &HashMap<String, i32>) -> Option<(usize, I
             death_protection,
             weapon,
             use_cooldown,
+            compost,
         },
     ))
 }
@@ -2353,6 +2387,7 @@ mod loot_tests {
                     seconds: 1.0,
                     group: Some("minecraft:ender_pearl"),
                 }),
+                compost: 85,
             },
             ItemInfo {
                 max_stack: 16,
@@ -2412,6 +2447,27 @@ mod loot_tests {
         assert!(piercing.deals_knockback);
         assert!(!piercing.dismounts);
         assert_eq!(piercing.sound, Some("minecraft:item.spear.attack"));
+    }
+
+    /// Сводка со строками старого вида пересобирается, а не даёт пустые предметы.
+    #[test]
+    fn stale_item_lines_rebuild_the_cache() {
+        let root = std::env::temp_dir().join(format!("chunkwake-stale-{}", std::process::id()));
+        let reports = root.join("reports/minecraft/components/item");
+        std::fs::create_dir_all(&reports).unwrap();
+        let report = r#"{"components": {"minecraft:max_damage": 1561}}"#;
+        std::fs::write(reports.join("diamond_pickaxe.json"), report).unwrap();
+        let items = HashMap::from([("minecraft:diamond_pickaxe".to_owned(), 0)]);
+        let cache = derived(&root, "items.v10.tsv");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::fs::write(&cache, "minecraft:diamond_pickaxe\t1\t-\t1561\n").unwrap();
+        let loaded = load_items_cached(&root, &items).unwrap();
+        assert_eq!(loaded[0].max_damage, 1561);
+        assert_ne!(
+            std::fs::read_to_string(&cache).unwrap(),
+            "minecraft:diamond_pickaxe\t1\t-\t1561\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Сводка `items.v6.tsv` сохраняет компоненты копья.
@@ -2480,7 +2536,7 @@ mod loot_tests {
         assert_eq!(blocks.reductions.len(), 1);
         let tags = HashMap::from([(
             "minecraft:bypasses_shield".to_owned(),
-            HashSet::from([std::sync::Arc::from("minecraft:on_fire")]),
+            TagSet::from([std::sync::Arc::from("minecraft:on_fire")]),
         )]);
         assert!(blocks.bypasses("minecraft:on_fire", &tags));
         assert!(!blocks.bypasses("minecraft:mob_attack", &tags));
@@ -2598,6 +2654,11 @@ pub struct BlockPhysics {
     pub shape: Vec<u32>,
     /// Разные формы коллизии: коробки `x0 y0 z0 x1 y1 z1` в долях блока.
     pub boxes: Vec<Vec<[f64; 6]>>,
+    /// `reports/block_traits.csv` по id состояния (строки для API плагинов,
+    /// формат — `ChunkwakeBlockTraits`); пусто — старый кэш.
+    pub traits: Vec<String>,
+    /// Группы звуков из того же файла (`S …`).
+    pub sounds: Vec<String>,
 }
 
 impl BlockPhysics {
@@ -2620,6 +2681,13 @@ pub fn load_physics(root: &Path) -> Result<BlockPhysics, DataError> {
         msg: format!("line {}: {line:?}", i + 1),
     };
     let mut out = BlockPhysics::default();
+    let traits = std::fs::read_to_string(root.join("reports/block_traits.csv")).unwrap_or_default();
+    for line in traits.lines() {
+        match line.strip_prefix("S ") {
+            Some(sound) => out.sounds.push(sound.to_owned()),
+            None => out.traits.push(line.to_owned()),
+        }
+    }
     let mut seen: HashMap<String, u32> = HashMap::new();
     for (i, line) in text.lines().enumerate() {
         let mut f = line.splitn(4, ',');

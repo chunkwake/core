@@ -166,7 +166,7 @@ impl PlayPlan {
             crate::mobs::hurt(
                 &mut entry.mob,
                 4.0,
-                crate::mobs::Source::at(center, None),
+                crate::mobs::Source::at(center, None).kind("minecraft:magic"),
                 0.0,
             )
         };

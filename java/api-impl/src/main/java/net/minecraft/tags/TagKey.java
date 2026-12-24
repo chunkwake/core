@@ -47,4 +47,16 @@ public final class TagKey<T> {
     public String toString() {
         return "TagKey[" + this.location + "]";
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof TagKey<?> that
+                && java.util.Objects.equals(this.registry, that.registry)
+                && java.util.Objects.equals(this.location, that.location);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.registry, this.location);
+    }
 }

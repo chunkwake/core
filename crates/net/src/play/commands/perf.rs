@@ -31,22 +31,37 @@ impl PlayPlan {
     /// его из команды нельзя — первый вызов всегда дал бы нули.
     pub fn load_snapshot(&self) -> Snapshot {
         let tick = self.ticks.lock().unwrap().report();
-        let pings = self.pings.lock().unwrap();
-        let net = self.net_stats.snapshot(&pings);
+        let net = {
+            let pings = self.pings.lock().unwrap();
+            self.net_stats.snapshot(&pings)
+        };
+        // Каждое число — под своим замком: внутри литерала структуры замки
+        // копились бы до его конца и встречались с порядком тика.
+        let sim = self.sim();
+        let players = self.hub.players.lock().unwrap().len();
+        let mobs = sim.mobs.lock().unwrap().len();
+        let dropped_items = sim.dropped.lock().unwrap().len();
+        let arrows = sim.arrows.lock().unwrap().len();
+        let orbs = sim.orbs.lock().unwrap().len();
+        let redstone_queue = sim.redstone_ticks.lock().unwrap().len();
+        let fluid_queue = sim.fluid_ticks.lock().unwrap().len();
+        let hopper_queue = sim.hopper_ticks.lock().unwrap().len();
+        let furnaces = sim.furnaces.lock().unwrap().len();
+        let campfires = sim.campfires.lock().unwrap().len();
         let world = WorldCounters {
-            players: self.hub.players.lock().unwrap().len(),
+            players,
             max_players: self.login.max_players.max(0) as usize,
-            mobs: self.sim().mobs.lock().unwrap().len(),
-            dropped_items: self.sim().dropped.lock().unwrap().len(),
-            arrows: self.sim().arrows.lock().unwrap().len(),
-            orbs: self.sim().orbs.lock().unwrap().len(),
+            mobs,
+            dropped_items,
+            arrows,
+            orbs,
             simulated_chunks: self.simulated_chunks(),
             loaded_chunks: self.loaded_columns(),
-            redstone_queue: self.sim().redstone_ticks.lock().unwrap().len(),
-            fluid_queue: self.sim().fluid_ticks.lock().unwrap().len(),
-            hopper_queue: self.sim().hopper_ticks.lock().unwrap().len(),
-            furnaces: self.sim().furnaces.lock().unwrap().len(),
-            campfires: self.sim().campfires.lock().unwrap().len(),
+            redstone_queue,
+            fluid_queue,
+            hopper_queue,
+            furnaces,
+            campfires,
             gen_pending: self.gen_pool.get().map_or(0, |pool| pool.pending()),
             gen_workers: self.gen_pool.get().map_or(0, |pool| pool.workers()),
         };

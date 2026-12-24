@@ -51,7 +51,8 @@ const DEFAULT_POSE: [[f32; 3]; 6] = [
     [-1.0, 0.0, -1.0],
     [1.0, 0.0, 1.0],
 ];
-const POSE_KEYS: [&str; 6] = ["Head", "Body", "LeftArm", "RightArm", "LeftLeg", "RightLeg"];
+pub(super) const POSE_KEYS: [&str; 6] =
+    ["Head", "Body", "LeftArm", "RightArm", "LeftLeg", "RightLeg"];
 
 pub(crate) struct ArmorStand {
     pub uuid: Uuid,
@@ -67,7 +68,7 @@ pub(crate) struct ArmorStand {
     pub marker: bool,
     pub disabled_slots: i32,
     pub pose: [[f32; 3]; 6],
-    custom_name: Option<Tag>,
+    pub(super) custom_name: Option<Tag>,
     /// `lastHit`: тик последнего удара для «двух ударов подряд».
     last_hit: i64,
 }
@@ -293,8 +294,10 @@ impl PlayPlan {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let packets = self.armor_stand_packets(id, &st);
         let tracked = self.armor_stand_tracked(id, &st);
+        let (uuid, named) = (st.uuid, st.custom_name.is_some());
         self.sim().armor_stands.lock().unwrap().insert(id, st);
         self.hub.spawn_tracked(tracked, packets);
+        self.note_spawned(id, uuid, named);
         id
     }
 
@@ -345,7 +348,9 @@ impl PlayPlan {
         }
         let at = [pos[0] as f64 + 0.5, pos[1] as f64, pos[2] as f64 + 0.5];
         let mut st = ArmorStand::new(Uuid::from_u128(rand::random()), at, yaw_from_player(yaw));
-        if !self.armor_stand_fits(&st, None) {
+        if !self.armor_stand_fits(&st, None)
+            || self.entity_place_cancelled(uuid, "minecraft:armor_stand", clicked, face)
+        {
             return false;
         }
         st.last_hit = self.game_time.load(Ordering::Relaxed) - 1000;
@@ -480,6 +485,34 @@ impl PlayPlan {
         let reach2 = (self.entity_interaction_range(uuid) + 3.0).powi(2);
         let hand_slot = Self::hand_index(inv, hand)?;
         let held = inv.slots[hand_slot];
+        if self.event_listens(crate::live::Event::PlayerArmorStandManipulate) {
+            // Слот и предмет стойки — под замком, само событие — без него.
+            let seen = {
+                let stands = self.sim().armor_stands.lock().unwrap();
+                let st = stands.get(&target)?;
+                let slot = match held {
+                    Some(h) => self.equip_slot(h.item, h.extra).unwrap_or(MAINHAND),
+                    None => st.clicked_slot(at[1]),
+                };
+                (!st.marker).then(|| (slot, st.items[slot]))
+            };
+            if let Some((slot, worn)) = seen
+                && (held.is_some() || worn.is_some())
+                && self.veto(crate::live::Event::PlayerArmorStandManipulate, uuid, || {
+                    let which = if hand == 1 { "OFF_HAND" } else { "HAND" };
+                    let name = ["HAND", "OFF_HAND", "FEET", "LEGS", "CHEST", "HEAD"][slot];
+                    format!(
+                        // `event_entity` стоек не знает (нет в `command_target`).
+                        "E:{target}:minecraft:armor_stand:{} {which} {name}\n{}\n{}",
+                        super::entity_uuid(target),
+                        self.slot_line(held),
+                        self.slot_line(worn)
+                    )
+                })
+            {
+                return Some(vec![hand_slot]);
+            }
+        }
         let mut stands = self.sim().armor_stands.lock().unwrap();
         let st = stands.get_mut(&target)?;
         if st.marker {
@@ -588,6 +621,10 @@ impl PlayPlan {
     /// Удар: первый — толчок и звук, второй в течение 5 тиков (или любой в
     /// творческом) — стойка ломается.
     pub(super) fn attack_armor_stand(&self, uuid: Uuid, target: i32, creative: bool) -> Option<()> {
+        // `Entity.isInvulnerable`: ломает только творческий игрок.
+        if !creative && self.is_immune(target) {
+            return None;
+        }
         let feet = self.player_at(uuid)?.0;
         let reach2 = (self.entity_interaction_range(uuid) + 3.0).powi(2);
         let now = self.game_time.load(Ordering::Relaxed);
@@ -685,19 +722,22 @@ impl PlayPlan {
             .map(|(&id, _)| id)
             .collect();
         for id in hit {
+            if self.is_immune(id) {
+                continue;
+            }
             self.break_armor_stand(id, false);
         }
     }
 
-    pub(super) fn load_armor_stand(&self, c: &Compound) -> bool {
+    pub(super) fn load_armor_stand(&self, c: &Compound) -> Option<i32> {
         if c.get("id").and_then(Tag::as_str) != Some("minecraft:armor_stand") {
-            return false;
+            return None;
         }
         let Some(Tag::List(pos)) = c.get("Pos") else {
-            return false;
+            return None;
         };
         if pos.len() != 3 {
-            return false;
+            return None;
         }
         let p: Vec<f64> = pos
             .iter()
@@ -764,8 +804,7 @@ impl PlayPlan {
             }
         }
         st.items = items;
-        self.add_armor_stand(st);
-        true
+        Some(self.add_armor_stand(st))
     }
 
     pub(super) fn armor_stands_nbt(&self) -> Vec<((i32, i32), Compound)> {

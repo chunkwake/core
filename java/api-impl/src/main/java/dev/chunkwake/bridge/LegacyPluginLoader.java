@@ -22,7 +22,11 @@ import org.bukkit.plugin.RegisteredListener;
 public final class LegacyPluginLoader implements PluginLoader {
     @Override
     public Plugin loadPlugin(File file) throws InvalidPluginException {
-        throw new InvalidPluginException("chunkwake: plugins are loaded from the plugins directory at startup");
+        try {
+            return Bukkit.getPluginManager().loadPlugin(file);
+        } catch (InvalidDescriptionException e) {
+            throw new InvalidPluginException(e);
+        }
     }
 
     @Override

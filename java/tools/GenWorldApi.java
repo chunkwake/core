@@ -10,7 +10,7 @@ import java.util.Map;
  * Генерирует {@code dev.chunkwake.bridge.WorldApi}: настоящий Java-класс,
  * который наследует {@code org.bukkit.craftbukkit.CraftWorld} и реализует
  * {@code org.bukkit.World}, делегируя вызовы в {@code WorldImpl} через
- * {@code Stub.call}. Нужен плагинам, которые кастуют мир к CraftWorld
+ * обёртку {@code StubClasses} (прямые вызовы). Нужен плагинам, которые кастуют мир к CraftWorld
  * (squaremap): динамический прокси не может быть наследником класса.
  */
 public final class GenWorldApi {
@@ -20,11 +20,13 @@ public final class GenWorldApi {
         StringBuilder sb = new StringBuilder(1 << 16);
         sb.append("package dev.chunkwake.bridge;\n\n");
         sb.append("/** Сгенерировано GenWorldApi: настоящий класс мира поверх WorldImpl. */\n");
-        sb.append("@SuppressWarnings({\"unchecked\", \"rawtypes\", \"deprecation\"})\n");
+        sb.append("@SuppressWarnings({\"unchecked\", \"rawtypes\", \"deprecation\", \"removal\"})\n");
         sb.append("public final class WorldApi extends org.bukkit.craftbukkit.CraftWorld\n");
         sb.append("        implements org.bukkit.World, WorldHandle {\n");
-        sb.append("    final Object impl;\n\n");
-        sb.append("    public WorldApi(Object impl) {\n        this.impl = impl;\n    }\n\n");
+        sb.append("    final Object impl;\n");
+        sb.append("    private final org.bukkit.World api;\n\n");
+        sb.append("    public WorldApi(Object impl) {\n        this.impl = impl;\n")
+                .append("        this.api = Stub.within(org.bukkit.World.class, impl, this);\n    }\n\n");
         sb.append("    @Override\n");
         sb.append("    public net.minecraft.server.level.ServerLevel getHandle() {\n");
         sb.append("        return ((WorldImpl) impl).getHandle();\n    }\n\n");
@@ -70,24 +72,16 @@ public final class GenWorldApi {
             sb.append(" {\n");
             sb.append("        ");
             if (m.getReturnType() != void.class) {
-                sb.append("return (").append(typeName(m.getReturnType())).append(") ");
+                sb.append("return ");
             }
-            sb.append("Stub.call(impl, this, org.bukkit.World.class, \"").append(m.getName())
-                    .append("\", new Class<?>[] {");
-            for (int i = 0; i < params.length; i++) {
-                if (i > 0) {
-                    sb.append(", ");
-                }
-                sb.append(typeName(params[i])).append(".class");
-            }
-            sb.append("}, new Object[] {");
+            sb.append("api.").append(m.getName()).append('(');
             for (int i = 0; i < params.length; i++) {
                 if (i > 0) {
                     sb.append(", ");
                 }
                 sb.append("p").append(i);
             }
-            sb.append("});\n");
+            sb.append(");\n");
             sb.append("    }\n\n");
         }
         sb.append("}\n");

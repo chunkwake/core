@@ -216,6 +216,20 @@ impl PlayPlan {
         source: Option<u128>,
         projectile_owner: Option<u128>,
     ) {
+        let at_block = || {
+            super::world_events::xyz([
+                origin[0].floor() as i32,
+                origin[1].floor() as i32,
+                origin[2].floor() as i32,
+            ])
+        };
+        if self.wants(Event::GenericGame)
+            && self.world_cancelled(Event::GenericGame, || {
+                format!("{} {event} 16 -", at_block())
+            })
+        {
+            return;
+        }
         let frequency = crate::redstone::vibration_frequency(event);
         if frequency == 0 {
             return;
@@ -317,6 +331,16 @@ impl PlayPlan {
                 });
                 self.vibration_particle_entity(origin, id, eye_height, ticks.max(1));
             }
+        }
+        // `BlockReceiveGameEvent`: уже вне замка очереди.
+        if !add.is_empty() && self.wants(Event::BlockReceiveGame) {
+            add.retain(|v| match v.sensor {
+                VibrationSensor::Block(sensor) => !self
+                    .world_cancelled(Event::BlockReceiveGame, || {
+                        format!("{} {event} -", super::world_events::xyz(sensor))
+                    }),
+                _ => true,
+            });
         }
         if !add.is_empty() {
             self.sim().vibrations.lock().unwrap().extend(add);

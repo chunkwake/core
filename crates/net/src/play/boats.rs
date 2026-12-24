@@ -28,6 +28,8 @@ pub(crate) struct Boat {
     /// 27 слотов сундука (только `*_chest_boat*`/`*_chest_raft`).
     pub slots: Vec<Slot>,
     pub uuid: Uuid,
+    /// `Entity.isNoGravity`.
+    pub no_gravity: bool,
     pub pos: [f64; 3],
     pub yaw: f32,
     /// Накопленный урон (`DATA_ID_DAMAGE`) на тик `hit_at`; дальше −1 за тик.
@@ -55,7 +57,7 @@ pub(crate) struct Boat {
     riders: Vec<(Uuid, i32)>,
     /// Поводок (`Leashable`).
     pub leash: Option<crate::leash::Leash>,
-    custom_name: Option<String>,
+    pub(super) custom_name: Option<String>,
 }
 
 /// Снимок игрока для толчков лодкой: `ServerPlayer.push` отправляет
@@ -80,12 +82,18 @@ pub(super) enum Status {
 }
 
 impl Boat {
+    /// ID пассажиров по местам.
+    pub(super) fn rider_ids(&self) -> Vec<i32> {
+        self.riders.iter().map(|r| r.1).collect()
+    }
+
     fn new(kind: String, pos: [f64; 3], yaw: f32) -> Self {
         let size = if kind.contains("_chest_") { 27 } else { 0 };
         Self {
             kind,
             slots: vec![None; size],
             uuid: Uuid::from_u128(rand::random()),
+            no_gravity: false,
             pos,
             yaw,
             damage: 0.0,
@@ -369,6 +377,9 @@ impl PlayPlan {
             None => Boat::new(kind.to_owned(), pos, 0.0),
         };
         let id = self.add_boat(boat);
+        if !self.vehicle_created(id) {
+            return None;
+        }
         self.mark_entity_changed(pos);
         Some(id)
     }
@@ -378,8 +389,10 @@ impl PlayPlan {
         let now = self.game_time.load(Ordering::Relaxed);
         let packets = self.boat_packets(id, &b, now);
         let tracked = self.boat_tracked(id, &b);
+        let (uuid, named) = (b.uuid, b.custom_name.is_some());
         self.sim().boats.lock().unwrap().insert(id, b);
         self.hub.spawn_tracked(tracked, packets);
+        self.note_spawned(id, uuid, named);
         id
     }
 
@@ -430,7 +443,13 @@ impl PlayPlan {
         if self.block(above).is_some_and(|s| self.blocks_boat(s)) {
             return false;
         }
-        self.add_boat(Boat::new(item.to_owned(), at, yaw));
+        if self.entity_place_cancelled(uuid, item, block, face as i32) {
+            return false;
+        }
+        let id = self.add_boat(Boat::new(item.to_owned(), at, yaw));
+        if !self.vehicle_created(id) {
+            return Default::default();
+        }
         self.mark_entity_changed(at);
         true
     }
@@ -502,7 +521,10 @@ impl PlayPlan {
             5 => -90.0,
             _ => 0.0,
         };
-        self.add_boat(Boat::new(item.to_owned(), at, yaw));
+        let id = self.add_boat(Boat::new(item.to_owned(), at, yaw));
+        if !self.vehicle_created(id) {
+            return Default::default();
+        }
         self.mark_entity_changed(at);
         Some(true)
     }
@@ -581,6 +603,9 @@ impl PlayPlan {
     }
 
     pub(super) fn mount_boat(&self, uuid: Uuid, entity_id: i32, boat: i32) -> bool {
+        if !self.mount_allowed(uuid, boat) {
+            return false;
+        }
         let desc = self
             .sim()
             .boats
@@ -742,30 +767,28 @@ impl PlayPlan {
         creative: bool,
         hit: super::mobs::MeleeHit,
     ) -> Option<()> {
+        // `Entity.isInvulnerable`: ломает только творческий игрок.
+        if !creative && self.is_immune(target) {
+            return None;
+        }
         let pos = self.player_at(uuid)?.0;
         let reach2 = (self.entity_interaction_range(uuid) + 3.0).powi(2);
         let now = self.game_time.load(Ordering::Relaxed);
-        let item = held.and_then(|s| self.survival.items.get(s.item as usize));
-        let sharp = held.map_or(0, |s| {
-            chunkwake_protocol::components::stack_level(s.extra, "minecraft:sharpness")
-        });
-        let bonus = if sharp > 0 {
-            0.5 * sharp as f32 + 0.5
-        } else {
-            0.0
+        let bonus = self.weapon_bonus(held, "minecraft:oak_boat");
+        let amount = Self::melee_damage(hit.base, bonus, hit.scale, hit.crit);
+        let near = self
+            .sim()
+            .boats
+            .lock()
+            .unwrap()
+            .get(&target)
+            .filter(|b| (0..3).map(|i| (b.pos[i] - pos[i]).powi(2)).sum::<f64>() <= reach2)
+            .map(|b| b.damage_at(now));
+        let Some(amount) = self.vehicle_hit(uuid, target, amount, creative, Some(near?)) else {
+            return Some(());
         };
-        let amount = Self::melee_damage(
-            1.0 + item.map_or(0.0, |i| i.attack),
-            bonus,
-            hit.scale,
-            hit.crit,
-        );
         let mut boats = self.sim().boats.lock().unwrap();
         let b = boats.get_mut(&target)?;
-        let d: f64 = (0..3).map(|i| (b.pos[i] - pos[i]).powi(2)).sum();
-        if d > reach2 {
-            return None;
-        }
         b.hurt_dir = -b.hurt_dir;
         b.damage = b.damage_at(now) + amount * DAMAGE_SCALE;
         b.hit_at = now;
@@ -1711,7 +1734,7 @@ impl PlayPlan {
 
     /// `AbstractBoat.floatBoat`: гравитация, плавучесть, трение.
     fn float_boat(&self, b: &mut Boat, w: &WorldView<'_>) {
-        let mut vspeed = -GRAVITY;
+        let mut vspeed = if b.no_gravity { 0.0 } else { -GRAVITY };
         let mut buoyancy = 0.0f32;
         let friction;
         if b.old_status == Status::InAir && b.status != Status::InAir && b.status != Status::OnLand
@@ -1786,6 +1809,24 @@ impl PlayPlan {
     }
 
     /// Коробки блоков, задевающих область `lo..hi`.
+    /// `Entity.move` коробки `width`×`height` с нижней точкой `pos`:
+    /// сколько она пройдёт на самом деле.
+    pub(super) fn sweep_box(
+        &self,
+        pos: [f64; 3],
+        width: f64,
+        height: f64,
+        mv: [f64; 3],
+        w: &WorldView<'_>,
+    ) -> [f64; 3] {
+        let r = width / 2.0;
+        let lo = [pos[0] - r, pos[1], pos[2] - r];
+        let hi = [pos[0] + r, pos[1] + height, pos[2] + r];
+        let l = std::array::from_fn(|i| lo[i] + mv[i].min(0.0));
+        let h = std::array::from_fn(|i| hi[i] + mv[i].max(0.0));
+        collide_all(lo, hi, mv, &self.boat_boxes(l, h, w))
+    }
+
     fn boat_boxes(&self, lo: [f64; 3], hi: [f64; 3], w: &WorldView<'_>) -> Vec<[f64; 6]> {
         let r = |v: f64| (v - COLLIDE_EPS).floor() as i32;
         let mut out = Vec::new();
@@ -1859,7 +1900,7 @@ fn boardable(m: &crate::mobs::Mob) -> bool {
 /// `Entity.push(Entity)`: горизонтальный импульс `0.05` в сторону `to`.
 /// `f = sqrt(max(|dx|, |dz|))`, `g = min(1, 1/f)`, итог `d/f * g * 0.05`;
 /// почти совпадающие координаты (`f < 0.01`) не толкаются.
-fn push_impulse(from: [f64; 3], to: [f64; 3]) -> Option<[f64; 2]> {
+pub(super) fn push_impulse(from: [f64; 3], to: [f64; 3]) -> Option<[f64; 2]> {
     let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
     let dd = dx.abs().max(dz.abs());
     if dd < 0.01 {

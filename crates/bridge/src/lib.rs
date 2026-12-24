@@ -120,8 +120,15 @@ enum Slot {
     FlagListeners2 = 37,
     UpJfrStart = 38,
     UpJfrStop = 39,
+    /// Слова маски слушателей 2…: по 64 события, до [`LISTENER_WORDS`].
+    FlagListeners3 = 40,
 }
-const SLOTS: usize = 40;
+/// Слов в маске слушателей: слоты 10, 37 и дальше подряд с 40.
+const LISTENER_WORDS: usize = 8;
+/// Числовые вызовы блоков: чтение и запись id состояния без строк.
+const DOWN_BLOCK: usize = Slot::FlagListeners3 as usize + LISTENER_WORDS - 2;
+const DOWN_SET_BLOCK: usize = DOWN_BLOCK + 1;
+const SLOTS: usize = DOWN_SET_BLOCK + 1;
 
 /// Буфер ответа на событие (смерть с полным инвентарём укладывается с запасом).
 const EVENT_REPLY_CAP: usize = 64 << 10;
@@ -156,6 +163,7 @@ pub struct Bridge {
     table: &'static Table,
     /// Тик уже в очереди: медленный плагин не копит тики.
     tick_queued: Arc<AtomicBool>,
+    busy: Arc<Busy>,
 }
 
 /// Где искать API: встроенный архив (распаковывается в `api_dir`),
@@ -188,6 +196,12 @@ impl Bridge {
     /// ViaVersion из `plugins/` как переводчик протокола; `None` — Via нет.
     pub fn translator(&self) -> Option<Arc<dyn chunkwake_net::translate::Translator>> {
         via::ViaTranslator::new(self.table)
+            .map(|t| Arc::new(t) as Arc<dyn chunkwake_net::translate::Translator>)
+    }
+
+    /// Netty-канал плагинов, которые встраиваются в конвейер (PacketEvents).
+    pub fn tap(&self) -> Option<Arc<dyn chunkwake_net::translate::Translator>> {
+        via::NettyTap::new(self.table)
             .map(|t| Arc::new(t) as Arc<dyn chunkwake_net::translate::Translator>)
     }
 
@@ -258,6 +272,8 @@ impl Bridge {
         set(table, Slot::DownWorld, world as *const () as u64);
         set(table, Slot::DownSendPacket, send_packet as *const () as u64);
         set(table, Slot::DownViaEmit, via::emit as *const () as u64);
+        table[DOWN_BLOCK].store(block_state as *const () as u64, Ordering::Release);
+        table[DOWN_SET_BLOCK].store(set_block_state as *const () as u64, Ordering::Release);
         let dir: &'static str =
             Box::leak(plugins_dir.to_string_lossy().into_owned().into_boxed_str());
         set(table, Slot::ArgPluginsDir, dir.as_ptr() as u64);
@@ -282,6 +298,8 @@ impl Bridge {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<i32, String>>();
         let tick_queued = Arc::new(AtomicBool::new(false));
         let queued = tick_queued.clone();
+        let busy = Arc::new(Busy::default());
+        let working = busy.clone();
         std::thread::Builder::new()
             .name("plugins".into())
             .stack_size(16 << 20)
@@ -301,7 +319,7 @@ impl Bridge {
                 let ok = booted.is_ok();
                 let _ = ready_tx.send(booted);
                 if ok {
-                    run(table, rx, &queued);
+                    run(table, rx, &queued, &working);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -313,6 +331,7 @@ impl Bridge {
                 tx,
                 table,
                 tick_queued,
+                busy,
             }),
             n,
         ))
@@ -463,8 +482,52 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Занят ли поток плагинов: нечётный счётчик — задача идёт.
+#[derive(Default)]
+struct Busy {
+    count: std::sync::Mutex<u64>,
+    done: std::sync::Condvar,
+}
+
+/// Идущая задача; конец — при выходе из области, в том числе по панике.
+struct Job<'a>(&'a Busy);
+
+impl Drop for Job<'_> {
+    fn drop(&mut self) {
+        *self.0.count.lock().unwrap() += 1;
+        self.0.done.notify_all();
+    }
+}
+
+impl Busy {
+    fn job(&self) -> Job<'_> {
+        *self.count.lock().unwrap() += 1;
+        Job(self)
+    }
+
+    /// Дождаться конца идущей сейчас задачи (не следующих), не дольше `max`.
+    fn settle(&self, max: std::time::Duration) {
+        let count = self.count.lock().unwrap();
+        let seen = *count;
+        if seen % 2 == 1 {
+            let _ = self.done.wait_timeout_while(count, max, |now| *now == seen);
+        }
+    }
+
+    /// Номер идущей задачи, 0 — поток свободен.
+    fn current(&self) -> u64 {
+        let count = *self.count.lock().unwrap();
+        if count % 2 == 1 { count } else { 0 }
+    }
+}
+
+thread_local! {
+    /// Этот поток исполняет плагины ([`run`]).
+    static PLUGIN_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Цикл потока плагинов: события по порядку, как в main thread Paper.
-fn run(table: &'static Table, rx: mpsc::Receiver<Call>, tick_queued: &AtomicBool) {
+fn run(table: &'static Table, rx: mpsc::Receiver<Call>, tick_queued: &AtomicBool, busy: &Busy) {
     type JoinFn = extern "C" fn(i64, i64, *const u8, i32);
     type QuitFn = extern "C" fn(i64, i64);
     type BreakFn = extern "C" fn(i64, i64, i32, i32, i32, *const u8, i32) -> i32;
@@ -480,12 +543,14 @@ fn run(table: &'static Table, rx: mpsc::Receiver<Call>, tick_queued: &AtomicBool
         )
     };
     let mut reply_buf = vec![0u8; EVENT_REPLY_CAP];
+    PLUGIN_THREAD.set(true);
     let id = |u: Uuid| {
         let (hi, lo) = u.as_u64_pair();
         (hi as i64, lo as i64)
     };
     for call in rx {
         ensure_stack_headroom();
+        let _job = busy.job();
         match call {
             Call::Disable(reply) => {
                 let ok = unsafe { up::<extern "C" fn() -> i32>(table, Slot::UpDisable)() } != 0;
@@ -518,6 +583,16 @@ fn run(table: &'static Table, rx: mpsc::Receiver<Call>, tick_queued: &AtomicBool
                 let _ = reply.send(call_event(event, kind, u, &arg, &mut reply_buf));
             }
         }
+    }
+}
+
+/// Аргумент события с измерением, в котором работает вызывающий поток:
+/// `\u{1}<ключ>\u{1}<аргумент>`. Оверворлд идёт без метки, лишней копии нет.
+/// Без неё события блоков и мобов Незера и Края приходили с миром `world`.
+fn in_dimension(arg: String) -> String {
+    match host().map(|plan| plan.active_dimension()) {
+        None | Some(chunkwake_net::play::Dimension::Overworld) => arg,
+        Some(dim) => format!("\u{1}{}\u{1}{arg}", dim.key()),
     }
 }
 
@@ -554,12 +629,12 @@ impl PluginHooks for Bridge {
 
     fn listens(&self, kind: Event) -> bool {
         let (word, bit) = kind.listener_bit();
-        let slot = if word == 0 {
-            Slot::FlagListeners
-        } else {
-            Slot::FlagListeners2
+        let slot = match word {
+            0 => Slot::FlagListeners as usize,
+            1 => Slot::FlagListeners2 as usize,
+            n => Slot::FlagListeners3 as usize + n - 2,
         };
-        get(self.table, slot) & bit != 0
+        self.table[slot].load(Ordering::Acquire) & bit != 0
     }
 
     fn event(&self, kind: Event, uuid: Uuid, arg: String) -> Option<oneshot::Receiver<String>> {
@@ -567,8 +642,21 @@ impl PluginHooks for Bridge {
             return None;
         }
         let (reply, rx) = oneshot::channel();
-        self.tx.send(Call::Event(kind, uuid, arg, reply)).ok()?;
+        self.tx
+            .send(Call::Event(kind, uuid, in_dimension(arg), reply))
+            .ok()?;
         Some(rx)
+    }
+
+    fn on_plugin_thread(&self) -> bool {
+        PLUGIN_THREAD.get()
+    }
+
+    fn event_here(&self, kind: Event, uuid: Uuid, arg: String) -> String {
+        let event = unsafe { up::<EventFn>(self.table, Slot::UpEvent) };
+        // Буфер свой: внешний ещё занят ответом события, внутри которого мы.
+        let mut buf = vec![0u8; EVENT_REPLY_CAP];
+        call_event(event, kind, uuid, &in_dimension(arg), &mut buf)
     }
 
     /// Свой поток на событие, как пул асинхронных событий Paper: upcall FFM
@@ -583,6 +671,7 @@ impl PluginHooks for Bridge {
             return None;
         }
         let event = unsafe { up::<EventFn>(self.table, Slot::UpEvent) };
+        let arg = in_dimension(arg);
         let (reply, rx) = oneshot::channel();
         std::thread::Builder::new()
             .name("Paper Async Event".into())
@@ -634,6 +723,14 @@ impl PluginHooks for Bridge {
         {
             let _ = self.tx.send(Call::Tick(duration_ms));
         }
+    }
+
+    fn settle(&self, max: std::time::Duration) {
+        self.busy.settle(max);
+    }
+
+    fn job(&self) -> u64 {
+        self.busy.current()
     }
 
     fn jfr_start(&self) -> Result<(), String> {
@@ -751,7 +848,13 @@ extern "C" fn player_version(hi: i64, lo: i64) -> i64 {
     let uuid = Uuid::from_u64_pair(hi as u64, lo as u64);
     host()
         .and_then(|p| p.state_version(uuid))
-        .map_or(-1, |v| v as i64)
+        .map_or(-1, version_code)
+}
+
+/// Отпечаток без знакового бита: отрицательное число для Java — «не онлайн»,
+/// и снимок с таким отпечатком пересобирался бы на каждый геттер.
+fn version_code(fingerprint: u64) -> i64 {
+    (fingerprint & i64::MAX as u64) as i64
 }
 
 /// Отправка сырого пакета игроку (NMS-мост: DecentHolograms/TAB).
@@ -772,14 +875,46 @@ extern "C" fn player_control(hi: i64, lo: i64, ptr: *const u8, len: i32) -> i32 
 }
 
 /// Запрос к миру (`get`/`set`, см. `PlayPlan::world_request`); ответ в `out`, длина.
+///
+/// Ответ больше `cap` не режется: возвращается `-длина`, а сам текст ждёт
+/// в потоке до запроса [`WORLD_REST`] с буфером нужного размера. Повторять
+/// исходный запрос нельзя — он мог изменить мир.
 extern "C" fn world(ptr: *const u8, len: i32, out: *mut u8, cap: i32) -> i32 {
     let line = unsafe { text(ptr, len) };
-    let reply = host().map(|p| p.world_request(line)).unwrap_or_default();
-    let n = reply.len().min(cap.max(0) as usize);
-    if !out.is_null() {
-        unsafe { std::ptr::copy_nonoverlapping(reply.as_ptr(), out, n) };
+    let reply = if line == WORLD_REST {
+        PENDING_REPLY.take()
+    } else {
+        host().map(|p| p.world_request(line)).unwrap_or_default()
+    };
+    if out.is_null() || reply.len() > cap.max(0) as usize {
+        let full = i32::try_from(reply.len()).unwrap_or(i32::MAX);
+        PENDING_REPLY.set(reply);
+        return -full;
     }
-    n as i32
+    unsafe { std::ptr::copy_nonoverlapping(reply.as_ptr(), out, reply.len()) };
+    reply.len() as i32
+}
+
+/// Id состояния блока; -1 — мира или чанка нет, либо Y вне границ.
+extern "C" fn block_state(dim: i32, x: i32, y: i32, z: i32) -> i32 {
+    host()
+        .and_then(|p| p.plugin_block(dim, [x, y, z]))
+        .map_or(-1, |s| s as i32)
+}
+
+/// Поставить состояние по id; с физикой соседи обновятся в тике. 1 — поставлен.
+extern "C" fn set_block_state(dim: i32, x: i32, y: i32, z: i32, state: i32, physics: i32) -> i32 {
+    let Ok(state) = u32::try_from(state) else {
+        return 0;
+    };
+    host().is_some_and(|p| p.plugin_set_block(dim, [x, y, z], state, physics != 0)) as i32
+}
+
+/// Запрос остатка: ответ, который не влез в буфер прошлого вызова.
+const WORLD_REST: &str = "\u{0}rest";
+
+thread_local! {
+    static PENDING_REPLY: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) };
 }
 
 extern "C" fn log(level: i32, ptr: *const u8, len: i32) {
@@ -789,5 +924,48 @@ extern "C" fn log(level: i32, ptr: *const u8, len: i32) {
         1 => tracing::warn!("{msg}"),
         2 => tracing::info!("{msg}"),
         _ => tracing::debug!("{msg}"),
+    }
+}
+
+#[cfg(test)]
+mod busy_tests {
+    use super::Busy;
+
+    /// Задача видна, пока идёт, и ожидание кончается вместе с ней.
+    #[test]
+    fn busy_names_the_running_job() {
+        let busy = Busy::default();
+        assert_eq!(busy.current(), 0);
+        let job = busy.job();
+        let first = busy.current();
+        assert_ne!(first, 0);
+        let started = std::time::Instant::now();
+        busy.settle(std::time::Duration::from_millis(20));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(20));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                drop(job);
+            });
+            busy.settle(std::time::Duration::from_secs(10));
+        });
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(busy.current(), 0);
+        let _next = busy.job();
+        assert_ne!(busy.current(), first);
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::version_code;
+
+    /// Отрицательный отпечаток Java читает как «не онлайн» и не кеширует.
+    #[test]
+    fn player_version_is_never_negative() {
+        for v in [0, 1, 1 << 63, u64::MAX, 0x9E37_79B9_7F4A_7C15] {
+            assert!(version_code(v) >= 0, "{v:#x}");
+        }
+        assert_ne!(version_code(u64::MAX), version_code(u64::MAX - 1));
     }
 }

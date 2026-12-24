@@ -1007,7 +1007,7 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
                     "blocks" => blocks_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
                     "data" => data_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
                     "loaded" => loaded_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
-                    "items" => items_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
+                    "items" => items_test(ctx, &exec, tail2),
                     "slots" => slots_test(ctx, &exec, tail2).map(|(ok, next)| (ok, None, next)),
                     "function" => function_test(ctx, &exec, tail2),
                     "predicate" => predicate_test(ctx, &exec, tail2),
@@ -1121,20 +1121,26 @@ fn function_test<'a>(
 fn summon_then(ctx: &Context<'_>, exec: &Exec, tail: &str) -> Outcome {
     let (token, next) = split(tail);
     let name = super::args::resource_name(token);
-    let Some(species) = crate::mobs::Species::from_name(&name) else {
+    let species = crate::mobs::Species::from_name(&name);
+    if species.is_none() && !ctx.plan.survival.entity_types.contains_key(&name) {
         return Outcome::Feedback(translate(
             "argument.entity.id.invalid",
             vec![serde_json::json!(name)],
         ));
-    };
+    }
     let _wave = match begin_fork(1) {
         Ok(guard) => guard,
         Err(error) => return error,
     };
-    let Some(entity_id) = ctx.plan.summon_mob(species, exec.pos) else {
+    // Не-мобы (маркеры, витрины, стойки, лодки) ставит общий путь `/summon`.
+    let made = match species {
+        Some(species) => ctx.plan.summon_mob(species, exec.pos),
+        None => ctx.plan.summon_object(&name, exec.pos, 0.0, None),
+    };
+    let Some(entity_id) = made else {
         return Outcome::Feedback(translate("commands.summon.failed", Vec::new()));
     };
-    // Моб уже в снимке: его UUID выводится из `entity_id`.
+    // Сущность уже в снимке: её UUID выводится из `entity_id`.
     let Some(target) = ctx.plan.command_target(entity_uuid(entity_id)) else {
         return Outcome::Feedback(translate("commands.summon.failed", Vec::new()));
     };
@@ -1788,7 +1794,7 @@ fn items_test<'a>(
     ctx: &Context<'_>,
     exec: &Exec,
     text: &'a str,
-) -> Result<(bool, &'a str), Outcome> {
+) -> Result<(bool, Option<i64>, &'a str), Outcome> {
     let (kind, text) = split(text);
     let (groups, text) = match kind {
         "block" => {
@@ -1813,19 +1819,18 @@ fn items_test<'a>(
         "entity" => {
             let (token, text) = split(text);
             let (slot, text) = split(text);
-            let list = ctx.select(&exec.source, token, false).unwrap_or_default();
-            if list.is_empty() {
-                return Ok((false, split(text).1));
-            }
-            let Some(windows) = entity_windows(ctx, &list, slot) else {
+            let list = ctx
+                .select_any(&exec.source, token, true)
+                .unwrap_or_default();
+            let Some(groups) = list
+                .iter()
+                .map(|target| entity_stacks(ctx, target, slot))
+                .collect::<Option<Vec<_>>>()
+            else {
                 return Err(Outcome::Feedback(error_component(
                     "/execute if items entity <targets> <slot> <item> …",
                 )));
             };
-            let groups = windows
-                .into_iter()
-                .map(|(uuid, windows)| ctx.plan.player_windows(uuid, &windows))
-                .collect();
             (groups, text)
         }
         _ => {
@@ -1840,16 +1845,15 @@ fn items_test<'a>(
             "/execute if items <block|entity> <target> <slot> <item> …",
         )));
     }
-    let ok = groups.iter().all(|stacks| {
-        stacks
-            .iter()
-            .flatten()
-            .filter(|stack| item_matches(ctx, stack, item))
-            .map(|stack| stack.count)
-            .sum::<i32>()
-            >= 1
-    });
-    Ok((ok, text))
+    // `ExecuteCommand.countItems`: сумма по всем целям.
+    let count: i64 = groups
+        .iter()
+        .flatten()
+        .flatten()
+        .filter(|stack| item_matches(ctx, stack, item))
+        .map(|stack| i64::from(stack.count))
+        .sum();
+    Ok((count > 0, Some(count), text))
 }
 
 /// `execute if slots <block|entity> <target> <slot_source>` в 26.3: без
@@ -1924,6 +1928,24 @@ fn container_slots(token: &str) -> Option<Option<usize>> {
     }
 }
 
+/// Стопки цели в слотах `slot_source`: у игрока — инвентарь, у моба — снаряжение.
+fn entity_stacks(
+    ctx: &Context<'_>,
+    target: &Target,
+    token: &str,
+) -> Option<Vec<chunkwake_protocol::inventory::Slot>> {
+    if target.game_mode.is_some() {
+        let windows = player_windows(ctx, target.uuid, token)?;
+        return Some(ctx.plan.player_windows(target.uuid, &windows));
+    }
+    let slots = super::item_cmd::mob_slots(token)?;
+    Some(
+        ctx.plan
+            .mob_worn(target.entity_id, &slots)
+            .unwrap_or_default(),
+    )
+}
+
 /// Окна инвентаря каждой цели. `None` — слот не разобран.
 fn entity_windows(
     ctx: &Context<'_>,
@@ -1957,6 +1979,13 @@ fn player_windows(ctx: &Context<'_>, uuid: Uuid, token: &str) -> Option<Vec<usiz
                 .chain(std::iter::once(45))
                 .collect(),
         ),
+        // `Player.getSlot`: у игрока `container.36` и дальше нет.
+        "container" if index == "*" => Some((36..45).chain(9..36).collect()),
+        "container" => match index.parse::<usize>().ok()? {
+            n @ 0..=8 => Some(vec![36 + n]),
+            n @ 9..=35 => Some(vec![n]),
+            n => (n < 54).then(Vec::new),
+        },
         "hotbar" => one(36, 9),
         "inventory" => one(9, 27),
         "armor" => match index {
@@ -1971,6 +2000,7 @@ fn player_windows(ctx: &Context<'_>, uuid: Uuid, token: &str) -> Option<Vec<usiz
             "*" => Some(vec![ctx.plan.held_window(uuid).unwrap_or(36), 45]),
             "mainhand" => Some(vec![ctx.plan.held_window(uuid).unwrap_or(36)]),
             "offhand" => Some(vec![45]),
+            "" => Some(vec![ctx.plan.held_window(uuid).unwrap_or(36)]),
             _ => None,
         },
         _ => None,

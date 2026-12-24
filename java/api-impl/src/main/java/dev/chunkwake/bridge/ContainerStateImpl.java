@@ -1,7 +1,5 @@
 package dev.chunkwake.bridge;
 
-import org.bukkit.Material;
-import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
 import org.bukkit.event.inventory.InventoryType;
@@ -14,87 +12,55 @@ import org.bukkit.inventory.Inventory;
  * {@code getInventory()} читает живой block entity; {@code update()} не нужен,
  * потому что записи применяются сразу.
  */
-final class ContainerStateImpl {
-    final BlockState api;
-    private final Block block;
-    private final Material material;
-    private final InventoryType type;
+final class ContainerStateImpl extends BlockSnapshots.Tile {
+    /** Лениво: {@code InventoryType} тянет реестры, а снимку он нужен только для инвентаря. */
+    private InventoryType type;
     private ContainerInventory inventory;
 
-    private ContainerStateImpl(Block block, Material material, Class<?> iface,
-            InventoryType type) {
-        this.block = block;
-        this.material = material;
-        this.type = type;
-        this.api = proxy(iface, this);
+    ContainerStateImpl(String key) {
+        super(interfaceFor(key));
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    private static BlockState proxy(Class iface, Object impl) {
-        return (BlockState) Stub.of((Class) iface, impl);
+    @Override
+    BlockSnapshots.State blank() {
+        return new ContainerStateImpl(getType().getKey().getKey());
     }
 
-    /** {@code null}, если блок не контейнер. */
-    static BlockState of(Block block) {
-        Material material = block.getType();
-        Class<?> iface = interfaceFor(material);
-        if (iface == null) {
-            return null;
-        }
-        return new ContainerStateImpl(block, material, iface, typeFor(material)).api;
+    /** Инвентарь и таймеры пишутся сразу: снимок их не перетирает. */
+    @Override
+    java.util.Set<String> liveKeys() {
+        return java.util.Set.of("Items", "cooking_time_spent", "cooking_total_time", "lit_time_remaining",
+                "lit_total_time", "speed_multiplier", "RecipesUsed", "Paper.CookSpeedMultiplier", "BrewTime",
+                "total_brew_time", "Fuel", "total_fuel", "crafting_ticks_remaining", "disabled_slots",
+                "triggered", "last_interacted_slot", "TransferCooldown");
     }
 
-    static boolean supports(Material material) {
-        return interfaceFor(material) != null;
-    }
-
-    private static Class<?> interfaceFor(Material material) {
-        String key = material.getKey().getKey();
-        if (key.equals("barrel")) {
-            return org.bukkit.block.Barrel.class;
-        }
+    /** Интерфейс по имени блока; {@code null} — не контейнер. */
+    static Class<? extends BlockState> interfaceFor(String key) {
         if (key.endsWith("shulker_box")) {
             return org.bukkit.block.ShulkerBox.class;
         }
-        if (key.equals("furnace")) {
-            return org.bukkit.block.Furnace.class;
-        }
-        if (key.equals("blast_furnace")) {
-            return org.bukkit.block.BlastFurnace.class;
-        }
-        if (key.equals("smoker")) {
-            return org.bukkit.block.Smoker.class;
-        }
-        if (key.equals("hopper")) {
-            return org.bukkit.block.Hopper.class;
-        }
-        if (key.equals("dispenser")) {
-            return org.bukkit.block.Dispenser.class;
-        }
-        if (key.equals("dropper")) {
-            return org.bukkit.block.Dropper.class;
-        }
-        if (key.equals("brewing_stand")) {
-            return org.bukkit.block.BrewingStand.class;
-        }
-        if (key.equals("crafter")) {
-            return org.bukkit.block.Crafter.class;
-        }
-        if (key.equals("chiseled_bookshelf")) {
-            return org.bukkit.block.ChiseledBookshelf.class;
-        }
-        if (key.equals("ender_chest")) {
-            return org.bukkit.block.EnderChest.class;
-        }
-        if (key.equals("chest") || key.equals("trapped_chest")
-                || key.endsWith("copper_chest")) {
+        if (key.endsWith("copper_chest")) {
             return org.bukkit.block.Chest.class;
         }
-        return null;
+        return switch (key) {
+            case "barrel" -> org.bukkit.block.Barrel.class;
+            case "furnace" -> org.bukkit.block.Furnace.class;
+            case "blast_furnace" -> org.bukkit.block.BlastFurnace.class;
+            case "smoker" -> org.bukkit.block.Smoker.class;
+            case "hopper" -> org.bukkit.block.Hopper.class;
+            case "dispenser" -> org.bukkit.block.Dispenser.class;
+            case "dropper" -> org.bukkit.block.Dropper.class;
+            case "brewing_stand" -> org.bukkit.block.BrewingStand.class;
+            case "crafter" -> org.bukkit.block.Crafter.class;
+            case "chiseled_bookshelf" -> org.bukkit.block.ChiseledBookshelf.class;
+            case "ender_chest" -> org.bukkit.block.EnderChest.class;
+            case "chest", "trapped_chest" -> org.bukkit.block.Chest.class;
+            default -> null;
+        };
     }
 
-    private static InventoryType typeFor(Material material) {
-        String key = material.getKey().getKey();
+    private static InventoryType typeFor(String key) {
         return switch (key) {
             case "barrel" -> InventoryType.BARREL;
             case "furnace" -> InventoryType.FURNACE;
@@ -120,40 +86,56 @@ final class ContainerStateImpl {
         };
     }
 
+    /** Инвентарь снимка вне мира ({@code BlockStateMeta}, {@code createBlockState}). */
+    private SnapshotInventory loose;
+
+    private SnapshotInventory loose() {
+        if (loose == null) {
+            type = typeFor(getType().getKey().getKey());
+            loose = new SnapshotInventory(this, type, inventoryInterface(type));
+        }
+        return loose;
+    }
+
+    @Override
+    java.util.Map<String, Object> collected() {
+        if (loose != null) {
+            java.util.List<Object> items = loose.items();
+            put("Items", items.isEmpty() ? null : items);
+        }
+        return nbt();
+    }
+
     private ContainerInventory inventory() {
         if (inventory == null) {
+            type = typeFor(getType().getKey().getKey());
             inventory = new ContainerInventory(block, this, type,
                     inventoryInterface(type));
         }
         return inventory;
     }
 
-    public Inventory getInventory() { return inventory().api; }
-    public Inventory getSnapshotInventory() { return inventory().api; }
-    public Inventory getBlockInventory() { return inventory().api; }
-    public java.util.List<org.bukkit.entity.HumanEntity> getViewers() {
-        return inventory().getViewers();
+    public Inventory getInventory() { return block == null ? loose().api : inventory().api; }
+    public Inventory getSnapshotInventory() { return getInventory(); }
+    public Inventory getBlockInventory() { return getInventory(); }
+    public java.util.List<org.bukkit.entity.HumanEntity> getViewers() { return getInventory().getViewers(); }
+
+    /** Имя поля моста → ключ NBT блок-сущности. */
+    private static String nbtKey(String key) {
+        return switch (key) {
+            case "burn" -> "lit_time_remaining";
+            case "cook" -> "cooking_time_spent";
+            case "cook_total" -> "cooking_total_time";
+            case "speed" -> "Paper.CookSpeedMultiplier";
+            case "brew_time" -> "BrewTime";
+            case "brew_total" -> "total_brew_time";
+            case "fuel" -> "Fuel";
+            case "crafting_ticks" -> "crafting_ticks_remaining";
+            case "triggered" -> "triggered";
+            case "last_slot" -> "last_interacted_slot";
+            default -> null;
+        };
     }
-
-    public Block getBlock() { return block; }
-    public Material getType() { return material; }
-    public World getWorld() { return block.getWorld(); }
-    public org.bukkit.Location getLocation() { return block.getLocation(); }
-    public int getX() { return block.getX(); }
-    public int getY() { return block.getY(); }
-    public int getZ() { return block.getZ(); }
-    public org.bukkit.Chunk getChunk() { return block.getChunk(); }
-    public org.bukkit.block.data.BlockData getBlockData() { return block.getBlockData(); }
-    public byte getLightLevel() { return block.getLightLevel(); }
-    public boolean isPlaced() { return block.getType() == material; }
-    public boolean update() { return isPlaced(); }
-    public boolean update(boolean applyPhysics) { return update(); }
-    public boolean update(boolean applyPhysics, boolean allowSnapshot) { return update(); }
-    public BlockState getSnapshot() { return api; }
-    public BlockState copy() { return api; }
-
-    public void setType(Material type) { block.setType(type); }
-    public void setBlockData(org.bukkit.block.data.BlockData data) { block.setBlockData(data); }
 
     /** Печь/варилка/крафтер: поля `Container.getState()`. */
     private String pos() {
@@ -161,6 +143,23 @@ final class ContainerStateImpl {
     }
 
     private java.util.Map<String, String> state() {
+        if (block == null) {
+            java.util.Map<String, String> out = new java.util.HashMap<>();
+            for (String key : java.util.List.of("burn", "cook", "cook_total", "speed", "brew_time", "brew_total",
+                    "fuel", "crafting_ticks", "triggered", "last_slot")) {
+                if (nbt().get(nbtKey(key)) instanceof Number n) {
+                    out.put(key, n.toString());
+                }
+            }
+            int disabled = 0;
+            if (nbt().get("disabled_slots") instanceof int[] slots) {
+                for (int slot : slots) {
+                    disabled |= 1 << slot;
+                }
+            }
+            out.put("disabled", Integer.toString(disabled));
+            return out;
+        }
         String data = WorldImpl.request(block.getWorld(), "container state " + pos());
         java.util.Map<String, String> out = new java.util.HashMap<>();
         for (String line : data.split("\n", -1)) {
@@ -189,6 +188,22 @@ final class ContainerStateImpl {
     }
 
     private void setState(String key, String value) {
+        if (block == null) {
+            if (key.equals("slot")) {
+                int slot = value.charAt(0) - '0';
+                java.util.TreeSet<Integer> all = new java.util.TreeSet<>();
+                for (int i = 0; i < 9; i++) {
+                    if (i == slot ? value.endsWith("1") : isSlotDisabled(i)) {
+                        all.add(i);
+                    }
+                }
+                put("disabled_slots", all.stream().mapToInt(Integer::intValue).toArray());
+            } else if (nbtKey(key) != null) {
+                Double number = Double.valueOf(value);
+                put(nbtKey(key), key.equals("speed") ? (Object) number : (Object) number.intValue());
+            }
+            return;
+        }
         WorldImpl.request(block.getWorld(), "container setstate " + pos() + " " + key + " " + value);
     }
 
@@ -207,6 +222,9 @@ final class ContainerStateImpl {
     public java.util.Map<org.bukkit.inventory.CookingRecipe<?>, Integer> getRecipesUsed() {
         java.util.Map<org.bukkit.inventory.CookingRecipe<?>, Integer> out =
                 new java.util.LinkedHashMap<>();
+        if (block == null) {
+            return out;
+        }
         for (String line : WorldImpl.request(block.getWorld(), "container state " + pos())
                 .split("\n", -1)) {
             String[] p = line.trim().split(" ", -1);
@@ -249,7 +267,7 @@ final class ContainerStateImpl {
     }
 
     public int getRecipeUsedCount(org.bukkit.NamespacedKey key) {
-        if (key == null) {
+        if (key == null || block == null) {
             return 0;
         }
         for (String line : WorldImpl.request(block.getWorld(), "container state " + pos())
@@ -330,10 +348,10 @@ final class ContainerStateImpl {
     }
     public int getSlot(org.bukkit.util.Vector vector) {
         if (vector == null
-                || !(block.getBlockData() instanceof org.bukkit.block.data.Directional data)) {
+                || !(block.getBlockData() instanceof org.bukkit.block.data.Directional shelf)) {
             return -1;
         }
-        String facing = data.getFacing().name().toLowerCase(java.util.Locale.ROOT);
+        String facing = shelf.getFacing().name().toLowerCase(java.util.Locale.ROOT);
         String line = WorldImpl.request(block.getWorld(),
                 "container shelfslot " + pos() + " " + facing + " " + facing + " "
                         + vector.getX() + " " + vector.getY() + " " + vector.getZ());

@@ -139,8 +139,13 @@ pub fn boot(lib: &Path, class_path: &str, table: i64) -> Result<(), String> {
     ];
     if let Ok(extra) = std::env::var("CHUNKWAKE_JVM_ARGS") {
         opts.extend(extra.split_whitespace().map(str::to_owned));
-    } else if let Some(option) = MAX_HEAP.get().copied().flatten() {
-        opts.push(option.to_owned());
+    } else {
+        // Без этого JVM сразу занимает 1/64 памяти машины (1 ГБ из 64), хотя
+        // плагинам нужно вчетверо меньше. Куча растёт по мере надобности.
+        opts.push("-Xms128m".to_owned());
+        if let Some(option) = MAX_HEAP.get().copied().flatten() {
+            opts.push(option.to_owned());
+        }
     }
     let strings: Vec<CString> = opts
         .into_iter()

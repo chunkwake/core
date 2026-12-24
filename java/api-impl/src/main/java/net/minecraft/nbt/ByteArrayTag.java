@@ -21,4 +21,14 @@ public final class ByteArrayTag implements Tag {
     public byte getId() {
         return 7;
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof ByteArrayTag tag && java.util.Arrays.equals(this.value, tag.value);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Arrays.hashCode(this.value);
+    }
 }

@@ -70,7 +70,7 @@ fn base_attackable(m: &Mob, t: &NautilusTarget, difficulty: u8) -> bool {
 
 /// Дистанционная проверка `TargetingConditions.test` по `follow_range`.
 fn within_follow_range(m: &Mob, t: &NautilusTarget) -> bool {
-    let range = m.species.follow_range().max(2.0);
+    let range = m.follow_range().max(2.0);
     dist2(m.pos, t.pos) <= range * range
 }
 
@@ -151,7 +151,7 @@ fn charge_power(m: &Mob) -> f32 {
         effect_amplifier(m, id).map_or(0, |a| i32::from(a) + 1)
     };
     let f = 0.25 * (amp(speed_effect_id()) - amp(slowness_effect_id())) as f32;
-    let movement_speed = (m.species.speed() * m.effect_speed) as f32;
+    let movement_speed = m.speed() as f32;
     let f1 = (speed * movement_speed).clamp(0.2, 2.0) + f;
     f1 * 2.0
 }
@@ -191,7 +191,7 @@ fn find_target(m: &mut Mob, w: &World, s: &mut Senses) -> Option<u128> {
     // `NEAREST_VISIBLE_LIVING_ENTITIES.findClosest(NautilusAi::isHostileTarget)`:
     // живые сущности в рамке, раздутой на `follow_range`, по возрастанию
     // расстояния; затем `Sensor.isEntityTargetable` (небоевые условия).
-    let range = m.species.follow_range();
+    let range = m.follow_range();
     let mut best: Option<&NautilusTarget> = None;
     let mut best_d2 = f64::INFINITY;
     for t in s.nautilus_targets {

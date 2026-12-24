@@ -261,6 +261,8 @@ async fn main() {
         }
         p.pump(500).await;
     };
+    // Правило хранится в мире: вернуть ванильное значение.
+    p.cmd("gamerule random_tick_speed 3").await;
     assert!(hatched, "яйца не вылупились за 30 с");
     println!("turtle egg hatches ok");
     println!("turtle_probe: ok");

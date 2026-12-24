@@ -79,7 +79,7 @@ impl DisplayEntity {
             flags: 0,
             interaction_width: 1.0,
             interaction_height: 1.0,
-            responsive: true,
+            responsive: false,
             interpolation_duration: 0,
             interpolation_delay: 0,
             teleport_duration: 0,
@@ -140,7 +140,7 @@ impl DisplayEntity {
                 ));
             }
             "minecraft:block_display" => {
-                out.push((BLOCK_DISPLAY_BLOCK, play::Meta::Int(self.block)));
+                out.push((BLOCK_DISPLAY_BLOCK, play::Meta::BlockState(self.block)));
             }
             "minecraft:text_display" => {
                 out.push((TEXT_DISPLAY_TEXT, play::Meta::Component(self.text.clone())));
@@ -179,20 +179,7 @@ impl PlayPlan {
         pos: [f64; 3],
         yaw: f32,
     ) -> Option<i32> {
-        let entity_type = *self.survival.entity_types.get(kind)?;
-        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let air = self
-            .survival
-            .block_defaults
-            .get("minecraft:air")
-            .copied()
-            .unwrap_or(0) as i32;
-        let display = display::DisplayEntity::new(kind, pos, yaw, air);
-        let range = self.tracking_range(entity_type);
-        self.sim().displays.lock().unwrap().insert(id, display);
-        let packets = self.display_spawn(id)?;
-        self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
-        Some(id)
+        self.add_display(self.blank_display(kind, pos, yaw), None)
     }
 
     pub(super) fn display_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
@@ -203,7 +190,7 @@ impl PlayPlan {
             play::add_entity_moving(
                 self.ids.add_entity,
                 id,
-                Uuid::from_u128(id as u128),
+                self.native_uuid(id),
                 entity_type,
                 d.pos,
                 [0.0; 3],
@@ -396,7 +383,7 @@ impl PlayPlan {
                 }
                 "block" if d.kind == "minecraft:block_display" => value.parse().ok().map(|v| {
                     d.block = v;
-                    vec![(BLOCK_DISPLAY_BLOCK, play::Meta::Int(v))]
+                    vec![(BLOCK_DISPLAY_BLOCK, play::Meta::BlockState(v))]
                 }),
                 "text" if d.kind == "minecraft:text_display" => {
                     let text = serde_json::from_str(value)
@@ -444,6 +431,452 @@ fn parse_floats(value: &str, count: usize) -> Option<Vec<f32>> {
     out.filter(|v| v.len() == count)
 }
 
+const BILLBOARDS: [&str; 4] = ["fixed", "vertical", "horizontal", "center"];
+/// `ItemDisplayContext` по номеру.
+const ITEM_CONTEXTS: [&str; 10] = [
+    "none",
+    "thirdperson_lefthand",
+    "thirdperson_righthand",
+    "firstperson_lefthand",
+    "firstperson_righthand",
+    "head",
+    "gui",
+    "ground",
+    "fixed",
+    "on_shelf",
+];
+/// `TextDisplay.FLAG_*`: ключ NBT и бит.
+const TEXT_FLAGS: [(&str, u8); 3] = [("shadow", 1), ("see_through", 2), ("default_background", 4)];
+const ALIGN_LEFT: u8 = 8;
+const ALIGN_RIGHT: u8 = 16;
+
+fn floats(values: &[f32]) -> Tag {
+    Tag::List(values.iter().map(|v| Tag::Float(*v)).collect())
+}
+
+/// Список чисел любого вида длиной ровно `N`.
+fn read_floats<const N: usize>(tag: Option<&Tag>) -> Option<[f32; N]> {
+    let list = tag?.as_list()?;
+    let values: Vec<f32> = list
+        .iter()
+        .filter_map(commands::snbt::number)
+        .map(|v| v as f32)
+        .collect();
+    values.try_into().ok()
+}
+
+/// `ExtraCodecs.QUATERNIONF`: четыре числа или `{angle, axis}`.
+fn read_quaternion(tag: Option<&Tag>) -> Option<[f32; 4]> {
+    if let Some(Tag::Compound(c)) = tag {
+        let angle = c.get("angle").and_then(commands::snbt::number)? as f32;
+        let axis = read_floats::<3>(c.get("axis"))?;
+        let len = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if len == 0.0 {
+            return None;
+        }
+        let (sin, cos) = (angle / 2.0).sin_cos();
+        let k = sin / len;
+        return Some([axis[0] * k, axis[1] * k, axis[2] * k, cos]);
+    }
+    read_floats::<4>(tag)
+}
+
+type Mat3 = [[f64; 3]; 3];
+
+/// Собственные векторы симметричной матрицы (вращения Якоби), столбцами.
+fn eigenvectors(mut a: Mat3) -> Mat3 {
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..16 {
+        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+            if a[p][q].abs() < 1e-14 {
+                continue;
+            }
+            let theta = 0.5 * (2.0 * a[p][q]).atan2(a[q][q] - a[p][p]);
+            let (s, c) = theta.sin_cos();
+            for row in &mut a {
+                let (x, y) = (row[p], row[q]);
+                row[p] = c * x - s * y;
+                row[q] = s * x + c * y;
+            }
+            #[allow(clippy::needless_range_loop)]
+            for k in 0..3 {
+                let (x, y) = (a[p][k], a[q][k]);
+                a[p][k] = c * x - s * y;
+                a[q][k] = s * x + c * y;
+            }
+            for row in &mut v {
+                let (x, y) = (row[p], row[q]);
+                row[p] = c * x - s * y;
+                row[q] = s * x + c * y;
+            }
+        }
+    }
+    v
+}
+
+fn det(m: &Mat3) -> f64 {
+    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+}
+
+/// Кватернион матрицы поворота.
+fn quaternion(m: &Mat3) -> [f32; 4] {
+    let trace = m[0][0] + m[1][1] + m[2][2];
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [
+            (m[2][1] - m[1][2]) / s,
+            (m[0][2] - m[2][0]) / s,
+            (m[1][0] - m[0][1]) / s,
+            s / 4.0,
+        ]
+    } else {
+        // Наибольший диагональный элемент: делить на малое нельзя.
+        let i = (0..3).fold(0, |b, i| if m[i][i] > m[b][b] { i } else { b });
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+        let s = (1.0 + m[i][i] - m[j][j] - m[k][k]).max(0.0).sqrt() * 2.0;
+        let mut q = [0.0; 4];
+        q[i] = s / 4.0;
+        q[j] = (m[j][i] + m[i][j]) / s;
+        q[k] = (m[k][i] + m[i][k]) / s;
+        q[3] = (m[k][j] - m[j][k]) / s;
+        q
+    };
+    q.map(|v| v as f32)
+}
+
+/// Смещение, левый поворот, масштаб, правый поворот.
+type Transform = ([f32; 3], [f32; 4], [f32; 3], [f32; 4]);
+
+/// `Transformation(Matrix4f)`: матрица 4×4 построчно раскладывается (SVD) на
+/// смещение, поворот, масштаб и второй поворот.
+fn decompose(m: &[f32; 16]) -> Transform {
+    let w = if m[15] == 0.0 { 1.0 } else { f64::from(m[15]) };
+    let at = |r: usize, c: usize| f64::from(m[r * 4 + c]) / w;
+    let a: Mat3 = std::array::from_fn(|r| std::array::from_fn(|c| at(r, c)));
+    // AᵀA = V·S²·Vᵀ, столбцы A·V — направления левого поворота.
+    let ata: Mat3 =
+        std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[k][r] * a[k][c]).sum()));
+    let mut v = eigenvectors(ata);
+    if det(&v) < 0.0 {
+        v.iter_mut().for_each(|row| row[2] = -row[2]);
+    }
+    let av: Mat3 =
+        std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * v[k][c]).sum()));
+    let mut scale: [f64; 3] =
+        std::array::from_fn(|c| (0..3).map(|r| av[r][c] * av[r][c]).sum::<f64>().sqrt());
+    // Сплющенная ось направления не имеет: её достраивает перпендикуляр.
+    let mut axes: Vec<[f64; 3]> = Vec::with_capacity(3);
+    let mut u = [[0.0; 3]; 3];
+    let mut order = [0, 1, 2];
+    order.sort_by(|a, b| scale[*b].total_cmp(&scale[*a]));
+    for c in order {
+        let axis = if scale[c] > 1e-9 {
+            std::array::from_fn(|r| av[r][c] / scale[c])
+        } else {
+            perpendicular(&axes)
+        };
+        for r in 0..3 {
+            u[r][c] = axis[r];
+        }
+        axes.push(axis);
+    }
+    // Отражение уходит в знак масштаба: поворот обязан остаться поворотом.
+    if det(&u) < 0.0 {
+        u.iter_mut().for_each(|row| row[2] = -row[2]);
+        scale[2] = -scale[2];
+    }
+    let vt: Mat3 = std::array::from_fn(|r| std::array::from_fn(|c| v[c][r]));
+    (
+        std::array::from_fn(|r| at(r, 3) as f32),
+        quaternion(&u),
+        scale.map(|v| v as f32),
+        quaternion(&vt),
+    )
+}
+
+/// Единичный вектор, перпендикулярный уже найденным осям.
+fn perpendicular(axes: &[[f64; 3]]) -> [f64; 3] {
+    let mut best = ([0.0; 3], 0.0);
+    for i in 0..3 {
+        let mut e = [0.0; 3];
+        e[i] = 1.0;
+        for axis in axes {
+            let dot: f64 = (0..3).map(|k| e[k] * axis[k]).sum();
+            (0..3).for_each(|k| e[k] -= dot * axis[k]);
+        }
+        let len = e.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if len > best.1 {
+            best = (e.map(|v| v / len), len);
+        }
+    }
+    best.0
+}
+
+impl PlayPlan {
+    /// `Display.addAdditionalSaveData` и `Interaction.addAdditionalSaveData`.
+    pub(super) fn display_nbt(&self, id: i32, d: &DisplayEntity) -> Compound {
+        let mut c = shared::entity_head(
+            d.kind,
+            self.native_uuid(id),
+            d.pos,
+            [0.0; 3],
+            (d.yaw, d.pitch),
+        );
+        let mut put = |key: &str, tag: Tag| {
+            c.insert(key.into(), tag);
+        };
+        if d.is_interaction() {
+            put("width", Tag::Float(d.interaction_width));
+            put("height", Tag::Float(d.interaction_height));
+            put("response", Tag::Byte(i8::from(d.responsive)));
+            return c;
+        }
+        let mut transformation = Compound::new();
+        transformation.insert("translation".into(), floats(&d.translation));
+        transformation.insert("left_rotation".into(), floats(&d.left_rotation));
+        transformation.insert("scale".into(), floats(&d.scale));
+        transformation.insert("right_rotation".into(), floats(&d.right_rotation));
+        put("transformation", Tag::Compound(transformation));
+        let billboard = BILLBOARDS
+            .get(d.billboard as usize)
+            .unwrap_or(&BILLBOARDS[0]);
+        put("billboard", Tag::String((*billboard).to_owned()));
+        put("interpolation_duration", Tag::Int(d.interpolation_duration));
+        put("teleport_duration", Tag::Int(d.teleport_duration));
+        put("view_range", Tag::Float(d.view_range));
+        put("shadow_radius", Tag::Float(d.shadow_radius));
+        put("shadow_strength", Tag::Float(d.shadow_strength));
+        put("width", Tag::Float(d.display_width));
+        put("height", Tag::Float(d.display_height));
+        put("glow_color_override", Tag::Int(d.glow));
+        if d.brightness != -1 {
+            // `Brightness.pack`: блок в битах 4–7, небо в 20–23.
+            let mut brightness = Compound::new();
+            brightness.insert("block".into(), Tag::Int(d.brightness >> 4 & 15));
+            brightness.insert("sky".into(), Tag::Int(d.brightness >> 20 & 15));
+            put("brightness", Tag::Compound(brightness));
+        }
+        match d.kind {
+            "minecraft:item_display" => {
+                if let Some(s) = d.item
+                    && let Some(item) = crate::stack_nbt::to_nbt(s, self.item_name(s.item))
+                {
+                    put("item", Tag::Compound(item));
+                }
+                let context = ITEM_CONTEXTS
+                    .get(d.item_transform as usize)
+                    .unwrap_or(&ITEM_CONTEXTS[0]);
+                put("item_display", Tag::String((*context).to_owned()));
+            }
+            "minecraft:block_display" => {
+                let state = d.block as u32;
+                let mut block = Compound::new();
+                block.insert(
+                    "Name".into(),
+                    Tag::String(self.state_name(state).to_owned()),
+                );
+                let props = self.survival.placement.props(state);
+                if !props.is_empty() {
+                    let props = props
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), Tag::String(v.to_string())))
+                        .collect();
+                    block.insert("Properties".into(), Tag::Compound(props));
+                }
+                put("block_state", Tag::Compound(block));
+            }
+            _ => {
+                put("text", crate::stack_nbt::json_to_tag(&d.text));
+                put("line_width", Tag::Int(d.line_width));
+                put("background", Tag::Int(d.background));
+                put("text_opacity", Tag::Byte(d.opacity));
+                for (key, bit) in TEXT_FLAGS {
+                    put(key, Tag::Byte(i8::from(d.flags & bit != 0)));
+                }
+                let align = match d.flags & (ALIGN_LEFT | ALIGN_RIGHT) {
+                    ALIGN_LEFT => "left",
+                    ALIGN_RIGHT => "right",
+                    _ => "center",
+                };
+                put("alignment", Tag::String(align.into()));
+            }
+        }
+        c
+    }
+
+    /// `Display.readAdditionalSaveData`: чего нет в NBT — по умолчанию.
+    fn read_display(&self, d: &mut DisplayEntity, c: &Compound) {
+        let float = |key: &str, default: f32| {
+            c.get(key)
+                .and_then(commands::snbt::number)
+                .map_or(default, |v| v as f32)
+        };
+        let int = |key: &str, default: i32| {
+            c.get(key)
+                .and_then(commands::snbt::number)
+                .map_or(default, |v| v as i64 as i32)
+        };
+        let text = |key: &str| c.get(key).and_then(Tag::as_str);
+        if let Some(rot) = read_floats::<2>(c.get("Rotation")) {
+            (d.yaw, d.pitch) = (rot[0], rot[1]);
+        }
+        if d.is_interaction() {
+            d.interaction_width = float("width", 1.0);
+            d.interaction_height = float("height", 1.0);
+            d.responsive = int("response", 0) != 0;
+            return;
+        }
+        (d.translation, d.left_rotation, d.scale, d.right_rotation) = match c.get("transformation")
+        {
+            Some(Tag::Compound(t)) => {
+                let parts = (
+                    read_floats::<3>(t.get("translation")),
+                    read_quaternion(t.get("left_rotation")),
+                    read_floats::<3>(t.get("scale")),
+                    read_quaternion(t.get("right_rotation")),
+                );
+                match parts {
+                    (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d),
+                    _ => (d.translation, d.left_rotation, d.scale, d.right_rotation),
+                }
+            }
+            Some(list) => match read_floats::<16>(Some(list)) {
+                Some(m) => decompose(&m),
+                None => (d.translation, d.left_rotation, d.scale, d.right_rotation),
+            },
+            None => (
+                [0.0; 3],
+                [0.0, 0.0, 0.0, 1.0],
+                [1.0; 3],
+                [0.0, 0.0, 0.0, 1.0],
+            ),
+        };
+        d.interpolation_duration = int("interpolation_duration", 0);
+        d.interpolation_delay = int("start_interpolation", 0);
+        d.teleport_duration = int("teleport_duration", 0).clamp(0, 59);
+        d.billboard = text("billboard")
+            .and_then(|b| BILLBOARDS.iter().position(|n| *n == b))
+            .unwrap_or(0) as u8;
+        d.view_range = float("view_range", 1.0);
+        d.shadow_radius = float("shadow_radius", 0.0);
+        d.shadow_strength = float("shadow_strength", 1.0);
+        d.display_width = float("width", 0.0);
+        d.display_height = float("height", 0.0);
+        d.glow = int("glow_color_override", -1);
+        d.brightness = match c.get("brightness") {
+            Some(Tag::Compound(b)) => {
+                let level = |key: &str| b.get(key).and_then(Tag::as_i64).unwrap_or(0) as i32 & 15;
+                level("block") << 4 | level("sky") << 20
+            }
+            _ => -1,
+        };
+        match d.kind {
+            "minecraft:item_display" => {
+                d.item = c
+                    .get("item")
+                    .and_then(Tag::as_compound)
+                    .and_then(|i| crate::stack_nbt::from_nbt(i, |n| self.item_id(n)));
+                d.item_transform = text("item_display")
+                    .and_then(|v| ITEM_CONTEXTS.iter().position(|n| *n == v))
+                    .unwrap_or(0) as u8;
+            }
+            "minecraft:block_display" => {
+                let state = c
+                    .get("block_state")
+                    .and_then(Tag::as_compound)
+                    .and_then(|b| {
+                        let name = b.get("Name").and_then(Tag::as_str)?;
+                        let mut state = self.parse_state(name)?;
+                        if let Some(Tag::Compound(props)) = b.get("Properties") {
+                            for (k, v) in props {
+                                state = v
+                                    .as_str()
+                                    .and_then(|v| self.survival.placement.with_prop(state, k, v))
+                                    .unwrap_or(state);
+                            }
+                        }
+                        Some(state)
+                    });
+                d.block = state.or_else(|| self.parse_state("air")).unwrap_or(0) as i32;
+            }
+            _ => {
+                d.text = c.get("text").map_or_else(
+                    || serde_json::json!({"text": ""}),
+                    crate::stack_nbt::tag_to_json,
+                );
+                d.line_width = int("line_width", TEXT_LINE_WIDTH);
+                d.background = int("background", TEXT_DEFAULT_BACKGROUND);
+                d.opacity = int("text_opacity", i32::from(TEXT_OPACITY)) as i8;
+                d.flags = TEXT_FLAGS
+                    .iter()
+                    .filter(|(key, _)| int(key, 0) != 0)
+                    .map(|(_, bit)| bit)
+                    .sum();
+                d.flags |= match text("alignment") {
+                    Some("left") => ALIGN_LEFT,
+                    Some("right") => ALIGN_RIGHT,
+                    _ => 0,
+                };
+            }
+        }
+    }
+
+    /// Дисплей или `interaction` из NBT; `None` — другой вид.
+    pub(super) fn load_display(&self, kind: &str, pos: [f64; 3], c: &Compound) -> Option<i32> {
+        let kind = [
+            "minecraft:item_display",
+            "minecraft:block_display",
+            "minecraft:text_display",
+            "minecraft:interaction",
+        ]
+        .into_iter()
+        .find(|k| *k == kind)?;
+        let mut display = self.blank_display(kind, pos, 0.0);
+        self.read_display(&mut display, c);
+        self.add_display(display, entities::nbt_uuid(c.get("UUID")))
+    }
+
+    /// `/data merge`: поля из полного NBT и рассылка. `false` — это не дисплей.
+    pub(super) fn patch_display(&self, id: i32, c: &Compound) -> bool {
+        let Some(mut display) = self.sim().displays.lock().unwrap().get(&id).cloned() else {
+            return false;
+        };
+        self.read_display(&mut display, c);
+        let fields = display.fields();
+        self.sim().displays.lock().unwrap().insert(id, display);
+        self.hub
+            .send_about(id, play::entity_meta(self.ids.set_entity_data, id, &fields));
+        true
+    }
+
+    fn blank_display(&self, kind: &'static str, pos: [f64; 3], yaw: f32) -> DisplayEntity {
+        let air = self
+            .survival
+            .block_defaults
+            .get("minecraft:air")
+            .copied()
+            .unwrap_or(0) as i32;
+        DisplayEntity::new(kind, pos, yaw, air)
+    }
+
+    fn add_display(&self, display: DisplayEntity, uuid: Option<Uuid>) -> Option<i32> {
+        let entity_type = *self.survival.entity_types.get(display.kind)?;
+        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        let tracked = Tracked {
+            id,
+            pos: display.pos,
+            range: self.tracking_range(entity_type),
+        };
+        self.sim().displays.lock().unwrap().insert(id, display);
+        self.note_native(id, uuid.unwrap_or_else(|| Uuid::from_u128(rand::random())));
+        let packets = self.display_spawn(id)?;
+        self.hub.spawn_tracked(tracked, packets);
+        Some(id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,7 +906,7 @@ mod tests {
         let d = DisplayEntity::new("minecraft:interaction", [0.0; 3], 0.0, 0);
         assert_eq!(d.interaction_width, 1.0);
         assert_eq!(d.interaction_height, 1.0);
-        assert!(d.responsive);
+        assert!(!d.responsive);
     }
 
     #[test]
@@ -484,5 +917,81 @@ mod tests {
         assert_eq!(item.fields().len(), 17);
         assert_eq!(block.fields().len(), 16);
         assert_eq!(text.fields().len(), 20);
+    }
+
+    /// Матрица `поворот·масштаб·поворот` из разложения.
+    fn compose(t: &Transform) -> [[f64; 3]; 3] {
+        let rot = |q: [f32; 4]| {
+            let [x, y, z, w] = q.map(f64::from);
+            [
+                [
+                    1.0 - 2.0 * (y * y + z * z),
+                    2.0 * (x * y - z * w),
+                    2.0 * (x * z + y * w),
+                ],
+                [
+                    2.0 * (x * y + z * w),
+                    1.0 - 2.0 * (x * x + z * z),
+                    2.0 * (y * z - x * w),
+                ],
+                [
+                    2.0 * (x * z - y * w),
+                    2.0 * (y * z + x * w),
+                    1.0 - 2.0 * (x * x + y * y),
+                ],
+            ]
+        };
+        let (l, r) = (rot(t.1), rot(t.3));
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| (0..3).map(|k| l[i][k] * f64::from(t.2[k]) * r[k][j]).sum())
+        })
+    }
+
+    #[test]
+    fn matrix_transformation_is_decomposed_without_loss() {
+        let matrices: [[f32; 16]; 5] = [
+            [
+                1., 0., 0., 0.5, 0., 1., 0., -2., 0., 0., 1., 3., 0., 0., 0., 1.,
+            ],
+            // Поворот на 90° вокруг Y и разный масштаб.
+            [
+                0., 0., 2., 0., 0., 3., 0., 0., -0.5, 0., 0., 0., 0., 0., 0., 1.,
+            ],
+            // Скос: без второго поворота не разложить.
+            [
+                1., 0.5, 0., 0., 0., 1., 0.25, 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+            ],
+            // Отражение.
+            [
+                -1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+            ],
+            // Плоская (сплющена по Z).
+            [
+                1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 0., 0., 0., 1.,
+            ],
+        ];
+        for m in matrices {
+            let t = decompose(&m);
+            let back = compose(&t);
+            for r in 0..3 {
+                for c in 0..3 {
+                    let want = f64::from(m[r * 4 + c]);
+                    assert!((back[r][c] - want).abs() < 1e-5, "{m:?}: {back:?} из {t:?}");
+                }
+                assert_eq!(t.0[r], m[r * 4 + 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn axis_angle_is_a_quaternion() {
+        let mut c = Compound::new();
+        c.insert("angle".into(), Tag::Float(std::f32::consts::FRAC_PI_2));
+        c.insert("axis".into(), floats(&[0.0, 2.0, 0.0]));
+        let q = read_quaternion(Some(&Tag::Compound(c))).unwrap();
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        for (a, b) in q.iter().zip([0.0, half, 0.0, half]) {
+            assert!((a - b).abs() < 1e-6, "{q:?}");
+        }
     }
 }

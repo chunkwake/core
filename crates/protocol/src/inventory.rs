@@ -603,6 +603,8 @@ fn read_consumable(r: &mut Reader<'_>) -> Result<crate::components::Consumable> 
 pub struct MerchantOffer {
     pub buy: (i32, i32),
     pub buy_b: Option<(i32, i32)>,
+    /// Компоненты, которых требует каждая цена (`DataComponentExactPredicate`); 0 — любые.
+    pub wants: [u32; 2],
     pub sell: Slot,
     pub out_of_stock: bool,
     pub uses: i32,
@@ -611,6 +613,32 @@ pub struct MerchantOffer {
     pub price_diff: i32,
     pub price_mul: f32,
     pub demand: i32,
+}
+
+/// `ItemCost.STREAM_CODEC`: предмет, число и `DataComponentExactPredicate` —
+/// добавленные компоненты патча без списка удалённых.
+fn write_cost(w: &mut Writer, (item, count): (i32, i32), wants: u32) {
+    w.var_int(item).var_int(count);
+    let mut patch = Writer::new();
+    write_patch(
+        &mut patch,
+        &Stack {
+            item,
+            count,
+            damage: 0,
+            extra: wants,
+        },
+    );
+    let mut r = Reader::new(&patch.buf);
+    match (r.var_int(), r.var_int()) {
+        (Ok(added), Ok(0)) => {
+            w.var_int(added);
+            w.buf.extend_from_slice(r.remaining());
+        }
+        _ => {
+            w.var_int(0);
+        }
+    }
 }
 
 /// `merchant_offers`: окно торговли и список сделок.
@@ -626,12 +654,11 @@ pub fn merchant_offers(
     let mut w = Writer::new();
     w.var_int(id).var_int(window).var_int(offers.len() as i32);
     for o in offers {
-        // `ItemCost.STREAM_CODEC`: item, count, пустой `DataComponentExactPredicate`.
-        w.var_int(o.buy.0).var_int(o.buy.1).var_int(0);
+        write_cost(&mut w, o.buy, o.wants[0]);
         write_stack(&mut w, o.sell);
         w.bool(o.buy_b.is_some());
-        if let Some((item, count)) = o.buy_b {
-            w.var_int(item).var_int(count).var_int(0);
+        if let Some(cost) = o.buy_b {
+            write_cost(&mut w, cost, o.wants[1]);
         }
         w.bool(o.out_of_stock)
             .i32(o.uses)
@@ -988,7 +1015,10 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         (e.hide_tooltip || !e.hidden_components.is_empty())
             && id_of(&crate::components::TOOLTIP_DISPLAY_COMPONENT) >= 0,
         e.glint_override.is_some() && id_of(&crate::components::GLINT_OVERRIDE_COMPONENT) >= 0,
-        (e.potion.is_some() || !e.potion_effects.is_empty() || e.potion_color.is_some())
+        (e.potion.is_some()
+            || !e.potion_effects.is_empty()
+            || e.potion_color.is_some()
+            || e.potion_name.is_some())
             && id_of(&crate::components::POTION_CONTENTS_COMPONENT) >= 0,
         e.fireworks.is_some() && id_of(&crate::components::FIREWORKS_COMPONENT) >= 0,
         e.instrument.is_some() && id_of(&crate::components::INSTRUMENT_COMPONENT) >= 0,
@@ -1039,11 +1069,18 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         e.bucket_entity.is_some() && id_of(&crate::components::BUCKET_ENTITY_DATA_COMPONENT) >= 0,
     ];
 
+    let extra = component_values(&e);
+    let removed: Vec<i32> = e
+        .removed
+        .iter()
+        .filter_map(|name| crate::components::component_type_id(name))
+        .collect();
     w.var_int(
         parts.iter().filter(|&&p| p).count() as i32
+            + extra.len() as i32
             + e.raw_tail.as_ref().map_or(0, |tail| tail.added),
     )
-    .var_int(0);
+    .var_int(removed.len() as i32);
     if parts[0] {
         w.var_int(damage).var_int(s.damage);
     }
@@ -1081,7 +1118,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         w.var_int(id_of(&CHARGED_PROJECTILES_COMPONENT))
             .var_int(e.charged.len() as i32);
         for st in &e.charged {
-            write_stack(w, Some(*st));
+            write_stack_template(w, st);
         }
     }
     if parts[7] {
@@ -1175,7 +1212,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
                 .bool(effect.show_icon)
                 .bool(false);
         }
-        w.bool(false);
+        write_optional_string(w, e.potion_name.as_deref());
     }
     if let (true, Some(fw)) = (parts[21], &e.fireworks) {
         w.var_int(id_of(&crate::components::FIREWORKS_COMPONENT))
@@ -1261,7 +1298,7 @@ fn write_patch(w: &mut Writer, s: &Stack) {
     }
     if let (true, Some(instrument)) = (parts[22], e.instrument) {
         w.var_int(id_of(&crate::components::INSTRUMENT_COMPONENT))
-            .var_int(instrument);
+            .var_int(instrument + 1);
     }
     if let (true, Some(cmd)) = (parts[23], &e.custom_model_data) {
         // CustomModelData: floats, flags, strings, colors (каждый список с длиной).
@@ -1324,9 +1361,8 @@ fn write_patch(w: &mut Writer, s: &Stack) {
         && let Some(loot) = e.container_loot.as_deref()
         && let Some((table, seed)) = seeded_loot(loot)
     {
-        w.var_int(id_of(&crate::components::CONTAINER_LOOT_COMPONENT))
-            .string(&table)
-            .i64(seed);
+        w.var_int(id_of(&crate::components::CONTAINER_LOOT_COMPONENT));
+        write_loot_tag(w, &table, seed);
     }
     if let (true, Some(amp)) = (parts[33], e.ominous_amplifier) {
         w.var_int(id_of(
@@ -1351,9 +1387,281 @@ fn write_patch(w: &mut Writer, s: &Stack) {
             w.var_int(bee.ticks_in_hive).var_int(bee.min_ticks_in_hive);
         }
     }
+    for (kind, body) in extra {
+        w.var_int(kind);
+        w.buf.extend_from_slice(&body);
+    }
     if let Some(tail) = &e.raw_tail {
         w.buf.extend_from_slice(&tail.bytes);
     }
+    for kind in removed {
+        w.var_int(kind);
+    }
+}
+
+/// Простые компоненты: номер типа и тело. Неизвестный реестру — не пишется.
+fn component_values(e: &crate::components::Extra) -> Vec<(i32, Vec<u8>)> {
+    use crate::components as c;
+    let mut out = Vec::new();
+    let mut put = |component: &std::sync::atomic::AtomicI32, body: Writer| {
+        let kind = c::id_of(component);
+        if kind >= 0 {
+            out.push((kind, body.buf));
+        }
+    };
+    let int = |v: i32| {
+        let mut w = Writer::new();
+        w.var_int(v);
+        w
+    };
+    if let Some(v) = e.max_stack_size {
+        put(&c::MAX_STACK_SIZE_COMPONENT, int(v));
+    }
+    if let Some(v) = e.max_damage {
+        put(&c::MAX_DAMAGE_COMPONENT, int(v));
+    }
+    if let Some(v) = e.enchantable {
+        put(&c::ENCHANTABLE_COMPONENT, int(v));
+    }
+    if e.glider {
+        put(&c::GLIDER_COMPONENT, Writer::new());
+    }
+    if let Some(types) = &e.damage_resistant {
+        // `HolderSet`: 0 и тег, иначе число + 1 и id.
+        let mut w = Writer::new();
+        let ids: Option<Vec<i32>> = types.iter().map(|n| c::damage_type_id(n)).collect();
+        match (types.first().and_then(|t| t.strip_prefix('#')), ids) {
+            (Some(tag), _) if types.len() == 1 => {
+                w.var_int(0).string(tag);
+                put(&c::DAMAGE_RESISTANT_COMPONENT, w);
+            }
+            (_, Some(ids)) => {
+                w.var_int(ids.len() as i32 + 1);
+                for id in ids {
+                    w.var_int(id);
+                }
+                put(&c::DAMAGE_RESISTANT_COMPONENT, w);
+            }
+            _ => {}
+        }
+    }
+    if let Some(song) = e.jukebox_playable.as_deref().and_then(c::jukebox_song_id) {
+        put(&c::JUKEBOX_PLAYABLE_COMPONENT, int(song + 1));
+    }
+    if let Some(lodestone) = &e.lodestone {
+        let mut w = Writer::new();
+        match &lodestone.target {
+            Some((dimension, [x, y, z])) => {
+                let packed = ((i64::from(*x) & 0x3FF_FFFF) << 38)
+                    | ((i64::from(*z) & 0x3FF_FFFF) << 12)
+                    | (i64::from(*y) & 0xFFF);
+                w.bool(true).string(dimension).i64(packed);
+            }
+            None => {
+                w.bool(false);
+            }
+        }
+        w.bool(lodestone.tracked);
+        put(&c::LODESTONE_TRACKER_COMPONENT, w);
+    }
+    out
+}
+
+/// Читает компонент, которому не нужно особое обращение. `false` — не наш.
+fn read_component_value(
+    kind: i32,
+    r: &mut Reader,
+    e: &mut crate::components::Extra,
+    depth: u8,
+) -> Result<bool> {
+    use crate::components as c;
+    let is = |component: &std::sync::atomic::AtomicI32| c::id_of(component) == kind;
+    if kind < 0 {
+        return Ok(false);
+    }
+    let count = |n: i32| {
+        if (0..=256).contains(&n) {
+            Ok(n)
+        } else {
+            Err(crate::ProtocolError::BadLength(n))
+        }
+    };
+    if is(&c::MAX_STACK_SIZE_COMPONENT) {
+        e.max_stack_size = Some(r.var_int()?.clamp(1, 99));
+    } else if is(&c::MAX_DAMAGE_COMPONENT) {
+        e.max_damage = Some(r.var_int()?.max(1));
+    } else if is(&c::ENCHANTABLE_COMPONENT) {
+        e.enchantable = Some(r.var_int()?.max(1));
+    } else if is(&c::GLIDER_COMPONENT) {
+        e.glider = true;
+    } else if is(&c::DAMAGE_RESISTANT_COMPONENT) {
+        let marker = r.var_int()?;
+        e.damage_resistant = if marker == 0 {
+            Some(vec![format!("#{}", r.string(32767)?)])
+        } else {
+            let mut names = Vec::new();
+            for _ in 0..count(marker - 1)? {
+                if let Some(name) = c::damage_type_name(r.var_int()?) {
+                    names.push(name.to_owned());
+                }
+            }
+            Some(names)
+        };
+    } else if is(&c::JUKEBOX_PLAYABLE_COMPONENT) {
+        let id = r.var_int()?;
+        // 0 — песня прямо в предмете: не разбираем.
+        let name = c::jukebox_song_name(id - 1).ok_or(crate::ProtocolError::BadLength(id))?;
+        e.jukebox_playable = Some(name.to_owned());
+    } else if is(&c::LODESTONE_TRACKER_COMPONENT) {
+        let target = if r.bool()? {
+            let dimension = r.string(32767)?.to_owned();
+            let v = r.i64()?;
+            Some((
+                dimension,
+                [
+                    (v >> 38) as i32,
+                    (v << 52 >> 52) as i32,
+                    (v << 26 >> 38) as i32,
+                ],
+            ))
+        } else {
+            None
+        };
+        e.lodestone = Some(c::Lodestone {
+            target,
+            tracked: r.bool()?,
+        });
+    } else if is(&c::CONTAINER_COMPONENT) {
+        e.container = read_container_value(r, depth)?;
+    } else if is(&c::CUSTOM_DATA_COMPONENT) {
+        e.custom_data = Some(read_network_compound(r)?);
+    } else if is(&c::ITEM_NAME_COMPONENT) {
+        e.item_name = Some(crate::text::read_component(r)?.to_string());
+    } else if is(&c::ITEM_MODEL_COMPONENT) {
+        e.item_model = Some(r.string(32767)?.to_owned());
+    } else if is(&c::TOOLTIP_STYLE_COMPONENT) {
+        e.tooltip_style = Some(r.string(32767)?.to_owned());
+    } else if is(&c::GLINT_OVERRIDE_COMPONENT) {
+        e.glint_override = Some(r.bool()?);
+    } else if is(&c::DYED_COLOR_COMPONENT) {
+        e.dyed_color = Some(r.i32()?);
+    } else if is(&c::INSTRUMENT_COMPONENT) {
+        let id = r.var_int()?;
+        if id <= 0 {
+            return Err(crate::ProtocolError::BadLength(id));
+        }
+        e.instrument = Some(id - 1);
+    } else if is(&c::POTION_CONTENTS_COMPONENT) {
+        e.potion = if r.bool()? { Some(r.var_int()?) } else { None };
+        e.potion_color = if r.bool()? { Some(r.i32()?) } else { None };
+        for _ in 0..count(r.var_int()?)? {
+            e.potion_effects.push(read_status(r, 0)?);
+        }
+        e.potion_name = if r.bool()? {
+            Some(r.string(32767)?.to_owned())
+        } else {
+            None
+        };
+    } else if is(&c::SUSPICIOUS_STEW_EFFECTS_COMPONENT) {
+        for _ in 0..count(r.var_int()?)? {
+            e.suspicious.push(c::PotionEffect {
+                effect: r.var_int()?,
+                duration: r.var_int()?,
+                amplifier: 0,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+            });
+        }
+    } else if is(&c::ATTRIBUTE_MODIFIERS_COMPONENT) {
+        const SLOTS: [&str; 11] = [
+            "any", "mainhand", "offhand", "hand", "feet", "legs", "chest", "head", "armor", "body",
+            "saddle",
+        ];
+        for _ in 0..count(r.var_int()?)? {
+            let attribute = r.var_int()?;
+            let id = r.string(32767)?.to_owned();
+            let amount_bits = r.f64()?.to_bits();
+            let operation = match r.var_int()? {
+                1 => "add_multiplied_base",
+                2 => "add_multiplied_total",
+                _ => "add_value",
+            };
+            let slot = SLOTS
+                .get(r.var_int()? as usize)
+                .filter(|s| **s != "any")
+                .map(|s| (*s).to_owned());
+            // Показ в подсказке: 2 несёт свой текст.
+            if r.var_int()? == 2 {
+                crate::text::read_component(r)?;
+            }
+            if let Some(attribute) = c::attribute_name(attribute) {
+                e.attribute_modifiers.push(c::AttributeModifier {
+                    attribute: attribute.to_owned(),
+                    id,
+                    amount_bits,
+                    operation: operation.to_owned(),
+                    slot,
+                });
+            }
+        }
+    } else if is(&c::CONTAINER_LOOT_COMPONENT) {
+        e.container_loot = Some(read_loot_tag(r)?);
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// `SeededContainerLoot` сетевым NBT: `{loot_table, seed}`.
+fn write_loot_tag(w: &mut Writer, table: &str, seed: i64) {
+    let text = |w: &mut Writer, s: &str| {
+        w.buf.extend_from_slice(&(s.len() as u16).to_be_bytes());
+        w.buf.extend_from_slice(s.as_bytes());
+    };
+    w.u8(10).u8(8);
+    text(w, "loot_table");
+    text(w, table);
+    if seed != 0 {
+        w.u8(4);
+        text(w, "seed");
+        w.i64(seed);
+    }
+    w.u8(0);
+}
+
+/// Обратно в SNBT, как хранит сервер.
+fn read_loot_tag(r: &mut Reader) -> Result<String> {
+    let bytes = read_network_compound(r)?;
+    let mut rest = &bytes[1..];
+    let (mut table, mut seed) = (String::new(), 0i64);
+    loop {
+        let kind = take_u8(&mut rest)?;
+        if kind == 0 {
+            break;
+        }
+        let n = nbt_len_u16(&mut rest)?;
+        let name = take_bytes(&mut rest, n)?;
+        match (name, kind) {
+            (b"loot_table", 8) => {
+                let n = nbt_len_u16(&mut rest)?;
+                table = String::from_utf8_lossy(take_bytes(&mut rest, n)?).into_owned();
+            }
+            (b"seed", 4) => {
+                let mut b = [0; 8];
+                b.copy_from_slice(take_bytes(&mut rest, 8)?);
+                seed = i64::from_be_bytes(b);
+            }
+            _ => skip_nbt_payload(&mut rest, kind, 1)?,
+        }
+    }
+    let table = table.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(loot_snbt(&table, seed))
+}
+
+fn nbt_len_u16(r: &mut &[u8]) -> Result<usize> {
+    let b = take_bytes(r, 2)?;
+    Ok(usize::from(u16::from_be_bytes([b[0], b[1]])))
 }
 
 /// `ItemAttributeModifiers`: атрибут, модификатор, слот и показ по умолчанию.
@@ -1405,6 +1713,21 @@ fn equipment_slot_group(slot: Option<&str>) -> i32 {
     }
 }
 
+/// Канонический SNBT `container_loot`; непонятный текст не меняется.
+pub(crate) fn canon_container_loot(snbt: &mut String) {
+    if let Some((table, seed)) = seeded_loot(snbt) {
+        *snbt = loot_snbt(&table, seed);
+    }
+}
+
+fn loot_snbt(table: &str, seed: i64) -> String {
+    if seed == 0 {
+        format!("{{loot_table:\"{table}\"}}")
+    } else {
+        format!("{{loot_table:\"{table}\",seed:{seed}L}}")
+    }
+}
+
 /// `{loot_table:"…",seed:N}` из командного SNBT.
 fn seeded_loot(snbt: &str) -> Option<(String, i64)> {
     let rest = snbt.split_once("loot_table:")?.1.trim_start();
@@ -1416,8 +1739,10 @@ fn seeded_loot(snbt: &str) -> Option<(String, i64)> {
     if table.is_empty() {
         return None;
     }
+    // Ключ, а не «…seed:» внутри имени таблицы.
     let seed = snbt
-        .split_once("seed:")
+        .split_once(",seed:")
+        .or_else(|| snbt.split_once("{seed:"))
         .map(|(_, tail)| {
             tail.trim_start()
                 .chars()
@@ -1632,22 +1957,28 @@ fn read_profile_properties(r: &mut Reader) -> Result<Vec<crate::components::Prof
     Ok(properties)
 }
 
+/// У `recipes` нет своего сетевого кодека: это NBT-список строк.
 fn write_recipe_list(w: &mut Writer, recipes: &[String]) {
     let n = recipes.len().min(256);
-    w.var_int(n as i32);
+    w.u8(9).u8(8).i32(n as i32);
     for id in recipes.iter().take(n) {
-        w.string(id);
+        w.buf.extend_from_slice(&(id.len() as u16).to_be_bytes());
+        w.buf.extend_from_slice(id.as_bytes());
     }
 }
 
 fn read_recipe_list(r: &mut Reader) -> Result<Vec<String>> {
-    let n = r.var_int()?;
-    if !(0..=256).contains(&n) {
+    let (tag, element) = (r.u8()?, r.u8()?);
+    let n = r.i32()?;
+    // Пустой список ваниль пишет с типом элемента «конец».
+    if tag != 9 || !(element == 8 || n == 0) || !(0..=256).contains(&n) {
         return Err(crate::ProtocolError::BadLength(n));
     }
     let mut out = Vec::with_capacity(n as usize);
     for _ in 0..n {
-        out.push(r.string(32767)?.to_owned());
+        let b = r.bytes(2)?;
+        let len = usize::from(u16::from_be_bytes([b[0], b[1]]));
+        out.push(String::from_utf8_lossy(r.bytes(len)?).into_owned());
     }
     Ok(out)
 }
@@ -1867,9 +2198,8 @@ fn take_bytes<'a>(r: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
 
 fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<Slot> {
     use crate::components::{
-        CHARGED_PROJECTILES_COMPONENT, CONTAINER_COMPONENT, CUSTOM_NAME_COMPONENT,
-        ENCHANTMENTS_COMPONENT, Extra, LORE_COMPONENT, STORED_ENCHANTMENTS_COMPONENT, id_of,
-        intern,
+        CHARGED_PROJECTILES_COMPONENT, CUSTOM_NAME_COMPONENT, ENCHANTMENTS_COMPONENT, Extra,
+        LORE_COMPONENT, STORED_ENCHANTMENTS_COMPONENT, id_of, intern,
     };
     let mut s = Stack::new(item, count);
     let mut e = Extra::default();
@@ -1959,12 +2289,10 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             && t == id_of(&CHARGED_PROJECTILES_COMPONENT)
         {
             for _ in 0..r.var_int()?.clamp(0, 16) {
-                if let Some(st) = read_stack_at(r, depth + 1)? {
+                if let Some(st) = read_stack_template(r, depth + 1)? {
                     e.charged.push(st);
                 }
             }
-        } else if id_of(&CONTAINER_COMPONENT) >= 0 && t == id_of(&CONTAINER_COMPONENT) {
-            e.container = read_container_value(r, depth)?;
         } else if t == id_of(&crate::components::FIREWORKS_COMPONENT) {
             let flight = r.var_int()?;
             let n = r.var_int()?;
@@ -2047,7 +2375,7 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
             e.custom_model_data = read_custom_model_data(r)?;
         } else if t == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
             e.unbreakable = true;
-        } else {
+        } else if !read_component_value(t, r, &mut e, depth)? {
             // Неизвестный компонент: сохраняем хвост, чтобы известные поля
             // (книгу) можно было переписать, не теряя его. Удалённые
             // компоненты лежат после добавленных, поэтому хвост берём только
@@ -2064,7 +2392,9 @@ fn read_stack_tail(r: &mut Reader, item: i32, count: i32, depth: u8) -> Result<S
     }
     if known {
         for _ in 0..removed {
-            r.var_int()?;
+            if let Some(name) = crate::components::component_type_name(r.var_int()?) {
+                e.removed.push(name.to_owned());
+            }
         }
     } else if e.raw_tail.is_none() && !patch.is_empty() {
         e.raw = Some(patch);
@@ -2212,6 +2542,14 @@ pub fn container_set_slot(id: i32, window: i32, state: i32, slot: i16, stack: Sl
         .var_int(window)
         .var_int(state)
         .u16(slot as u16);
+    write_stack(&mut w, stack);
+    w.buf
+}
+
+/// `ClientboundSetPlayerInventoryPacket`: слот инвентаря Bukkit, без окна.
+pub fn set_player_inventory(id: i32, slot: i32, stack: Slot) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).var_int(slot);
     write_stack(&mut w, stack);
     w.buf
 }
@@ -2427,7 +2765,7 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
             && let Ok(n) = body.var_int()
         {
             for _ in 0..n.clamp(0, 16) {
-                if let Ok(Some(st)) = read_stack_at(&mut body, 1) {
+                if let Ok(Some(st)) = read_stack_template(&mut body, 1) {
                     e.charged.push(st);
                 }
             }
@@ -2522,14 +2860,20 @@ fn read_untrusted_stack(r: &mut Reader) -> Result<Slot> {
             }
         } else if kind == id_of(&crate::components::UNBREAKABLE_COMPONENT) {
             e.unbreakable = true;
-        } else {
+        } else if kind == id_of(&crate::components::POTION_CONTENTS_COMPONENT)
+            || !matches!(read_component_value(kind, &mut body, &mut e, 0), Ok(true))
+        {
             known = false;
         }
     }
     for _ in 0..removed {
-        patch.var_int(r.var_int()?);
+        let kind = r.var_int()?;
+        patch.var_int(kind);
+        if let Some(name) = crate::components::component_type_name(kind) {
+            e.removed.push(name.to_owned());
+        }
     }
-    if !known || removed != 0 {
+    if !known {
         let mut raw = Writer::new();
         raw.var_int(raw_added).var_int(removed);
         raw.buf.extend_from_slice(&patch.buf);
@@ -2602,6 +2946,18 @@ pub fn set_entity_flags(id: i32, entity_id: i32, flags: u8) -> Vec<u8> {
         .u8(0)
         .var_int(0)
         .u8(flags)
+        .u8(0xff);
+    w.buf
+}
+
+/// `Entity.DATA_POSE` (индекс 6, сериализатор `POSE` = 20).
+pub fn set_entity_pose(id: i32, entity_id: i32, pose: u8) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id)
+        .var_int(entity_id)
+        .u8(6)
+        .var_int(20)
+        .var_int(i32::from(pose))
         .u8(0xff);
     w.buf
 }
@@ -2950,8 +3306,11 @@ mod tests {
         assert_eq!(r.var_int().unwrap(), 1);
         assert_eq!(r.var_int().unwrap(), 0);
         assert_eq!(r.var_int().unwrap(), 82);
-        assert_eq!(r.string(128).unwrap(), "minecraft:chests/spawn_bonus_chest");
-        assert_eq!(r.i64().unwrap(), 7);
+        // У `container_loot` нет своего кодека: ваниль читает его сетевым NBT.
+        assert_eq!(
+            read_loot_tag(&mut r).unwrap(),
+            "{loot_table:\"minecraft:chests/spawn_bonus_chest\",seed:7L}"
+        );
         assert!(r.remaining().is_empty());
     }
 

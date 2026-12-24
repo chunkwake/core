@@ -39,9 +39,8 @@ final class BlockEvents {
                 yield now == null || now.equals(StackImpl.line(item)) ? "" : "i " + now;
             }
             case Bridge.EVENT_HOPPER_PICKUP -> {
-                String[] f = arg.split(" ", 4);
-                Location at = new Location(world, Integer.parseInt(f[0]) + 0.5, Integer.parseInt(f[1]) + 1, Integer.parseInt(f[2]) + 0.5);
-                Item item = Stub.of(Item.class, new GroundItem(at, StackImpl.parse(f[3])));
+                String[] f = arg.split(" ", 5);
+                Item item = (Item) NonMobImpl.item(WorldImpl.of(world), Integer.parseInt(f[3]));
                 var e = new InventoryPickupItemEvent(inventory(world, new String[] {f[0], f[1], f[2], "minecraft:hopper"}, 0), item);
                 plugins.callEvent(e);
                 yield e.isCancelled() ? "c" : "";

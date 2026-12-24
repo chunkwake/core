@@ -25,4 +25,14 @@ public final class DoubleTag implements Tag {
     public String toString() {
         return Double.toString(this.value);
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof DoubleTag tag && Double.compare(this.value, tag.value) == 0;
+    }
+
+    @Override
+    public int hashCode() {
+        return Double.hashCode(this.value);
+    }
 }

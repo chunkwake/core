@@ -18,6 +18,8 @@ dependencies {
     // не ловить несовместимость с нативными транспорт-библиотеками.
     val netty = "4.2.16.Final"
     "compileOnly"("io.netty:netty-transport:$netty")
+    "compileOnly"("io.netty:netty-codec-base:$netty")
+    "testImplementation"("io.netty:netty-transport:$netty")
     "runtimeOnly"("io.netty:netty-buffer:$netty")
     "runtimeOnly"("io.netty:netty-common:$netty")
     "runtimeOnly"("io.netty:netty-transport:$netty")
@@ -31,7 +33,7 @@ dependencies {
     // отключают хранилище.
     "runtimeOnly"("org.xerial:sqlite-jdbc:3.45.3.0")
     // ASM: Paper держит его в libraries; CraftEngine генерирует блоки через ASM.
-    "runtimeOnly"("org.ow2.asm:asm:9.8")
+    "implementation"("org.ow2.asm:asm:9.8")
     // geantyref: Paper держит его на classpath сервера. Configurate
     // (в том числе встроенный в MiniMOTD) грузит
     // io.leangen.geantyref.TypeToken из родительского загрузчика; без него
@@ -39,8 +41,19 @@ dependencies {
     "runtimeOnly"("io.leangen.geantyref:geantyref:1.3.16")
 }
 
+// Классы ванили, которые на сервере берутся из `api/game-classes.jar`: в jar
+// моста не попадают, см. src/game/README.md.
+val gameSources = file("src/game/java")
+sourceSets.named("main") {
+    java.srcDir(gameSources)
+}
+
 tasks.named<Jar>("jar") {
     archiveFileName.set("chunkwake-api.jar")
+    exclude(fileTree(gameSources).files.flatMap {
+        val name = it.relativeTo(gameSources).invariantSeparatorsPath.removeSuffix(".java")
+        listOf("$name.class", "$name\$*.class")
+    })
 }
 
 // --- Генерация провайдеров ServiceLoader -----------------------------------
@@ -107,7 +120,7 @@ val patchBrigadier by tasks.registering(JavaExec::class) {
 
 /**
  * Генерирует настоящий класс мира: `WorldApi extends CraftWorld implements World`
- * с делегированием в `WorldImpl` через `Stub.call`. Нужен плагинам, которые
+ * с делегированием в `WorldImpl` через `Stub.within`. Нужен плагинам, которые
  * кастуют World к CraftWorld (squaremap): java-прокси не может наследовать класс.
  */
 val worldApiDir = layout.buildDirectory.dir("generated/world-api")

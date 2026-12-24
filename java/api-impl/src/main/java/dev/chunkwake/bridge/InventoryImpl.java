@@ -1,7 +1,5 @@
 package dev.chunkwake.bridge;
 
-import java.util.HashMap;
-import java.util.Map;
 import org.bukkit.Material;
 import org.bukkit.entity.HumanEntity;
 import org.bukkit.event.inventory.InventoryType;
@@ -12,7 +10,7 @@ import org.bukkit.inventory.PlayerInventory;
  * {@link PlayerInventory} игрока: читает зеркало Rust-сессии, изменения шлёт командами.
  * Индексы Bukkit: 0–8 хотбар, 9–35 основной, 36–39 ботинки..шлем, 40 вторая рука.
  */
-final class InventoryImpl {
+final class InventoryImpl extends InventoryBase {
     static final int SIZE = 41, STORAGE = 36, BOOTS = 36, LEGGINGS = 37, CHESTPLATE = 38, HELMET = 39, OFFHAND = 40;
 
     final PlayerInventory api = Stub.of(PlayerInventory.class, this);
@@ -22,8 +20,13 @@ final class InventoryImpl {
         this.player = player;
     }
 
-    private ItemStack[] contents() {
-        return player.state().items();
+    private final SlotMirrors mirrors = new SlotMirrors(SIZE, new SlotMirrors.Port() {
+        @Override public String read(int slot) { return player.state().slot(slot); }
+        @Override public void write(int slot, String line) { player.control("slot " + slot + " " + line); }
+    });
+
+    private ItemStack slot(int index) {
+        return mirrors.get(index, player.state().slot(index));
     }
 
     public int getSize() { return SIZE; }
@@ -31,11 +34,18 @@ final class InventoryImpl {
     public HumanEntity getHolder() { return player.api; }
     /** `PlayerInventory.getViewers`: свой инвентарь видит только владелец. */
     public java.util.List<HumanEntity> getViewers() { return java.util.List.of(player.api); }
-    public int getMaxStackSize() { return 99; }
+    private int maxStack = 99;
+    public int getMaxStackSize() { return maxStack; }
+    public void setMaxStackSize(int size) { maxStack = size; }
+    public org.bukkit.Location getLocation() { return player.api.getLocation(); }
+    public HumanEntity getHolder(boolean useSnapshot) { return player.api; }
+    public int close() {
+        player.api.closeInventory();
+        return 1;
+    }
 
     public ItemStack getItem(int index) {
-        ItemStack s = contents()[index];
-        return s.isEmpty() ? null : s;
+        return slot(index);
     }
 
     public void setItem(int index, ItemStack item) {
@@ -43,14 +53,15 @@ final class InventoryImpl {
             throw new ArrayIndexOutOfBoundsException(index);
         }
         String line = StackImpl.line(item);
+        mirrors.detach(index);
         player.control("slot " + index + " " + (line == null ? "-" : line));
     }
 
     public ItemStack[] getContents() {
-        ItemStack[] c = contents();
+        PlayerImpl.State state = player.state();
         ItemStack[] out = new ItemStack[SIZE];
         for (int i = 0; i < SIZE; i++) {
-            out[i] = c[i].isEmpty() ? null : c[i];
+            out[i] = mirrors.get(i, state.slot(i));
         }
         return out;
     }
@@ -67,6 +78,10 @@ final class InventoryImpl {
         return new ItemStack[] {getItem(OFFHAND)};
     }
 
+    public void setExtraContents(ItemStack[] items) {
+        setItem(OFFHAND, items == null || items.length == 0 ? null : items[0]);
+    }
+
     public void setContents(ItemStack[] items) {
         for (int i = 0; i < SIZE; i++) {
             setItem(i, i < items.length ? items[i] : null);
@@ -80,13 +95,11 @@ final class InventoryImpl {
     }
 
     public void clear() {
-        ItemStack[] c = contents();
+        ItemStack[] c = getContents();
         for (int i = 0; i < SIZE; i++) {
-            if (!c[i].isEmpty()) setItem(i, null);
+            if (c[i] != null) setItem(i, null);
         }
     }
-
-    public void clear(int index) { setItem(index, null); }
 
     /**
      * Ванильный контракт {@code PlayerInventory}: рука/броня никогда не
@@ -94,17 +107,17 @@ final class InventoryImpl {
      * вызывает {@code getItemInHand().getType()} и падал на null).
      */
     private static ItemStack airIfEmpty(ItemStack stack) {
-        return stack == null || stack.isEmpty() ? new StackImpl(Material.AIR, 0) : stack;
+        return stack == null ? new StackImpl(Material.AIR, 0) : stack;
     }
 
-    public ItemStack getItemInMainHand() { return airIfEmpty(contents()[getHeldItemSlot()]); }
+    public ItemStack getItemInMainHand() { return airIfEmpty(slot(getHeldItemSlot())); }
     public void setItemInMainHand(ItemStack item) { setItem(getHeldItemSlot(), item); }
     /** Устаревший алиас основной руки (плагины CraftBook/UltimateShop и др.). */
     @Deprecated
     public ItemStack getItemInHand() { return getItemInMainHand(); }
     @Deprecated
     public void setItemInHand(ItemStack item) { setItemInMainHand(item); }
-    public ItemStack getItemInOffHand() { return airIfEmpty(contents()[OFFHAND]); }
+    public ItemStack getItemInOffHand() { return airIfEmpty(slot(OFFHAND)); }
     public ItemStack getItem(org.bukkit.inventory.EquipmentSlot slot) {
         return switch (slot) {
             case HAND -> getItemInMainHand();
@@ -117,6 +130,19 @@ final class InventoryImpl {
         };
     }
     public void setItemInOffHand(ItemStack item) { setItem(OFFHAND, item); }
+
+    public void setItem(org.bukkit.inventory.EquipmentSlot slot, ItemStack item) {
+        com.google.common.base.Preconditions.checkArgument(slot != null, "slot must not be null");
+        switch (slot) {
+            case HAND -> setItemInMainHand(item);
+            case OFF_HAND -> setItemInOffHand(item);
+            case FEET -> setBoots(item);
+            case LEGS -> setLeggings(item);
+            case CHEST -> setChestplate(item);
+            case HEAD -> setHelmet(item);
+            default -> throw new IllegalArgumentException("Players have no " + slot + " slot");
+        }
+    }
     public int getHeldItemSlot() { return player.state().selected(); }
 
     public void setHeldItemSlot(int slot) {
@@ -126,10 +152,10 @@ final class InventoryImpl {
         player.control("held " + slot);
     }
 
-    public ItemStack getHelmet() { return airIfEmpty(contents()[HELMET]); }
-    public ItemStack getChestplate() { return airIfEmpty(contents()[CHESTPLATE]); }
-    public ItemStack getLeggings() { return airIfEmpty(contents()[LEGGINGS]); }
-    public ItemStack getBoots() { return airIfEmpty(contents()[BOOTS]); }
+    public ItemStack getHelmet() { return airIfEmpty(slot(HELMET)); }
+    public ItemStack getChestplate() { return airIfEmpty(slot(CHESTPLATE)); }
+    public ItemStack getLeggings() { return airIfEmpty(slot(LEGGINGS)); }
+    public ItemStack getBoots() { return airIfEmpty(slot(BOOTS)); }
     public void setHelmet(ItemStack s) { setItem(HELMET, s); }
     public void setChestplate(ItemStack s) { setItem(CHESTPLATE, s); }
     public void setLeggings(ItemStack s) { setItem(LEGGINGS, s); }
@@ -142,67 +168,6 @@ final class InventoryImpl {
         setLeggings(armor.length > 1 ? armor[1] : null);
         setChestplate(armor.length > 2 ? armor[2] : null);
         setHelmet(armor.length > 3 ? armor[3] : null);
-    }
-
-    public boolean contains(Material m) {
-        for (ItemStack s : contents()) {
-            if (!s.isEmpty() && s.getType() == m) return true;
-        }
-        return false;
-    }
-
-    public int first(Material m) {
-        ItemStack[] c = contents();
-        for (int i = 0; i < STORAGE; i++) {
-            if (!c[i].isEmpty() && c[i].getType() == m) return i;
-        }
-        return -1;
-    }
-
-    public int firstEmpty() {
-        ItemStack[] c = contents();
-        for (int i = 0; i < STORAGE; i++) {
-            if (c[i].isEmpty()) return i;
-        }
-        return -1;
-    }
-
-    /** Как {@code CraftInventory.addItem}: сначала неполные стопки, затем пустые слоты. */
-    public HashMap<Integer, ItemStack> addItem(ItemStack... items) {
-        ItemStack[] c = contents();
-        HashMap<Integer, ItemStack> left = new HashMap<>();
-        Map<Integer, ItemStack> changed = new java.util.TreeMap<>();
-        for (int n = 0; n < items.length; n++) {
-            ItemStack item = items[n];
-            if (item == null || item.isEmpty()) continue;
-            int amount = item.getAmount();
-            int max = Math.min(item.getMaxStackSize(), 99);
-            for (int i = 0; i < STORAGE && amount > 0; i++) {
-                if (!c[i].isEmpty() && c[i].isSimilar(item) && c[i].getAmount() < max) {
-                    int add = Math.min(amount, max - c[i].getAmount());
-                    c[i] = c[i].clone();
-                    c[i].setAmount(c[i].getAmount() + add);
-                    changed.put(i, c[i]);
-                    amount -= add;
-                }
-            }
-            for (int i = 0; i < STORAGE && amount > 0; i++) {
-                if (c[i].isEmpty()) {
-                    int add = Math.min(amount, max);
-                    c[i] = item.clone();
-                    c[i].setAmount(add);
-                    changed.put(i, c[i]);
-                    amount -= add;
-                }
-            }
-            if (amount > 0) {
-                ItemStack rest = item.clone();
-                rest.setAmount(amount);
-                left.put(n, rest);
-            }
-        }
-        changed.forEach(this::setItem);
-        return left;
     }
 
     @Override

@@ -470,29 +470,6 @@ fn data_root(plan: &PlayPlan) -> Result<std::path::PathBuf, String> {
     Ok(dir.join(".chunkwake-datapack-data"))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resource_rejects_path_traversal() {
-        assert_eq!(resource("demo:pack/run").as_deref(), Some("demo:pack/run"));
-        assert_eq!(resource("run").as_deref(), Some("minecraft:run"));
-        for bad in [
-            "",
-            "..:x",
-            "..\\..:x",
-            "minecraft:../x",
-            "minecraft:a\\..\\b",
-            "minecraft:/abs",
-            "minecraft:a//b",
-            "Minecraft:x",
-        ] {
-            assert!(resource(bad).is_none(), "must reject {bad:?}");
-        }
-    }
-}
-
 pub(super) fn specs() -> Vec<Spec> {
     use super::registry::{block_pos, ent, nbt_compound, nbt_path, resource_location};
     let path = || Spec::arg_leaf("path", GAMEMASTERS, nbt_path(), function);
@@ -526,4 +503,27 @@ pub(super) fn specs() -> Vec<Spec> {
         )
         .with_handler(function),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resource_rejects_path_traversal() {
+        assert_eq!(resource("demo:pack/run").as_deref(), Some("demo:pack/run"));
+        assert_eq!(resource("run").as_deref(), Some("minecraft:run"));
+        for bad in [
+            "",
+            "..:x",
+            "..\\..:x",
+            "minecraft:../x",
+            "minecraft:a\\..\\b",
+            "minecraft:/abs",
+            "minecraft:a//b",
+            "Minecraft:x",
+        ] {
+            assert!(resource(bad).is_none(), "must reject {bad:?}");
+        }
+    }
 }

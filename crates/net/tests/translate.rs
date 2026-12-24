@@ -107,6 +107,7 @@ async fn start(
         session_server: String::new(),
         configuration: None,
         admit: None,
+        ping: None,
     });
     assert!(server.set_translator(translator));
     let (tx, rx) = mpsc::unbounded_channel();
@@ -311,4 +312,163 @@ async fn legacy_client_reads_shared_compressed_frames_uncompressed() {
     for expected in [&big, &vec![0x41, 1], &big, &vec![0x41, 1]] {
         assert_eq!(&c.read_packet().await.unwrap(), expected);
     }
+}
+
+/// Канал плагинов: видит каждое соединение, стоит за переводом (пакеты уже
+/// нашей версии), меняет, отменяет и сам отправляет пакеты.
+#[derive(Default)]
+struct Tap {
+    seen: Mutex<Vec<(bool, i32)>>,
+    /// Ждёт отправки при следующем опросе.
+    own: Mutex<Vec<(Dir, Vec<u8>)>>,
+    closed: AtomicBool,
+}
+
+impl Translator for Tap {
+    fn open(&self, _protocol: i32, _addr: SocketAddr) -> Option<u64> {
+        Some(1 << 62)
+    }
+
+    fn translate(
+        &self,
+        _id: u64,
+        dir: Dir,
+        packet: &[u8],
+        out: &mut Translated,
+    ) -> Result<(), String> {
+        let id = Reader::new(packet).var_int().unwrap();
+        let down = dir == Dir::Clientbound;
+        self.seen.lock().unwrap().push((down, id));
+        match id {
+            0x50 => {}
+            0x51 => out.push((dir, vec![0x61, 9])),
+            0x52 => return Err("closed by a plugin".into()),
+            _ => out.push((dir, packet.to_vec())),
+        }
+        Ok(())
+    }
+
+    fn poll(&self, _id: u64, out: &mut Translated) -> Result<(), String> {
+        out.append(&mut self.own.lock().unwrap());
+        Ok(())
+    }
+
+    fn close(&self, _id: u64) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+}
+
+async fn tapped_login(
+    protocol: i32,
+    fake: Arc<Fake>,
+    tap: Arc<Tap>,
+) -> (
+    Connection,
+    Connection,
+    chunkwake_protocol::frame::FrameCodec,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Server::new(NetConfig {
+        version: GameVersion {
+            name: "26.3".into(),
+            protocol: PROTOCOL,
+        },
+        motd: "hello".into(),
+        max_players: 20,
+        compression_threshold: 64,
+        online_mode: false,
+        velocity_secret: None,
+        enable_status: true,
+        session_server: String::new(),
+        configuration: None,
+        admit: None,
+        ping: None,
+    });
+    assert!(server.set_translator(fake));
+    assert!(server.set_tap(tap));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::spawn(server.serve(listener, move |p, conn| {
+        let _ = tx.send((p, conn));
+    }));
+    let mut c = connect(addr, protocol, NextState::Login).await;
+    let mut w = Writer::new();
+    w.var_int(0x00).string("Steve").uuid(uuid::Uuid::nil());
+    c.send(&w.buf).await.unwrap();
+    loop {
+        let p = c.read_packet().await.unwrap();
+        match Reader::new(&p).var_int().unwrap() {
+            0x03 => c.codec.threshold = Some(64),
+            0x02 => break,
+            _ => {}
+        }
+    }
+    c.send(&[0x03]).await.unwrap();
+    c.flush().await.unwrap();
+    let (_, conn) = rx.recv().await.unwrap();
+    let codec = conn.codec;
+    (c, conn, codec)
+}
+
+#[tokio::test]
+async fn plugin_channel_sees_changes_and_drops_packets_both_ways() {
+    let tap = Arc::new(Tap::default());
+    let (mut c, mut conn, codec) =
+        tapped_login(PROTOCOL, Arc::new(Fake::default()), tap.clone()).await;
+    // Рукопожатие, вход, сжатие, успех, подтверждение.
+    assert_eq!(
+        *tap.seen.lock().unwrap(),
+        [(false, 0), (false, 0), (true, 3), (true, 2), (false, 3)]
+    );
+    assert_eq!(conn.client_protocol(), None);
+
+    let big = [[0x40u8].as_slice(), &[7; 300]].concat();
+    let mut frames = Vec::new();
+    for p in [&big[..], &[0x50, 1], &[0x51, 1], &[0x41, 2]] {
+        codec.encode(p, &mut frames);
+    }
+    conn.send_frames(&frames).await.unwrap();
+    for expected in [&big[..], &[0x61, 9], &[0x41, 2]] {
+        assert_eq!(c.read_packet().await.unwrap(), expected);
+    }
+
+    // От клиента: отменённый пакет сервер не видит, изменённый видит новым.
+    for p in [[0x50u8, 1], [0x51, 1], [0x42, 3]] {
+        c.send(&p).await.unwrap();
+    }
+    c.flush().await.unwrap();
+    assert_eq!(conn.read_packet().await.unwrap(), [0x61, 9]);
+    assert_eq!(conn.read_packet().await.unwrap(), [0x42, 3]);
+
+    // Отправленное плагином самим уходит со следующей записью.
+    tap.own.lock().unwrap().extend([
+        (Dir::Clientbound, vec![0x33, 1]),
+        (Dir::Serverbound, vec![0x34, 1]),
+    ]);
+    conn.flush().await.unwrap();
+    assert_eq!(c.read_packet().await.unwrap(), [0x33, 1]);
+    assert_eq!(conn.read_packet().await.unwrap(), [0x34, 1]);
+
+    // Плагин закрыл канал — соединение рвётся.
+    assert!(conn.send(&[0x52]).await.is_err());
+    drop(conn);
+    assert!(tap.closed.load(Ordering::SeqCst));
+}
+
+/// Клиент другой версии: сначала перевод, потом канал плагинов; ответ идёт обратно.
+#[tokio::test]
+async fn plugin_channel_stands_behind_the_translator() {
+    let tap = Arc::new(Tap::default());
+    let fake = Arc::new(Fake::default());
+    let (mut c, mut conn, codec) = tapped_login(OLD, fake.clone(), tap.clone()).await;
+    fake.seen.lock().unwrap().clear();
+    let mut frames = Vec::new();
+    for p in [[0x50u8, 1], [0x51, 1], [0x41, 2]] {
+        codec.encode(&p, &mut frames);
+    }
+    conn.send_owned_frames(frames).await.unwrap();
+    assert_eq!(c.read_packet().await.unwrap(), [0x61, 9]);
+    assert_eq!(c.read_packet().await.unwrap(), [0x41, 2]);
+    // Отменённое каналом до переводчика не дошло, изменённое дошло новым.
+    assert_eq!(*fake.seen.lock().unwrap(), [0x61, 0x41]);
 }

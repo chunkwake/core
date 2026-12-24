@@ -57,7 +57,7 @@ public final class Registries implements RegistryAccess {
         return menus;
     }
 
-    /** {@link org.bukkit.inventory.MenuType}: ключ (окна плагинов пока не открываются). */
+    /** {@link org.bukkit.inventory.MenuType}: ключ и создание окна ({@code Menus}). */
     static final class MenuTypeImpl {
         private final NamespacedKey key;
 
@@ -70,6 +70,19 @@ public final class Registries implements RegistryAccess {
         public Class<? extends org.bukkit.inventory.InventoryView> getInventoryViewClass() {
             return org.bukkit.inventory.InventoryView.class;
         }
+        public org.bukkit.inventory.InventoryView create(org.bukkit.entity.HumanEntity who,
+                net.kyori.adventure.text.Component title) {
+            return Menus.create(key.getKey(), who, title, null, null, true);
+        }
+        public org.bukkit.inventory.InventoryView create(org.bukkit.entity.HumanEntity who, String title) {
+            return create(who, title == null ? null
+                    : net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().deserialize(title));
+        }
+        public Object builder() { return Menus.builder(key.getKey()); }
+        public org.bukkit.inventory.MenuType.Typed<?, ?> typed() {
+            return (org.bukkit.inventory.MenuType.Typed<?, ?>) org.bukkit.Registry.MENU.get(key);
+        }
+        public org.bukkit.inventory.MenuType.Typed<?, ?> typed(Class<?> view) { return typed(); }
         public boolean isEnabledByFeature(org.bukkit.World world) { return true; }
 
         @Override
@@ -399,19 +412,19 @@ public final class Registries implements RegistryAccess {
     @Override
     @SuppressWarnings("unchecked")
     public <T extends Keyed> Registry<T> getRegistry(RegistryKey<T> key) {
-        if (key == RegistryKey.ITEM) return (Registry<T>) items();
-        if (key == RegistryKey.BLOCK) return (Registry<T>) blocks();
-        if (key == RegistryKey.MENU) return (Registry<T>) menus();
-        if (key == RegistryKey.DAMAGE_TYPE) return (Registry<T>) damageTypes();
-        if (key == RegistryKey.MOB_EFFECT) return (Registry<T>) effects();
-        if (key == RegistryKey.ENCHANTMENT) return (Registry<T>) enchantments();
+        if (key == RegistryKey.ITEM) return (Registry<T>) items().keyed(key);
+        if (key == RegistryKey.BLOCK) return (Registry<T>) blocks().keyed(key);
+        if (key == RegistryKey.MENU) return (Registry<T>) menus().keyed(key);
+        if (key == RegistryKey.DAMAGE_TYPE) return (Registry<T>) damageTypes().keyed(key);
+        if (key == RegistryKey.MOB_EFFECT) return (Registry<T>) effects().keyed(key);
+        if (key == RegistryKey.ENCHANTMENT) return (Registry<T>) enchantments().keyed(key);
         KeyedRegistry<?> r = generic.get(key);
         if (r == null) {
             KeyedRegistry<?> made = RegistryValues.registry(key, TYPES.get(key));
             r = generic.putIfAbsent(key, made);
             r = r != null ? r : made;
         }
-        return (Registry<T>) r;
+        return (Registry<T>) r.keyed(key);
     }
 
     /** Реестр с ленивым созданием значений по ключу. */
@@ -420,6 +433,7 @@ public final class Registries implements RegistryAccess {
         private final java.util.function.Supplier<Stream<NamespacedKey>> keys;
         private final Function<NamespacedKey, NamespacedKey> canonical;
         private final Map<NamespacedKey, T> cache = new ConcurrentHashMap<>();
+        private volatile RegistryKey<T> registryKey;
 
         KeyedRegistry(Function<NamespacedKey, T> factory, java.util.function.Supplier<Stream<NamespacedKey>> keys) {
             this(factory, keys, Function.identity());
@@ -450,9 +464,27 @@ public final class Registries implements RegistryAccess {
         }
 
         @Override public NamespacedKey getKey(T value) { return value.getKey(); }
-        @Override public boolean hasTag(TagKey<T> key) { return false; }
-        @Override public Tag<T> getTag(TagKey<T> key) { throw new java.util.NoSuchElementException(key.toString()); }
-        @Override public Collection<Tag<T>> getTags() { return List.of(); }
+        @Override public boolean hasTag(TagKey<T> key) { return Tags.has(key); }
+
+        @Override public Tag<T> getTag(TagKey<T> key) {
+            Tag<T> tag = Tags.of(key);
+            if (tag == null) {
+                throw new java.util.NoSuchElementException("No tag " + key);
+            }
+            return tag;
+        }
+
+        @Override public Collection<Tag<T>> getTags() {
+            return registryKey == null ? List.of() : Tags.of(registryKey);
+        }
+
+        /** Реестр знает свой ключ: по нему ищутся теги. */
+        @SuppressWarnings("unchecked")
+        private Registry<T> keyed(RegistryKey<?> key) {
+            registryKey = (RegistryKey<T>) key;
+            return this;
+        }
+
         @Override public Stream<T> stream() { return keys.get().map(this::get); }
         @Override public Stream<NamespacedKey> keyStream() { return keys.get(); }
         @Override public int size() { return (int) keys.get().count(); }
@@ -472,32 +504,148 @@ public final class Registries implements RegistryAccess {
         public Material asMaterial() { return Material.matchMaterial(key.toString()); }
         public boolean isSolid() { return Registries.isSolid(key); }
         public boolean isOccluding() { return Registries.isOccluding(key); }
-        public int getMaxStackSize() { return ITEM_STACKS.getOrDefault(key, 64); }
-        public short getMaxDurability() { return 0; }
+        public int getMaxStackSize() {
+            return ITEM_STACKS.getOrDefault(key, ItemDefaults.number(asMaterial(), "max_stack_size", 64));
+        }
+        public short getMaxDurability() { return (short) ItemDefaults.number(asMaterial(), "max_damage", 0); }
         public boolean hasBlockType() { return isBlock(key); }
         public org.bukkit.block.BlockType getBlockType() {
             return isBlock(key) ? Stub.of(org.bukkit.block.BlockType.Typed.class, new BlockTypeImpl(key)) : null;
         }
-        public boolean isEdible() { return false; }
-        public String getTranslationKey() { return "item." + key.getNamespace() + "." + key.getKey(); }
+        public boolean isEdible() { return ItemDefaults.has(asMaterial(), "food"); }
+        public ItemType.Typed<?> typed() {
+            return Stub.of(ItemType.Typed.class, new ItemTypeImpl(key));
+        }
+        public ItemType.Typed<?> typed(Class<?> meta) {
+            com.google.common.base.Preconditions.checkArgument(meta.isAssignableFrom(getItemMetaClass()),
+                    "Cannot type item type %s to meta type %s", key, meta.getSimpleName());
+            return typed();
+        }
+        public boolean isRecord() { return ItemDefaults.has(asMaterial(), "jukebox_playable"); }
+        public boolean isFuel() { return getBurnDuration() > 0; }
+
+        /** Тики в печи: число провайдера {@code cooking/time_*}. */
+        public int getBurnDuration() {
+            var fuel = ItemDefaults.of(asMaterial()).get("minecraft:cooking_fuel");
+            if (fuel == null) {
+                return 0;
+            }
+            var time = fuel.getAsJsonObject().get("burn_time");
+            if (time.getAsJsonPrimitive().isNumber()) {
+                return time.getAsInt();
+            }
+            return switch (time.getAsString().substring(time.getAsString().indexOf("time_") + 5)) {
+                case "bamboo", "wool_slabs" -> 50;
+                case "blaze_rod" -> 2400;
+                case "boats" -> 1200;
+                case "coal" -> 1600;
+                case "coal_block" -> 16000;
+                case "dried_kelp_block" -> 4001;
+                case "dry_plants", "wood_items_extra_small", "wool" -> 100;
+                case "hanging_signs" -> 800;
+                case "lava_bucket" -> 20000;
+                case "roots", "wood_blocks", "wood_items_small" -> 300;
+                case "wood_items_large" -> 200;
+                case "wood_slabs" -> 150;
+                case "wool_carpets" -> 67;
+                default -> 0;
+            };
+        }
+
+        public boolean isCompostable() { return getCompostChance() > 0; }
+
+        public float getCompostChance() {
+            var compost = ItemDefaults.of(asMaterial()).get("minecraft:compostable");
+            if (compost == null) {
+                return 0f;
+            }
+            String layers = compost.getAsJsonObject().get("layers").getAsString();
+            return switch (layers.substring(layers.lastIndexOf('/') + 1)) {
+                case "low" -> 0.3f;
+                case "low_medium" -> 0.5f;
+                case "medium" -> 0.65f;
+                case "medium_high" -> 0.85f;
+                default -> 1f;
+            };
+        }
+
+        /** Что остаётся в сетке крафта ({@code Item.craftingRemainder}). */
+        public ItemType getCraftingRemainingItem() {
+            String rest = switch (key.getKey()) {
+                case "water_bucket", "lava_bucket", "milk_bucket" -> "bucket";
+                case "dragon_breath", "honey_bottle" -> "glass_bottle";
+                default -> null;
+            };
+            return rest == null ? null
+                    : Stub.of(ItemType.Typed.class, new ItemTypeImpl(NamespacedKey.minecraft(rest)));
+        }
+
+        public org.bukkit.inventory.ItemRarity getItemRarity() {
+            String rarity = ItemDefaults.text(asMaterial(), "rarity");
+            return rarity == null ? null
+                    : org.bukkit.inventory.ItemRarity.valueOf(rarity.toUpperCase(java.util.Locale.ROOT));
+        }
+
+        @SuppressWarnings("unchecked")
+        public Class<? extends org.bukkit.inventory.meta.ItemMeta> getItemMetaClass() {
+            ItemMetaImpl meta = ItemKinds.create(asMaterial(), new StackImpl.Data());
+            if (meta == null) {
+                return org.bukkit.inventory.meta.ItemMeta.class;
+            }
+            // Самый узкий интерфейс вида: у обычной меты это ItemMeta.
+            if (meta.getClass() == ItemMetaImpl.class) {
+                return org.bukkit.inventory.meta.ItemMeta.class;
+            }
+            for (Class<?> face : meta.getClass().getInterfaces()) {
+                if (org.bukkit.inventory.meta.ItemMeta.class.isAssignableFrom(face)) {
+                    return (Class<? extends org.bukkit.inventory.meta.ItemMeta>) face;
+                }
+            }
+            return org.bukkit.inventory.meta.ItemMeta.class;
+        }
+
+        public boolean isEnabledByFeature(org.bukkit.World world) { return true; }
+        public java.util.Set<io.papermc.paper.datacomponent.DataComponentType> getDefaultDataTypes() {
+            return ItemData.types(ItemData.defaults(asMaterial()));
+        }
+        public boolean hasDefaultData(io.papermc.paper.datacomponent.DataComponentType type) {
+            return ItemDefaults.of(asMaterial()).has(type.getKey().toString());
+        }
+        public <T> T getDefaultData(io.papermc.paper.datacomponent.DataComponentType.Valued<T> type) {
+            return asMaterial() == null ? null : ItemData.get(new StackImpl(asMaterial(), 1), type);
+        }
+        public String getTranslationKey() {
+            return (isBlock(key) ? "block." : "item.") + key.getNamespace() + "." + key.getKey();
+        }
         public String translationKey() { return getTranslationKey(); }
         public ItemStack createItemStack() { return createItemStack(1); }
         public ItemStack createItemStack(int amount) { return new StackImpl(asMaterial(), amount); }
 
-        /**
-         * Производные атрибуты предмета (Paper). EliteMobs читает их через
-         * {@code Material.getDefaultAttributeModifiers(slot)} и падал на null;
-         * ванильный Paper всегда возвращает (возможно пустую) Multimap.
-         */
+        /** Атрибуты компонента предмета по умолчанию; всегда не {@code null}. */
         public com.google.common.collect.Multimap<org.bukkit.attribute.Attribute,
                 org.bukkit.attribute.AttributeModifier> getDefaultAttributeModifiers() {
-            return com.google.common.collect.ImmutableMultimap.of();
+            com.google.common.collect.Multimap<org.bukkit.attribute.Attribute,
+                    org.bukkit.attribute.AttributeModifier> out = com.google.common.collect.LinkedHashMultimap.create();
+            var list = ItemDefaults.of(asMaterial()).getAsJsonArray("minecraft:attribute_modifiers");
+            if (list != null) {
+                list.forEach(e -> {
+                    var o = e.getAsJsonObject();
+                    var attribute = org.bukkit.Registry.ATTRIBUTE.get(NamespacedKey.fromString(o.get("type").getAsString()));
+                    if (attribute != null) {
+                        out.put(attribute, ItemMetaImpl.modifier(new StackImpl.Data.AttrData(o.get("type").getAsString(),
+                                o.get("id").getAsString(), o.get("amount").getAsDouble(),
+                                o.get("operation").getAsString(), o.has("slot") ? o.get("slot").getAsString() : null)));
+                    }
+                });
+            }
+            return com.google.common.collect.ImmutableMultimap.copyOf(out);
         }
 
         public com.google.common.collect.Multimap<org.bukkit.attribute.Attribute,
                 org.bukkit.attribute.AttributeModifier> getDefaultAttributeModifiers(
                 org.bukkit.inventory.EquipmentSlot slot) {
-            return com.google.common.collect.ImmutableMultimap.of();
+            return com.google.common.collect.ImmutableMultimap.copyOf(com.google.common.collect.Multimaps
+                    .filterValues(getDefaultAttributeModifiers(), m -> m.getSlotGroup().test(slot)));
         }
 
         @Override
@@ -526,8 +674,59 @@ public final class Registries implements RegistryAccess {
             return k.equals("air") || k.equals("cave_air") || k.equals("void_air");
         }
         public boolean isBlock() { return true; }
+        public org.bukkit.block.data.BlockData createBlockData() {
+            return org.bukkit.Bukkit.createBlockData(asMaterial());
+        }
+        public org.bukkit.block.data.BlockData createBlockData(String data) {
+            return org.bukkit.Bukkit.createBlockData(asMaterial(), data);
+        }
+        public boolean isEnabledByFeature(org.bukkit.World world) { return true; }
         public boolean isSolid() { return Registries.isSolid(key); }
         public boolean isOccluding() { return Registries.isOccluding(key); }
+        private BlockInfo info() { return BlockInfo.of(key.toString()); }
+        private BlockTypeTable table() { return BlockTypeTable.of(key.getKey()); }
+        public boolean isFlammable() { return info().is(BlockInfo.BURNABLE); }
+        public boolean isBurnable() { return table().ignite() > 0; }
+        public boolean hasGravity() { return table().gravity(); }
+        public boolean isInteractable() { return table().interactable(); }
+        public float getHardness() { return info().hardness(); }
+        public float getBlastResistance() { return info().resistance(); }
+        public float getSlipperiness() { return table().friction(); }
+        public boolean hasCollision() { return info().is(BlockInfo.COLLIDABLE); }
+        public org.bukkit.Instrument getInstrument() { return table().instrument(); }
+        public Class<? extends org.bukkit.block.data.BlockData> getBlockDataClass() {
+            var def = BlockDataTable.of(key.toString());
+            return def == null || def.iface == null ? org.bukkit.block.data.BlockData.class
+                    : def.iface.asSubclass(org.bukkit.block.data.BlockData.class);
+        }
+        public java.util.Collection<org.bukkit.block.data.BlockData> createBlockDataStates() {
+            var def = BlockDataTable.of(key.toString());
+            if (def == null) {
+                return List.of(createBlockData());
+            }
+            int count = 1;
+            for (String[] values : def.values) {
+                count *= values.length;
+            }
+            List<org.bukkit.block.data.BlockData> out = new java.util.ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                String[] state = def.state(i);
+                StringBuilder text = new StringBuilder("[");
+                for (int p = 0; p < state.length; p++) {
+                    text.append(p == 0 ? "" : ",").append(def.props[p]).append('=').append(state[p]);
+                }
+                out.add(state.length == 0 ? createBlockData() : createBlockData(text.append(']').toString()));
+            }
+            return List.copyOf(out);
+        }
+        public org.bukkit.block.BlockType.Typed<?> typed() {
+            return Stub.of(org.bukkit.block.BlockType.Typed.class, new BlockTypeImpl(key));
+        }
+        public org.bukkit.block.BlockType.Typed<?> typed(Class<?> data) {
+            com.google.common.base.Preconditions.checkArgument(data.isAssignableFrom(getBlockDataClass()),
+                    "Cannot type block type %s to blockdata type %s", key, data.getSimpleName());
+            return typed();
+        }
         public String getTranslationKey() { return "block." + key.getNamespace() + "." + key.getKey(); }
         public String translationKey() { return getTranslationKey(); }
 

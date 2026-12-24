@@ -57,6 +57,19 @@ impl RuleValue {
     }
 }
 
+/// Предупреждение, если `random_tick_speed` съест тик: работа растёт прямо
+/// пропорционально правилу, а сохраняется оно вместе с миром.
+fn random_tick_warning(rules: &BTreeMap<String, RuleValue>) -> Option<String> {
+    let speed = rules.get("random_tick_speed")?.as_int();
+    (speed > 100).then(|| {
+        format!(
+            "random_tick_speed is {speed} (vanilla 3): random ticks cost {} times more and may \
+             stall the server; reset with /gamerule random_tick_speed 3",
+            speed / 3
+        )
+    })
+}
+
 /// Ванильные умолчания 26.3.
 ///
 /// Имена и типы взяты из `reports/commands.json` этой же версии: в 26.x
@@ -472,7 +485,6 @@ pub enum BorderResize {
     NoChange,
     TooSmall,
     TooBig,
-    TooFar,
 }
 
 /// Граница, которую пишем в `gamerules.json`. Анимация к этому моменту уже снята.
@@ -539,13 +551,6 @@ impl From<SavedBorder> for WorldBorder {
             warning_time: saved.warning_time,
         }
     }
-}
-
-fn border_fits(x: f64, z: f64, diameter: f64) -> bool {
-    let half = diameter / 2.0;
-    let edge =
-        |center: f64| center - half >= -BORDER_MAX_CENTER && center + half <= BORDER_MAX_CENTER;
-    edge(x) && edge(z)
 }
 
 /// Сохраняемые переменные (без путей и без мьютексов).
@@ -653,6 +658,9 @@ impl ServerVars {
             }
             None => (BTreeMap::new(), AccessLists::default()),
         };
+        if let Some(warning) = random_tick_warning(&rules) {
+            tracing::warn!("{warning}");
+        }
         Self {
             rules: Mutex::new(rules),
             world_spawns: Mutex::new(spawns),
@@ -683,7 +691,13 @@ impl ServerVars {
         let slot = rules.get_mut(name)?;
         let old = slot.clone();
         *slot = value;
+        let warning = (name == "random_tick_speed")
+            .then(|| random_tick_warning(&rules))
+            .flatten();
         drop(rules);
+        if let Some(warning) = warning {
+            tracing::warn!("{warning}");
+        }
         self.save();
         Some(old)
     }
@@ -1130,6 +1144,20 @@ impl ServerVars {
         border
     }
 
+    /// Доехавшие границы: `мир, было, стало, тики` для события завершения.
+    pub fn settle_borders(&self, now: i64) -> Vec<(Dimension, f64, f64, i64)> {
+        let mut borders = self.borders.lock().unwrap();
+        let mut out = Vec::new();
+        for (&dim, b) in borders.iter_mut() {
+            if b.lerp_ticks > 0 && now - b.lerp_start >= b.lerp_ticks {
+                out.push((dim, b.from, b.to, b.lerp_ticks));
+                b.from = b.to;
+                b.lerp_ticks = 0;
+            }
+        }
+        out
+    }
+
     /// `/worldborder set|add`. `adding` прибавляет расстояние к текущему диаметру.
     pub fn resize_border(
         &self,
@@ -1140,7 +1168,7 @@ impl ServerVars {
         adding: bool,
     ) -> BorderResize {
         let mut borders = self.borders.lock().unwrap();
-        let border = borders.entry(dim).or_insert_with(WorldBorder::default);
+        let border = borders.entry(dim).or_default();
         let current = border.size_at(now);
         let next = if adding { current + distance } else { distance };
         if next < 1.0 {
@@ -1148,9 +1176,6 @@ impl ServerVars {
         }
         if next > BORDER_MAX_SIZE {
             return BorderResize::TooBig;
-        }
-        if !border_fits(border.center_x, border.center_z, next) {
-            return BorderResize::TooFar;
         }
         if ticks <= 0 && (next - current).abs() < 1e-6 {
             return BorderResize::NoChange;
@@ -1177,16 +1202,12 @@ impl ServerVars {
     }
 
     /// `/worldborder center`. `None` — центр или кромка выходят за мир.
-    pub fn set_border_center(&self, dim: Dimension, x: f64, z: f64, now: i64) -> bool {
+    pub fn set_border_center(&self, dim: Dimension, x: f64, z: f64) -> bool {
         if x.abs() > BORDER_MAX_CENTER || z.abs() > BORDER_MAX_CENTER {
             return false;
         }
         let mut borders = self.borders.lock().unwrap();
-        let border = borders.entry(dim).or_insert_with(WorldBorder::default);
-        let size = border.size_at(now).max(border.to);
-        if !border_fits(x, z, size) {
-            return false;
-        }
+        let border = borders.entry(dim).or_default();
         if (border.center_x - x).abs() < 1e-4 && (border.center_z - z).abs() < 1e-4 {
             return false;
         }
@@ -1205,7 +1226,7 @@ impl ServerVars {
         buffer: Option<f32>,
     ) -> bool {
         let mut borders = self.borders.lock().unwrap();
-        let border = borders.entry(dim).or_insert_with(WorldBorder::default);
+        let border = borders.entry(dim).or_default();
         let mut changed = false;
         if let Some(value) = per_block
             && (border.damage - value).abs() > 1e-6
@@ -1234,7 +1255,7 @@ impl ServerVars {
         time: Option<i32>,
     ) -> bool {
         let mut borders = self.borders.lock().unwrap();
-        let border = borders.entry(dim).or_insert_with(WorldBorder::default);
+        let border = borders.entry(dim).or_default();
         let mut changed = false;
         if let Some(value) = blocks
             && border.warning_blocks != value
@@ -1333,6 +1354,17 @@ mod tests {
     /// `WorldBorder.getDistanceToBorder` и урон `LivingEntity.baseTick`:
     /// внутри — положительное расстояние, снаружи — урон
     /// `max(1, floor(-dist * damage))`.
+    /// Правило, оставленное в мире, видно в журнале, обычные значения — нет.
+    #[test]
+    fn huge_random_tick_speed_is_reported() {
+        let mut rules = defaults();
+        assert_eq!(random_tick_warning(&rules), None);
+        rules.insert("random_tick_speed".into(), RuleValue::Int(100));
+        assert_eq!(random_tick_warning(&rules), None);
+        rules.insert("random_tick_speed".into(), RuleValue::Int(4096));
+        assert!(random_tick_warning(&rules).unwrap().contains("1365 times"));
+    }
+
     #[test]
     fn border_distance_and_damage() {
         let mut b = WorldBorder {
@@ -1759,7 +1791,7 @@ mod tests {
             vars.resize_border(Dimension::End, 60.0, 0, 0, false),
             BorderResize::Immediate(60.0)
         );
-        assert!(vars.set_border_center(Dimension::End, 12.0, -8.0, 0));
+        assert!(vars.set_border_center(Dimension::End, 12.0, -8.0));
         assert!(vars.set_border_warning(Dimension::End, Some(9), None));
 
         let reloaded = ServerVars::load(&dir);

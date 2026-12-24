@@ -3,7 +3,8 @@ package net.minecraft.world.entity;
 /** NMS {@code EntityType}: тип сущности (минимально). */
 public class EntityType<T> {
     private final String id;
-    private final int protocolId;
+    /** {@code -1} — ещё не спрашивали у реестра. */
+    private int protocolId;
 
     public EntityType(String id) {
         this(id, -1);
@@ -37,6 +38,9 @@ public class EntityType<T> {
 
     /** Id типа сущности в сети (реестр 26.3). */
     public int getProtocolId() {
+        if (this.protocolId < 0) {
+            this.protocolId = dev.chunkwake.bridge.PacketWireAccess.networkId("entity_type", this.id);
+        }
         return this.protocolId;
     }
 

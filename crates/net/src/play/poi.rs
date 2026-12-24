@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Тип точки интереса по имени блока. `None` — блок точкой не является.
-/// Обе половины кровати — `home`: у состояния в мире нет свойств.
+/// По имени `home` — обе половины кровати; изножье отсеивает `PlayPlan::poi_kind`.
 pub(super) fn of_block(name: &str) -> Option<&'static str> {
     Some(match name {
         "minecraft:blast_furnace" => "minecraft:armorer",

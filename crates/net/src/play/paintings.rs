@@ -75,6 +75,7 @@ pub(crate) fn load_variants(data_dir: &std::path::Path) -> Vec<PaintingVariant> 
     out
 }
 
+#[derive(Clone)]
 pub(crate) struct Painting {
     pub uuid: Uuid,
     /// Блок перед опорой (`block_pos`).
@@ -212,8 +213,10 @@ impl PlayPlan {
             pos: p.center(),
             range: ty.map_or(16, |t| self.tracking_range(t)),
         };
+        let (uuid, named) = (p.uuid, p.custom_name.is_some());
         self.sim().paintings.lock().unwrap().insert(id, p);
         self.hub.spawn_tracked(tracked, packets);
+        self.note_spawned(id, uuid, named);
         id
     }
 
@@ -452,6 +455,10 @@ impl PlayPlan {
 
     /// Удар по картине: проверить игрока и снять.
     pub(super) fn attack_painting(&self, uuid: Uuid, target: i32, creative: bool) -> Option<()> {
+        // `Entity.isInvulnerable`: ломает только творческий игрок.
+        if !creative && self.is_immune(target) {
+            return None;
+        }
         let feet = self.player_at(uuid)?.0;
         let reach2 = (self.entity_interaction_range(uuid) + 3.0).powi(2);
         let (pos, center) = {
@@ -537,7 +544,9 @@ impl PlayPlan {
             .map(|(&id, _)| id)
             .collect();
         for id in hit {
-            self.break_painting(id, false);
+            if self.hanging_break_event(id, "EXPLOSION") {
+                self.break_painting(id, false);
+            }
         }
     }
 
@@ -562,22 +571,19 @@ impl PlayPlan {
             }
         }
         for id in check {
-            let alive = self
-                .sim()
-                .paintings
-                .lock()
-                .unwrap()
-                .get(&id)
-                .is_some_and(|p| self.painting_survives(Some(id), p));
-            if !alive {
+            // Копия, а не ссылка: `painting_survives` сама берёт этот замок, и под
+            // ним тик вставал навсегда у первой же картины на сплошной стене.
+            let painting = self.sim().paintings.lock().unwrap().get(&id).cloned();
+            let alive = painting.is_some_and(|p| self.painting_survives(Some(id), &p));
+            if !alive && self.hanging_break_event(id, "PHYSICS") {
                 self.break_painting(id, false);
             }
         }
     }
 
-    pub(super) fn load_painting(&self, c: &Compound) -> bool {
+    pub(super) fn load_painting(&self, c: &Compound) -> Option<i32> {
         if c.get("id").and_then(Tag::as_str) != Some("minecraft:painting") {
-            return false;
+            return None;
         }
         let pos = match c.get("block_pos") {
             Some(Tag::IntArray(p)) if p.len() == 3 => [p[0], p[1], p[2]],
@@ -597,7 +603,7 @@ impl PlayPlan {
                         v[2].floor() as i32,
                     ]
                 }
-                _ => return false,
+                _ => return None,
             },
         };
         let facing = c
@@ -606,15 +612,12 @@ impl PlayPlan {
             .map(from_two_d)
             .unwrap_or(3);
         let name = c.get("variant").and_then(Tag::as_str);
-        let Some(variant) = self
+        let variant = self
             .painting_variants
             .iter()
             .find(|v| Some(v.name.as_str()) == name)
             .or_else(|| self.painting_variants.first())
-            .cloned()
-        else {
-            return false;
-        };
+            .cloned()?;
         let mut uuid = Uuid::from_u128(rand::random());
         if let Some(Tag::IntArray(u)) = c.get("UUID")
             && u.len() == 4
@@ -623,8 +626,7 @@ impl PlayPlan {
         }
         let mut p = Painting::new(uuid, pos, facing, variant);
         p.custom_name = c.get("CustomName").cloned();
-        self.add_painting(p);
-        true
+        Some(self.add_painting(p))
     }
 
     pub(super) fn paintings_nbt(&self) -> Vec<((i32, i32), Compound)> {

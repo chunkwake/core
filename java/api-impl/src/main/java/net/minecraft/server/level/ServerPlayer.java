@@ -12,9 +12,20 @@ public class ServerPlayer extends net.minecraft.world.entity.player.Player {
      * Simple Voice Chat через рефлексию для сообщений в чат.
      */
     public void sendSystemMessage(net.minecraft.network.chat.Component message) {
+        this.sendSystemMessage(message, false);
     }
 
     public void sendSystemMessage(net.minecraft.network.chat.Component message, boolean overlay) {
+        org.bukkit.entity.Player player = this.online();
+        if (player == null) {
+            return;
+        }
+        net.kyori.adventure.text.Component text = dev.chunkwake.bridge.NmsText.adventure(message);
+        if (overlay) {
+            player.sendActionBar(text);
+        } else {
+            player.sendMessage(text);
+        }
     }
 
     /**
@@ -25,9 +36,13 @@ public class ServerPlayer extends net.minecraft.world.entity.player.Player {
      * подходит к этой перегрузке.
      */
     public void sendSystemMessage(net.minecraft.network.chat.IChatBaseComponent message) {
+        this.sendSystemMessage(message, false);
     }
 
     public void sendSystemMessage(net.minecraft.network.chat.IChatBaseComponent message, boolean overlay) {
+        if (message instanceof net.minecraft.network.chat.Component text) {
+            this.sendSystemMessage(text, overlay);
+        }
     }
 
     public ServerGamePacketListenerImpl connection;
@@ -85,17 +100,14 @@ public class ServerPlayer extends net.minecraft.world.entity.player.Player {
 
     public ServerPlayer(java.util.UUID uuid, String name) {
         super(uuid, name);
-        this.connection = new ServerGamePacketListenerImpl();
+        this.connection = new ServerGamePacketListenerImpl(
+                dev.chunkwake.bridge.NettyTap.connection(uuid));
     }
 
     /** {@code ServerPlayer.getBukkitEntity()} (CraftEngine). */
     @Override
     public org.bukkit.craftbukkit.entity.CraftLivingEntity getBukkitEntity() {
         return super.getBukkitEntity();
-    }
-
-    public String getScoreboardName() {
-        return this.getName();
     }
 
     /** {@code ServerPlayer.getAdvancements()} (CraftEngine). */
@@ -106,9 +118,102 @@ public class ServerPlayer extends net.minecraft.world.entity.player.Player {
     private final net.minecraft.server.level.ServerLevel level =
             new net.minecraft.server.level.ServerLevel();
 
-    /** {@code ServerPlayer.level()} (Orebfuscator). */
+    /** {@code ServerPlayer.level()}: мир, где игрок сейчас. */
     public net.minecraft.server.level.ServerLevel level() {
-        return this.level;
+        org.bukkit.entity.Player player = this.online();
+        return player != null && player.getWorld() instanceof org.bukkit.craftbukkit.CraftWorld world
+                ? world.getHandle() : this.level;
+    }
+
+    /** Этот игрок на сервере; {@code null} — объект создал плагин (NPC). */
+    private org.bukkit.entity.Player online() {
+        return org.bukkit.Bukkit.getServer() == null ? null : org.bukkit.Bukkit.getPlayer(this.getUUID());
+    }
+
+    /** Поле сущности: у игрока на сервере — живое, у созданного плагином — своё. */
+    private double coordinate(java.util.function.ToDoubleFunction<org.bukkit.Location> live, double own) {
+        org.bukkit.entity.Player player = this.online();
+        return player == null ? own : live.applyAsDouble(player.getLocation());
+    }
+
+    @Override
+    public double getX() {
+        return this.coordinate(org.bukkit.Location::getX, super.getX());
+    }
+
+    @Override
+    public double getY() {
+        return this.coordinate(org.bukkit.Location::getY, super.getY());
+    }
+
+    @Override
+    public double getZ() {
+        return this.coordinate(org.bukkit.Location::getZ, super.getZ());
+    }
+
+    @Override
+    public float getYRot() {
+        return (float) this.coordinate(org.bukkit.Location::getYaw, super.getYRot());
+    }
+
+    @Override
+    public float getXRot() {
+        return (float) this.coordinate(org.bukkit.Location::getPitch, super.getXRot());
+    }
+
+    @Override
+    public boolean isShiftKeyDown() {
+        org.bukkit.entity.Player player = this.online();
+        return player != null && player.isSneaking();
+    }
+
+    @Override
+    public boolean isSpectator() {
+        org.bukkit.entity.Player player = this.online();
+        return player != null && player.getGameMode() == org.bukkit.GameMode.SPECTATOR;
+    }
+
+    @Override
+    public boolean isInvisible() {
+        org.bukkit.entity.Player player = this.online();
+        return player != null && player.isInvisible();
+    }
+
+    public net.minecraft.world.entity.player.Abilities getAbilities() {
+        net.minecraft.world.entity.player.Abilities out = new net.minecraft.world.entity.player.Abilities();
+        org.bukkit.entity.Player player = this.online();
+        if (player != null) {
+            out.flying = player.isFlying();
+            out.mayfly = player.getAllowFlight();
+            out.instabuild = player.getGameMode() == org.bukkit.GameMode.CREATIVE;
+            out.invulnerable = out.instabuild || player.getGameMode() == org.bukkit.GameMode.SPECTATOR;
+            out.mayBuild = player.getGameMode() == org.bukkit.GameMode.SURVIVAL || out.instabuild;
+            // У Bukkit скорости вдвое больше ванильных.
+            out.setFlyingSpeed(player.getFlySpeed() / 2.0F);
+            out.setWalkingSpeed(player.getWalkSpeed() / 2.0F);
+        }
+        return out;
+    }
+
+    /** {@code ServerPlayer.teleport(TeleportTransition)}; {@code null} — переход отменили. */
+    public ServerPlayer teleport(net.minecraft.world.level.portal.TeleportTransition target) {
+        org.bukkit.entity.Player player = this.online();
+        if (player == null || !(target.newLevel().getWorld() instanceof org.bukkit.World world)) {
+            return null;
+        }
+        java.util.Set<net.minecraft.world.entity.Relative> relative = target.relatives();
+        org.bukkit.Location from = player.getLocation();
+        org.bukkit.Location to = new org.bukkit.Location(world,
+                target.position().x() + (relative.contains(net.minecraft.world.entity.Relative.X) ? from.getX() : 0),
+                target.position().y() + (relative.contains(net.minecraft.world.entity.Relative.Y) ? from.getY() : 0),
+                target.position().z() + (relative.contains(net.minecraft.world.entity.Relative.Z) ? from.getZ() : 0),
+                target.yRot() + (relative.contains(net.minecraft.world.entity.Relative.Y_ROT) ? from.getYaw() : 0),
+                target.xRot() + (relative.contains(net.minecraft.world.entity.Relative.X_ROT) ? from.getPitch() : 0));
+        if (!player.teleport(to)) {
+            return null;
+        }
+        target.postTeleportTransition().onTransition(this);
+        return this;
     }
 
     public net.minecraft.core.RegistryAccess registryAccess() {

@@ -153,21 +153,16 @@ impl PlayPlan {
 
     /// `ServerEntity.sendPairingData`: поводок вместе со спавном сущности.
     pub(super) fn entity_leash_link(&self, id: i32) -> Option<Vec<u8>> {
-        let leash = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .get(&id)
-            .and_then(|e| e.mob.leash)
-            .or_else(|| {
-                self.sim()
-                    .boats
-                    .lock()
-                    .unwrap()
-                    .get(&id)
-                    .and_then(|b| b.leash)
-            })?;
+        // Замок мобов отпущен до лодок: `mob_vehicle_passengers` берёт их
+        // в обратном порядке, и два зрителя останавливали мир.
+        let mob = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.get(&id).and_then(|e| e.mob.leash)
+        };
+        let leash = mob.or_else(|| {
+            let boats = self.sim().boats.lock().unwrap();
+            boats.get(&id).and_then(|b| b.leash)
+        })?;
         let holder = self.leash_holder_id(leash.holder)?;
         Some(play::set_entity_link(self.ids.set_entity_link, id, holder))
     }
@@ -269,10 +264,11 @@ impl PlayPlan {
         };
         if let Some(l) = current {
             if l.holder == LeashHolder::Entity(player) {
+                let drop = self.unleash_allowed(player, target)?;
                 if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&target) {
                     e.mob.leash = None;
                 }
-                if !creative {
+                if drop && !creative {
                     self.drop_lead(pos);
                 }
                 self.play_sound(
@@ -292,6 +288,9 @@ impl PlayPlan {
             if self.is_player(l.holder) {
                 return None;
             }
+        }
+        if !self.leash_allowed(player, target) {
+            return None;
         }
         if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&target) {
             e.mob.leash = Some(Leash::to(LeashHolder::Entity(player)));
@@ -615,7 +614,7 @@ impl PlayPlan {
                     if l.lost >= leash::LOST_TICKS {
                         e.mob.leash = None;
                         links.push((id, 0));
-                        drops.push(e.mob.pos);
+                        drops.push((id, e.mob.pos, "HOLDER_GONE"));
                     } else {
                         e.mob.leash = Some(l);
                     }
@@ -627,7 +626,7 @@ impl PlayPlan {
                 if dist > leash::TOO_FAR {
                     e.mob.leash = None;
                     links.push((id, 0));
-                    drops.push(e.mob.pos);
+                    drops.push((id, e.mob.pos, "DISTANCE"));
                     breaks.push(hc);
                 } else {
                     e.mob.leash = Some(l);
@@ -666,7 +665,7 @@ impl PlayPlan {
                     if l.lost >= leash::LOST_TICKS {
                         b.leash = None;
                         links.push((id, 0));
-                        drops.push(b.pos);
+                        drops.push((id, b.pos, "HOLDER_GONE"));
                     } else {
                         b.leash = Some(l);
                     }
@@ -677,7 +676,7 @@ impl PlayPlan {
                 if dist > leash::TOO_FAR {
                     b.leash = None;
                     links.push((id, 0));
-                    drops.push(b.pos);
+                    drops.push((id, b.pos, "DISTANCE"));
                     breaks.push(hc);
                 } else {
                     b.leash = Some(l);
@@ -697,8 +696,10 @@ impl PlayPlan {
                 play::set_entity_link(self.ids.set_entity_link, id, holder),
             );
         }
-        for pos in drops {
-            self.drop_lead(pos);
+        for (id, pos, reason) in drops {
+            if self.unleash_drops(id, reason) {
+                self.drop_lead(pos);
+            }
         }
         for pos in breaks {
             self.play_sound(

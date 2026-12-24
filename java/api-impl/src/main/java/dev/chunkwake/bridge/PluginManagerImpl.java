@@ -49,6 +49,50 @@ final class PluginManagerImpl {
         return p != null && p.isEnabled();
     }
 
+    public Plugin loadPlugin(java.io.File file) throws org.bukkit.plugin.InvalidPluginException,
+            org.bukkit.plugin.InvalidDescriptionException {
+        return server.loadPlugin(file);
+    }
+
+    public Plugin[] loadPlugins(java.io.File directory) {
+        java.io.File[] jars = directory.listFiles((d, n) -> n.endsWith(".jar"));
+        return jars == null ? new Plugin[0] : loadPlugins(jars);
+    }
+
+    public Plugin[] loadPlugins(java.io.File[] files) {
+        List<Plugin> out = new ArrayList<>();
+        for (java.io.File file : files) {
+            try {
+                out.add(server.loadPlugin(file));
+            } catch (Exception e) {
+                server.logger.log(Level.SEVERE, "Could not load " + file.getName(), e);
+            }
+        }
+        return out.toArray(Plugin[]::new);
+    }
+
+    /** {@code PaperPluginManagerImpl.isTransitiveDependency}: по цепочке {@code depend}/{@code softdepend}. */
+    public boolean isTransitiveDependency(io.papermc.paper.plugin.configuration.PluginMeta plugin,
+            io.papermc.paper.plugin.configuration.PluginMeta depend) {
+        var queue = new java.util.ArrayDeque<io.papermc.paper.plugin.configuration.PluginMeta>(List.of(plugin));
+        var seen = new java.util.HashSet<String>();
+        while (!queue.isEmpty()) {
+            var meta = queue.poll();
+            for (var names : List.of(meta.getPluginDependencies(), meta.getPluginSoftDependencies())) {
+                for (String name : names) {
+                    if (name.equals(depend.getName()) || depend.getProvidedPlugins().contains(name)) {
+                        return true;
+                    }
+                    Plugin next = getPlugin(name);
+                    if (next != null && seen.add(name)) {
+                        queue.add(next.getPluginMeta());
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     public void enablePlugin(Plugin p) {
         if (p.isEnabled()) {
             return;
@@ -129,6 +173,14 @@ final class PluginManagerImpl {
 
     // --- события ---
 
+    /** {@code ServerExceptionEvent}: ошибка плагина — другим плагинам. */
+    static void exception(com.destroystokyo.paper.exception.ServerException e) {
+        if (com.destroystokyo.paper.event.server.ServerExceptionEvent.getHandlerList()
+                .getRegisteredListeners().length > 0) {
+            org.bukkit.Bukkit.getPluginManager().callEvent(new com.destroystokyo.paper.event.server.ServerExceptionEvent(e));
+        }
+    }
+
     public void callEvent(Event event) {
         for (RegisteredListener rl : event.getHandlers().getRegisteredListeners()) {
             if (!rl.getPlugin().isEnabled()) {
@@ -140,6 +192,10 @@ final class PluginManagerImpl {
                 if (!Internals.report(server.logger, rl.getPlugin().getName(), event.getEventName(), t)) {
                     server.logger.log(Level.SEVERE, "Could not pass event " + event.getEventName()
                             + " to " + rl.getPlugin().getName(), t);
+                }
+                if (!(event instanceof com.destroystokyo.paper.event.server.ServerExceptionEvent)) {
+                    exception(new com.destroystokyo.paper.exception.ServerEventException(
+                            "Could not pass event " + event.getEventName(), t, rl.getPlugin(), rl.getListener(), event));
                 }
             }
         }
@@ -194,15 +250,17 @@ final class PluginManagerImpl {
         if (has(org.bukkit.event.player.PlayerJoinEvent.getHandlerList())) mask |= Bridge.LISTEN_JOIN;
         if (has(org.bukkit.event.player.PlayerQuitEvent.getHandlerList())) mask |= Bridge.LISTEN_QUIT;
         if (has(org.bukkit.event.block.BlockBreakEvent.getHandlerList())) mask |= Bridge.LISTEN_BLOCK_BREAK;
-        if (has(org.bukkit.event.entity.EntityDamageEvent.getHandlerList())) mask |= Bridge.listenBit(Bridge.EVENT_DAMAGE);
         if (has(org.bukkit.event.entity.EntityDeathEvent.getHandlerList())) mask |= Bridge.listenBit(Bridge.EVENT_DEATH);
         if (has(org.bukkit.event.player.PlayerDropItemEvent.getHandlerList())) mask |= Bridge.listenBit(Bridge.EVENT_DROP);
-        if (has(org.bukkit.event.entity.EntityPickupItemEvent.getHandlerList())) mask |= Bridge.listenBit(Bridge.EVENT_PICKUP);
+        if (has(org.bukkit.event.entity.EntityPickupItemEvent.getHandlerList())
+                || has(org.bukkit.event.player.PlayerPickupItemEvent.getHandlerList())) mask |= Bridge.listenBit(Bridge.EVENT_PICKUP);
         if (has(org.bukkit.event.player.PlayerGameModeChangeEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_GAME_MODE);
         }
         if (has(io.papermc.paper.event.player.AsyncChatEvent.getHandlerList())
-                || has(org.bukkit.event.player.AsyncPlayerChatEvent.getHandlerList())) {
+                || has(org.bukkit.event.player.AsyncPlayerChatEvent.getHandlerList())
+                || has(org.bukkit.event.player.PlayerChatEvent.getHandlerList())
+                || Conversations.any()) {
             mask |= Bridge.listenBit(Bridge.EVENT_CHAT);
         }
         if (has(org.bukkit.event.player.PlayerCommandPreprocessEvent.getHandlerList())) {
@@ -269,16 +327,6 @@ final class PluginManagerImpl {
         }
         // Закрытие окна плагина нужно и мосту: по нему сбрасывается открытый вид.
         mask |= Bridge.listenBit(Bridge.EVENT_INVENTORY_CLOSE);
-        if (has(org.bukkit.event.entity.EntityShootBowEvent.getHandlerList())) {
-            mask |= Bridge.listenBit(Bridge.EVENT_SHOOT_BOW);
-        }
-        if (has(org.bukkit.event.entity.EntityDamageByEntityEvent.getHandlerList())
-                || has(org.bukkit.event.entity.EntityDamageEvent.getHandlerList())) {
-            mask |= Bridge.listenBit(Bridge.EVENT_MOB_DAMAGE);
-        }
-        if (has(org.bukkit.event.entity.EntityDeathEvent.getHandlerList())) {
-            mask |= Bridge.listenBit(Bridge.EVENT_MOB_DEATH);
-        }
         if (has(org.bukkit.event.player.PlayerInteractEntityEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_INTERACT_ENTITY);
         }
@@ -304,7 +352,8 @@ final class PluginManagerImpl {
         if (has(org.bukkit.event.block.BlockCookEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_COOK);
         }
-        if (has(org.bukkit.event.inventory.PrepareGrindstoneEvent.getHandlerList())) {
+        if (has(org.bukkit.event.inventory.PrepareGrindstoneEvent.getHandlerList())
+                || has(com.destroystokyo.paper.event.inventory.PrepareResultEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_PREPARE_GRINDSTONE);
         }
         if (has(org.bukkit.event.player.AsyncPlayerPreLoginEvent.getHandlerList())
@@ -352,12 +401,6 @@ final class PluginManagerImpl {
         }
         if (has(org.bukkit.event.vehicle.VehicleExitEvent.getHandlerList())) {
             mask2 |= Bridge.listenBit2(Bridge.EVENT_VEHICLE_EXIT);
-        }
-        if (has(org.bukkit.event.entity.ProjectileHitEvent.getHandlerList())) {
-            mask2 |= Bridge.listenBit2(Bridge.EVENT_PROJECTILE_HIT);
-        }
-        if (has(org.bukkit.event.entity.ProjectileLaunchEvent.getHandlerList())) {
-            mask2 |= Bridge.listenBit2(Bridge.EVENT_PROJECTILE_LAUNCH);
         }
         if (has(org.bukkit.event.weather.WeatherChangeEvent.getHandlerList())) {
             mask |= Bridge.listenBit(Bridge.EVENT_WEATHER_CHANGE);
@@ -408,8 +451,14 @@ final class PluginManagerImpl {
         // Статус набора хранится в `PlayerImpl` как у `ServerPlayer`, поэтому
         // ответ клиента принимается всегда: без слушателей `callEvent` дёшев.
         mask |= Bridge.listenBit(Bridge.EVENT_RESOURCE_PACK);
-        Bridge.setFlag(Bridge.FLAG_LISTENERS, mask);
-        Bridge.setFlag(Bridge.FLAG_LISTENERS2, mask2);
+        long[] words = new long[EventTable.WORDS];
+        words[0] = mask;
+        words[1] = mask2;
+        EventTable.mask(words);
+        for (int i = 0; i < words.length; i++) {
+            Bridge.setFlag(i == 0 ? Bridge.FLAG_LISTENERS : i == 1 ? Bridge.FLAG_LISTENERS2
+                    : Bridge.FLAG_LISTENERS3 + i - 2, words[i]);
+        }
         long tickFlag = has(com.destroystokyo.paper.event.server.ServerTickEndEvent.getHandlerList())
                 || has(com.destroystokyo.paper.event.server.ServerTickStartEvent.getHandlerList())
                         ? 1L : 0L;
@@ -446,6 +495,11 @@ final class PluginManagerImpl {
         permissions().put(perm.getName().toLowerCase(java.util.Locale.ROOT), perm);
     }
 
+    public void addPermissions(List<Permission> perms) { perms.forEach(this::addPermission); }
+
+    /** Старые загрузчики плагинов Paper больше не принимает. */
+    public void registerInterface(Class<?> loader) { throw new UnsupportedOperationException(); }
+
     public void removePermission(Permission perm) {
         removePermission(perm.getName());
     }
@@ -455,7 +509,7 @@ final class PluginManagerImpl {
     }
 
     /** `/reload`: права плагинов регистрируются заново. */
-    void clearPermissions() {
+    public void clearPermissions() {
         permissions().clear();
     }
 

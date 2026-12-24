@@ -59,6 +59,10 @@ public final class Bridge {
     static final int UP_VIA = 27;
     static final int UP_VIA_POLL = 28;
     static final int UP_VIA_CLOSE = 29;
+    /** «Версия» соединения, которое просит канал {@link NettyTap}, а не перевод. */
+    static final int TAP_PROTOCOL = -1;
+    /** Вопрос «загружена ли Via». */
+    static final int VIA_PRESENT = -2;
     static final int UP_PACKET = 31;
     static final int FLAG_PACKETS = 32;
     static final int DOWN_VIA_EMIT = 30;
@@ -69,7 +73,12 @@ public final class Bridge {
     static final int FLAG_LISTENERS2 = 37;
     static final int UP_JFR_START = 38;
     static final int UP_JFR_STOP = 39;
-    static final int SLOTS = 40;
+    /** Слова маски слушателей с третьего: по 64 события на слот. */
+    static final int FLAG_LISTENERS3 = 40;
+    /** Числовые вызовы блоков (см. {@link BlockStates}). */
+    static final int DOWN_BLOCK = FLAG_LISTENERS3 + EventTable.WORDS - 2;
+    static final int DOWN_SET_BLOCK = DOWN_BLOCK + 1;
+    static final int SLOTS = DOWN_SET_BLOCK + 1;
 
     /** События с ответом ({@code chunkwake_net::live::Event}). */
     static final int EVENT_DAMAGE = 1, EVENT_DEATH = 2, EVENT_DROP = 3, EVENT_PICKUP = 4, EVENT_GAME_MODE = 5,
@@ -109,6 +118,17 @@ public final class Bridge {
     static MemorySegment table;
     static MethodHandle sendMessage, broadcast, log, setCommands, opLevel, setOp, playerState, playerVersion, playerControl, world, sendPacket;
     static MethodHandle viaEmit;
+
+    /**
+     * Самые частые вызовы: {@code static final} дескриптор JIT встраивает, а
+     * обычное статическое поле — нет. Класс грузится при первом вызове, уже
+     * после {@link #boot}.
+     */
+    private static final class Hot {
+        static final MethodHandle WORLD = world;
+        static final MethodHandle PLAYER_STATE = playerState;
+        static final MethodHandle PLAYER_VERSION = playerVersion;
+    }
     /** ViaVersion как библиотека; {@code null} — Via в `plugins/` нет. */
     static ViaHost via;
     static ChunkwakeServer server;
@@ -180,8 +200,13 @@ public final class Bridge {
                 JAVA_INT, JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
         up(linker, UP_PACKET, "packet", FunctionDescriptor.of(JAVA_INT,
                 JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
+        installTranslation();
         up(linker, UP_JFR_START, "jfrStart", FunctionDescriptor.of(JAVA_INT));
         up(linker, UP_JFR_STOP, "jfrStop", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+    }
+
+    static MethodHandle down(int slot, FunctionDescriptor fd) {
+        return down(Linker.nativeLinker(), slot, fd);
     }
 
     private static MethodHandle down(Linker linker, int slot, FunctionDescriptor fd) {
@@ -205,6 +230,10 @@ public final class Bridge {
      */
     static void installVia(ViaHost host) {
         via = host;
+    }
+
+    /** Слоты общие у Via и {@link NettyTap}: чья сессия, видно по номеру. */
+    private static void installTranslation() {
         Linker linker = Linker.nativeLinker();
         up(linker, UP_VIA_OPEN, "viaOpen", FunctionDescriptor.of(JAVA_LONG, JAVA_INT, ADDRESS, JAVA_INT));
         up(linker, UP_VIA, "viaTranslate", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT, ADDRESS, JAVA_INT));
@@ -216,6 +245,12 @@ public final class Bridge {
 
     static long viaOpen(int protocol, MemorySegment address, int len) {
         try {
+            if (protocol == TAP_PROTOCOL) {
+                return NettyTap.open(string(address, len));
+            }
+            if (via == null || protocol == VIA_PRESENT) {
+                return via == null ? -1 : 1;
+            }
             return via.open(protocol, string(address, len));
         } catch (Throwable t) {
             Logger.getLogger("ViaVersion").log(Level.SEVERE, "opening a translated connection failed", t);
@@ -226,7 +261,8 @@ public final class Bridge {
     static int viaTranslate(long id, int direction, MemorySegment packet, int len) {
         try {
             byte[] bytes = packet.reinterpret(len).toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
-            return via.translate(id, direction, bytes) ? 0 : 1;
+            return (NettyTap.owns(id) ? NettyTap.translate(id, direction, bytes)
+                    : via.translate(id, direction, bytes)) ? 0 : 1;
         } catch (Throwable t) {
             Logger.getLogger("ViaVersion").log(Level.SEVERE, "translation failed", t);
             return 1;
@@ -235,7 +271,7 @@ public final class Bridge {
 
     static int viaPoll(long id) {
         try {
-            return via.poll(id) ? 0 : 1;
+            return (NettyTap.owns(id) ? NettyTap.poll(id) : via.poll(id)) ? 0 : 1;
         } catch (Throwable t) {
             Logger.getLogger("ViaVersion").log(Level.SEVERE, "translation failed", t);
             return 1;
@@ -244,7 +280,11 @@ public final class Bridge {
 
     static void viaClose(long id) {
         try {
-            via.close(id);
+            if (NettyTap.owns(id)) {
+                NettyTap.close(id);
+            } else {
+                via.close(id);
+            }
         } catch (Throwable t) {
             Logger.getLogger("ViaVersion").log(Level.WARNING, "closing a translated connection failed", t);
         }
@@ -292,6 +332,9 @@ public final class Bridge {
         }
     }
 
+    /** Как часто пишутся данные, которые плагины держат в {@code SavedDataStorage}. */
+    private static final int PLUGIN_DATA_SAVE_TICKS = 6000;
+
     static void tick(double durationMs) {
         long started = System.nanoTime();
         try {
@@ -300,6 +343,10 @@ public final class Bridge {
             int tickNumber = TickEvents.start(server.api.getPluginManager());
             server.scheduler().tick();
             ChunkEvents.tick(server.api.getPluginManager());
+            MapViewImpl.tick();
+            if (tickNumber % PLUGIN_DATA_SAVE_TICKS == 0) {
+                net.minecraft.server.MinecraftServer.getServer().savePluginData();
+            }
             double javaMs = (System.nanoTime() - started) / 1_000_000.0;
             TickEvents.end(server.api.getPluginManager(), tickNumber, durationMs + javaMs);
         } catch (Throwable t) {
@@ -422,24 +469,32 @@ public final class Bridge {
 
     /** Снимок игрока (формат {@code Live::render}); {@code null} — не онлайн. */
     static String playerState(UUID id) {
-        // Обычный снимок заметно меньше: пересборка буфера нужна только когда
-        // Rust вернул длину больше ёмкости.
-        int cap = 8192;
-        try (Arena a = Arena.ofConfined()) {
+        Scratch s = SCRATCH.get();
+        if (s.busy) {
+            s = new Scratch();
+        }
+        s.busy = true;
+        try {
             while (true) {
-                MemorySegment buf = a.allocate(cap);
-                int n = (int) playerState.invokeExact(id.getMostSignificantBits(), id.getLeastSignificantBits(),
-                        buf, cap);
+                int cap = (int) s.out.byteSize();
+                int n = (int) Hot.PLAYER_STATE.invokeExact(id.getMostSignificantBits(),
+                        id.getLeastSignificantBits(), s.out, cap);
                 if (n < 0) {
                     return null;
                 }
                 if (n <= cap) {
-                    return string(buf, n);
+                    return string(s.out, n);
                 }
-                cap = n;
+                // Rust вернул длину больше ёмкости: инвентарь с тяжёлым NBT.
+                s.out = Arena.ofAuto().allocate(n);
             }
         } catch (Throwable t) {
             throw new IllegalStateException(t);
+        } finally {
+            if (s.out.byteSize() > SCRATCH_KEEP) {
+                s.out = Arena.ofAuto().allocate(SCRATCH_OUT);
+            }
+            s.busy = false;
         }
     }
 
@@ -451,25 +506,70 @@ public final class Bridge {
      */
     static long playerVersion(UUID id) {
         try {
-            return (long) playerVersion.invokeExact(id.getMostSignificantBits(),
+            return (long) Hot.PLAYER_VERSION.invokeExact(id.getMostSignificantBits(),
                     id.getLeastSignificantBits());
         } catch (Throwable t) {
             throw new IllegalStateException(t);
         }
     }
 
+    /** Ответы вместо ядра в тестах; на сервере {@code Hot.WORLD} есть всегда. */
+    static java.util.function.UnaryOperator<String> offline;
+
     /** Запрос к миру: {@code get x y z} → имя блока, {@code set x y z имя} → {@code 1}/{@code 0}. */
     static String world(String line) {
-        try (Arena a = Arena.ofConfined()) {
+        if (Hot.WORLD == null && offline != null) {
+            return offline.apply(line);
+        }
+        Scratch s = SCRATCH.get();
+        if (s.busy) {
+            // Вложенный запрос (пакет ProtocolLib изнутри запроса): строка
+            // внешнего ещё читается из общего буфера, пишем в свой.
+            s = new Scratch();
+        }
+        s.busy = true;
+        try {
             byte[] b = line.getBytes(StandardCharsets.UTF_8);
-            MemorySegment out = a.allocate(8192);
-            int n = (int) world.invokeExact(a.allocateFrom(java.lang.foreign.ValueLayout.JAVA_BYTE, b), b.length,
-                    out, 8192);
-            return string(out, n);
+            if (b.length > s.in.byteSize()) {
+                s.in = Arena.ofAuto().allocate(b.length * 2L);
+            }
+            MemorySegment.copy(b, 0, s.in, java.lang.foreign.ValueLayout.JAVA_BYTE, 0, b.length);
+            int n = (int) Hot.WORLD.invokeExact(s.in, b.length, s.out, (int) s.out.byteSize());
+            if (n < 0) {
+                s.out = Arena.ofAuto().allocate(-(long) n);
+                MemorySegment.copy(WORLD_REST, 0, s.in, java.lang.foreign.ValueLayout.JAVA_BYTE, 0, WORLD_REST.length);
+                n = (int) Hot.WORLD.invokeExact(s.in, WORLD_REST.length, s.out, (int) s.out.byteSize());
+            }
+            byte[] reply = new byte[Math.max(n, 0)];
+            MemorySegment.copy(s.out, java.lang.foreign.ValueLayout.JAVA_BYTE, 0, reply, 0, reply.length);
+            if (s.out.byteSize() > SCRATCH_KEEP) {
+                s.out = Arena.ofAuto().allocate(SCRATCH_OUT);
+            }
+            return new String(reply, StandardCharsets.UTF_8);
         } catch (Throwable t) {
             throw new IllegalStateException(t);
+        } finally {
+            s.busy = false;
         }
     }
+
+    /** Остаток ответа, который не влез в буфер прошлого вызова ({@code WORLD_REST} в Rust). */
+    private static final byte[] WORLD_REST = "\0rest".getBytes(StandardCharsets.UTF_8);
+    private static final int SCRATCH_OUT = 8192;
+    /** Буфер больше этого не держим: редкий снимок чанка не должен жить в потоке. */
+    private static final int SCRATCH_KEEP = 256 << 10;
+
+    /**
+     * Буферы запроса мира на поток. Самый частый вызов плагинов: своя
+     * арена и обнуление 8 КиБ на каждый {@code getBlock} стоили дороже ответа.
+     */
+    private static final class Scratch {
+        MemorySegment in = Arena.ofAuto().allocate(1024);
+        MemorySegment out = Arena.ofAuto().allocate(SCRATCH_OUT);
+        boolean busy;
+    }
+
+    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
 
     /** Перечитать `whitelist.json` и файлы банов после правки из плагина. */
     static void reloadAccess() {
@@ -486,6 +586,11 @@ public final class Bridge {
             MemorySegment out = a.allocate(cap);
             int n = (int) world.invokeExact(a.allocateFrom(java.lang.foreign.ValueLayout.JAVA_BYTE, b), b.length,
                     out, cap);
+            if (n < 0) {
+                out = a.allocate(-(long) n);
+                n = (int) world.invokeExact(a.allocateFrom(java.lang.foreign.ValueLayout.JAVA_BYTE, WORLD_REST),
+                        WORLD_REST.length, out, (int) out.byteSize());
+            }
             if (n <= 0) {
                 return new byte[0];
             }

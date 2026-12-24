@@ -353,6 +353,15 @@ pub fn to_nbt(s: &PlayerSave, data_version: i32, names: &[String]) -> Compound {
         ]);
         root.insert("respawn".into(), Tag::Compound(respawn));
     }
+    if let Some((dimension, pos)) = &s.last_death {
+        root.insert(
+            "LastDeathLocation".into(),
+            Tag::Compound(Compound::from([
+                ("dimension".into(), Tag::String(dimension.clone())),
+                ("pos".into(), Tag::IntArray(pos.to_vec())),
+            ])),
+        );
+    }
     root.insert(
         "seenCredits".into(),
         Tag::Byte(u8::from(s.seen_credits) as i8),
@@ -362,6 +371,29 @@ pub fn to_nbt(s: &PlayerSave, data_version: i32, names: &[String]) -> Compound {
     }
     if let Some(v) = &s.root_vehicle {
         root.insert("RootVehicle".into(), Tag::Compound(v.clone()));
+    }
+    if let Some(a) = s.abilities {
+        let mode = s.game_mode.unwrap_or(0);
+        let flag = |v: bool| Tag::Byte(i8::from(v));
+        root.insert(
+            "abilities".into(),
+            Tag::Compound(Compound::from([
+                ("invulnerable".into(), flag(matches!(mode, 1 | 3))),
+                ("flying".into(), flag(a.flying)),
+                ("mayfly".into(), flag(a.may_fly)),
+                ("instabuild".into(), flag(mode == 1)),
+                ("mayBuild".into(), flag(mode < 2)),
+                ("flySpeed".into(), Tag::Float(a.fly)),
+                ("walkSpeed".into(), Tag::Float(a.walk)),
+            ])),
+        );
+    }
+    if !s.attributes.is_empty() {
+        let list = s.attributes.iter().map(|(n, a)| (n.as_str(), 0.0, a));
+        root.insert(
+            "attributes".into(),
+            Tag::List(chunkwake_net::attributes::to_nbt(list)),
+        );
     }
     root.insert("recipeBook".into(), recipe_book_nbt(s));
     root
@@ -554,12 +586,36 @@ pub fn from_nbt(root: &Compound, ids: &HashMap<String, i32>) -> Option<PlayerSav
         spawn_forced: spawn.forced,
         spawn_dimension: spawn.dimension,
         spawn_angle: spawn.angle,
+        last_death: root
+            .get("LastDeathLocation")
+            .and_then(Tag::as_compound)
+            .and_then(|at| match (at.get("dimension"), at.get("pos")) {
+                (Some(Tag::String(dimension)), Some(Tag::IntArray(pos))) => {
+                    Some((dimension.clone(), pos[..].try_into().ok()?))
+                }
+                _ => None,
+            }),
         seen_credits: root
             .get("seenCredits")
             .and_then(Tag::as_i64)
             .is_some_and(|v| v != 0),
         bukkit_values: root.get("BukkitValues").and_then(Tag::as_compound).cloned(),
         root_vehicle: root.get("RootVehicle").and_then(Tag::as_compound).cloned(),
+        abilities: root.get("abilities").and_then(Tag::as_compound).map(|c| {
+            let on = |k: &str| c.get(k).and_then(Tag::as_i64).is_some_and(|v| v != 0);
+            let speed = |k: &str, or: f32| match c.get(k) {
+                Some(Tag::Float(v)) if v.is_finite() => *v,
+                _ => or,
+            };
+            let base = chunkwake_net::play::Abilities::default();
+            chunkwake_net::play::Abilities {
+                walk: speed("walkSpeed", base.walk),
+                fly: speed("flySpeed", base.fly),
+                may_fly: on("mayfly"),
+                flying: on("flying"),
+            }
+        }),
+        attributes: chunkwake_net::attributes::from_nbt(root, |_| None),
         stats: Vec::new(),
         advancements: Vec::new(),
         recipes,
@@ -623,12 +679,31 @@ mod tests {
             spawn_forced: false,
             spawn_dimension: Some("minecraft:the_nether".into()),
             spawn_angle: [90.0, 0.0],
+            last_death: Some(("minecraft:the_end".into(), [-3, 60, 9])),
             seen_credits: true,
             bukkit_values: Some(Compound::from([("myplugin:coins".into(), Tag::Int(42))])),
             root_vehicle: Some(Compound::from([(
                 "Attach".into(),
                 Tag::IntArray(vec![1, 2, 3, 4]),
             )])),
+            abilities: Some(chunkwake_net::play::Abilities {
+                walk: 0.2,
+                fly: 0.1,
+                may_fly: true,
+                flying: true,
+            }),
+            attributes: vec![(
+                "minecraft:max_health".into(),
+                chunkwake_net::attributes::AttrState {
+                    base: Some(40.0),
+                    modifiers: vec![chunkwake_net::attributes::AttrMod {
+                        id: "myplugin:bonus".into(),
+                        amount: 0.5,
+                        op: 1,
+                        transient: false,
+                    }],
+                },
+            )],
             stats: Vec::new(),
             advancements: Vec::new(),
             recipes: Vec::new(),

@@ -269,4 +269,29 @@ public class Block extends net.minecraft.world.level.block.state.BlockBehaviour 
     public String toString() {
         return this.name;
     }
+
+    /**
+     * Опыт за добычу ({@code DropExperienceBlock} и блоки со своим числом):
+     * «шёлковое касание» его отменяет.
+     */
+    public int getExpDrop(BlockState state, net.minecraft.server.level.ServerLevel level,
+            net.minecraft.core.BlockPos pos, net.minecraft.world.item.ItemStack tool, boolean dropExperience) {
+        if (!dropExperience || org.bukkit.craftbukkit.inventory.CraftItemStack.asBukkitCopy(tool)
+                .containsEnchantment(org.bukkit.enchantments.Enchantment.SILK_TOUCH)) {
+            return 0;
+        }
+        java.util.concurrent.ThreadLocalRandom random = java.util.concurrent.ThreadLocalRandom.current();
+        String key = this.name() == null ? "" : this.name().replace("minecraft:", "").replace("deepslate_", "");
+        return switch (key) {
+            case "coal_ore" -> random.nextInt(0, 3);
+            case "nether_gold_ore" -> random.nextInt(0, 2);
+            case "diamond_ore", "emerald_ore" -> random.nextInt(3, 8);
+            case "lapis_ore", "nether_quartz_ore" -> random.nextInt(2, 6);
+            case "redstone_ore" -> random.nextInt(1, 6);
+            case "sculk" -> 1;
+            case "sculk_sensor", "calibrated_sculk_sensor", "sculk_shrieker", "sculk_catalyst" -> 5;
+            case "spawner" -> 15 + random.nextInt(15) + random.nextInt(15);
+            default -> 0;
+        };
+    }
 }

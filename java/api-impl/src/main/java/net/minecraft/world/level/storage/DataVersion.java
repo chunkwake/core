@@ -16,4 +16,15 @@ public class DataVersion {
     public String toString() {
         return Integer.toString(this.version);
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof DataVersion that
+                && this.version == that.version;
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.version);
+    }
 }

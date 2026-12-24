@@ -212,6 +212,63 @@ pub struct Extra {
     pub sulfur_content: Option<crate::inventory::Stack>,
     /// `minecraft:bucket_entity_data`: сетевой NBT (возраст и `age_locked`).
     pub bucket_entity: Option<Vec<u8>>,
+    /// `minecraft:max_stack_size`: предел стопки вместо описания предмета.
+    pub max_stack_size: Option<i32>,
+    /// `minecraft:max_damage`: прочность вместо описания предмета.
+    pub max_damage: Option<i32>,
+    /// `minecraft:enchantable`: «зачаровываемость».
+    pub enchantable: Option<i32>,
+    /// `minecraft:glider`: unit-компонент (полёт как на элитрах).
+    pub glider: bool,
+    /// `minecraft:damage_resistant`: один тег `#…` или список типов урона.
+    pub damage_resistant: Option<Vec<String>>,
+    /// `minecraft:jukebox_playable`: ключ песни.
+    pub jukebox_playable: Option<String>,
+    /// `minecraft:lodestone_tracker`: компас на магнетит.
+    pub lodestone: Option<Lodestone>,
+    /// `minecraft:potion_contents.custom_name`.
+    pub potion_name: Option<String>,
+    /// Снятые компоненты предмета (`!minecraft:food`), по алфавиту.
+    pub removed: Vec<String>,
+    /// Компоненты, которых сервер не понимает: имя и SNBT значения, по имени.
+    /// В сеть не пишутся, но на диск и плагинам возвращаются как были.
+    pub other: Vec<(String, String)>,
+}
+
+/// `LodestoneTracker`: цель (измерение и блок) и следить ли за магнетитом.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Lodestone {
+    pub target: Option<(String, [i32; 3])>,
+    pub tracked: bool,
+}
+
+/// Предел стопки с учётом компонентов; `default` — из описания предмета.
+pub fn max_stack(extra: u32, default: i32) -> i32 {
+    if extra == 0 {
+        return default;
+    }
+    let e = get(extra);
+    e.max_stack_size.unwrap_or(
+        if e.removed.iter().any(|n| n == "minecraft:max_stack_size") {
+            1
+        } else {
+            default
+        },
+    )
+}
+
+/// Прочность с учётом компонентов; `default` — из описания предмета.
+pub fn max_damage(extra: u32, default: i32) -> i32 {
+    if extra == 0 {
+        return default;
+    }
+    let e = get(extra);
+    e.max_damage
+        .unwrap_or(if e.removed.iter().any(|n| n == "minecraft:max_damage") {
+            0
+        } else {
+            default
+        })
 }
 
 /// `minecraft:food`. Насыщение хранится битами `f32`: `Extra` сравнивается по битам.
@@ -757,6 +814,16 @@ impl Extra {
             && self.equippable.is_none()
             && self.sulfur_content.is_none()
             && self.bucket_entity.is_none()
+            && self.max_stack_size.is_none()
+            && self.max_damage.is_none()
+            && self.enchantable.is_none()
+            && !self.glider
+            && self.damage_resistant.is_none()
+            && self.jukebox_playable.is_none()
+            && self.lodestone.is_none()
+            && self.potion_name.is_none()
+            && self.removed.is_empty()
+            && self.other.is_empty()
     }
 
     pub fn level(&self, enchantment: i32) -> i32 {
@@ -791,6 +858,10 @@ pub fn intern(mut e: Extra) -> u32 {
         }
     };
     e.custom_name.iter_mut().for_each(canon);
+    // `seed` у `SeededContainerLoot` — long и при 0 не пишется: вид один.
+    e.container_loot
+        .iter_mut()
+        .for_each(crate::inventory::canon_container_loot);
     e.lore.iter_mut().for_each(canon);
     if let Some(book) = e.book.as_mut().filter(|b| b.written) {
         for (raw, filtered) in &mut book.pages {
@@ -800,6 +871,12 @@ pub fn intern(mut e: Extra) -> u32 {
     }
     e.enchantments.sort_unstable();
     e.stored.sort_unstable();
+    e.removed.sort_unstable();
+    e.removed.dedup();
+    e.other.sort_unstable();
+    while e.container.last() == Some(&None) {
+        e.container.pop();
+    }
     if let Some(&id) = table().read().unwrap().index.get(&e) {
         return id;
     }
@@ -874,6 +951,69 @@ pub static TOOLTIP_STYLE_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 pub static NOTE_BLOCK_SOUND_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:rarity`: редкость (цвет имени).
 pub static RARITY_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+pub static MAX_STACK_SIZE_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+pub static MAX_DAMAGE_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+pub static ENCHANTABLE_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+pub static GLIDER_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+pub static DAMAGE_RESISTANT_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+pub static JUKEBOX_PLAYABLE_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+pub static LODESTONE_TRACKER_COMPONENT: AtomicI32 = AtomicI32::new(-1);
+
+static DAMAGE_TYPE_NAMES: OnceLock<Vec<String>> = OnceLock::new();
+static JUKEBOX_SONG_NAMES: OnceLock<Vec<String>> = OnceLock::new();
+static ITEM_TYPE_NAMES: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Синхронизируемый реестр `damage_type` по сетевому id.
+pub fn set_damage_types(names: Vec<String>) {
+    let _ = DAMAGE_TYPE_NAMES.set(names);
+}
+
+pub fn damage_type_name(id: i32) -> Option<&'static str> {
+    let id = usize::try_from(id).ok()?;
+    DAMAGE_TYPE_NAMES.get()?.get(id).map(String::as_str)
+}
+
+pub fn damage_type_id(name: &str) -> Option<i32> {
+    Some(DAMAGE_TYPE_NAMES.get()?.iter().position(|n| n == name)? as i32)
+}
+
+/// Синхронизируемый реестр `jukebox_song` по сетевому id.
+pub fn set_jukebox_songs(names: Vec<String>) {
+    let _ = JUKEBOX_SONG_NAMES.set(names);
+}
+
+pub fn jukebox_song_name(id: i32) -> Option<&'static str> {
+    let id = usize::try_from(id).ok()?;
+    JUKEBOX_SONG_NAMES.get()?.get(id).map(String::as_str)
+}
+
+pub fn jukebox_song_id(name: &str) -> Option<i32> {
+    Some(JUKEBOX_SONG_NAMES.get()?.iter().position(|n| n == name)? as i32)
+}
+
+/// Имена предметов по id: вложенным стопкам на диске.
+pub fn set_item_types(names: Vec<String>) {
+    let _ = ITEM_TYPE_NAMES.set(names);
+}
+
+pub fn item_type_name(id: i32) -> Option<&'static str> {
+    let id = usize::try_from(id).ok()?;
+    ITEM_TYPE_NAMES
+        .get()?
+        .get(id)
+        .filter(|n| !n.is_empty())
+        .map(String::as_str)
+}
+
+pub fn attribute_name(id: i32) -> Option<&'static str> {
+    let id = usize::try_from(id).ok()?;
+    ATTRIBUTE_NAMES
+        .get()?
+        .get(id)
+        .filter(|n| !n.is_empty())
+        .map(String::as_str)
+}
+
 /// `minecraft:block_entity_data`: NBT блок-сущности.
 pub static BLOCK_ENTITY_DATA_COMPONENT: AtomicI32 = AtomicI32::new(-1);
 /// `minecraft:entity_data`: NBT сущности.
@@ -1119,6 +1259,12 @@ pub fn trim_names(material: i32, pattern: i32) -> Option<(&'static str, &'static
         TRIM_MATERIAL_NAMES.get()?.get(material as usize)?.as_str(),
         TRIM_PATTERN_NAMES.get()?.get(pattern as usize)?.as_str(),
     ))
+}
+
+/// Номер `trim_pattern` по имени.
+pub fn trim_pattern_id(pattern: &str) -> Option<i32> {
+    let names = TRIM_PATTERN_NAMES.get()?;
+    Some(names.iter().position(|n| n == pattern)? as i32)
 }
 
 pub fn trim_ids(material: &str, pattern: &str) -> Option<(i32, i32)> {

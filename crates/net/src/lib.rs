@@ -2,6 +2,7 @@
 
 pub mod anvil;
 pub mod arrows;
+pub mod attributes;
 pub mod auth;
 pub mod campfire;
 pub mod chunkgen;
@@ -34,6 +35,7 @@ pub mod smithing;
 mod soil;
 pub mod sounds;
 pub mod stack_nbt;
+pub mod support;
 pub mod survival;
 pub mod swing;
 pub mod ticks;
@@ -84,6 +86,21 @@ pub struct NetConfig {
     /// Проверка входа (бан, белый список, места, плагины). `None` —
     /// проверяется только число мест.
     pub admit: Option<Admit>,
+    /// Ответ на опрос списка серверов (`ServerListPingEvent`).
+    pub ping: Option<Ping>,
+}
+
+/// Адрес, протокол, хост и порт из handshake и JSON ответа по умолчанию →
+/// JSON ответа; `None` — не отвечать.
+pub type PingFn = Arc<dyn Fn(SocketAddr, i32, &str, u16, String) -> Option<String> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Ping(pub PingFn);
+
+impl std::fmt::Debug for Ping {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Ping(..)")
+    }
 }
 
 /// Проверка входа после авторизации: имя, uuid, адрес, свойства профиля и
@@ -112,6 +129,9 @@ pub struct LoggedIn {
     pub client: chunkwake_protocol::configuration::ClientInfo,
     /// Каналы плагинов, объявленные клиентом в configuration.
     pub channels: Vec<String>,
+    /// Язык клиента (`en_us`) и его `minecraft:brand`.
+    pub locale: String,
+    pub brand: String,
 }
 
 #[derive(Debug)]
@@ -147,6 +167,7 @@ pub struct Server {
     session_id: Uuid,
     /// Перевод протокола для клиентов других версий (ставит мост с ViaVersion).
     translator: std::sync::OnceLock<Arc<dyn translate::Translator>>,
+    tap: std::sync::OnceLock<Arc<dyn translate::Translator>>,
     /// Незавершённые входы по адресу: один IP не должен занимать весь
     /// глобальный `MAX_PENDING_LOGINS`.
     pending_by_ip: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>,
@@ -179,8 +200,15 @@ impl Server {
             online: AtomicUsize::new(0),
             session_id: uuid::Builder::from_random_bytes(rand::random()).into_uuid(),
             translator: std::sync::OnceLock::new(),
+            tap: std::sync::OnceLock::new(),
             pending_by_ip: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
+    }
+
+    /// Ставит канал плагинов: соединения пойдут через него, если в конвейер
+    /// сервера кто-то встроился (решает сам канал на каждом соединении).
+    pub fn set_tap(&self, tap: Arc<dyn translate::Translator>) -> bool {
+        self.tap.set(tap).is_ok()
     }
 
     /// Ставит переводчик протокола: клиенты других версий пойдут через него.
@@ -302,6 +330,14 @@ impl Server {
         {
             tracing::debug!(%addr, protocol = hs.protocol_version, "translated connection");
             conn.translate_with(translator.clone(), id, hs.protocol_version);
+        }
+        // Плагин, встроившийся в конвейер сервера, видит соединение с рукопожатия.
+        if let Some(tap) = self.tap.get()
+            && let Some(id) = tap.open(hs.protocol_version, addr)
+        {
+            conn.tap_with(tap.clone(), id);
+        }
+        if conn.routed() {
             conn.receive_translated(&packet)?;
             packet = conn.read_packet().await?;
             hs = Handshake::decode(&packet)?;
@@ -309,7 +345,13 @@ impl Server {
         match hs.next_state {
             NextState::Status => {
                 if self.config.enable_status {
-                    self.status(&mut conn).await?;
+                    let from = (
+                        addr,
+                        hs.protocol_version,
+                        hs.server_address.to_owned(),
+                        hs.server_port,
+                    );
+                    self.status(&mut conn, from).await?;
                 }
                 Ok(None)
             }
@@ -342,7 +384,11 @@ impl Server {
         .to_string()
     }
 
-    async fn status(&self, conn: &mut Connection) -> Result<(), NetError> {
+    async fn status(
+        &self,
+        conn: &mut Connection,
+        (addr, protocol, host, port): (SocketAddr, i32, String, u16),
+    ) -> Result<(), NetError> {
         // Ответ на статус один на соединение, как в `ServerStatusPacketListenerImpl`:
         // второй запрос — разрыв, а не бесконечная раздача JSON.
         let mut answered = false;
@@ -353,8 +399,20 @@ impl Server {
                     if std::mem::replace(&mut answered, true) {
                         return Ok(());
                     }
-                    conn.send(&packets::status_response(&self.status_json()))
-                        .await?
+                    let mut json = self.status_json();
+                    if let Some(ping) = &self.config.ping {
+                        let (ping, host) = (ping.0.clone(), host.clone());
+                        // Плагины думают вне потока рантайма.
+                        let reply = tokio::task::spawn_blocking(move || {
+                            ping(addr, protocol, &host, port, json)
+                        })
+                        .await;
+                        let Ok(Some(reply)) = reply else {
+                            return Ok(());
+                        };
+                        json = reply;
+                    }
+                    conn.send(&packets::status_response(&json)).await?
                 }
                 StatusC2S::Ping(payload) => {
                     conn.send(&packets::pong(payload)).await?;
@@ -469,9 +527,11 @@ impl Server {
         tracing::info!(%name, %uuid, %addr, "player logged in");
         let mut client = chunkwake_protocol::configuration::ClientInfo::DEFAULT;
         let mut channels = Vec::new();
+        let (mut locale, mut brand) = (String::from("en_us"), String::new());
         if let Some(plan) = &self.config.configuration {
             match plan.run(&mut conn).await? {
-                configuration::Outcome::Finished(info, registered) => {
+                configuration::Outcome::Finished(info, registered, language, name_) => {
+                    (locale, brand) = (language, name_);
                     tracing::info!(%name, "configuration finished");
                     client = info;
                     channels = registered;
@@ -487,6 +547,8 @@ impl Server {
                 properties,
                 client,
                 channels,
+                locale,
+                brand,
             },
             conn,
         )))
@@ -626,6 +688,9 @@ pub struct Connection {
     written_bytes: u64,
     /// Перевод протокола для клиента другой версии.
     via: Option<translate::Session>,
+    /// Канал плагинов, встроившихся в конвейер (PacketEvents); стоит между
+    /// переводом и сервером, поэтому видит пакеты нашей версии.
+    tap: Option<translate::Session>,
     /// Переведённые пакеты от клиента, которые сервер ещё не прочитал.
     inbox: VecDeque<Vec<u8>>,
     /// Место игрока на сервере: занято, пока жива сессия (`max-players`, статус).
@@ -693,7 +758,7 @@ impl Drop for OnlineGuard {
 /// без ожидания, сколько примет сокет.
 impl Drop for Connection {
     fn drop(&mut self) {
-        if let Some(s) = &self.via {
+        for s in [&self.via, &self.tap].into_iter().flatten() {
             s.translator.close(s.id);
         }
         if self.out.is_empty() {
@@ -737,6 +802,7 @@ impl Connection {
             plain: 0,
             written_bytes: 0,
             via: None,
+            tap: None,
             inbox: VecDeque::new(),
             online: None,
         }
@@ -756,6 +822,15 @@ impl Connection {
         });
     }
 
+    /// Дальше пакеты соединения идут и через канал плагинов (сессия `id`).
+    fn tap_with(&mut self, translator: Arc<dyn translate::Translator>, id: u64) {
+        self.tap = Some(translate::Session {
+            id,
+            translator,
+            protocol: 0,
+        });
+    }
+
     /// Версия протокола клиента, если соединение переводится.
     pub fn client_protocol(&self) -> Option<i32> {
         self.via.as_ref().map(|s| s.protocol)
@@ -767,42 +842,108 @@ impl Connection {
         self.translate(translate::Dir::Serverbound, Some(packet))
     }
 
-    /// Один вызов переводчика: `packet` — перевести, `None` — забрать то,
-    /// что переводчик отправил сам.
+    /// Идут ли пакеты через переводчика или канал плагинов.
+    fn routed(&self) -> bool {
+        self.via.is_some() || self.tap.is_some()
+    }
+
+    /// Проводит пакет по звеньям: клиент ↔ перевод ↔ канал плагинов ↔ сервер.
+    /// `None` — забрать то, что звенья отправили сами.
     fn translate(&mut self, dir: translate::Dir, packet: Option<&[u8]>) -> Result<(), NetError> {
-        let Some(s) = &self.via else {
-            if let Some(p) = packet {
-                match dir {
-                    translate::Dir::Serverbound => self.inbox.push_back(p.to_vec()),
-                    translate::Dir::Clientbound => self.codec.encode(p, &mut self.out),
+        use std::borrow::Cow;
+        use translate::Dir;
+        #[derive(Clone, Copy)]
+        enum Link {
+            Via,
+            Tap,
+        }
+        // Куда идёт вышедшее из звена; `None` — на место: серверу или в сокет.
+        let after = |link, dir| match (link, dir) {
+            (Link::Via, Dir::Serverbound) => Some(Link::Tap),
+            (Link::Tap, Dir::Clientbound) => Some(Link::Via),
+            _ => None,
+        };
+        let mut queue: VecDeque<(Dir, Cow<'_, [u8]>, Option<Link>)> = VecDeque::new();
+        let mut failed = None;
+        let mut out = Vec::new();
+        match packet {
+            Some(p) => {
+                let first = match dir {
+                    Dir::Serverbound => Link::Via,
+                    Dir::Clientbound => Link::Tap,
+                };
+                queue.push_back((dir, Cow::Borrowed(p), Some(first)));
+            }
+            None => {
+                for (link, session) in [(Link::Tap, &self.tap), (Link::Via, &self.via)] {
+                    let Some(s) = session else { continue };
+                    if let Err(e) = s.translator.poll(s.id, &mut out) {
+                        failed.get_or_insert(e);
+                    }
+                    let polled = out.drain(..);
+                    queue.extend(polled.map(|(d, p)| (d, Cow::Owned(p), after(link, d))));
                 }
             }
-            return Ok(());
-        };
-        let (translator, id) = (s.translator.clone(), s.id);
-        let mut out = Vec::new();
-        let result = match packet {
-            Some(p) => translator.translate(id, dir, p, &mut out),
-            None => translator.poll(id, &mut out),
-        };
-        for (dir, p) in out {
-            match dir {
-                translate::Dir::Serverbound => self.inbox.push_back(p),
-                translate::Dir::Clientbound => self.codec.encode(&p, &mut self.out),
+        }
+        while let Some((dir, p, link)) = queue.pop_front() {
+            let session = match link {
+                None => {
+                    match dir {
+                        Dir::Serverbound => self.inbox.push_back(p.into_owned()),
+                        Dir::Clientbound => self.codec.encode(&p, &mut self.out),
+                    }
+                    continue;
+                }
+                Some(Link::Via) => &self.via,
+                Some(Link::Tap) => &self.tap,
+            };
+            let link = link.expect("checked above");
+            let Some(s) = session else {
+                queue.push_front((dir, p, after(link, dir)));
+                continue;
+            };
+            if let Err(e) = s.translator.translate(s.id, dir, &p, &mut out) {
+                failed.get_or_insert(e);
+            }
+            // Вышедшее идёт дальше раньше того, что ждёт в очереди.
+            for (dir, p) in out.drain(..).rev() {
+                queue.push_front((dir, Cow::Owned(p), after(link, dir)));
             }
         }
-        // Причину отключения переводчик положил в буфер: её нужно отправить
+        // Причину отключения звено положило в буфер: её нужно отправить
         // клиенту пакетом disconnect, а не просто оборвать сокет.
-        result.map_err(NetError::Via)
+        failed.map_or(Ok(()), |e| Err(NetError::Via(e)))
     }
 
     /// Кадры, закодированные для всех (сжатые общим порогом), — по одному
-    /// пакету через переводчик.
+    /// пакету через звенья. Кадр, который канал плагинов не тронул, уходит как
+    /// был: сжимать его заново для каждого получателя незачем.
     fn send_frames_translated(&mut self, frames: &[u8]) -> Result<(), NetError> {
+        use translate::Dir;
         let mut buf = BytesMut::from(frames);
         let decode = self.shared_codec;
+        let mut at = 0;
         while let Some(packet) = decode.decode(&mut buf)? {
-            self.translate(translate::Dir::Clientbound, Some(&packet))?;
+            let end = frames.len() - buf.len();
+            let frame = &frames[at..end];
+            at = end;
+            match (&self.via, &self.tap) {
+                (None, Some(s)) if self.codec == decode => {
+                    let mut out = Vec::new();
+                    let result = s
+                        .translator
+                        .translate(s.id, Dir::Clientbound, &packet, &mut out);
+                    for (dir, p) in out {
+                        match dir {
+                            Dir::Serverbound => self.inbox.push_back(p),
+                            Dir::Clientbound if p == packet => self.out.extend_from_slice(frame),
+                            Dir::Clientbound => self.codec.encode(&p, &mut self.out),
+                        }
+                    }
+                    result.map_err(NetError::Via)?;
+                }
+                _ => self.translate(Dir::Clientbound, Some(&packet))?,
+            }
         }
         Ok(())
     }
@@ -826,7 +967,7 @@ impl Connection {
             // Ответ ждут на отправленное: сначала оно должно уйти.
             self.flush().await?;
             if let Some(packet) = self.codec.decode(&mut self.buf)? {
-                if self.via.is_none() {
+                if !self.routed() {
                     return Ok(packet);
                 }
                 // Переводчик мог съесть пакет (0 на выходе) или ответить
@@ -858,7 +999,7 @@ impl Connection {
         if frames.is_empty() {
             return Ok(());
         }
-        if self.via.is_some() {
+        if self.routed() {
             self.send_frames_translated(frames)?;
             return self.flush().await;
         }
@@ -879,7 +1020,7 @@ impl Connection {
     /// Пишет кадр, который уже лежит готовым у отправителя: буфер соединения
     /// освобождается до копирования, чтобы не держать две копии пачки.
     pub async fn send_owned_frames(&mut self, mut frame: Vec<u8>) -> Result<(), NetError> {
-        if self.via.is_some() {
+        if self.routed() {
             self.send_frames_translated(&frame)?;
             return self.flush().await;
         }
@@ -898,7 +1039,7 @@ impl Connection {
     /// Кадр в буфер; уходит при `flush` (конец итерации сессии, чтение ответа)
     /// или при переполнении — один syscall на пачку, а не на пакет.
     pub async fn send(&mut self, packet: &[u8]) -> Result<(), NetError> {
-        if self.via.is_some() {
+        if self.routed() {
             self.translate(translate::Dir::Clientbound, Some(packet))?;
         } else {
             self.codec.encode(packet, &mut self.out);
@@ -918,7 +1059,7 @@ impl Connection {
     /// уже зашифрованными — поток разъезжался, сервер молча переставал
     /// разбирать команды.
     pub async fn flush(&mut self) -> Result<(), NetError> {
-        if self.via.is_some() {
+        if self.routed() {
             // Что переводчик отправил сам (по таймеру) — с этой же записью.
             self.translate(translate::Dir::Clientbound, None)?;
         }
@@ -999,6 +1140,7 @@ mod admission_tests {
             session_server: String::new(),
             configuration: None,
             admit: None,
+            ping: None,
         })
     }
 

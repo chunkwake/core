@@ -142,6 +142,15 @@ pub(crate) enum Variant {
 }
 
 impl Variant {
+    /// `AbstractMinecart.getDefaultDisplayOffset` вида.
+    fn display_offset(self) -> i32 {
+        match self {
+            Variant::Chest => 8,
+            Variant::Hopper => 1,
+            _ => 6,
+        }
+    }
+
     const ALL: [Variant; 7] = [
         Variant::Plain,
         Variant::Chest,
@@ -339,7 +348,7 @@ pub(crate) struct MinecartEntry {
     hit_at: i64,
     hurt_dir: i32,
     sent: ([f64; 3], f32),
-    custom_name: Option<String>,
+    pub(super) custom_name: Option<String>,
     /// Инвентарь сундука или воронки.
     slots: Vec<Slot>,
     /// `MinecartHopper.enabled`: включённый активатор выключает.
@@ -362,9 +371,16 @@ pub(crate) struct MinecartEntry {
     /// `MinecartChest`: `LootTable` + `LootTableSeed` до первого открытия.
     loot_table: Option<String>,
     loot_seed: i64,
+    /// `DisplayState`/`DisplayOffset`: блок внутри вагонетки вместо обычного.
+    pub(super) display: Option<u32>,
+    pub(super) display_offset: Option<i32>,
 }
 
 impl MinecartEntry {
+    pub(super) fn display_offset_default(&self) -> i32 {
+        self.variant.display_offset()
+    }
+
     pub(crate) fn saved_uuid(&self) -> Uuid {
         self.uuid
     }
@@ -410,6 +426,8 @@ impl MinecartEntry {
             last_output: None,
             success_count: 0,
             last_activated: i64::MIN / 2,
+            display: None,
+            display_offset: None,
             spawner: SpawnerState::default(),
             loot_table: None,
             loot_seed: 0,
@@ -493,6 +511,13 @@ impl Track for PlanTrack<'_> {
     }
 }
 
+/// Что плагин запретил вагонеткам в этом тике.
+#[derive(Default)]
+struct CartVetoes {
+    push: std::collections::HashSet<(i32, i32)>,
+    pickup: std::collections::HashSet<(i32, i32)>,
+}
+
 impl PlayPlan {
     /// Предмет и коробка вагонетки для средней кнопки.
     pub(super) fn pick_minecart(&self, id: i32) -> Option<(i32, [[f64; 3]; 2])> {
@@ -536,6 +561,9 @@ impl PlayPlan {
         }
         if e.variant == Variant::CommandBlock {
             out.extend(self.minecart_command_meta(id, e));
+        }
+        if e.display.is_some() || e.display_offset.is_some() {
+            out.push(self.minecart_display_meta(id, e));
         }
         if let Some((_, rider)) = e.rider {
             out.push(play::set_passengers(self.ids.set_passengers, id, &[rider]));
@@ -594,6 +622,26 @@ impl PlayPlan {
                 (14, play::Meta::Component(output)),
             ],
         )]
+    }
+
+    /// `DATA_ID_CUSTOM_DISPLAY_BLOCK` (11) и `DATA_ID_DISPLAY_OFFSET` (12).
+    fn minecart_display_meta(&self, id: i32, e: &MinecartEntry) -> Vec<u8> {
+        play::entity_meta(
+            self.ids.set_entity_data,
+            id,
+            &[
+                (11, play::Meta::OptBlockState(e.display.map(|s| s as i32))),
+                (
+                    12,
+                    play::Meta::Int(e.display_offset.unwrap_or(e.variant.display_offset())),
+                ),
+            ],
+        )
+    }
+
+    pub(super) fn minecart_display_packet(&self, id: i32) -> Option<Vec<u8>> {
+        let carts = self.sim().minecarts.lock().unwrap();
+        Some(self.minecart_display_meta(id, carts.get(&id)?))
     }
 
     pub(super) fn minecart_command_packets(&self, id: i32) -> Option<Vec<Vec<u8>>> {
@@ -660,7 +708,7 @@ impl PlayPlan {
             }
             None => MinecartEntry::new(Cart::new(pos, 0.0), variant),
         };
-        Some(self.add_minecart(e))
+        Some(self.add_minecart(e)).filter(|&id| self.vehicle_created(id))
     }
 
     fn add_minecart(&self, mut e: MinecartEntry) -> i32 {
@@ -668,6 +716,7 @@ impl PlayPlan {
         let pending = std::mem::take(&mut e.pending_riders);
         let packets = self.minecart_packets(id, &e, self.game_time.load(Ordering::Relaxed));
         let tracked = self.minecart_tracked(id, &e);
+        let (uuid, named) = (e.uuid, e.custom_name.is_some());
         self.sim().minecarts.lock().unwrap().insert(id, e);
         if !pending.is_empty() {
             let mut wait = self.sim().pending_minecart_riders.lock().unwrap();
@@ -675,6 +724,7 @@ impl PlayPlan {
         }
         self.mark_work();
         self.hub.spawn_tracked(tracked, packets);
+        self.note_spawned(id, uuid, named);
         id
     }
 
@@ -706,7 +756,10 @@ impl PlayPlan {
         if busy {
             return false;
         }
-        self.add_minecart(MinecartEntry::new(Cart::new(pos, 0.0), variant));
+        let id = self.add_minecart(MinecartEntry::new(Cart::new(pos, 0.0), variant));
+        if !self.vehicle_created(id) {
+            return Default::default();
+        }
         true
     }
 
@@ -748,7 +801,10 @@ impl PlayPlan {
             dispenser[1] as f64 + d[1] as f64 + lift,
             dispenser[2] as f64 + 0.5 + d[2] as f64 * 1.125,
         ];
-        self.add_minecart(MinecartEntry::new(Cart::new(pos, 0.0), variant));
+        let id = self.add_minecart(MinecartEntry::new(Cart::new(pos, 0.0), variant));
+        if !self.vehicle_created(id) {
+            return Default::default();
+        }
         Some(true)
     }
 
@@ -936,6 +992,9 @@ impl PlayPlan {
     }
 
     pub(super) fn mount_minecart(&self, uuid: Uuid, entity_id: i32, cart: i32) -> bool {
+        if !self.mount_allowed(uuid, cart) {
+            return false;
+        }
         let pos = self
             .sim()
             .minecarts
@@ -1060,21 +1119,8 @@ impl PlayPlan {
     ) -> Option<()> {
         let pos = self.player_at(uuid)?.0;
         let reach2 = (self.entity_interaction_range(uuid) + 3.0).powi(2);
-        let item = held.and_then(|s| self.survival.items.get(s.item as usize));
-        let sharp = held.map_or(0, |s| {
-            chunkwake_protocol::components::stack_level(s.extra, "minecraft:sharpness")
-        });
-        let bonus = if sharp > 0 {
-            0.5 * sharp as f32 + 0.5
-        } else {
-            0.0
-        };
-        let amount = Self::melee_damage(
-            1.0 + item.map_or(0.0, |i| i.attack),
-            bonus,
-            hit.scale,
-            hit.crit,
-        );
+        let bonus = self.weapon_bonus(held, "minecraft:minecart");
+        let amount = Self::melee_damage(hit.base, bonus, hit.scale, hit.crit);
         {
             let carts = self.sim().minecarts.lock().unwrap();
             let e = carts.get(&target)?;
@@ -1083,13 +1129,27 @@ impl PlayPlan {
                 return None;
             }
         }
-        self.hurt_minecart(target, amount, creative, false);
+        let now = self.game_time.load(Ordering::Relaxed);
+        let dealt = self
+            .sim()
+            .minecarts
+            .lock()
+            .unwrap()
+            .get(&target)
+            .map(|e| e.damage_at(now));
+        if let Some(amount) = self.vehicle_hit(uuid, target, amount, creative, dealt) {
+            self.hurt_minecart(target, amount, creative, false);
+        }
         Some(())
     }
 
     /// `VehicleEntity.hurtServer`: урон ×10 копится; больше 40 — `destroy`.
     /// Творческий игрок убирает без добычи. `explosion` поджигает ТНТ.
     fn hurt_minecart(&self, target: i32, amount: f32, creative: bool, explosion: bool) {
+        // `Entity.isInvulnerable`: ломает только творческий игрок.
+        if !creative && self.is_immune(target) {
+            return;
+        }
         let now = self.game_time.load(Ordering::Relaxed);
         let mut carts = self.sim().minecarts.lock().unwrap();
         let Some(e) = carts.get_mut(&target) else {
@@ -1234,14 +1294,22 @@ impl PlayPlan {
     /// `MinecartSpawner.tick` → `BaseSpawner.serverTick`: задержка, игрок в
     /// `RequiredPlayerRange`, до `SpawnCount` попыток в окне `SpawnRange`,
     /// лимит `MaxNearbyEntities`, затем новая случайная задержка.
-    fn tick_spawner(&self, id: i32, e: &mut MinecartEntry, players: &[(Uuid, [f64; 3], f32)]) {
-        let pos = e.cart.pos;
-        let s = &mut e.spawner;
-        if s.spawn_count <= 0 || s.max_nearby <= 0 {
+    ///
+    /// Зовётся без замка вагонеток: предспавн и спавн — события плагинов.
+    fn tick_spawner(&self, id: i32, players: &[(Uuid, [f64; 3], f32)]) {
+        let Some((pos, mut s)) = ({
+            let mut carts = self.sim().minecarts.lock().unwrap();
+            carts.get_mut(&id).and_then(|e| {
+                if e.spawner.delay > 0 {
+                    e.spawner.delay -= 1;
+                    return None;
+                }
+                Some((e.cart.pos, e.spawner.clone()))
+            })
+        }) else {
             return;
-        }
-        if s.delay > 0 {
-            s.delay -= 1;
+        };
+        if s.spawn_count <= 0 || s.max_nearby <= 0 {
             return;
         }
         let range = f64::from(s.required_player_range.max(0));
@@ -1271,9 +1339,14 @@ impl PlayPlan {
                 break;
             }
             let yaw = rand::random::<f32>() * 360.0;
+            match self.pre_spawner_veto(species, [x, y, z], cell) {
+                Some(true) => break,
+                Some(false) => continue,
+                None => {}
+            }
             if self
                 .spawn_mob_spawner(species, [x, y, z], yaw, entity)
-                .is_some()
+                .is_some_and(|mob| self.spawner_spawned(mob, cell))
             {
                 spawned = true;
             }
@@ -1289,6 +1362,9 @@ impl PlayPlan {
         let span = s.max_delay.saturating_sub(s.min_delay).max(0) + 1;
         let delay = s.min_delay + (rand::random::<f64>() * f64::from(span)) as i32;
         s.delay = delay.max(1);
+        if let Some(e) = self.sim().minecarts.lock().unwrap().get_mut(&id) {
+            e.spawner = s;
+        }
     }
 
     /// Восстановление `Passengers` из NBT: моб уже загружен в `mobs` или
@@ -1353,6 +1429,85 @@ impl PlayPlan {
         }
     }
 
+    /// `VehicleEntityCollisionEvent` до тика вагонеток: пока их замок держат,
+    /// звать плагин нельзя, поэтому запреты собираются заранее.
+    fn cart_collision_events(&self, mobs: &[(i32, [f64; 3], f64, f64, Uuid)]) -> CartVetoes {
+        let mut vetoes = CartVetoes::default();
+        if !self.wants(Event::VehicleEntityCollision) {
+            return vetoes;
+        }
+        let mut pairs = Vec::new();
+        {
+            let carts = self.sim().minecarts.lock().unwrap();
+            for (&id, e) in carts.iter() {
+                let (lo, hi) = e.bounds();
+                let hits = |a: [f64; 3], z: [f64; 3]| {
+                    let wide = [0.2, 0.0, 0.2];
+                    (0..3).all(|i| a[i] < hi[i] + wide[i] && z[i] > lo[i] - wide[i])
+                };
+                for (&o, b) in carts.iter() {
+                    let (a, z) = b.bounds();
+                    if o != id && hits(a, z) {
+                        pairs.push((id, o));
+                    }
+                }
+                for (mob, p, w, h, _) in mobs {
+                    let half = w / 2.0;
+                    if e.variant == Variant::Plain
+                        && e.mob_rider != Some(*mob)
+                        && hits(
+                            [p[0] - half, p[1], p[2] - half],
+                            [p[0] + half, p[1] + h, p[2] + half],
+                        )
+                    {
+                        pairs.push((id, *mob));
+                    }
+                }
+            }
+        }
+        for (cart, other) in pairs {
+            let reply = self.sync_event(Event::VehicleEntityCollision, || {
+                format!("{} {}", self.event_entity(cart), self.event_entity(other))
+            });
+            let reply = reply.unwrap_or_default();
+            if reply.contains('c') {
+                vetoes.push.insert((cart, other));
+            }
+            if reply.contains('c') || reply.contains('p') {
+                vetoes.pickup.insert((cart, other));
+            }
+        }
+        vetoes
+    }
+
+    /// `VehicleBlockCollisionEvent`: блок, в который вагонетка упёрлась.
+    fn cart_bump_events(&self, bumps: &[(i32, [f64; 3], [f64; 3])]) {
+        if bumps.is_empty() || !self.wants(Event::VehicleBlockCollision) {
+            return;
+        }
+        for &(id, pos, vel) in bumps {
+            // Как `AbstractMinecart`: сосед по самой быстрой горизонтальной оси.
+            let mut at = pos.map(|c| c.floor() as i32);
+            let axis = if vel[0].abs() > vel[2].abs() { 0 } else { 2 };
+            at[axis] += if vel[axis] > 0.0 { 1 } else { -1 };
+            if self.block(at).is_none_or(|s| s == super::AIR) {
+                continue;
+            }
+            self.sync_event(Event::VehicleBlockCollision, || {
+                format!(
+                    "{} {} {} {} {} {} {}",
+                    self.event_entity(id),
+                    at[0],
+                    at[1],
+                    at[2],
+                    vel[0],
+                    vel[1],
+                    vel[2]
+                )
+            });
+        }
+    }
+
     pub(super) fn tick_minecarts(&self) {
         self.resolve_minecart_riders();
         if self.sim().minecarts.lock().unwrap().is_empty() {
@@ -1392,6 +1547,9 @@ impl PlayPlan {
                 .collect()
         };
         let mut picked: Vec<(i32, i32)> = Vec::new();
+        let vetoes = self.cart_collision_events(&mob_candidates);
+        // `VehicleBlockCollisionEvent`: вагонетка, скорость до удара.
+        let mut bumps: Vec<(i32, [f64; 3], [f64; 3])> = Vec::new();
         let mut stale_riders = Vec::new();
         let live_mobs: std::collections::HashSet<i32> =
             self.sim().mobs.lock().unwrap().keys().copied().collect();
@@ -1402,6 +1560,7 @@ impl PlayPlan {
         let mut ejected = Vec::new();
         let mut mob_ejected: Vec<(i32, i32, [f64; 3])> = Vec::new();
         let mut hoppers = Vec::new();
+        let mut spawners = Vec::new();
         let mut primed = Vec::new();
         let mut commands: Vec<(i32, String, [f64; 3], bool, String)> = Vec::new();
         let now = self.game_time.load(Ordering::Relaxed);
@@ -1469,10 +1628,14 @@ impl PlayPlan {
                         )
                     });
                 let old_pos = e.cart.pos;
+                let old_vel = e.cart.vel;
                 let y0 = old_pos[1];
                 e.cart.improved = self.vars.flag("minecart_improvements");
                 e.cart.max_speed_limit = self.vars.number("max_minecart_speed") as f64;
                 let step = e.cart.tick(&track, intent);
+                if step.collided {
+                    bumps.push((id, e.cart.pos, old_vel));
+                }
                 if let Some((rider, _)) = e.rider {
                     let dx = e.cart.pos[0] - old_pos[0];
                     let dy = e.cart.pos[1] - old_pos[1];
@@ -1553,6 +1716,9 @@ impl PlayPlan {
                     .map(|(o, _)| *o)
                     .collect();
                 for o in near {
+                    if vetoes.push.contains(&(id, o)) {
+                        continue;
+                    }
                     if let [Some(a), Some(b)] = carts.get_disjoint_mut([&id, &o])
                         && rules.can_push(Some(a.variant_name()), Some(b.variant_name()))
                     {
@@ -1609,7 +1775,7 @@ impl PlayPlan {
                         }
                     }
                     Variant::Hopper if e.enabled => hoppers.push((id, e.cart.pos)),
-                    Variant::Spawner => self.tick_spawner(id, e, &players),
+                    Variant::Spawner => spawners.push(id),
                     _ => {}
                 }
                 // `pushAndPickupEntities`: движущаяся пустая вагонетка
@@ -1619,7 +1785,10 @@ impl PlayPlan {
                 {
                     let pick = mob_candidates
                         .iter()
-                        .filter(|(mob, _, _, _, _)| !picked.iter().any(|(_, m)| m == mob))
+                        .filter(|(mob, _, _, _, _)| {
+                            !vetoes.pickup.contains(&(id, *mob))
+                                && !picked.iter().any(|(_, m)| m == mob)
+                        })
                         .filter(|(_, pos, w, h, _)| {
                             mob_in_cart_pickup_box(e.cart.pos, *pos, *w, *h)
                         })
@@ -1668,6 +1837,7 @@ impl PlayPlan {
                 }
             }
         }
+        self.cart_bump_events(&bumps);
         for id in stale_riders {
             packets.push((id, play::set_passengers(self.ids.set_passengers, id, &[])));
         }
@@ -1798,6 +1968,9 @@ impl PlayPlan {
         }
         for (id, pos) in hoppers {
             self.minecart_hopper(id, pos);
+        }
+        for id in spawners {
+            self.tick_spawner(id, &players);
         }
         for (id, pos, speed, lit) in blasts {
             self.explode_minecart(id, pos, speed, lit);
@@ -1932,6 +2105,14 @@ impl PlayPlan {
         if let Some(Tag::String(n)) = c.get("CustomName") {
             e.custom_name = Some(n.clone());
         }
+        e.display = c
+            .get("DisplayState")
+            .and_then(Tag::as_compound)
+            .and_then(|b| self.state_from_nbt(b));
+        e.display_offset = c
+            .get("DisplayOffset")
+            .and_then(Tag::as_i64)
+            .map(|v| v as i32);
         if let Some(Tag::String(t)) = c.get("LootTable") {
             e.loot_table = Some(t.clone());
             e.loot_seed = c.get("LootTableSeed").and_then(Tag::as_i64).unwrap_or(0);
@@ -2033,7 +2214,7 @@ impl PlayPlan {
                 let c0 = &e.cart;
                 (
                     (c0.pos[0].floor() as i32 >> 4, c0.pos[2].floor() as i32 >> 4),
-                    Self::cart_nbt(e),
+                    self.cart_nbt(e),
                     e.slots.clone(),
                 )
             })
@@ -2064,7 +2245,7 @@ impl PlayPlan {
         self.unlink_rider(uuid);
         self.hub.remove_tracked(&[id]);
         self.mark_entity_changed(e.cart.pos);
-        let mut c = Self::cart_nbt(&e);
+        let mut c = self.cart_nbt(&e);
         // Игрок едет в `RootVehicle`, а не ждёт загрузки по UUID.
         c.remove("Passengers");
         if !e.slots.is_empty() {
@@ -2171,7 +2352,7 @@ impl PlayPlan {
     }
 
     /// Поля вагонетки без `Items` (их имена — из реестра, вне замка).
-    fn cart_nbt(e: &MinecartEntry) -> Compound {
+    fn cart_nbt(&self, e: &MinecartEntry) -> Compound {
         let c0 = &e.cart;
         let mut c = Compound::new();
         c.insert("id".into(), Tag::String(e.variant.name().into()));
@@ -2208,6 +2389,15 @@ impl PlayPlan {
         if let Some(table) = &e.loot_table {
             c.insert("LootTable".into(), Tag::String(table.clone()));
             c.insert("LootTableSeed".into(), Tag::Long(e.loot_seed));
+        }
+        if let Some(state) = e.display {
+            c.insert(
+                "DisplayState".into(),
+                Tag::Compound(self.state_to_nbt(state)),
+            );
+        }
+        if let Some(offset) = e.display_offset {
+            c.insert("DisplayOffset".into(), Tag::Int(offset));
         }
         match e.variant {
             Variant::Hopper => {

@@ -114,4 +114,8 @@ public class LevelChunk extends ChunkAccess {
     public void updateBlockEntityTicker(
             net.minecraft.world.level.block.entity.BlockEntity blockEntity) {
     }
+
+    public net.minecraft.world.level.Level getLevel() {
+        return this.level;
+    }
 }

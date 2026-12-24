@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::maps::{MapData, MapFrame, Sample, mode_color};
+use std::fmt::Write as _;
 
 /// `MapColor.FIRE`: цвет лавы на карте.
 const LAVA_COLOR: u8 = 4;
@@ -26,6 +27,8 @@ pub(super) struct MapStore {
     last_id_dirty: bool,
     /// Номера карт в инвентаре каждого игрока (с прошлого тика).
     carried: FastMap<Uuid, Vec<i32>>,
+    /// Кому пора показать карту с рисовальщиками плагина (забирает JVM раз в тик).
+    renders: Vec<(Uuid, i32)>,
     /// Игровое время последнего звука стола картографа.
     last_sound: i64,
 }
@@ -33,6 +36,12 @@ pub(super) struct MapStore {
 impl MapStore {
     fn carries(&self, player: Uuid, id: i32) -> bool {
         self.carried.get(&player).is_some_and(|v| v.contains(&id))
+    }
+
+    fn render(&mut self, player: Uuid, id: i32) {
+        if !self.renders.contains(&(player, id)) {
+            self.renders.push((player, id));
+        }
     }
 }
 
@@ -113,6 +122,97 @@ impl PlayPlan {
         true
     }
 
+    /// Очередь карт с рисовальщиками: строки `uuid номер`.
+    pub(crate) fn take_map_renders(&self) -> String {
+        let renders = std::mem::take(&mut self.maps.lock().unwrap().renders);
+        let mut out = String::with_capacity(renders.len() * 42);
+        for (uuid, id) in renders {
+            let _ = writeln!(out, "{uuid} {id}");
+        }
+        out
+    }
+
+    /// Цвета карты (hex) для `CraftMapRenderer`.
+    pub(crate) fn map_colors(&self, id: i32) -> String {
+        let mut store = self.maps.lock().unwrap();
+        self.with_map(&mut store, id, |m| crate::payload::to_hex(&m.colors))
+            .unwrap_or_default()
+    }
+
+    /// Значки карты: строки `тип x y поворот [подпись JSON]`.
+    pub(crate) fn map_cursors(&self, id: i32) -> String {
+        let mut store = self.maps.lock().unwrap();
+        self.with_map(&mut store, id, |m| {
+            let mut out = String::new();
+            for (_, d) in &m.decorations {
+                let name = d.name.as_deref().unwrap_or("");
+                let _ = writeln!(out, "{} {} {} {} {name}", d.kind.id(), d.x, d.z, d.rot & 15);
+            }
+            out
+        })
+        .unwrap_or_default()
+    }
+
+    /// Кадр от рисовальщиков плагина: `номер x y ширина высота цвета значки`,
+    /// цвета — hex или `-`, значки — JSON `[[тип,x,y,поворот,подпись|null]…]` или `-`.
+    pub(super) fn send_map_data(&self, uuid: Uuid, line: &str) -> Option<()> {
+        let mut f = line.splitn(7, ' ');
+        let id: i32 = f.next()?.parse().ok()?;
+        let mut area = [0u8; 4];
+        for v in &mut area {
+            *v = f.next()?.parse().ok()?;
+        }
+        let colors = f.next()?;
+        let cursors = f.next()?;
+        let patch = if colors == "-" {
+            None
+        } else {
+            let colors = crate::payload::from_hex(colors)?;
+            if colors.len() != area[2] as usize * area[3] as usize {
+                return None;
+            }
+            Some(crate::maps::Patch {
+                x: area[0],
+                z: area[1],
+                width: area[2],
+                height: area[3],
+                colors,
+            })
+        };
+        let decorations = if cursors == "-" {
+            None
+        } else {
+            let list: Vec<(i32, i8, i8, i8, Option<String>)> =
+                serde_json::from_str(cursors).ok()?;
+            Some(
+                list.into_iter()
+                    .map(|(kind, x, z, rot, name)| crate::maps::Decoration {
+                        kind: crate::maps::DecoKind::Target(kind),
+                        x,
+                        z,
+                        rot,
+                        name,
+                    })
+                    .collect(),
+            )
+        };
+        let (scale, locked) = {
+            let mut store = self.maps.lock().unwrap();
+            self.with_map(&mut store, id, |m| (m.scale, m.locked))?
+        };
+        let update = crate::maps::Update {
+            scale,
+            locked,
+            decorations,
+            patch,
+        };
+        self.send_to(
+            uuid,
+            crate::maps::encode(self.ids.map_item_data, id, &update),
+        );
+        Some(())
+    }
+
     /// `ServerLevel.getFreeMapId`: следующий номер после `last_id.dat`.
     fn free_map_id(&self, store: &mut MapStore) -> i32 {
         let last = *store.last_id.get_or_insert_with(|| {
@@ -147,6 +247,8 @@ impl PlayPlan {
             id,
             MapData::fresh(x as f64, z as f64, scale, tracking, unlimited, dim),
         );
+        drop(store);
+        self.notify_event(Event::MapInitialize, Uuid::nil(), || id.to_string());
         id
     }
 
@@ -474,7 +576,9 @@ impl PlayPlan {
                     self.check_map_banners(map, &corners);
                 }
             }
-            if let Some(u) = map.next_update(uuid) {
+            if map.rendered {
+                store.render(uuid, id);
+            } else if let Some(u) = map.next_update(uuid) {
                 packets.push(crate::maps::encode(self.ids.map_item_data, id, &u));
             }
         }
@@ -507,6 +611,7 @@ impl PlayPlan {
             if self.with_map(&mut store, id, |_| ()).is_none() {
                 return;
             }
+            let mut rendered = Vec::new();
             let map = store.maps.get_mut(&id).expect("загружена выше");
             for (uuid, name, dim) in online.iter().filter(|p| p.2 == me_dim) {
                 map.holder(*uuid);
@@ -525,9 +630,14 @@ impl PlayPlan {
                     map.holders.retain(|x| x.player != h);
                 }
                 map.tick_frame(frame, (*dim == Dimension::Nether).then_some(now));
-                if let Some(u) = map.next_update(*uuid) {
+                if map.rendered {
+                    rendered.push(*uuid);
+                } else if let Some(u) = map.next_update(*uuid) {
                     packets.push((*uuid, crate::maps::encode(self.ids.map_item_data, id, &u)));
                 }
+            }
+            for uuid in rendered {
+                store.render(uuid, id);
             }
         }
         for (to, p) in packets {

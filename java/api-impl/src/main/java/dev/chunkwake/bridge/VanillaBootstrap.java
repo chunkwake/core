@@ -6,15 +6,20 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Ванильный {@code Bootstrap.bootStrap()} в JVM плагинов.
+ * Подготовка ванильных классов в JVM плагинов.
  *
  * <p>Классы {@code net.minecraft.*} лежат в classpath ({@code game-classes.jar}),
- * но без бутстрапа реестры пусты: {@code BuiltInRegistries}, {@code Items},
- * {@code Commands} падают с «Not bootstrapped». Плагины, которые зовут NMS
- * (commonnetworking, voicechat и т. п.), ждут уже поднятые реестры — как на
- * Paper, где бутстрап делает сам сервер до загрузки плагинов.
+ * но без {@code Bootstrap.bootStrap()} падают с «Not bootstrapped». Плагины,
+ * которые зовут NMS (commonnetworking, voicechat и т. п.), ждут готовые
+ * классы — как на Paper, где бутстрап делает сам сервер до загрузки плагинов.
  *
- * <p>Бутстрап занимает несколько секунд, поэтому идёт в своём потоке сразу
+ * <p>Реестры, блоки и предметы у моста свои ({@code BuiltInRegistries} из
+ * {@code chunkwake-api.jar}): их данные приходят из Rust. Ванильный бутстрап
+ * поверх них не проходит — он заполняет ванильные реестры, — поэтому с ними
+ * выставляется только признак готовности. Целиком он идёт, когда реестры
+ * тоже ванильные.
+ *
+ * <p>Полный бутстрап занимает несколько секунд, поэтому идёт в своём потоке сразу
  * после старта JVM, параллельно с загрузкой мира в Rust; загрузка плагинов
  * ждёт его ({@link #await()}). Ванильный бутстрап подменяет
  * {@code System.out}/{@code err} на log4j — потоки возвращаются обратно.
@@ -48,7 +53,14 @@ final class VanillaBootstrap {
         long started = System.nanoTime();
         try {
             Class.forName("net.minecraft.SharedConstants", true, loader).getMethod("tryDetectVersion").invoke(null);
-            Class.forName("net.minecraft.server.Bootstrap", true, loader).getMethod("bootStrap").invoke(null);
+            Class<?> bootstrap = Class.forName("net.minecraft.server.Bootstrap", true, loader);
+            if (ownRegistries(loader)) {
+                java.lang.reflect.Field ready = bootstrap.getDeclaredField("isBootstrapped");
+                ready.setAccessible(true);
+                ready.setBoolean(null, true);
+                return true;
+            }
+            bootstrap.getMethod("bootStrap").invoke(null);
             LOG.info("vanilla registries bootstrapped in " + (System.nanoTime() - started) / 1_000_000 + " ms");
             return true;
         } catch (Throwable t) {
@@ -58,6 +70,17 @@ final class VanillaBootstrap {
         } finally {
             System.setOut(out);
             System.setErr(err);
+        }
+    }
+
+    /** Реестры моста: в отличие от ванильных, их нечем и незачем наполнять. */
+    private static boolean ownRegistries(ClassLoader loader) throws ClassNotFoundException {
+        Class<?> registries = Class.forName("net.minecraft.core.registries.BuiltInRegistries", false, loader);
+        try {
+            registries.getMethod("bootStrap");
+            return false;
+        } catch (NoSuchMethodException ours) {
+            return true;
         }
     }
 

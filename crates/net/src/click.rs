@@ -218,11 +218,13 @@ fn split(slot: &mut Slot, n: i32) -> Slot {
 }
 
 impl Menu<'_> {
-    fn max(&self, item: i32) -> i32 {
-        (self.rules.max_stack)(item).max(1)
+    fn max(&self, stack: &Stack) -> i32 {
+        let base = (self.rules.max_stack)(stack.item);
+        chunkwake_protocol::components::max_stack(stack.extra, base).max(1)
     }
 
-    fn slot_max(&self, slot: usize, item: i32) -> i32 {
+    fn slot_max(&self, slot: usize, stack: &Stack) -> i32 {
+        let item = stack.item;
         let bucket_fuel =
             self.kind == Kind::Furnace && slot == 1 && Some(item) == self.rules.bucket;
         let enchant_item = self.kind == Kind::Enchanting && slot == 0;
@@ -237,7 +239,7 @@ impl Menu<'_> {
         {
             1
         } else {
-            self.max(item)
+            self.max(stack)
         }
     }
 
@@ -338,7 +340,7 @@ impl Menu<'_> {
             CLONE if self.rules.creative && self.carried.is_none() => {
                 if let Some(s) = index.and_then(|i| self.slots[i]) {
                     *self.carried = Some(Stack {
-                        count: self.max(s.item),
+                        count: self.max(&s),
                         ..s
                     });
                 }
@@ -383,7 +385,7 @@ impl Menu<'_> {
             let Some(result) = self.slots[i] else { return };
             match *self.carried {
                 None => *self.carried = self.take_output(),
-                Some(c) if same(&c, &result) && c.count + result.count <= self.max(c.item) => {
+                Some(c) if same(&c, &result) && c.count + result.count <= self.max(&c) => {
                     *self.carried = Some(Stack {
                         count: c.count + result.count,
                         ..c
@@ -402,14 +404,14 @@ impl Menu<'_> {
             }
             (None, Some(c)) => {
                 if self.may_place(i, &c) {
-                    let n = if left { c.count } else { 1 }.min(self.slot_max(i, c.item));
+                    let n = if left { c.count } else { 1 }.min(self.slot_max(i, &c));
                     self.slots[i] = split(self.carried, n);
                 }
             }
             (Some(s), Some(c)) => {
                 if same(&s, &c) {
                     if self.may_place(i, &c) {
-                        let room = self.slot_max(i, c.item) - s.count;
+                        let room = self.slot_max(i, &c) - s.count;
                         let n = if left { c.count } else { 1 }.min(room.max(0));
                         if let (Some(dst), Some(_)) =
                             (self.slots[i].as_mut(), split(self.carried, n))
@@ -417,7 +419,7 @@ impl Menu<'_> {
                             dst.count += n;
                         }
                     }
-                } else if self.may_place(i, &c) && c.count <= self.slot_max(i, c.item) {
+                } else if self.may_place(i, &c) && c.count <= self.slot_max(i, &c) {
                     self.slots[i] = Some(c);
                     *self.carried = Some(s);
                 }
@@ -433,12 +435,12 @@ impl Menu<'_> {
             range.collect()
         };
         let mut moved = false;
-        if self.max(stack.item) > 1 {
+        if self.max(stack) > 1 {
             for &j in &order {
                 if stack.count == 0 {
                     break;
                 }
-                let max = self.slot_max(j, stack.item);
+                let max = self.slot_max(j, stack);
                 if let Some(dst) = self.slots[j].as_mut()
                     && same(dst, stack)
                     && dst.count < max
@@ -453,7 +455,7 @@ impl Menu<'_> {
         if stack.count > 0 {
             for &j in &order {
                 if self.slots[j].is_none() && self.may_place(j, stack) {
-                    let n = stack.count.min(self.slot_max(j, stack.item));
+                    let n = stack.count.min(self.slot_max(j, stack));
                     self.slots[j] = Some(Stack { count: n, ..*stack });
                     stack.count -= n;
                     moved = true;
@@ -502,9 +504,9 @@ impl Menu<'_> {
                             let capacity: i32 = (inv..end)
                                 .map(|j| match self.slots[j] {
                                     Some(dst) if same(&dst, &r) => {
-                                        (self.slot_max(j, r.item) - dst.count).max(0)
+                                        (self.slot_max(j, &r) - dst.count).max(0)
                                     }
-                                    None => self.slot_max(j, r.item),
+                                    None => self.slot_max(j, &r),
                                     _ => 0,
                                 })
                                 .sum();
@@ -753,7 +755,7 @@ impl Menu<'_> {
                 if !self.may_place(i, &h) {
                     return;
                 }
-                let max = self.slot_max(i, h.item);
+                let max = self.slot_max(i, &h);
                 if h.count <= max {
                     self.slots[i] = Some(h);
                     self.slots[target] = src;
@@ -769,7 +771,7 @@ impl Menu<'_> {
         if self.slots[i].is_some() {
             return;
         }
-        let max = self.max(c.item);
+        let max = self.max(&c);
         let order: Vec<usize> = if button == 0 {
             (0..self.slots.len()).collect()
         } else {
@@ -785,7 +787,7 @@ impl Menu<'_> {
                 }
                 if let Some(s) = self.slots[j]
                     && same(&s, &c)
-                    && !(pass == 0 && s.count >= self.max(s.item))
+                    && !(pass == 0 && s.count >= self.max(&s))
                 {
                     let n = (max - c.count).min(s.count);
                     split(&mut self.slots[j], n);
@@ -840,7 +842,7 @@ impl Menu<'_> {
                 let per = match k {
                     0 => c.count / drag.slots.len() as i32,
                     1 => 1,
-                    _ => self.max(c.item),
+                    _ => self.max(&c),
                 };
                 let mut left = c.count;
                 for &i in &drag.slots {
@@ -855,7 +857,7 @@ impl Menu<'_> {
                         continue;
                     }
                     let have = slot.map_or(0, |s| s.count);
-                    let max = self.slot_max(i, c.item);
+                    let max = self.slot_max(i, &c);
                     if have >= max {
                         continue;
                     }

@@ -100,6 +100,12 @@ public class LivingEntity extends Avatar {
         super(uuid);
     }
 
+    /** Представление живой сущности мира. */
+    public LivingEntity(EntityType<?> type, java.util.UUID uuid) {
+        super(type, null);
+        this.setUUID(uuid);
+    }
+
     public LivingEntity() {
         super();
     }

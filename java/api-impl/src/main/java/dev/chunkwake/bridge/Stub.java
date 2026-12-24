@@ -2,6 +2,7 @@ package dev.chunkwake.bridge;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Array;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
@@ -62,8 +63,26 @@ final class Stub {
 
     private Stub() {}
 
+    /** Impl с цепочкой делегатов по видам ({@link Facet}); применяется к прокси сущностей. */
+    interface Chained {
+        Object[] chain();
+    }
+
+    /** Есть ли среди интерфейсов сущность: только ей положена цепочка делегатов. */
+    static boolean entity(Class<?>[] ifaces) {
+        for (Class<?> iface : ifaces) {
+            if (org.bukkit.entity.Entity.class.isAssignableFrom(iface)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Делегат прокси, созданного {@link #of}; иначе {@code null}. */
     static Object impl(Object proxy) {
+        if (proxy instanceof StubClasses.Wrapper w) {
+            return w.chunkwake$impl();
+        }
         return proxy != null && Proxy.isProxyClass(proxy.getClass())
                 && Proxy.getInvocationHandler(proxy) instanceof Handler h ? h.impl : null;
     }
@@ -79,8 +98,56 @@ final class Stub {
         return iface.cast(ofAll(new Class<?>[] {iface}, impl));
     }
 
-    /** Прокси сразу нескольких интерфейсов (например {@code BlockData} + {@code Directional}). */
+    /**
+     * Обёртка сразу нескольких интерфейсов (например {@code BlockData} +
+     * {@code Directional}): сгенерированный класс {@link StubClasses}, а если
+     * его не собрать (делегат-лямбда, трассировка) — динамический прокси.
+     */
     static Object ofAll(Class<?>[] ifaces, Object impl) {
+        Object fast = TRACE ? null : StubClasses.wrap(ifaces, impl, null);
+        return fast != null ? fast : proxy(ifaces, impl);
+    }
+
+    /**
+     * Обёртка для настоящего класса (`CraftPlayer`, `WorldApi`), который
+     * держит её полем и отдаёт ей вызовы. Default-методы зовутся от имени
+     * {@code self}, чтобы плагин не увидел внутреннюю обёртку вместо игрока.
+     */
+    static <T> T within(Class<T> iface, Object impl, Object self) {
+        Class<?>[] ifaces = {iface};
+        Object fast = StubClasses.wrap(ifaces, impl, self);
+        if (fast != null) {
+            return iface.cast(fast);
+        }
+        return iface.cast(Proxy.newProxyInstance(iface.getClassLoader(), ifaces, new Handler(impl,
+                (proxy, m, args) -> switch (m.getName()) {
+                    case "hashCode" -> impl.hashCode();
+                    case "toString" -> impl.toString();
+                    case "equals" -> args.length == 1 && args[0] == proxy;
+                    default -> missing(impl, self, m, args == null ? new Object[0] : args);
+                })));
+    }
+
+    /**
+     * Равенство обёрток решает {@code equals} делегата: у блока, чанка и
+     * сущности каждый вызов API даёт новую обёртку, а плагины держат их
+     * ключами {@code HashMap} и сравнивают между событиями.
+     */
+    static boolean same(Object wrapper, Object other) {
+        if (wrapper == other) {
+            return true;
+        }
+        Object a = impl(wrapper);
+        if (a == null || other == null) {
+            return false;
+        }
+        Object b = impl(other);
+        return a == b || a.equals(b != null ? b : other);
+    }
+
+    private static Object proxy(Class<?>[] types, Object impl) {
+        // Прокси умеет только интерфейсы: без базового класса CraftBukkit.
+        Class<?>[] ifaces = Arrays.stream(types).filter(Class::isInterface).toArray(Class<?>[]::new);
         Class<?> iface = ifaces[ifaces.length - 1];
         InvocationHandler h = (proxy, m, args) -> {
             // `equals`/`hashCode`/`toString` обслуживаем до поиска метода в impl:
@@ -90,11 +157,7 @@ final class Stub {
             switch (m.getName()) {
                 case "equals":
                     if (m.getParameterCount() == 1) {
-                        if (proxy == args[0]) {
-                            return true;
-                        }
-                        Object other = impl(args[0]);
-                        return other != null && impl == other;
+                        return same(proxy, args[0]);
                     }
                     break;
                 case "hashCode":
@@ -110,7 +173,23 @@ final class Stub {
                 default:
                     break;
             }
-            Optional<Method> target = CACHE.get(impl.getClass()).computeIfAbsent(m, k -> find(impl.getClass(), k));
+            if (impl instanceof Chained chained && proxy instanceof org.bukkit.entity.Entity) {
+                for (Object link : chained.chain()) {
+                    Optional<Method> found =
+                            CACHE.get(link.getClass()).computeIfAbsent(m, k -> find(link.getClass(), k));
+                    // Тип результата сверяем: одно имя у видов значит разное (`getColor`).
+                    if (found.isPresent() && returns(found.get(), m)) {
+                        try {
+                            return found.get().invoke(link, args);
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    }
+                }
+            }
+            Optional<Method> target = impl instanceof Chained && proxy instanceof org.bukkit.entity.Entity
+                    ? Optional.empty()
+                    : CACHE.get(impl.getClass()).computeIfAbsent(m, k -> find(impl.getClass(), k));
             if (target.isPresent()) {
             if (TRACE && (m.getName().contains("Level") || m.getName().contains("WorldPath"))) {
                 Bridge.log(3, "api-trace: " + iface.getSimpleName() + "." + m.getName());
@@ -137,50 +216,48 @@ final class Stub {
     }
 
     /**
-     * Вызов метода интерфейса из сгенерированного Java-класса (не прокси):
-     * сначала метод делегата, затем default-метод интерфейса через
-     * `MethodHandles.privateLookupIn`, иначе мягкий дефолт. Нужен для
-     * {@code WorldApi}, который наследует CraftWorld (прокси не может).
+     * Медленный путь обёртки: метод делегата с другим типом возврата, затем
+     * default-метод интерфейса от имени {@code self}, иначе мягкое значение.
      */
-    static Object call(Object impl, Object self, Class<?> iface, String name,
-            Class<?>[] types, Object[] args) {
+    static Object missing(Object impl, Object self, Method m, Object[] args) throws Throwable {
+        Optional<Method> target = impl instanceof Chained && self instanceof org.bukkit.entity.Entity
+                ? Optional.empty() : CACHE.get(impl.getClass()).computeIfAbsent(m, k -> find(impl.getClass(), k));
+        if (target.isPresent()) {
+            try {
+                return target.get().invoke(impl, args);
+            } catch (InvocationTargetException e) {
+                throw e.getCause();
+            }
+        }
+        if (m.isDefault()) {
+            return DEFAULTS.computeIfAbsent(m, Stub::defaultHandle).invokeExact(self, args);
+        }
+        Class<?> iface = m.getDeclaringClass();
+        if (STRICT) {
+            throw new UnsupportedOperationException("chunkwake: " + iface.getSimpleName() + "."
+                    + m.getName() + Arrays.toString(m.getParameterTypes()) + " is not implemented yet");
+        }
+        return Soft.value(iface, m);
+    }
+
+    /** Default-метод интерфейса как {@code (Object self, Object[] args) -> Object}. */
+    private static MethodHandle defaultHandle(Method m) {
         try {
-            Method m = iface.getMethod(name, types);
-            Optional<Method> target = CACHE.get(impl.getClass()).computeIfAbsent(m, k -> find(impl.getClass(), k));
-            if (target.isPresent()) {
-                try {
-                    return target.get().invoke(impl, args);
-                } catch (InvocationTargetException e) {
-                    throw e.getCause();
-                }
-            }
-            if (m.isDefault()) {
-                MethodHandle handle = DEFAULTS.computeIfAbsent(m, k -> {
-                    try {
-                        MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(iface, MethodHandles.lookup());
-                        return lookup.unreflectSpecial(k, iface);
-                    } catch (IllegalAccessException e) {
-                        throw new IllegalStateException(e);
-                    }
-                });
-                return handle.bindTo(self).invokeWithArguments(args);
-            }
-            if (STRICT) {
-                throw new UnsupportedOperationException("chunkwake: " + iface.getSimpleName() + "."
-                        + name + Arrays.toString(types) + " is not implemented yet");
-            }
-            return Soft.value(iface, m);
-        } catch (RuntimeException | Error e) {
-            throw e;
-        } catch (Throwable t) {
-            throw new RuntimeException(t);
+            Class<?> iface = m.getDeclaringClass();
+            MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(iface, MethodHandles.lookup());
+            return lookup.unreflectSpecial(m, iface).asFixedArity()
+                    .asSpreader(Object[].class, m.getParameterCount())
+                    .asType(MethodType.methodType(Object.class, Object.class, Object[].class));
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
         }
     }
 
-    /** Кэш default-методов интерфейсов для {@link #call}. */
+    /** Кэш default-методов интерфейсов для {@link #missing}. */
     private static final Map<Method, MethodHandle> DEFAULTS = new ConcurrentHashMap<>();
 
-    private static Optional<Method> find(Class<?> impl, Method m) {
+    /** Публичный метод делегата с тем же именем и типами параметров. */
+    static Optional<Method> find(Class<?> impl, Method m) {
         try {
             Method found = impl.getMethod(m.getName(), m.getParameterTypes());
             found.setAccessible(true);
@@ -188,6 +265,13 @@ final class Stub {
         } catch (NoSuchMethodException e) {
             return Optional.empty();
         }
+    }
+
+    /** Подходит ли результат метода без преобразований. */
+    static boolean returns(Method have, Method want) {
+        Class<?> from = have.getReturnType();
+        Class<?> to = want.getReturnType();
+        return to == void.class || to.isAssignableFrom(from) || from == Object.class;
     }
 
     /** Значения-заглушки для нереализованных методов. */

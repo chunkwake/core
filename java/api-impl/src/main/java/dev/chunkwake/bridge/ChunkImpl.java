@@ -13,7 +13,34 @@ final class ChunkImpl {
     private final WorldImpl world;
     private final int x;
     private final int z;
-    private final java.util.Set<Plugin> tickets = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Билеты плагинов и явный forceload живут дольше зеркала чанка. */
+    private record Key(java.util.UUID world, int x, int z) {}
+    private static final java.util.Map<Key, java.util.Set<Plugin>> TICKETS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Set<Key> EXPLICIT = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private Key key() {
+        return new Key(this.world.getUID(), this.x, this.z);
+    }
+
+    /** `CraftChunk.equals`: тот же мир и координаты. */
+    @Override
+    public boolean equals(Object o) {
+        return o instanceof ChunkImpl c && c.x == x && c.z == z && c.world == world;
+    }
+
+    @Override
+    public int hashCode() { return (31 * world.hashCode() + x) * 31 + z; }
+
+    static void forTickets(WorldImpl world,
+            java.util.function.BiConsumer<Chunk, java.util.Set<Plugin>> each) {
+        var uid = world.getUID();
+        TICKETS.forEach((key, plugins) -> {
+            if (key.world().equals(uid) && !plugins.isEmpty()) {
+                each.accept(api(world, key.x(), key.z()), plugins);
+            }
+        });
+    }
     /** PDC чанков: ключ — UUID мира + координаты, файл в каталоге измерения. */
     private static final java.util.concurrent.ConcurrentHashMap<String, PdcImpl> PDCS =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -63,8 +90,6 @@ final class ChunkImpl {
             // как Bukkit: ошибка записи не ломает вызов плагина
         }
     }
-    private boolean forceLoaded;
-
     ChunkImpl(WorldImpl world, int x, int z) {
         this.world = world;
         this.x = x;
@@ -130,6 +155,11 @@ final class ChunkImpl {
         return "1".equals(this.world.request("chunkloaded " + this.x + " " + this.z).trim());
     }
 
+    public Chunk.LoadLevel getLoadLevel() {
+        String level = this.world.request("wq level " + this.x + " " + this.z).trim();
+        return level.isEmpty() ? Chunk.LoadLevel.UNLOADED : Chunk.LoadLevel.valueOf(level);
+    }
+
     public boolean load(boolean generate) {
         return "1".equals(this.world.request("loadchunk " + this.x + " " + this.z
                 + (generate ? " 1" : " 0")).trim());
@@ -157,7 +187,14 @@ final class ChunkImpl {
         seed ^= 987234911L;
         return new java.util.Random(seed).nextInt(10) == 0;
     }
-    public boolean isForceLoaded() { return this.forceLoaded || !this.tickets.isEmpty(); }
+    /** Команда {@code /forceload} или плагин; одни билеты не считаются. */
+    public boolean isForceLoaded() {
+        if (EXPLICIT.contains(key())) {
+            return true;
+        }
+        return getPluginChunkTickets().isEmpty()
+                && ("\n" + this.world.request("wq forced") + "\n").contains("\n" + this.x + " " + this.z + "\n");
+    }
 
     private void forceload(boolean add) {
         this.world.request("forceload " + (this.x << 4) + " " + (this.z << 4)
@@ -165,30 +202,38 @@ final class ChunkImpl {
     }
 
     public void setForceLoaded(boolean force) {
-        if (this.forceLoaded != force) {
-            this.forceLoaded = force;
-            this.forceload(force);
+        if (force) {
+            EXPLICIT.add(key());
+            this.forceload(true);
+        } else {
+            EXPLICIT.remove(key());
+            if (getPluginChunkTickets().isEmpty()) {
+                this.forceload(false);
+            }
         }
     }
 
     public boolean addPluginChunkTicket(Plugin plugin) {
-        boolean added = this.tickets.add(plugin);
-        if (added && this.tickets.size() == 1) {
+        var tickets = TICKETS.computeIfAbsent(key(), k -> java.util.concurrent.ConcurrentHashMap.newKeySet());
+        boolean added = tickets.add(plugin);
+        if (added && tickets.size() == 1) {
             this.forceload(true);
         }
         return added;
     }
 
     public boolean removePluginChunkTicket(Plugin plugin) {
-        boolean removed = this.tickets.remove(plugin);
-        if (removed && this.tickets.isEmpty() && !this.forceLoaded) {
+        var tickets = TICKETS.get(key());
+        boolean removed = tickets != null && tickets.remove(plugin);
+        if (removed && tickets.isEmpty() && !EXPLICIT.contains(key())) {
             this.forceload(false);
         }
         return removed;
     }
 
     public java.util.Collection<Plugin> getPluginChunkTickets() {
-        return java.util.Set.copyOf(this.tickets);
+        var tickets = TICKETS.get(key());
+        return tickets == null ? java.util.Set.of() : java.util.Set.copyOf(tickets);
     }
     public org.bukkit.persistence.PersistentDataContainer getPersistentDataContainer() {
         load(world);
@@ -198,6 +243,41 @@ final class ChunkImpl {
     }
 
     public long getInhabitedTime() { return 0L; }
+
+    /** Есть ли в чанке блок с таким состоянием (по снимку, без запроса на клетку). */
+    public boolean contains(org.bukkit.block.data.BlockData data) {
+        if (data == null) {
+            throw new IllegalArgumentException("block cannot be null");
+        }
+        ChunkSnapshot snapshot = getChunkSnapshot(false, false, false, false);
+        for (int y = this.world.getMinHeight(); y < this.world.getMaxHeight(); y++) {
+            for (int bx = 0; bx < 16; bx++) {
+                for (int bz = 0; bz < 16; bz++) {
+                    if (snapshot.getBlockData(bx, y, bz).equals(data)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    public boolean contains(org.bukkit.block.Biome biome) {
+        if (biome == null) {
+            throw new IllegalArgumentException("biome cannot be null");
+        }
+        ChunkSnapshot snapshot = getChunkSnapshot(false, true, false, false);
+        for (int y = this.world.getMinHeight(); y < this.world.getMaxHeight(); y += 4) {
+            for (int bx = 0; bx < 16; bx += 4) {
+                for (int bz = 0; bz < 16; bz += 4) {
+                    if (snapshot.getBiome(bx, y, bz).equals(biome)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
     public ChunkSnapshot getChunkSnapshot(boolean includeMaxBlockY, boolean includeBiome,
             boolean includeBiomeTempRain, boolean includeLightData) {
         int flags = (includeMaxBlockY ? 0b1 : 0)
@@ -218,6 +298,6 @@ final class ChunkImpl {
     }
 
     static Chunk api(WorldImpl world, int x, int z) {
-        return Stub.of(Chunk.class, new ChunkImpl(world, x, z));
+        return Stub.of(org.bukkit.craftbukkit.CraftChunk.class, new ChunkImpl(world, x, z));
     }
 }

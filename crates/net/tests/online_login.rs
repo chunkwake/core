@@ -81,6 +81,7 @@ async fn start(
         session_server,
         configuration: None,
         admit: None,
+        ping: None,
     });
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(server.serve(listener, move |p, _conn| {

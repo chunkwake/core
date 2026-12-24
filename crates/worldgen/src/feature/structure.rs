@@ -470,7 +470,7 @@ struct Pool {
 
 #[derive(Clone)]
 struct Kind {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     name: String,
     start_pool: String,
     size: i32,
@@ -632,6 +632,7 @@ pub(crate) struct Structures {
     /// Тег `minecraft:village` → id структур из `tags/worldgen/structure`.
     tags: HashMap<String, HashSet<String>>,
     /// Наборы измерения, которые не разобрались.
+    #[allow(dead_code)]
     failures: Vec<(String, String)>,
 }
 
@@ -743,6 +744,7 @@ impl Structures {
     }
 
     /// Наборы, которые не разобрались: имя и причина.
+    #[allow(dead_code)]
     pub(crate) fn failures(&self) -> &[(String, String)] {
         &self.failures
     }

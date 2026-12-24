@@ -35,7 +35,7 @@ pub enum Kind {
     AllPlayers,
     /// `@e` — все сущности.
     AllEntities,
-    /// Имя игрока.
+    /// Имя игрока или UUID любой сущности.
     Named,
 }
 
@@ -69,8 +69,25 @@ pub struct Selector {
     pub kind_filter: Option<String>,
     pub gamemode: Option<u8>,
     pub name_filter: Option<String>,
+    /// `EntitySelectorParser.parseNameOrUUID`: токен оказался UUID.
+    pub uuid: Option<uuid::Uuid>,
     pub tags: Vec<(String, bool)>,
     pub scores: Vec<(String, Option<(i32, i32)>)>,
+}
+
+/// `UUID.fromString`: пять групп, ведущие нули необязательны.
+fn lax_uuid(token: &str) -> Option<uuid::Uuid> {
+    let mut value = 0u128;
+    let mut groups = 0;
+    for (group, bits) in token.split('-').zip([32, 16, 16, 16, 48, 0]) {
+        if bits == 0 || group.is_empty() || group.starts_with('+') {
+            return None;
+        }
+        let part = u64::from_str_radix(group, 16).ok()? & ((1u64 << bits) - 1);
+        value = value << bits | u128::from(part);
+        groups += 1;
+    }
+    (groups == 5).then(|| uuid::Uuid::from_u128(value))
 }
 
 impl Selector {
@@ -96,6 +113,7 @@ impl Selector {
             }
             _ => Kind::Named,
         };
+        let uuid = (kind == Kind::Named).then(|| lax_uuid(token)).flatten();
         let single = matches!(kind, Kind::Nearest | Kind::Random | Kind::Named);
         let mut selector = Self {
             kind,
@@ -105,7 +123,8 @@ impl Selector {
                 String::new()
             },
             single,
-            entities: kind == Kind::AllEntities,
+            entities: kind == Kind::AllEntities || uuid.is_some(),
+            uuid,
             sort: if matches!(kind, Kind::Nearest | Kind::Named) {
                 Sort::Nearest
             } else {
@@ -295,6 +314,9 @@ impl Selector {
 
         // Снимок перебирается без клонирования: клонируются только совпавшие.
         let candidates: Box<dyn Iterator<Item = &Target> + '_> = match self.kind {
+            Kind::Named if self.uuid.is_some() => {
+                Box::new(targets.iter().filter(|t| Some(t.uuid) == self.uuid))
+            }
             Kind::Named => Box::new(
                 targets
                     .iter()
@@ -377,7 +399,8 @@ impl Selector {
         Ok(out)
     }
 
-    /// Подходит ли цель под условия селектора.    #[allow(clippy::too_many_arguments)]
+    /// Подходит ли цель под условия селектора.
+    #[allow(clippy::too_many_arguments)]
     fn matches(
         &self,
         target: &Target,

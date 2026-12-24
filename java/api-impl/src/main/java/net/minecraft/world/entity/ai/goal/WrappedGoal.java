@@ -26,4 +26,15 @@ public class WrappedGoal implements Comparable<WrappedGoal> {
     public int compareTo(WrappedGoal other) {
         return Integer.compare(this.priority, other.priority);
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof WrappedGoal that
+                && java.util.Objects.equals(this.goal, that.goal);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.goal);
+    }
 }

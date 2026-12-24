@@ -32,6 +32,7 @@ async fn start_with_status(
         session_server: String::new(),
         configuration: None,
         admit: None,
+        ping: None,
     });
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(server.serve(listener, move |p, _conn| {
@@ -58,6 +59,7 @@ async fn shutdown_stops_accepting_new_connections() {
         session_server: String::new(),
         configuration: None,
         admit: None,
+        ping: None,
     });
     let (tx, rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(server.serve_until(listener, rx, |_, _| {}));
@@ -160,6 +162,7 @@ async fn banned_name_is_rejected_at_login() {
         enable_status: true,
         session_server: String::new(),
         configuration: None,
+        ping: None,
         admit: Some(chunkwake_net::Admit(std::sync::Arc::new(
             |name, _uuid, _addr, _properties, _full| {
                 (name == "Steve")

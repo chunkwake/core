@@ -111,6 +111,8 @@ pub struct Cart {
     pub yaw: f32,
     pub flipped: bool,
     pub on_ground: bool,
+    /// `Entity.isNoGravity`.
+    pub no_gravity: bool,
     /// `isVehicle`: с пассажиром трение меньше и скорость по рельсам ×0.75.
     pub ridden: bool,
     /// `minecart_improvements`: `NewMinecartBehavior` вместо старого.
@@ -121,6 +123,13 @@ pub struct Cart {
     pub drag: Drag,
     /// Тяга печной вагонетки (`MinecartFurnace.push`), по горизонтали.
     pub push: [f64; 2],
+    /// `AbstractMinecart.maxSpeed` плагина (блоков за тик); `None` — ванильная.
+    pub max_speed: Option<f64>,
+    /// `slowWhenEmpty`: пустая тормозит сильнее.
+    pub slow_when_empty: bool,
+    /// Множители скорости вне рельсов: на земле и в воздухе.
+    pub derailed: [f64; 3],
+    pub flying: [f64; 3],
     /// За этот тик упёрлась в стену.
     collided: bool,
 }
@@ -206,11 +215,16 @@ impl Cart {
             yaw,
             flipped: false,
             on_ground: false,
+            no_gravity: false,
             ridden: false,
             improved: false,
             max_speed_limit: 8.0,
             drag: Drag::Plain,
             push: [0.0; 2],
+            max_speed: None,
+            slow_when_empty: true,
+            derailed: [0.5; 3],
+            flying: [0.95; 3],
             collided: false,
         }
     }
@@ -222,6 +236,9 @@ impl Cart {
     /// `OldMinecartBehavior.getMaxSpeed`: 8 блоков/с, в воде 4.
     fn max_speed(&self, t: &impl Track) -> f64 {
         let water = self.in_water(t);
+        if let Some(max) = self.max_speed {
+            return if water { max / 2.0 } else { max };
+        }
         if self.improved {
             let base = self.max_speed_limit.max(0.0) / 20.0;
             return base * if water { 0.5 } else { 1.0 };
@@ -240,7 +257,11 @@ impl Cart {
         // `NewMinecartBehavior.getSlowdownFactor`: 0.997 с пассажиром,
         // 0.975 пустая, вместо старых 0.96.
         if self.improved {
-            let mut f = if self.ridden { 0.997 } else { 0.975 };
+            let mut f = if self.ridden || !self.slow_when_empty {
+                0.997
+            } else {
+                0.975
+            };
             if water {
                 f *= 0.95;
             }
@@ -268,7 +289,11 @@ impl Cart {
             Drag::Furnace => (vx * 0.98, vz * 0.98),
             Drag::Plain => (vx, vz),
         };
-        let f = if self.ridden { 0.997 } else { 0.96 };
+        let f = if self.ridden || !self.slow_when_empty {
+            0.997
+        } else {
+            0.96
+        };
         vx *= f;
         vz *= f;
         if water {
@@ -309,7 +334,9 @@ impl Cart {
     pub fn tick(&mut self, t: &impl Track, intent: [f64; 2]) -> Step {
         let old = self.pos;
         self.collided = false;
-        self.vel[1] -= GRAVITY;
+        if !self.no_gravity {
+            self.vel[1] -= GRAVITY;
+        }
         let pos = self.rail_pos(t);
         let mut step = Step::default();
         if let Some(rail) = t.rail(pos) {
@@ -351,12 +378,12 @@ impl Cart {
         self.vel[0] = self.vel[0].clamp(-max, max);
         self.vel[2] = self.vel[2].clamp(-max, max);
         if self.on_ground {
-            self.vel = self.vel.map(|v| v * 0.5);
+            self.vel = std::array::from_fn(|i| self.vel[i] * self.derailed[i]);
         }
         let v = self.vel;
         self.travel(t, v);
         if !self.on_ground {
-            self.vel = self.vel.map(|v| v * 0.95);
+            self.vel = std::array::from_fn(|i| self.vel[i] * self.flying[i]);
         }
     }
 
@@ -975,6 +1002,20 @@ mod tests {
         }
         // Пустая теряет 4 % за тик.
         assert!((last - 0.3 * 0.96f64.powi(20)).abs() < 0.01, "{last}");
+    }
+
+    #[test]
+    fn plugin_speed_limit_and_slowdown_replace_the_defaults() {
+        let w = line(40, Kind::Plain);
+        let mut c = Cart::new([2.5, 0.0625, 0.5], 0.0);
+        assert!((c.max_speed(&w) - 0.4).abs() < 1e-12);
+        c.max_speed = Some(1.5);
+        c.slow_when_empty = false;
+        c.vel = [1.0, 0.0, 0.0];
+        c.tick(&w, [0.0; 2]);
+        // Шаг не обрезан до 0.4, пустая тормозит как с пассажиром.
+        assert!(c.pos[0] > 3.4, "{c:?}");
+        assert!((c.vel[0] - 0.997).abs() < 1e-6, "{c:?}");
     }
 
     #[test]

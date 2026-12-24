@@ -1,20 +1,35 @@
 package net.minecraft.server.permissions;
 
-/** NMS {@code PermissionLevel}: уровни прав (Emotecraft). */
-public final class PermissionLevel {
-    public static final PermissionLevel ALL = new PermissionLevel(0);
-    public static final PermissionLevel MODERATORS = new PermissionLevel(1);
-    public static final PermissionLevel GAMEMASTERS = new PermissionLevel(2);
-    public static final PermissionLevel ADMINS = new PermissionLevel(3);
-    public static final PermissionLevel OWNERS = new PermissionLevel(4);
+/** NMS {@code PermissionLevel}: уровни прав оператора. */
+public enum PermissionLevel implements net.minecraft.util.StringRepresentable {
+    ALL("all", 0),
+    MODERATORS("moderators", 1),
+    GAMEMASTERS("gamemasters", 2),
+    ADMINS("admins", 3),
+    OWNERS("owners", 4);
 
-    private final int level;
+    private final String name;
+    private final int id;
 
-    private PermissionLevel(int level) {
-        this.level = level;
+    PermissionLevel(String name, int id) {
+        this.name = name;
+        this.id = id;
     }
 
-    public int level() {
-        return this.level;
+    public static PermissionLevel byId(int level) {
+        return values()[Math.clamp(level, 0, values().length - 1)];
+    }
+
+    public int id() {
+        return this.id;
+    }
+
+    public boolean isEqualOrHigherThan(PermissionLevel other) {
+        return this.id >= other.id;
+    }
+
+    @Override
+    public String getSerializedName() {
+        return this.name;
     }
 }

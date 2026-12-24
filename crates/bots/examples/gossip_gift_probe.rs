@@ -419,8 +419,7 @@ async fn main() {
     p.first_offer = None;
     let window = p.open_trade(farmer_id).await;
     p.select_trade(0).await;
-    p.click(window, 30).await;
-    p.click(window, 0).await;
+    // Оплату в слоты уже переложил `select_trade` (`MerchantMenu.tryMoveItems`).
     p.click(window, 2).await;
     p.click(window, 31).await;
     p.pump(300).await;

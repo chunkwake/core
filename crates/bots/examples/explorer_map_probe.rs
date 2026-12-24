@@ -446,8 +446,7 @@ async fn main() {
     p.cmd("item replace entity @s hotbar.1 with minecraft:compass 1")
         .await;
     p.select_trade(index).await;
-    p.click(window, 30).await;
-    p.click(window, 0).await;
+    // Оплату в слоты уже переложил `select_trade` (`MerchantMenu.tryMoveItems`).
     p.click(window, 31).await;
     p.click(window, 1).await;
     p.click(window, 2).await;

@@ -37,4 +37,15 @@ public final class TextColor {
         };
         return fromRgb(rgb);
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof TextColor that
+                && this.rgb == that.rgb;
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.rgb);
+    }
 }

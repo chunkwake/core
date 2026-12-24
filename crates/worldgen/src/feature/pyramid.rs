@@ -1156,6 +1156,7 @@ impl Draw<'_> {
 
     /// `EntityType.create(STRUCTURE)` + `setPersistenceRequired` + `snapTo`
     /// в точке блока куска (мировые координаты через [`Self::world`]).
+    #[allow(clippy::too_many_arguments)]
     fn spawn_entity(
         &mut self,
         id: &str,

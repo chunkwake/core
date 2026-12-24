@@ -184,10 +184,10 @@ fn main() {
                 let time = duration.parse().unwrap();
                 let filled = filled.parse().unwrap();
                 let env = furnace::Env {
-                    recipe: &|id| {
-                        (id == 1).then(|| furnace::Cook {
-                            result: 2,
-                            count: count.parse().unwrap(),
+                    hooks: None,
+                    recipe: &|s| {
+                        (s.item == 1).then(|| furnace::Cook {
+                            result: Stack::new(2, count.parse().unwrap()),
                             time,
                             recipe: 1,
                             experience: 0.0,
@@ -261,7 +261,7 @@ fn main() {
                 assert!(fire.place(raw, ticks.parse().unwrap()));
                 for tick in 1..=10000 {
                     fire.begin_tick();
-                    if let Action::Ready { .. } = fire.next_lit(|_| Some((2, 1))) {
+                    if let Action::Ready { .. } = fire.next_lit(|_| Some(Stack::new(2, 1))) {
                         println!("campfire/{ticks} {tick}");
                         break;
                     }

@@ -20,7 +20,7 @@ pub const MAX_PACKET_LEN: usize = 2_097_151;
 pub const MAX_UNCOMPRESSED_LEN: usize = 8_388_608;
 
 /// Порог сжатия: `None` — сжатие выключено.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameCodec {
     pub threshold: Option<usize>,
 }

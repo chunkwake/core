@@ -660,10 +660,7 @@ pub enum Goal {
     PhantomAttackStrategy { next_sweep: i32 },
     /// `Phantom.PhantomSweepAttackGoal`: пикирование на цель, проверка кошек
     /// в 16 блоках (`cat_search_tick` — `tickCount` следующей проверки).
-    PhantomSweepAttack {
-        cat_search_tick: u32,
-        scared: bool,
-    },
+    PhantomSweepAttack { cat_search_tick: u32, scared: bool },
     /// `Phantom.PhantomCircleAroundAnchorGoal`: кружение вокруг якоря.
     PhantomCircleAroundAnchor {
         angle: f32,
@@ -673,10 +670,7 @@ pub enum Goal {
     },
     /// `Phantom.PhantomAttackPlayerTargetGoal`: поиск ближайшего по высоте
     /// бессонного игрока в области `inflate(16, 64, 16)`.
-    PhantomTarget {
-        next_scan: i32,
-        found: Option<u128>,
-    },
+    PhantomTarget { next_scan: i32, found: Option<u128> },
 }
 
 /// Состояние `BreakDoorGoal`.
@@ -996,6 +990,14 @@ impl Selector {
         }
     }
 
+    /// Остановить всё, что идёт: моба ведёт плагин.
+    pub fn stop_all(&mut self, m: &mut Mob, c: &mut Ctx) {
+        for i in 0..self.goals.len() {
+            self.stop(i, m, c);
+        }
+        self.locked = [None; 4];
+    }
+
     /// `GoalSelector.tick`: снять отпавшие, запустить подходящие, тикнуть.
     pub fn tick(&mut self, m: &mut Mob, c: &mut Ctx) {
         for i in 0..self.goals.len() {
@@ -1101,9 +1103,7 @@ impl Ctx<'_, '_, '_, '_, '_> {
 pub fn move_to(m: &mut Mob, c: &mut Ctx, to: [f64; 3], reach: i32, speed: f64) -> bool {
     let water = super::in_water(m, c.w);
     let walk = super::walker(m, c.w, c.s.difficulty, water);
-    let found = m
-        .nav
-        .path_to(c.w, &walk, to, reach, m.species.follow_range());
+    let found = m.nav.path_to(c.w, &walk, to, reach, m.follow_range());
     m.nav.move_to(c.w, &walk, found, speed)
 }
 
@@ -1497,7 +1497,7 @@ fn shulker_axis_area(m: &Mob, p: &Prey) -> bool {
     let dx = (p.pos[0] - m.pos[0]).abs();
     let dy = ((p.pos[1] + 0.9) - (m.pos[1] + h / 2.0)).abs();
     let dz = (p.pos[2] - m.pos[2]).abs();
-    let range = m.species.follow_range();
+    let range = m.follow_range();
     // `DATA_ATTACH_FACE_ID`: 2/3 — север/юг (ось Z), 4/5 — запад/восток (X),
     // 0/1 — низ/верх (Y).
     let (ix, iy, iz) = match m.shulker_attach {
@@ -1578,7 +1578,7 @@ fn target_continue(tg: &mut TargetState, must_see: bool, m: &mut Mob, c: &mut Ct
     let Some(p) = target_prey(m, c, uuid) else {
         return false;
     };
-    let range = m.species.follow_range();
+    let range = m.follow_range();
     if dist2(m.pos, p.pos) > range * range {
         return false;
     }
@@ -2043,9 +2043,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             };
             let water = super::in_water(m, c.w);
             let walk = super::walker(m, c.w, c.s.difficulty, water);
-            g.path = m
-                .nav
-                .path_to(c.w, &walk, p.pos, 0, m.species.follow_range());
+            g.path = m.nav.path_to(c.w, &walk, p.pos, 0, m.follow_range());
             g.path.is_some() || super::in_reach(m, &p)
         }
         Goal::NearestPlayer {
@@ -2064,7 +2062,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             if *interval > 0 && c.next_int(*interval) != 0 {
                 return false;
             }
-            let range = m.species.follow_range();
+            let range = m.follow_range();
             let eye = m.eye();
             *found =
                 c.s.prey
@@ -2453,7 +2451,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             if *interval > 0 && c.next_int(*interval) != 0 {
                 return false;
             }
-            let range = m.species.follow_range();
+            let range = m.follow_range();
             let eye = m.eye();
             tg.target_mob =
                 c.s.prey
@@ -2481,7 +2479,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             if *interval > 0 && c.next_int(*interval) != 0 {
                 return false;
             }
-            let range = m.species.follow_range();
+            let range = m.follow_range();
             let eye = m.eye();
             // `Slime`/`MagmaCube`: игрок не дальше 4 блоков по высоте.
             let cube_y = matches!(m.species, Species::Slime | Species::MagmaCube)
@@ -2526,7 +2524,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             }) {
                 return false;
             }
-            let range = m.species.follow_range();
+            let range = m.follow_range();
             let eye = m.eye();
             tg.target_mob =
                 c.s.prey
@@ -2547,7 +2545,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             if c.next_int(10) != 0 {
                 return false;
             }
-            let range = m.species.follow_range();
+            let range = m.follow_range();
             let Some(h) = c.s.trusted_hurts.iter().find(|h| {
                 m.protects_trusted(h.trusted)
                     && !m.protects_trusted(h.attacker.uuid)
@@ -2575,7 +2573,7 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             let Some(crate::leash::LeashHolder::Entity(holder)) = m.leash.map(|l| l.holder) else {
                 return false;
             };
-            let range = m.species.follow_range();
+            let range = m.follow_range();
             let Some(h) = c.s.trusted_hurts.iter().find(|h| {
                 h.trusted == holder.as_u128()
                     && h.at != *timestamp
@@ -2846,20 +2844,19 @@ fn can_use(g: &mut Goal, m: &mut Mob, c: &mut Ctx) -> bool {
             let max_dx = w / 2.0 + 16.0;
             let min_y = m.pos[1] - 64.0;
             let max_y = m.pos[1] + h + 64.0;
-            let mut list: Vec<Prey> = c
-                .s
-                .prey
-                .iter()
-                .filter(|p| p.kind == PreyKind::Player)
-                .filter(|p| {
-                    (p.pos[0] - m.pos[0]).abs() <= max_dx
-                        && (p.pos[2] - m.pos[2]).abs() <= max_dx
-                        && p.pos[1] >= min_y
-                        && p.pos[1] <= max_y
-                })
-                .filter(|p| dist2(p.pos, m.pos) <= 64.0 * 64.0)
-                .copied()
-                .collect();
+            let mut list: Vec<Prey> =
+                c.s.prey
+                    .iter()
+                    .filter(|p| p.kind == PreyKind::Player)
+                    .filter(|p| {
+                        (p.pos[0] - m.pos[0]).abs() <= max_dx
+                            && (p.pos[2] - m.pos[2]).abs() <= max_dx
+                            && p.pos[1] >= min_y
+                            && p.pos[1] <= max_y
+                    })
+                    .filter(|p| dist2(p.pos, m.pos) <= 64.0 * 64.0)
+                    .copied()
+                    .collect();
             // `Comparator.comparing(Entity::getY).reversed()`, сортировка
             // устойчивая, как `List.sort` (TimSort).
             list.sort_by(|a, b| b.pos[1].total_cmp(&a.pos[1]));
@@ -5056,7 +5053,7 @@ fn cannot_pick_up_banner(m: &Mob) -> bool {
 /// `ObtainRaidLeaderBannerGoal.canUse`: ближайшее доступное знамя в
 /// `boundingBox.inflate(follow_range, 8, follow_range)`.
 fn ominous_banner_near(m: &Mob, c: &Ctx) -> Option<i32> {
-    let range = m.species.follow_range();
+    let range = m.follow_range();
     let (w, h) = m.size();
     c.s.items
         .iter()
@@ -10939,11 +10936,7 @@ mod tests {
         let mut hit_pos = None;
         for _ in 0..300 {
             crate::mobs::tick(&mut m, &w, &mut s);
-            if m
-                .out
-                .iter()
-                .any(|o| matches!(o, Out::PhantomSwoop))
-            {
+            if m.out.iter().any(|o| matches!(o, Out::PhantomSwoop)) {
                 saw_swoop = true;
             }
             if m.strike == Some(7) {
@@ -11094,7 +11087,9 @@ mod tests {
         start(&mut g, &mut m, &mut c);
         assert_eq!(m.phantom_anchor, Some([0, 70, 0]));
         let (distance, height) = match &g {
-            Goal::PhantomCircleAroundAnchor { distance, height, .. } => (*distance, *height),
+            Goal::PhantomCircleAroundAnchor {
+                distance, height, ..
+            } => (*distance, *height),
             _ => unreachable!(),
         };
         assert!((distance - 10.0).abs() < 1e-6);

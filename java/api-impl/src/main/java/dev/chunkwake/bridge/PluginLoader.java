@@ -54,6 +54,51 @@ final class PluginLoader extends io.papermc.paper.plugin.entrypoint.classloader.
         this.paperLoader = paper.get("loader") instanceof String s ? s : null;
         this.bootstrapper = paper.get("bootstrapper") instanceof String s ? s : null;
         this.paperPlugin = !paper.isEmpty();
+        this.legacy = new LegacyCode(description.getAPIVersion());
+        this.jar = new JarFile(file, true, java.util.zip.ZipFile.OPEN_READ, Runtime.version());
+        this.manifest = jar.getManifest();
+        this.origin = file.toURI().toURL();
+    }
+
+    /** Поправка кода под нынешний API; jar открыт, пока жив загрузчик. */
+    private final LegacyCode legacy;
+    private final JarFile jar;
+    private final java.util.jar.Manifest manifest;
+    private final URL origin;
+
+    /** Классы плагина — из его jar через {@link LegacyCode}, библиотеки — как у предка. */
+    @Override
+    protected Class<?> findClass(String name) throws ClassNotFoundException {
+        var entry = jar.getJarEntry(name.replace('.', '/') + ".class");
+        if (entry == null) {
+            return super.findClass(name);
+        }
+        byte[] code;
+        try (InputStream in = jar.getInputStream(entry)) {
+            code = in.readAllBytes();
+        } catch (IOException e) {
+            throw new ClassNotFoundException(name, e);
+        }
+        try {
+            code = legacy.adapt(code);
+        } catch (RuntimeException e) {
+            Bridge.log(1, "class " + name + " of " + file.getName() + " was not adapted: " + e);
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot > 0 && getDefinedPackage(name.substring(0, dot)) == null) {
+            String pack = name.substring(0, dot);
+            try {
+                if (manifest == null) {
+                    definePackage(pack, null, null, null, null, null, null, null);
+                } else {
+                    definePackage(pack, manifest, origin);
+                }
+            } catch (IllegalArgumentException race) {
+                // Тот же пакет определил соседний поток.
+            }
+        }
+        var source = new java.security.CodeSource(origin, entry.getCodeSigners());
+        return defineClass(name, code, 0, code.length, source);
     }
 
     /** Есть `paper-plugin.yml`: в `/plugins` такой плагин — в «Paper Plugins». */
@@ -396,6 +441,7 @@ final class PluginLoader extends io.papermc.paper.plugin.entrypoint.classloader.
         if (group != null) {
             group.remove(this);
         }
+        jar.close();
         super.close();
     }
 }

@@ -94,13 +94,45 @@ public class Entity implements net.minecraft.network.syncher.SyncedDataHolder {
         return this.uuid;
     }
 
-    /** {@code Entity.getName()} (LevelledMobs). */
-    public String getName() {
+    public net.minecraft.network.chat.Component getName() {
+        return net.minecraft.network.chat.Component.literal(this.getPlainTextName());
+    }
+
+    /** {@code Entity.getPlainTextName()}: имя без оформления. */
+    public String getPlainTextName() {
         return this.type == null ? "" : this.type.getId();
     }
 
     public String getTranslationKey() {
-        return this.getName();
+        return this.getPlainTextName();
+    }
+
+    public String getStringUUID() {
+        return this.uuid.toString();
+    }
+
+    public String getScoreboardName() {
+        return this.getStringUUID();
+    }
+
+    public double distanceToSqr(double x, double y, double z) {
+        double dx = this.getX() - x;
+        double dy = this.getY() - y;
+        double dz = this.getZ() - z;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    public boolean isInvisible() {
+        return false;
+    }
+
+    /** Невидим ли для {@code viewer}: наблюдатель видит всех. */
+    public boolean isInvisibleTo(net.minecraft.world.entity.player.Player viewer) {
+        return !viewer.isSpectator() && this.isInvisible();
+    }
+
+    public boolean isCrouching() {
+        return this.isShiftKeyDown();
     }
 
     public EntityType<?> getType() {
@@ -183,7 +215,7 @@ public class Entity implements net.minecraft.network.syncher.SyncedDataHolder {
     public Vec3 position = Vec3.ZERO;
 
     public Vec3 position() {
-        return new Vec3(this.x, this.y, this.z);
+        return new Vec3(this.getX(), this.getY(), this.getZ());
     }
 
     public float getYRot() {
@@ -196,6 +228,10 @@ public class Entity implements net.minecraft.network.syncher.SyncedDataHolder {
 
     public void setYRot(float yRot) {
         this.yRot = yRot;
+    }
+
+    public void setUUID(UUID uuid) {
+        this.uuid = uuid;
     }
 
     public void setXRot(float xRot) {
@@ -226,7 +262,7 @@ public class Entity implements net.minecraft.network.syncher.SyncedDataHolder {
 
     /** Paper: {@code Entity.getBukkitEntity()} возвращает CraftEntity. */
     public org.bukkit.craftbukkit.entity.CraftEntity getBukkitEntity() {
-        return new org.bukkit.craftbukkit.entity.CraftEntityBase(this);
+        return dev.chunkwake.bridge.NmsEntities.wrap(this);
     }
 
     public void saveWithoutId(ValueOutput output) {
@@ -268,13 +304,13 @@ public class Entity implements net.minecraft.network.syncher.SyncedDataHolder {
     }
 
     public net.minecraft.core.BlockPos blockPosition() {
-        return new net.minecraft.core.BlockPos((int) Math.floor(this.x), (int) Math.floor(this.y),
-                (int) Math.floor(this.z));
+        return new net.minecraft.core.BlockPos((int) Math.floor(this.getX()), (int) Math.floor(this.getY()),
+                (int) Math.floor(this.getZ()));
     }
 
     public net.minecraft.core.BlockPos getOnPos() {
-        return new net.minecraft.core.BlockPos((int) Math.floor(this.x), (int) Math.floor(this.y) - 1,
-                (int) Math.floor(this.z));
+        return new net.minecraft.core.BlockPos((int) Math.floor(this.getX()), (int) Math.floor(this.getY()) - 1,
+                (int) Math.floor(this.getZ()));
     }
 
     public boolean causeFallDamage(double fallDistance, float multiplier,
@@ -319,11 +355,11 @@ public class Entity implements net.minecraft.network.syncher.SyncedDataHolder {
     }
 
     public double getEyeY() {
-        return this.y + this.eyeHeight;
+        return this.getY() + this.eyeHeight;
     }
 
     public Vec3 getEyePosition() {
-        return new Vec3(this.x, getEyeY(), this.z);
+        return new Vec3(this.getX(), getEyeY(), this.getZ());
     }
 
     public Vec3 getLookAngle() {

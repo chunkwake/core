@@ -411,6 +411,29 @@ pub(crate) struct BufLevel<'a> {
     air: u32,
 }
 
+/// `CraftRegionAccessor.generateTree`: фича на месте, без команды.
+pub(crate) fn grow_feature(plan: &PlayPlan, name: &str, origin: [i32; 3], seed: i64) -> bool {
+    let data = &plan.survival.data_dir;
+    let mut palette = palette_for(plan);
+    let mut level = BufLevel::new(plan);
+    let (min_y, height) = world_span(plan);
+    let grown = feature::place_configured(
+        data,
+        &mut palette,
+        name,
+        &mut level,
+        origin,
+        mix_seed(seed, origin),
+        min_y,
+        height,
+    );
+    let ok = matches!(grown, Ok(true));
+    if ok {
+        level.commit();
+    }
+    ok
+}
+
 impl<'a> BufLevel<'a> {
     pub(crate) fn new(plan: &'a PlayPlan) -> Self {
         let air = plan

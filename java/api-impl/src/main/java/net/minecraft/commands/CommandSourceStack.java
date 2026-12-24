@@ -26,6 +26,18 @@ public class CommandSourceStack {
         return this.bukkitSender;
     }
 
+    public net.minecraft.server.MinecraftServer getServer() {
+        return net.minecraft.server.MinecraftServer.getServer();
+    }
+
+    public void sendSystemMessage(net.minecraft.network.chat.Component message) {
+        if (this.bukkitSender != null) {
+            this.bukkitSender.sendMessage(dev.chunkwake.bridge.NmsText.adventure(message));
+        } else if (this.player != null) {
+            this.player.sendSystemMessage(message);
+        }
+    }
+
     /** {@code CommandSourceStack.getEntity()} (CommandAPI). */
     public net.minecraft.world.entity.Entity getEntity() {
         return this.entity;

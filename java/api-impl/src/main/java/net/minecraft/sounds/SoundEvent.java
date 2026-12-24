@@ -47,4 +47,16 @@ public class SoundEvent {
     public float getRange(float volume) {
         return volume;
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof SoundEvent that
+                && java.util.Objects.equals(this.location, that.location)
+                && java.util.Objects.equals(this.fixedRange, that.fixedRange);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.location, this.fixedRange);
+    }
 }

@@ -13,8 +13,7 @@ public class GameProtocols {
     }
 
     /** NMS {@code GameProtocols.Context}. */
-    public static class Context {
-        public Context() {
-        }
+    public interface Context {
+        boolean hasInfiniteMaterials();
     }
 }

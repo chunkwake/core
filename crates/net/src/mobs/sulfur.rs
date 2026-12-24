@@ -3,7 +3,6 @@
 
 use super::goals::{Out, Selector};
 use super::*;
-use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub const PICKUP_TIMER_DURATION: i32 = 100;
@@ -825,15 +824,13 @@ pub fn travel_filled(m: &mut Mob, forward: f64, w: &World) -> bool {
     let mut vel = [dx, dy, dz];
     // `Entity.restituteMovementAfterCollisions`: отскок от пола/стен.
     let b = m.sulfur.bounciness;
-    if b > 0.0 && dy != want[1] {
-        if want[1].abs() > EPS && (-want[1] / want[1]).is_finite() {
-            // Упрощённая часть для пола: сохраняем долю скорости вверх.
-            if want[1] < -0.003 {
-                let factor = if want[1] < -0.08 { b } else { 0.0 };
-                vel[1] = -want[1] * factor;
-            } else {
-                vel[1] = 0.0;
-            }
+    if b > 0.0 && dy != want[1] && want[1].abs() > EPS && (-want[1] / want[1]).is_finite() {
+        // Упрощённая часть для пола: сохраняем долю скорости вверх.
+        if want[1] < -0.003 {
+            let factor = if want[1] < -0.08 { b } else { 0.0 };
+            vel[1] = -want[1] * factor;
+        } else {
+            vel[1] = 0.0;
         }
     }
     if b > 0.0 && dx != want[0] {
@@ -850,15 +847,11 @@ pub fn travel_filled(m: &mut Mob, forward: f64, w: &World) -> bool {
             0.0
         };
     }
-    if dx == want[0] || b == 0.0 {
-        if (dx - want[0]).abs() > EPS {
-            vel[0] = 0.0;
-        }
+    if (dx == want[0] || b == 0.0) && (dx - want[0]).abs() > EPS {
+        vel[0] = 0.0;
     }
-    if dz == want[2] || b == 0.0 {
-        if (dz - want[2]).abs() > EPS {
-            vel[2] = 0.0;
-        }
+    if (dz == want[2] || b == 0.0) && (dz - want[2]).abs() > EPS {
+        vel[2] = 0.0;
     }
     if (dy - want[1]).abs() > EPS && b == 0.0 {
         vel[1] = 0.0;
@@ -880,6 +873,7 @@ pub fn travel_filled(m: &mut Mob, forward: f64, w: &World) -> bool {
 
 /// `SulfurCube.knockback` при теле: направление по взгляду источника и
 /// архетипные коэффициенты. Возвращает силу для сдвига скорости.
+#[allow(clippy::too_many_arguments)]
 pub fn knockback_with_body(
     m: &mut Mob,
     strength: f64,
@@ -910,13 +904,14 @@ pub fn knockback_with_body(
     m.vel[0] = m.vel[0] * 0.6 - xd / len * scale * power.max(0.0);
     m.vel[2] = m.vel[2] * 0.6 - zd / len * scale * power.max(0.0);
     if m.on_ground {
-        m.vel[1] = (m.vel[1] * 0.6 + (power * vpow as f64).min(0.4)).min(0.4);
+        m.vel[1] = (m.vel[1] * 0.6 + (power * vpow).min(0.4)).min(0.4);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{HashMap, HashSet};
 
     fn tags() -> chunkwake_data::world::TagMap {
         HashMap::from([

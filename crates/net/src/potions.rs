@@ -9,7 +9,7 @@
 use std::sync::atomic::Ordering;
 
 use chunkwake_protocol::components::{
-    CUSTOM_NAME_COMPONENT, ENCHANTMENTS_COMPONENT, LORE_COMPONENT,
+    CUSTOM_NAME_COMPONENT, ENCHANTMENTS_COMPONENT, Extra, LORE_COMPONENT, PotionEffect,
 };
 use chunkwake_protocol::inventory::DAMAGE_COMPONENT;
 use chunkwake_protocol::{Reader, text};
@@ -65,32 +65,52 @@ pub fn splash_strength(distance: f64, direct_hit: bool) -> f64 {
     }
 }
 
-/// Ищет `potion_contents` в сыром патче компонентов и читает его.
-/// `None` — компонента нет или перед ним стоит компонент, который нельзя пропустить.
-/// `PotionContents` в патч компонентов: `potion_contents` с теми же
-/// зельем/эффектами (без custom color/name, как в нашем `Contents`).
-pub fn contents_patch(contents: &Contents, component: i32) -> Vec<u8> {
-    let mut w = chunkwake_protocol::Writer::new();
-    w.var_int(1).var_int(0).var_int(component);
-    w.bool(contents.potion.is_some());
-    if let Some(potion) = contents.potion {
-        w.var_int(potion);
+/// `PotionContents` стопки: разобранные поля, а без них — сырой патч (старые
+/// сохранения и патч с неизвестными компонентами). `None` — компонента нет.
+///
+/// Плагин, `/give`, креатив и торговец дают разобранные поля, поэтому читать
+/// один сырой патч нельзя: такое зелье не действовало бы.
+pub fn contents(extra: &Extra, component: i32) -> Option<Contents> {
+    if extra.potion.is_some() || !extra.potion_effects.is_empty() {
+        let custom = extra.potion_effects.iter().map(|e| Custom {
+            id: e.effect,
+            amplifier: e.amplifier.clamp(0, 255) as u8,
+            duration: e.duration,
+            ambient: e.ambient,
+            particles: e.show_particles,
+            show_icon: e.show_icon,
+        });
+        return Some(Contents {
+            potion: extra.potion,
+            effects: custom.collect(),
+        });
     }
-    w.bool(false); // custom color
-    w.var_int(contents.effects.len() as i32);
-    for e in &contents.effects {
-        w.var_int(e.id)
-            .var_int(i32::from(e.amplifier))
-            .var_int(e.duration)
-            .bool(e.ambient)
-            .bool(e.particles)
-            .bool(e.show_icon)
-            .bool(false); // hidden effect
-    }
-    w.bool(false); // custom name
-    w.buf
+    read_contents(extra.raw.as_deref()?, component)
 }
 
+/// Перенести `potion_contents` целиком (`TransmuteRecipe`, стрелы с зельем).
+pub fn copy_contents(from: &Extra, to: &mut Extra, component: i32) -> bool {
+    let Some(contents) = contents(from, component) else {
+        return false;
+    };
+    to.raw = None;
+    to.potion = contents.potion;
+    to.potion_color = from.potion_color;
+    to.potion_name = from.potion_name.clone();
+    let custom = contents.effects.into_iter().map(|e| PotionEffect {
+        effect: e.id,
+        amplifier: i32::from(e.amplifier),
+        duration: e.duration,
+        ambient: e.ambient,
+        show_particles: e.particles,
+        show_icon: e.show_icon,
+    });
+    to.potion_effects = custom.collect();
+    true
+}
+
+/// Ищет `potion_contents` в сыром патче компонентов и читает его.
+/// `None` — компонента нет или перед ним стоит компонент, который нельзя пропустить.
 pub fn read_contents(raw: &[u8], component: i32) -> Option<Contents> {
     if component < 0 {
         return None;
@@ -585,6 +605,29 @@ mod tests {
         assert_eq!(splash_strength(2.0, true), 1.0);
         assert_eq!(splash_instant_amount(6.0, splash_strength(2.0, true)), 6.0);
         assert_eq!(splash_instant_amount(6.0, splash_strength(2.0, false)), 3.0);
+    }
+
+    #[test]
+    fn parsed_fields_win_and_survive_the_copy() {
+        let mut from = Extra {
+            potion: Some(13),
+            potion_color: Some(7),
+            ..Extra::default()
+        };
+        assert_eq!(contents(&from, 53).unwrap().potion, Some(13));
+        from.potion = None;
+        assert!(contents(&from, 53).is_none());
+        from.potion_effects.push(PotionEffect {
+            effect: 4,
+            amplifier: 2,
+            duration: 100,
+            ..PotionEffect::default()
+        });
+        let mut to = Extra::default();
+        assert!(copy_contents(&from, &mut to, 53));
+        assert_eq!(to.potion_effects, from.potion_effects);
+        assert_eq!(to.potion_color, Some(7));
+        assert_eq!(contents(&to, 53).unwrap().effects[0].amplifier, 2);
     }
 
     #[test]

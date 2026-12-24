@@ -17,9 +17,8 @@ import org.bukkit.attribute.AttributeModifier;
  * {@code /attribute}, клиент получает {@code update_attributes}.
  *
  * <p>Видны все модификаторы, как у ванильного {@code AttributeInstance}:
- * эффекты, чары, команды и плагины. Обычные и «временные»
- * ({@code addTransientModifier}) хранятся одинаково — сохранения атрибутов
- * между входами на сервере пока нет.
+ * эффекты, чары, предметы, команды и плагины. Обычные сохраняются с
+ * сущностью, «временные» ({@code addTransientModifier}) — нет.
  */
 final class AttributeInstanceImpl implements AttributeInstance {
     private final Supplier<UUID> owner;
@@ -127,11 +126,13 @@ final class AttributeInstanceImpl implements AttributeInstance {
     }
 
     @Override
-    public void addModifier(AttributeModifier modifier) {
+    public void addModifier(AttributeModifier modifier) { add("add", modifier); }
+
+    private void add(String action, AttributeModifier modifier) {
         if (modifier == null) {
             throw new IllegalArgumentException("modifier");
         }
-        if (!"1".equals(request("add " + modifier.getKey() + " " + modifier.getAmount() + " "
+        if (!"1".equals(request(action + " " + modifier.getKey() + " " + modifier.getAmount() + " "
                 + modifier.getOperation().ordinal()))) {
             throw new IllegalArgumentException("Modifier is already applied on this attribute!");
         }
@@ -139,7 +140,7 @@ final class AttributeInstanceImpl implements AttributeInstance {
 
     @Override
     public void addTransientModifier(AttributeModifier modifier) {
-        addModifier(modifier);
+        add("transient", modifier);
     }
 
     @Override

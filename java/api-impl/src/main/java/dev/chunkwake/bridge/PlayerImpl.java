@@ -24,19 +24,13 @@ import org.bukkit.permissions.PermissionAttachmentInfo;
 import org.bukkit.plugin.Plugin;
 
 /** {@link Player}: онлайн-игрок Rust-сервера (MVP — всё, что нужно для чата и событий). */
-public final class PlayerImpl {
+public final class PlayerImpl extends PlayerMore {
     final Player api;
     private final ChunkwakeServer server;
     final UUID id;
     final String name;
     volatile boolean online = true;
     /** Права как у CraftBukkit: {@code PermissibleBase} над {@link #isOp()}. */
-    /** `Player.setDisplayName`/`setPlayerListName` (не в Rust: только витрина). */
-    private String display;
-    /** `Player.getRespawnLocation`: кровать/якорь, если плагин её задал. */
-    private org.bukkit.Location respawn;
-    /** `Player.setFallDistance`: витрина (Rust считает свою физику). */
-    private float fallDistance;
     /** Последняя заданная скорость: клиент авторитетен, getVelocity возвращает её. */
     private volatile org.bukkit.util.Vector velocity = new org.bukkit.util.Vector();
     /** Скрытые сущности: UUID -> набор плагинов (`*` — hidePlayer без плагина). */
@@ -52,8 +46,6 @@ public final class PlayerImpl {
     /** Один набор ресурсов: URL, SHA-1, JSON подсказки, обязательность. */
     private record ResourcePack(String url, byte[] hash, String prompt, boolean required) {
     }
-    private volatile boolean allowFlight;
-    private volatile boolean flying;
     /** `Player.setSleepingIgnored`: не мешать спать (Essentials). */
     private boolean sleepingIgnored;
     /** `Player.getLocale`: клиентский язык (по умолчанию `en_us`). */
@@ -173,38 +165,117 @@ public final class PlayerImpl {
     }
     public Set<PermissionAttachmentInfo> getEffectivePermissions() { return perms().getEffectivePermissions(); }
     public Component name() { return Component.text(name); }
-    public Component displayName() { return Component.text(getDisplayName()); }
-    public String getDisplayName() { return display != null ? display : name; }
-    public void setDisplayName(String display) {
-        this.display = display;
-    }
-    public String getPlayerListName() { return getDisplayName(); }
-    public void setPlayerListName(String name) {
-        this.display = name;
-    }
+    @Override Player player() { return api; }
+    @Override UUID uuid() { return id; }
+    @Override ChunkwakeServer host() { return server; }
 
     /** `Player.getRespawnLocation(boolean)`: точка возрождения (кровать/якорь). */
     public org.bukkit.Location getRespawnLocation(boolean loadLocationAndValidate) {
-        return respawn;
+        String[] f = Bridge.world("srv respawn " + id).trim().split(" ");
+        WorldImpl world = f.length < 6 ? null : server.world(f[0]);
+        return world == null ? null : new org.bukkit.Location(world.api, Double.parseDouble(f[1]),
+                Double.parseDouble(f[2]), Double.parseDouble(f[3]), Float.parseFloat(f[4]), Float.parseFloat(f[5]));
     }
 
-    public void setRespawnLocation(org.bukkit.Location location, boolean force) {
-        this.respawn = location;
+    public void setRespawnLocation(org.bukkit.Location l, boolean force) {
+        if (l == null) {
+            Bridge.world("srv respawn " + id + " -");
+            return;
+        }
+        WorldImpl.request(l.getWorld(), "srv respawn " + id + " " + l.getX() + " " + l.getY() + " " + l.getZ() + " "
+                + l.getYaw() + " " + l.getPitch() + " " + (force ? 1 : 0));
+    }
+
+    /** {@code HumanEntity.getLastDeathLocation}: блок последней смерти. */
+    public org.bukkit.Location getLastDeathLocation() {
+        String[] f = Bridge.world("srv death " + id).trim().split(" ");
+        WorldImpl world = f.length < 4 ? null : server.world(f[0]);
+        return world == null ? null : new org.bukkit.Location(world.api, Double.parseDouble(f[1]),
+                Double.parseDouble(f[2]), Double.parseDouble(f[3]));
+    }
+
+    public void setLastDeathLocation(org.bukkit.Location l) {
+        if (l == null) {
+            Bridge.world("srv death " + id + " -");
+        } else {
+            WorldImpl.request(l.getWorld(), "srv death " + id + " " + l.getX() + " " + l.getY() + " " + l.getZ());
+        }
     }
 
     public void setBedSpawnLocation(org.bukkit.Location location, boolean force) {
-        this.respawn = location;
+        setRespawnLocation(location, force);
     }
 
-    public float getFallDistance() { return this.fallDistance; }
+    // ----- достижения и своя граница мира
 
-    public void setFallDistance(float distance) { this.fallDistance = distance; }
+    public org.bukkit.advancement.AdvancementProgress getAdvancementProgress(
+            org.bukkit.advancement.Advancement advancement) {
+        return Advancements.progress(this, advancement);
+    }
+
+    private volatile WorldBorderImpl shownBorder;
+
+    WorldBorderImpl shownBorder() { return shownBorder; }
+
+    public org.bukkit.WorldBorder getWorldBorder() { return shownBorder; }
+
+    /** Граница только для этого клиента; {@code null} — снова граница мира. */
+    public void setWorldBorder(org.bukkit.WorldBorder border) {
+        WorldBorderImpl shown = border == null ? null : (WorldBorderImpl) border;
+        if (shown != null && !shown.isVirtual() && !getWorld().equals(shown.getWorld())) {
+            throw new UnsupportedOperationException(
+                    "Cannot set player world border to that of another world");
+        }
+        shownBorder = shown;
+        (shown != null ? shown : (WorldBorderImpl) getWorld().getWorldBorder()).showTo(this);
+    }
+
+    public org.bukkit.entity.FishHook getFishHook() {
+        for (var e : getWorld().getEntitiesByClass(org.bukkit.entity.FishHook.class)) {
+            if (e.getShooter() instanceof Player p && p.getUniqueId().equals(id)) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    // ----- полный остаток методов HumanEntity
+
+    public org.bukkit.Location getPotentialRespawnLocation() { return getRespawnLocation(false); }
+
+    private String recipes(String what, java.util.Collection<org.bukkit.NamespacedKey> keys) {
+        StringBuilder out = new StringBuilder("srv recipe ").append(id).append(' ').append(what);
+        keys.forEach(k -> out.append(' ').append(k));
+        return Bridge.world(out.toString()).trim();
+    }
+
+    private static int count(String reply) { return reply.isEmpty() ? 0 : Integer.parseInt(reply); }
+
+    public int discoverRecipes(java.util.Collection<org.bukkit.NamespacedKey> keys) {
+        return count(recipes("give", keys));
+    }
+
+    public int undiscoverRecipes(java.util.Collection<org.bukkit.NamespacedKey> keys) {
+        return count(recipes("take", keys));
+    }
+
+    public boolean discoverRecipe(org.bukkit.NamespacedKey key) { return discoverRecipes(List.of(key)) != 0; }
+
+    public boolean undiscoverRecipe(org.bukkit.NamespacedKey key) { return undiscoverRecipes(List.of(key)) != 0; }
+
+    public boolean hasDiscoveredRecipe(org.bukkit.NamespacedKey key) {
+        return !recipes("has", List.of(key)).isEmpty();
+    }
+
+    public java.util.Set<org.bukkit.NamespacedKey> getDiscoveredRecipes() {
+        java.util.Set<org.bukkit.NamespacedKey> out = new java.util.LinkedHashSet<>();
+        recipes("list", List.of()).lines().map(org.bukkit.NamespacedKey::fromString).forEach(out::add);
+        return java.util.Collections.unmodifiableSet(out);
+    }
 
     public boolean isSleepingIgnored() { return this.sleepingIgnored; }
 
     public void setSleepingIgnored(boolean ignored) { this.sleepingIgnored = ignored; }
-
-    public String getLocale() { return this.locale; }
 
     public void setLocale(String locale) {
         this.locale = locale == null ? "en_us" : locale;
@@ -246,7 +317,10 @@ public final class PlayerImpl {
     }
 
     public void sendMessage(String message) {
-        sendMessage(ChunkwakeServer.legacy(message));
+        // Разговор с `withModality(true)` глушит обычные сообщения.
+        if (!conversations.modal()) {
+            sendMessage(ChunkwakeServer.legacy(message));
+        }
     }
 
     public void sendMessage(String... messages) {
@@ -309,8 +383,18 @@ public final class PlayerImpl {
         if (map == null) {
             throw new IllegalArgumentException("MapView cannot be null");
         }
-        playerEffect(MapWire.command(map));
+        if (!(map instanceof MapViewImpl view) || !view.show(api)) {
+            playerEffect(MapWire.command(map));
+        }
     }
+
+    /** Время без действий игрока ({@code getLastActionTime}). */
+    public java.time.Duration getIdleDuration() {
+        String ms = online ? Bridge.world("player " + id + " idle") : "";
+        return java.time.Duration.ofMillis(ms.isEmpty() ? 0 : Long.parseLong(ms));
+    }
+
+    public void resetIdleDuration() { playerEffect("idlereset"); }
 
     /** Все `setResourcePack(…)` заменяют ранее выданные наборы (legacy API). */
     public void setResourcePack(String url) {
@@ -645,6 +729,8 @@ public final class PlayerImpl {
                 footer == null ? null : net.md_5.bungee.api.chat.TextComponent.toLegacyText(footer));
     }
 
+    public Component playerListHeader() { return listHeader.equals(Component.empty()) ? null : listHeader; }
+    public Component playerListFooter() { return listFooter.equals(Component.empty()) ? null : listFooter; }
     public String getPlayerListHeader() { return listHeaderLegacy; }
     public String getPlayerListFooter() { return listFooterLegacy; }
 
@@ -1036,12 +1122,76 @@ public final class PlayerImpl {
 
     /** Снимок игрока: здоровье, голод, режим, инвентарь в индексах Bukkit. */
     record State(double health, int food, float saturation, float exhaustion, int gameMode,
-            int selected, double x, double y, double z, float yaw, float pitch, ItemStack[] items,
-            List<org.bukkit.potion.PotionEffect> effects, int level, float exp, int totalExp, boolean sneaking,
-            String dim) {
+            int selected, double x, double y, double z, float yaw, float pitch, Contents contents, int level, float exp, int totalExp, boolean sneaking,
+            String dim, String[] head) {
+        /** Поле первой строки снимка (вторая половина — {@code live::Extra}). */
+        String more(int i, String fallback) {
+            return i < head.length ? head[i] : fallback;
+        }
+
+        int num(int i, int fallback) {
+            return i < head.length ? Integer.parseInt(head[i]) : fallback;
+        }
+
+        double maxHealth() {
+            return head.length > 31 ? Float.parseFloat(head[31]) : 20.0;
+        }
+
+        float real(int i) {
+            return i < head.length ? Float.parseFloat(head[i]) : 0f;
+        }
+
+        /** Слот Bukkit строкой Rust; пустой — {@code -}. */
+        String slot(int index) { return contents.slot(index); }
+        List<org.bukkit.potion.PotionEffect> effects() { return contents.effects(); }
+
         static State parse(String text) {
             String[] lines = text.split("\n", -1);
-            List<org.bukkit.potion.PotionEffect> effects = new ArrayList<>();
+            String[] h = lines[0].split(" ");
+            return new State(Double.parseDouble(h[0]), Integer.parseInt(h[1]), Float.parseFloat(h[2]),
+                    Float.parseFloat(h[3]), Integer.parseInt(h[4]), Integer.parseInt(h[5]),
+                    Double.parseDouble(h[6]), Double.parseDouble(h[7]), Double.parseDouble(h[8]),
+                    Float.parseFloat(h[9]), Float.parseFloat(h[10]), new Contents(lines),
+                    h.length > 13 ? Integer.parseInt(h[11]) : 0, h.length > 13 ? Float.parseFloat(h[12]) : 0,
+                    h.length > 13 ? Integer.parseInt(h[13]) : 0,
+                    h.length > 14 && h[14].equals("1"),
+                    h.length > 15 ? h[15] : WorldImpl.OVERWORLD, h);
+        }
+    }
+
+    /**
+     * Предметы и эффекты снимка. Снимок меняется на каждый шаг игрока, а
+     * инвентарь в нём спрашивают редко, поэтому стопки разбираются только при
+     * первом обращении.
+     */
+    static final class Contents {
+        private final String[] lines;
+        private List<org.bukkit.potion.PotionEffect> effects;
+
+        Contents(String[] lines) {
+            this.lines = lines;
+        }
+
+        /** Строка {@code c <стопка>} есть, только когда на курсоре что-то лежит. */
+        String cursor() {
+            String last = lines[lines.length - 1];
+            return lines.length > 1 + InventoryImpl.SIZE && last.startsWith("c ") ? last.substring(2) : "-";
+        }
+
+        String slot(int index) {
+            return index + 1 < lines.length ? lines[index + 1] : "-";
+        }
+
+        synchronized List<org.bukkit.potion.PotionEffect> effects() {
+            parse();
+            return effects;
+        }
+
+        private void parse() {
+            if (effects != null) {
+                return;
+            }
+            effects = new ArrayList<>();
             for (int i = 1 + InventoryImpl.SIZE; i < lines.length; i++) {
                 String[] e = lines[i].split(" ");
                 if (e.length >= 5 && e[0].equals("e")) {
@@ -1054,48 +1204,46 @@ public final class PlayerImpl {
                     }
                 }
             }
-            String[] h = lines[0].split(" ");
-            ItemStack[] items = new ItemStack[InventoryImpl.SIZE];
-            for (int i = 0; i < items.length; i++) {
-                String l = i + 1 < lines.length ? lines[i + 1] : "-";
-                items[i] = StackImpl.parse(l);
-            }
-            return new State(Double.parseDouble(h[0]), Integer.parseInt(h[1]), Float.parseFloat(h[2]),
-                    Float.parseFloat(h[3]), Integer.parseInt(h[4]), Integer.parseInt(h[5]),
-                    Double.parseDouble(h[6]), Double.parseDouble(h[7]), Double.parseDouble(h[8]),
-                    Float.parseFloat(h[9]), Float.parseFloat(h[10]), items, effects,
-                    h.length > 13 ? Integer.parseInt(h[11]) : 0, h.length > 13 ? Float.parseFloat(h[12]) : 0,
-                    h.length > 13 ? Integer.parseInt(h[13]) : 0,
-                    h.length > 14 && h[14].equals("1"),
-                    h.length > 15 ? h[15] : WorldImpl.OVERWORLD);
         }
     }
 
-    private State last;
-    /** Отпечаток состояния, для которого собран {@link #last}. */
-    private long lastVersion = Long.MIN_VALUE;
+    /**
+     * Последнее состояние и его отпечаток. Пишется одним присваиванием: геттеры
+     * зовут и асинхронные потоки, и два отдельных поля могли бы навсегда
+     * связать новый отпечаток со старым состоянием.
+     */
+    record Seen(long version, State state) { }
+
+    private volatile Seen last;
     private final InventoryImpl inventory = new InventoryImpl(this);
 
     /** Текущий снимок; после выхода — последний известный. */
+    @Override
     State state() {
         if (online) {
             // Сначала дешёвый отпечаток: пока состояние не менялось, разбор
             // снимается с прошлого результата. Значения те же, что отдавал
             // пересбор снимка на каждый геттер.
             long version = Bridge.playerVersion(id);
-            if (version >= 0 && version == lastVersion && last != null) {
-                return last;
+            Seen seen = last;
+            if (version >= 0 && seen != null && version == seen.version()) {
+                return seen.state();
             }
             String text = Bridge.playerState(id);
             if (text != null) {
-                last = State.parse(text);
-                lastVersion = version;
+                State state = State.parse(text);
+                last = new Seen(version, state);
+                return state;
             }
         }
-        if (last == null) {
-            throw new IllegalStateException("chunkwake: no state for " + name);
+        Seen seen = last;
+        if (seen == null) {
+            // `PlayerLoginEvent`: в мире игрока ещё нет — обычный новичок на точке появления.
+            org.bukkit.Location at = server.world(WorldImpl.OVERWORLD).api.getSpawnLocation();
+            return State.parse("20.0 20 5.0 0.0 0 0 " + at.getX() + " " + at.getY() + " " + at.getZ()
+                    + " 0 0 0 0 0 0 " + WorldImpl.OVERWORLD);
         }
-        return last;
+        return seen.state();
     }
 
     /** Каналы, которые клиент объявил через `minecraft:register`. */
@@ -1154,6 +1302,12 @@ public final class PlayerImpl {
         server.getMessenger().dispatchIncomingMessage(api, channel, data);
     }
 
+    /** {@code ServerPlayer.attack}: удар проходит тем же путём, что и от клиента. */
+    public void attack(org.bukkit.entity.Entity target) {
+        control("attack " + target.getEntityId());
+    }
+
+    @Override
     void control(String line) {
         if (online) {
             Bridge.playerControl(id, line);
@@ -1415,6 +1569,90 @@ public final class PlayerImpl {
             this.player = player;
         }
 
+        private static void onlyMobs() {
+            throw new IllegalArgumentException("Cannot set drop chance for non-Mob entity");
+        }
+
+        public float getBootsDropChance() { return 1; }
+        public void setBootsDropChance(float chance) { onlyMobs(); }
+        public float getChestplateDropChance() { return 1; }
+        public void setChestplateDropChance(float chance) { onlyMobs(); }
+        public float getHelmetDropChance() { return 1; }
+        public void setHelmetDropChance(float chance) { onlyMobs(); }
+        public float getItemInHandDropChance() { return 1; }
+        public void setItemInHandDropChance(float chance) { onlyMobs(); }
+        public float getItemInMainHandDropChance() { return 1; }
+        public void setItemInMainHandDropChance(float chance) { onlyMobs(); }
+        public float getItemInOffHandDropChance() { return 1; }
+        public void setItemInOffHandDropChance(float chance) { onlyMobs(); }
+        public float getLeggingsDropChance() { return 1; }
+        public void setLeggingsDropChance(float chance) { onlyMobs(); }
+
+        public org.bukkit.entity.Entity getHolder() {
+            return this.player.api;
+        }
+
+        public org.bukkit.inventory.ItemStack getItemInHand() {
+            return this.getItemInMainHand();
+        }
+
+        public void setItemInHand(org.bukkit.inventory.ItemStack item) {
+            this.setItemInMainHand(item);
+        }
+
+        public org.bukkit.inventory.ItemStack[] getArmorContents() {
+            return this.player.getInventory().getArmorContents();
+        }
+
+        public void setArmorContents(org.bukkit.inventory.ItemStack[] items) {
+            this.player.getInventory().setArmorContents(items);
+        }
+
+        public void clear() {
+            this.setItemInMainHand(null);
+            this.setItemInOffHand(null);
+            this.setArmorContents(null);
+        }
+
+        // Звук надевания (silent) мост не различает.
+        public void setItem(org.bukkit.inventory.EquipmentSlot slot, org.bukkit.inventory.ItemStack item,
+                boolean silent) {
+            this.setItem(slot, item);
+        }
+
+        public void setItemInMainHand(org.bukkit.inventory.ItemStack item, boolean silent) {
+            this.setItemInMainHand(item);
+        }
+
+        public void setItemInOffHand(org.bukkit.inventory.ItemStack item, boolean silent) {
+            this.setItemInOffHand(item);
+        }
+
+        public void setHelmet(org.bukkit.inventory.ItemStack item, boolean silent) {
+            this.setHelmet(item);
+        }
+
+        public void setChestplate(org.bukkit.inventory.ItemStack item, boolean silent) {
+            this.setChestplate(item);
+        }
+
+        public void setLeggings(org.bukkit.inventory.ItemStack item, boolean silent) {
+            this.setLeggings(item);
+        }
+
+        public void setBoots(org.bukkit.inventory.ItemStack item, boolean silent) {
+            this.setBoots(item);
+        }
+
+        // Шансы выпадения у игрока не бывают (CraftInventory бросает так же).
+        public float getDropChance(org.bukkit.inventory.EquipmentSlot slot) {
+            return 1f;
+        }
+
+        public void setDropChance(org.bukkit.inventory.EquipmentSlot slot, float chance) {
+            throw new UnsupportedOperationException("Cannot set drop chance for players");
+        }
+
         public org.bukkit.inventory.ItemStack getItemInMainHand() {
             return this.player.getInventory().getItemInMainHand();
         }
@@ -1496,26 +1734,241 @@ public final class PlayerImpl {
     /** id окна Rust для ванильного контейнера; -1 — окно плагина/закрыто. */
     private volatile int openWindowId = -1;
 
-    public org.bukkit.inventory.InventoryView openInventory(org.bukkit.inventory.Inventory inv) {
-        if (!(Stub.impl(inv) instanceof PluginInventory pi)) {
-            if (inv == inventory.api) {
-                return getOpenInventory();
-            }
-            throw new UnsupportedOperationException("chunkwake: openInventory " + inv.getType());
+    /** Окна, которые плагин уже закрыл, а Rust ещё нет: номер → сколько раз. */
+    private final java.util.concurrent.ConcurrentHashMap<Integer, Integer> leaving =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile org.bukkit.event.inventory.InventoryCloseEvent.Reason closeReason;
+    private boolean closing;
+    private int stations;
+    private Component openTitle;
+
+    static PlayerImpl of(org.bukkit.entity.HumanEntity who) {
+        PlayerImpl p = Bridge.server.onlineImpl(who.getUniqueId());
+        if (p == null) {
+            throw new IllegalArgumentException("Player " + who.getName() + " is offline");
         }
-        ViewImpl view = new ViewImpl(this, inv, pi.type, pi.title);
+        return p;
+    }
+
+    boolean leaving(int window) { return leaving.containsKey(window); }
+
+    private static final org.bukkit.event.inventory.InventoryCloseEvent.Reason OPEN_NEW =
+            org.bukkit.event.inventory.InventoryCloseEvent.Reason.OPEN_NEW;
+
+    /**
+     * {@code closeContainer} сразу, в вызове плагина: событие, снятие
+     * зрителя, вид — снова свой инвентарь. Окно у клиента закроет Rust.
+     */
+    void closeLocal(org.bukkit.event.inventory.InventoryCloseEvent.Reason reason) {
+        ViewImpl v = openView;
+        if (v == null || closing) {
+            return;
+        }
+        PluginInventory pi = openInv;
+        int window = pi != null ? pi.id : openWindowId;
+        var why = closeReason != null ? closeReason : reason;
+        closeReason = null;
+        closing = true;
+        try {
+            server.api.getPluginManager().callEvent(
+                    new org.bukkit.event.inventory.InventoryCloseEvent(v.api, why));
+        } finally {
+            closing = false;
+        }
+        leaving.merge(window, 1, Integer::sum);
+        openView = null;
+        openInv = null;
+        openWindowId = -1;
+        if (pi != null) {
+            pi.viewers.remove(api);
+        }
+    }
+
+    public org.bukkit.inventory.InventoryView openInventory(org.bukkit.inventory.Inventory inv) {
+        if (isDead()) {
+            return null;
+        }
+        PluginInventory pi;
+        switch (Stub.impl(inv)) {
+            case PluginInventory own -> pi = own;
+            case InventoryImpl items -> {
+                pi = PluginInventory.of(of(items.getHolder()));
+                inv = pi.api;
+            }
+            case ContainerInventory block -> {
+                return openBlock(inv, block);
+            }
+            case null, default ->
+                    throw new UnsupportedOperationException("chunkwake: openInventory " + inv.getType());
+        }
+        return show(pi, new ViewImpl(this, inv, pi.type, pi.title));
+    }
+
+    private org.bukkit.inventory.InventoryView show(PluginInventory pi, ViewImpl view) {
+        closeLocal(OPEN_NEW);
         var e = new org.bukkit.event.inventory.InventoryOpenEvent(view.api);
         server.api.getPluginManager().callEvent(e);
         if (e.isCancelled()) {
+            // Прежнее окно Paper закрывает до события: клиент видит свой инвентарь.
+            control("closewin");
             return null;
         }
-        Component title = e.titleOverride() != null ? e.titleOverride() : pi.title;
+        Component title = e.titleOverride() != null ? e.titleOverride() : view.title();
         openView = view;
         openInv = pi;
         openWindowId = -1;
         pi.viewers.add(api);
         control("open " + pi.id + " " + GsonComponentSerializer.gson().serialize(title));
         return view.api;
+    }
+
+    /** {@code openInventory(InventoryView)}: вид из {@code MenuType} или уже показанный. */
+    public void openInventory(org.bukkit.inventory.InventoryView view) {
+        if (!api.equals(view.getPlayer())) {
+            throw new IllegalArgumentException("InventoryView must belong to the opening player");
+        }
+        if (Stub.impl(view) instanceof ViewImpl v) {
+            if (v.opener != null) {
+                v.opener.run();
+                return;
+            }
+            if (Stub.impl(v.getTopInventory()) instanceof PluginInventory pi && !isDead()) {
+                show(pi, v);
+                return;
+            }
+        }
+        openInventory(view.getTopInventory());
+    }
+
+    /** Окно станка или контейнера, которое открыл плагин; {@code null} — отменено. */
+    private org.bukkit.inventory.InventoryView station(String kind, org.bukkit.event.inventory.InventoryType type,
+            org.bukkit.Location at, Component title, ItemStack[] items, org.bukkit.inventory.Merchant merchant, int trader) {
+        if (isDead()) {
+            return null;
+        }
+        closeLocal(OPEN_NEW);
+        int id = 101 + stations++ % 100;
+        String place = at.getBlockX() + " " + at.getBlockY() + " " + at.getBlockZ();
+        StringBuilder arg = new StringBuilder(type.name()).append(' ').append(id).append(' ').append(items.length)
+                .append(' ').append(place).append(' ')
+                .append(kind.equals("BLOCK") ? at.getBlock().getType().getKey() : "minecraft:air");
+        for (ItemStack item : items) {
+            String line = StackImpl.line(item);
+            arg.append('\n').append(line == null ? "-" : line);
+        }
+        arg.append('\n').append(GsonComponentSerializer.gson().serialize(title));
+        if (inventoryOpened(arg.toString()).equals("c")) {
+            control("closewin");
+            return null;
+        }
+        ViewImpl v = openView;
+        if (merchant != null) {
+            v.merchant = merchant;
+            v.blockTop.merchant = merchant;
+        }
+        String name = GsonComponentSerializer.gson().serialize(openTitle);
+        control(merchant == null ? "station " + id + " " + kind + " " + place + " " + name
+                : "merchant " + id + " " + trader + " 1 " + name);
+        return v.api;
+    }
+
+    private org.bukkit.inventory.InventoryView openBlock(org.bukkit.inventory.Inventory inv, ContainerInventory block) {
+        Component title = Component.translatable(switch (inv.getType()) {
+            case CHEST -> inv.getSize() == 54 ? "container.chestDouble" : "container.chest";
+            case SHULKER_BOX -> "container.shulkerBox";
+            case ENDER_CHEST -> "container.enderchest";
+            case BLAST_FURNACE -> "container.blast_furnace";
+            default -> "container." + inv.getType().name().toLowerCase(java.util.Locale.ROOT);
+        });
+        if (block.block.getState() instanceof org.bukkit.Nameable named && named.customName() != null) {
+            title = named.customName();
+        }
+        return station("BLOCK", inv.getType(), block.block.getLocation(), title, inv.getContents(), null, 0);
+    }
+
+    /** Заголовок окна у самого блока ({@code CONTAINER_TITLE}). */
+    static Component stationTitle(org.bukkit.event.inventory.InventoryType type) {
+        return switch (type) {
+            case WORKBENCH -> Component.translatable("container.crafting");
+            case ENCHANTING -> Component.translatable("container.enchant");
+            case ANVIL -> Component.translatable("container.repair");
+            case GRINDSTONE -> Component.translatable("container.grindstone_title");
+            case LOOM -> Component.translatable("container.loom");
+            case SMITHING -> Component.translatable("container.upgrade");
+            case STONECUTTER -> Component.translatable("container.stonecutter");
+            case CARTOGRAPHY -> Component.translatable("container.cartography_table");
+            default -> type.defaultTitle();
+        };
+    }
+
+    /** {@code openWorkbench}, {@code openAnvil}…: {@code force} — без самого блока. */
+    org.bukkit.inventory.InventoryView openStation(org.bukkit.event.inventory.InventoryType type, org.bukkit.Location at,
+            boolean force, Component title) {
+        org.bukkit.Location place = at == null ? getLocation() : at;
+        if (!force && place.getBlock().getType() != switch (type) {
+            case WORKBENCH -> org.bukkit.Material.CRAFTING_TABLE;
+            case ENCHANTING -> org.bukkit.Material.ENCHANTING_TABLE;
+            case CARTOGRAPHY -> org.bukkit.Material.CARTOGRAPHY_TABLE;
+            case SMITHING -> org.bukkit.Material.SMITHING_TABLE;
+            default -> org.bukkit.Material.valueOf(type.name());
+        }) {
+            return null;
+        }
+        return station(type.name(), type, place, title != null ? title : stationTitle(type),
+                new ItemStack[type.getDefaultSize()], null, 0);
+    }
+
+    public org.bukkit.inventory.InventoryView openWorkbench(org.bukkit.Location at, boolean force) {
+        return openStation(org.bukkit.event.inventory.InventoryType.WORKBENCH, at, force, null);
+    }
+    public org.bukkit.inventory.InventoryView openEnchanting(org.bukkit.Location at, boolean force) {
+        return openStation(org.bukkit.event.inventory.InventoryType.ENCHANTING, at, force, null);
+    }
+    public org.bukkit.inventory.InventoryView openAnvil(org.bukkit.Location at, boolean force) {
+        return openStation(org.bukkit.event.inventory.InventoryType.ANVIL, at, force, null);
+    }
+    public org.bukkit.inventory.InventoryView openCartographyTable(org.bukkit.Location at, boolean force) {
+        return openStation(org.bukkit.event.inventory.InventoryType.CARTOGRAPHY, at, force, null);
+    }
+    public org.bukkit.inventory.InventoryView openGrindstone(org.bukkit.Location at, boolean force) {
+        return openStation(org.bukkit.event.inventory.InventoryType.GRINDSTONE, at, force, null);
+    }
+    public org.bukkit.inventory.InventoryView openLoom(org.bukkit.Location at, boolean force) {
+        return openStation(org.bukkit.event.inventory.InventoryType.LOOM, at, force, null);
+    }
+    public org.bukkit.inventory.InventoryView openSmithingTable(org.bukkit.Location at, boolean force) {
+        return openStation(org.bukkit.event.inventory.InventoryType.SMITHING, at, force, null);
+    }
+    public org.bukkit.inventory.InventoryView openStonecutter(org.bukkit.Location at, boolean force) {
+        return openStation(org.bukkit.event.inventory.InventoryType.STONECUTTER, at, force, null);
+    }
+
+    public org.bukkit.inventory.InventoryView openMerchant(org.bukkit.inventory.Merchant merchant, boolean force) {
+        if (merchant == null) {
+            throw new NullPointerException("merchant cannot be null");
+        }
+        if (merchant.isTrading()) {
+            if (!force) {
+                return null;
+            }
+            merchant.getTrader().closeInventory();
+        }
+        return openMerchant(merchant, null);
+    }
+
+    org.bukkit.inventory.InventoryView openMerchant(org.bukkit.inventory.Merchant merchant, Component title) {
+        int id;
+        if (Stub.impl(merchant) instanceof VirtualMerchant own) {
+            id = own.id;
+            title = title != null ? title : own.title;
+        } else if (merchant instanceof org.bukkit.entity.AbstractVillager villager) {
+            id = villager.getEntityId();
+            title = title != null ? title : villager.customName() != null ? villager.customName() : villager.name();
+        } else {
+            throw new IllegalArgumentException("Can't open merchant " + merchant);
+        }
+        return station("MERCHANT", org.bukkit.event.inventory.InventoryType.MERCHANT, getLocation(), title,
+                new ItemStack[3], merchant, id);
     }
 
     public org.bukkit.inventory.InventoryView getOpenInventory() {
@@ -1596,11 +2049,15 @@ public final class PlayerImpl {
         if (event.isCancelled()) {
             return "c";
         }
+        openTitle = event.titleOverride() != null ? event.titleOverride() : title;
         openView = view;
         openInv = null;
         openWindowId = id;
         // Плагин (ChestSort) мог переставить предметы: отдаём Rust только изменения.
         StringBuilder out = new StringBuilder("k");
+        if (event.titleOverride() != null) {
+            out.append("\nt ").append(GsonComponentSerializer.gson().serialize(event.titleOverride()));
+        }
         for (int i = 0; i < size; i++) {
             String after = StackImpl.line(items[i]);
             if (after == null) {
@@ -1613,17 +2070,44 @@ public final class PlayerImpl {
         return out.toString();
     }
 
-    public void closeInventory() { control("closewin"); }
-    public void closeInventory(org.bukkit.event.inventory.InventoryCloseEvent.Reason reason) { closeInventory(); }
+    public void closeInventory() {
+        closeInventory(org.bukkit.event.inventory.InventoryCloseEvent.Reason.PLUGIN);
+    }
+
+    public void closeInventory(org.bukkit.event.inventory.InventoryCloseEvent.Reason reason) {
+        if (closing) {
+            return;
+        }
+        ViewImpl v = openView;
+        if (v != null && v.blockTop != null && v.blockTop.getLocation() != null
+                && !v.blockTop.isStation()) {
+            // Содержимое контейнера знает Rust: событие придёт от него, с той же причиной.
+            closeReason = reason;
+        } else {
+            closeLocal(reason);
+        }
+        control("closewin");
+    }
 
     /** Rust закрыл окно плагина {@code id}: событие и сброс вида. */
     String inventoryClosed(String arg) {
         String[] lines = arg.split("\n", -1);
         int id;
         try {
-            id = Integer.parseInt(lines[0].trim());
+            id = Integer.parseInt(lines[0].trim().split(" ")[0]);
         } catch (RuntimeException e) {
             return "k";
+        }
+        if (leaving.computeIfPresent(id, (k, n) -> n > 1 ? n - 1 : 0) != null) {
+            leaving.remove(id, 0);
+            return "k";
+        }
+        var reason = closeReason;
+        closeReason = null;
+        if (reason == null) {
+            String[] head = lines[0].trim().split(" ");
+            reason = head.length > 1 ? org.bukkit.event.inventory.InventoryCloseEvent.Reason.valueOf(head[1])
+                    : org.bukkit.event.inventory.InventoryCloseEvent.Reason.UNKNOWN;
         }
         ViewImpl v = openView;
         if (v == null) {
@@ -1643,7 +2127,7 @@ public final class PlayerImpl {
                 top.setLine(i, before[i]);
             }
             server.api.getPluginManager()
-                    .callEvent(new org.bukkit.event.inventory.InventoryCloseEvent(v.api));
+                    .callEvent(new org.bukkit.event.inventory.InventoryCloseEvent(v.api, reason));
             // ChestSort по умолчанию сортирует на close: возвращаем правки в Rust.
             for (int i = 0; i < before.length; i++) {
                 String after = top.line(i);
@@ -1653,7 +2137,7 @@ public final class PlayerImpl {
             }
         } else {
             server.api.getPluginManager()
-                    .callEvent(new org.bukkit.event.inventory.InventoryCloseEvent(v.api));
+                    .callEvent(new org.bukkit.event.inventory.InventoryCloseEvent(v.api, reason));
         }
         openView = null;
         openInv = null;
@@ -1663,9 +2147,36 @@ public final class PlayerImpl {
         }
         return out.toString();
     }
-    public ItemStack getItemOnCursor() { return new StackImpl(org.bukkit.Material.AIR, 0); }
+    private final SlotMirrors cursorMirror = new SlotMirrors(1, new SlotMirrors.Port() {
+        @Override public String read(int slot) { return state().contents().cursor(); }
+        @Override public void write(int slot, String line) { control("cursor " + line); }
+    });
+
+    public ItemStack getItemOnCursor() {
+        ItemStack stack = cursorMirror.get(0, state().contents().cursor());
+        return stack == null ? new StackImpl(org.bukkit.Material.AIR, 0) : stack;
+    }
+
+    public void setItemOnCursor(ItemStack item) {
+        String line = StackImpl.line(item);
+        cursorMirror.detach(0);
+        control("cursor " + (line == null ? "-" : line));
+    }
+
     public double getHealth() { return state().health(); }
-    public double getMaxHealth() { return 20.0; }
+    public double getMaxHealth() { return state().maxHealth(); }
+
+    public void setMaxHealth(double health) {
+        var max = api.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
+        max.setBaseValue(health);
+        if (getHealth() > health) {
+            setHealth(health);
+        }
+    }
+
+    public void resetMaxHealth() {
+        setMaxHealth(api.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH).getDefaultValue());
+    }
 
     /** Как {@code CraftLivingEntity.setHealth}: 0..max, 0 — смерть. */
     public void setHealth(double health) {
@@ -1801,6 +2312,705 @@ public final class PlayerImpl {
     public void setExhaustion(float e) { control("exhaustion " + e); }
     public boolean isDead() { return getHealth() <= 0; }
 
+    // --- физика и поза из снимка сессии (`live::Extra`) ---
+
+    private void var(String name, Object value) { control("var " + name + " " + value); }
+    private int flags() { return state().num(29, 0); }
+
+    public boolean isOnGround() { return state().num(16, 1) == 1; }
+    public int getFireTicks() { return state().num(17, 0); }
+    public void setFireTicks(int ticks) { var("fire", Math.max(0, ticks)); }
+    public int getMaxFireTicks() { return 20; }
+    public int getRemainingAir() { return state().num(18, 300); }
+    public void setRemainingAir(int ticks) { var("air", ticks); }
+    public int getMaximumAir() { return 300; }
+    public int getFreezeTicks() { return state().num(19, 0); }
+    public void setFreezeTicks(int ticks) {
+        if (ticks < 0) {
+            throw new IllegalArgumentException("Ticks (" + ticks + ") cannot be less than 0");
+        }
+        var("freeze", ticks);
+    }
+    public int getMaxFreezeTicks() { return 140; }
+    public boolean isFrozen() { return getFreezeTicks() >= getMaxFreezeTicks(); }
+    public float getFallDistance() { return state().real(20); }
+    public void setFallDistance(float distance) { var("fall", distance); }
+    public double getAbsorptionAmount() { return state().real(21); }
+    public void setAbsorptionAmount(double amount) {
+        if (!(amount >= 0) || Double.isInfinite(amount)) {
+            throw new IllegalArgumentException("Absorption value (" + amount + ") must be between 0 and finite");
+        }
+        var("absorption", (float) amount);
+    }
+    public int getNoDamageTicks() { return state().num(22, 0); }
+    public void setNoDamageTicks(int ticks) { var("nodamage", ticks); }
+    public int getMaximumNoDamageTicks() { return 20; }
+    public double getLastDamage() { return state().real(23); }
+    public void setLastDamage(double damage) { var("lastdamage", (float) damage); }
+    public boolean isGliding() { return state().num(24, 0) == 1; }
+    public void setGliding(boolean gliding) { var("gliding", gliding ? 1 : 0); }
+    public boolean isSprinting() { return state().num(30, 0) == 1; }
+    public boolean isSleeping() { return state().num(25, -1) >= 0; }
+    public int getSleepTicks() { return Math.max(0, state().num(25, -1)); }
+    public boolean isDeeplySleeping() { return isSleeping() && getSleepTicks() >= 100; }
+    public org.bukkit.Location getBedLocation() {
+        if (!isSleeping()) {
+            throw new IllegalStateException("Not sleeping");
+        }
+        String[] p = state().more(26, "0,0,0").split(",");
+        return new org.bukkit.Location(getWorld(), Integer.parseInt(p[0]), Integer.parseInt(p[1]),
+                Integer.parseInt(p[2]));
+    }
+    public int getClientViewDistance() { return state().num(27, 10); }
+    public int getEntityId() { return state().num(28, 0); }
+
+    public boolean isInvulnerable() { return (flags() & 1) != 0; }
+    public void setInvulnerable(boolean value) { var("invulnerable", value ? 1 : 0); }
+    public boolean isGlowing() {
+        return (flags() & 0x40) != 0 || hasPotionEffect(org.bukkit.potion.PotionEffectType.GLOWING);
+    }
+    public void setGlowing(boolean value) { var("glowing", value ? 1 : 0); }
+    public boolean isInvisible() {
+        return (flags() & 0x20) != 0 || hasPotionEffect(org.bukkit.potion.PotionEffectType.INVISIBILITY);
+    }
+    public void setInvisible(boolean value) { var("invisible", value ? 1 : 0); }
+    public boolean isPersistent() { return true; }
+    public boolean isValid() { return online && !isDead(); }
+    public boolean isInWorld() { return true; }
+
+    public boolean isSwimming() {
+        return getPose() == org.bukkit.entity.Pose.SWIMMING;
+    }
+
+    public org.bukkit.entity.Pose getPose() {
+        if (isDead()) {
+            return org.bukkit.entity.Pose.DYING;
+        }
+        return org.bukkit.entity.Pose.values()[state().num(32, 0)];
+    }
+
+    /** Ширина, высота и глаза ({@code Avatar.POSES}). */
+    private double[] dimensions(org.bukkit.entity.Pose pose) {
+        return switch (pose) {
+            case SLEEPING -> new double[] {0.2, 0.2, 0.2};
+            case DYING -> new double[] {0.2, 0.2, 1.62};
+            case SNEAKING -> new double[] {0.6, 1.5, 1.27};
+            case FALL_FLYING, SWIMMING, SPIN_ATTACK -> new double[] {0.6, 0.6, 0.4};
+            default -> new double[] {0.6, 1.8, 1.62};
+        };
+    }
+
+    public double getWidth() { return dimensions(getPose())[0]; }
+    public double getHeight() { return dimensions(getPose())[1]; }
+    public double getEyeHeight() { return dimensions(getPose())[2]; }
+    public double getEyeHeight(boolean ignorePose) {
+        return ignorePose ? 1.62 : getEyeHeight();
+    }
+
+    public org.bukkit.util.BoundingBox getBoundingBox() {
+        double[] size = dimensions(getPose());
+        State s = state();
+        double half = size[0] / 2;
+        return new org.bukkit.util.BoundingBox(s.x() - half, s.y(), s.z() - half,
+                s.x() + half, s.y() + size[1], s.z() + half);
+    }
+
+    public double getX() { return state().x(); }
+    public double getY() { return state().y(); }
+    public double getZ() { return state().z(); }
+    public float getYaw() { return state().yaw(); }
+    public float getPitch() { return state().pitch(); }
+
+    public org.bukkit.Location getLocation(org.bukkit.Location into) {
+        if (into == null) {
+            return null;
+        }
+        State s = state();
+        into.setWorld(getWorld());
+        into.set(s.x(), s.y(), s.z());
+        into.setRotation(s.yaw(), s.pitch());
+        return into;
+    }
+
+    public org.bukkit.block.BlockFace getFacing() {
+        float yaw = getYaw();
+        return switch (Math.floorMod((int) Math.floor(yaw / 90.0 + 0.5), 4)) {
+            case 0 -> org.bukkit.block.BlockFace.SOUTH;
+            case 1 -> org.bukkit.block.BlockFace.WEST;
+            case 2 -> org.bukkit.block.BlockFace.NORTH;
+            default -> org.bukkit.block.BlockFace.EAST;
+        };
+    }
+
+    private Material feetType(int dy) {
+        State s = state();
+        return getWorld().getBlockAt((int) Math.floor(s.x()), (int) Math.floor(s.y()) + dy,
+                (int) Math.floor(s.z())).getType();
+    }
+
+    /** {@code LivingEntity.onClimbable}: лестницы, лианы, подмостки. */
+    public boolean isClimbing() {
+        if (getGameMode() == GameMode.SPECTATOR) {
+            return false;
+        }
+        return org.bukkit.Tag.CLIMBABLE.isTagged(feetType(0));
+    }
+
+    public boolean isInPowderedSnow() {
+        return feetType(0) == Material.POWDER_SNOW || feetType(1) == Material.POWDER_SNOW;
+    }
+
+    public boolean isInRain() {
+        WorldImpl world = WorldImpl.of(getWorld());
+        if (world == null || !world.api.hasStorm()) {
+            return false;
+        }
+        org.bukkit.Location at = getLocation();
+        return at.getBlockY() + 1 >= world.api.getHighestBlockYAt(at.getBlockX(), at.getBlockZ(),
+                org.bukkit.HeightMap.MOTION_BLOCKING)
+                && at.getBlock().getTemperature() >= 0.15 && at.getBlock().getHumidity() > 0;
+    }
+
+    public boolean isInWaterOrRain() { return isInWater() || isInRain(); }
+    public boolean isInWaterOrBubbleColumn() { return isInWater() || feetType(0) == Material.BUBBLE_COLUMN; }
+    public boolean isInBubbleColumn() { return feetType(0) == Material.BUBBLE_COLUMN; }
+    public boolean isInWaterOrRainOrBubbleColumn() { return isInWaterOrBubbleColumn() || isInRain(); }
+
+    public void damage(double amount) { damage(amount, (org.bukkit.entity.Entity) null); }
+
+    public void damage(double amount, org.bukkit.entity.Entity source) {
+        if (!(amount >= 0)) {
+            throw new IllegalArgumentException("amount must be greater than or equal to zero");
+        }
+        control("damage " + (float) amount + DamageEvents.blame(source));
+    }
+
+    public void damage(double amount, org.bukkit.damage.DamageSource source) {
+        if (!(amount >= 0)) {
+            throw new IllegalArgumentException("amount must be greater than or equal to zero");
+        }
+        control("damage " + (float) amount + DamageEvents.blame(source));
+    }
+
+
+    // --- связи, метки, анимации (`ent <uuid> …`) ---
+
+    private String ent(String op) {
+        return Bridge.world("ent " + id + " " + op);
+    }
+
+    /** Транспорт (первая строка) и пассажиры, токены событий. */
+    private List<org.bukkit.entity.Entity> links() {
+        String[] tokens = ent("links").split("\n");
+        var ctx = new EventTable.Ctx(server, id, WorldImpl.of(getWorld()), "");
+        List<org.bukkit.entity.Entity> out = new ArrayList<>();
+        for (String token : tokens) {
+            out.add(ctx.entity(token));
+        }
+        return out;
+    }
+
+    public org.bukkit.entity.Entity getVehicle() {
+        List<org.bukkit.entity.Entity> links = links();
+        return links.isEmpty() ? null : links.get(0);
+    }
+
+    public boolean isInsideVehicle() { return getVehicle() != null; }
+
+    public List<org.bukkit.entity.Entity> getPassengers() {
+        List<org.bukkit.entity.Entity> links = links();
+        List<org.bukkit.entity.Entity> out = new ArrayList<>();
+        for (int i = 1; i < links.size(); i++) {
+            if (links.get(i) != null) {
+                out.add(links.get(i));
+            }
+        }
+        return out;
+    }
+
+    public org.bukkit.entity.Entity getPassenger() {
+        List<org.bukkit.entity.Entity> all = getPassengers();
+        return all.isEmpty() ? null : all.get(0);
+    }
+
+    public boolean isEmpty() { return getPassengers().isEmpty(); }
+
+    public boolean addPassenger(org.bukkit.entity.Entity passenger) {
+        if (passenger == null) {
+            throw new IllegalArgumentException("passenger cannot be null");
+        }
+        return Bridge.world("ent " + passenger.getUniqueId() + " mount " + id).equals("1");
+    }
+
+    public boolean setPassenger(org.bukkit.entity.Entity passenger) {
+        eject();
+        return passenger != null && addPassenger(passenger);
+    }
+
+    public boolean removePassenger(org.bukkit.entity.Entity passenger) {
+        for (var p : getPassengers()) {
+            if (p.getUniqueId().equals(passenger.getUniqueId())) {
+                return Bridge.world("ent " + passenger.getUniqueId() + " dismount").equals("1");
+            }
+        }
+        return false;
+    }
+
+    public boolean eject() {
+        boolean any = false;
+        for (var p : getPassengers()) {
+            any |= Bridge.world("ent " + p.getUniqueId() + " dismount").equals("1");
+        }
+        return any;
+    }
+
+    public boolean leaveVehicle() { return ent("dismount").equals("1"); }
+
+    public java.util.Set<String> getScoreboardTags() {
+        String reply = ent("tags");
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        if (!reply.isEmpty()) {
+            java.util.Collections.addAll(out, reply.split("\n"));
+        }
+        return java.util.Collections.unmodifiableSet(out);
+    }
+
+    public boolean addScoreboardTag(String tag) { return ent("addtag " + tag).equals("1"); }
+    public boolean removeScoreboardTag(String tag) { return ent("deltag " + tag).equals("1"); }
+
+    // --- снаряды (ProjectileSource) ---
+
+    public <T extends org.bukkit.entity.Projectile> T launchProjectile(Class<? extends T> type) {
+        return launchProjectile(type, null, null);
+    }
+
+    public <T extends org.bukkit.entity.Projectile> T launchProjectile(Class<? extends T> type,
+            org.bukkit.util.Vector velocity) {
+        return launchProjectile(type, velocity, null);
+    }
+
+    public <T extends org.bukkit.entity.Projectile> T launchProjectile(Class<? extends T> type,
+            org.bukkit.util.Vector velocity, java.util.function.Consumer<? super T> init) {
+        return Projectiles.launch(api, type, velocity, init);
+    }
+
+    public org.bukkit.event.entity.EntityDamageEvent getLastDamageCause() {
+        return DamageEvents.last(api.getUniqueId());
+    }
+
+    public void setLastDamageCause(org.bukkit.event.entity.EntityDamageEvent event) {
+        DamageEvents.remember(api.getUniqueId(), event);
+    }
+
+    // --- предмет в деле (LivingEntity.getUseItem) ---
+
+    /** {@code слот тики блокирует} или {@code null}. */
+    private String[] using() {
+        String r = online ? Bridge.world("player " + api.getUniqueId() + " using").trim() : "";
+        return r.isEmpty() ? null : r.split(" ");
+    }
+
+    public boolean isHandRaised() { return using() != null; }
+    public boolean hasActiveItem() { return using() != null; }
+
+    public boolean isBlocking() {
+        String[] u = using();
+        return u != null && u[2].equals("1");
+    }
+
+    public org.bukkit.inventory.EquipmentSlot getActiveItemHand() {
+        String[] u = using();
+        return u != null && u[0].equals("45") ? org.bukkit.inventory.EquipmentSlot.OFF_HAND
+                : org.bukkit.inventory.EquipmentSlot.HAND;
+    }
+    public org.bukkit.inventory.EquipmentSlot getHandRaised() { return getActiveItemHand(); }
+
+    public org.bukkit.inventory.ItemStack getActiveItem() {
+        String[] u = using();
+        if (u == null) {
+            return org.bukkit.inventory.ItemStack.empty();
+        }
+        var inv = api.getInventory();
+        return u[0].equals("45") ? inv.getItemInOffHand() : inv.getItemInMainHand();
+    }
+    public org.bukkit.inventory.ItemStack getItemInUse() {
+        String[] u = using();
+        return u == null ? null : getActiveItem();
+    }
+
+    public int getActiveItemUsedTime() {
+        String[] u = using();
+        return u == null ? 0 : Integer.parseInt(u[1]);
+    }
+    public int getActiveItemRemainingTime() {
+        String[] u = using();
+        return u == null ? 0 : Math.max(0, getActiveItem().getMaxItemUseDuration(api) - Integer.parseInt(u[1]));
+    }
+    public int getItemInUseTicks() { return getActiveItemRemainingTime(); }
+    public int getItemUseRemainingTime() { return getActiveItemRemainingTime(); }
+
+    // --- сундук Края ---
+
+    private volatile PluginInventory ender;
+
+    public org.bukkit.inventory.Inventory getEnderChest() {
+        PluginInventory e = ender;
+        if (e == null) {
+            e = PluginInventory.ender(api.getUniqueId(), api);
+            if (e == null) {
+                throw new IllegalStateException("Player " + getName() + " is offline");
+            }
+            ender = e;
+        }
+        return e.api;
+    }
+
+    // --- что вокруг ---
+
+    public boolean isTrackedBy(Player viewer) { return EntityFacet.tracks(viewer, api); }
+    public java.util.Set<Player> getTrackedBy() {
+        java.util.Set<Player> out = new java.util.HashSet<>();
+        for (Player p : api.getWorld().getPlayers()) {
+            if (isTrackedBy(p)) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
+    public int getTicksLived() { return Math.max(1, api.getStatistic(org.bukkit.Statistic.TIME_SINCE_DEATH)); }
+    public double getDefaultGravity() { return 0.08; }
+    public double getGravity() { return 0.08; }
+    public org.bukkit.SoundCategory getSoundCategory() { return org.bukkit.SoundCategory.PLAYERS; }
+    public org.bukkit.entity.SpawnCategory getSpawnCategory() { return org.bukkit.entity.SpawnCategory.MISC; }
+    public org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason getEntitySpawnReason() {
+        return org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.DEFAULT;
+    }
+    public boolean fromMobSpawner() { return false; }
+    public boolean hasAI() { return false; }
+    public boolean isLeashed() { return false; }
+    public boolean getRemoveWhenFarAway() { return false; }
+    public org.bukkit.Sound getHurtSound() { return org.bukkit.Sound.ENTITY_PLAYER_HURT; }
+    public org.bukkit.Sound getHurtSound(org.bukkit.damage.DamageSource s) { return org.bukkit.Sound.ENTITY_PLAYER_HURT; }
+    public org.bukkit.Sound getDeathSound() { return org.bukkit.Sound.ENTITY_PLAYER_DEATH; }
+    public org.bukkit.Sound getSwimSound() { return org.bukkit.Sound.ENTITY_PLAYER_SWIM; }
+    public org.bukkit.Sound getSwimSplashSound() { return org.bukkit.Sound.ENTITY_PLAYER_SPLASH; }
+    public org.bukkit.Sound getSwimHighSpeedSplashSound() { return org.bukkit.Sound.ENTITY_PLAYER_SPLASH_HIGH_SPEED; }
+
+    public Player getKiller() {
+        String reply = ent("killer");
+        if (reply.isEmpty()) {
+            return null;
+        }
+        PlayerImpl killer = server.onlineImpl(UUID.fromString(reply));
+        return killer == null ? null : killer.api;
+    }
+
+    public void swingMainHand() { ent("swing 0"); }
+    public void swingOffHand() { ent("swing 1"); }
+    public void swingHand(org.bukkit.inventory.EquipmentSlot slot) {
+        if (slot == org.bukkit.inventory.EquipmentSlot.OFF_HAND) {
+            swingOffHand();
+        } else {
+            swingMainHand();
+        }
+    }
+    public void playHurtAnimation(float yaw) { ent("hurtanim " + yaw); }
+    public void broadcastHurtAnimation(Collection<Player> players) {
+        for (Player p : players) {
+            p.sendHurtAnimation(0);
+        }
+    }
+
+    public int getPing() { return Integer.parseInt(ent("ping")); }
+    public String getLocale() {
+        String locale = ent("locale");
+        return locale.isEmpty() ? "en_us" : locale.toLowerCase(java.util.Locale.ROOT);
+    }
+    public java.util.Locale locale() {
+        java.util.Locale locale = net.kyori.adventure.translation.Translator.parseLocale(getLocale());
+        return locale == null ? java.util.Locale.US : locale;
+    }
+    public String getClientBrandName() {
+        String brand = ent("brand");
+        return brand.isEmpty() ? null : brand;
+    }
+
+    public org.bukkit.util.Vector getEyeVector() { return getEyeLocation().toVector(); }
+
+    // --- взгляд: лучи считает `RayTracing` ---
+
+    public List<org.bukkit.block.Block> getLineOfSight(Set<Material> transparent, int maxDistance) {
+        return RayTracing.lineOfSight(getEyeLocation(), transparent, maxDistance);
+    }
+
+    public org.bukkit.block.Block getTargetBlock(Set<Material> transparent, int maxDistance) {
+        return RayTracing.targetBlock(getEyeLocation(), transparent, maxDistance);
+    }
+
+    public List<org.bukkit.block.Block> getLastTwoTargetBlocks(Set<Material> transparent, int maxDistance) {
+        return RayTracing.lastTwo(getEyeLocation(), transparent, maxDistance);
+    }
+
+    public org.bukkit.util.RayTraceResult rayTraceBlocks(double maxDistance,
+            org.bukkit.FluidCollisionMode fluid) {
+        return RayTracing.sightBlocks(getEyeLocation(), maxDistance, fluid);
+    }
+
+    public org.bukkit.util.RayTraceResult rayTraceBlocks(double maxDistance) {
+        return rayTraceBlocks(maxDistance, org.bukkit.FluidCollisionMode.NEVER);
+    }
+
+    public org.bukkit.block.Block getTargetBlockExact(int maxDistance, org.bukkit.FluidCollisionMode fluid) {
+        var hit = rayTraceBlocks(maxDistance, fluid);
+        return hit == null ? null : hit.getHitBlock();
+    }
+
+    public org.bukkit.block.Block getTargetBlockExact(int maxDistance) {
+        return getTargetBlockExact(maxDistance, org.bukkit.FluidCollisionMode.NEVER);
+    }
+
+    public org.bukkit.block.BlockFace getTargetBlockFace(int maxDistance, org.bukkit.FluidCollisionMode fluid) {
+        var hit = rayTraceBlocks(maxDistance, fluid);
+        return hit == null ? null : hit.getHitBlockFace();
+    }
+
+    public org.bukkit.util.RayTraceResult rayTraceEntities(int maxDistance, boolean ignoreBlocks) {
+        return RayTracing.sightEntities(api, getEyeLocation(), maxDistance, ignoreBlocks);
+    }
+
+    public org.bukkit.util.RayTraceResult rayTraceEntities(int maxDistance) {
+        return rayTraceEntities(maxDistance, false);
+    }
+
+    public org.bukkit.entity.Entity getTargetEntity(int maxDistance, boolean ignoreBlocks) {
+        var hit = rayTraceEntities(maxDistance, ignoreBlocks);
+        return hit == null ? null : hit.getHitEntity();
+    }
+
+    public boolean hasLineOfSight(org.bukkit.entity.Entity other) {
+        double eye = other instanceof org.bukkit.entity.LivingEntity living ? living.getEyeHeight()
+                : other.getHeight() * 0.85;
+        return RayTracing.clearPath(getEyeLocation(), other.getLocation().add(0, eye, 0));
+    }
+
+    public boolean hasLineOfSight(org.bukkit.Location location) {
+        return RayTracing.clearPath(getEyeLocation(), location);
+    }
+
+    // --- Перезарядка предметов ---
+
+    private int cooldown(String group) {
+        String left = ent("cd " + group).trim();
+        return left.isEmpty() ? 0 : Integer.parseInt(left);
+    }
+
+    private void setCooldown(String group, int ticks) {
+        if (ticks < 0) {
+            throw new IllegalArgumentException("Cannot have negative cooldown");
+        }
+        ent("setcd " + group + " " + ticks);
+    }
+
+    private static String group(org.bukkit.Material material) {
+        if (material == null || !material.isItem()) {
+            throw new IllegalArgumentException("Material " + material + " is not an item");
+        }
+        return material.getKey().toString();
+    }
+
+    public int getCooldown(org.bukkit.Material material) { return cooldown(group(material)); }
+    public boolean hasCooldown(org.bukkit.Material material) { return getCooldown(material) > 0; }
+    public void setCooldown(org.bukkit.Material material, int ticks) { setCooldown(group(material), ticks); }
+    public int getCooldown(org.bukkit.inventory.ItemStack item) { return getCooldown(item.getType()); }
+    public boolean hasCooldown(org.bukkit.inventory.ItemStack item) { return getCooldown(item) > 0; }
+    public void setCooldown(org.bukkit.inventory.ItemStack item, int ticks) { setCooldown(item.getType(), ticks); }
+    public int getCooldown(net.kyori.adventure.key.Key key) { return cooldown(key.asString()); }
+    public void setCooldown(net.kyori.adventure.key.Key key, int ticks) { setCooldown(key.asString(), ticks); }
+
+    // --- Картинка только у этого игрока ---
+
+    private void gameEvent(int event, float param) {
+        ent("gameevent " + event + " " + param);
+    }
+
+    public void showDemoScreen() { gameEvent(5, 0f); }
+    public void showWinScreen() { gameEvent(4, 1f); }
+    public void showElderGuardian(boolean silent) { gameEvent(10, silent ? 0f : 1f); }
+    public void stopAllSounds() { ent("stopsounds"); }
+    public void sendHurtAnimation(float yaw) { ent("hurtself " + yaw); }
+
+    public void sendExperienceChange(float progress) { sendExperienceChange(progress, getLevel()); }
+
+    public void sendExperienceChange(float progress, int level) {
+        if (!(progress >= 0f && progress <= 1f)) {
+            throw new IllegalArgumentException("Experience progress must be between 0.0 and 1.0");
+        }
+        if (level < 0) {
+            throw new IllegalArgumentException("Experience level must not be negative");
+        }
+        ent("xp " + progress + " " + level + " " + getTotalExperience());
+    }
+
+    public void sendHealthUpdate(double health, int food, float saturation) {
+        ent("healthfx " + (float) health + " " + food + " " + saturation);
+    }
+
+    public void sendHealthUpdate() { sendHealthUpdate(getHealth(), getFoodLevel(), getSaturation()); }
+
+    private volatile org.bukkit.Location compass;
+
+    public void setCompassTarget(org.bukkit.Location target) {
+        if (target == null) {
+            throw new IllegalArgumentException("Location cannot be null");
+        }
+        this.compass = target.clone();
+        ent("compass " + target.getBlockX() + " " + target.getBlockY() + " " + target.getBlockZ());
+    }
+
+    public org.bukkit.Location getCompassTarget() {
+        org.bukkit.Location target = this.compass;
+        return target != null ? target.clone() : getWorld().getSpawnLocation();
+    }
+
+    // --- Статистика (ключи `Statistic` — ванильные) ---
+
+    static String stat(org.bukkit.Statistic statistic, org.bukkit.Statistic.Type type, String value) {
+        if (statistic == null) {
+            throw new IllegalArgumentException("Statistic cannot be null");
+        }
+        boolean fits = type == org.bukkit.Statistic.Type.UNTYPED
+                ? statistic.getType() == type
+                : statistic.getType() == type || type == org.bukkit.Statistic.Type.ITEM
+                        && statistic.getType() == org.bukkit.Statistic.Type.BLOCK;
+        if (!fits || value == null && type != org.bukkit.Statistic.Type.UNTYPED) {
+            throw new IllegalArgumentException("This statistic does not take that parameter: " + statistic);
+        }
+        String key = "minecraft:" + statPath(statistic);
+        return type == org.bukkit.Statistic.Type.UNTYPED ? "minecraft:custom " + key : key + " " + value;
+    }
+
+    /**
+     * Путь ванильной статистики: у `Statistic.getKey()` это имя константы, а
+     * не ключ реестра. Расхождения — из `CraftStatistic`.
+     */
+    static String statPath(org.bukkit.Statistic statistic) {
+        return switch (statistic.name()) {
+            case "ARMOR_CLEANED" -> "clean_armor";
+            case "BANNER_CLEANED" -> "clean_banner";
+            case "DROP_COUNT" -> "drop";
+            case "CAKE_SLICES_EATEN" -> "eat_cake_slice";
+            case "ITEM_ENCHANTED" -> "enchant_item";
+            case "CAULDRON_FILLED" -> "fill_cauldron";
+            case "DISPENSER_INSPECTED" -> "inspect_dispenser";
+            case "DROPPER_INSPECTED" -> "inspect_dropper";
+            case "HOPPER_INSPECTED" -> "inspect_hopper";
+            case "BEACON_INTERACTION" -> "interact_with_beacon";
+            case "BREWINGSTAND_INTERACTION" -> "interact_with_brewingstand";
+            case "CRAFTING_TABLE_INTERACTION" -> "interact_with_crafting_table";
+            case "FURNACE_INTERACTION" -> "interact_with_furnace";
+            case "CHEST_OPENED" -> "open_chest";
+            case "ENDERCHEST_OPENED" -> "open_enderchest";
+            case "SHULKER_BOX_OPENED" -> "open_shulker_box";
+            case "NOTEBLOCK_PLAYED" -> "play_noteblock";
+            case "RECORD_PLAYED" -> "play_record";
+            case "PLAY_ONE_MINUTE" -> "play_time";
+            case "FLOWER_POTTED" -> "pot_flower";
+            case "TRAPPED_CHEST_TRIGGERED" -> "trigger_trapped_chest";
+            case "NOTEBLOCK_TUNED" -> "tune_noteblock";
+            case "CAULDRON_USED" -> "use_cauldron";
+            case "BREAK_ITEM" -> "broken";
+            case "CRAFT_ITEM" -> "crafted";
+            case "DROP" -> "dropped";
+            case "KILL_ENTITY" -> "killed";
+            case "ENTITY_KILLED_BY" -> "killed_by";
+            case "MINE_BLOCK" -> "mined";
+            case "PICKUP" -> "picked_up";
+            case "USE_ITEM" -> "used";
+            default -> statistic.getKey().getKey();
+        };
+    }
+
+    static String stat(org.bukkit.Statistic statistic) {
+        return stat(statistic, org.bukkit.Statistic.Type.UNTYPED, null);
+    }
+
+    static String stat(org.bukkit.Statistic statistic, org.bukkit.Material material) {
+        if (material == null) {
+            throw new IllegalArgumentException("Material cannot be null");
+        }
+        var type = statistic.getType() == org.bukkit.Statistic.Type.BLOCK
+                ? org.bukkit.Statistic.Type.BLOCK : org.bukkit.Statistic.Type.ITEM;
+        return stat(statistic, type, material.getKey().toString());
+    }
+
+    static String stat(org.bukkit.Statistic statistic, org.bukkit.entity.EntityType entity) {
+        if (entity == null || entity == org.bukkit.entity.EntityType.UNKNOWN) {
+            throw new IllegalArgumentException("Entity type cannot be " + entity);
+        }
+        return stat(statistic, org.bukkit.Statistic.Type.ENTITY, entity.getKey().toString());
+    }
+
+    private int readStat(String key) {
+        String v = ent("stat " + key).trim();
+        return v.isEmpty() ? 0 : Integer.parseInt(v);
+    }
+
+    private void writeStat(String key, int value) {
+        if (value < 0) {
+            throw new IllegalArgumentException("Total statistic must be greater than zero");
+        }
+        ent("setstat " + key + " " + value);
+    }
+
+    private void addStat(String key, int amount) {
+        if (amount < 1) {
+            throw new IllegalArgumentException("Amount must be greater than 0");
+        }
+        writeStat(key, readStat(key) + amount);
+    }
+
+    private void subStat(String key, int amount) {
+        if (amount < 1) {
+            throw new IllegalArgumentException("Amount must be greater than 0");
+        }
+        writeStat(key, Math.max(0, readStat(key) - amount));
+    }
+
+    public int getStatistic(org.bukkit.Statistic s) { return readStat(stat(s)); }
+    public int getStatistic(org.bukkit.Statistic s, org.bukkit.Material m) { return readStat(stat(s, m)); }
+    public int getStatistic(org.bukkit.Statistic s, org.bukkit.entity.EntityType e) { return readStat(stat(s, e)); }
+    public void setStatistic(org.bukkit.Statistic s, int v) { writeStat(stat(s), v); }
+    public void setStatistic(org.bukkit.Statistic s, org.bukkit.Material m, int v) { writeStat(stat(s, m), v); }
+    public void setStatistic(org.bukkit.Statistic s, org.bukkit.entity.EntityType e, int v) { writeStat(stat(s, e), v); }
+    public void incrementStatistic(org.bukkit.Statistic s) { addStat(stat(s), 1); }
+    public void incrementStatistic(org.bukkit.Statistic s, int n) { addStat(stat(s), n); }
+    public void incrementStatistic(org.bukkit.Statistic s, org.bukkit.Material m) { addStat(stat(s, m), 1); }
+    public void incrementStatistic(org.bukkit.Statistic s, org.bukkit.Material m, int n) { addStat(stat(s, m), n); }
+    public void incrementStatistic(org.bukkit.Statistic s, org.bukkit.entity.EntityType e) { addStat(stat(s, e), 1); }
+    public void incrementStatistic(org.bukkit.Statistic s, org.bukkit.entity.EntityType e, int n) { addStat(stat(s, e), n); }
+    public void decrementStatistic(org.bukkit.Statistic s) { subStat(stat(s), 1); }
+    public void decrementStatistic(org.bukkit.Statistic s, int n) { subStat(stat(s), n); }
+    public void decrementStatistic(org.bukkit.Statistic s, org.bukkit.Material m) { subStat(stat(s, m), 1); }
+    public void decrementStatistic(org.bukkit.Statistic s, org.bukkit.Material m, int n) { subStat(stat(s, m), n); }
+    public void decrementStatistic(org.bukkit.Statistic s, org.bukkit.entity.EntityType e) { subStat(stat(s, e), 1); }
+    public void decrementStatistic(org.bukkit.Statistic s, org.bukkit.entity.EntityType e, int n) { subStat(stat(s, e), n); }
+
+    // --- Как `OfflinePlayer` ---
+
+    private OfflinePlayerImpl offline() {
+        return new OfflinePlayerImpl(server, id, getName());
+    }
+
+    public boolean hasPlayedBefore() { return offline().hasPlayedBefore(); }
+    public boolean isBanned() { return offline().isBanned(); }
+    public boolean isWhitelisted() { return offline().isWhitelisted(); }
+    public void setWhitelisted(boolean value) { offline().setWhitelisted(value); }
+    public long getFirstPlayed() { return offline().getFirstPlayed(); }
+    public long getLastPlayed() { return offline().getLastPlayed(); }
+    public long getLastLogin() { return loggedIn; }
+    private final long loggedIn = System.currentTimeMillis();
+    public long getLastSeen() { return System.currentTimeMillis(); }
+
     /** Присед из `player_input`: меняется сразу, без ожидания тика. */
     public boolean isSneaking() { return state().sneaking(); }
 
@@ -1819,7 +3029,7 @@ public final class PlayerImpl {
         return new org.bukkit.Location(server.world(s.dim()).api, s.x(), s.y(), s.z(), s.yaw(), s.pitch());
     }
 
-    public org.bukkit.Location getEyeLocation() { return getLocation().add(0, 1.62, 0); }
+    public org.bukkit.Location getEyeLocation() { return getLocation().add(0, getEyeHeight(), 0); }
 
     public org.bukkit.util.Vector getVelocity() { return velocity.clone(); }
 
@@ -1835,39 +3045,81 @@ public final class PlayerImpl {
         return plugin == null ? "*" : plugin.getName();
     }
 
-    public void hideEntity(Plugin plugin, org.bukkit.entity.Entity entity) {
-        if (entity == null) {
+    /** {@code CraftPlayer.addInvertedVisibility}: стала ли видимость обратной. */
+    private boolean invert(Plugin plugin, org.bukkit.entity.Entity entity) {
+        boolean[] first = new boolean[1];
+        hidden.compute(entity.getUniqueId(), (k, keys) -> {
+            first[0] = keys == null;
+            Set<String> now = keys == null ? java.util.concurrent.ConcurrentHashMap.newKeySet() : keys;
+            now.add(hideKey(plugin));
+            return now;
+        });
+        return first[0];
+    }
+
+    /** {@code removeInvertedVisibility}: чужое решение плагин не снимает. */
+    private boolean restore(Plugin plugin, org.bukkit.entity.Entity entity) {
+        boolean[] last = new boolean[1];
+        hidden.computeIfPresent(entity.getUniqueId(), (k, keys) -> {
+            keys.remove(hideKey(plugin));
+            last[0] = keys.isEmpty();
+            return last[0] ? null : keys;
+        });
+        return last[0];
+    }
+
+    private void flipped(org.bukkit.entity.Entity entity, boolean on, boolean visible) {
+        playerEffect("flip " + entity.getEntityId() + (on ? " 1" : " 0"));
+        org.bukkit.Bukkit.getPluginManager().callEvent(visible
+                ? new org.bukkit.event.player.PlayerShowEntityEvent((Player) api, entity)
+                : new org.bukkit.event.player.PlayerHideEntityEvent((Player) api, entity));
+    }
+
+    private void visible(Plugin plugin, org.bukkit.entity.Entity entity, boolean visible) {
+        if (!online || api.equals(entity)) {
             return;
         }
-        hidden.computeIfAbsent(entity.getUniqueId(),
-                ignored -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(hideKey(plugin));
-        if (entity instanceof Player) {
-            playerEffect("hideplayer " + entity.getUniqueId());
-        } else {
-            playerEffect("hideentity " + entity.getEntityId());
+        boolean on = entity.isVisibleByDefault() != visible;
+        if (on ? invert(plugin, entity) : restore(plugin, entity)) {
+            flipped(entity, on, visible);
         }
+    }
+
+    public void hideEntity(Plugin plugin, org.bukkit.entity.Entity entity) {
+        if (entity == null) {
+            throw new IllegalArgumentException("Entity hidden cannot be null");
+        }
+        visible(plugin, entity, false);
     }
 
     public void showEntity(Plugin plugin, org.bukkit.entity.Entity entity) {
         if (entity == null) {
+            throw new IllegalArgumentException("Entity show cannot be null");
+        }
+        visible(plugin, entity, true);
+    }
+
+    /** {@code setVisibleByDefault}: личные решения игроков сбрасываются. */
+    static void visibleByDefault(ChunkwakeServer server, org.bukkit.entity.Entity entity, boolean visible) {
+        int id = entity.getEntityId();
+        if (visible ? !server.hiddenByDefault.remove(id) : !server.hiddenByDefault.add(id)) {
             return;
         }
-        Set<String> keys = hidden.get(entity.getUniqueId());
-        if (keys != null) {
-            keys.remove(hideKey(plugin));
-            if (keys.isEmpty()) {
-                hidden.remove(entity.getUniqueId(), keys);
+        Bridge.world("visdefault " + id + (visible ? " 1" : " 0"));
+        for (PlayerImpl p : server.online.values()) {
+            if (!p.api.equals(entity) && p.hidden.remove(entity.getUniqueId()) == null) {
+                org.bukkit.Bukkit.getPluginManager().callEvent(visible
+                        ? new org.bukkit.event.player.PlayerShowEntityEvent((Player) p.api, entity)
+                        : new org.bukkit.event.player.PlayerHideEntityEvent((Player) p.api, entity));
             }
         }
-        if (keys != null && !keys.isEmpty()) {
-            return;
-        }
-        if (entity instanceof Player) {
-            playerEffect("showplayer " + entity.getUniqueId());
-        } else {
-            playerEffect("showentity " + entity.getEntityId());
-        }
     }
+
+    public boolean isVisibleByDefault() { return !server.hiddenByDefault.contains(api.getEntityId()); }
+    public void setVisibleByDefault(boolean visible) { visibleByDefault(server, api, visible); }
+
+    /** {@code onEntityRemove}: вышедший игрок забыт, новый вход — новая сущность. */
+    void forget(PlayerImpl other) { hidden.remove(other.id); }
 
     public void hidePlayer(Player player) { hideEntity(null, player); }
     public void hidePlayer(Plugin plugin, Player player) { hideEntity(plugin, player); }
@@ -1878,28 +3130,10 @@ public final class PlayerImpl {
         if (entity == null || (entity instanceof Player p && !p.isOnline())) {
             return false;
         }
-        Set<String> keys = hidden.get(entity.getUniqueId());
-        return keys == null || keys.isEmpty();
+        return api.equals(entity) || entity.isVisibleByDefault() != hidden.containsKey(entity.getUniqueId());
     }
 
     public boolean canSee(Player player) { return canSee((org.bukkit.entity.Entity) player); }
-
-    public boolean getAllowFlight() { return allowFlight; }
-
-    public void setAllowFlight(boolean value) {
-        allowFlight = value;
-        if (!value) {
-            flying = false;
-        }
-        control("allowflight " + (value ? 1 : 0));
-    }
-
-    public boolean isFlying() { return flying; }
-
-    public void setFlying(boolean value) {
-        flying = value;
-        control("flying " + (value ? 1 : 0));
-    }
 
     public java.util.List<org.bukkit.entity.Entity> getNearbyEntities(double x, double y, double z) {
         java.util.List<org.bukkit.entity.Entity> out = new java.util.ArrayList<>();
@@ -1909,23 +3143,6 @@ public final class PlayerImpl {
             }
         }
         return out;
-    }
-
-    /** Упрощённый лучевой поиск блока: шаг 0.2 блока, без тонких форм. */
-    public org.bukkit.block.Block getTargetBlock(java.util.Set<Material> transparent, int maxDistance) {
-        org.bukkit.Location at = getEyeLocation();
-        org.bukkit.util.Vector step = at.getDirection().normalize().multiply(0.2);
-        int steps = Math.max(1, maxDistance * 5);
-        for (int i = 0; i < steps; i++) {
-            at.add(step);
-            org.bukkit.block.Block block = at.getBlock();
-            Material type = block.getType();
-            if (type.isAir() || (transparent != null && transparent.contains(type))) {
-                continue;
-            }
-            return block;
-        }
-        return null;
     }
 
     public java.util.concurrent.CompletableFuture<Boolean> teleportAsync(

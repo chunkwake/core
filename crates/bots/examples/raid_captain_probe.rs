@@ -64,8 +64,7 @@ impl Probe {
                 let Ok(entity) = r.var_int() else {
                     continue;
                 };
-                loop {
-                    let Ok(index) = r.u8() else { break };
+                while let Ok(index) = r.u8() {
                     if index == 0xff {
                         break;
                     }
@@ -106,7 +105,8 @@ impl Probe {
                     let Ok(stack) = chunkwake_protocol::inventory::read_stack(&mut r) else {
                         break;
                     };
-                    if slot & 0x7F == 4
+                    // По сети едет `EquipmentSlot.ordinal()`: голова — 5, 4 — грудь.
+                    if slot & 0x7F == 5
                         && let Some(banner) = stack
                         && banner.item == self.banner_item
                     {
@@ -345,6 +345,10 @@ async fn main() {
     // пакет от убийства капитана был новым.
     p.cmd("effect clear @s").await;
     p.bad_omen = None;
+    // Иначе знамя тут же подберёт другой разбойник волны
+    // (`ObtainRaidLeaderBannerGoal`) и осматривать будет нечего.
+    p.cmd("execute as @e[type=!minecraft:player,distance=..96] run data merge entity @s {NoAI:1b}")
+        .await;
     p.kill(leader).await;
     for _ in 0..40 {
         p.pump(100).await;
@@ -370,8 +374,8 @@ async fn main() {
     let mut banner = String::new();
     for _ in 0..10 {
         p.chat.clear();
-        p.cmd("data get entity @e[type=minecraft:item,distance=..16,sort=nearest,limit=1] Item")
-            .await;
+        // Бот стоит на месте капитана и подбирает знамя сам.
+        p.cmd("data get entity @s Inventory").await;
         banner = p.chat.clone();
         if banner.contains("banner_patterns") {
             break;

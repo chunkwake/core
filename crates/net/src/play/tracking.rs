@@ -159,7 +159,14 @@ impl PlayPlan {
     }
 
     /// Пакеты спавна сущности для нового зрителя.
-    fn tracked_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
+    pub(super) fn tracked_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
+        let mut packets = self.kind_spawn(id)?;
+        packets.extend(self.shared_spawn(id));
+        packets.extend(self.body_spawn(id));
+        Some(packets)
+    }
+
+    fn kind_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
         self.mob_spawn(id)
             .or_else(|| self.drop_spawn(id))
             .or_else(|| self.orb_spawn(id))
@@ -183,7 +190,7 @@ impl PlayPlan {
     pub(super) fn arrow_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
         let (pos, vel, name, firework, tipped, on_fire) = {
             let arrows = self.sim().arrows.lock().unwrap();
-            let a = arrows.get(&id)?;
+            let a = arrows.get(&id).filter(|a| !a.held)?;
             (
                 a.pos,
                 a.vel,
@@ -301,6 +308,7 @@ impl PlayPlan {
     /// сущностям его мира): спавн вошедших в дальность, удаление вышедших.
     pub(super) fn update_tracking(
         &self,
+        viewer: Uuid,
         view: &stream::ChunkStream,
         visible: &mut FastSet<i32>,
         out: &mut Vec<u8>,
@@ -308,10 +316,16 @@ impl PlayPlan {
         let snapshot = self.dim_state().tracked.lock().unwrap().clone();
         let mut added = FastSet::default();
         for t in &snapshot.entities {
-            let see = view.sees(t.pos, t.range);
+            let see = view.sees(t.pos, t.range) && !self.hub.hides(viewer, t.id);
             match (see, visible.contains(&t.id)) {
                 (true, false) => {
                     if let Some(packets) = self.tracked_spawn(t.id) {
+                        // Как в Paper: отменённая сущность считается увиденной,
+                        // но клиенту о ней не говорят.
+                        if self.track_vetoed(viewer, t.id) {
+                            visible.insert(t.id);
+                            continue;
+                        }
                         for p in packets {
                             out.extend(self.hub.frame(&p));
                         }
@@ -333,6 +347,7 @@ impl PlayPlan {
                 (false, true) => {
                     out.extend(self.remove_frame(t.id));
                     visible.remove(&t.id);
+                    self.untracked(viewer, t.id);
                 }
                 _ => {}
             }

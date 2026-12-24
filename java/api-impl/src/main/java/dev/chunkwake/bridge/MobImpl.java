@@ -2,10 +2,10 @@ package dev.chunkwake.bridge;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.UUID;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.DyeColor;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -21,13 +21,24 @@ import org.bukkit.plugin.PluginManager;
  * Состояние не кэшируется: каждый геттер спрашивает Rust, кроме мёртвых —
  * у них остаётся последний снимок.
  */
-final class MobImpl {
+final class MobImpl implements Stub.Chained {
+    private volatile Object[] chain;
+
+    @Override
+    public Object[] chain() {
+        Object[] out = chain;
+        if (out == null) {
+            Class<?> face = iface(species);
+            chain = out = Facet.chain(face, new Facet.Ctx(world(), id, () -> api), this);
+        }
+        return out;
+    }
+
     final int id;
     final String species;
     final LivingEntity api;
     /** Последний снимок {@code mob get}: вид uuid x y z yaw pitch здоровье макс возраст стрижена цвет мёртв любовь. */
     private String[] last;
-    private String lastName = "";
 
     /** Мир моба: запросы `mob …` идут в его измерение. */
     final WorldImpl world;
@@ -36,7 +47,8 @@ final class MobImpl {
         this.world = world;
         this.id = id;
         this.species = species;
-        this.api = (LivingEntity) Stub.ofAll(new Class<?>[] {iface(species), org.bukkit.craftbukkit.entity.CraftEntity.class}, this);
+        this.api = (LivingEntity) Stub.ofAll(
+                new Class<?>[] {iface(species), NmsEntities.craft(iface(species))}, this);
     }
 
     static Class<? extends LivingEntity> iface(String species) {
@@ -111,6 +123,10 @@ final class MobImpl {
         "giant",
         "zombie_horse",
         "parched",
+        "zombie_villager", "mooshroom", "rabbit", "polar_bear", "armadillo", "ocelot", "fox", "goat",
+        "panda", "frog", "sniffer", "strider", "turtle", "allay", "tadpole", "camel", "camel_husk",
+        "horse", "mule", "skeleton_horse", "llama", "trader_llama", "nautilus", "zombie_nautilus",
+        "sulfur_cube",
     };
 
     /** Вид для {@link EntityType}; {@code null} — такого моба сервер не умеет. */
@@ -136,22 +152,64 @@ final class MobImpl {
         return null;
     }
 
-    /** Моб из события тика: мобы событий пока только оверворлда. */
+    /** Моб из события: мир берётся из самого события. */
     static LivingEntity of(int id, String species) {
-        return of(Bridge.server.overworld, id, species);
+        return of(Bridge.server.eventWorld(), id, species);
     }
 
     static LivingEntity of(WorldImpl world, int id, String species) {
         return new MobImpl(world, id, species).api;
     }
 
-    /** Новый моб плагина ({@code World.spawnEntity}). */
-    static LivingEntity spawn(WorldImpl world, Location l, String species) {
-        String id = world.request("mob spawn " + species + " " + l.getX() + " " + l.getY() + " " + l.getZ() + " " + l.getYaw()).trim();
-        if (id.isEmpty()) {
-            throw new IllegalStateException("chunkwake: spawn " + species + " failed");
+    /** Настройка моба из {@code World.spawn}: метка → код плагина. */
+    private static final Map<Long, java.util.function.Consumer<? super Entity>> INIT =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong NEXT_INIT =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** Событие 322: моб уже в мире, но ни событий, ни пакетов о нём ещё не было. */
+    static void init(long token, LivingEntity mob) {
+        var code = INIT.remove(token);
+        if (code != null) {
+            code.accept(mob);
         }
-        return of(world, Integer.parseInt(id), species);
+    }
+
+    /**
+     * Новый моб плагина ({@code World.spawn}). Как в Paper, {@code init}
+     * работает до {@code CreatureSpawnEvent}; отменённый моб возвращается
+     * недействительным, а не исключением.
+     */
+    static LivingEntity spawn(WorldImpl world, Location l, String species,
+            org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason,
+            java.util.function.Consumer<? super Entity> init) {
+        long token = init == null ? 0 : NEXT_INIT.incrementAndGet();
+        LivingEntity[] made = new LivingEntity[1];
+        RuntimeException[] failed = new RuntimeException[1];
+        if (init != null) {
+            INIT.put(token, e -> {
+                made[0] = (LivingEntity) e;
+                try {
+                    init.accept(e);
+                } catch (RuntimeException x) {
+                    failed[0] = x;
+                }
+            });
+        }
+        String id;
+        try {
+            id = world.request("mob spawn " + species + " " + l.getX() + " " + l.getY() + " " + l.getZ() + " "
+                    + l.getYaw() + " " + reason + " " + token).trim();
+        } finally {
+            INIT.remove(token);
+        }
+        if (failed[0] != null) {
+            throw failed[0];
+        }
+        if (made[0] != null) {
+            return made[0];
+        }
+        return of(world, id.isEmpty() ? -1 : Integer.parseInt(id), species);
     }
 
     /** Все живые мобы мира. */
@@ -174,17 +232,16 @@ final class MobImpl {
     }
 
     private String[] state() {
-        String r = world.request("mob get " + id);
+        String r = world().request("mob get " + id);
         if (!r.isEmpty()) {
             int nl = r.indexOf('\n');
             last = (nl < 0 ? r : r.substring(0, nl)).split(" ");
-            lastName = nl < 0 ? "" : r.substring(nl + 1);
         }
         return last;
     }
 
     private boolean set(String what) {
-        return world.request("mob set " + id + " " + what).trim().equals("1");
+        return world().request("mob set " + id + " " + what).trim().equals("1");
     }
 
     private double num(int i) {
@@ -203,7 +260,10 @@ final class MobImpl {
     }
     public void registerAttribute(org.bukkit.attribute.Attribute a) {}
     public EntityType getType() { return EntityType.valueOf(species.toUpperCase(Locale.ROOT)); }
-    public World getWorld() { return world.api; }
+    /** Мир сейчас: обёртка переживает переход в другой. */
+    WorldImpl world() { return EntityFacet.worldOf(id, world); }
+
+    public World getWorld() { return world().api; }
 
     /** NMS-представление сущности для CraftEngine/CraftBukkit-прокси. */
     private net.minecraft.world.entity.Entity handle;
@@ -220,7 +280,7 @@ final class MobImpl {
                 type = new net.minecraft.world.entity.EntityType<>(id.toString());
                 net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.register(id, type);
             }
-            this.handle = new net.minecraft.world.entity.Entity(type, null, getUniqueId());
+            this.handle = new net.minecraft.world.entity.LivingEntity(type, getUniqueId());
         }
         return this.handle;
     }
@@ -229,12 +289,10 @@ final class MobImpl {
         this.handle = value instanceof net.minecraft.world.entity.Entity entity ? entity : null;
     }
 
-    private volatile PdcImpl pdc;
-
     /** {@code Entity#getScoreboardTags}: NBT {@code Tags}. */
     public java.util.Set<String> getScoreboardTags() {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
-        String json = world.request("mob tags " + id);
+        String json = world().request("mob tags " + id);
         try {
             com.google.gson.JsonArray array =
                     com.google.gson.JsonParser.parseString(json).getAsJsonArray();
@@ -251,36 +309,16 @@ final class MobImpl {
         if (tag == null || tag.isEmpty()) {
             return false;
         }
-        return "1".equals(world.request("mob tag " + id + " add " + tag));
+        return "1".equals(world().request("mob tag " + id + " add " + tag));
     }
 
     public boolean removeScoreboardTag(String tag) {
         if (tag == null) {
             return false;
         }
-        return "1".equals(world.request("mob tag " + id + " remove " + tag));
+        return "1".equals(world().request("mob tag " + id + " remove " + tag));
     }
 
-    /** {@code Entity#getPersistentDataContainer}: NBT {@code BukkitValues}. */
-    public org.bukkit.persistence.PersistentDataContainer getPersistentDataContainer() {
-        PdcImpl p = pdc;
-        if (p == null) {
-            synchronized (this) {
-                if (pdc == null) {
-                    java.util.Map<String, Object> tags = new java.util.LinkedHashMap<>();
-                    String json = world.request("mob pdc " + id);
-                    if (!json.isEmpty()) {
-                        tags.putAll(PdcImpl.Nbt.decode(
-                                com.google.gson.JsonParser.parseString(json).getAsJsonObject()));
-                    }
-                    pdc = new PdcImpl(tags,
-                            t -> world.request("mob pdc " + id + " " + PdcImpl.Nbt.encode(t)));
-                }
-                p = pdc;
-            }
-        }
-        return p.api;
-    }
 
     public void setMetadata(String key, org.bukkit.metadata.MetadataValue value) {
         Bridge.server.metadata().entities.setMetadata(api, key, value);
@@ -293,11 +331,6 @@ final class MobImpl {
         Bridge.server.metadata().entities.removeMetadata(api, key, owner);
     }
     public org.bukkit.Server getServer() { return Bridge.server.api; }
-    public String getName() {
-        String n = getCustomName();
-        return n != null ? n : Character.toUpperCase(species.charAt(0)) + species.substring(1);
-    }
-    public Component name() { return Component.text(getName()); }
 
     private io.papermc.paper.threadedregions.scheduler.EntityScheduler scheduler;
 
@@ -310,7 +343,7 @@ final class MobImpl {
     }
 
     public org.bukkit.util.Vector getVelocity() {
-        String reply = world.request("entity velocity " + id).trim();
+        String reply = world().request("entity velocity " + id).trim();
         String[] f = reply.split(" ");
         if (f.length < 3) {
             return new org.bukkit.util.Vector();
@@ -327,7 +360,7 @@ final class MobImpl {
         if (v == null) {
             throw new IllegalArgumentException("Velocity cannot be null");
         }
-        world.request("entity setvelocity " + id + " "
+        world().request("entity setvelocity " + id + " "
                 + v.getX() + " " + v.getY() + " " + v.getZ());
     }
 
@@ -364,6 +397,9 @@ final class MobImpl {
         } * (isAdult() ? 1 : 0.5);
     }
     public boolean teleport(Location to) {
+        if (to.getWorld() != null && to.getWorld() != getWorld()) {
+            return EntityFacet.travel(world(), id, to);
+        }
         return set("pos " + to.getX() + " " + to.getY() + " " + to.getZ() + " " + to.getYaw() + " " + to.getPitch());
     }
     public boolean teleport(Location to, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause) { return teleport(to); }
@@ -378,7 +414,7 @@ final class MobImpl {
     }
 
     private String[] tameState() {
-        return world.request("mob tamed " + id).trim().split(" ");
+        return world().request("mob tamed " + id).trim().split(" ");
     }
 
     public boolean isTamed() {
@@ -412,7 +448,7 @@ final class MobImpl {
     }
 
     public boolean isSitting() {
-        return world.request("mob sitting " + id).trim().equals("1");
+        return world().request("mob sitting " + id).trim().equals("1");
     }
 
     public void setSitting(boolean sitting) {
@@ -437,17 +473,17 @@ final class MobImpl {
     }
 
     private ItemStack gear(String slot) {
-        String line = world.request("mob " + id + " equip " + slot).trim();
-        return line.isEmpty() ? null : ItemBridge.parse(line);
+        String line = world().request("mob equip " + id + " " + slot).trim();
+        return line.isEmpty() ? ItemStack.empty() : ItemBridge.parse(line);
     }
 
     private void setGear(String slot, ItemStack item) {
-        world.request("mob " + id + " setequip " + slot
+        world().request("mob setequip " + id + " " + slot
                 + (item == null ? "" : " " + ItemBridge.line(item)));
     }
 
     private float dropChance(String slot) {
-        String value = world.request("mob " + id + " dropchance " + slot).trim();
+        String value = world().request("mob dropchance " + id + " " + slot).trim();
         try {
             return Float.parseFloat(value);
         } catch (NumberFormatException e) {
@@ -456,13 +492,17 @@ final class MobImpl {
     }
 
     private void setDropChance(String slot, float chance) {
-        world.request("mob " + id + " setdropchance " + slot + " " + chance);
+        world().request("mob setdropchance " + id + " " + slot + " " + chance);
     }
 
     public org.bukkit.inventory.EntityEquipment getEquipment() {
         return (org.bukkit.inventory.EntityEquipment) Stub.of(
                 org.bukkit.inventory.EntityEquipment.class, this);
     }
+
+    public boolean isAware() { return MobGoalsImpl.INSTANCE.isAware((org.bukkit.entity.Mob) api); }
+
+    public void setAware(boolean aware) { MobGoalsImpl.INSTANCE.setAware((org.bukkit.entity.Mob) api, aware); }
 
     public com.destroystokyo.paper.entity.Pathfinder getPathfinder() {
         return (com.destroystokyo.paper.entity.Pathfinder) Stub.of(
@@ -478,6 +518,12 @@ final class MobImpl {
         String name = gearSlot(slot);
         if (name != null) {
             setGear(name, item);
+        }
+    }
+
+    public void clear() {
+        for (var slot : org.bukkit.inventory.EquipmentSlot.values()) {
+            setItem(slot, null);
         }
     }
 
@@ -553,7 +599,7 @@ final class MobImpl {
     public void setItemInHandDropChance(float chance) { setItemInMainHandDropChance(chance); }
 
     private List<org.bukkit.potion.PotionEffect> potionEffects() {
-        String reply = world.request("mob " + id + " effects").trim();
+        String reply = world().request("mob effects " + id).trim();
         List<org.bukkit.potion.PotionEffect> out = new ArrayList<>();
         if (reply.isEmpty()) {
             return out;
@@ -591,8 +637,8 @@ final class MobImpl {
         if (effect == null) {
             throw new IllegalArgumentException("PotionEffect cannot be null");
         }
-        return "1".equals(world.request(
-                "mob " + id + " addeffect " + effectSpec(effect)).trim());
+        return "1".equals(world().request(
+                "mob addeffect " + id + " " + effectSpec(effect)).trim());
     }
 
     public boolean addPotionEffects(
@@ -611,8 +657,8 @@ final class MobImpl {
         if (type == null) {
             return false;
         }
-        return "1".equals(world.request(
-                "mob " + id + " haseffect " + type.getKey()).trim());
+        return "1".equals(world().request(
+                "mob haseffect " + id + " " + type.getKey()).trim());
     }
 
     public org.bukkit.potion.PotionEffect getPotionEffect(
@@ -630,7 +676,7 @@ final class MobImpl {
 
     public void removePotionEffect(org.bukkit.potion.PotionEffectType type) {
         if (type != null) {
-            world.request("mob " + id + " removeeffect " + type.getKey());
+            world().request("mob removeeffect " + id + " " + type.getKey());
         }
     }
 
@@ -639,13 +685,16 @@ final class MobImpl {
     }
 
     public boolean clearActivePotionEffects() {
-        return "1".equals(world.request("mob " + id + " cleareffects").trim());
+        return "1".equals(world().request("mob cleareffects " + id).trim());
     }
 
-    public void damage(double amount) { set("damage " + amount); }
-    public void damage(double amount, Entity source) { damage(amount); }
+    public void damage(double amount) { damage(amount, (Entity) null); }
+    public void damage(double amount, Entity source) { set("damage " + amount + DamageEvents.blame(source)); }
+    public void damage(double amount, org.bukkit.damage.DamageSource source) {
+        set("damage " + amount + DamageEvents.blame(source));
+    }
     public boolean isDead() {
-        String[] s = world.request("mob get " + id).split(" ");
+        String[] s = world().request("mob get " + id).split(" ");
         return s.length < 13 || s[12].equals("1");
     }
     public boolean isValid() { return !isDead(); }
@@ -680,21 +729,6 @@ final class MobImpl {
     @SuppressWarnings("deprecation")
     public void setColor(DyeColor c) { set("color " + c.getWoolData()); }
 
-    public String getCustomName() {
-        state();
-        return lastName.isEmpty() ? null : lastName;
-    }
-    public void setCustomName(String name) { set("name " + (name == null ? "" : name)); }
-    public Component customName() {
-        String n = getCustomName();
-        return n == null ? null : Component.text(n);
-    }
-    public void customName(Component c) {
-        setCustomName(c == null ? null : PlainTextComponentSerializer.plainText().serialize(c));
-    }
-    public boolean isCustomNameVisible() { return getCustomName() != null; }
-    public void setCustomNameVisible(boolean v) {}
-
     @Override
     public boolean equals(Object o) {
         return (o instanceof MobImpl m ? m : Stub.impl(o)) instanceof MobImpl m && m.id == id;
@@ -704,7 +738,7 @@ final class MobImpl {
     public int hashCode() { return id; }
 
     @Override
-    public String toString() { return "Craft" + getName() + "{id=" + id + "}"; }
+    public String toString() { return "Craft" + EntityFacet.typeName(species).replace(" ", "") + "{id=" + id + "}"; }
 
     // --- события ---
 
@@ -716,26 +750,6 @@ final class MobImpl {
     /** События мобов без игрока: смерть, спавн, размножение. */
     static String fire(PluginManager plugins, int kind, String arg) {
         return switch (kind) {
-            case Bridge.EVENT_MOB_DEATH -> {
-                String[] lines = arg.split("\n");
-                String[] f = lines[0].split(" ");
-                List<ItemStack> drops = new ArrayList<>();
-                for (int i = 1; i < lines.length; i++) {
-                    drops.add(StackImpl.parse(lines[i]));
-                }
-                int xp = Integer.parseInt(f[5]);
-                var e = new org.bukkit.event.entity.EntityDeathEvent(mob(f), Events.source("minecraft:generic"),
-                        new ArrayList<>(drops), xp);
-                plugins.callEvent(e);
-                StringBuilder out = new StringBuilder().append(e.getDroppedExp());
-                for (ItemStack s : e.getDrops()) {
-                    String line = StackImpl.line(s);
-                    if (line != null) {
-                        out.append('\n').append(line);
-                    }
-                }
-                yield out.toString();
-            }
             case Bridge.EVENT_CREATURE_SPAWN -> {
                 String[] f = arg.split(" ");
                 var e = new CreatureSpawnEvent(mob(f), CreatureSpawnEvent.SpawnReason.valueOf(f[5]));
@@ -752,7 +766,7 @@ final class MobImpl {
             }
             case Bridge.EVENT_BREED -> {
                 String[] f = arg.split(" ");
-                var child = Bridge.server.overworld.request("mob get " + f[0]).split(" ");
+                var child = Bridge.server.eventWorld().request("mob get " + f[0]).split(" ");
                 String kind2 = child.length > 1 ? child[0] : "cow";
                 var e = new org.bukkit.event.entity.EntityBreedEvent(of(Integer.parseInt(f[0]), kind2),
                         of(Integer.parseInt(f[1]), kind2), of(Integer.parseInt(f[2]), kind2), null, null,
@@ -768,14 +782,6 @@ final class MobImpl {
     static String fire(PluginManager plugins, PlayerImpl p, int kind, String arg) {
         String[] f = arg.split(" ");
         return switch (kind) {
-            case Bridge.EVENT_MOB_DAMAGE -> {
-                double dmg = Double.parseDouble(f[2]);
-                var src = Events.source("minecraft:player_attack");
-                var e = new org.bukkit.event.entity.EntityDamageByEntityEvent(p.api, mob(f),
-                        org.bukkit.event.entity.EntityDamageEvent.DamageCause.ENTITY_ATTACK, src, dmg);
-                plugins.callEvent(e);
-                yield e.isCancelled() ? "c" : e.getDamage() != dmg ? "d " + e.getDamage() : "";
-            }
             case Bridge.EVENT_INTERACT_ENTITY -> {
                 var e = new org.bukkit.event.player.PlayerInteractEntityEvent(p.api, mob(f),
                         org.bukkit.inventory.EquipmentSlot.valueOf(f[2]));
@@ -804,7 +810,7 @@ final class MobImpl {
         }
 
         private String request(String line) {
-            return mob.world.request(line).trim();
+            return mob.world().request(line).trim();
         }
 
         @Override

@@ -35,4 +35,17 @@ public final class AttributeModifier {
     public boolean is(Identifier id) {
         return this.id != null && this.id.equals(id);
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof AttributeModifier that
+                && java.util.Objects.equals(this.id, that.id)
+                && Double.compare(this.amount, that.amount) == 0
+                && java.util.Objects.equals(this.operation, that.operation);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.id, this.amount, this.operation);
+    }
 }

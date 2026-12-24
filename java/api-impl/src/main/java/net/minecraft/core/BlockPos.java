@@ -12,6 +12,10 @@ public class BlockPos extends Vec3i {
         return new BlockPos((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
     }
 
+    public static BlockPos containing(Position position) {
+        return containing(position.x(), position.y(), position.z());
+    }
+
     public static BlockPos of(long packed) {
         int x = (int) (packed >> 38);
         int y = (int) (packed << 52 >> 52);

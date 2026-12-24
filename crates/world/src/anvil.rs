@@ -931,6 +931,17 @@ impl RegionStore {
     /// читался строго по одному чанку в одном потоке, и вход игрока в
     /// исследованный мир ждал весь регион.
     pub fn load_region(&self, rx: i32, rz: i32) -> Result<Vec<StoredChunk>, String> {
+        self.load_region_where(rx, rz, |_| true)
+    }
+
+    /// Чанки региона, чей распакованный NBT прошёл `keep`. Остальные не
+    /// разбираются: дерево тегов чанка в десятки раз больше его байтов.
+    pub fn load_region_where(
+        &self,
+        rx: i32,
+        rz: i32,
+        keep: impl Fn(&[u8]) -> bool + Sync,
+    ) -> Result<Vec<StoredChunk>, String> {
         let path = self.path(rx, rz);
         let (bytes, slices) = Self::read_region_slices(&path)?;
         if slices.is_empty() {
@@ -949,16 +960,32 @@ impl RegionStore {
                 region_codec::decode(kind, data)
             }
             .map_err(|e| format!("{name}: chunk {i}: {e}"))?;
-            nbt::read_root(&raw).map_err(|e| format!("{name}: {e}"))
+            if !keep(&raw) {
+                return Ok(None);
+            }
+            nbt::read_root(&raw)
+                .map(Some)
+                .map_err(|e| format!("{name}: {e}"))
         };
         let parsed = decompress_parallel(slices, decode);
         let mut out = Vec::with_capacity(parsed.len());
         for (i, root) in parsed {
-            let root = root?;
+            let Some(root) = root? else { continue };
             let pos = (rx * 32 + (i % 32) as i32, rz * 32 + (i / 32) as i32);
             out.push((pos, root));
         }
         Ok(out)
+    }
+
+    /// Размер и время записи файла региона: по ним видно, менялся ли он.
+    pub fn region_stamp(&self, rx: i32, rz: i32) -> Option<(u64, u64)> {
+        let meta = std::fs::metadata(self.path(rx, rz)).ok()?;
+        let at = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        Some((meta.len(), at.as_millis() as u64))
     }
 
     /// Координаты существующих регионов.
@@ -1321,6 +1348,9 @@ mod tests {
         let mut all = store.load_all().unwrap();
         all.sort_by_key(|(p, _)| *p);
         assert_eq!(all, vec![((3, -2), a), ((40, 1), b)]);
+        // Отброшенный фильтром чанк не разбирается и не возвращается.
+        assert!(store.load_region_where(1, 0, |_| false).unwrap().is_empty());
+        assert_eq!(store.load_region_where(1, 0, |_| true).unwrap().len(), 1);
         assert!(dir.join("r.0.-1.mca").is_file() && dir.join("r.1.0.mca").is_file());
         std::fs::remove_dir_all(&dir).unwrap();
     }

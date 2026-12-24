@@ -2647,7 +2647,7 @@ fn function_macro_substitutes_arguments_and_skips_without_them() {
 }
 
 #[test]
-fn item_replaces_a_player_slot_and_refuses_a_mob() {
+fn item_replaces_slots_of_a_player_and_a_mob() {
     let plan = world!();
     let uuid = chunkwake_net::Uuid::from_u128(94);
     plan.present_player(uuid, "Ada");
@@ -2686,7 +2686,11 @@ fn item_replaces_a_player_slot_and_refuses_a_mob() {
         &plan,
         "item replace entity @e[type=minecraft:cow,limit=1] weapon with minecraft:stone",
     );
-    assert!(cow.contains("commands.item.target.no_such_slot"), "{cow}");
+    // `LivingEntity.getSlot`: рука есть у любого живого.
+    assert!(
+        cow.contains("commands.item.entity.replace.success.single"),
+        "{cow}"
+    );
     let block = run(
         &plan,
         "item replace block 0 0 0 container.0 with minecraft:stone",
@@ -3164,7 +3168,10 @@ fn item_fill_cycles_and_override_clears_the_tail() {
         &plan,
         "item fill entity @e[type=minecraft:cow,limit=1] weapon with minecraft:stone",
     );
-    assert!(cow.contains("commands.item.target.no_such_slot"), "{cow}");
+    assert!(
+        cow.contains("commands.item.entity.replace.success.single"),
+        "{cow}"
+    );
 }
 
 #[test]
@@ -3453,7 +3460,8 @@ fn item_modify_applies_a_loot_function_in_place() {
         &plan,
         r#"item modify entity @e[type=minecraft:cow,limit=1] weapon.mainhand {type:"minecraft:set_count",count:1}"#,
     );
-    assert!(cow.contains("commands.item.target.no_such_slot"), "{cow}");
+    // Рука у коровы есть, но пуста: менять нечего.
+    assert!(cow.contains("commands.item.target.no_changes"), "{cow}");
 }
 
 #[test]
@@ -4241,7 +4249,7 @@ fn loot_mine_copies_hive_bees() {
     assert!(inventory.contains("minecraft:bee"), "{inventory}");
     assert!(inventory.contains("ticks_in_hive"), "{inventory}");
     let state = plan.player_state(ada).expect("зеркало");
-    assert!(state.contains("\"bees\":1"), "{state}");
+    assert!(state.contains("\"bees\":[{"), "{state}");
 }
 
 #[test]

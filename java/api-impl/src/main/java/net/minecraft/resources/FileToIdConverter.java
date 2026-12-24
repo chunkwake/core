@@ -37,4 +37,16 @@ public class FileToIdConverter {
             net.minecraft.server.packs.resources.ResourceManager resourceManager) {
         return Map.of();
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof FileToIdConverter that
+                && java.util.Objects.equals(this.prefix, that.prefix)
+                && java.util.Objects.equals(this.extension, that.extension);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.prefix, this.extension);
+    }
 }

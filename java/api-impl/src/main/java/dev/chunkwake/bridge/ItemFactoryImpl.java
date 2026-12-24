@@ -6,27 +6,27 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
 /**
- * {@link ItemFactory} в объёме CraftItemFactory для меты: пустая мета по типу,
- * сравнение (нет меты — то же, что пустая) и перенос меты на другой тип.
- * Остальное — мягкие заглушки.
+ * {@link ItemFactory} в объёме CraftItemFactory: мета по типу, сравнение (нет
+ * меты — то же, что пустая), перенос на другой тип. Наложение чар «как со
+ * стола» — мягкие заглушки.
  */
 final class ItemFactoryImpl {
     static final ItemFactory API = Stub.of(ItemFactory.class, new ItemFactoryImpl());
 
     private ItemFactoryImpl() {}
 
-    private static StackImpl.Data data(ItemMeta meta) {
-        if (meta == null) {
-            return new StackImpl.Data();
+    private static ItemMetaImpl own(ItemMeta meta) {
+        if (meta instanceof ItemMetaImpl m) {
+            m.flush();
+            return m;
         }
-        if (Stub.impl(meta) instanceof StackImpl.MetaImpl m) {
-            return m.data;
-        }
-        throw new IllegalArgumentException("Unknown meta " + meta.getClass());
+        throw new IllegalArgumentException("Meta of " + (meta == null ? null : meta.getClass())
+                + " not created by CraftItemFactory");
     }
 
     public ItemMeta getItemMeta(Material type) {
-        return type == null || type.isAir() ? null : new StackImpl.MetaImpl(new StackImpl.Data(), type).api;
+        com.google.common.base.Preconditions.checkArgument(type != null, "Material cannot be null");
+        return ItemKinds.create(type, new StackImpl.Data());
     }
 
     /** {@code ItemFactory#getDefaultLeatherColor}: ванильный цвет кожи. */
@@ -47,25 +47,108 @@ final class ItemFactoryImpl {
     }
 
     public boolean equals(ItemMeta a, ItemMeta b) {
-        return a == b || data(a).equals(data(b));
+        if (a == b) {
+            return true;
+        }
+        StackImpl.Data left = a == null ? new StackImpl.Data() : own(a).data;
+        StackImpl.Data right = b == null ? new StackImpl.Data() : own(b).data;
+        return left.equals(right);
     }
 
     public ItemMeta asMetaFor(ItemMeta meta, Material type) {
-        if (type == null || type.isAir()) {
-            return null;
-        }
-        return new StackImpl.MetaImpl(data(meta).copy(), type).api;
+        com.google.common.base.Preconditions.checkArgument(type != null, "Material cannot be null");
+        return ItemKinds.create(type, own(meta).data.copy());
     }
 
     public ItemMeta asMetaFor(ItemMeta meta, ItemStack stack) {
-        return asMetaFor(meta, stack == null ? null : stack.getType());
+        com.google.common.base.Preconditions.checkArgument(stack != null, "ItemStack stack cannot be null");
+        return asMetaFor(meta, stack.getType());
     }
 
+    /** Обычная мета годится любому предмету, особая — только предметам своего вида. */
     public boolean isApplicable(ItemMeta meta, Material type) {
-        return type != null && !type.isAir();
+        if (type == null || meta == null) {
+            return false;
+        }
+        ItemMetaImpl mine = own(meta);
+        ItemMetaImpl target = ItemKinds.create(type, new StackImpl.Data());
+        return target != null && (mine.getClass() == ItemMetaImpl.class || mine.getClass().isInstance(target));
     }
 
     public boolean isApplicable(ItemMeta meta, ItemStack stack) {
         return stack != null && isApplicable(meta, stack.getType());
+    }
+
+    public Material getSpawnEgg(org.bukkit.entity.EntityType type) {
+        return type == null ? null : Material.matchMaterial(type.getKey().getKey() + "_spawn_egg");
+    }
+
+    public net.kyori.adventure.text.Component displayName(ItemStack stack) {
+        net.kyori.adventure.text.Component name = stack.effectiveName();
+        return name;
+    }
+
+    public String getI18NDisplayName(ItemStack stack) {
+        return stack == null ? null : net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
+                .legacySection().serialize(stack.effectiveName());
+    }
+
+    public ItemStack ensureServerConversions(ItemStack stack) {
+        return ItemBridge.asCraftStack(stack).clone();
+    }
+
+    public net.kyori.adventure.text.event.HoverEvent<net.kyori.adventure.text.event.HoverEvent.ShowItem> asHoverEvent(
+            ItemStack stack, java.util.function.UnaryOperator<net.kyori.adventure.text.event.HoverEvent.ShowItem> op) {
+        return net.kyori.adventure.text.event.HoverEvent.showItem(op.apply(
+                net.kyori.adventure.text.event.HoverEvent.ShowItem.showItem(stack.getType().getKey(), stack.getAmount())));
+    }
+
+    public ItemStack enchantWithLevels(ItemStack stack, int levels, boolean treasure, java.util.Random random) {
+        if (levels < 1 || levels > 30) {
+            throw new IllegalArgumentException("levels must be in range [1, 30]");
+        }
+        return enchant(stack, levels, treasure);
+    }
+
+    public ItemStack enchantItem(org.bukkit.entity.Entity entity, ItemStack stack, int level, boolean treasure) {
+        return enchant(stack, level, treasure);
+    }
+
+    public ItemStack enchantItem(org.bukkit.World world, ItemStack stack, int level, boolean treasure) {
+        return enchant(stack, level, treasure);
+    }
+
+    public ItemStack enchantItem(ItemStack stack, int level, boolean treasure) {
+        return enchant(stack, level, treasure);
+    }
+
+    /** {@code EnchantmentHelper.enchantItem}: книга становится зачарованной. */
+    private static ItemStack enchant(ItemStack stack, int levels, boolean treasure) {
+        if (stack == null || stack.isEmpty()) {
+            throw new IllegalArgumentException("ItemStack must not be empty");
+        }
+        boolean book = stack.getType() == Material.BOOK;
+        ItemStack out = book ? new ItemStack(Material.ENCHANTED_BOOK) : stack.clone();
+        String picked = Bridge.world("srv enchant " + stack.getType().getKey() + " " + levels
+                + (treasure ? " 1" : " 0")).trim();
+        if (picked.isEmpty()) {
+            return stack.clone();
+        }
+        ItemMeta meta = out.getItemMeta();
+        for (String line : picked.split("\n")) {
+            String[] f = line.split(" ");
+            var key = org.bukkit.NamespacedKey.fromString(f[0]);
+            var enchantment = org.bukkit.Registry.ENCHANTMENT.get(key);
+            if (enchantment == null) {
+                continue;
+            }
+            if (meta instanceof org.bukkit.inventory.meta.EnchantmentStorageMeta stored) {
+                stored.addStoredEnchant(enchantment, Integer.parseInt(f[1]), true);
+            } else {
+                meta.addEnchant(enchantment, Integer.parseInt(f[1]), true);
+            }
+        }
+        out.setItemMeta(meta);
+        return out;
     }
 }

@@ -41,6 +41,8 @@ final class Scheduler {
         volatile boolean cancelled;
         /** Задача Folia-планировщика: не видна через {@code BukkitScheduler}. */
         boolean hidden;
+        /** Поток, в котором асинхронная задача сейчас работает. */
+        volatile Thread worker;
 
         Task(Plugin owner, Runnable body, boolean isSync, long delay, long period) {
             this.owner = owner;
@@ -61,6 +63,7 @@ final class Scheduler {
                 body.run();
             } catch (Throwable t) {
                 owner.getLogger().log(Level.WARNING, "Task #" + id + " generated an exception", t);
+                PluginManagerImpl.exception(new com.destroystokyo.paper.exception.ServerSchedulerException(t, this));
             }
         }
     }
@@ -88,6 +91,25 @@ final class Scheduler {
         return t;
     }
 
+    /** Асинхронные задачи, которые выполняются сейчас. */
+    private final java.util.Set<Task> workers = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** {@code getActiveWorkers}: только идущие сейчас, как у {@code CraftAsyncScheduler}. */
+    public List<org.bukkit.scheduler.BukkitWorker> getActiveWorkers() {
+        List<org.bukkit.scheduler.BukkitWorker> out = new ArrayList<>();
+        for (Task t : workers) {
+            Thread thread = t.worker;
+            if (thread != null) {
+                out.add(new org.bukkit.scheduler.BukkitWorker() {
+                    @Override public int getTaskId() { return t.id; }
+                    @Override public Plugin getOwner() { return t.owner; }
+                    @Override public Thread getThread() { return thread; }
+                });
+            }
+        }
+        return out;
+    }
+
     private void runAsync(Task t) {
         try {
             Thread.sleep(t.due * 50);
@@ -95,7 +117,14 @@ final class Scheduler {
                 if (t.cancelled) {
                     return;
                 }
-                t.run();
+                t.worker = Thread.currentThread();
+                workers.add(t);
+                try {
+                    t.run();
+                } finally {
+                    workers.remove(t);
+                    t.worker = null;
+                }
                 if (t.period > 0) {
                     Thread.sleep(t.period * 50);
                 }
@@ -105,9 +134,24 @@ final class Scheduler {
         }
     }
 
+    /** Дела самого моста для главного потока ({@code MinecraftServer.processQueue}). */
+    private final java.util.Queue<Runnable> posted = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    void post(Runnable job) {
+        posted.add(job);
+        Bridge.setFlag(Bridge.FLAG_HAS_TASKS, 1);
+    }
+
     /** Тик сервера: задачи, срок которых наступил, по порядку. */
     void tick() {
         now++;
+        for (Runnable r; (r = posted.poll()) != null; ) {
+            try {
+                r.run();
+            } catch (Throwable e) {
+                org.bukkit.Bukkit.getLogger().log(java.util.logging.Level.SEVERE, "Main-thread job failed", e);
+            }
+        }
         for (Task t; (t = incoming.poll()) != null; ) {
             t.due += now;
             sync.add(t);
@@ -133,7 +177,12 @@ final class Scheduler {
             }
         }
         sync.removeIf(t -> t.cancelled);
-        Bridge.setFlag(Bridge.FLAG_HAS_TASKS, sync.isEmpty() && incoming.isEmpty() ? 0 : 1);
+        MobGoalsImpl goals = MobGoalsImpl.INSTANCE;
+        if (goals.active()) {
+            goals.tick();
+        }
+        Bridge.setFlag(Bridge.FLAG_HAS_TASKS,
+                sync.isEmpty() && incoming.isEmpty() && posted.isEmpty() && !goals.active() ? 0 : 1);
     }
 
     // --- BukkitScheduler ---

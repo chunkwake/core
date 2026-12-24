@@ -118,6 +118,12 @@ public class MinecraftServer {
 
     public net.minecraft.server.level.ServerLevel getLevel(
             net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> key) {
+        for (org.bukkit.World world : org.bukkit.Bukkit.getWorlds()) {
+            if (world.getKey().toString().equals(key.location().toString())
+                    && world instanceof org.bukkit.craftbukkit.CraftWorld craft) {
+                return craft.getHandle();
+            }
+        }
         return null;
     }
 
@@ -153,7 +159,53 @@ public class MinecraftServer {
         return root.resolve(resource.getName());
     }
 
+    private final net.minecraft.server.players.PlayerList playerList =
+            new net.minecraft.server.players.PlayerList();
+
     public net.minecraft.server.players.PlayerList getPlayerList() {
-        return new net.minecraft.server.players.PlayerList();
+        return this.playerList;
+    }
+
+    private net.minecraft.world.level.storage.SavedDataStorage dataStorage;
+
+    /** Данные плагинов, общие для сервера: {@code world/data}. */
+    public synchronized net.minecraft.world.level.storage.SavedDataStorage getDataStorage() {
+        if (this.dataStorage == null) {
+            this.dataStorage = new net.minecraft.world.level.storage.SavedDataStorage(
+                    this.getWorldPath(net.minecraft.world.level.storage.LevelResource.DATA));
+        }
+        return this.dataStorage;
+    }
+
+    /** Дописывает на диск то, что плагины изменили в {@link #getDataStorage()}. */
+    public synchronized java.util.concurrent.CompletableFuture<?> savePluginData() {
+        return this.dataStorage == null ? java.util.concurrent.CompletableFuture.completedFuture(null)
+                : this.dataStorage.scheduleSave();
+    }
+
+    public java.nio.file.Path getServerDirectory() {
+        return java.nio.file.Path.of("");
+    }
+
+    public boolean isDedicatedServer() {
+        return true;
+    }
+
+    public boolean isSingleplayer() {
+        return false;
+    }
+
+    public com.mojang.authlib.GameProfile getSingleplayerProfile() {
+        return null;
+    }
+
+    public net.minecraft.server.permissions.LevelBasedPermissionSet getProfilePermissions(
+            net.minecraft.server.players.NameAndId user) {
+        return this.getPlayerList().isOp(user) ? net.minecraft.server.permissions.LevelBasedPermissionSet.OWNER
+                : net.minecraft.server.permissions.LevelBasedPermissionSet.ALL;
+    }
+
+    public Services services() {
+        return new Services(dev.chunkwake.bridge.NameCache.INSTANCE);
     }
 }

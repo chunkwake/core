@@ -1,6 +1,5 @@
 package net.minecraft.world.level.block.state.properties;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -24,7 +23,7 @@ public abstract class Property<T extends Comparable<T>> {
         return this.type;
     }
 
-    public Collection<T> getPossibleValues() {
+    public List<T> getPossibleValues() {
         return this.values;
     }
 

@@ -27,8 +27,7 @@ pub struct Furnace {
 /// Рецепт для печи: результат, количество, время готовки.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cook {
-    pub result: i32,
-    pub count: i32,
+    pub result: Stack,
     pub time: i32,
     /// Индекс рецепта в загруженном списке.
     pub recipe: u32,
@@ -36,9 +35,21 @@ pub struct Cook {
     pub experience: f32,
 }
 
+/// Вмешательство плагинов в тик печи (`Furnace*Event`).
+pub trait Hooks {
+    /// Топливо загорается на `time` тиков: `None` — отменено, иначе время и
+    /// тратить ли топливо.
+    fn burn(&self, fuel: Stack, time: i32) -> Option<(i32, bool)>;
+    /// Началась готовка: новое общее время.
+    fn start(&self, input: Stack, time: i32) -> i32;
+    /// Готово: `None` — отменено, иначе результат.
+    fn smelt(&self, input: Stack, result: Stack) -> Option<Stack>;
+}
+
 /// Внешние данные: рецепты, топливо, размеры стопок, остатки.
 pub struct Env<'a> {
-    pub recipe: &'a dyn Fn(i32) -> Option<Cook>,
+    pub hooks: Option<&'a dyn Hooks>,
+    pub recipe: &'a dyn Fn(&Stack) -> Option<Cook>,
     /// Время горения и множитель скорости для этой печи.
     pub fuel: &'a dyn Fn(i32) -> Option<(i32, f32)>,
     pub max_stack: &'a dyn Fn(i32) -> i32,
@@ -76,9 +87,9 @@ impl Furnace {
         ]
     }
 
-    /// Простаивает: ничего не горит и не остывает.
+    /// Простаивает: не горит, не остывает и нечем разжечься.
     pub fn idle(&self) -> bool {
-        !self.lit() && self.cook == 0
+        !self.lit() && self.cook == 0 && (self.slots[INPUT].is_none() || self.slots[FUEL].is_none())
     }
 
     fn total_time(&self, c: Cook) -> i32 {
@@ -99,7 +110,7 @@ impl Furnace {
         self.slots = slots;
         if !same {
             self.cook_total = slots[INPUT]
-                .and_then(|s| (env.recipe)(s.item))
+                .and_then(|s| (env.recipe)(&s))
                 .map_or(200, |c| self.total_time(c));
             self.cook = 0;
         }
@@ -108,8 +119,8 @@ impl Furnace {
     fn can_burn(&self, c: Cook, env: &Env) -> bool {
         match self.slots[RESULT] {
             None => true,
-            Some(r) if r.item == c.result && r.damage == 0 => {
-                r.count + c.count <= (env.max_stack)(c.result).min(99)
+            Some(r) if r.same_kind(&c.result) => {
+                r.count + c.result.count <= (env.max_stack)(c.result.item).min(99)
             }
             Some(_) => false,
         }
@@ -127,12 +138,19 @@ impl Furnace {
         let has_fuel = self.slots[FUEL].is_some();
         let input = self.slots[INPUT];
         if lit || (has_fuel && input.is_some()) {
-            match input.and_then(|s| (env.recipe)(s.item)) {
-                Some(c) if c.count > 0 && self.can_burn(c, env) => {
+            match input.and_then(|s| (env.recipe)(&s)) {
+                Some(c) if c.result.count > 0 && self.can_burn(c, env) => {
                     if !lit {
-                        let (burn, speed) = self.slots[FUEL]
+                        let (mut burn, speed) = self.slots[FUEL]
                             .and_then(|f| (env.fuel)(f.item))
                             .unwrap_or((0, 1.0));
+                        let mut consume = true;
+                        if let (Some(hooks), Some(fuel)) = (env.hooks, self.slots[FUEL]) {
+                            match hooks.burn(fuel, burn) {
+                                Some((time, burning)) => (burn, consume) = (time, burning),
+                                None => burn = 0,
+                            }
+                        }
                         self.lit_remaining = burn;
                         self.lit_total = burn;
                         self.speed = speed;
@@ -142,12 +160,19 @@ impl Furnace {
                             self.cook = (f * self.cook_total as f32).ceil() as i32;
                         }
                         if burn > 0 {
-                            self.consume_fuel(env);
+                            if consume {
+                                self.consume_fuel(env);
+                            }
                             lit = true;
                             changed = true;
                         }
                     }
                     if lit {
+                        if self.cook == 0
+                            && let (Some(hooks), Some(input)) = (env.hooks, self.slots[INPUT])
+                        {
+                            self.cook_total = hooks.start(input, self.cook_total);
+                        }
                         self.cook += 1;
                         if self.cook >= self.cook_total {
                             self.cook = 0;
@@ -192,18 +217,21 @@ impl Furnace {
         whole as i32 + i32::from(frac > 0.0 && roll < frac)
     }
 
-    fn burn(&mut self, c: Cook, env: &Env) {
+    fn burn(&mut self, mut c: Cook, env: &Env) {
+        if let (Some(hooks), Some(input)) = (env.hooks, self.slots[INPUT]) {
+            let Some(out) = hooks.smelt(input, c.result) else {
+                return;
+            };
+            // Подменённый результат, который не складывается с лежащим, — как отмена.
+            if self.slots[RESULT].is_some_and(|r| !r.same_kind(&out)) {
+                return;
+            }
+            c.result = out;
+        }
         self.xp += c.experience;
         match self.slots[RESULT].as_mut() {
-            Some(r) => r.count += c.count,
-            None => {
-                self.slots[RESULT] = Some(Stack {
-                    item: c.result,
-                    count: c.count,
-                    damage: 0,
-                    extra: 0,
-                })
-            }
+            Some(r) => r.count += c.result.count,
+            None => self.slots[RESULT] = Some(c.result),
         }
         if let (Some(input), Some((sponge, bucket, water))) = (self.slots[INPUT], env.sponge)
             && input.item == sponge
@@ -248,13 +276,12 @@ mod tests {
     fn env_for(
         fast: bool,
     ) -> (
-        impl Fn(i32) -> Option<Cook>,
+        impl Fn(&Stack) -> Option<Cook>,
         impl Fn(i32) -> Option<(i32, f32)>,
     ) {
-        let recipe = |i| {
-            (i == ORE).then_some(Cook {
-                result: INGOT,
-                count: 1,
+        let recipe = |s: &Stack| {
+            (s.item == ORE).then_some(Cook {
+                result: Stack::new(INGOT, 1),
                 time: 200,
                 recipe: 0,
                 experience: 0.7,
@@ -280,6 +307,7 @@ mod tests {
             })
         };
         let env = Env {
+            hooks: None,
             recipe: &recipe,
             fuel: &fuel,
             max_stack: &max,
@@ -298,6 +326,7 @@ mod tests {
         let max = |_| 64;
         let rem = |_| None;
         let env = Env {
+            hooks: None,
             recipe: &recipe,
             fuel: &fuel,
             max_stack: &max,
@@ -346,6 +375,14 @@ mod tests {
         f.cook_total = 200;
         run(&mut f, false, 1);
         assert_eq!(f.slots[FUEL], st(BUCKET, 1));
+    }
+
+    #[test]
+    fn unlit_furnace_with_fuel_and_input_is_not_idle() {
+        let mut f = Furnace::new(0);
+        assert!(f.idle());
+        f.slots = [st(ORE, 1), st(COAL, 1), None];
+        assert!(!f.idle(), "такую печь тик обязан разжечь");
     }
 
     #[test]

@@ -22,7 +22,7 @@ use chunkwake_world::nbt::{Compound, Tag};
 use chunkwake_world::{BlockEntity, ChunkColumn};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, oneshot};
@@ -70,6 +70,16 @@ pub trait PluginHooks: Send + Sync {
     ) -> Option<oneshot::Receiver<String>> {
         self.event(kind, uuid, arg)
     }
+    /// Мы внутри вызова плагина (поток плагинов ждёт нас): событие тогда
+    /// исполняет [`Self::event_here`], очередь до него не дойдёт.
+    fn on_plugin_thread(&self) -> bool {
+        false
+    }
+    /// Вложенное событие на месте, как в Paper: `entity.damage()` плагина
+    /// вызывает `EntityDamageEvent` до своего возврата.
+    fn event_here(&self, _kind: Event, _uuid: Uuid, _arg: String) -> String {
+        String::new()
+    }
 
     /// Есть ли подписчики ProtocolLib на clientbound-пакеты.
     fn packet_events(&self) -> bool {
@@ -80,6 +90,14 @@ pub trait PluginHooks: Send + Sync {
     /// `None` - пакет отменён плагином.
     fn packet(&self, _uuid: Uuid, _name: &str, data: &[u8]) -> Option<Vec<u8>> {
         Some(data.to_vec())
+    }
+
+    /// Дождаться конца идущей задачи плагина, не дольше `max`.
+    fn settle(&self, _max: std::time::Duration) {}
+
+    /// Номер задачи, которую поток плагинов исполняет сейчас; 0 — свободен.
+    fn job(&self) -> u64 {
+        0
     }
 
     /// `/jfr start`: запуск записи Java Flight Recorder во встроенной JVM.
@@ -195,6 +213,7 @@ struct Ids {
     sb_set_beacon: i32,
     container_set_content: i32,
     container_set_slot: i32,
+    set_player_inventory: i32,
     container_set_data: i32,
     update_recipes: i32,
     recipe_book_add: i32,
@@ -352,7 +371,13 @@ pub struct PlayPlan {
     /// Кадры удаления сущности: тоже один пакет на всех, кто её видел.
     remove_frames: Mutex<FastMap<i32, Frame>>,
     /// `BlockState.isRandomlyTicking` по номеру состояния: строится один раз.
+    /// Состояния, держащие осадки (`MOTION_BLOCKING`), по номеру.
+    precipitation_mask: std::sync::OnceLock<Vec<bool>>,
     random_ticking: std::sync::OnceLock<Vec<bool>>,
+    /// Состояния порталов Ада, Края и шлюза.
+    portal_states: std::sync::OnceLock<Vec<bool>>,
+    /// Хоть одна сущность меняла мир: иначе обёртки плагинов не ищут её.
+    travelled: AtomicBool,
     /// Виды состояний (`kinds`): огонь, кровать, листва, медь — по номеру.
     state_kinds: std::sync::OnceLock<Vec<u16>>,
     /// Среда, вода и еда овцы по номеру состояния (`kinds::MobCell`): тик мобов
@@ -379,6 +404,18 @@ pub struct PlayPlan {
     love_cause: Mutex<FastMap<i32, Uuid>>,
     /// `ServerPlayer.seenCredits`: титры Края уже показаны.
     pub(crate) seen_credits: Mutex<HashSet<Uuid>>,
+    /// Стрелы в теле и `collides`.
+    bodies: bodies::Bodies,
+    /// Содержимое открытых станков для `getOpenInventory().getTopInventory()`.
+    open_tops: Mutex<FastMap<Uuid, Vec<Slot>>>,
+    /// `Player.lastDeathLocation`.
+    pub(crate) last_deaths: Mutex<FxHashMap<Uuid, (String, [i32; 3])>>,
+    /// `Server.setMaxPlayers`/`motd(…)`: поверх `server.properties`.
+    pub(crate) listing: Mutex<(Option<usize>, Option<serde_json::Value>)>,
+    /// `setSpawnLimit`/`setTicksPerSpawns` и `bukkit.yml`: (мир или весь
+    /// сервер, категория) → (лимит, период).
+    #[allow(clippy::type_complexity)]
+    spawn_rules: Mutex<FastMap<(Option<Dimension>, usize), (Option<u32>, Option<i64>)>>,
     /// `PlayerAdvancements.lastSelectedTab`: выбранная вкладка достижений.
     selected_tab: Mutex<FastMap<Uuid, String>>,
     /// `BukkitValues` игроков: PDC плагинов (`Player.getPersistentDataContainer`).
@@ -398,6 +435,15 @@ pub struct PlayPlan {
     /// Инвентари плагинов (`Bukkit.createInventory`) по номеру.
     plugin_invs: Mutex<FastMap<i32, PluginInv>>,
     next_plugin_inv: std::sync::atomic::AtomicI32,
+    /// Сундук Края игрока как инвентарь плагина (`HumanEntity.getEnderChest`).
+    ender_invs: Mutex<FastMap<Uuid, i32>>,
+    /// Инвентари игроков, открытые другим через плагин (`/invsee`).
+    player_invs: Mutex<FastMap<Uuid, i32>>,
+    /// Торговцы плагинов (`Server.createMerchant`): номера меньше нуля.
+    merchants: Mutex<FastMap<i32, villagers::PluginMerchant>>,
+    next_merchant: std::sync::atomic::AtomicI32,
+    /// Чем игрок пользуется: слот и тик начала (`LivingEntity.getUseItem`).
+    using: Mutex<FastMap<Uuid, (usize, i64)>>,
     /// Тики сервера (для редстоуна).
     server_ticks: std::sync::atomic::AtomicU64,
     players_source: std::sync::OnceLock<Arc<dyn PlayerSource>>,
@@ -414,9 +460,18 @@ pub struct PlayPlan {
     item_names: Vec<String>,
     /// Зеркало онлайн-игроков для плагинов и каналы управления их сессиями.
     live: Mutex<FastMap<Uuid, Live>>,
+    /// Команды, которые сессия ещё не приняла: [`Self::publish_live`] кладёт их
+    /// поверх её снимка. Иначе снимок, снятый между `setItem` и его приёмом,
+    /// на миг возвращал плагину старый предмет. Замок берётся после `live`.
+    live_pending: Mutex<FastMap<Uuid, std::collections::VecDeque<Control>>>,
     /// Старый снимок игрока: ревизии больше нет — отпечаток считается по полям.
     state_cache: Mutex<FastMap<Uuid, (u64, Arc<str>)>>,
     controls: Mutex<FastMap<Uuid, tokio::sync::mpsc::UnboundedSender<Control>>>,
+    /// `ServerPlayer.lastActionTime`: миллисекунды от `started` на игрока.
+    /// Сессия держит свой `Arc` и пишет в него без замка.
+    idle: Mutex<FastMap<Uuid, Arc<AtomicU64>>>,
+    /// Начало отсчёта для `idle`.
+    idle_from: Instant,
     /// Неуязвимость игрока к ударам мобов (`invulnerableTime`, `lastHurt`):
     /// тик последнего удара и его сила. Общая на все измерения: в ванили
     /// это поле `ServerPlayer`, а не мира.
@@ -525,6 +580,8 @@ pub struct PlayPlan {
     pub(crate) entity_extra: Mutex<HashMap<Uuid, Compound>>,
     /// Метки `/tag`. Ключ — UUID цели, у моба он выводится из id сущности.
     pub(crate) entity_tags: Mutex<HashMap<Uuid, Vec<String>>>,
+    /// Собственные UUID и общие поля немобовых сущностей.
+    registry: Mutex<shared::Registry>,
     /// Последовательности `/random`: имя → состояние `Xoroshiro128++`.
     pub(crate) random_seq: Mutex<HashMap<String, chunkwake_worldgen::random::Xoroshiro>>,
     /// Полоски `/bossbar`.
@@ -533,9 +590,15 @@ pub struct PlayPlan {
     pub(crate) stopwatches: Mutex<HashMap<String, crate::play::commands::extra::Watch>>,
     /// Экранные эффекты `/posteffect` по игроку.
     pub(crate) post_effects: Mutex<HashMap<Uuid, Vec<String>>>,
+    /// Способности, личное время и погода игроков (`player_prefs.rs`).
+    prefs: Mutex<FastMap<Uuid, player_prefs::Prefs>>,
+    /// Номера пакетов из `player_prefs::RAW_PACKETS`.
+    raw_packets: [i32; player_prefs::RAW_PACKETS.len()],
+    /// Растёт с каждой правкой атрибута игрока: сессии сверяют его дёшево.
+    pub(crate) attribute_version: std::sync::atomic::AtomicU64,
     /// База и модификаторы `/attribute` по UUID сущности.
     pub(crate) entity_attributes:
-        Mutex<HashMap<Uuid, HashMap<String, crate::play::commands::attribute::AttrState>>>,
+        Mutex<HashMap<Uuid, HashMap<String, crate::attributes::AttrState>>>,
     /// Цвет и стиль `/waypoint` по UUID игрока.
     pub(crate) waypoints: Mutex<HashMap<Uuid, crate::play::commands::waypoint::WaypointIcon>>,
     /// Пакеты шкалы локатора, ушедшие другим игрокам и вошедшему.
@@ -758,6 +821,8 @@ type SpawnFrameCache = FastMap<
         bool,
         Option<[i32; 3]>,
         [u8; 2],
+        u8,
+        u8,
     ),
     Frame,
 >;
@@ -840,6 +905,7 @@ type ProjectileHit = (
     [f64; 3],
     ProjectileTarget,
     Option<(i32, crate::arrows::Arrow)>,
+    i32,
 );
 
 /// Во что попал снаряд (для `ProjectileHitEvent`).
@@ -1027,6 +1093,104 @@ type FastSet<K> = FxHashSet<K>;
 /// Правленые и загруженные столбцы: столбец и номер правки.
 type Columns = FastMap<(i32, i32), (ChunkColumn, u64)>;
 
+impl DimState {
+    /// Считает ли сейчас волна света чанк блока `(x, z)` или соседний с ним:
+    /// свет блока доходит до соседних чанков, и волна его затёрла бы.
+    fn light_busy(&self, [x, z]: [i32; 2]) -> bool {
+        self.lending.load(Ordering::Acquire) && near_lent(&self.lent.lock().unwrap(), x, z)
+    }
+
+    /// Переносит в `pending_light` точки (`y` от низа мира), которые заденут
+    /// чанки идущей волны света. Зовётся под замком записи `edited`.
+    fn defer_busy_light(&self, points: &mut Vec<[i32; 3]>) {
+        if !self.lending.load(Ordering::Acquire) {
+            return;
+        }
+        let lent = self.lent.lock().unwrap();
+        let busy: Vec<_> = points
+            .extract_if(.., |p| near_lent(&lent, p[0], p[2]))
+            .collect();
+        drop(lent);
+        if !busy.is_empty() {
+            self.pending_light.lock().unwrap().extend(busy);
+            self.light_waiting.store(true, Ordering::Release);
+        }
+    }
+
+    /// Снимок чанков `ring` и их загруженных соседей для волны света: столбцы
+    /// остаются в мире, а их свет до [`Self::commit_light`] никто не меняет.
+    fn lend_light(&self, ring: &[(i32, i32)]) -> (LightColumns, FastMap<(i32, i32), u64>) {
+        let mut columns = LightColumns::new();
+        let mut revs = FastMap::default();
+        let world = self.edited.read().unwrap();
+        // Загруженные соседи тоже участвуют: свет должен прийти из них.
+        for &(x, z) in ring {
+            for (dx, dz) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let pos = (x + dx, z + dz);
+                if !columns.contains_key(&pos)
+                    && let Some((column, rev)) = world.get(&pos)
+                {
+                    columns.insert(pos, column.light_snapshot());
+                    revs.insert(pos, *rev);
+                }
+            }
+        }
+        // Отметка под замком чтения: правка света (замок записи) либо уже в
+        // снимке, либо увидит отметку и подождёт.
+        self.lent.lock().unwrap().extend(columns.keys().copied());
+        self.lending.store(true, Ordering::Release);
+        (columns, revs)
+    }
+
+    /// Записывает посчитанный свет в мир, поднимая ревизии затронутых
+    /// столбцов и сбрасывая их кадры. Возвращает соседей, чей кадр уже уходил
+    /// клиенту и должен быть переслан. `revs` — ревизии на момент снимка.
+    fn commit_light(
+        &self,
+        columns: &mut LightColumns,
+        revs: &FastMap<(i32, i32), u64>,
+        touched: &[(i32, i32)],
+    ) -> Vec<(i32, i32)> {
+        let mut world = self.edited.write().unwrap();
+        let mut frames = self.chunk_frames.lock().unwrap();
+        let mut dirty = self.dirty.lock().unwrap();
+        let mut resent = Vec::new();
+        for pos in touched {
+            // Столбца уже нет (мир очистили) — записывать свет некуда.
+            let (Some(lit), Some((column, rev))) = (columns.remove(pos), world.get_mut(pos)) else {
+                continue;
+            };
+            // Блоки могли измениться, пока шёл расчёт: переносим только свет.
+            // Свет самих правок ждёт в `pending_light`.
+            column.sky_light = lit.sky_light;
+            column.block_light = lit.block_light;
+            let had = frames.remove(pos).is_some();
+            let edited = revs.get(pos) != Some(&*rev);
+            // Нетронутый чанк без кадра остаётся с ревизией 0: свет — не правка,
+            // ради него чанк в автосохранение не идёт.
+            if *rev != 0 || had {
+                *rev += 1;
+                dirty.insert(*pos);
+            }
+            if had || edited {
+                resent.push(*pos);
+            }
+        }
+        // Под замком записи: отложенный свет правок пойдёт поверх нового.
+        self.lent.lock().unwrap().clear();
+        self.lending.store(false, Ordering::Release);
+        resent
+    }
+}
+
+/// Столбцы, в которых считается волна света.
+type LightColumns = HashMap<(i32, i32), ChunkColumn>;
+
+fn near_lent(lent: &FastSet<(i32, i32)>, x: i32, z: i32) -> bool {
+    let (cx, cz) = (x >> 4, z >> 4);
+    (-1..=1).any(|dx| (-1..=1).any(|dz| lent.contains(&(cx + dx, cz + dz))))
+}
+
 thread_local! {
     /// `edited` активного измерения, уже читаемый этим потоком в `with_world`.
     /// Вложенный `block` из того же замыкания не берёт `RwLock` заново: если
@@ -1107,6 +1271,22 @@ pub struct WorldView<'a> {
     /// Плоский мир: отсутствующий столбец — это шаблон, а не «не загружено».
     flat: bool,
     void_platform: Option<(u32, u32)>,
+}
+
+/// Чанков в куске случайных тиков: меньшие куски дороже раздачи по потокам.
+const RANDOM_TICK_CHUNKS: usize = 48;
+
+/// Итог случайного тика дёрна или мицелия.
+enum Soil {
+    /// Света нет: блок становится землёй.
+    Dirt,
+    Keep,
+    /// Куда распространиться: клетка и блок над ней.
+    Spread([Option<([i32; 3], u32)>; 4]),
+}
+
+fn spreads_as_soil(name: &str) -> bool {
+    matches!(name, "minecraft:grass_block" | "minecraft:mycelium")
 }
 
 impl WorldView<'_> {
@@ -1584,6 +1764,9 @@ struct EntityRef {
     gliding: bool,
     burning: bool,
     sleeping: Option<[i32; 3]>,
+    plugin_flags: u8,
+    shown: u8,
+    pose: u8,
     /// Основная рука и части скина (`Avatar`), у мобов не используется.
     model: [u8; 2],
     /// Измерение сущности: в чужом мире её не видно.
@@ -1614,12 +1797,20 @@ struct Online {
     sleeping: Option<[i32; 3]>,
     /// `Player.sleepCounter`: тиков во сне (до `FULL_SLEEP_TICKS`).
     sleep_timer: i32,
+    /// Свечение и невидимость от плагина (биты метаданных сущности).
+    plugin_flags: u8,
+    /// Разосланные биты `DATA_SHARED_FLAGS` без битов плагина и номер позы.
+    shown: u8,
+    pose: u8,
     /// Основная рука (`HumanoidArm`) и части скина из `client_information`.
     model: [u8; 2],
     /// Запрошенная клиентом дальность обзора (`requestedViewDistance`).
     view_distance: u8,
     /// `text_filtering_enabled` из `client_information`.
     text_filtering: bool,
+    /// Язык и `minecraft:brand` клиента (`Player.locale`, `getClientBrandName`).
+    locale: String,
+    brand: String,
     /// Живой и не наблюдатель: к нему тянутся сферы опыта.
     collects: bool,
     /// Измерение игрока: у каждого своё, как `ServerPlayer.level()` в ванили.
@@ -1637,6 +1828,9 @@ impl Online {
             gliding: self.gliding,
             burning: self.burning,
             sleeping: self.sleeping,
+            plugin_flags: self.plugin_flags,
+            shown: self.shown,
+            pose: self.pose,
             model: self.model,
             dim: self.dimension,
         }
@@ -1937,6 +2131,10 @@ struct Hub {
     codec: FrameCodec,
     players: Mutex<HashMap<Uuid, Online>>,
     tx: broadcast::Sender<Broadcast>,
+    /// Появления и исчезновения сущностей для событий плагинов.
+    life: entity_events::Lifecycle,
+    /// `hideEntity` и `setVisibleByDefault`.
+    visibility: visibility::Visibility,
 }
 
 impl Hub {
@@ -2047,6 +2245,11 @@ impl Hub {
 
     /// Новая сущность: спавн получат те, у кого она в дальности.
     fn spawn_tracked(&self, t: Tracked, packets: impl IntoIterator<Item = Vec<u8>>) {
+        self.life.added(t.id);
+        self.show_tracked(t, packets);
+    }
+
+    fn show_tracked(&self, t: Tracked, packets: impl IntoIterator<Item = Vec<u8>>) {
         let mut out = Vec::new();
         let mut raws = Vec::new();
         for p in packets {
@@ -2066,11 +2269,22 @@ impl Hub {
         });
     }
 
+    /// Показать сущность заново: клиент начал анимацию смерти, а моб выжил.
+    fn reshow_tracked(&self, t: Tracked, packets: impl IntoIterator<Item = Vec<u8>>) {
+        self.send_entity(
+            None,
+            Vec::new(),
+            Some(EntityEvent::GoneAll(Arc::new(vec![t.id]))),
+        );
+        self.show_tracked(t, packets);
+    }
+
     /// Сущностей не стало: каждому видевшему — `remove_entities` на каждую.
     fn remove_tracked(&self, ids: &[i32]) {
         if ids.is_empty() {
             return;
         }
+        self.life.removed(ids);
         self.send_entity(
             None,
             Vec::new(),
@@ -2332,6 +2546,15 @@ struct FoliaEditCtx {
 }
 
 thread_local! {
+    /// Поток ставит блоки по одному вызову плагина: свет откладывается в пачку.
+    static DEFER_LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Сколько отложенных точек света копится, прежде чем поток плагина разольёт
+/// их сам: иначе массовая правка легла бы одной паузой на тик.
+const LIGHT_BATCH: usize = 4096;
+
+thread_local! {
     static FOLIA_EDIT: std::cell::RefCell<Option<FoliaEditCtx>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -2359,6 +2582,17 @@ pub(crate) fn with_dim<R>(dim: Dimension, f: impl FnOnce() -> R) -> R {
     }
     let _restore = Restore(DIM_OVERRIDE.with(|c| c.replace(Some(dim))));
     f()
+}
+
+/// Новая точка из ответа события: `t x y z yaw pitch`.
+fn event_pose(reply: &str) -> Option<([f64; 3], f32, f32)> {
+    let v: Vec<f64> = reply
+        .strip_prefix("t ")?
+        .split(' ')
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    (v.len() == 5 && v.iter().all(|x| x.is_finite()))
+        .then(|| ([v[0], v[1], v[2]], v[3] as f32, v[4] as f32))
 }
 
 /// Измерение мира: в ванили у каждого свой `ServerLevel` со своими чанками,
@@ -2752,6 +2986,26 @@ impl Dimension {
         })
     }
 
+    /// Номер измерения в числовых вызовах моста: 0..2 ванильные, дальше слот.
+    pub fn plugin_id(self) -> i32 {
+        match self {
+            Self::Overworld => 0,
+            Self::Nether => 1,
+            Self::End => 2,
+            Self::Custom(slot) => i32::from(slot),
+        }
+    }
+
+    /// Обратное к [`Self::plugin_id`].
+    pub fn from_plugin_id(id: i32) -> Option<Self> {
+        Some(match id {
+            0 => Self::Overworld,
+            1 => Self::Nether,
+            2 => Self::End,
+            _ => Self::Custom(u8::try_from(id).ok()?),
+        })
+    }
+
     /// Окружение измерения: у динамического мира — из `WorldCreator`.
     pub fn environment(self) -> DynamicEnvironment {
         match self {
@@ -2807,116 +3061,6 @@ impl Dimension {
 /// Ширина и рост игрока стоя (`EntityDimensions` игрока).
 const PLAYER_WIDTH: f64 = 0.6;
 const PLAYER_HEIGHT: f64 = 1.8;
-
-/// Кто участвует в давке. Лодка и вагонетка только занимают место.
-#[derive(Clone, Copy)]
-enum CramId {
-    Player(Uuid),
-    Mob(i32),
-    Other,
-}
-
-struct CramBody {
-    id: CramId,
-    pos: [f64; 3],
-    size: (f64, f64),
-    team: Option<String>,
-    passenger: bool,
-    pushable: bool,
-}
-
-/// Хитбоксы пересекаются: касание гранью не считается.
-fn boxes_overlap(a: [f64; 3], aw: f64, ah: f64, b: [f64; 3], bw: f64, bh: f64) -> bool {
-    let apart = |a0: f64, a1: f64, b0: f64, b1: f64| a1 <= b0 || b1 <= a0;
-    let (ax0, ax1) = (a[0] - aw * 0.5, a[0] + aw * 0.5);
-    let (bx0, bx1) = (b[0] - bw * 0.5, b[0] + bw * 0.5);
-    let (az0, az1) = (a[2] - aw * 0.5, a[2] + aw * 0.5);
-    let (bz0, bz1) = (b[2] - bw * 0.5, b[2] + bw * 0.5);
-    !apart(ax0, ax1, bx0, bx1)
-        && !apart(a[1], a[1] + ah, b[1], b[1] + bh)
-        && !apart(az0, az1, bz0, bz1)
-}
-
-/// `list.size() > max - 1` и столько же не-пассажиров, и `nextInt(4) == 0`.
-fn cramming_hurts(overlapping: usize, free: usize, max: i64, roll: u32) -> bool {
-    if max <= 0 {
-        return false;
-    }
-    let limit = max as usize;
-    overlapping >= limit && free >= limit && roll.is_multiple_of(4)
-}
-
-fn cram_hits(
-    bodies: &[CramBody],
-    board: &crate::play::commands::team::Board,
-    max: i64,
-) -> Vec<CramId> {
-    let mut hits = Vec::new();
-    for (index, body) in bodies.iter().enumerate() {
-        if body.passenger || !body.pushable || matches!(body.id, CramId::Other) {
-            continue;
-        }
-        let mut overlapping = 0usize;
-        let mut free = 0usize;
-        for (other_index, other) in bodies.iter().enumerate() {
-            if index == other_index || !other.pushable {
-                continue;
-            }
-            if !board.can_push(body.team.as_deref(), other.team.as_deref()) {
-                continue;
-            }
-            if !boxes_overlap(
-                body.pos,
-                body.size.0,
-                body.size.1,
-                other.pos,
-                other.size.0,
-                other.size.1,
-            ) {
-                continue;
-            }
-            overlapping += 1;
-            if !other.passenger {
-                free += 1;
-            }
-        }
-        if cramming_hurts(overlapping, free, max, rand::random()) {
-            hits.push(body.id);
-        }
-    }
-    hits
-}
-
-#[cfg(test)]
-mod cramming_tests {
-    use super::{boxes_overlap, cramming_hurts};
-
-    #[test]
-    fn cramming_needs_a_full_crowd_and_the_quarter_roll() {
-        assert!(!cramming_hurts(23, 23, 24, 0));
-        assert!(cramming_hurts(24, 24, 24, 0));
-        assert!(!cramming_hurts(24, 24, 24, 1));
-        assert!(!cramming_hurts(24, 24, 0, 0));
-        assert!(cramming_hurts(1, 1, 1, 0));
-        assert!(!cramming_hurts(1, 0, 1, 0));
-        assert!(boxes_overlap(
-            [0.0, 0.0, 0.0],
-            0.6,
-            1.8,
-            [0.2, 0.0, 0.0],
-            0.6,
-            1.8
-        ));
-        assert!(!boxes_overlap(
-            [0.0, 0.0, 0.0],
-            0.6,
-            1.8,
-            [2.0, 0.0, 0.0],
-            0.6,
-            1.8
-        ));
-    }
-}
 
 /// `BlockPos.spiralAround(center, radius, EAST, SOUTH)` по x/z: центр, затем
 /// витки квадратной спирали; порядок важен — при равных расстояниях
@@ -2978,15 +3122,19 @@ fn fallback_portal_origin(
         .find(|&at| portal_footprint_in_border(border, now, at, axis_x, true))
 }
 
-/// `PortalShape.getRelativePosition` для игрока: доля по ширине и высоте
+/// `PortalShape.getRelativePosition`: доля по ширине и высоте
 /// портала и смещение поперёк от середины блока.
-fn portal_relative(area: &crate::redstone::PortalRect, pos: [f64; 3]) -> (f64, f64, f64) {
+fn portal_relative(
+    area: &crate::redstone::PortalRect,
+    pos: [f64; 3],
+    size: (f64, f64),
+) -> (f64, f64, f64) {
     let (along, across) = if area.along_x { (0, 2) } else { (2, 0) };
     let min = area.bottom_left;
-    let width = area.width as f64 - PLAYER_WIDTH;
-    let height = area.height as f64 - PLAYER_HEIGHT;
+    let width = area.width as f64 - size.0;
+    let height = area.height as f64 - size.1;
     let right = if width > 0.0 {
-        let start = min[along] as f64 + PLAYER_WIDTH / 2.0;
+        let start = min[along] as f64 + size.0 / 2.0;
         ((pos[along] - start) / width).clamp(0.0, 1.0)
     } else {
         0.5
@@ -3007,6 +3155,8 @@ fn portal_relative(area: &crate::redstone::PortalRect, pos: [f64; 3]) -> (f64, f
 pub(crate) struct DimSim {
     /// Предметы на земле по ID сущности.
     dropped: Mutex<FastMap<i32, Dropped>>,
+    /// Чанки с порталами: только там сущности спрашивают блок под собой.
+    portal_chunks: Mutex<entity_travel::PortalChunks>,
     /// Частота последней вибрации скалк-сенсора: для компаратора.
     sculk_frequency: Mutex<FastMap<[i32; 3], i32>>,
     /// Сенсоры скалка по секциям (`GameEventListenerRegistry`).
@@ -3212,15 +3362,22 @@ pub(crate) struct DimState {
     region_epoch: std::sync::atomic::AtomicU64,
     /// Кадры `level_chunk_with_light`, уже сжатые.
     chunk_frames: Mutex<FastMap<(i32, i32), Frame>>,
+    /// Чанки, о загрузке которых плагины уже знают (`ChunkLoadEvent`).
+    announced: Mutex<FastSet<(i32, i32)>>,
+    /// Правки плагинов, чей свет ещё не разлит ([`PlayPlan::flush_light`]):
+    /// как у Paper, свет догоняет блоки пачкой, а не по заливке на блок.
+    pending_light: Mutex<Vec<[i32; 3]>>,
+    /// В [`Self::pending_light`] есть работа: проверка без замка.
+    light_waiting: std::sync::atomic::AtomicBool,
     /// Сущности (не игроки) после тика мира: по ним сессии решают, кого
     /// заспавнить и кого убрать (`ChunkMap.TrackedEntity`).
     tracked: Mutex<Arc<tracking::Snapshot>>,
-    /// Столбцы, снятые из `edited` на время пролива света (`light_ring`).
-    /// Чтение или правка такого чанка ждёт `light_lock`, а не считает его
-    /// пустым: иначе `/setblock` у игрока молча не вставал, а физика видела
-    /// под вагонеткой воздух.
+    /// Столбцы, чей свет сейчас считает `light_ring` по снимку. Из `edited`
+    /// они не пропадают: блоки читаются и правятся без ожидания, а вот свет
+    /// правок ждёт в `pending_light`, пока волна не запишет свой, и выгрузка
+    /// такой чанк не трогает.
     lent: Mutex<FastSet<(i32, i32)>>,
-    /// Есть ли сейчас снятые столбцы — быстрый отказ без замка.
+    /// Идёт ли сейчас волна света — быстрый отказ без замка.
     lending: std::sync::atomic::AtomicBool,
     /// Чанки, которые сейчас генерирует какой-то поток (`generate_chunk`),
     /// и сигнал об их вставке в мир.
@@ -3240,6 +3397,8 @@ pub(crate) struct DimState {
     sim: DimSim,
     /// `PhantomSpawner.nextTick`: тики до следующей попытки спавна фантомов.
     phantom_next_tick: std::sync::atomic::AtomicI32,
+    /// `World.setViewDistance` и `setSimulationDistance`; 0 — из настроек.
+    distances: [std::sync::atomic::AtomicI32; 2],
 }
 
 impl DimState {
@@ -3267,12 +3426,16 @@ impl DimState {
             evicted: Mutex::new(FastSet::default()),
             region_epoch: std::sync::atomic::AtomicU64::new(0),
             chunk_frames: Mutex::new(FastMap::default()),
+            announced: Mutex::default(),
+            pending_light: Mutex::default(),
+            light_waiting: std::sync::atomic::AtomicBool::new(false),
             tracked: Mutex::default(),
             lent: Mutex::new(FastSet::default()),
             lending: std::sync::atomic::AtomicBool::new(false),
             generating: Mutex::new(FastSet::default()),
             generated: std::sync::Condvar::new(),
             phantom_next_tick: std::sync::atomic::AtomicI32::new(0),
+            distances: Default::default(),
             simulated: Mutex::new(Arc::new(FastSet::default())),
             block_ticking: Mutex::new(Arc::new(FastSet::default())),
             enabled: std::sync::atomic::AtomicBool::new(enabled),
@@ -3485,6 +3648,9 @@ fn permission_event(id: i32, entity: i32, level: i32) -> Vec<u8> {
 struct PluginInv {
     slots: Vec<Slot>,
     menu: i32,
+    /// Чей это инвентарь (`openInventory(player.getInventory())`): слоты
+    /// берутся у игрока, а не отсюда.
+    player: Option<Uuid>,
 }
 
 /// Окно плагина хранится как сундук с условной позицией вне мира.
@@ -3494,6 +3660,17 @@ fn plugin_pos(id: i32) -> [i32; 3] {
 
 fn plugin_of(pos: [i32; 3]) -> Option<i32> {
     (pos[0] == i32::MIN && pos[1] == i32::MIN).then_some(pos[2])
+}
+
+/// Слот `PlayerInventory` (0–40) в нумерации окна игрока.
+fn player_window_slot(index: usize) -> Option<usize> {
+    Some(match index {
+        0..=8 => 36 + index,
+        9..=35 => index,
+        36..=39 => 44 - index,
+        40 => survival::OFFHAND,
+        _ => return None,
+    })
 }
 
 /// Инвентарь вагонетки (сундук, воронка) — тоже условная позиция вне мира:
@@ -3550,9 +3727,35 @@ struct Window {
     merchant: Option<villagers::MerchantWindow>,
     /// Последняя учтённая ревизия block entity.
     revision: u64,
+    /// `AbstractContainerMenu.checkReachable = false`: окно открыл плагин, от
+    /// блока и расстояния оно не зависит.
+    forced: bool,
 }
 
 impl Window {
+    fn new(id: i32, kind: Kind, pos: [i32; 3]) -> Self {
+        Self {
+            id,
+            kind,
+            pos,
+            second: None,
+            slots: Vec::new(),
+            data: [0; 4],
+            enchant: [i32::MIN; 10],
+            offer: None,
+            stone_selection: None,
+            loom_selection: None,
+            anvil_name: None,
+            anvil_cost: 0,
+            anvil_materials: 0,
+            anvil_only_renaming: false,
+            crafter: [i32::MIN; 10],
+            merchant: None,
+            revision: 0,
+            forced: false,
+        }
+    }
+
     fn positions(&self) -> Vec<[i32; 3]> {
         std::iter::once(self.pos).chain(self.second).collect()
     }
@@ -3585,17 +3788,6 @@ fn apply_inventory_open_reply(
     changed
 }
 
-fn stone_result_for(
-    recipes: &chunkwake_data::recipes::Recipes,
-    input: Slot,
-    selected: Option<usize>,
-) -> Slot {
-    let item = input?.item;
-    let index = *recipes.stonecutting_for(item).get(selected?)?;
-    let recipe = &recipes.stonecutting()[index];
-    Some(Stack::new(recipe.result.0, recipe.result.1))
-}
-
 fn add_banner_pattern(banner: Stack, pattern: i32, color: i32) -> Slot {
     let mut extra = (*chunkwake_protocol::components::get(banner.extra)).clone();
     if extra.banner_patterns.len() >= 6 {
@@ -3619,25 +3811,18 @@ fn lectern_page_request(button: i32, current: i32) -> Option<i32> {
 }
 
 /// `ClientboundUpdateRecipesPacket`: пустые наборы свойств, затем рецепты камнереза.
-fn encode_stonecutter_recipes(
-    id: i32,
-    recipes: &[chunkwake_data::recipes::Stonecutting],
-) -> Vec<u8> {
+fn encode_stonecutter_recipes(id: i32, recipes: &[(Vec<i32>, Stack)]) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id).var_int(0).var_int(recipes.len() as i32);
-    for recipe in recipes {
-        let mut items: Vec<_> = recipe.ingredient.iter().copied().collect();
-        items.sort_unstable();
+    for (items, result) in recipes {
         // Ingredient.CONTENTS_STREAM_CODEC: прямой HolderSet, размер + 1.
         w.var_int(items.len() as i32 + 1);
-        for item in &items {
+        for item in items {
             w.var_int(*item);
         }
         // SelectableRecipe.optionDisplay = ItemStackSlotDisplay (тип 5).
-        w.var_int(5)
-            .var_int(recipe.result.0)
-            .var_int(recipe.result.1);
-        w.var_int(0).var_int(0); // пустой DataComponentPatch
+        w.var_int(5);
+        chunkwake_protocol::inventory::write_stack_template(&mut w, result);
     }
     w.buf
 }
@@ -3922,10 +4107,10 @@ pub fn generated_block_entity(block: &str) -> Option<BlockEntity> {
             n if n.ends_with("_banner") => "minecraft:banner",
             n if is_skull_block(n) => "minecraft:skull",
             n if n.ends_with("copper_golem_statue") => "minecraft:copper_golem_statue",
-            n => match block_editors::default_generated_entity(n) {
-                Some(be) => return Some(be),
-                None => return None,
-            },
+            n => {
+                let be = block_editors::default_generated_entity(n)?;
+                return Some(be);
+            }
         }
     };
     let mut nbt = match id {
@@ -4250,14 +4435,21 @@ fn furnace_kind(block: &str) -> Option<u8> {
 
 use chunkwake_data::world::FURNACES;
 
+pub use player_prefs::Abilities;
+
 mod advancements;
+mod api_server;
+mod api_world;
 mod area_cloud;
 mod armor_stands;
 mod banners;
 mod beacons;
 mod block_editors;
 mod block_items;
+mod block_updates;
+mod block_use;
 mod boats;
+mod bodies;
 mod books;
 mod bundles;
 mod client_info;
@@ -4267,12 +4459,19 @@ mod command_storage;
 pub mod commands;
 mod conduits;
 mod crafter;
+mod crowd;
 mod display;
 mod dragon;
+mod enchant_effects;
 mod entities;
+mod entity_events;
+mod entity_travel;
+use enchant_effects::Step;
+pub(crate) use entity_events::bukkit_cause;
 mod falling;
 mod fishing;
 mod game_events;
+mod idle;
 mod item_frames;
 mod jukebox;
 mod kinds;
@@ -4284,23 +4483,30 @@ mod minerals;
 mod mobs;
 mod paintings;
 mod player_effects;
+mod player_events;
+mod player_prefs;
+mod plugin_recipes;
 mod poi;
 mod raids;
 mod recipe_book;
 mod respawn;
 mod sculk;
 mod section_order;
+mod shared;
 mod signs;
 mod spectate;
 mod stats;
 mod world_effects;
+mod world_events;
 pub use advancements::{Advancements, load_advancements};
+pub use plugin_recipes::Registry as PluginRecipes;
 pub use recipe_book::load as load_recipe_book;
 mod stream;
 mod swing;
 mod tracking;
 mod unload;
 mod villagers;
+mod visibility;
 mod wither;
 
 pub use poi::group_of as poi_group;
@@ -4468,8 +4674,7 @@ struct CampOffer {
     id: String,
     experience: f32,
     time: i32,
-    result_item: i32,
-    result_count: i32,
+    result: Stack,
 }
 
 /// Печь в памяти: состояние и кто смотрит в её окно.
@@ -4511,6 +4716,18 @@ struct OwnedShot {
     weapon: Option<Stack>,
     /// Стрела не подбирается (Бесконечность, креатив, `setConsumeItem(false)`).
     creative_only: bool,
+}
+
+/// `PotionContents.createItemStack`: новая стопка с одним зельем.
+fn brewed_stack(item: i32, potion: i32) -> Stack {
+    let extra = chunkwake_protocol::components::intern(chunkwake_protocol::components::Extra {
+        potion: Some(potion),
+        ..Default::default()
+    });
+    Stack {
+        extra,
+        ..Stack::new(item, 1)
+    }
 }
 
 fn charged_extra(extra: u32, charged: Vec<Stack>) -> u32 {
@@ -4599,7 +4816,7 @@ mod creative_drop_tests {
 
 pub struct SurvivalData {
     /// Стол зачарования: чары, предметы, полки.
-    pub enchanting: chunkwake_data::enchanting::Enchanting,
+    pub enchanting: Arc<chunkwake_data::enchanting::Enchanting>,
     pub menu_enchantment: i32,
     pub menu_grindstone: i32,
     pub menu_anvil: i32,
@@ -4628,6 +4845,8 @@ pub struct SurvivalData {
     pub hardness: Vec<f32>,
     /// Рецепты верстака и сетки 2×2.
     pub recipes: chunkwake_data::recipes::Recipes,
+    /// Рецепты, которые добавили и убрали плагины.
+    pub plugin_recipes: PluginRecipes,
     /// Типы меню (`menu`): сундук 9×3, двойной 9×6 и верстак.
     pub menu_chest: i32,
     pub menu_double_chest: i32,
@@ -4664,6 +4883,8 @@ pub struct SurvivalData {
     pub furnace_lit: HashMap<u32, u32>,
     /// Ключи всех реестров (`attribute`, `worldgen/biome` …) для `Registry` плагинов.
     pub registry_keys: HashMap<String, Vec<String>>,
+    /// Теги всех сетевых реестров, как в `update_tags` (`Registry.getTag`).
+    pub registry_tags: Vec<chunkwake_data::registries::RegistryTags>,
     /// Эффекты по имени (`minecraft:haste`) в реестре `mob_effect`.
     pub effects: HashMap<String, i32>,
     /// Сетевые ID атрибутов (`attribute`).
@@ -4714,6 +4935,8 @@ pub struct SurvivalData {
     pub damage_lava: i32,
     pub damage_drown: i32,
     pub damage_cactus: i32,
+    /// Сетевые номера `damage_type` по ключу.
+    pub damage_ids: HashMap<String, i32>,
     pub damage_berry: i32,
     pub damage_freeze: i32,
     pub damage_magma: i32,
@@ -4799,6 +5022,60 @@ pub struct CreatureSpawns {
     pub entries: Vec<(String, u32, u32, u32)>,
     /// `spawn_costs`: вид, `energy_budget`, `charge`.
     pub costs: Vec<(String, f64, f64)>,
+}
+
+/// Запрос моста, который никто не понял: ошибка в обёртке, а не у плагина.
+/// Молча вернуть пустоту — значит спрятать её.
+fn unknown_request(part: &str, line: &str) {
+    let word: String = line.chars().take(60).collect();
+    tracing::warn!("bridge: неизвестный запрос {part}: {word}");
+}
+
+/// `Entity.FLAG_SWIMMING` (4) в `DATA_SHARED_FLAGS`.
+const SWIMMING_FLAG: u8 = 0x10;
+const POSE_STANDING: u8 = 0;
+const POSE_GLIDING: u8 = 1;
+const POSE_SLEEPING: u8 = 2;
+const POSE_SWIMMING: u8 = 3;
+const POSE_SPINNING: u8 = 4;
+const POSE_CROUCHING: u8 = 5;
+
+/// `Avatar.POSES`: ширина, высота и глаза игрока в позе.
+fn pose_size(pose: u8) -> (f64, f64, f64) {
+    match pose {
+        POSE_GLIDING | POSE_SWIMMING | POSE_SPINNING => (0.6, 0.6, 0.4),
+        POSE_SLEEPING => (0.2, 0.2, 0.2),
+        POSE_CROUCHING => (0.6, 1.5, 1.27),
+        _ => (0.6, 1.8, EYE_HEIGHT),
+    }
+}
+
+/// Что знает сессия для [`PlayPlan::update_pose`].
+#[derive(Clone, Copy)]
+struct PoseInput {
+    sneaking: bool,
+    sprinting: bool,
+    gliding: bool,
+    burning: bool,
+    flying: bool,
+    riding: bool,
+    spinning: bool,
+    /// Наблюдатель: блоки его не держат.
+    free: bool,
+    in_water: bool,
+    under_water: bool,
+}
+
+/// Состояние бьющего игрока, которое держит его сессия.
+#[derive(Clone, Copy)]
+struct AttackPose {
+    mode: u8,
+    riding: bool,
+    gliding: bool,
+    sneaking: bool,
+    burning: bool,
+    /// `Player.attack` плагина: дальность не проверяется.
+    far: bool,
 }
 
 struct ToggleAction {
@@ -4922,6 +5199,7 @@ impl PlayPlan {
         for (name, &id) in &survival.item_ids {
             item_names[id as usize] = name.clone();
         }
+        chunkwake_protocol::components::set_item_types(item_names.clone());
         let effect_kinds = survival::EffectKinds {
             regeneration: survival.effects.get("minecraft:regeneration").copied(),
             poison: survival.effects.get("minecraft:poison").copied(),
@@ -4930,6 +5208,7 @@ impl PlayPlan {
             speed: survival.effects.get("minecraft:speed").copied(),
             slowness: survival.effects.get("minecraft:slowness").copied(),
             weakness: survival.effects.get("minecraft:weakness").copied(),
+            strength: survival.effects.get("minecraft:strength").copied(),
         };
         let sponge = survival
             .item_ids
@@ -5054,6 +5333,7 @@ impl PlayPlan {
                 sb_set_beacon: sb("set_beacon")?,
                 container_set_content: cb("container_set_content")?,
                 container_set_slot: cb("container_set_slot")?,
+                set_player_inventory: cb("set_player_inventory")?,
                 container_set_data: cb("container_set_data")?,
                 set_experience: cb("set_experience")?,
                 sb_container_button_click: sb("container_button_click")?,
@@ -5197,7 +5477,10 @@ impl PlayPlan {
             next_entity_id: AtomicI32::new(1),
             spawn_frames: Mutex::new(FastMap::default()),
             remove_frames: Mutex::new(FastMap::default()),
+            precipitation_mask: std::sync::OnceLock::new(),
             random_ticking: std::sync::OnceLock::new(),
+            portal_states: std::sync::OnceLock::new(),
+            travelled: AtomicBool::new(false),
             state_kinds: std::sync::OnceLock::new(),
             mob_cells: std::sync::OnceLock::new(),
             block_names,
@@ -5207,6 +5490,11 @@ impl PlayPlan {
             plugin_commands: Mutex::new(Vec::new()),
             plugin_invs: Mutex::new(FastMap::default()),
             next_plugin_inv: std::sync::atomic::AtomicI32::new(1),
+            ender_invs: Mutex::new(FastMap::default()),
+            player_invs: Mutex::new(FastMap::default()),
+            merchants: Mutex::new(FastMap::default()),
+            next_merchant: std::sync::atomic::AtomicI32::new(-1000),
+            using: Mutex::new(FastMap::default()),
             server_ticks: std::sync::atomic::AtomicU64::new(0),
             portal_cooldown: Mutex::new(FastMap::default()),
             item_use_cooldown: Mutex::new(FastMap::default()),
@@ -5214,6 +5502,11 @@ impl PlayPlan {
             nether_entry: Mutex::new(FastMap::default()),
             love_cause: Mutex::new(FastMap::default()),
             seen_credits: Mutex::new(HashSet::new()),
+            last_deaths: Mutex::default(),
+            listing: Mutex::default(),
+            spawn_rules: Mutex::default(),
+            bodies: Default::default(),
+            open_tops: Mutex::default(),
             selected_tab: Mutex::new(FastMap::default()),
             bukkit_values: Mutex::new(FastMap::default()),
             root_vehicles: Mutex::new(FastMap::default()),
@@ -5230,8 +5523,11 @@ impl PlayPlan {
             ops: std::sync::OnceLock::new(),
             item_names,
             live: Mutex::new(FastMap::default()),
+            live_pending: Mutex::new(FastMap::default()),
             state_cache: Mutex::new(FastMap::default()),
             controls: Mutex::new(FastMap::default()),
+            idle: Mutex::new(FastMap::default()),
+            idle_from: Instant::now(),
             mob_hits: Mutex::new(FastMap::default()),
             mob_strikes: Mutex::new(FastMap::default()),
             client_loading: Mutex::new(ClientLoading::default()),
@@ -5271,10 +5567,20 @@ impl PlayPlan {
             teams: Mutex::new(crate::play::commands::team::Board::default()),
             entity_extra: Mutex::new(HashMap::new()),
             entity_tags: Mutex::new(HashMap::new()),
+            registry: Mutex::default(),
             random_seq: Mutex::new(HashMap::new()),
             boss_bars: Mutex::new(HashMap::new()),
             stopwatches: Mutex::new(HashMap::new()),
             post_effects: Mutex::new(HashMap::new()),
+            attribute_version: std::sync::atomic::AtomicU64::new(0),
+            prefs: Mutex::default(),
+            raw_packets: {
+                let mut out = [0; player_prefs::RAW_PACKETS.len()];
+                for (slot, name) in out.iter_mut().zip(player_prefs::RAW_PACKETS) {
+                    *slot = cb(name)?;
+                }
+                out
+            },
             entity_attributes: Mutex::new(HashMap::new()),
             waypoints: Mutex::new(HashMap::new()),
             locator_packets: Mutex::new(Vec::new()),
@@ -5298,6 +5604,8 @@ impl PlayPlan {
                 },
                 players: Mutex::new(HashMap::new()),
                 tx: broadcast::channel(1024).0,
+                life: Default::default(),
+                visibility: Default::default(),
             },
         })
     }
@@ -5522,6 +5830,7 @@ impl PlayPlan {
 
     /// Сжатый кадр чанка из кэша (кодируется при первом запросе).
     fn chunk_frame(&self, x: i32, z: i32) -> Frame {
+        self.flush_light();
         if let Some(f) = self.dim_state().chunk_frames.lock().unwrap().get(&(x, z)) {
             return f.clone();
         }
@@ -5537,13 +5846,9 @@ impl PlayPlan {
                 .get(&(x, z))
                 .cloned()
         };
+        // Свет чанка ещё считается: кадр нужен уже с ним, а не с нулевым.
+        self.wait_light(self.dim_state(), (x, z));
         let mut snapshot = read();
-        // Столбец снят на время пролива света (`light_ring` берёт и соседей
-        // пачки): он не пропал, а вернётся с `light_lock`. Без этого ожидания
-        // клиент получал пустой чанк — дыры до дна в океане после портала.
-        if snapshot.is_none() && self.wait_lent(self.dim_state(), (x, z)) {
-            snapshot = read();
-        }
         // Выгрузка могла снять столбец после проверки региона: регион
         // помечен, повторный запрос прочтёт его с диска.
         if snapshot.is_none() && self.has_terrain() {
@@ -5674,7 +5979,10 @@ impl PlayPlan {
     fn collect_pois(&self, cx: i32, cz: i32, column: &ChunkColumn) -> Vec<Poi> {
         let mut found = Vec::new();
         for (si, section) in column.sections.iter().enumerate() {
-            if section.is_uniform() {
+            // Палитра секции короткая: блоки перебираются, только если искать есть что.
+            if section.is_uniform()
+                || !section.any_state(|s| chunkwake_world::poi_kind_bits(s) != 0)
+            {
                 continue;
             }
             let mut i = 0usize;
@@ -5684,7 +5992,7 @@ impl PlayPlan {
                 if chunkwake_world::poi_kind_bits(state) == 0 {
                     return;
                 }
-                let Some(kind) = poi::of_block(self.state_name(state)) else {
+                let Some(kind) = self.poi_kind(state) else {
                     return;
                 };
                 let x = index & 15;
@@ -5703,6 +6011,14 @@ impl PlayPlan {
         found
     }
 
+    /// `PoiTypes.forState`. Домом служит только изголовье (`part=head`): иначе
+    /// на одну кровать селились бы двое жителей.
+    fn poi_kind(&self, state: u32) -> Option<&'static str> {
+        poi::of_block(self.state_name(state)).filter(|kind| {
+            *kind != "minecraft:home" || self.survival.placement.prop(state, "part") == Some("head")
+        })
+    }
+
     /// Записывает точки интереса столбца в индекс.
     fn store_pois(&self, cx: i32, cz: i32, list: Vec<Poi>) {
         let mut map = self.dim_state().pois.lock().unwrap();
@@ -5716,7 +6032,7 @@ impl PlayPlan {
     /// Одна клетка после `/setblock`: чанк уже проиндексирован целиком.
     fn note_poi(&self, pos: [i32; 3], state: u32) {
         let key = (pos[0] >> 4, pos[2] >> 4);
-        let new_kind = poi::of_block(self.state_name(state));
+        let new_kind = self.poi_kind(state);
         let mut map = self.dim_state().pois.lock().unwrap();
         let list = map.entry(key).or_default();
         let old_kind = list.iter().find(|(at, _)| *at == pos).map(|(_, k)| *k);
@@ -5804,13 +6120,12 @@ impl PlayPlan {
         }
         let key = (x >> 4, z >> 4);
         let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
-        let lent = self.wait_lent(self.dim_state(), key);
         // Колонка могла быть выгружена (`unload_far`) и лежать на диске:
         // поднимаем регион, иначе правка ляжет в шаблон и сотрёт всё, что
         // было сохранено в этом чанке (баг «запись из плагина пропала»).
         // Но только для отсутствующего столбца: у частично выгруженного
         // региона флаг `evicted` иначе перечитывал бы файл на каждую правку.
-        if !lent && !self.dim_state().edited.read().unwrap().contains_key(&key) {
+        if !self.dim_state().edited.read().unwrap().contains_key(&key) {
             self.ensure_region(key.0, key.1);
         }
         // Чанк шума появится при отправке игроку, а не из тика.
@@ -5894,6 +6209,18 @@ impl PlayPlan {
         if self.light.same_light(old, state) {
             // Кадр чанка кэшируется без сверки ревизии: иначе клиент получит старый блок.
             self.dim_state().chunk_frames.lock().unwrap().remove(&key);
+        } else if DEFER_LIGHT.get() || self.dim_state().light_busy([x, z]) {
+            let state = self.dim_state();
+            state.chunk_frames.lock().unwrap().remove(&key);
+            let waiting = {
+                let mut pending = state.pending_light.lock().unwrap();
+                pending.push([x, ry, z]);
+                state.light_waiting.store(true, Ordering::Release);
+                pending.len()
+            };
+            if waiting >= LIGHT_BATCH {
+                self.flush_light();
+            }
         } else {
             // Свет доходит до соседних чанков, но читает только загруженное:
             // это вызывается и из тика, диск тут ждать нельзя.
@@ -5941,6 +6268,50 @@ impl PlayPlan {
         Some(old)
     }
 
+    /// Разливает отложенный свет правок плагинов в активном измерении. Зовётся
+    /// в начале тика и перед чтением света наружу: кадр чанка, сохранение,
+    /// запрос плагина. Без работы — одна атомарная проверка.
+    fn flush_light(&self) {
+        let state = self.dim_state();
+        if !state.light_waiting.load(Ordering::Acquire) {
+            return;
+        }
+        let mut points = {
+            let mut pending = state.pending_light.lock().unwrap();
+            state.light_waiting.store(false, Ordering::Release);
+            std::mem::take(&mut *pending)
+        };
+        points.sort_unstable();
+        points.dedup();
+        let platform = self.void_platform();
+        let min_y = self.min_y();
+        let template = self.template();
+        let light = &self.light;
+        let make = |cx: i32, cz: i32| {
+            let (stone, cobble) = platform?;
+            stamp_void(template, cx, cz, min_y, stone, cobble, light)
+        };
+        let mut world = state.edited.write().unwrap();
+        // Под замком записи: новая волна света отсюда уже не начнётся.
+        state.defer_busy_light(&mut points);
+        // Столбец выгрузили: его свет уже сохранён или пересчитается при чтении.
+        points.retain(|p| world.contains_key(&(p[0] >> 4, p[2] >> 4)));
+        let Some(first) = points.first().map(|p| (p[0] >> 4, p[2] >> 4)) else {
+            return;
+        };
+        let mut frames = state.chunk_frames.lock().unwrap();
+        let mut access = WorldLight::new(
+            &mut world,
+            (!self.has_terrain()).then_some(template),
+            platform.is_some().then_some(&make as _),
+        );
+        Engine::new(&mut access, light, template.height()).blocks_changed(&points);
+        let touched = std::mem::take(&mut access.touched);
+        drop(access);
+        state.dirty.lock().unwrap().extend(touched.iter().copied());
+        write_light(&mut world, &mut frames, first, None, touched);
+    }
+
     /// Последствия смены блока `old` → `state` в `p`: наблюдатели, жидкости,
     /// огонь, листва соседей, кровать. Общая часть [`Self::set_block`] и
     /// [`Self::set_blocks`].
@@ -5958,8 +6329,11 @@ impl PlayPlan {
             self.is_kind(old, kinds::FIRE),
         );
         // Соседи читаются один раз на наблюдателей, огонь и листву.
-        let neighbours: [Option<u32>; 6] =
+        let mut neighbours: [Option<u32>; 6] =
             std::array::from_fn(|d| self.block(crate::redstone::step([x, y, z], d)));
+        if self.wants(Event::BlockPhysics) {
+            self.physics_event([x, y, z], &mut neighbours);
+        }
         self.observe_with([x, y, z], &neighbours);
         self.wake_fluids([x, y, z]);
         if fire_new {
@@ -6688,8 +7062,7 @@ impl PlayPlan {
         keys.dedup();
         let mut ready: FastSet<(i32, i32)> = FastSet::default();
         for key in keys {
-            let lent = self.wait_lent(self.dim_state(), key);
-            if !lent && !self.dim_state().edited.read().unwrap().contains_key(&key) {
+            if !self.dim_state().edited.read().unwrap().contains_key(&key) {
                 self.ensure_region(key.0, key.1);
             }
             if self.has_terrain() && !self.dim_state().edited.read().unwrap().contains_key(&key) {
@@ -6725,6 +7098,9 @@ impl PlayPlan {
                 }
                 if self.state_name(old) != self.state_name(state) {
                     column.block_entities.remove(&[x, y, z]);
+                    if let Some(be) = block_editors::default_entity_for_state(self, state) {
+                        column.block_entities.insert([x, y, z], be);
+                    }
                 }
                 if fresh {
                     inserted.insert(key);
@@ -6766,6 +7142,7 @@ impl PlayPlan {
             for key in &stale {
                 frames.remove(key);
             }
+            self.dim_state().defer_busy_light(&mut lit);
             if !lit.is_empty() {
                 let mut access = WorldLight::new(
                     &mut world,
@@ -7009,7 +7386,7 @@ impl PlayPlan {
             .collect();
         let online: Vec<Uuid> = self.hub.players.lock().unwrap().keys().copied().collect();
         for uuid in online {
-            self.send_to(uuid, self.commands_packet(self.op_level(uuid)));
+            self.send_to(uuid, self.commands_packet(uuid, self.op_level(uuid)));
         }
     }
 
@@ -7093,7 +7470,7 @@ impl PlayPlan {
             .map(|p| p.entity_id);
         if let Some(entity) = entity {
             self.send_to(uuid, permission_event(self.ids.entity_event, entity, level));
-            self.send_to(uuid, self.commands_packet(level));
+            self.send_to(uuid, self.commands_packet(uuid, level));
         }
     }
 
@@ -7177,9 +7554,21 @@ impl PlayPlan {
         item: i32,
         extra: u32,
     ) -> Result<(), NetError> {
-        let Some((group, ticks)) = self.item_cooldown(item, extra) else {
+        let Some((group, mut ticks)) = self.item_cooldown(item, extra) else {
             return Ok(());
         };
+        let reply = self.sync_player_event(Event::ItemCooldown, uuid, || {
+            format!("{} {group} {ticks}", self.item_name(item))
+        });
+        match reply.as_deref().map(str::trim) {
+            Some("c") => {
+                conn.send(&play::cooldown(self.ids.cooldown, &group, 0))
+                    .await?;
+                return Ok(());
+            }
+            Some(r) => ticks = r.parse().unwrap_or(ticks),
+            None => {}
+        }
         let now = self.game_time.load(Ordering::Relaxed);
         self.item_use_cooldown
             .lock()
@@ -7218,6 +7607,8 @@ impl PlayPlan {
                 game_mode: 0,
                 latency_ms: 0,
                 show_hat: false,
+                display_name: None,
+                list_order: 0,
             },
             entity_id,
             pos,
@@ -7229,6 +7620,9 @@ impl PlayPlan {
             dirty: false,
             rotated: false,
             on_ground: true,
+            plugin_flags: 0,
+            shown: 0,
+            pose: 0,
             gliding: false,
             burning: false,
             sleeping: None,
@@ -7239,6 +7633,8 @@ impl PlayPlan {
             ],
             view_distance: ClientInfo::DEFAULT.view_distance,
             text_filtering: false,
+            locale: "en_us".into(),
+            brand: String::new(),
             collects: true,
             dimension: Dimension::Overworld,
         };
@@ -7265,6 +7661,7 @@ impl PlayPlan {
                 dimension: Dimension::Overworld,
                 last_hurt_by: None,
                 last_hurt_by_at: 0,
+                extra: Default::default(),
             },
         );
     }
@@ -7400,14 +7797,7 @@ impl PlayPlan {
         ) else {
             return false;
         };
-        if let Some(l) = self.live.lock().unwrap().get_mut(&uuid) {
-            c.apply(l);
-        }
-        self.controls
-            .lock()
-            .unwrap()
-            .get(&uuid)
-            .is_some_and(|tx| tx.send(c).is_ok())
+        self.push_control(uuid, c)
     }
 
     fn effect_name(&self, id: i32) -> Option<&str> {
@@ -7432,6 +7822,9 @@ impl PlayPlan {
         // Счёт общий для измерений, префикс `@<мир>` для него не нужен.
         if let Some(rest) = line.strip_prefix("sb ") {
             return self.scoreboard_request(rest);
+        }
+        if let Some(rest) = line.strip_prefix("command ") {
+            return self.plugin_command(rest);
         }
         if let Some(rest) = line.strip_prefix("teamapi ") {
             return self.team_api(rest);
@@ -7479,7 +7872,28 @@ impl PlayPlan {
         if line == "worldtype" {
             return self.active_dim().world_type().bukkit_name().to_owned();
         }
+        // `dimid`: номер мира для числовых вызовов (`plugin_block`).
+        if line == "dimid" {
+            return self.active_dim().plugin_id().to_string();
+        }
+        // `stateid <блок[свойства]>` / `statespec <id>`: таблица состояний —
+        // Java спрашивает каждое один раз и дальше работает с номерами.
+        if let Some(spec) = line.strip_prefix("stateid ") {
+            return self
+                .parse_state(spec)
+                .map_or(String::new(), |s| s.to_string());
+        }
+        if let Some(id) = line.strip_prefix("statespec ") {
+            return id
+                .parse::<u32>()
+                .ok()
+                .filter(|&s| (s as usize) < self.survival.block_names.len())
+                .map_or(String::new(), |s| self.state_string(s));
+        }
         // `mapview <id> [поле значение…]`: данные `MapView` для MapMeta.
+        if line == "maprenders" {
+            return self.take_map_renders();
+        }
         if let Some(rest) = line.strip_prefix("mapview ") {
             let mut parts = rest.split(' ');
             let Some(id) = parts.next().and_then(|v| v.parse::<i32>().ok()) else {
@@ -7538,6 +7952,12 @@ impl PlayPlan {
                     return (self.edit_map(id, |m| m.dimension = dimension.to_owned()) as u8)
                         .to_string();
                 }
+                Some("rendered") => {
+                    let on = parts.next() == Some("1");
+                    return (self.edit_map(id, |m| m.set_rendered(on)) as u8).to_string();
+                }
+                Some("colors") => return self.map_colors(id),
+                Some("cursors") => return self.map_cursors(id),
                 Some(_) => return String::new(),
             }
         }
@@ -7669,6 +8089,8 @@ impl PlayPlan {
                 .next()
                 .and_then(|v| v.parse::<u8>().ok())
                 .unwrap_or(0b1111);
+            // `CraftChunk.getChunkSnapshot` сначала грузит чанк.
+            self.ensure_chunk(x, z, true);
             let Some(bytes) = self.chunk_snapshot(x, z, flags) else {
                 return String::new();
             };
@@ -7726,14 +8148,12 @@ impl PlayPlan {
             let (Some(x), Some(z)) = (parse(it.next()), parse(it.next())) else {
                 return "0".into();
             };
-            let state = self.dim_state();
-            // `World.isChunkLoaded`: колонка в памяти (`edited`), в наборе
-            // симуляции или уже закодирована в кадр.
-            let loaded = state.edited.read().unwrap().contains_key(&(x, z))
-                || state.simulated.lock().unwrap().contains(&(x, z))
-                || state.block_ticking.lock().unwrap().contains(&(x, z))
-                || state.chunk_frames.lock().unwrap().contains_key(&(x, z));
-            return if loaded { "1" } else { "0" }.into();
+            return if self.api_chunk_loaded((x, z)) {
+                "1"
+            } else {
+                "0"
+            }
+            .into();
         }
         // `loadedchunks`: loaded chunk columns in the active dimension.
         if line == "loadedchunks" {
@@ -7798,6 +8218,7 @@ impl PlayPlan {
             let n = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite());
             let pos: Vec<f64> = rest.split(' ').filter_map(n).collect();
             if let [x, y, z] = pos[..] {
+                self.spawn_change_event();
                 self.vars
                     .set_world_spawn(self.active_dim().key(), [x, y, z]);
                 self.broadcast_world_spawn();
@@ -7822,6 +8243,27 @@ impl PlayPlan {
                 .map(|state| chunkwake_world::state_flags(state as u32).to_string())
                 .unwrap_or_default();
         }
+        // Рецепты сервера (`Server.addRecipe`…): общие для измерений.
+        if let Some(rest) = line.strip_prefix("recipe ") {
+            return self.recipe_request(rest);
+        }
+        // `blockinfo <состояние>`: свойства для API (`Block.getCollisionShape`,
+        // `rayTrace`, `isSolid`…): коробки коллизии, строка свойств, группа звуков.
+        if let Some(rest) = line.strip_prefix("wq ") {
+            return self.api_world_query(rest);
+        }
+        if let Some(rest) = line.strip_prefix("srv ") {
+            return self.api_server_request(rest);
+        }
+        if let Some(rest) = line.strip_prefix("blk ") {
+            return self.api_block_request(rest);
+        }
+        if let Some(rest) = line.strip_prefix("ent ") {
+            return self.api_entity_request(rest);
+        }
+        if let Some(spec) = line.strip_prefix("blockinfo ") {
+            return self.block_info(spec.trim());
+        }
         // `biome <x> <y> <z>`: ключ биома (Bukkit `Block.getBiome`).
         if let Some(rest) = line.strip_prefix("biome ") {
             let f: Vec<&str> = rest.split(' ').collect();
@@ -7840,7 +8282,7 @@ impl PlayPlan {
             };
             let mut extra = parsed.extra;
             if let Some(potion) = parsed.potion.as_deref()
-                && let Some(patched) = self.with_potion(parsed.id, extra, potion)
+                && let Some(patched) = self.with_potion(extra, potion)
             {
                 extra = patched;
             }
@@ -8039,7 +8481,9 @@ impl PlayPlan {
             let Ok(ticks) = rest.trim().parse::<i64>() else {
                 return String::new();
             };
-            self.set_day_time(ticks);
+            if let Some(to) = self.time_skip("CUSTOM", ticks.rem_euclid(24_000)) {
+                self.set_day_time(to);
+            }
             return "1".into();
         }
         if let Some(rest) = line.strip_prefix("setgametime ") {
@@ -8126,14 +8570,81 @@ impl PlayPlan {
         if let Some(rest) = line.strip_prefix("container ") {
             return self.container_request(rest);
         }
+        if let Some(rest) = line.strip_prefix("body ") {
+            return self.body_request(rest);
+        }
+        // `top <uuid>`: слоты открытого станка, по строке на слот.
+        if let Some(rest) = line.strip_prefix("top ") {
+            let lines = |slots: &[Slot]| {
+                let lines: Vec<String> = slots.iter().map(|s| self.slot_line(*s)).collect();
+                lines.join("\n")
+            };
+            let (uuid, size) = rest.split_once(' ').unwrap_or((rest, ""));
+            let Ok(uuid) = Uuid::parse_str(uuid) else {
+                return String::new();
+            };
+            let top = self.open_tops.lock().unwrap().get(&uuid).cloned();
+            // Без окна верх — сетка 2×2 самого игрока.
+            return match top {
+                Some(slots) => lines(&slots),
+                None if size == "5" => {
+                    let live = self.live.lock().unwrap();
+                    live.get(&uuid)
+                        .map_or_else(String::new, |l| lines(&l.slots[..5]))
+                }
+                None => String::new(),
+            };
+        }
+        if let Some(rest) = line.strip_prefix("byuuid ") {
+            let id = Uuid::parse_str(rest)
+                .ok()
+                .and_then(|u| self.entity_by_uuid(u));
+            return id.map_or_else(String::new, |id| id.to_string());
+        }
+        if let Some(rest) = line.strip_prefix("visdefault ") {
+            if let Some((id, on)) = rest.split_once(' ')
+                && let Ok(id) = id.parse()
+            {
+                self.hub.visibility.set_default(id, on.trim() == "1");
+            }
+            return String::new();
+        }
+        if let Some(rest) = line.strip_prefix("merchant ") {
+            return self.merchant_request(rest);
+        }
         if let Some(rest) = line.strip_prefix("inv ") {
             return self.plugin_inv_request(rest);
         }
-        if let Some(rest) = line.strip_prefix("mob ") {
-            return self.mob_request(rest);
+        if let Some(rest) = line
+            .strip_prefix("mob ")
+            .or_else(|| line.strip_prefix("entity "))
+        {
+            // Сущность могла уйти в другой мир: обёртка плагина этого не знает.
+            let moved = rest
+                .split(' ')
+                .nth(1)
+                .filter(|_| !rest.starts_with("list"))
+                .and_then(|v| v.parse().ok())
+                .and_then(|id| self.moved_dimension(id));
+            let ask = || {
+                if line.starts_with("mob ") {
+                    self.mob_request(rest)
+                } else {
+                    self.entity_request(rest)
+                }
+            };
+            return match moved {
+                Some(dim) => with_dim(dim, ask),
+                None => ask(),
+            };
         }
-        if let Some(rest) = line.strip_prefix("entity ") {
-            return self.entity_request(rest);
+        // `data entity <uuid> [json]`, `data block <x> <y> <z> [json]`:
+        // NBT как у `/data get` и `/data merge`, типизированным JSON.
+        if let Some(rest) = line
+            .strip_prefix("data ")
+            .filter(|r| r.starts_with("entity ") || r.starts_with("block "))
+        {
+            return self.plugin_data(rest);
         }
         if let Some(rest) = line.strip_prefix("fx ") {
             return self.world_effect_request(rest);
@@ -8170,6 +8681,11 @@ impl PlayPlan {
                 Some(("item", name)) => self.survival.item_tags.get(name),
                 Some(("entity_types", name)) => self.survival.entity_type_tags.get(name),
                 Some(("damage_type", name)) => self.survival.damage_tags.get(name),
+                Some((registry, name)) => {
+                    return self
+                        .registry_tag(registry, name)
+                        .map_or_else(|| "!".into(), |ids| ids.join(" "));
+                }
                 _ => None,
             };
             return tags.map_or_else(
@@ -8180,6 +8696,25 @@ impl PlayPlan {
                     ids.join(" ")
                 },
             );
+        }
+        // `tags реестр с_какого`: имена тегов реестра по строке, порциями.
+        if let Some(rest) = line.strip_prefix("tags ") {
+            let (name, from) = rest.split_once(' ').unwrap_or((rest, "0"));
+            let from: usize = from.parse().unwrap_or(0);
+            let mut out = String::new();
+            let tags = self
+                .survival
+                .registry_tags
+                .iter()
+                .find(|r| r.registry == name);
+            for (tag, _) in tags.into_iter().flat_map(|r| &r.tags).skip(from) {
+                if out.len() + tag.len() + 1 > 7000 {
+                    break;
+                }
+                out.push_str(tag);
+                out.push('\n');
+            }
+            return out;
         }
         if line == "seed" {
             return self.active_seed().to_string();
@@ -8218,10 +8753,12 @@ impl PlayPlan {
                     items::pop_velocity(rand::random(), rand::random()),
                 )
             } else {
-                ([x, y, z], [0.0; 3])
+                // `new ItemEntity(level, x, y, z, stack)`.
+                let r: [f64; 2] = rand::random();
+                ([x, y, z], [r[0] * 0.2 - 0.1, 0.2, r[1] * 0.2 - 0.1])
             };
-            self.drop_item(at, vel, stack, items::BLOCK_DELAY);
-            return "1".into();
+            let id = self.drop_item(at, vel, stack, items::BLOCK_DELAY);
+            return format!("{id} {}", entity_uuid(id));
         }
         if let Some(name) = line.strip_prefix("defaultdata ") {
             return self
@@ -8293,6 +8830,14 @@ impl PlayPlan {
             }
             return out;
         }
+        // `potioneffects minecraft:strong_healing`: «эффект тики сила» через `;`.
+        if let Some(name) = line.strip_prefix("potioneffects ") {
+            return crate::potions::effects(name.trim())
+                .iter()
+                .map(|e| format!("{} {} {}", e.effect, e.duration, e.amplifier))
+                .collect::<Vec<_>>()
+                .join(";");
+        }
         // `attrdefault minecraft:max_health`: умолчание атрибута, пусто — нет такого.
         if let Some(name) = line.strip_prefix("attrdefault ") {
             return crate::play::commands::attribute::default_value(name.trim())
@@ -8357,6 +8902,7 @@ impl PlayPlan {
             Some("light") => {
                 // `skylight blocklight`: плагинам нужны оба уровня (BlueMap
                 // рисует освещение по ним). Нет чанка — как у ванили: 15 неба, 0 блока.
+                self.flush_light();
                 let (sky, block) = self.with_world(|w| {
                     (
                         w.sky_light_at([x, y, z]).unwrap_or(15),
@@ -8371,20 +8917,58 @@ impl PlayPlan {
             Some("set") => {
                 let state = it.next().and_then(|spec| self.parse_state(spec));
                 let physics = it.next() != Some("0");
-                match state {
-                    Some(s) if self.set_block([x, y, z], s).is_some() => {
-                        // Поток плагинов: физику — в тик, иначе события редстоуна ждали бы сами себя.
-                        if physics {
-                            self.sim().deferred_updates.lock().unwrap().push([x, y, z]);
-                            self.mark_work();
-                        }
-                        "1".into()
-                    }
-                    _ => "0".into(),
+                if state.is_some_and(|s| self.place_for_plugin([x, y, z], s, physics)) {
+                    "1"
+                } else {
+                    "0"
                 }
+                .into()
             }
             _ => String::new(),
         }
+    }
+
+    /// `Block.getType`/`getBlockData`: id состояния в мире с номером `dim`
+    /// ([`Dimension::plugin_id`]). Самый частый вызов плагинов — без строк.
+    pub fn plugin_block(&self, dim: i32, p: [i32; 3]) -> Option<u32> {
+        self.block_in(Dimension::from_plugin_id(dim)?, p)
+    }
+
+    /// `Block.setBlockData` по id состояния; `false` — мира нет или Y вне границ.
+    pub fn plugin_set_block(&self, dim: i32, p: [i32; 3], state: u32, physics: bool) -> bool {
+        let Some(dim) = Dimension::from_plugin_id(dim).filter(|d| self.dims.contains_key(d)) else {
+            return false;
+        };
+        (state as usize) < self.survival.block_names.len()
+            && with_dim(dim, || self.place_for_plugin(p, state, physics))
+    }
+
+    /// Физика на потоке плагинов — сразу, как в Paper: факел без стены падает
+    /// до возврата из `setType`. С чужого потока её проведёт тик: события
+    /// редстоуна ждали бы поток плагинов.
+    fn place_for_plugin(&self, p: [i32; 3], state: u32, physics: bool) -> bool {
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                DEFER_LIGHT.set(self.0);
+            }
+        }
+        let placed = {
+            let _restore = Restore(DEFER_LIGHT.replace(true));
+            self.set_block(p, state).is_some()
+        };
+        if !placed {
+            return false;
+        }
+        if physics {
+            if self.hooks().is_some_and(|h| h.on_plugin_thread()) {
+                self.redstone_update(&crate::redstone::around(p));
+            } else {
+                self.sim().deferred_updates.lock().unwrap().push(p);
+            }
+            self.mark_work();
+        }
+        true
     }
 
     /// Присед меняется от пакета ввода, вне тика: снимок правится точечно.
@@ -8405,6 +8989,72 @@ impl PlayPlan {
             live.sprinting = sprinting;
             self.state_cache.lock().unwrap().remove(&uuid);
             self.mark_work();
+        }
+    }
+
+    /// Вторая половина снимка: физика из сессии, сон и полёт из `hub`.
+    fn live_extra(&self, uuid: Uuid, st: &PlayerState) -> crate::live::Extra {
+        let v = &st.vitals;
+        let (no_damage, last_damage) = v.no_damage();
+        let mut x = crate::live::Extra {
+            attack_from: self.game_time.load(Ordering::Relaxed) - i64::from(v.attack_ticks()),
+            fire_ticks: v.fire_ticks,
+            air: v.air,
+            frozen: v.frozen,
+            fall: v.fall_distance() as f32,
+            absorption: v.absorption,
+            no_damage,
+            last_damage,
+            flags: u8::from(v.immune) | self.abilities(uuid).flight_bits(),
+            cursor: st.inv.carried,
+            soul_speed: v.soul_speed,
+            ..Default::default()
+        };
+        let bed = self.sleepers.lock().unwrap().get(&uuid).copied();
+        if let Some(p) = self.hub.players.lock().unwrap().get(&uuid) {
+            x.on_ground = p.on_ground;
+            x.gliding = p.gliding;
+            x.pose = p.pose;
+            x.view_distance = p.view_distance;
+            x.entity_id = p.entity_id;
+            x.flags |= p.plugin_flags;
+            if let Some(bed) = bed {
+                x.bed = bed;
+                x.sleep_ticks = p.sleep_timer;
+            }
+        }
+        x
+    }
+
+    /// Содержимое станка без своего хранилища: его видит только сессия, а
+    /// плагин читает через `getOpenInventory()`.
+    fn publish_top(&self, uuid: Uuid, window: Option<&Window>) {
+        if self.hooks().is_none() {
+            return;
+        }
+        let station = window.filter(|w| {
+            matches!(
+                w.kind,
+                Kind::Crafting
+                    | Kind::Enchanting
+                    | Kind::Anvil
+                    | Kind::Grindstone
+                    | Kind::Smithing
+                    | Kind::Stonecutter
+                    | Kind::Loom
+                    | Kind::Cartography
+                    | Kind::Merchant
+            )
+        });
+        let mut tops = self.open_tops.lock().unwrap();
+        match station {
+            Some(w) if tops.get(&uuid).is_none_or(|t| *t != w.slots) => {
+                tops.insert(uuid, w.slots.clone());
+            }
+            None if !tops.is_empty() => {
+                tops.remove(&uuid);
+            }
+            _ => {}
         }
     }
 
@@ -8435,6 +9085,7 @@ impl PlayPlan {
             dimension: self.player_dim(uuid),
             last_hurt_by,
             last_hurt_by_at,
+            extra: self.live_extra(uuid, st),
         };
         {
             // Присед ставит `player_input`, а не этот снимок: переносим текущее
@@ -8442,6 +9093,16 @@ impl PlayPlan {
             let mut live_map = self.live.lock().unwrap();
             if let Some(old) = live_map.get(&uuid) {
                 live.sneaking = old.sneaking;
+                // Максимум здоровья ставят правка атрибута и `sync_attributes`:
+                // сессия узнаёт о правке плагина только на следующем тике.
+                live.extra.max_health = old.extra.max_health;
+            } else {
+                live.extra.max_health = v.max_health;
+            }
+            if let Some(pending) = self.live_pending.lock().unwrap().get(&uuid) {
+                for c in pending {
+                    c.apply(&mut live);
+                }
             }
             live_map.insert(uuid, live);
         }
@@ -8461,8 +9122,7 @@ impl PlayPlan {
     }
 
     /// Событие игрока из синхронного кода (команда, тик): поток ждёт ответа
-    /// плагинов, как главный поток Paper. Без слушателей или вне рантайма
-    /// (вызов из самого потока плагинов) — сразу `None`.
+    /// плагинов, как главный поток Paper. Без слушателей — сразу `None`.
     fn sync_player_event(
         &self,
         kind: Event,
@@ -8470,6 +9130,9 @@ impl PlayPlan {
         arg: impl FnOnce() -> String,
     ) -> Option<String> {
         let h = self.hooks().filter(|h| h.listens(kind))?;
+        if h.on_plugin_thread() {
+            return Some(h.event_here(kind, uuid, arg()));
+        }
         let rt = tokio::runtime::Handle::try_current().ok()?;
         let rx = h.event(kind, uuid, arg())?;
         tokio::task::block_in_place(|| {
@@ -8488,15 +9151,142 @@ impl PlayPlan {
         }
     }
 
+    /// Событие без ответа: плагины узнают о нём, но поток их не ждёт.
+    pub(crate) fn notify_event(&self, kind: Event, uuid: Uuid, arg: impl FnOnce() -> String) {
+        if let Some(h) = self.hooks().filter(|h| h.listens(kind)) {
+            let _ = h.event(kind, uuid, arg());
+        }
+    }
+
+    /// NBT сущности или блок-сущности для плагинов (`data …`): без JSON —
+    /// снимок, с JSON — слияние (`{}` поверх compound'ов, как `/data merge`).
+    /// Пусто — цели нет, `1`/`0` — записано ли слияние.
+    fn plugin_data(&self, line: &str) -> String {
+        let patch = |json: &str| {
+            serde_json::from_str(json)
+                .ok()
+                .and_then(|v| crate::stack_nbt::untyped_compound(&v))
+        };
+        let json = |nbt: &chunkwake_world::nbt::Compound| {
+            crate::stack_nbt::typed_compound(nbt).to_string()
+        };
+        if let Some(rest) = line.strip_prefix("entity ") {
+            let (uuid, body) = rest.split_once(' ').unwrap_or((rest, ""));
+            let Some(target) = uuid.parse().ok().and_then(|u| self.command_target(u)) else {
+                return String::new();
+            };
+            let mut nbt = self.entity_nbt(&target);
+            if body.is_empty() {
+                return json(&nbt);
+            }
+            let Some(patch) = patch(body) else {
+                return "0".into();
+            };
+            commands::snbt::merge_compounds(&mut nbt, &patch);
+            return u8::from(self.store_entity_nbt(&target, nbt)).to_string();
+        }
+        if let Some(rest) = line.strip_prefix("block ") {
+            let mut parts = rest.splitn(4, ' ');
+            let mut coord = || parts.next().and_then(|v| v.parse::<i32>().ok());
+            let (Some(x), Some(y), Some(z)) = (coord(), coord(), coord()) else {
+                return String::new();
+            };
+            let Some(mut nbt) = self.block_nbt([x, y, z]) else {
+                return String::new();
+            };
+            let Some(body) = parts.next() else {
+                return json(&nbt);
+            };
+            let Some(patch) = patch(body) else {
+                return "0".into();
+            };
+            commands::snbt::merge_compounds(&mut nbt, &patch);
+            return u8::from(self.store_block_nbt([x, y, z], nbt)).to_string();
+        }
+        String::new()
+    }
+
+    /// Сущность одним полем аргумента события (`EventTable.Ctx.entity`):
+    /// `P:<uuid>`, `M:<id>:<вид>`, `E:<id>:<вид>:<uuid>`.
+    pub(crate) fn event_entity(&self, id: i32) -> String {
+        if let Some(uuid) = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .find(|p| p.entity_id == id)
+            .map(|p| p.entry.uuid)
+        {
+            return format!("P:{uuid}");
+        }
+        if let Some(species) = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|e| e.mob.species.name())
+        {
+            return format!("M:{id}:{}", species.trim_start_matches("minecraft:"));
+        }
+        self.command_target(entity_uuid(id))
+            .map_or_else(|| "-".into(), |t| self.object_token(id, &t.name))
+    }
+
     /// Событие без игрока из синхронного кода (тик): поток ждёт ответа
     /// плагинов, как главный поток Paper. Без слушателей — сразу `None`.
     fn sync_event(&self, kind: Event, arg: impl FnOnce() -> String) -> Option<String> {
-        let h = self.hooks().filter(|h| h.listens(kind))?;
-        let rx = h.event(kind, Uuid::nil(), arg())?;
-        let rt = tokio::runtime::Handle::try_current().ok()?;
-        tokio::task::block_in_place(|| {
-            rt.block_on(async { tokio::time::timeout(PLUGIN_TIMEOUT, rx).await.ok()?.ok() })
-        })
+        self.sync_player_event(kind, Uuid::nil(), arg)
+    }
+
+    /// `Bukkit.dispatchCommand` для встроенной команды:
+    /// `<uuid|!|-> <x,y,z,yaw,pitch|-> <команда>`; `!` — сама консоль. Ответ — `U` (не наша команда),
+    /// `S`, `B` либо `F` и сообщение отправителю: игроку и блокам — компонент,
+    /// консоли — готовый текст.
+    fn plugin_command(&self, rest: &str) -> String {
+        use commands::dispatch::{Outcome, Source};
+        let mut parts = rest.splitn(3, ' ');
+        let (Some(who), Some(at), Some(line)) = (parts.next(), parts.next(), parts.next()) else {
+            return "U".into();
+        };
+        let source = match who.parse::<Uuid>() {
+            Ok(uuid) => {
+                let name = self
+                    .hub
+                    .players
+                    .lock()
+                    .unwrap()
+                    .get(&uuid)
+                    .map(|p| p.entry.name.clone());
+                let Some(name) = name else {
+                    return "U".into();
+                };
+                Source::player(uuid, name, self.op_level(uuid))
+            }
+            Err(_) => Source::console(),
+        };
+        let at: Vec<f64> = at.split(',').filter_map(|v| v.parse().ok()).collect();
+        let outcome = match at[..] {
+            [x, y, z, yaw, pitch] => {
+                self.run_command_at(&source, line, [x, y, z], yaw as f32, pitch as f32)
+            }
+            _ => self.run_command(&source, line),
+        };
+        match outcome {
+            None => "U".into(),
+            Some(Outcome::Silent) => "S".into(),
+            Some(Outcome::Broadcast(msg)) => {
+                self.broadcast_json(&msg.to_string());
+                "B".into()
+            }
+            // Игроку без прав ванила отвечает «неизвестная команда».
+            Some(Outcome::Feedback(msg)) if msg.is_null() => "U".into(),
+            Some(Outcome::Feedback(msg)) if who == "!" => {
+                format!("T{}", self.command_text(&msg))
+            }
+            Some(Outcome::Feedback(msg)) => format!("F{msg}"),
+        }
     }
 
     /// `BlockRedstoneEvent`: новая сила (плагин может сменить).
@@ -8594,6 +9384,15 @@ impl PlayPlan {
     /// Команда из консоли сервера: встроенные через диспетчер, иначе —
     /// плагинам от имени консоли. Возвращает текст ответа для лога.
     pub async fn console_command(&self, line: &str) -> String {
+        // `ServerCommandEvent`: отмена или подмена строки консоли.
+        let changed = self
+            .plugin_event(Event::ServerCommand, Uuid::nil(), || line.to_owned())
+            .await;
+        let line = match changed.as_deref() {
+            Some("c") => return String::new(),
+            Some(r) => r.strip_prefix("m ").unwrap_or(line),
+            None => line,
+        };
         let source = crate::play::commands::dispatch::Source::console();
         if let Some(outcome) = crate::play::commands::execute(self, &source, line) {
             return match outcome {
@@ -8762,14 +9561,64 @@ impl PlayPlan {
     /// Команда в канал сессии игрока; `false` — игрока нет или канал закрыт.
     fn push_control(&self, uuid: Uuid, c: Control) -> bool {
         // Зеркало обновляем сразу: плагин и следующая команда видят результат.
-        if let Some(live) = self.live.lock().unwrap().get_mut(&uuid) {
+        // Порядок в очереди и в `live_pending` один: `live` держим до отправки.
+        let mut live = self.live.lock().unwrap();
+        let Some(tx) = self.controls.lock().unwrap().get(&uuid).cloned() else {
+            // Сессии нет (`present_player`): зеркало — единственное состояние.
+            if let Some(live) = live.get_mut(&uuid) {
+                if let Control::Hurt(amount, ..) = c {
+                    live.health = (live.health - amount).max(0.0);
+                }
+                c.apply(live);
+            }
+            return false;
+        };
+        let mut switched = None;
+        if let Some(live) = live.get_mut(&uuid) {
+            if let Control::GameMode(mode) = c {
+                switched = Some((live.game_mode, mode));
+            }
             c.apply(live);
         }
-        self.controls
+        self.live_pending
             .lock()
             .unwrap()
-            .get(&uuid)
-            .is_some_and(|tx| tx.send(c).is_ok())
+            .entry(uuid)
+            .or_default()
+            .push_back(c.clone());
+        let sent = tx.send(c).is_ok();
+        drop(live);
+        // Способности режима — тоже сразу и ровно один раз: сессия берёт
+        // команды позже и не должна вернуть прежний режим.
+        if let Some((old, mode)) = switched {
+            self.set_mode_abilities(uuid, old, mode);
+        }
+        sent
+    }
+
+    /// Состав тега реестра (`fluid`, `minecraft:water`): ключи записей.
+    fn registry_tag(&self, registry: &str, name: &str) -> Option<Vec<&str>> {
+        let tags = self
+            .survival
+            .registry_tags
+            .iter()
+            .find(|r| r.registry == registry)?;
+        let (_, ids) = tags.tags.iter().find(|(tag, _)| tag == name)?;
+        let keys = self.survival.registry_keys.get(registry)?;
+        Some(
+            ids.iter()
+                .filter_map(|&id| keys.get(usize::try_from(id).ok()?).map(String::as_str))
+                .collect(),
+        )
+    }
+
+    /// Сессия приняла команду: дальше её результат несёт сам снимок сессии.
+    fn control_taken(&self, uuid: Uuid, c: &Control) {
+        if let Some(pending) = self.live_pending.lock().unwrap().get_mut(&uuid)
+            && pending.front() == Some(c)
+        {
+            pending.pop_front();
+        }
     }
 
     /// `PlayerTeleportEvent` телепорта сервером (`COMMAND`, `ENDER_PEARL`):
@@ -8828,7 +9677,7 @@ impl PlayPlan {
         to: ([f64; 3], f32, f32, Dimension),
         search: i32,
     ) -> Option<PortalExit> {
-        let mut exit = PortalExit {
+        let exit = PortalExit {
             pos: to.0,
             look: (to.1, to.2),
             dim: to.3,
@@ -8852,7 +9701,13 @@ impl PlayPlan {
                 to.3.key()
             )
         });
-        match reply.as_deref().map(str::trim) {
+        self.portal_reply(exit, reply.as_deref())
+    }
+
+    /// Ответ `PlayerPortalEvent`/`EntityPortalEvent`: пусто, `c` или
+    /// `p x y z yaw pitch мир поиск 1|0`.
+    fn portal_reply(&self, mut exit: PortalExit, reply: Option<&str>) -> Option<PortalExit> {
+        match reply.map(str::trim) {
             Some("c") => return None,
             Some(r) if r.starts_with("p ") => {
                 let f: Vec<&str> = r[2..].split(' ').collect();
@@ -9018,6 +9873,7 @@ impl PlayPlan {
     /// сверка — раз в секунду, как `MinecraftServer.tickChildren`.
     fn advance_time(&self) {
         let now = self.game_time.fetch_add(1, Ordering::Relaxed) + 1;
+        self.settle_borders(now);
         let old_weather = self.vars.weather();
         if let Some(mut weather) = self.vars.tick_weather() {
             if self.weather_events(old_weather, &mut weather, "NATURAL") {
@@ -9096,24 +9952,23 @@ impl PlayPlan {
         drop(levels);
         for (kind, value) in [(7, rain), (8, thunder)] {
             if let Some(value) = value {
-                self.hub
-                    .send(None, play::game_event(self.ids.game_event, kind, value));
+                // Своя погода: уровень дождя мира не видна, гроза — только в дождь.
+                self.send_with_prefs(
+                    play::game_event(self.ids.game_event, kind, value),
+                    |p| Self::own_rain(p).is_some(),
+                    |p| {
+                        (kind == 8 && Self::own_rain(p) == Some(true))
+                            .then(|| play::game_event(self.ids.game_event, kind, value))
+                    },
+                );
             }
         }
     }
 
     fn broadcast_time(&self) {
-        // Скорость 0: клиент не докручивает солнце между пакетами.
-        let ticking = self.vars.flag("advance_time");
-        self.hub.send(
-            None,
-            play::set_time(
-                self.ids.set_time,
-                self.game_time.load(Ordering::Relaxed),
-                self.day_time.load(Ordering::Relaxed),
-                ticking,
-            ),
-        );
+        self.send_with_prefs(self.time_packet(None), Self::has_own_time, |p| {
+            Some(self.time_packet(Self::own_time(p)))
+        });
     }
 
     /// `MinecraftServer.onGameRuleChanged`: пять правил клиент слышит сам.
@@ -9187,8 +10042,12 @@ impl PlayPlan {
     }
 
     /// Дерево команд для клиента по уровню прав: встроенные и команды плагинов.
-    fn commands_packet(&self, level: i32) -> Vec<u8> {
-        crate::play::commands::commands_packet(self, level)
+    fn commands_packet(&self, uuid: Uuid, level: i32) -> Vec<u8> {
+        crate::play::commands::commands_packet(self, level, |names| {
+            let reply =
+                self.sync_player_event(Event::PlayerCommandSend, uuid, || names.join(" "))?;
+            Some(reply.split(' ').map(str::to_owned).collect())
+        })
     }
 
     pub fn set_source(&self, source: Arc<dyn ChunkSource>) {
@@ -9216,6 +10075,11 @@ impl PlayPlan {
     /// (тогда остаётся фоновый autosave по `save_requested`).
     pub fn save_now(&self) -> Option<Result<usize, String>> {
         let hook = self.save_hook.lock().unwrap().clone();
+        for &dim in self.dims.keys() {
+            with_dim(dim, || {
+                self.notify_event(Event::WorldSave, Uuid::nil(), String::new)
+            });
+        }
         match hook {
             Some(hook) => Some(hook(self)),
             None => {
@@ -9297,11 +10161,23 @@ impl PlayPlan {
     /// Вставляет прочитанный регион: только те столбцы, которых ещё нет,
     /// поэтому правка, сделанная до загрузки, не затирается диском.
     fn install_region(&self, columns: Vec<LoadedChunk>) {
+        // Точки интереса и огонь ищутся до всякого замка: это до тысячи чанков
+        // по 98 тыс. блоков. Под замком (даже чтения — рядом ждёт писатель)
+        // такой обход останавливал тик на сотни миллисекунд.
+        let scans: Vec<_> = columns
+            .iter()
+            .map(|(pos, column)| {
+                (
+                    self.collect_pois(pos.0, pos.1, column),
+                    self.collect_fires(*pos, column),
+                )
+            })
+            .collect();
+        let mut fires = Vec::new();
         let mut world = self.dim_state().edited.write().unwrap();
         let mut cache = self.dim_state().chunk_frames.lock().unwrap();
         let mut found = Vec::new();
         let mut hoppers = Vec::new();
-        let mut fresh = Vec::new();
         // `PistonMovingBlockEntity`: восстановить недоехавшие поршни после
         // загрузки чанка (в т. ч. после крэша), как ванильный block entity tick.
         let mut piston_restore: Moves = Vec::new();
@@ -9314,7 +10190,7 @@ impl PlayPlan {
             .unwrap()
             .extend(columns.iter().map(|(pos, _)| *pos));
         let mut saved = self.dim_state().saved.lock().unwrap();
-        for (pos, mut c) in columns {
+        for ((pos, mut c), (pois, burning)) in columns.into_iter().zip(scans) {
             // Столбец уже в памяти (правка до загрузки или не выгружен):
             // диск его не затирает, и живые печи, проигрыватели не регистрируются заново.
             if world.contains_key(&pos) {
@@ -9398,7 +10274,10 @@ impl PlayPlan {
                 piston_restore.push((*p, state, carried));
             }
             saved_ticks.extend(std::mem::take(&mut c.saved_ticks));
-            fresh.push(pos);
+            // Пока мир закрыт для правок: иначе запись затёрла бы точку,
+            // которую успели поставить сразу после вставки.
+            self.store_pois(pos.0, pos.1, pois);
+            fires.extend(burning);
             world.insert(pos, (c, 0));
             cache.remove(&pos);
         }
@@ -9417,28 +10296,8 @@ impl PlayPlan {
         for (pos, delay) in saved_ticks {
             self.schedule(pos, delay);
         }
-        // Скан точек интереса — уже под замком на запись это значило бы
-        // останавливать тик на 98 тыс. блоков каждого региона с диска.
-        // Здесь достаточно чтения: столбцы уже вставлены, и читатели друг
-        // другу не мешают.
-        if !fresh.is_empty() {
-            let mut lists = Vec::with_capacity(fresh.len());
-            let mut fires = Vec::new();
-            {
-                let world = self.dim_state().edited.read().unwrap();
-                for pos in fresh {
-                    if let Some((column, _)) = world.get(&pos) {
-                        lists.push((pos, self.collect_pois(pos.0, pos.1, column)));
-                        fires.extend(self.collect_fires(pos, column));
-                    }
-                }
-            }
-            for (pos, list) in lists {
-                self.store_pois(pos.0, pos.1, list);
-            }
-            for pos in fires {
-                self.schedule(pos, crate::fire::TICK_DELAY);
-            }
+        for pos in fires {
+            self.schedule(pos, crate::fire::TICK_DELAY);
         }
         self.sim().pending_furnaces.lock().unwrap().extend(found);
         // Чанк с диска: воронки встают в очередь на ближайший тик.
@@ -9505,7 +10364,7 @@ impl PlayPlan {
     }
 
     /// Блоки чанка, если его ещё нет. `true` — столбец только что вставлен.
-    /// Диск не затирается. Свет ставит [`Self::spread_commit`], не этот вызов.
+    /// Диск не затирается. Свет ставит [`Self::light_ring`], не этот вызов.
     fn generate_chunk(&self, x: i32, z: i32) -> bool {
         // Столбец уже в памяти: не перечитываем регион из-за `evicted`
         // (частичная выгрузка оставляет флаг на весь регион).
@@ -9524,10 +10383,6 @@ impl PlayPlan {
         };
         let state = self.dim_state();
         if state.edited.read().unwrap().contains_key(&(x, z)) {
-            return false;
-        }
-        // На пролив света столбец снят из мира, но он есть.
-        if self.wait_lent(state, (x, z)) {
             return false;
         }
         // Генератор отдаёт чанк один раз. Пока первый поток считает для него
@@ -9588,6 +10443,7 @@ impl PlayPlan {
             for pos in block_ticks {
                 self.schedule(pos, 1);
             }
+            self.notify_event(Event::ChunkPopulate, Uuid::nil(), || format!("{x} {z}"));
             if !structure_entities.is_empty() {
                 self.queue_structure_entities(structure_entities);
             }
@@ -9604,41 +10460,6 @@ impl PlayPlan {
         } else {
             false
         }
-    }
-
-    /// Пролив света одного нового чанка в соседей и обратно. Соседи, чей кадр
-    /// уже уходил клиенту, возвращаются — их надо переслать.
-    ///
-    /// Для пачки новых чанков это неверный путь: первый чанк видит у соседа
-    /// нулевой свет, а сосед потом не пересчитывает первого — на общей грани
-    /// остаётся тёмный шов. Пачку считает `light_ring` одним
-    /// `light::spread_wave`; здесь — одиночный случай (догрузка, тесты).
-    #[cfg(test)]
-    #[allow(dead_code)]
-    fn spread_commit(&self, x: i32, z: i32) -> Vec<(i32, i32)> {
-        if !self.has_terrain() {
-            return Vec::new();
-        }
-        // Сосед с диска должен быть в памяти, иначе грань останется тёмной.
-        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            self.ensure_region(x + dx, z + dz);
-        }
-        let mut columns = HashMap::new();
-        {
-            let world = self.dim_state().edited.read().unwrap();
-            let Some(col) = world.get(&(x, z)) else {
-                return Vec::new();
-            };
-            columns.insert((x, z), col.0.clone());
-            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                let n = (x + dx, z + dz);
-                if let Some((col, _)) = world.get(&n) {
-                    columns.insert(n, col.clone());
-                }
-            }
-        }
-        let touched = chunkwake_world::light::spread_chunk(&mut columns, (x, z), &self.light);
-        self.commit_light(&mut columns, &touched)
     }
 
     /// Чанк генератора активного измерения — основа для загрузки столбцов.
@@ -9784,6 +10605,7 @@ impl PlayPlan {
         let Some(state) = self.dims.get(&dim) else {
             return Vec::new();
         };
+        with_dim(dim, || self.flush_light());
         // Снимок очереди block ticks до блокировок чанков (без инверсии).
         let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
         let ticks: Vec<([i32; 3], u64)> = state
@@ -9872,6 +10694,7 @@ impl PlayPlan {
             return;
         };
         let mut save = st.save(pos, yaw, pitch);
+        save.last_death = self.last_deaths.lock().unwrap().get(&uuid).cloned();
         save.seen_credits = self.seen_credits.lock().unwrap().contains(&uuid);
         save.bukkit_values = self
             .bukkit_values
@@ -9889,6 +10712,8 @@ impl PlayPlan {
             .map_or(Dimension::Overworld, |p| p.dimension);
         save.dimension = (dim != Dimension::Overworld).then(|| dim.key().to_owned());
         save.root_vehicle = self.root_vehicles.lock().unwrap().get(&uuid).cloned();
+        save.abilities = Some(self.abilities(uuid));
+        save.attributes = self.saved_attributes(uuid);
         save.stats = self.collect_stats(uuid);
         save.advancements = self.collect_advancement_progress(uuid);
         let (recipes, highlight, settings) = self.collect_recipe_book(uuid);
@@ -9949,19 +10774,17 @@ impl PlayPlan {
         self.block_in(self.active_dim(), p)
     }
 
-    /// Чанк снят из `edited` на время пролива света: дождаться, пока
-    /// `light_ring` его вернёт. `true` — ждали, стоит перечитать.
+    /// Дождаться, пока `light_ring` запишет свет этого чанка. Только для кадров
+    /// клиенту: тик и плагины читают блоки, не дожидаясь света.
     ///
     /// Замок не реентерабельный, но тот, кто держит `light_lock`, сюда за
-    /// снятым чанком не придёт: снимает и возвращает их только сам пролив.
-    fn wait_lent(&self, state: &DimState, key: (i32, i32)) -> bool {
-        if !state.lending.load(std::sync::atomic::Ordering::Acquire)
-            || !state.lent.lock().unwrap().contains(&key)
+    /// таким чанком не придёт: кадры собираются уже после волны.
+    fn wait_light(&self, state: &DimState, key: (i32, i32)) {
+        if state.lending.load(std::sync::atomic::Ordering::Acquire)
+            && state.lent.lock().unwrap().contains(&key)
         {
-            return false;
+            drop(self.light_lock.lock().unwrap());
         }
-        drop(self.light_lock.lock().unwrap());
-        true
     }
 
     /// Чтение блока в конкретном измерении (`Level.getBlockState`).
@@ -9985,8 +10808,6 @@ impl PlayPlan {
             if let Some((column, _)) = columns.get(&(x >> 4, z >> 4)) {
                 return Some(column.block(lx, ry as usize, lz));
             }
-            // Столбец снят на пролив света: `light_lock` ждать нельзя, его
-            // держит поток, которому нужен наш read-guard.
             if state.has_terrain() {
                 return None;
             }
@@ -10003,12 +10824,6 @@ impl PlayPlan {
             ));
         }
         {
-            let columns = state.edited.read().unwrap();
-            if let Some((column, _)) = columns.get(&(x >> 4, z >> 4)) {
-                return Some(column.block(lx, ry as usize, lz));
-            }
-        }
-        if self.wait_lent(state, (x >> 4, z >> 4)) {
             let columns = state.edited.read().unwrap();
             if let Some((column, _)) = columns.get(&(x >> 4, z >> 4)) {
                 return Some(column.block(lx, ry as usize, lz));
@@ -10262,6 +11077,19 @@ impl PlayPlan {
     }
 
     fn wake_player(&self, uuid: Uuid) {
+        if self.event_listens(Event::PlayerBedLeave) {
+            let bed = self.sleepers.lock().unwrap().get(&uuid).copied();
+            if let Some([x, y, z]) = bed
+                && self.veto(Event::PlayerBedLeave, uuid, || format!("{x} {y} {z} 1"))
+            {
+                return;
+            }
+        }
+        self.wake_now(uuid);
+    }
+
+    /// Поднять без события: игрок выходит, отмена оставила бы его в кровати.
+    fn wake_now(&self, uuid: Uuid) {
         let head = self.sleepers.lock().unwrap().remove(&uuid);
         let Some(head) = head else { return };
         if !self.sleepers.lock().unwrap().values().any(|&p| p == head) {
@@ -10346,7 +11174,10 @@ impl PlayPlan {
         if sleepers.len() < required {
             return;
         }
-        self.day_time.store(0, Ordering::Relaxed);
+        // `TimeSkipEvent`: отмена оставляет ночь, но будит спящих как обычно.
+        if let Some(to) = self.time_skip("NIGHT_SKIP", 0) {
+            self.day_time.store(to, Ordering::Relaxed);
+        }
         self.broadcast_time();
         let old = self.vars.weather();
         let mut clear = commands::state::Weather {
@@ -10456,7 +11287,7 @@ impl PlayPlan {
     /// набор пересобирается только когда состав изменился: сравнение идёт по
     /// позициям игроков (чанк + радиус), а не по всему набору.
     fn refresh_simulated(&self) {
-        let r = self.login.simulation_distance;
+        let r = self.world_distances(self.active_dim())[1];
         // Ключ состава: чанки игроков и `/forceload`. Дешёвая проверка «ничего не изменилось».
         let dim = self.active_dim();
         let mut key: Vec<(i32, i32)> = {
@@ -10629,130 +11460,22 @@ impl PlayPlan {
 
     /// Светит кольцо и пересылает тех, чей кадр уже уходил клиенту.
     ///
-    /// Столбцы на время света **переносятся** из `edited`, а не копируются:
-    /// пачка из 96 чанков — это 96 × ~400 КиБ `states` плюс слои света, и
-    /// раньше каждую пачку дважды прогоняли через `memcpy`. Перенос делает
-    /// то же самое без копий; на время работы столбцов в `edited` нет, а
-    /// `light_lock` не даёт другому проливу увидеть их отсутствие.
+    /// Волна считает по снимку: копия столбца — это счётчики ссылок на секции
+    /// и слои света, данные копируются только там, где свет изменился. Сами
+    /// столбцы остаются в мире. Раньше их вынимали на всё время расчёта, и тик,
+    /// которому понадобился такой чанк, стоял сотни миллисекунд.
     fn light_ring(&self, ring: &[(i32, i32)]) {
         let resent = {
             let _light = self.light_lock.lock().unwrap();
-            let mut columns = HashMap::new();
-            {
-                let mut world = self.dim_state().edited.write().unwrap();
-                for &pos in ring {
-                    if let Some(entry) = world.remove(&pos) {
-                        columns.insert(pos, entry.0);
-                    }
-                }
-                // Загруженные соседи тоже участвуют: свет должен прийти из них.
-                for &(x, z) in ring {
-                    for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                        let n = (x + dx, z + dz);
-                        if columns.contains_key(&n) {
-                            continue;
-                        }
-                        if let Some(entry) = world.remove(&n) {
-                            columns.insert(n, entry.0);
-                        }
-                    }
-                }
-                // Отметка под тем же замком записи: читатель не застанет
-                // столбец ни в `edited`, ни вне `lent`.
-                let state = self.dim_state();
-                state.lent.lock().unwrap().extend(columns.keys().copied());
-                state
-                    .lending
-                    .store(true, std::sync::atomic::Ordering::Release);
-            }
+            let state = self.dim_state();
+            let (mut columns, revs) = state.lend_light(ring);
             let origins: HashSet<(i32, i32)> = ring.iter().copied().collect();
             let touched = chunkwake_world::light::spread_wave(&mut columns, &origins, &self.light);
-            let resent = self.commit_light(&mut columns, &touched);
-            // Все столбцы вернулись (`commit_light`): ждущие проснутся на `light_lock`.
-            let state = self.dim_state();
-            state.lent.lock().unwrap().clear();
-            state
-                .lending
-                .store(false, std::sync::atomic::Ordering::Release);
-            resent
+            state.commit_light(&mut columns, &revs, &touched)
         };
         for (nx, nz) in resent {
             self.hub.send_ready(self.chunk_frame(nx, nz));
         }
-    }
-
-    /// Записывает посчитанный свет в мир, поднимая ревизии затронутых
-    /// столбцов и сбрасывая их кадры. Возвращает соседей, чей кадр уже уходил
-    /// клиенту и должен быть переслан.
-    ///
-    /// Столбцы возвращаются из области света целиком (`columns` — их новые
-    /// владельцы), поэтому копий слоёв света больше нет.
-    fn commit_light(
-        &self,
-        columns: &mut HashMap<(i32, i32), ChunkColumn>,
-        touched: &[(i32, i32)],
-    ) -> Vec<(i32, i32)> {
-        let mut world = self.dim_state().edited.write().unwrap();
-        let mut frames = self.dim_state().chunk_frames.lock().unwrap();
-        let mut dirty = self.dim_state().dirty.lock().unwrap();
-        let mut resent = Vec::new();
-        for &pos in touched {
-            let Some(updated) = columns.remove(&pos) else {
-                continue;
-            };
-            // Пока шёл пересчёт, колонку могли создать или изменить
-            // (`setBlock` из плагина, физика): блоки новее снимка. Переносим
-            // только свет, правки не затираем.
-            if let Some(entry) = world.get_mut(&pos) {
-                entry.0.sky_light.clone_from(&updated.sky_light);
-                entry.0.block_light.clone_from(&updated.block_light);
-                entry.1 += 1;
-                frames.remove(&pos);
-                dirty.insert(pos);
-                resent.push(pos);
-                continue;
-            }
-            // Смена ревизии колонны: свет - не правка, но клиенту переслать.
-            let revision = world.get(&pos).map_or(0, |e| e.1);
-            let had = frames.remove(&pos).is_some();
-            let revision = if revision != 0 || had {
-                dirty.insert(pos);
-                if had {
-                    resent.push(pos);
-                }
-                revision + 1
-            } else {
-                0
-            };
-            world.insert(pos, (updated, revision));
-        }
-        // Незатронутые колонки возвращаем без изменений блоков.
-        for (pos, column) in columns.drain() {
-            if let Some(entry) = world.get_mut(&pos) {
-                entry.0.sky_light.clone_from(&column.sky_light);
-                entry.0.block_light.clone_from(&column.block_light);
-                continue;
-            }
-            world.insert(pos, (column, 0));
-        }
-        resent
-    }
-
-    /// Чанк целиком: генерация, свет, кадр. Пара — соседи для пересылки.
-    ///
-    /// Одиночный путь: вызывается, когда чанк нужен вне волны (догрузка после
-    /// правки, тесты). Пачку чанков ведёт поток (`play/stream.rs`) —
-    /// там свет считается одним `light::spread_wave` на всю пачку.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    fn build_chunk(&self, x: i32, z: i32) -> (Frame, Vec<(i32, i32)>) {
-        let resent = if self.generate_chunk(x, z) {
-            let _light = self.light_lock.lock().unwrap();
-            self.spread_commit(x, z)
-        } else {
-            Vec::new()
-        };
-        (self.chunk_frame(x, z), resent)
     }
 
     /// Игрок перешёл в другой чанк: выгружаем ушедшие из радиуса, шлём новые.
@@ -10778,12 +11501,19 @@ impl PlayPlan {
                 .get()
                 .and_then(|s| s.load_player(player.uuid))
         });
+        if let Some(at) = loaded.as_ref().and_then(|s| s.last_death.clone()) {
+            self.last_deaths.lock().unwrap().insert(player.uuid, at);
+        }
         if loaded.as_ref().is_some_and(|s| s.seen_credits) {
             self.seen_credits.lock().unwrap().insert(player.uuid);
         }
         if let Some(c) = loaded.as_ref().and_then(|s| s.bukkit_values.clone()) {
             self.bukkit_values.lock().unwrap().insert(player.uuid, c);
         }
+        self.load_attributes(
+            player.uuid,
+            loaded.as_ref().map_or(&[][..], |s| s.attributes.as_slice()),
+        );
         match loaded.as_ref().and_then(|s| s.root_vehicle.clone()) {
             Some(c) => self.root_vehicles.lock().unwrap().insert(player.uuid, c),
             None => self.root_vehicles.lock().unwrap().remove(&player.uuid),
@@ -10833,7 +11563,8 @@ impl PlayPlan {
         }
         let dead_save = loaded.as_ref().is_some_and(|s| s.health <= 0.0);
         // Измерение сохранения, если оно есть на сервере; погибший — на спавне.
-        let start_dim = loaded
+        let newcomer = loaded.is_none();
+        let mut start_dim = loaded
             .as_ref()
             .filter(|s| s.health > 0.0)
             .and_then(|s| s.dimension.as_deref())
@@ -10841,7 +11572,7 @@ impl PlayPlan {
             .filter(|d| self.dims.contains_key(d))
             .unwrap_or(Dimension::Overworld);
         let save = loaded.filter(|s| s.health > 0.0 && s.pos.iter().all(|c| c.is_finite()));
-        let (pos, yaw, pitch) = save.as_ref().map_or(
+        let (mut pos, mut yaw, mut pitch) = save.as_ref().map_or(
             (
                 if dead_save {
                     self.respawn_position(player.uuid)
@@ -10853,15 +11584,28 @@ impl PlayPlan {
             ),
             |s| (s.pos, s.yaw, s.pitch),
         );
+        if let Some((dim, at)) =
+            self.initial_spawn_event(player.uuid, start_dim, pos, yaw, pitch, newcomer)
+        {
+            start_dim = dim;
+            pos = [at[0], at[1], at[2]];
+            (yaw, pitch) = (at[3] as f32, at[4] as f32);
+        }
         let mut state = save.as_ref().map(PlayerState::restore).unwrap_or_default();
         if state.ender.len() < survival::ENDER_SLOTS {
             state.ender.resize(survival::ENDER_SLOTS, None);
         }
+        self.open_ender(player.uuid, &state.ender);
         let game_mode = *state.game_mode.get_or_insert(self.login.spawn.game_mode);
         // Конструктор `ServerGamePacketListenerImpl` вызывает
         // `restartClientLoadTimerAfterRespawn`: на входе клиент тоже не
         // загружен, пока не придёт `player_loaded` или не истекут 60 тиков.
         self.set_client_loading(player.uuid, Some(CLIENT_LOADED_TIMEOUT));
+        self.load_abilities(
+            player.uuid,
+            save.as_ref().and_then(|s| s.abilities),
+            game_mode,
+        );
         let me = Online {
             entry: PlayerEntry {
                 uuid: player.uuid,
@@ -10870,6 +11614,8 @@ impl PlayPlan {
                 game_mode: game_mode as i32,
                 latency_ms: 0,
                 show_hat: player.client.shows_hat(),
+                display_name: None,
+                list_order: 0,
             },
             entity_id: self.next_entity_id.fetch_add(1, Ordering::Relaxed),
             pos,
@@ -10881,6 +11627,9 @@ impl PlayPlan {
             dirty: false,
             rotated: false,
             on_ground: true,
+            plugin_flags: 0,
+            shown: 0,
+            pose: 0,
             gliding: false,
             burning: false,
             sleeping: None,
@@ -10888,6 +11637,8 @@ impl PlayPlan {
             model: [player.client.main_hand, player.client.skin_parts],
             view_distance: player.client.view_distance,
             text_filtering: player.client.text_filtering,
+            locale: player.locale.clone(),
+            brand: player.brand.clone(),
             collects: true,
             dimension: start_dim,
         };
@@ -10913,8 +11664,10 @@ impl PlayPlan {
             play::player_info_add(ids.player_info_update, std::slice::from_ref(&me.entry)),
         );
         // Спавн каждый получатель строит сам, если новичок в его зоне видимости.
-        self.hub
-            .send_entity(Some(uuid), Vec::new(), Some(EntityEvent::At(me.at())));
+        if self.hooks().is_none() {
+            self.hub
+                .send_entity(Some(uuid), Vec::new(), Some(EntityEvent::At(me.at())));
+        }
         self.publish_live(uuid, &state, game_mode);
         // Канал команд — до `PlayerJoinEvent`: плагин может сразу слать
         // игроку сообщения канала (`minecraft:register`), они ждут в очереди.
@@ -10954,9 +11707,13 @@ impl PlayPlan {
         // Хвост буфера (например, причина кика) — до закрытия.
         let _ = conn.flush().await;
         self.release_viewer(uuid);
+        self.forget_prepared(uuid);
         self.wake_player(uuid);
+        self.wake_now(uuid);
         self.controls.lock().unwrap().remove(&uuid);
+        self.idle.lock().unwrap().remove(&uuid);
         self.live.lock().unwrap().remove(&uuid);
+        self.live_pending.lock().unwrap().remove(&uuid);
         // Соединение закрыто: таймеры и `lastHurt` больше не нужны. Без этого
         // умерший и вышедший игрок навсегда оставался в `client_loading`
         // (`i64::MAX` никогда не истекает).
@@ -10967,6 +11724,7 @@ impl PlayPlan {
         // `portalCooldown` живёт в сущности игрока и не сохраняется).
         self.portal_cooldown.lock().unwrap().remove(&uuid);
         self.item_use_cooldown.lock().unwrap().remove(&uuid);
+        self.using.lock().unwrap().remove(&uuid);
         // `PlayerList.remove`: лодка или вагонетка, где игрок единственный пассажир, уходит
         // с ним в `RootVehicle` и вернётся при входе.
         let quit_dim = self
@@ -10988,6 +11746,7 @@ impl PlayPlan {
         // Немедленно запрашиваем автосохранение, оставляя снимок до подтверждения записи.
         self.snapshot(uuid, &state);
         self.root_vehicles.lock().unwrap().remove(&uuid);
+        self.forget_prefs(uuid);
         if let Some(source) = self.players_source.get() {
             source.schedule_save();
         }
@@ -11027,6 +11786,7 @@ impl PlayPlan {
             play::remove_entities(ids.remove_entities, &[me.entity_id]),
             Some(EntityEvent::Gone(me.entity_id)),
         );
+        self.hub.visibility.forget(uuid, me.entity_id);
         self.hub.send(
             None,
             play::player_info_remove(ids.player_info_remove, &[uuid]),
@@ -11069,8 +11829,12 @@ impl PlayPlan {
             e.burning,
             e.sleeping,
             e.model,
+            e.plugin_flags | e.shown,
+            e.pose,
         );
-        let intercept = self.hooks().is_some_and(|h| h.packet_events());
+        // Кадр со стрелами в теле свой у каждого момента: мимо запаса.
+        let intercept =
+            self.hooks().is_some_and(|h| h.packet_events()) || self.bodies.stuck_in(e.entity_id);
         if !intercept && let Some(hit) = self.spawn_frames.lock().unwrap().get(&key) {
             return hit.as_ref().clone();
         }
@@ -11084,11 +11848,19 @@ impl PlayPlan {
             e.pitch,
             0,
         )];
-        if e.gliding || e.burning {
+        let flags = player_flags(false, false, e.gliding, e.burning) | e.plugin_flags | e.shown;
+        if flags != 0 {
             packets.push(chunkwake_protocol::inventory::set_entity_flags(
                 self.ids.set_entity_data,
                 e.entity_id,
-                player_flags(false, false, e.gliding, e.burning),
+                flags,
+            ));
+        }
+        if e.pose != 0 && e.sleeping.is_none() {
+            packets.push(chunkwake_protocol::inventory::set_entity_pose(
+                self.ids.set_entity_data,
+                e.entity_id,
+                e.pose,
             ));
         }
         if let Some(head) = e.sleeping {
@@ -11109,6 +11881,7 @@ impl PlayPlan {
                 skin,
             ));
         }
+        packets.extend(self.body_spawn(e.entity_id));
         let mut out = Vec::new();
         for packet in &packets {
             if intercept {
@@ -11167,7 +11940,7 @@ impl PlayPlan {
                 play::add_entity_moving(
                     self.ids.add_entity,
                     entity_id,
-                    Uuid::from_u128(entity_id as u128),
+                    entity_uuid(entity_id),
                     self.survival.item_entity_type,
                     from,
                     vel,
@@ -11372,10 +12145,11 @@ impl PlayPlan {
                 grid.entry(cell(o.pos)).or_default().push(id);
             }
         }
+        let mut merges: Vec<(i32, i32)> = Vec::new();
         for a in ids {
             let Some(&oa) = orbs.get(&a) else { continue };
             let c = cell(oa.pos);
-            let others: Vec<i32> = (-1..=1)
+            let others = (-1..=1)
                 .flat_map(|dx| (-1..=1).flat_map(move |dy| (-1..=1).map(move |dz| [dx, dy, dz])))
                 .filter_map(|o| grid.get(&[c[0] + o[0], c[1] + o[1], c[2] + o[2]]))
                 .flatten()
@@ -11385,15 +12159,28 @@ impl PlayPlan {
                         && orbs.get(&b).is_some_and(|ob| {
                             ob.value == oa.value && crate::orbs::touching(oa.pos, ob.pos, 0.5)
                         })
+                });
+            merges.extend(others.map(|b| (a, b)));
+        }
+        if !merges.is_empty() && self.wants(Event::OrbMerge) {
+            // Плагин зовётся без замка сфер.
+            drop(orbs);
+            merges.retain(|&(a, b)| {
+                !self.entity_cancelled(Event::OrbMerge, || {
+                    format!("{} {}", self.event_entity(a), self.event_entity(b))
                 })
-                .collect();
-            for b in others {
-                if let Some(ob) = orbs.remove(&b) {
-                    let o = orbs.get_mut(&a).unwrap();
-                    o.count += ob.count;
-                    o.age = o.age.min(ob.age);
-                    gone.push(b);
-                }
+            });
+            orbs = self.sim().orbs.lock().unwrap();
+        }
+        for (a, b) in merges {
+            if !orbs.contains_key(&a) {
+                continue;
+            }
+            if let Some(ob) = orbs.remove(&b) {
+                let o = orbs.get_mut(&a).unwrap();
+                o.count += ob.count;
+                o.age = o.age.min(ob.age);
+                gone.push(b);
             }
         }
         drop(orbs);
@@ -11592,7 +12379,7 @@ impl PlayPlan {
             play::add_entity_moving(
                 self.ids.add_entity,
                 id,
-                Uuid::from_u128(id as u128),
+                entity_uuid(id),
                 self.survival.item_entity_type,
                 d.pos,
                 d.vel,
@@ -11673,11 +12460,11 @@ impl PlayPlan {
     }
 
     /// Предметы, которые этот игрок может подобрать: в радиусе и не на паузе.
-    fn pickup_candidates(&self, feet: [f64; 3]) -> Vec<(i32, Stack)> {
+    fn pickup_candidates(&self, uuid: Uuid, feet: [f64; 3]) -> Vec<(i32, Stack)> {
         // Радиус подбора — 1 блок, то есть не больше двух чанков по стороне.
         self.drops_near(feet, 1)
             .into_iter()
-            .filter(|(_, d)| d.pickup_delay == 0 && items::in_reach(feet, d.pos))
+            .filter(|(_, d)| d.free_for(uuid.as_u128()) && items::in_reach(feet, d.pos))
             .map(|(id, d)| (id, d.stack))
             .collect()
     }
@@ -11770,7 +12557,7 @@ impl PlayPlan {
             .drops_near(feet, 1)
             .into_iter()
             .filter(|(_, d)| {
-                d.pickup_delay == 0 && items::in_reach(feet, d.pos) && !vetoed.contains(&0)
+                d.free_for(uuid.as_u128()) && items::in_reach(feet, d.pos) && !vetoed.contains(&0)
             })
             .map(|(id, _)| id)
             .collect();
@@ -11782,7 +12569,8 @@ impl PlayPlan {
             let Some(d) = dropped.get_mut(&id) else {
                 continue;
             };
-            if d.pickup_delay > 0 || !items::in_reach(feet, d.pos) || vetoed.contains(&id) {
+            if !d.free_for(uuid.as_u128()) || !items::in_reach(feet, d.pos) || vetoed.contains(&id)
+            {
                 continue;
             }
             let max = self
@@ -11867,6 +12655,11 @@ impl PlayPlan {
         gone.clear();
         merging.clear();
         let mut bundle_spill: Vec<([f64; 3], Vec<Stack>)> = Vec::new();
+        // Со слушателями исчезновение и слияние ждут ответа вне замка.
+        let ask_despawn = self.wants(Event::ItemDespawn);
+        let ask_merge = self.wants(Event::ItemMerge);
+        let mut expired = Vec::new();
+        let mut pairs: Vec<(i32, i32)> = Vec::new();
         // Пересборка индекса - O(предметов). Делаем её только когда состав
         // чанков реально изменился, а не каждый тик на покоящихся предметах.
         let mut index_stale = self.sim().drops_dirty.swap(false, Ordering::Relaxed);
@@ -11885,7 +12678,9 @@ impl PlayPlan {
                     // Раз в 4 тика: не убрали ли опору.
                     let below = [d.pos[0], d.pos[1] - 0.01, d.pos[2]].map(|c| c.floor() as i32);
                     if !d.age.is_multiple_of(4) || solid(w, below) {
-                        if d.expired() {
+                        if d.expired() && ask_despawn {
+                            expired.push(id);
+                        } else if d.expired() {
                             let items = bundles::contents(&d.stack);
                             if !items.is_empty() {
                                 bundle_spill.push((d.pos, items));
@@ -11912,7 +12707,10 @@ impl PlayPlan {
                 if hit || d.age.is_multiple_of(items::SYNC_TICKS) {
                     syncs.push((id, d.pos, d.vel, d.on_ground));
                 }
-                if d.pos[1] < min_y as f64 - items::VOID_DEPTH || d.expired() {
+                let void = d.pos[1] < min_y as f64 - items::VOID_DEPTH;
+                if ask_despawn && !void && d.expired() {
+                    expired.push(id);
+                } else if void || d.expired() {
                     let items = bundles::contents(&d.stack);
                     if !items.is_empty() {
                         bundle_spill.push((d.pos, items));
@@ -11962,6 +12760,15 @@ impl PlayPlan {
             } else {
                 (b, a)
             };
+            if ask_merge {
+                if !pairs
+                    .iter()
+                    .any(|&(k, a)| a == keep || a == absorbed || k == absorbed)
+                {
+                    pairs.push((keep, absorbed));
+                }
+                continue;
+            }
             let add = dropped[&absorbed];
             let d = dropped.get_mut(&keep).unwrap();
             d.stack.count += add.stack.count;
@@ -11973,6 +12780,11 @@ impl PlayPlan {
             gone.push(absorbed);
         }
         drop(dropped);
+        if !expired.is_empty() || !pairs.is_empty() {
+            self.despawn_items(&expired, &mut gone);
+            self.merge_items(&pairs, &mut updated, &mut gone);
+            index_stale = true;
+        }
         if !bundle_spill.is_empty() {
             index_stale = true;
             for (pos, items) in bundle_spill {
@@ -12043,59 +12855,32 @@ impl PlayPlan {
         let Some(h) = self.hooks() else {
             return vetoed;
         };
-        for (owner, name, pos, target, undo) in hits {
-            let target = match target {
-                ProjectileTarget::Block(b) => format!("B {} {} {}", b[0], b[1], b[2]),
-                ProjectileTarget::Player(u) => format!("P {u}"),
-                ProjectileTarget::Mob(id) => {
-                    let species = self
-                        .sim()
-                        .mobs
-                        .lock()
-                        .unwrap()
-                        .get(&id)
-                        .map(|e| e.mob.species.short());
-                    match species {
-                        Some(s) => format!("M {id} {s}"),
-                        None => "-".to_owned(),
-                    }
-                }
-                ProjectileTarget::Nothing => "-".to_owned(),
-            };
-            let ty = name.trim_start_matches("minecraft:").to_ascii_uppercase();
-            let arg = format!("{ty} {} {} {}\n{target}", pos[0], pos[1], pos[2]);
-            // Стрелок-моб (скелет, ифрит): мировое событие с `мир id вид` в
-            // первой строке — Java ищет игрока только по UUID.
-            let (who, arg) = if self.player_at(owner).is_some() {
-                (owner, arg)
-            } else {
-                let shooter = self
-                    .sim()
-                    .mobs
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .find(|(_, e)| e.mob.uuid == owner.as_u128())
-                    .map(|(&id, e)| (id, e.mob.species.short()));
-                let Some((id, species)) = shooter else {
-                    continue;
+        for (owner, name, pos, target, undo, id) in hits {
+            // Снаряд, стрелок, место; что задето — второй строкой.
+            let arg = || {
+                let target = match target {
+                    ProjectileTarget::Block(b) => format!("B {} {} {}", b[0], b[1], b[2]),
+                    ProjectileTarget::Player(u) => format!("P:{u}"),
+                    ProjectileTarget::Mob(id) => self.event_entity(id),
+                    ProjectileTarget::Nothing => "-".to_owned(),
                 };
-                let dim = self.active_dim().key();
-                (Uuid::nil(), format!("{dim} {id} {species}\n{arg}"))
+                format!(
+                    "{}|{} {} {} {}\n{target}",
+                    self.object_token(id, name),
+                    self.token_of(owner.as_u128()),
+                    pos[0],
+                    pos[1],
+                    pos[2]
+                )
             };
             match undo {
                 Some(undo) => {
-                    let reply = if who.is_nil() {
-                        self.sync_event(Event::ProjectileHit, || arg)
-                    } else {
-                        self.sync_player_event(Event::ProjectileHit, who, || arg)
-                    };
-                    if reply.as_deref().map(str::trim) == Some("c") {
+                    if self.entity_cancelled(Event::ProjectileHit, arg) {
                         vetoed.push(undo);
                     }
                 }
                 None => {
-                    let _ = h.event(Event::ProjectileHit, who, arg);
+                    let _ = h.event(Event::ProjectileHit, Uuid::nil(), arg());
                 }
             }
         }
@@ -12279,6 +13064,8 @@ impl PlayPlan {
             .is_some_and(|h| h.listens(Event::ProjectileHit));
         let mut projectile_hits: Vec<ProjectileHit> = Vec::new();
         let mut special_blocks: Vec<(ar::ThrownKind, [f64; 3], Option<Uuid>, i32)> = Vec::new();
+        // Взрывы с мощностью плагина (`Explosive.setYield`).
+        let mut yields: HashMap<i32, (f32, bool)> = HashMap::new();
         let mut landed = Vec::new();
         // Попадания в мишень: `set_block` нельзя звать под `with_world`
         // (там уже держится чтение `edited`, а запись ждёт его же).
@@ -12299,7 +13086,7 @@ impl PlayPlan {
         let mut mob_arrow_effects: Vec<(i32, (i32, i32, i32), i32)> = Vec::new();
         let mut hurt_mobs = Vec::new();
         // `EvokerFangs`: попадания клыков по игрокам и мобам в момент атаки.
-        let mut fang_players: Vec<(Uuid, [f64; 3])> = Vec::new();
+        let mut fang_players: Vec<(Uuid, [f64; 3], i32, Option<Uuid>)> = Vec::new();
         let mut fang_mobs: Vec<(i32, [f64; 3], Option<Uuid>)> = Vec::new();
         // Вернувшиеся трезубцы: позиция для клиента и предмет для дропа.
         let mut trident_syncs: Vec<(i32, [f64; 3], [f64; 3])> = Vec::new();
@@ -12312,6 +13099,9 @@ impl PlayPlan {
             self.with_world(|w| {
                 for (&id, a) in arrows.iter_mut() {
                     // Стрела в нетикающем чанке висит в воздухе, как и в ванили.
+                    if a.held {
+                        continue;
+                    }
                     if !simulated.is_empty() && !simulated.contains(&chunk_of(a.pos)) {
                         continue;
                     }
@@ -12331,7 +13121,7 @@ impl PlayPlan {
                                     && feet[1] >= pos[1] - 0.5
                                     && feet[1] <= pos[1] + 1.2
                                 {
-                                    fang_players.push((*uuid, pos));
+                                    fang_players.push((*uuid, pos, id, a.owner));
                                 }
                             }
                             for (uuid, feet, size, mob_id) in &mob_targets {
@@ -12451,7 +13241,14 @@ impl PlayPlan {
                                     .then_some((id, before))
                                     .filter(|_| !undo_taken);
                                 undo_taken |= undo.is_some();
-                                projectile_hits.push((owner, a.entity_name(), a.pos, target, undo));
+                                projectile_hits.push((
+                                    owner,
+                                    a.entity_name(),
+                                    a.pos,
+                                    target,
+                                    undo,
+                                    id,
+                                ));
                             }
                         }
                         match hit {
@@ -12550,6 +13347,9 @@ impl PlayPlan {
                                 ) {
                                     let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
                                     special_blocks.push((kind, a.pos, a.owner, id));
+                                    if let Some(blast) = a.blast {
+                                        yields.insert(id, blast);
+                                    }
                                     gone.push(id);
                                     continue;
                                 }
@@ -12584,6 +13384,9 @@ impl PlayPlan {
                                     ) {
                                         let kind =
                                             a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
+                                        if let Some(blast) = a.blast {
+                                            yields.insert(id, blast);
+                                        }
                                         special_hits.push((
                                             kind,
                                             a.owner,
@@ -12607,7 +13410,15 @@ impl PlayPlan {
                                     }
                                     gone.push(id);
                                 } else {
-                                    hurt.push((alive_ids[k], d, punch, vel, a.owner, a.pos, id));
+                                    hurt.push((
+                                        alive_ids[k],
+                                        d,
+                                        punch,
+                                        vel,
+                                        a.owner,
+                                        a.pos,
+                                        (id, a.entity_name()),
+                                    ));
                                     if a.on_fire() {
                                         burning_hits.push(id);
                                     }
@@ -12632,6 +13443,9 @@ impl PlayPlan {
                                     )
                                 {
                                     let kind = a.thrown_kind.unwrap_or(ar::ThrownKind::WindCharge);
+                                    if let Some(blast) = a.blast {
+                                        yields.insert(id, blast);
+                                    }
                                     special_hits.push((
                                         kind,
                                         a.owner,
@@ -12750,7 +13564,7 @@ impl PlayPlan {
                 gone.retain(|g| !ids.contains(g));
                 stuck.retain(|s| !ids.contains(&s.0));
                 bounced.retain(|b| !ids.contains(&b.0));
-                hurt.retain(|h| !ids.contains(&h.6));
+                hurt.retain(|h| !ids.contains(&h.6.0));
                 hurt_mobs.retain(|h| !ids.contains(&h.7));
                 arrow_effects.retain(|e| !ids.contains(&e.2));
                 mob_arrow_effects.retain(|e| !ids.contains(&e.2));
@@ -12770,15 +13584,32 @@ impl PlayPlan {
                         a.pos[2] + a.vel[2],
                     ];
                     a.vel = a.vel.map(|v| v * ar::DRAG);
-                    a.vel[1] -= if a.thrown {
-                        ar::THROWN_GRAVITY
-                    } else {
-                        ar::GRAVITY
-                    };
+                    if !a.no_gravity {
+                        a.vel[1] -= if a.thrown {
+                            ar::THROWN_GRAVITY
+                        } else {
+                            ar::GRAVITY
+                        };
+                    }
                     a.age += 1;
                     arrows.insert(id, a);
                 }
             }
+        }
+        // `FireworkExplodeEvent`: отменённая ракета гаснет без урона соседям.
+        if self.wants(Event::FireworkExplode) {
+            let vetoed: Vec<(i32, [f64; 3])> = broken
+                .iter()
+                .filter(|b| b.1 && !quiet.contains(&b.0))
+                .filter(|b| {
+                    self.entity_cancelled(Event::FireworkExplode, || {
+                        self.object_token(b.0, "minecraft:firework_rocket")
+                    })
+                })
+                .map(|b| (b.0, b.2))
+                .collect();
+            broken.retain(|b| !vetoed.iter().any(|v| v.0 == b.0));
+            blasts.retain(|b| !vetoed.iter().any(|v| v.1 == b.2));
         }
         for (_, cell, owner) in fragile {
             if self.projectile_owner_may_break(owner) {
@@ -12809,7 +13640,7 @@ impl PlayPlan {
                 chunkwake_protocol::inventory::set_entity_flags(
                     self.ids.set_entity_data,
                     id,
-                    flags,
+                    flags | self.shared_of(id).bits(),
                 ),
             );
         }
@@ -12819,7 +13650,14 @@ impl PlayPlan {
         for (owner, damage) in blasted {
             self.push_control(
                 owner,
-                Control::Hurt(damage, Cause::Fireworks(None), None, 0.0, 0),
+                Control::Hurt(
+                    damage,
+                    Cause::Fireworks(None),
+                    None,
+                    0.0,
+                    0,
+                    crate::survival::Blame::NONE,
+                ),
             );
         }
         for (target, damage, pos, owner) in blasts {
@@ -12837,7 +13675,8 @@ impl PlayPlan {
                     });
                     let cause =
                         Cause::Fireworks(attacker.as_deref().map(crate::survival::intern_name));
-                    self.push_control(uuid, Control::Hurt(damage, cause, Some(pos), 0.0, 0));
+                    let blame = survival::Blame::owner(owner.map(|o| o.as_u128()));
+                    self.push_control(uuid, Control::Hurt(damage, cause, Some(pos), 0.0, 0, blame));
                 }
                 BlastTarget::Mob(id) => self.firework_hurt_mob(id, damage, pos, owner),
             }
@@ -12864,7 +13703,7 @@ impl PlayPlan {
                 chunkwake_protocol::inventory::entity_event(self.ids.entity_event, id, event),
             );
         }
-        for (kind, owner, pos, extra, direct_hit, _) in impacts {
+        for (kind, owner, pos, extra, direct_hit, id) in impacts {
             match kind {
                 ar::ThrownKind::Snowball => {}
                 ar::ThrownKind::Egg => {
@@ -12874,14 +13713,9 @@ impl PlayPlan {
                         } else {
                             1
                         };
+                        let (count, species) = self.egg_event(id, owner, count);
                         for _ in 0..count {
-                            self.spawn_mob(
-                                crate::mobs::Species::Chicken,
-                                pos,
-                                0.0,
-                                true,
-                                Some("EGG"),
-                            );
+                            self.spawn_mob(species, pos, 0.0, true, Some("EGG"));
                         }
                     }
                 }
@@ -12902,14 +13736,21 @@ impl PlayPlan {
                             if self.vars.flag("fall_damage") {
                                 self.push_control(
                                     uuid,
-                                    Control::Hurt(5.0, Cause::Fall, None, 0.0, 0),
+                                    Control::Hurt(
+                                        5.0,
+                                        Cause::Fall,
+                                        None,
+                                        0.0,
+                                        0,
+                                        crate::survival::Blame::NONE,
+                                    ),
                                 );
                             }
                         }
                     }
                 }
-                ar::ThrownKind::Potion => self.splash_potion(extra, pos, direct_hit),
-                ar::ThrownKind::Lingering => self.spawn_lingering(extra, pos),
+                ar::ThrownKind::Potion => self.splash_potion(extra, pos, direct_hit, owner),
+                ar::ThrownKind::Lingering => self.spawn_lingering(extra, pos, owner),
                 ar::ThrownKind::Experience => {
                     // `ThrownExperienceBottle.onHit`: звук разбития и
                     // `ExperienceOrb.award(3 + nextInt(5) + nextInt(5))`.
@@ -12923,13 +13764,8 @@ impl PlayPlan {
                     );
                     let bonus =
                         (rand::random::<u8>() % 5) as i32 + (rand::random::<u8>() % 5) as i32;
-                    self.spawn_orbs_with(
-                        pos,
-                        3 + bonus,
-                        crate::orbs::REASON_EXP_BOTTLE,
-                        owner,
-                        None,
-                    );
+                    let xp = self.exp_bottle_event(id, 3 + bonus);
+                    self.spawn_orbs_with(pos, xp, crate::orbs::REASON_EXP_BOTTLE, owner, None);
                 }
                 // Разобраны отдельно: урон/поджог/порыв, а не «снаряд разбился».
                 ar::ThrownKind::SmallFireball
@@ -12940,7 +13776,7 @@ impl PlayPlan {
                 | ar::ThrownKind::Fangs => {}
             }
         }
-        for (kind, pos, owner, _) in special_blocks {
+        for (kind, pos, owner, id) in special_blocks {
             match kind {
                 ar::ThrownKind::SmallFireball => {
                     // `SmallFireball.onHitBlock`: огонь в соседней пустой клетке.
@@ -12949,16 +13785,19 @@ impl PlayPlan {
                         self.ignite_at(at, 0);
                     }
                 }
-                ar::ThrownKind::LargeFireball => self.explode_fireball(pos),
+                ar::ThrownKind::LargeFireball => {
+                    self.explode_fireball(pos, yields.get(&id).copied());
+                }
                 ar::ThrownKind::WindCharge => self.wind_burst(pos, owner),
                 _ => {}
             }
         }
-        for (kind, owner, pos, direct, _) in special_hits {
-            self.special_projectile_hit(kind, owner, pos, direct);
+        for (kind, owner, pos, direct, id) in special_hits {
+            let blast = yields.get(&id).copied();
+            self.special_projectile_hit(id, kind, owner, pos, direct, blast);
         }
         for hit in target_hits {
-            self.target_hit(hit.pos, hit.vel, hit.owner, &hit.direct);
+            self.target_hit(hit.arrow, hit.pos, hit.vel, hit.owner, &hit.direct);
         }
         for id in frame_hits {
             self.projectile_item_frame(id);
@@ -13020,8 +13859,24 @@ impl PlayPlan {
                     ),
                 ]
             }));
-        for (uuid, pos) in fang_players {
-            self.push_control(uuid, Control::Hurt(6.0, Cause::Magic, Some(pos), 0.0, 0));
+        for (uuid, pos, id, owner) in fang_players {
+            let blame = survival::Blame::owner(owner.map(|o| o.as_u128()))
+                .via(id, "minecraft:evoker_fangs");
+            self.push_control(
+                uuid,
+                Control::Hurt(
+                    6.0,
+                    if owner.is_some() {
+                        Cause::Typed("minecraft:indirect_magic")
+                    } else {
+                        Cause::Magic
+                    },
+                    Some(pos),
+                    0.0,
+                    0,
+                    blame,
+                ),
+            );
         }
         if !fang_mobs.is_empty() {
             let mut hits = Vec::new();
@@ -13032,7 +13887,8 @@ impl PlayPlan {
                         && let Some(died) = crate::mobs::hurt(
                             &mut e.mob,
                             6.0,
-                            crate::mobs::Source::at(at, owner.map(|u| u.as_u128())),
+                            crate::mobs::Source::at(at, owner.map(|u| u.as_u128()))
+                                .kind("minecraft:indirect_magic"),
                             0.0,
                         )
                     {
@@ -13052,7 +13908,7 @@ impl PlayPlan {
                 self.refresh_mob(mob_id);
             }
         }
-        for ((uuid, entity), d, punch, vel, owner, pos, arrow_id) in hurt {
+        for ((uuid, entity), d, punch, vel, owner, pos, (arrow_id, arrow_name)) in hurt {
             // Стрела моба: урон `arrow` со стрелком-не-игроком растёт со сложностью.
             let shooter = owner.and_then(|o| {
                 let mobs = self.sim().mobs.lock().unwrap();
@@ -13067,10 +13923,25 @@ impl PlayPlan {
                 ),
                 None => (d, Cause::Arrow),
             };
+            let cause = if arrow_name == "minecraft:trident" {
+                Cause::Typed("minecraft:trident")
+            } else {
+                cause
+            };
             if d <= 0.0 {
                 continue;
             }
-            self.push_control(uuid, Control::Hurt(d, cause, Some(pos), 0.0, 0));
+            self.push_control(
+                uuid,
+                Control::Hurt(
+                    d,
+                    cause,
+                    Some(pos),
+                    0.0,
+                    0,
+                    survival::Blame::owner(owner.map(|o| o.as_u128())).via(arrow_id, arrow_name),
+                ),
+            );
             if burning_hits.contains(&arrow_id) {
                 self.push_control(uuid, Control::Ignite(ar::HIT_FIRE_TICKS));
             }
@@ -13116,6 +13987,7 @@ impl PlayPlan {
             let mut arrow_kill_advancements: Vec<ArrowKillAdv> = Vec::new();
             let mut mobs = self.sim().mobs.lock().unwrap();
             let mut damaged = Vec::new();
+            let mut stuck_in = Vec::new();
             let mut died = Vec::new();
             let mut killers = Vec::new();
             let mut strikes = Vec::new();
@@ -13134,29 +14006,30 @@ impl PlayPlan {
             {
                 let mut damage = damage;
                 let victim = mobs.get(&id).map(|e| e.mob.species);
-                if let Some(item) = trident {
-                    let impaling = chunkwake_protocol::components::stack_level(
-                        item.extra,
-                        "minecraft:impaling",
-                    );
-                    if impaling > 0
-                        && mobs
-                            .get(&id)
-                            .is_some_and(|e| Self::is_aquatic(e.mob.species))
-                    {
-                        damage += 2.5 * impaling as f32;
-                    }
+                if let Some(item) = trident
+                    && let Some(kind) = victim
+                {
+                    damage += self.weapon_bonus(Some(item), kind.name());
                 }
                 if damage > 0.0
                     && let Some(entry) = mobs.get_mut(&id)
                     && let Some(dead) = crate::mobs::hurt(
                         &mut entry.mob,
                         damage,
-                        crate::mobs::Source::projectile(at, owner),
+                        crate::mobs::Source::projectile(at, owner)
+                            .kind(if trident.is_some() {
+                                "minecraft:trident"
+                            } else {
+                                "minecraft:arrow"
+                            })
+                            .via(Some((arrow_id, direct))),
                         0.4,
                     )
                 {
                     damaged.push(entry.mob.pos);
+                    if trident.is_none() && !dead {
+                        stuck_in.push((id, arrow_id));
+                    }
                     // `AbstractArrow.onHitEntity`: огонь остаётся, только если урон прошёл.
                     if burning_hits.contains(&arrow_id) && !entry.mob.species.info().fire_immune {
                         entry.environment.burning =
@@ -13231,7 +14104,13 @@ impl PlayPlan {
                     survival::Effect::plain(effect, amplifier as u8, duration),
                     instant,
                     1.0,
+                    None,
                 );
+            }
+            for (id, arrow) in stuck_in {
+                if !self.arrow_pierces(arrow) {
+                    self.arrow_stuck(id);
+                }
             }
             for (owner, victim, direct, damage_type) in hurt_advancements {
                 self.advancement_player_hurt_entity(owner, victim, direct, damage_type);
@@ -13286,10 +14165,7 @@ impl PlayPlan {
     /// Эффекты из `potion_contents` предмета-зелья (базовый зелья + свои).
     fn potion_effects(&self, extra: u32) -> Vec<survival::Effect> {
         let patch = chunkwake_protocol::components::get(extra);
-        let Some(contents) = patch
-            .raw
-            .as_deref()
-            .and_then(|raw| crate::potions::read_contents(raw, self.survival.potion_component))
+        let Some(contents) = crate::potions::contents(&patch, self.survival.potion_component)
         else {
             return Vec::new();
         };
@@ -13319,11 +14195,22 @@ impl PlayPlan {
         effects
     }
 
-    fn splash_potion(&self, extra: u32, pos: [f64; 3], direct_hit: Option<Uuid>) {
+    fn splash_potion(
+        &self,
+        extra: u32,
+        pos: [f64; 3],
+        direct_hit: Option<Uuid>,
+        owner: Option<Uuid>,
+    ) {
+        // `HealOrHarmMobEffect`: у урона от брошенного зелья виновник — метатель.
+        let blame = survival::Blame::owner(owner.map(|o| o.as_u128()));
         let effects = self.potion_effects(extra);
         if effects.is_empty() {
             return;
         }
+        let Ok(picked) = self.splash_event(extra, pos, direct_hit) else {
+            return;
+        };
         let players: Vec<_> = self
             .hub
             .players
@@ -13341,7 +14228,13 @@ impl PlayPlan {
             if distance > 4.0 && direct_hit != Some(uuid) {
                 continue;
             }
-            let strength = crate::potions::splash_strength(distance, direct_hit == Some(uuid));
+            let mut strength = crate::potions::splash_strength(distance, direct_hit == Some(uuid));
+            if let Some(picked) = &picked {
+                match picked.get(&format!("P:{uuid}")) {
+                    Some(&s) => strength = s,
+                    None => continue,
+                }
+            }
             for mut effect in effects.iter().copied() {
                 match survival::instant_effect(
                     self.effect_name(effect.id).unwrap_or_default(),
@@ -13359,10 +14252,11 @@ impl PlayPlan {
                             uuid,
                             Control::Hurt(
                                 crate::potions::splash_instant_amount(amount, strength),
-                                Cause::Magic,
+                                Cause::Typed("minecraft:indirect_magic"),
                                 Some(pos),
                                 0.0,
                                 0,
+                                blame,
                             ),
                         );
                         continue;
@@ -13391,7 +14285,7 @@ impl PlayPlan {
             }
         }
         // Мобы в радиусе 4: те же эффекты, но `active_effects` вместо Vitals.
-        self.splash_mobs(&effects, pos);
+        self.splash_mobs(&effects, pos, picked.as_ref(), blame.by);
     }
 
     fn hand_index(inv: &survival::Inventory, hand: i32) -> Option<usize> {
@@ -13662,10 +14556,8 @@ impl PlayPlan {
     /// `FireworkRocketItem.use` в полёте на элитрах: ракета цепляется к
     /// игроку (`DATA_ATTACHED_TO_TARGET`), и разгон считает его клиент.
     /// Звук запуска — первый тик ракеты (`life == 0`), всем вокруг.
-    fn boost_rocket(&self, uuid: Uuid, entity_id: i32, stack: Stack) {
-        let Some((feet, _, _)) = self.player_at(uuid) else {
-            return;
-        };
+    fn boost_rocket(&self, uuid: Uuid, entity_id: i32, stack: Stack) -> Option<i32> {
+        let (feet, _, _) = self.player_at(uuid)?;
         let (flight, explosions) =
             chunkwake_protocol::components::fireworks(stack.extra).unwrap_or((1, 0));
         let mut rocket = crate::arrows::Arrow::flight(feet, [0.0; 3], false);
@@ -13716,21 +14608,11 @@ impl PlayPlan {
             3.0,
             1.0,
         );
-    }
-
-    /// `/summon minecraft:arrow`: стрела с заданной `Motion` (`SummonCommand`).
-    pub(super) fn summon_arrow(&self, pos: [f64; 3], vel: [f64; 3]) -> Option<i32> {
-        self.summon_arrow_kind(pos, vel, "minecraft:arrow")
+        Some(id)
     }
 
     /// `World.spawnArrow`: обычная, спектральная или зельевая стрела.
-    pub(super) fn summon_arrow_kind(
-        &self,
-        pos: [f64; 3],
-        vel: [f64; 3],
-        kind: &'static str,
-    ) -> Option<i32> {
-        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+    fn arrow_shot(&self, pos: [f64; 3], vel: [f64; 3], kind: &'static str) -> crate::arrows::Arrow {
         let mut arrow = crate::arrows::Arrow::flight(pos, vel, false);
         arrow.entity = Some(kind);
         arrow.pickup_item = match kind {
@@ -13743,7 +14625,7 @@ impl PlayPlan {
                 }
             }),
             "minecraft:tipped_arrow" => self.item_id("minecraft:tipped_arrow").map(|item| {
-                let extra = self.with_potion(item, 0, "minecraft:water").unwrap_or(0);
+                let extra = self.with_potion(0, "minecraft:water").unwrap_or(0);
                 chunkwake_protocol::inventory::Stack {
                     item,
                     count: 1,
@@ -13753,18 +14635,7 @@ impl PlayPlan {
             }),
             _ => None,
         };
-        self.sim().arrows.lock().unwrap().insert(id, arrow);
-        self.mark_work();
-        if let Some(packets) = self.arrow_spawn(id) {
-            let ty = *self
-                .survival
-                .entity_types
-                .get(kind)
-                .unwrap_or(&self.survival.arrow_entity_type);
-            let range = self.tracking_range(ty);
-            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
-        }
-        Some(id)
+        arrow
     }
 
     fn trident_type(&self) -> Option<i32> {
@@ -13781,7 +14652,7 @@ impl PlayPlan {
             if !self.standing_in_water(feet) && !self.vars.weather().rain {
                 return None;
             }
-            let max = self.item_max_damage(stack.item);
+            let max = self.stack_max_damage(&stack);
             if max > 0 && stack.damage + 1 >= max {
                 return None;
             }
@@ -13793,6 +14664,18 @@ impl PlayPlan {
             }
             let dir = crate::arrows::aim(yaw as f64, pitch as f64, 0.0);
             let strength = f64::from(riptide);
+            if self.veto(Event::PlayerRiptide, uuid, || {
+                let v = dir.map(|d| d * strength);
+                format!(
+                    "{} {} {}\n{}",
+                    v[0],
+                    v[1],
+                    v[2],
+                    self.slot_line(Some(stack))
+                )
+            }) {
+                return None;
+            }
             let up = if self
                 .hub
                 .players
@@ -13833,7 +14716,7 @@ impl PlayPlan {
             );
             return Some((!creative).then_some(Stack { damage, ..stack }));
         }
-        let max = self.item_max_damage(stack.item);
+        let max = self.stack_max_damage(&stack);
         if max > 0 && stack.damage + 1 >= max {
             return None;
         }
@@ -13867,10 +14750,12 @@ impl PlayPlan {
         arrow.creative_only = creative;
         // `TridentItem.releaseUsing`: отменённый `ProjectileLaunchEvent` —
         // трезубец остаётся в руке.
-        if self.launch_cancelled_sync(uuid, "TRIDENT", arrow.pos, vel, Some(stack)) {
+        let ty = self.trident_type()?;
+        let id = self.hold_shot(arrow);
+        let spend = self.launch_event(uuid, id, stack)?;
+        if !self.release_shot(id, ty) {
             return None;
         }
-        self.launch(self.trident_type()?, arrow);
         self.play_sound(
             None,
             "minecraft:item.trident.throw",
@@ -13879,26 +14764,20 @@ impl PlayPlan {
             1.0,
             1.0,
         );
+        // `setShouldConsume(false)`: трезубец остаётся целым.
+        if !spend {
+            return Some(Some(stack));
+        }
         Some((!creative).then_some(Stack { damage, ..stack }))
     }
 
     /// `/summon minecraft:trident`: `Motion`, `item` и `DealtDamage`.
-    pub(super) fn summon_trident(&self, pos: [f64; 3], nbt: Option<&Compound>) -> Option<i32> {
-        let vel = nbt
-            .and_then(|n| n.get("Motion").and_then(Tag::as_list))
-            .map(|list| {
-                list.iter()
-                    .filter_map(|t| match t {
-                        Tag::Double(v) => Some(*v),
-                        Tag::Float(v) => Some(*v as f64),
-                        Tag::Int(v) => Some(*v as f64),
-                        Tag::Long(v) => Some(*v as f64),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .filter(|v| v.len() >= 3)
-            .map_or([0.0; 3], |v| [v[0], v[1], v[2]]);
+    fn trident_shot(
+        &self,
+        pos: [f64; 3],
+        vel: [f64; 3],
+        nbt: Option<&Compound>,
+    ) -> crate::arrows::Arrow {
         let mut arrow = crate::arrows::Arrow::flight(pos, vel, false);
         arrow.base_damage = 8.0;
         arrow.trident = true;
@@ -13917,38 +14796,120 @@ impl PlayPlan {
             nbt.and_then(|n| n.get("DealtDamage")),
             Some(Tag::Byte(b)) if *b != 0
         );
-        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        self.sim().arrows.lock().unwrap().insert(id, arrow);
-        self.mark_work();
-        if let Some(packets) = self.arrow_spawn(id) {
-            let range = self.tracking_range(self.trident_type()?);
-            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
-        }
-        Some(id)
+        arrow
     }
 
-    /// `World.spawnArrow`/`/summon minecraft:trident`: трезубец с заданной скоростью.
-    pub(super) fn summon_trident_vel(&self, pos: [f64; 3], vel: [f64; 3]) -> Option<i32> {
-        let mut arrow = crate::arrows::Arrow::flight(pos, vel, false);
-        arrow.base_damage = 8.0;
-        arrow.trident = true;
-        arrow.trident_item = self.item_id("minecraft:trident").map(|i| Stack::new(i, 1));
-        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        self.sim().arrows.lock().unwrap().insert(id, arrow);
-        self.mark_work();
-        if let Some(packets) = self.arrow_spawn(id) {
-            let range = self.tracking_range(self.trident_type()?);
-            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
-        }
-        Some(id)
+    /// Снаряд вида `kind` до запуска: общий для `/summon`, `World.spawnEntity`,
+    /// `spawnArrow` и `launchProjectile`. `None` — это не снаряд.
+    pub(super) fn build_shot(
+        &self,
+        kind: &str,
+        pos: [f64; 3],
+        vel: [f64; 3],
+        nbt: Option<&Compound>,
+    ) -> Option<crate::arrows::Arrow> {
+        use crate::arrows::ThrownKind as T;
+        let thrown = |k: T| Some(self.thrown_shot(pos, vel, k, nbt));
+        let mut shot = match kind {
+            "minecraft:arrow" => Some(self.arrow_shot(pos, vel, "minecraft:arrow")),
+            "minecraft:spectral_arrow" => {
+                Some(self.arrow_shot(pos, vel, "minecraft:spectral_arrow"))
+            }
+            "minecraft:tipped_arrow" => Some(self.arrow_shot(pos, vel, "minecraft:tipped_arrow")),
+            "minecraft:trident" => Some(self.trident_shot(pos, vel, nbt)),
+            "minecraft:snowball" => thrown(T::Snowball),
+            "minecraft:egg" => thrown(T::Egg),
+            "minecraft:ender_pearl" => thrown(T::Pearl),
+            "minecraft:splash_potion" => thrown(T::Potion),
+            "minecraft:lingering_potion" => thrown(T::Lingering),
+            "minecraft:experience_bottle" => thrown(T::Experience),
+            "minecraft:small_fireball" => thrown(T::SmallFireball),
+            "minecraft:fireball" => thrown(T::LargeFireball),
+            "minecraft:wind_charge" => thrown(T::WindCharge),
+            "minecraft:shulker_bullet" => thrown(T::ShulkerBullet),
+            "minecraft:llama_spit" => thrown(T::LlamaSpit),
+            "minecraft:firework_rocket" => Some(self.rocket_shot(pos, vel, nbt)),
+            _ => None,
+        }?;
+        shot.owner = nbt.and_then(|n| entities::nbt_uuid(n.get("Owner")));
+        Some(shot)
     }
 
-    fn launch(&self, entity_type: i32, mut arrow: crate::arrows::Arrow) -> i32 {
+    /// Тип сущности снаряда в реестре.
+    fn shot_type(&self, name: &str) -> i32 {
+        self.survival
+            .entity_types
+            .get(name)
+            .copied()
+            .unwrap_or(self.survival.arrow_entity_type)
+    }
+
+    pub(super) fn summon_shot(&self, shot: crate::arrows::Arrow) -> i32 {
+        self.launch(self.shot_type(shot.entity_name()), shot)
+    }
+
+    /// `launchProjectile`: снаряд ждёт, пока плагин его настроит.
+    pub(super) fn hold_plugin_shot(&self, shot: crate::arrows::Arrow) -> i32 {
+        self.hold_shot(shot)
+    }
+
+    /// Отпустить снаряд `launchProjectile`; `false` — отменён или убран.
+    pub(super) fn release_plugin_shot(&self, id: i32) -> bool {
+        let name = {
+            let arrows = self.sim().arrows.lock().unwrap();
+            arrows.get(&id).filter(|a| a.held).map(|a| a.entity_name())
+        };
+        name.is_some_and(|name| self.release_shot(id, self.shot_type(name)))
+    }
+
+    fn launch(&self, entity_type: i32, arrow: crate::arrows::Arrow) -> i32 {
+        let id = self.hold_shot(arrow);
+        self.release_shot(id, entity_type);
+        id
+    }
+
+    /// Снаряд до появления: он уже в мире, но не летит и клиентам не показан,
+    /// поэтому плагин меняет его из события как настоящую сущность.
+    fn hold_shot(&self, mut arrow: crate::arrows::Arrow) -> i32 {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
-        let pos = arrow.pos;
-        let owner = arrow.owner;
         arrow.has_been_shot = true;
+        arrow.held = true;
         self.sim().arrows.lock().unwrap().insert(id, arrow);
+        id
+    }
+
+    /// Токен снаряда вместе со стрелком.
+    pub(super) fn shot_token(&self, id: i32) -> String {
+        let shot = {
+            let arrows = self.sim().arrows.lock().unwrap();
+            arrows.get(&id).map(|a| (a.entity_name(), a.owner))
+        };
+        let Some((name, owner)) = shot else {
+            return "-".into();
+        };
+        let owner = owner.map_or_else(|| "-".into(), |o| self.token_of(o.as_u128()));
+        format!("{}|{owner}", self.object_token(id, name))
+    }
+
+    pub(super) fn drop_shot(&self, id: i32) {
+        self.sim().arrows.lock().unwrap().remove(&id);
+    }
+
+    /// `ProjectileLaunchEvent` при `addFreshEntity`, затем полёт. `false` —
+    /// плагин отменил выстрел или сам убрал снаряд.
+    fn release_shot(&self, id: i32, entity_type: i32) -> bool {
+        if self.entity_cancelled(Event::ProjectileLaunch, || self.shot_token(id)) {
+            self.drop_shot(id);
+            return false;
+        }
+        let (pos, owner) = {
+            let mut arrows = self.sim().arrows.lock().unwrap();
+            let Some(arrow) = arrows.get_mut(&id) else {
+                return false;
+            };
+            arrow.held = false;
+            (arrow.pos, arrow.owner)
+        };
         // `Projectile.tick` посылает `PROJECTILE_SHOOT` один раз перед первым движением.
         if let Some(owner) = owner {
             self.emit_vibration_projectile(pos, "minecraft:projectile_shoot", owner, owner);
@@ -13960,73 +14921,82 @@ impl PlayPlan {
             let range = self.tracking_range(entity_type);
             self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
         }
-        id
+        true
     }
 
-    /// `World.spawnEntity` для бросаемых снарядов: сущность появляется на
-    /// месте с нулевой скоростью, как `Projectile` без броска.
-    pub(super) fn summon_thrown(
+    /// Снаряд без броска (`World.spawnEntity`, `/summon`): `Motion`, `Owner` и
+    /// `Item` — из NBT, как при загрузке.
+    fn thrown_shot(
         &self,
         pos: [f64; 3],
+        vel: [f64; 3],
         kind: crate::arrows::ThrownKind,
-        extra: u32,
-    ) -> Option<i32> {
+        nbt: Option<&Compound>,
+    ) -> crate::arrows::Arrow {
         use crate::arrows::ThrownKind;
-        let ty = match kind {
-            ThrownKind::Snowball => self.survival.snowball_entity_type,
-            ThrownKind::Egg => self.survival.egg_entity_type,
-            ThrownKind::Pearl => self.survival.pearl_entity_type,
-            ThrownKind::Potion => self.survival.potion_entity_type,
-            ThrownKind::Lingering => self.survival.lingering_entity_type,
-            ThrownKind::Experience => *self
-                .survival
-                .entity_types
-                .get("minecraft:experience_bottle")?,
-            _ => return None,
-        };
-        let mut shot = crate::arrows::Arrow::flight(pos, [0.0; 3], true);
+        let thrown = matches!(
+            kind,
+            ThrownKind::Snowball
+                | ThrownKind::Egg
+                | ThrownKind::Pearl
+                | ThrownKind::Potion
+                | ThrownKind::Lingering
+                | ThrownKind::Experience
+        );
+        let mut shot = crate::arrows::Arrow::flight(pos, vel, thrown);
         shot.thrown_kind = Some(kind);
-        if matches!(kind, ThrownKind::Potion | ThrownKind::Lingering) {
-            shot.potion_extra = extra;
+        if !thrown {
+            shot.creative_only = true;
         }
-        Some(self.launch(ty, shot))
+        if kind == ThrownKind::SmallFireball {
+            shot.base_damage = 5.0;
+        }
+        if matches!(kind, ThrownKind::Potion | ThrownKind::Lingering)
+            && let Some(Tag::Compound(item)) = nbt.and_then(|n| n.get("Item"))
+            && let Some(stack) = crate::stack_nbt::from_nbt(item, |n| self.item_id(n))
+        {
+            shot.potion_extra = stack.extra;
+        }
+        shot
     }
 
-    /// `/summon minecraft:ender_pearl`: `Owner` — UUID `[I;…]`, как в NBT снаряда.
-    pub(super) fn summon_pearl(&self, pos: [f64; 3], nbt: Option<&Compound>) -> Option<i32> {
-        let vel = nbt
-            .and_then(|n| n.get("Motion").and_then(Tag::as_list))
-            .map(|list| {
-                list.iter()
-                    .filter_map(|t| match t {
-                        Tag::Double(v) => Some(*v),
-                        Tag::Float(v) => Some(*v as f64),
-                        Tag::Int(v) => Some(*v as f64),
-                        Tag::Long(v) => Some(*v as f64),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .filter(|v| v.len() >= 3)
-            .map_or([0.0; 3], |v| [v[0], v[1], v[2]]);
-        let mut shot = crate::arrows::Arrow::flight(pos, vel, true);
-        shot.thrown_kind = Some(crate::arrows::ThrownKind::Pearl);
-        if let Some(Tag::IntArray(parts)) = nbt.and_then(|n| n.get("Owner"))
-            && parts.len() == 4
-        {
-            let bits = parts
-                .iter()
-                .fold(0u128, |acc, &v| (acc << 32) | (v as u32 as u128));
-            shot.owner = Some(Uuid::from_u128(bits));
-        }
-        Some(self.launch(self.survival.pearl_entity_type, shot))
+    /// `FireworkRocketEntity`: `FireworksItem` даёт заряд, `LifeTime` — срок.
+    fn rocket_shot(
+        &self,
+        pos: [f64; 3],
+        vel: [f64; 3],
+        nbt: Option<&Compound>,
+    ) -> crate::arrows::Arrow {
+        let item = match nbt.and_then(|n| n.get("FireworksItem")) {
+            Some(Tag::Compound(c)) => crate::stack_nbt::from_nbt(c, |n| self.item_id(n)),
+            _ => None,
+        };
+        let (flight, explosions) = item
+            .and_then(|s| chunkwake_protocol::components::fireworks(s.extra))
+            .unwrap_or((1, 0));
+        let mut rocket = crate::arrows::Arrow::flight(pos, vel, false);
+        rocket.firework = true;
+        rocket.creative_only = true;
+        rocket.firework_item = item;
+        rocket.explosions = explosions.min(u8::MAX as usize) as u8;
+        rocket.lifetime = nbt
+            .and_then(|n| n.get("LifeTime").and_then(Tag::as_i64))
+            .map_or_else(
+                || crate::arrows::rocket_lifetime(flight, rand::random(), rand::random()),
+                |v| v.clamp(0, i64::from(u16::MAX)) as u16,
+            );
+        rocket
     }
 
     fn collect_fires(&self, (cx, cz): (i32, i32), column: &ChunkColumn) -> Vec<[i32; 3]> {
         let mut out = Vec::new();
+        let burning = |s: u32| crate::fire::is_fire(self.state_name(s));
         for (section_y, section) in column.sections.iter().enumerate() {
+            if !section.any_state(burning) {
+                continue;
+            }
             for i in 0..4096 {
-                if crate::fire::is_fire(self.state_name(section.get(i))) {
+                if burning(section.get(i)) {
                     out.push([
                         cx * 16 + (i & 15) as i32,
                         self.min_y() + section_y as i32 * 16 + (i >> 8) as i32,
@@ -14135,6 +15105,11 @@ impl PlayPlan {
         let Some(portal) = pl.with_prop(portal, "axis", rect.axis()) else {
             return false;
         };
+        if !self.portal_create_event("FIRE", || {
+            rect.blocks().into_iter().map(|at| (at, portal)).collect()
+        }) {
+            return false;
+        }
         for at in rect.blocks() {
             self.set_block(at, portal);
         }
@@ -14144,18 +15119,19 @@ impl PlayPlan {
 
     /// `NetherPortalBlock.entityInside`: игрок, стоящий в портале, переходит.
     fn scan_portals(&self) {
-        let players: Vec<(Uuid, [f64; 3], Dimension, i32)> = self
+        let here = self.active_dim();
+        let players: Vec<(Uuid, [f64; 3], i32)> = self
             .hub
             .players
             .lock()
             .unwrap()
             .values()
-            .filter(|p| p.collects)
-            .map(|p| (p.entry.uuid, p.pos, p.dimension, p.entry.game_mode))
+            // Миры тикают по очереди: каждый считает время только своим.
+            .filter(|p| p.collects && p.dimension == here)
+            .map(|p| (p.entry.uuid, p.pos, p.entry.game_mode))
             .collect();
-        for (uuid, feet, dim, mode) in players {
-            // Портал ищется в мире самого игрока, а не в мире тика.
-            with_dim(dim, || self.portal_at(uuid, feet, mode));
+        for (uuid, feet, mode) in players {
+            self.portal_at(uuid, feet, mode);
         }
     }
 
@@ -14202,6 +15178,9 @@ impl PlayPlan {
         if name == "minecraft:nether_portal"
             && !self.vars.flag("allow_entering_nether_using_portals")
         {
+            return;
+        }
+        if self.portal_enter_cancelled(&format!("P:{uuid}"), name, at) {
             return;
         }
         let delay = match name {
@@ -14318,6 +15297,16 @@ impl PlayPlan {
         let Some(obsidian) = pl.default_state("minecraft:obsidian") else {
             return;
         };
+        if !with_dim(Dimension::End, || {
+            self.portal_create_event("END_PLATFORM", || {
+                (-2..=2)
+                    .flat_map(|dz| (-2..=2).map(move |dx| (dx, dz)))
+                    .map(|(dx, dz)| ([origin[0] + dx, origin[1] - 1, origin[2] + dz], obsidian))
+                    .collect()
+            })
+        }) {
+            return;
+        }
         for dz in -2..=2 {
             for dx in -2..=2 {
                 for dy in -1..3 {
@@ -14466,11 +15455,36 @@ impl PlayPlan {
         from: Dimension,
         entry: [i32; 3],
     ) -> Option<([f64; 3], Dimension, f32)> {
+        let look = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
+        self.nether_exit(
+            feet,
+            (PLAYER_WIDTH, PLAYER_HEIGHT),
+            from,
+            entry,
+            &format!("P:{uuid}"),
+            |rough, to, search| {
+                self.portal_event(uuid, "NETHER_PORTAL", (rough, look.0, look.1, to), search)
+            },
+        )
+    }
+
+    /// То же для любой сущности размера `size`; `event` — событие портала с
+    /// примерной точкой, миром и радиусом поиска.
+    fn nether_exit(
+        &self,
+        feet: [f64; 3],
+        size: (f64, f64),
+        from: Dimension,
+        entry: [i32; 3],
+        token: &str,
+        event: impl FnOnce([f64; 3], Dimension, i32) -> Option<PortalExit>,
+    ) -> Option<([f64; 3], Dimension, f32)> {
         let to = match (from, self.has_dimension(Dimension::Nether)) {
             (Dimension::Overworld, true) => Dimension::Nether,
             (Dimension::Nether, _) => Dimension::Overworld,
             _ => return None,
         };
+        let to = self.portal_ready(token, to)?;
         let pl = &self.survival.placement;
         let entry_state = self.block_in(from, entry)?;
         let entry_axis_x = pl.prop(entry_state, "axis") != Some("z");
@@ -14482,10 +15496,9 @@ impl PlayPlan {
             .clamp_to_bounds(now, [feet[0] * scale, feet[1], feet[2] * scale]);
         // Paper: событие до поиска, с примерной точкой; плагин может
         // отменить переход, сменить цель, радиус поиска и запретить постройку.
-        let look = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
         let rough = [approx[0] as f64, approx[1] as f64, approx[2] as f64];
         let search = if to == Dimension::Nether { 16 } else { 128 };
-        let e = self.portal_event(uuid, "NETHER_PORTAL", (rough, look.0, look.1, to), search)?;
+        let e = event(rough, to, search)?;
         let (to, approx) = if e.pos != rough || e.dim != to {
             let p = e.pos.map(|v| v.floor() as i32);
             (e.dim, p)
@@ -14499,10 +15512,10 @@ impl PlayPlan {
         };
         // `getDimensionTransitionFromExit` + `createDimensionTransition`.
         let (right, up, forward) = match self.portal_rect_around(from, entry) {
-            Some(area) => portal_relative(&area, feet),
+            Some(area) => portal_relative(&area, feet, size),
             None => (0.5, 0.0, 0.0),
         };
-        let (w, h) = (PLAYER_WIDTH, PLAYER_HEIGHT);
+        let (w, h) = size;
         let offset_right = w / 2.0 + (exit.width as f64 - w) * right;
         let offset_up = (exit.height as f64 - h) * up;
         let offset_forward = 0.5 + forward;
@@ -14782,6 +15795,20 @@ impl PlayPlan {
                 at
             }
         };
+        let cell = |w: i32, h: i32| [at[0] + w * dir[0], at[1] + h, at[2] + w * dir[1]];
+        if !with_dim(dim, || {
+            self.portal_create_event("NETHER_PAIR", || {
+                (-1..3)
+                    .flat_map(|w| (-1..4).map(move |h| (w, h)))
+                    .map(|(w, h)| {
+                        let frame = w == -1 || w == 2 || h == -1 || h == 3;
+                        (cell(w, h), if frame { obsidian } else { portal })
+                    })
+                    .collect()
+            })
+        }) {
+            return None;
+        }
         for w in -1..3 {
             for h in -1..4 {
                 if w == -1 || w == 2 || h == -1 || h == 3 {
@@ -14983,11 +16010,13 @@ impl PlayPlan {
     /// `SpawnInfo` для измерения: клиент по нему понимает, куда попал.
     fn dimension_spawn(
         &self,
+        uuid: Uuid,
         dim: Dimension,
         login: &Login,
     ) -> chunkwake_protocol::play::SpawnInfo {
         let mut spawn = login.spawn.clone();
         spawn.dimension = dim.key().to_owned();
+        spawn.last_death = self.last_deaths.lock().unwrap().get(&uuid).cloned();
         if let Some(&id) = self.dimension_types.get(&dim) {
             spawn.dimension_type = id;
         }
@@ -15026,18 +16055,14 @@ impl PlayPlan {
         let Some(state) = self.block(pos) else {
             return false;
         };
-        if matches!(
-            self.state_name(state),
-            "minecraft:campfire" | "minecraft:soul_campfire"
-        ) && self.survival.placement.prop(state, "lit") == Some("false")
-            && self.survival.placement.prop(state, "waterlogged") != Some("true")
+        if block_use::can_light(&self.survival.placement, state)
             && let Some(lit) = self.survival.placement.with_prop(state, "lit", "true")
         {
             self.set_block(pos, lit);
             return true;
         }
         if self.state_name(state) == "minecraft:tnt" {
-            if self.prime_tnt(pos, crate::tnt::FUSE) {
+            if self.prime_tnt(pos, crate::tnt::FUSE, "FIRE", None, None) {
                 self.redstone_update(&crate::redstone::around(pos));
                 return true;
             }
@@ -15100,11 +16125,11 @@ impl PlayPlan {
             .and_then(|v| v.parse::<u8>().ok())
             .unwrap_or(0);
         let Some(next) = self.fire_state(pos, age) else {
-            self.set_block(pos, AIR);
+            self.fade_block(pos, AIR);
             return;
         };
         if self.fire_rained_on(pos) {
-            self.set_block(pos, AIR);
+            self.fade_block(pos, AIR);
             return;
         }
         if old_name == "minecraft:soul_fire" || self.state_name(next) == "minecraft:soul_fire" {
@@ -15130,7 +16155,7 @@ impl PlayPlan {
             )
         });
         if age == 15 && !eternal && !has_fuel && rand::random::<u8>().is_multiple_of(4) {
-            self.set_block(pos, AIR);
+            self.fade_block(pos, AIR);
             return;
         }
         // FireBlock.tryCatchFire: соседний блок либо сгорает, либо становится огнём.
@@ -15198,6 +16223,14 @@ impl PlayPlan {
                 && rand::random::<u32>() % (age as u32 + 30) < encouragement / 3
                 && !self.fire_rained_on(target)
                 && !self.ignite_cancelled(target, "SPREAD", Some(pos), None)
+                && self
+                    .fire_state(target, age.saturating_add(1).min(15))
+                    .is_none_or(|fire| {
+                        self.state_event(Event::BlockSpread, target, fire, || {
+                            world_events::xyz(pos)
+                        })
+                        .is_some()
+                    })
             {
                 self.ignite_at(target, age.saturating_add(1).min(15));
             }
@@ -15235,6 +16268,7 @@ impl PlayPlan {
                                 .and_then(|age| age.parse::<u8>().ok())
                                 .is_none_or(|age| age < 5))
                         || name == "minecraft:budding_amethyst"
+                        || name == "minecraft:nether_portal"
                         // `RedStoneOreBlock.isRandomlyTicking`: только горящая.
                         || (minerals::is_redstone_ore(name)
                             && self.survival.placement.prop(state, "lit") == Some("true"))
@@ -15249,6 +16283,7 @@ impl PlayPlan {
         let _ = self.mob_cells();
         let _ = self.kinds();
         let _ = self.random_ticking_mask();
+        let _ = self.blocks_precipitation(0);
     }
 
     fn tick_random_blocks(&self) {
@@ -15262,88 +16297,110 @@ impl PlayPlan {
         }
         let ticking = self.random_ticking_mask();
         let ticks = |state: u32| ticking.get(state as usize).copied().unwrap_or(false);
-        let mut sampled = Vec::new();
-        {
-            let world = self.dim_state().edited.read().unwrap();
-            let min_y = self.min_y();
-            let mut rng = rand::thread_rng();
-            // Номер клетки — 12 равномерных бит; из одного `u64` их пять.
-            let (mut bits, mut left) = (0u64, 0u32);
-            let mut cell = || {
-                if left == 0 {
-                    bits = rand::RngCore::next_u64(&mut rng);
-                    left = 5;
-                }
-                let i = (bits & 4095) as usize;
-                bits >>= 12;
-                left -= 1;
-                i
-            };
-            for &(cx, cz) in simulated.iter() {
-                let Some((column, _)) = world.get(&(cx, cz)) else {
-                    continue;
-                };
-                for (sy, section) in column.sections.iter().enumerate() {
-                    // Секция без тикающих блоков: выборка ничего бы не дала.
-                    if !section.any_state(ticks) {
-                        continue;
+        // Выборка и решение по дёрну только читают мир: чанки делятся между
+        // потоками тика. Мир меняется после, по одной клетке.
+        let mut chunks: Vec<(i32, i32)> = simulated.iter().copied().collect();
+        let parts = self.with_world(|w| {
+            crate::par::chunks(&mut chunks, RANDOM_TICK_CHUNKS, |part| {
+                let mut out: Vec<([i32; 3], u32, Option<Soil>)> = Vec::new();
+                let mut rng = rand::thread_rng();
+                // Номер клетки — 12 равномерных бит; из одного `u64` их пять.
+                let (mut bits, mut left) = (0u64, 0u32);
+                let mut cell = || {
+                    if left == 0 {
+                        bits = rand::RngCore::next_u64(&mut rng);
+                        left = 5;
                     }
-                    let base_y = min_y + sy as i32 * 16;
-                    section.sample(speed, ticks, &mut cell, |i, state| {
-                        sampled.push((
-                            [
+                    let i = (bits & 4095) as usize;
+                    bits >>= 12;
+                    left -= 1;
+                    i
+                };
+                for &mut (cx, cz) in part {
+                    let Some((column, _)) = w.columns.get(&(cx, cz)) else {
+                        continue;
+                    };
+                    for (sy, section) in column.sections.iter().enumerate() {
+                        // Секция без тикающих блоков: выборка ничего бы не дала.
+                        if !section.any_state(ticks) {
+                            continue;
+                        }
+                        let base_y = w.min_y + sy as i32 * 16;
+                        section.sample(speed, ticks, &mut cell, |i, state| {
+                            let p = [
                                 cx * 16 + (i & 15) as i32,
                                 base_y + (i >> 8) as i32,
                                 cz * 16 + ((i >> 4) & 15) as i32,
-                            ],
-                            state,
-                        ));
-                    });
+                            ];
+                            let soil = spreads_as_soil(self.state_name(state))
+                                .then(|| self.soil_decision(w, p));
+                            if !matches!(soil, Some(Soil::Keep)) {
+                                out.push((p, state, soil));
+                            }
+                        });
+                    }
                 }
+                out
+            })
+        });
+        for (p, state, soil) in parts.into_iter().flatten() {
+            match soil {
+                Some(soil) => {
+                    if self.block(p) == Some(state) {
+                        self.apply_soil(p, state, soil);
+                    }
+                }
+                None => self.random_tick_block(p, state),
             }
         }
-        for (p, sampled_state) in sampled {
-            if self.block(p) != Some(sampled_state) {
-                continue;
-            }
-            if self.is_kind(sampled_state, kinds::DECAYING) {
-                self.leaves_decay(p, sampled_state);
-                continue;
-            }
-            if self.tick_mineral(p, sampled_state) {
-                continue;
-            }
-            if self.is_kind(sampled_state, kinds::WEATHERING) {
-                self.tick_weathering(p, sampled_state);
-                continue;
-            }
-            if self.state_name(sampled_state) == "minecraft:turtle_egg" {
-                self.tick_turtle_egg(p, sampled_state);
-                continue;
-            }
-            if !self.is_kind(sampled_state, kinds::LAVA) {
-                self.tick_plant(p, sampled_state);
-                continue;
-            }
-            let target = crate::redstone::step(p, rand::random::<usize>() % 6);
-            if self.fire_fuel(target).is_some() {
-                let above = [target[0], target[1] + 1, target[2]];
-                if self
-                    .block(above)
-                    .is_some_and(|s| self.state_name(s).ends_with(":air"))
-                    && !self.fire_rained_on(above)
-                    && !self.ignite_cancelled(above, "LAVA", Some(p), None)
-                {
-                    self.ignite_at(above, 0);
-                }
-            } else if self
-                .block(target)
+    }
+
+    /// `BlockState.randomTick` одной клетки; состояние могло смениться с выборки.
+    pub(super) fn random_tick_block(&self, p: [i32; 3], sampled_state: u32) {
+        if self.block(p) != Some(sampled_state) {
+            return;
+        }
+        if self.is_kind(sampled_state, kinds::DECAYING) {
+            self.leaves_decay(p, sampled_state);
+            return;
+        }
+        if self.tick_mineral(p, sampled_state) {
+            return;
+        }
+        if self.is_kind(sampled_state, kinds::WEATHERING) {
+            self.tick_weathering(p, sampled_state);
+            return;
+        }
+        if self.state_name(sampled_state) == "minecraft:nether_portal" {
+            self.portal_piglin(p);
+            return;
+        }
+        if self.state_name(sampled_state) == "minecraft:turtle_egg" {
+            self.tick_turtle_egg(p, sampled_state);
+            return;
+        }
+        if !self.is_kind(sampled_state, kinds::LAVA) {
+            self.tick_plant(p, sampled_state);
+            return;
+        }
+        let target = crate::redstone::step(p, rand::random::<usize>() % 6);
+        if self.fire_fuel(target).is_some() {
+            let above = [target[0], target[1] + 1, target[2]];
+            if self
+                .block(above)
                 .is_some_and(|s| self.state_name(s).ends_with(":air"))
-                && !self.fire_rained_on(target)
-                && !self.ignite_cancelled(target, "LAVA", Some(p), None)
+                && !self.fire_rained_on(above)
+                && !self.ignite_cancelled(above, "LAVA", Some(p), None)
             {
-                self.ignite_at(target, 0);
+                self.ignite_at(above, 0);
             }
+        } else if self
+            .block(target)
+            .is_some_and(|s| self.state_name(s).ends_with(":air"))
+            && !self.fire_rained_on(target)
+            && !self.ignite_cancelled(target, "LAVA", Some(p), None)
+        {
+            self.ignite_at(target, 0);
         }
     }
 
@@ -15459,8 +16516,10 @@ impl PlayPlan {
         let sea_level = self.login.spawn.sea_level;
         let max_snow = self.vars.number("max_snow_accumulation_height").clamp(0, 8) as u8;
         let rain = self.vars.weather().rain;
-        let mut rng = rand::thread_rng();
-        let samples = self.with_world(|w| {
+        let mut chunks: Vec<(i32, i32)> = simulated.iter().copied().collect();
+        // Как и выборка случайных тиков: чтение мира — по потокам тика.
+        let sample_part = |w: &WorldView<'_>, part: &mut [(i32, i32)]| {
+            let mut rng = rand::thread_rng();
             let min_y = w.min_y;
             let max_y = min_y + w.template.height() as i32;
             let water = |p: [i32; 3]| {
@@ -15470,7 +16529,15 @@ impl PlayPlan {
                 })
             };
             let mut out = Vec::new();
-            for &(cx, cz) in simulated.iter() {
+            for &mut (cx, cz) in part {
+                let Some(column) = w
+                    .columns
+                    .get(&(cx, cz))
+                    .map(|(column, _)| column)
+                    .or_else(|| w.flat.then_some(w.template))
+                else {
+                    continue;
+                };
                 for _ in 0..speed {
                     if rand::Rng::gen_range(&mut rng, 0..48) != 0 {
                         continue;
@@ -15487,18 +16554,6 @@ impl PlayPlan {
                     else {
                         continue;
                     };
-                    // `shouldFreeze`: `getFluidState == Fluids.WATER` (источник,
-                    // не текущая) в `LiquidBlock` — водонаполненные не мёрзнут.
-                    let below_water = self.state_name(below_state) == "minecraft:water"
-                        && self.survival.placement.prop(below_state, "level") == Some("0");
-                    let Some(column) = w
-                        .columns
-                        .get(&(x >> 4, z >> 4))
-                        .map(|(column, _)| column)
-                        .or_else(|| w.flat.then_some(w.template))
-                    else {
-                        continue;
-                    };
                     let ry = (top_y - min_y) as usize;
                     let Some(section) = column.sections.get(ry / 16) else {
                         continue;
@@ -15508,9 +16563,27 @@ impl PlayPlan {
                         (ry % 16) / 4,
                         (z & 15) as usize / 4,
                     );
-                    let around_water = [[1, 0], [-1, 0], [0, 1], [0, -1]]
-                        .iter()
-                        .all(|[dx, dz]| water([x + dx, top_y - 1, z + dz]));
+                    // Без дождя работа есть только у холодной воды: остальное
+                    // (соседи, свет) дальше не читается.
+                    let cold = self
+                        .survival
+                        .weather_biomes
+                        .get(biome as usize)
+                        .copied()
+                        .unwrap_or_default()
+                        .cold_enough_to_snow(below, sea_level);
+                    // `shouldFreeze`: `getFluidState == Fluids.WATER` (источник,
+                    // не текущая) в `LiquidBlock` — водонаполненные не мёрзнут.
+                    let below_water = cold
+                        && self.state_name(below_state) == "minecraft:water"
+                        && self.survival.placement.prop(below_state, "level") == Some("0");
+                    if !rain && !below_water {
+                        continue;
+                    }
+                    let around_water = below_water
+                        && [[1, 0], [-1, 0], [0, 1], [0, -1]]
+                            .iter()
+                            .all(|[dx, dz]| water([x + dx, top_y - 1, z + dz]));
                     out.push(PrecipitationSample {
                         top,
                         top_state,
@@ -15524,8 +16597,11 @@ impl PlayPlan {
                 }
             }
             out
+        };
+        let samples = self.with_world(|w| {
+            crate::par::chunks(&mut chunks, RANDOM_TICK_CHUNKS, |part| sample_part(w, part))
         });
-        for sample in samples {
+        for sample in samples.into_iter().flatten() {
             let weather = self
                 .survival
                 .weather_biomes
@@ -15543,7 +16619,7 @@ impl PlayPlan {
                 )
                 && let Some(&ice) = self.survival.block_defaults.get("minecraft:ice")
             {
-                self.set_block([sample.top[0], sample.top[1] - 1, sample.top[2]], ice);
+                self.form_block([sample.top[0], sample.top[1] - 1, sample.top[2]], ice);
             }
             if rain && max_snow > 0 {
                 let name = self.state_name(sample.top_state);
@@ -15566,10 +16642,10 @@ impl PlayPlan {
                                 &(layers + 1).to_string(),
                             )
                         {
-                            self.set_block(sample.top, next);
+                            self.form_block(sample.top, next);
                         }
                     } else if let Some(&snow) = self.survival.block_defaults.get("minecraft:snow") {
-                        self.set_block(sample.top, snow);
+                        self.form_block(sample.top, snow);
                     }
                 }
             }
@@ -15629,7 +16705,10 @@ impl PlayPlan {
                 }
                 _ => None,
             };
-            if let Some(next) = next {
+            if let Some(next) = next
+                && let Some(next) =
+                    self.cauldron_event(below, next, "NATURAL_FILL", || "-".to_owned())
+            {
                 self.set_block(below, next);
             }
         }
@@ -15644,6 +16723,10 @@ impl PlayPlan {
                 let z = cz * 16 + (rand::random::<usize>() & 15) as i32;
                 if let Some(y) = self.motion_blocking_top(x, z)
                     && self.raining_at([x, y, z])
+                    && !(self.wants(Event::LightningWeather)
+                        && self.world_cancelled(Event::LightningWeather, || {
+                            world_events::xyz([x, y, z])
+                        }))
                 {
                     self.thunder_strike([x, y, z]);
                 }
@@ -15667,13 +16750,23 @@ impl PlayPlan {
     }
 
     /// Состояние, которое образует поверхность для осадков и молнии.
+    ///
+    /// Таблица по состояниям: столбец просматривается сверху вниз, и сравнение
+    /// имён на каждой клетке стоило миллисекунды тика.
     fn blocks_precipitation(&self, state: u32) -> bool {
-        chunkwake_world::has_flag(state, chunkwake_world::flags::SOLID)
-            || matches!(
-                self.state_name(state),
-                "minecraft:water" | "minecraft:lava" | "minecraft:bubble_column"
-            )
-            || self.survival.placement.prop(state, "waterlogged") == Some("true")
+        let mask = self.precipitation_mask.get_or_init(|| {
+            (0..self.survival.block_names.len() as u32)
+                .map(|state| {
+                    chunkwake_world::has_flag(state, chunkwake_world::flags::SOLID)
+                        || matches!(
+                            self.state_name(state),
+                            "minecraft:water" | "minecraft:lava" | "minecraft:bubble_column"
+                        )
+                        || self.survival.placement.prop(state, "waterlogged") == Some("true")
+                })
+                .collect()
+        });
+        mask.get(state as usize).copied().unwrap_or(false)
     }
 
     /// Верх `MOTION_BLOCKING` для молнии и посадки дракона.
@@ -15817,7 +16910,17 @@ impl PlayPlan {
             let plo = [feet[0] - 0.3, feet[1], feet[2] - 0.3];
             let phi = [feet[0] + 0.3, feet[1] + 1.8, feet[2] + 0.3];
             if (0..3).all(|i| plo[i] < hi[i] && phi[i] > lo[i]) {
-                self.push_control(uuid, Control::Hurt(5.0, Cause::Fire, Some(pos), 0.0, 0));
+                self.push_control(
+                    uuid,
+                    Control::Hurt(
+                        5.0,
+                        Cause::Typed("minecraft:lightning_bolt"),
+                        Some(pos),
+                        0.0,
+                        0,
+                        crate::survival::Blame::NONE,
+                    ),
+                );
             }
         }
         self.lightning_mobs(pos, id);
@@ -15856,9 +16959,9 @@ impl PlayPlan {
             let block_light = self.with_world(|w| w.block_light_at(pos).unwrap_or(0));
             if block_light > 11 {
                 if name == "minecraft:snow" {
-                    self.set_block(pos, AIR);
+                    self.fade_block(pos, AIR);
                 } else if let Some(&water) = self.survival.block_defaults.get("minecraft:water") {
-                    self.set_block(pos, water);
+                    self.fade_block(pos, water);
                 }
             }
             return;
@@ -15881,7 +16984,7 @@ impl PlayPlan {
             && rand::random::<u32>().is_multiple_of(11)
         {
             if let Some(ripe) = pl.with_prop(state, "berries", "true") {
-                self.set_block(pos, ripe);
+                self.grow_block(pos, ripe);
             }
             return;
         }
@@ -15942,13 +17045,15 @@ impl PlayPlan {
                     .is_some_and(|block| self.state_name(block) == "minecraft:air")
                     && let Some(&new) = self.survival.block_defaults.get(name)
                 {
-                    self.set_block(above, new);
+                    if !self.grow_block(above, new) {
+                        return;
+                    }
                     if let Some(reset) = pl.with_prop(state, "age", "0") {
                         self.set_block(pos, reset);
                     }
                 }
             } else if let Some(next) = pl.with_prop(state, "age", &(age + 1).to_string()) {
-                self.set_block(pos, next);
+                self.grow_block(pos, next);
             }
             return;
         }
@@ -15981,8 +17086,10 @@ impl PlayPlan {
                 } else {
                     "minecraft:melon"
                 };
-                if let Some(&new) = self.survival.block_defaults.get(fruit) {
-                    self.set_block(target, new);
+                if let Some(&new) = self.survival.block_defaults.get(fruit)
+                    && !self.grow_block(target, new)
+                {
+                    return;
                 }
                 let attached = if name == "minecraft:pumpkin_stem" {
                     "minecraft:attached_pumpkin_stem"
@@ -16008,7 +17115,7 @@ impl PlayPlan {
         if rand::random::<u32>().is_multiple_of(chance)
             && let Some(next) = pl.with_prop(state, "age", &(age + 1).to_string())
         {
-            self.set_block(pos, next);
+            self.grow_block(pos, next);
         }
     }
 
@@ -16150,13 +17257,13 @@ impl PlayPlan {
                 let base = self.vine_base(state);
                 if has_cw && self.vine_acceptable(cw_pos, cw) {
                     if let Some(next) = self.vine_with_face(base, cw, "true") {
-                        self.set_block(spread, next);
+                        self.spread_block(spread, next, pos);
                     }
                     return;
                 }
                 if has_ccw && self.vine_acceptable(ccw_pos, ccw) {
                     if let Some(next) = self.vine_with_face(base, ccw, "true") {
-                        self.set_block(spread, next);
+                        self.spread_block(spread, next, pos);
                     }
                     return;
                 }
@@ -16166,7 +17273,7 @@ impl PlayPlan {
                     && self.vine_acceptable(crate::redstone::step(pos, cw), opposite)
                 {
                     if let Some(next) = self.vine_with_face(base, opposite, "true") {
-                        self.set_block(cw_pos, next);
+                        self.spread_block(cw_pos, next, pos);
                     }
                     return;
                 }
@@ -16175,7 +17282,7 @@ impl PlayPlan {
                     && self.vine_acceptable(crate::redstone::step(pos, ccw), opposite)
                 {
                     if let Some(next) = self.vine_with_face(base, opposite, "true") {
-                        self.set_block(ccw_pos, next);
+                        self.spread_block(ccw_pos, next, pos);
                     }
                     return;
                 }
@@ -16183,7 +17290,7 @@ impl PlayPlan {
                     && self.vine_acceptable([spread[0], spread[1] + 1, spread[2]], 1)
                     && let Some(next) = self.vine_with_face(base, 1, "true")
                 {
-                    self.set_block([spread[0], spread[1] + 1, spread[2]], next);
+                    self.spread_block([spread[0], spread[1] + 1, spread[2]], next, pos);
                 }
                 return;
             }
@@ -16216,7 +17323,7 @@ impl PlayPlan {
                     }
                 }
                 if self.vine_has_horizontal(next) {
-                    self.set_block(above, next);
+                    self.spread_block(above, next, pos);
                 }
                 return;
             }
@@ -16235,7 +17342,7 @@ impl PlayPlan {
                 };
                 let next = self.vine_copy_random_faces(state, candidate);
                 if candidate != next && self.vine_has_horizontal(next) {
-                    self.set_block(below, next);
+                    self.spread_block(below, next, pos);
                 }
             }
         }
@@ -16310,7 +17417,10 @@ impl PlayPlan {
         else {
             return;
         };
-        self.set_block(pos, state);
+        let source = [pos[0], pos[1] - 1, pos[2]];
+        if !self.spread_block(pos, state, source) {
+            return;
+        }
         self.hub.send(
             None,
             play::level_event(self.ids.level_event, 1033, pos, 0, false),
@@ -16421,7 +17531,7 @@ impl PlayPlan {
             .block_defaults
             .get("minecraft:pointed_dripstone")?;
         let pl = &self.survival.placement;
-        state = pl.with_prop(state, "tip_direction", direction)?;
+        state = pl.with_prop(state, "vertical_direction", direction)?;
         state = pl.with_prop(state, "thickness", thickness)?;
         if waterlogged {
             state = pl.with_prop(state, "waterlogged", "true")?;
@@ -16443,7 +17553,7 @@ impl PlayPlan {
             if pl.prop(state, "thickness") == Some("tip") {
                 return Some(pos);
             }
-            if pl.prop(state, "tip_direction") != Some(want) {
+            if pl.prop(state, "vertical_direction") != Some(want) {
                 return None;
             }
             pos = crate::redstone::step(pos, direction);
@@ -16457,7 +17567,7 @@ impl PlayPlan {
         };
         let pl = &self.survival.placement;
         self.state_name(state) == "minecraft:pointed_dripstone"
-            && pl.prop(state, "tip_direction") == Some("down")
+            && pl.prop(state, "vertical_direction") == Some("down")
             && pl.prop(state, "thickness") == Some("tip")
             && pl.prop(state, "waterlogged") != Some("true")
     }
@@ -16488,7 +17598,7 @@ impl PlayPlan {
         {
             self.set_block(tip, frustum);
         }
-        self.set_block(next, created);
+        self.spread_block(next, created, tip);
     }
 
     fn try_grow_stalagmite(&self, pos: [i32; 3]) {
@@ -16509,11 +17619,11 @@ impl PlayPlan {
                     && pl.sturdy(below, 1)
                     && let Some(created) = self.dripstone_state("up", "tip", false)
                 {
-                    self.set_block(at, created);
+                    self.spread_block(at, created, pos);
                     return;
                 }
             } else if name == "minecraft:pointed_dripstone"
-                && pl.prop(state, "tip_direction") == Some("up")
+                && pl.prop(state, "vertical_direction") == Some("up")
                 && pl.prop(state, "thickness") == Some("tip")
                 && self.dripstone_can_grow(at, 1)
             {
@@ -16530,7 +17640,7 @@ impl PlayPlan {
             return;
         }
         let pl = &self.survival.placement;
-        if pl.prop(state, "tip_direction") != Some("down") {
+        if pl.prop(state, "vertical_direction") != Some("down") {
             return;
         }
         let above = self.block([pos[0], pos[1] + 1, pos[2]]);
@@ -16555,7 +17665,7 @@ impl PlayPlan {
             !self.state_name(state).ends_with(":air") && self.survival.placement.sturdy(state, 0)
         }) && let Some(&netherrack) = self.survival.block_defaults.get("minecraft:netherrack")
         {
-            self.set_block(pos, netherrack);
+            self.fade_block(pos, netherrack);
         }
     }
 
@@ -16639,7 +17749,9 @@ impl PlayPlan {
             2 + rand::random::<u8>() % 4
         };
         if let Some(next) = pl.with_prop(state, "age", &(age + add).min(max_age).to_string()) {
-            self.set_block(pos, next);
+            if self.fertilize_event(&[(pos, next)]) {
+                self.grow_block(pos, next);
+            }
             return true;
         }
         false
@@ -16770,6 +17882,9 @@ impl PlayPlan {
         if !grown || level.writes.keys().any(|&at| self.block(at).is_none()) {
             return false;
         }
+        if !self.structure_grow_event(origin, feature, &level.writes) {
+            return false;
+        }
         for (at, state) in level.writes {
             self.set_block(at, state);
         }
@@ -16798,87 +17913,99 @@ impl PlayPlan {
                 if moisture < 7
                     && let Some(next) = pl.with_prop(state, "moisture", "7")
                 {
-                    self.set_block(pos, next);
+                    self.set_with_event(Event::MoistureChange, pos, next, String::new);
                 }
             } else if moisture > 0 {
                 if let Some(next) = pl.with_prop(state, "moisture", &(moisture - 1).to_string()) {
-                    self.set_block(pos, next);
+                    self.set_with_event(Event::MoistureChange, pos, next, String::new);
                 }
             } else if !self
                 .block(above)
                 .is_some_and(|s| crate::soil::maintains_farmland(self.state_name(s)))
                 && let Some(&dirt) = self.survival.block_defaults.get("minecraft:dirt")
             {
-                self.set_block(pos, dirt);
+                self.fade_block(pos, dirt);
             }
             return;
         }
-        // `SpreadingSnowyDirtBlock.randomTick`: решение — под одним замком
-        // мира, запись — после. Четыре попытки распространения в ванили пишут
-        // сразу, но запись дёрна поверх земли не меняет ни свет, ни покров
-        // других попыток (оба блока непрозрачны), поэтому итог тот же.
-        enum Soil {
-            Dirt,
-            Keep,
-            Spread([Option<([i32; 3], u32)>; 4]),
-        }
+        let decision = self.with_world(|w| self.soil_decision(w, pos));
+        self.apply_soil(pos, state, decision);
+    }
+
+    /// `SpreadingSnowyDirtBlock.randomTick`: решение по одному виду мира, без
+    /// записи. Четыре попытки распространения в ванили пишут сразу, но запись
+    /// дёрна поверх земли не меняет ни свет, ни покров других попыток (оба
+    /// блока непрозрачны), поэтому итог тот же.
+    fn soil_decision(&self, w: &WorldView<'_>, pos: [i32; 3]) -> Soil {
+        use rand::Rng;
         let dirt = self.survival.block_defaults.get("minecraft:dirt").copied();
-        let decision = self.with_world(|w| {
-            let suitable = |at: [i32; 3]| {
-                let above = [at[0], at[1] + 1, at[2]];
-                let cover = w.block(above)?;
-                if self.light.dampening(cover) >= 15
-                    || cells.get(cover as usize).is_some_and(|c| c.full_fluid)
-                {
-                    return None;
-                }
-                let light = w.max_light_at(above);
-                (light >= 4).then_some((cover, light))
-            };
-            let Some((_, light)) = suitable(pos) else {
-                return Soil::Dirt;
-            };
-            if light < 9 {
-                return Soil::Keep;
+        let cells = self.mob_cells();
+        let suitable = |at: [i32; 3]| {
+            let above = [at[0], at[1] + 1, at[2]];
+            let cover = w.block(above)?;
+            if self.light.dampening(cover) >= 15
+                || cells.get(cover as usize).is_some_and(|c| c.full_fluid)
+            {
+                return None;
             }
-            use rand::Rng;
-            let mut rng = rand::thread_rng();
-            let mut spread = [None; 4];
-            for slot in &mut spread {
-                let target = [
-                    pos[0] + rng.r#gen::<i32>().rem_euclid(3) - 1,
-                    pos[1] + rng.r#gen::<i32>().rem_euclid(5) - 3,
-                    pos[2] + rng.r#gen::<i32>().rem_euclid(3) - 1,
-                ];
-                if dirt.is_some()
-                    && w.block(target) == dirt
-                    && let Some((cover, _)) = suitable(target)
-                {
-                    *slot = Some((target, cover));
-                }
+            let light = w.max_light_at(above);
+            (light >= 4).then_some((cover, light))
+        };
+        let Some((_, light)) = suitable(pos) else {
+            return Soil::Dirt;
+        };
+        if light < 9 || dirt.is_none() {
+            return Soil::Keep;
+        }
+        let mut rng = rand::thread_rng();
+        let mut spread = [None; 4];
+        for slot in &mut spread {
+            let target = [
+                pos[0] + rng.r#gen::<i32>().rem_euclid(3) - 1,
+                pos[1] + rng.r#gen::<i32>().rem_euclid(5) - 3,
+                pos[2] + rng.r#gen::<i32>().rem_euclid(3) - 1,
+            ];
+            if w.block(target) == dirt
+                && let Some((cover, _)) = suitable(target)
+            {
+                *slot = Some((target, cover));
             }
-            Soil::Spread(spread)
-        });
+        }
+        if spread.iter().all(Option::is_none) {
+            return Soil::Keep;
+        }
+        Soil::Spread(spread)
+    }
+
+    /// Запись решения [`Self::soil_decision`]: события и блоки.
+    fn apply_soil(&self, pos: [i32; 3], state: u32, decision: Soil) {
+        let Some(&dirt) = self.survival.block_defaults.get("minecraft:dirt") else {
+            return;
+        };
         match decision {
-            Soil::Dirt => {
-                if let Some(dirt) = dirt {
-                    self.set_block(pos, dirt);
-                }
-            }
             Soil::Keep => {}
+            Soil::Dirt => {
+                self.fade_block(pos, dirt);
+            }
             Soil::Spread(spread) => {
-                let Some(&base) = self.survival.block_defaults.get(name) else {
+                let Some(&base) = self.survival.block_defaults.get(self.state_name(state)) else {
                     return;
                 };
                 for (target, cover) in spread.into_iter().flatten() {
+                    // Соседняя клетка могла зарасти в этом же тике.
+                    if self.block(target) != Some(dirt) {
+                        continue;
+                    }
                     let snowy = matches!(
                         self.state_name(cover),
                         "minecraft:snow" | "minecraft:snow_block"
                     );
-                    let next = pl
+                    let next = self
+                        .survival
+                        .placement
                         .with_prop(base, "snowy", if snowy { "true" } else { "false" })
                         .unwrap_or(base);
-                    self.set_block(target, next);
+                    self.spread_block(target, next, pos);
                 }
             }
         }
@@ -16956,8 +18083,9 @@ impl PlayPlan {
         } else {
             stem
         };
-        self.set_block(pos, stem);
-        self.set_block(target, tip);
+        if self.spread_block(target, tip, pos) {
+            self.set_block(pos, stem);
+        }
     }
 
     fn tick_bamboo(&self, pos: [i32; 3], state: u32) {
@@ -17002,6 +18130,10 @@ impl PlayPlan {
         top = pl
             .with_prop(top, "stage", if height == 15 { "1" } else { "0" })
             .unwrap_or(top);
+        let Some(top) = self.state_event(Event::BlockSpread, above, top, || world_events::xyz(pos))
+        else {
+            return;
+        };
         if self.state_name(state) == "minecraft:bamboo_sapling" {
             self.set_block(pos, pl.with_prop(base, "leaves", "none").unwrap_or(base));
         } else {
@@ -17058,7 +18190,7 @@ impl PlayPlan {
             );
             let light = self.with_world(|w| w.max_light_at(target));
             if (fertile || light < 13) && self.survival.placement.sturdy(support, 1) {
-                self.set_block(target, state);
+                self.spread_block(target, state, pos);
                 return;
             }
         }
@@ -17100,20 +18232,30 @@ impl PlayPlan {
 
     /// Снимает блок ТНТ и создаёт сущность с фитилём. Вызывающий пересчитывает
     /// соседние сигналы после правки мира.
-    fn prime_tnt(&self, pos: [i32; 3], fuse: i32) -> bool {
+    fn prime_tnt(
+        &self,
+        pos: [i32; 3],
+        fuse: i32,
+        cause: &str,
+        by: Option<u128>,
+        from: Option<[i32; 3]>,
+    ) -> bool {
         if !self.vars.flag("tnt_explodes") {
             return false;
         }
         let Some(state) = self.block(pos) else {
             return false;
         };
-        if self.state_name(state) != "minecraft:tnt" {
+        if self.state_name(state) != "minecraft:tnt"
+            || self.tnt_prime_cancelled(pos, cause, by, from)
+        {
             return false;
         }
         self.set_block(pos, AIR);
         self.spawn_primed_tnt(
             [pos[0] as f64 + 0.5, pos[1] as f64, pos[2] as f64 + 0.5],
             fuse,
+            by,
         );
         true
     }
@@ -17125,6 +18267,10 @@ impl PlayPlan {
             pos,
             vel: [0.0; 3],
             fuse: fuse.max(1),
+            no_gravity: false,
+            power: crate::tnt::POWER,
+            incendiary: false,
+            source: None,
         };
         self.sim().tnt.lock().unwrap().insert(id, tnt);
         self.mark_work();
@@ -17135,10 +18281,11 @@ impl PlayPlan {
         Some(id)
     }
 
-    fn spawn_primed_tnt(&self, origin: [f64; 3], fuse: i32) {
+    fn spawn_primed_tnt(&self, origin: [f64; 3], fuse: i32, source: Option<u128>) {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let angle = rand::random::<f64>() * std::f64::consts::TAU;
-        let tnt = crate::tnt::Primed::new(origin, angle, fuse);
+        let mut tnt = crate::tnt::Primed::new(origin, angle, fuse);
+        tnt.source = source;
         self.sim().tnt.lock().unwrap().insert(id, tnt);
         self.mark_work();
         if let Some(packets) = self.tnt_spawn(id) {
@@ -17200,9 +18347,6 @@ impl PlayPlan {
                     due.push((id, entity.pos));
                 }
             }
-            for &(id, _) in &due {
-                entities.remove(&id);
-            }
         }
         let gone: FastSet<i32> = due.iter().map(|(id, _)| *id).collect();
         self.hub.send_many_about(
@@ -17229,23 +18373,27 @@ impl PlayPlan {
                     ]
                 }),
         );
-        self.hub
-            .remove_tracked(&due.iter().map(|(id, _)| *id).collect::<Vec<_>>());
         let explodes = self.vars.flag("tnt_explodes");
-        for (_, pos) in due {
+        for &(id, pos) in &due {
             if explodes {
-                self.explode_tnt(pos);
+                self.explode_tnt(id, pos);
             }
+            self.sim().tnt.lock().unwrap().remove(&id);
         }
+        let ids: Vec<i32> = due.iter().map(|(id, _)| *id).collect();
+        self.removal_cause(&ids, "EXPLODE");
+        self.hub.remove_tracked(&ids);
     }
 
     /// Огненный/ветряной заряд попал в сущность: урон, поджог или порыв.
     fn special_projectile_hit(
         &self,
+        id: i32,
         kind: crate::arrows::ThrownKind,
         owner: Option<Uuid>,
         pos: [f64; 3],
         direct: Option<u128>,
+        blast: Option<(f32, bool)>,
     ) {
         use crate::arrows::ThrownKind as K;
         let owner_name = owner.and_then(|o| {
@@ -17260,6 +18408,13 @@ impl PlayPlan {
         let Some(target) = direct else {
             return;
         };
+        let shot = match kind {
+            K::ShulkerBullet => "minecraft:shulker_bullet",
+            K::LargeFireball => "minecraft:fireball",
+            K::SmallFireball => "minecraft:small_fireball",
+            _ => "minecraft:wind_charge",
+        };
+        let blame = survival::Blame::owner(owner.map(|o| o.as_u128())).via(id, shot);
         let player = self
             .hub
             .players
@@ -17275,7 +18430,14 @@ impl PlayPlan {
                 if let Some(uuid) = player {
                     self.push_control(
                         uuid,
-                        Control::Hurt(4.0, Cause::MobArrow("minecraft:shulker"), Some(pos), 0.0, 0),
+                        Control::Hurt(
+                            4.0,
+                            Cause::Typed("minecraft:mob_projectile"),
+                            Some(pos),
+                            0.0,
+                            0,
+                            blame,
+                        ),
                     );
                     if let Some(id) = levitation {
                         self.push_control(
@@ -17296,7 +18458,9 @@ impl PlayPlan {
                             if crate::mobs::hurt(
                                 &mut e.mob,
                                 4.0,
-                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128())),
+                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128()))
+                                    .kind("minecraft:mob_projectile")
+                                    .via(blame.direct),
                                 0.0,
                             )
                             .is_some()
@@ -17328,7 +18492,10 @@ impl PlayPlan {
                 // `LargeFireball.onHit`: 6 урона и 5 с огня цели, затем
                 // взрыв мощностью 1 (`ExplosionInteraction.MOB`, с огнём).
                 if let Some(uuid) = player {
-                    self.push_control(uuid, Control::Hurt(6.0, Cause::Fireball, Some(pos), 0.0, 0));
+                    self.push_control(
+                        uuid,
+                        Control::Hurt(6.0, Cause::Fireball, Some(pos), 0.0, 0, blame),
+                    );
                     self.push_control(uuid, Control::Ignite(100));
                 } else {
                     let mut animation = None;
@@ -17339,7 +18506,9 @@ impl PlayPlan {
                             if crate::mobs::hurt(
                                 &mut e.mob,
                                 6.0,
-                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128())),
+                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128()))
+                                    .kind("minecraft:fireball")
+                                    .via(blame.direct),
                                 0.0,
                             )
                             .is_some()
@@ -17364,11 +18533,14 @@ impl PlayPlan {
                         }
                     }
                 }
-                self.explode_fireball(pos);
+                self.explode_fireball(pos, blast);
             }
             K::SmallFireball => {
                 if let Some(uuid) = player {
-                    self.push_control(uuid, Control::Hurt(5.0, Cause::Fireball, Some(pos), 0.0, 0));
+                    self.push_control(
+                        uuid,
+                        Control::Hurt(5.0, Cause::Fireball, Some(pos), 0.0, 0, blame),
+                    );
                     self.push_control(uuid, Control::Ignite(100));
                 } else {
                     let mut animation = None;
@@ -17379,7 +18551,9 @@ impl PlayPlan {
                             let hit = crate::mobs::hurt(
                                 &mut e.mob,
                                 5.0,
-                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128())),
+                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128()))
+                                    .kind("minecraft:fireball")
+                                    .via(blame.direct),
                                 0.0,
                             );
                             // `igniteForSeconds(5)`: при провалившемся ударе
@@ -17410,7 +18584,7 @@ impl PlayPlan {
                 if let Some(uuid) = player {
                     self.push_control(
                         uuid,
-                        Control::Hurt(1.0, Cause::WindCharge(owner_name), Some(pos), 0.0, 0),
+                        Control::Hurt(1.0, Cause::WindCharge(owner_name), Some(pos), 0.0, 0, blame),
                     );
                 } else {
                     let mut animation = None;
@@ -17421,7 +18595,9 @@ impl PlayPlan {
                             if crate::mobs::hurt(
                                 &mut e.mob,
                                 1.0,
-                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128())),
+                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128()))
+                                    .kind("minecraft:wind_charge")
+                                    .via(blame.direct),
                                 0.0,
                             )
                             .is_some()
@@ -17455,6 +18631,8 @@ impl PlayPlan {
     /// разрушения блоков, частицы `gust_emitter_small` и звук взрыва.
     fn wind_burst(&self, center: [f64; 3], owner: Option<Uuid>) {
         let radius = 1.2f64;
+        // `BlockInteraction.TRIGGER`: рычаги, кнопки, люки, калитки и свечи.
+        self.trigger_blocks(center, radius);
         let reach = radius * 2.0;
         let owner_name = owner.and_then(|o| {
             self.hub
@@ -17486,7 +18664,11 @@ impl PlayPlan {
             let exposure = self.explosion_exposure(center, eye);
             let damage = crate::tnt::damage(dist, exposure, radius as f32);
             if damage > 0.0 {
-                self.push_control(uuid, Control::Hurt(damage, cause, Some(center), 0.0, 0));
+                let blame = survival::Blame::owner(owner.map(|o| o.as_u128()));
+                self.push_control(
+                    uuid,
+                    Control::Hurt(damage, cause, Some(center), 0.0, 0, blame),
+                );
             }
             let len = dist.max(1e-4);
             let strength = (1.0 - dist / reach) * exposure;
@@ -17538,7 +18720,8 @@ impl PlayPlan {
                     && crate::mobs::hurt(
                         &mut e.mob,
                         damage,
-                        crate::mobs::Source::at(center, owner.map(|u| u.as_u128())),
+                        crate::mobs::Source::at(center, owner.map(|u| u.as_u128()))
+                            .kind("minecraft:wind_charge"),
                         0.0,
                     )
                     .is_some()
@@ -17596,8 +18779,21 @@ impl PlayPlan {
         self.emit_vibration(center, "minecraft:explode");
     }
 
-    fn explode_tnt(&self, pos: [f64; 3]) {
-        self.explode([pos[0], pos[1] + 0.0625, pos[2]], crate::tnt::POWER, false);
+    fn explode_tnt(&self, id: i32, pos: [f64; 3]) {
+        let token = self.blast_token(|| self.object_token(id, "minecraft:tnt"));
+        let (power, fire) = self
+            .sim()
+            .tnt
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map_or((crate::tnt::POWER, false), |t| (t.power, t.incendiary));
+        let Some((power, fire)) = self.prime_explosion(&token, power, fire) else {
+            return;
+        };
+        entity_events::as_exploder(token, fire, || {
+            self.explode_with([pos[0], pos[1] + 0.0625, pos[2]], power, false, fire, None);
+        });
     }
 
     /// `ServerLevel.explode` с взаимодействием TNT. `rails_safe` —
@@ -17713,20 +18909,28 @@ impl PlayPlan {
 
     /// `LargeFireball`: взрыв мощностью 1 с огнём; блоки — только при
     /// `mob_griefing` (`ExplosionInteraction.MOB`).
-    pub(super) fn explode_fireball(&self, center: [f64; 3]) {
-        self.explode_full(
-            center,
-            1.0,
-            false,
-            true,
-            None,
-            Some("minecraft:fireball"),
-            None,
-            true,
-            None,
-            None,
-            None,
-        );
+    pub(super) fn explode_fireball(&self, center: [f64; 3], blast: Option<(f32, bool)>) {
+        // Снаряд уже убран из мира: у обёртки есть только вид.
+        let token = self.blast_token(|| self.object_token(0, "minecraft:fireball"));
+        let (power, fire) = blast.unwrap_or((1.0, true));
+        let Some((power, fire)) = self.prime_explosion(&token, power, fire) else {
+            return;
+        };
+        entity_events::as_exploder(token, fire, || {
+            self.explode_full(
+                center,
+                power,
+                false,
+                true,
+                None,
+                Some("minecraft:fireball"),
+                None,
+                true,
+                None,
+                None,
+                None,
+            );
+        });
     }
 
     /// Клетки взрыва (`ServerExplosion.calculateExplodedPositions`) без правок
@@ -17821,12 +19025,14 @@ impl PlayPlan {
         selected: Option<&[[i32; 3]]>,
         drop: Option<f32>,
     ) {
+        let exploder = entity_events::take_exploder();
+        let fire = exploder.as_ref().map_or(fire, |e| e.1);
         let keep_blocks = !break_blocks || (mob.is_some() && !self.vars.flag("mob_griefing"));
         let cause = cause.unwrap_or_else(|| mob.map_or(Cause::Explosion, Cause::MobExplosion));
         // `ServerExplosion`: шанс дропа `1 / мощность`, если включено правило
         // этого вида взрыва, иначе блок роняет лут всегда. Явный `yield`
         // (событие плагина) важнее правила.
-        let drop_chance = drop.unwrap_or_else(|| {
+        let mut drop_chance = drop.unwrap_or_else(|| {
             let rule = match &cause {
                 Cause::MobExplosion(_) => "mob_explosion_drop_decay",
                 Cause::BadRespawnPoint => "block_explosion_drop_decay",
@@ -17843,8 +19049,25 @@ impl PlayPlan {
         if keep_blocks {
             blocks.clear();
         }
-        self.damage_tnt_targets(center, power, cause, creeper);
+        let blame = exploder.as_ref().map_or_else(
+            || survival::Blame::owner(creeper.map(|c| c.0)),
+            |e| self.blame_of(&e.0),
+        );
+        self.damage_tnt_targets(center, power, cause, creeper, blame);
+        // `ServerExplosion.interactWithBlocks`: событие только когда взрыв
+        // вообще трогает блоки; отмена не отменяет огонь.
+        let mut cancelled = false;
+        if let Some((token, _)) = &exploder
+            && !keep_blocks
+            && self.wants(Event::EntityExplode)
+        {
+            (cancelled, drop_chance, blocks) =
+                self.entity_explode(token, center, drop_chance, blocks);
+        }
         let fire_at: Vec<[i32; 3]> = if fire { blocks.clone() } else { Vec::new() };
+        if cancelled {
+            blocks.clear();
+        }
         for block in blocks {
             let Some(state) = self.block(block) else {
                 continue;
@@ -17904,7 +19127,13 @@ impl PlayPlan {
             }
         }
         for block in chain {
-            if self.prime_tnt(block, 10 + rand::random::<u8>() as i32 % 20) {
+            if self.prime_tnt(
+                block,
+                10 + rand::random::<u8>() as i32 % 20,
+                "EXPLOSION",
+                None,
+                None,
+            ) {
                 touched.extend_from_slice(&crate::redstone::around(block));
             }
         }
@@ -17965,6 +19194,7 @@ impl PlayPlan {
         power: f32,
         cause: Cause,
         creeper: Option<(u128, bool)>,
+        blame: survival::Blame,
     ) {
         let difficulty = self.difficulty();
         let reach = power as f64 * 2.0;
@@ -17999,7 +19229,10 @@ impl PlayPlan {
                 crate::tnt::damage(dist, self.explosion_exposure(center, eye), power),
             );
             if damage > 0.0 {
-                self.push_control(uuid, Control::Hurt(damage, cause, Some(center), 0.0, 0));
+                self.push_control(
+                    uuid,
+                    Control::Hurt(damage, cause, Some(center), 0.0, 0, blame),
+                );
             }
         }
         let mut mobs = self.sim().mobs.lock().unwrap();
@@ -18008,6 +19241,10 @@ impl PlayPlan {
         // первому убитому виду из `charged_creeper/*`.
         let mut skull_dropped = false;
         for (&id, entry) in mobs.iter_mut() {
+            // Взрывающийся крипер сам себя не бьёт (он ещё в мире).
+            if attacker == Some(entry.mob.uuid) {
+                continue;
+            }
             let mpos = entry.mob.pos;
             let dist = center
                 .iter()
@@ -18025,7 +19262,12 @@ impl PlayPlan {
             let hit = crate::mobs::hurt(
                 &mut entry.mob,
                 damage,
-                crate::mobs::Source::at(center, attacker),
+                crate::mobs::Source {
+                    attacker: attacker.or(blame.by),
+                    ..crate::mobs::Source::at(center, attacker)
+                }
+                .kind(cause.damage_type())
+                .via(blame.direct),
                 0.4,
             );
             if let Some(died) = hit {
@@ -18074,7 +19316,8 @@ impl PlayPlan {
         1.0
     }
 
-    fn shoot_owned(&self, shot: OwnedShot) {
+    /// Готовый снаряд стрелка, который ждёт событий: id и вид сущности.
+    fn hold_owned(&self, shot: OwnedShot) -> (i32, i32) {
         let dir = crate::arrows::aim(shot.yaw as f64, shot.pitch as f64, shot.yaw_offset);
         let spread = if shot.rocket {
             0.0
@@ -18105,16 +19348,7 @@ impl PlayPlan {
         } else {
             self.survival.arrow_entity_type
         };
-        // `ProjectileLaunchEvent` при `addFreshEntity`: отмена — снаряда нет.
-        let name = if shot.rocket {
-            "FIREWORK_ROCKET"
-        } else {
-            "ARROW"
-        };
-        if self.launch_cancelled_sync(shot.uuid, name, shot.eye, vel, shot.weapon) {
-            return;
-        }
-        self.launch(ty, arrow);
+        (self.hold_shot(arrow), ty)
     }
 
     /// Правый клик по луку или арбалету. Заряженный арбалет стреляет сразу.
@@ -18215,27 +19449,6 @@ impl PlayPlan {
         let plain = ammo.is_none_or(|i| {
             inv.slots[i].is_some_and(|s| self.item_name(s.item) == "minecraft:arrow")
         });
-        let ammo_name = ammo
-            .and_then(|i| inv.slots[i])
-            .map_or("minecraft:arrow", |s| self.item_name(s.item));
-        let Some(consume) = self
-            .shoot_bow_event(
-                uuid,
-                stack.item,
-                ammo_name,
-                power,
-                slot,
-                !creative && !(infinity && plain),
-            )
-            .await
-        else {
-            return self.send_slots(conn, inv, &[slot]).await;
-        };
-        let mut changed = vec![slot];
-        if let Some(i) = ammo.filter(|_| consume) {
-            inv.consume_at(i);
-            changed.push(i);
-        }
         let Some((feet, yaw, pitch)) = self.player_at(uuid) else {
             return Ok(());
         };
@@ -18246,7 +19459,8 @@ impl PlayPlan {
             crate::arrows::BASE_DAMAGE + 0.5 + 0.5 * level as f64
         };
         let punch = chunkwake_protocol::components::stack_level(stack.extra, "minecraft:punch");
-        self.shoot_owned(OwnedShot {
+        let spends = !creative && !(infinity && plain);
+        let (shot, ty) = self.hold_owned(OwnedShot {
             uuid,
             eye: eye_of(feet),
             yaw,
@@ -18259,11 +19473,30 @@ impl PlayPlan {
             pierce: 0,
             rocket: false,
             rocket_stack: None,
-            creative_only: !consume,
+            creative_only: !spends,
             weapon: Some(stack),
         });
+        let bullet = ammo
+            .and_then(|i| inv.slots[i])
+            .or_else(|| self.item_id("minecraft:arrow").map(|i| Stack::new(i, 1)));
+        let Some(consume) = self.shoot_bow_event(uuid, stack, bullet, power, slot, spends, shot)
+        else {
+            self.drop_shot(shot);
+            return self.send_slots(conn, inv, &[slot]).await;
+        };
+        if consume != spends
+            && let Some(a) = self.sim().arrows.lock().unwrap().get_mut(&shot)
+        {
+            a.creative_only = !consume;
+        }
+        let mut changed = vec![slot];
+        if let Some(i) = ammo.filter(|_| consume) {
+            inv.consume_at(i);
+            changed.push(i);
+        }
+        self.release_shot(shot, ty);
         if !creative && let Some(mut s) = inv.slots[slot] {
-            let broke = self.wear_one(&mut s);
+            let broke = self.wear_player(uuid, &mut s, 1);
             inv.slots[slot] = (!broke).then_some(s);
             if broke {
                 self.award_stat(uuid, "minecraft:broken", self.item_name(s.item), 1);
@@ -18335,21 +19568,6 @@ impl PlayPlan {
         let Some((feet, yaw, pitch)) = self.player_at(uuid) else {
             return Ok(());
         };
-        // Снаряд арбалета уже потрачен при зарядке: `setConsumeItem` тут ни на что не влияет.
-        if self
-            .shoot_bow_event(
-                uuid,
-                stack.item,
-                self.item_name(loaded[0].item),
-                1.0,
-                slot,
-                true,
-            )
-            .await
-            .is_none()
-        {
-            return self.send_slots(conn, inv, &[slot]).await;
-        }
         self.advancement_shot_crossbow(uuid, self.item_name(stack.item));
         let multi =
             chunkwake_protocol::components::stack_level(stack.extra, "minecraft:multishot") > 0;
@@ -18360,7 +19578,10 @@ impl PlayPlan {
             &[0.0]
         };
         let eye = eye_of(feet);
-        for ammo in &loaded {
+        // `ProjectileWeaponItem.shoot`: прочность тратит каждый снаряд
+        // (ракета — 3), отмена обрывает залп, а арбалет уже разряжен.
+        let mut wear = 0;
+        'volley: for ammo in &loaded {
             let name = self.item_name(ammo.item);
             let rocket = name == "minecraft:firework_rocket";
             let speed = if rocket {
@@ -18369,7 +19590,7 @@ impl PlayPlan {
                 crate::arrows::CROSSBOW_ARROW
             };
             for &off in offsets {
-                self.shoot_owned(OwnedShot {
+                let (shot, ty) = self.hold_owned(OwnedShot {
                     uuid,
                     eye,
                     yaw,
@@ -18386,12 +19607,22 @@ impl PlayPlan {
                     creative_only: off != 0.0 || mode == 1,
                     weapon: Some(stack),
                 });
+                // Снаряд потрачен при зарядке: `setConsumeItem` ни на что не влияет.
+                if self
+                    .shoot_bow_event(uuid, stack, Some(*ammo), 1.0, slot, true, shot)
+                    .is_none()
+                {
+                    self.drop_shot(shot);
+                    break 'volley;
+                }
+                self.release_shot(shot, ty);
+                wear += if rocket { 3 } else { 1 };
             }
         }
         let mut next = stack;
         next.extra = charged_extra(stack.extra, Vec::new());
         let creative = mode == 1;
-        if !creative && self.wear_one(&mut next) {
+        if !creative && wear > 0 && self.wear_player(uuid, &mut next, wear) {
             self.award_stat(uuid, "minecraft:broken", self.item_name(next.item), 1);
             inv.slots[slot] = None;
             self.break_in_hand(entity, slot == survival::OFFHAND);
@@ -18404,27 +19635,32 @@ impl PlayPlan {
 
     /// `EntityShootBowEvent` перед выстрелом: `None` — плагин отменил,
     /// иначе тратить ли снаряд (`setConsumeItem`).
-    async fn shoot_bow_event(
+    #[allow(clippy::too_many_arguments)]
+    fn shoot_bow_event(
         &self,
         uuid: Uuid,
-        weapon: i32,
-        ammo: &str,
+        weapon: Stack,
+        ammo: Slot,
         force: f64,
         slot: usize,
         consume: bool,
+        shot: i32,
     ) -> Option<bool> {
         let hand = if slot == survival::OFFHAND {
             "OFF_HAND"
         } else {
             "HAND"
         };
-        let weapon = self.item_name(weapon);
-        let c = u8::from(consume);
         match self
-            .plugin_event(Event::ShootBow, uuid, || {
-                format!("{weapon} {ammo} {force} {hand} {c}")
+            .sync_player_event(Event::ShootBow, uuid, || {
+                format!(
+                    "P:{uuid} {} {force} {hand} {}\n{}\n{}",
+                    self.shot_token(shot),
+                    u8::from(consume),
+                    self.slot_line(Some(weapon)),
+                    self.slot_line(ammo),
+                )
             })
-            .await
             .as_deref()
             .map(str::trim)
         {
@@ -18509,6 +19745,9 @@ impl PlayPlan {
 
     /// Шифт на транспорте: `VehicleExitEvent` (отмена — игрок остаётся).
     fn exit_cancelled(&self, uuid: Uuid) -> bool {
+        if self.dismount_cancelled(uuid) {
+            return true;
+        }
         if !self.hooks().is_some_and(|h| h.listens(Event::VehicleExit)) {
             return false;
         }
@@ -18519,66 +19758,6 @@ impl PlayPlan {
         found.is_some_and(|(kind, id, pos)| {
             self.vehicle_cancelled(Event::VehicleExit, uuid, &kind, id, pos)
         })
-    }
-
-    /// `ProjectileLaunchEvent` из синхронного кода (стрела, трезубец).
-    fn launch_cancelled_sync(
-        &self,
-        uuid: Uuid,
-        ty: &str,
-        at: [f64; 3],
-        vel: [f64; 3],
-        stack: Option<Stack>,
-    ) -> bool {
-        self.sync_player_event(Event::ProjectileLaunch, uuid, || {
-            format!(
-                "{ty} {} {} {} {} {} {}\n{}",
-                at[0],
-                at[1],
-                at[2],
-                vel[0],
-                vel[1],
-                vel[2],
-                self.slot_line(stack)
-            )
-        })
-        .is_some_and(|r| r.trim() == "c")
-    }
-
-    /// `ProjectileLaunchEvent` брошенного предмета:
-    /// `ТИП x y z vx vy vz\nстопка` → `c` отменяет.
-    async fn launch_cancelled(
-        &self,
-        uuid: Uuid,
-        kind: crate::arrows::ThrownKind,
-        at: [f64; 3],
-        vel: [f64; 3],
-        stack: Stack,
-    ) -> bool {
-        use crate::arrows::ThrownKind as K;
-        let ty = match kind {
-            K::Snowball => "SNOWBALL",
-            K::Egg => "EGG",
-            K::Pearl => "ENDER_PEARL",
-            K::Potion => "SPLASH_POTION",
-            K::Lingering => "LINGERING_POTION",
-            K::Experience => "EXPERIENCE_BOTTLE",
-            _ => return false,
-        };
-        self.plugin_event(Event::ProjectileLaunch, uuid, || {
-            format!(
-                "{ty} {} {} {} {} {} {}\n{}",
-                at[0],
-                at[1],
-                at[2],
-                vel[0],
-                vel[1],
-                vel[2],
-                self.slot_line(Some(stack))
-            )
-        })
-        .await
-        .is_some_and(|r| r.trim() == "c")
     }
 
     /// `PlayerItemConsumeEvent` перед тем, как еда или зелье подействуют:
@@ -18622,6 +19801,89 @@ impl PlayPlan {
         }
     }
 
+    /// Удочка в любой руке; без поплавков в мире ответ не важен.
+    fn holds_rod(&self, inv: &Inventory) -> bool {
+        self.sim().fish.lock().unwrap().is_empty()
+            || [36 + inv.selected, survival::OFFHAND]
+                .iter()
+                .filter_map(|&s| inv.slots[s])
+                .any(|s| self.item_name(s.item) == "minecraft:fishing_rod")
+    }
+
+    /// Сундук Края вошедшего игрока: общий с плагинами инвентарь.
+    fn open_ender(&self, uuid: Uuid, slots: &[Slot]) {
+        let id = self.next_plugin_inv.fetch_add(1, Ordering::Relaxed);
+        self.plugin_invs.lock().unwrap().insert(
+            id,
+            PluginInv {
+                slots: slots.to_vec(),
+                menu: self.survival.menu_rows[2],
+                player: None,
+            },
+        );
+        if let Some(old) = self.ender_invs.lock().unwrap().insert(uuid, id) {
+            self.plugin_invs.lock().unwrap().remove(&old);
+        }
+    }
+
+    /// Правки плагинов в сундуке Края; `true` — содержимое изменилось.
+    fn pull_ender(&self, uuid: Uuid, ender: &mut Vec<Slot>) -> bool {
+        let Some(id) = self.ender_invs.lock().unwrap().get(&uuid).copied() else {
+            return false;
+        };
+        let invs = self.plugin_invs.lock().unwrap();
+        match invs.get(&id) {
+            Some(p) if p.slots != *ender => {
+                ender.clone_from(&p.slots);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Игрок сам переложил вещи в сундуке Края.
+    fn push_ender(&self, uuid: Uuid, ender: &[Slot]) {
+        let Some(id) = self.ender_invs.lock().unwrap().get(&uuid).copied() else {
+            return;
+        };
+        if let Some(p) = self.plugin_invs.lock().unwrap().get_mut(&id) {
+            p.slots = ender.to_vec();
+        }
+        let pos = plugin_pos(id);
+        for tx in self.controls.lock().unwrap().values() {
+            let _ = tx.send(Control::ContainerChanged(pos));
+        }
+    }
+
+    /// Игрок начал, сменил или закончил пользоваться предметом.
+    fn note_using(&self, uuid: Uuid, slot: Option<usize>, ticks: u32) {
+        let mut using = self.using.lock().unwrap();
+        let Some(slot) = slot else {
+            using.remove(&uuid);
+            return;
+        };
+        if using.get(&uuid).is_none_or(|u| u.0 != slot) || ticks <= 1 {
+            using.insert(uuid, (slot, self.game_time.load(Ordering::Relaxed)));
+        }
+    }
+
+    /// `using` → `слот тики блокирует` или пусто.
+    fn using_request(&self, uuid: Uuid) -> String {
+        let Some((slot, since)) = self.using.lock().unwrap().get(&uuid).copied() else {
+            return String::new();
+        };
+        let ticks = self.game_time.load(Ordering::Relaxed) - since;
+        let blocks = self
+            .live
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .and_then(|l| l.slots[slot])
+            .and_then(|s| self.survival.items.get(s.item as usize)?.blocks)
+            .is_some_and(|b| ticks >= i64::from(b.block_delay_ticks));
+        format!("{slot} {ticks} {}", u8::from(blocks))
+    }
+
     /// Инвентари плагинов: `new <размер> chest|hopper|dispenser` → номер,
     /// `get <id>` → строки слотов (`-` — пусто), `set <id> <слот> <стопка|->`.
     fn plugin_inv_request(&self, line: &str) -> String {
@@ -18645,10 +19907,43 @@ impl PlayPlan {
                     PluginInv {
                         slots: vec![None; size as usize],
                         menu,
+                        player: None,
                     },
                 );
                 id.to_string()
             }
+            // Обёртку Java собрал сборщик мусора.
+            "free" => {
+                if let Some(id) = num(it.next()) {
+                    self.plugin_invs.lock().unwrap().remove(&id);
+                }
+                String::new()
+            }
+            // Инвентарь игрока окном 9×5: 0–35 вещи, 36–39 броня, 40 вторая рука.
+            "player" => {
+                let Some(uuid) = it.next().and_then(|u| Uuid::parse_str(u.trim()).ok()) else {
+                    return String::new();
+                };
+                let mut known = self.player_invs.lock().unwrap();
+                let id = *known.entry(uuid).or_insert_with(|| {
+                    let id = self.next_plugin_inv.fetch_add(1, Ordering::Relaxed);
+                    self.plugin_invs.lock().unwrap().insert(
+                        id,
+                        PluginInv {
+                            slots: vec![None; 45],
+                            menu: self.survival.menu_rows[4],
+                            player: Some(uuid),
+                        },
+                    );
+                    id
+                });
+                id.to_string()
+            }
+            "ender" => it
+                .next()
+                .and_then(|u| Uuid::parse_str(u.trim()).ok())
+                .and_then(|u| self.ender_invs.lock().unwrap().get(&u).copied())
+                .map_or_else(String::new, |id| id.to_string()),
             "get" => {
                 let Some(id) = num(it.next()) else {
                     return String::new();
@@ -18740,7 +20035,7 @@ impl PlayPlan {
         &self,
         uuid: Uuid,
         window: &mut Window,
-        title: &serde_json::Value,
+        title: &mut serde_json::Value,
     ) -> bool {
         if !self
             .hooks()
@@ -18748,7 +20043,7 @@ impl PlayPlan {
         {
             return true;
         }
-        let title = serde_json::to_string(title).unwrap_or_default();
+        let shown = serde_json::to_string(title).unwrap_or_default();
         let holder = self.block(window.pos).map_or_else(
             || "minecraft:air".to_owned(),
             |state| self.state_name(state).to_owned(),
@@ -18768,12 +20063,18 @@ impl PlayPlan {
             arg.push_str(&self.slot_line(*slot));
         }
         arg.push('\n');
-        arg.push_str(&title);
+        arg.push_str(&shown);
         let Some(reply) = self.plugin_event(Event::InventoryOpen, uuid, || arg).await else {
             return true;
         };
         if reply.trim() == "c" {
             return false;
+        }
+        // `InventoryOpenEvent.titleOverride`.
+        if let Some(own) = reply.lines().find_map(|l| l.strip_prefix("t "))
+            && let Ok(own) = serde_json::from_str(own)
+        {
+            *title = own;
         }
         let changed =
             apply_inventory_open_reply(&mut window.slots, &reply, |name| self.item_id(name));
@@ -18949,14 +20250,13 @@ impl PlayPlan {
         ender: &mut Vec<Slot>,
         window: &mut Option<Window>,
         uuid: Uuid,
+        reason: &str,
     ) {
         let (native, arg) = match window.as_ref() {
             Some(w) => {
                 let pid = plugin_of(w.pos);
-                let mut arg = pid.map_or_else(|| w.id.to_string(), |pid| pid.to_string());
+                let mut arg = format!("{} {reason}", pid.unwrap_or(w.id));
                 if pid.is_none() {
-                    arg.clear();
-                    arg.push_str(&w.id.to_string());
                     for slot in &w.slots {
                         arg.push('\n');
                         arg.push_str(&self.slot_line(*slot));
@@ -19115,7 +20415,8 @@ impl PlayPlan {
         lap(PH_BLOCKS, &mut watch);
         self.flush_moves();
         self.tick_player_triggers();
-        self.tick_entity_cramming();
+        self.tick_crowds();
+        self.tick_bodies();
         lap(PH_MOVES, &mut watch);
         if let Some(h) = self.hooks() {
             h.tick(tick_started.elapsed().as_secs_f64() * 1000.0);
@@ -19176,7 +20477,9 @@ impl PlayPlan {
                 w.lap(phase);
             }
         };
+        self.flush_light();
         self.refresh_simulated();
+        self.watch_lifecycle();
         self.drain_force_queue();
         self.tick_game_tests();
         lap(PH_REFRESH, watch);
@@ -19189,15 +20492,20 @@ impl PlayPlan {
         self.tick_tnt();
         self.tick_falling_blocks();
         self.tick_lightning();
+        self.drain_knockbacks();
+        self.drain_wounds();
+        self.drop_deaths();
         self.tick_mobs();
         self.tick_pregnant_frogs();
         self.tick_minecarts();
         self.tick_boats();
+        self.vehicle_tick_events();
         self.tick_leashes();
         self.tick_fishing();
         self.tick_villagers();
         self.tick_item_frames();
         self.tick_paintings();
+        self.drain_lifecycle();
         self.tick_beacons();
         self.tick_conduits();
         lap(PH_MOBS, watch);
@@ -19221,9 +20529,12 @@ impl PlayPlan {
         self.tick_bosses();
         self.tick_scheduled_functions();
         self.tick_vibrations();
+        lap(PH_WORLD, watch);
         self.tick_random_blocks();
         self.tick_precipitation();
+        lap(PH_RANDOM, watch);
         self.publish_tracked();
+        lap(PH_TRACKING, watch);
         {
             let _edit = self.world_edit.lock().unwrap();
             self.tick_redstone(watch);
@@ -19370,6 +20681,30 @@ impl DimSim {
     }
 }
 
+/// Сколько просроченных тиков отбросить: `MinecraftServer.runServer` у Paper
+/// догоняет не больше пяти (`misc.catchup-ticks`).
+fn skipped_ticks(late: Duration, interval: Duration) -> u32 {
+    const CATCH_UP: u128 = 5;
+    // Тик, до срока которого прошло `late`, сам входит в число опоздавших.
+    let behind = late.as_nanos() / interval.as_nanos().max(1) + 1;
+    u32::try_from(behind.saturating_sub(CATCH_UP)).unwrap_or(u32::MAX - 1)
+}
+
+#[cfg(test)]
+mod tick_schedule_tests {
+    use super::{Duration, skipped_ticks};
+
+    #[test]
+    fn at_most_five_ticks_are_caught_up() {
+        let interval = Duration::from_millis(50);
+        assert_eq!(skipped_ticks(Duration::ZERO, interval), 0);
+        // Пять опоздавших тиков отыгрываются все.
+        assert_eq!(skipped_ticks(Duration::from_millis(249), interval), 0);
+        assert_eq!(skipped_ticks(Duration::from_millis(250), interval), 1);
+        assert_eq!(skipped_ticks(Duration::from_secs(10), interval), 196);
+    }
+}
+
 impl PlayPlan {
     /// Запускает тик рассылки движений: раз в 50 мс одна пачка на всех.
     ///
@@ -19380,14 +20715,13 @@ impl PlayPlan {
         let plan = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut interval = TICK;
-            let mut tick = tokio::time::interval(interval);
-            // Догоняем пропущенные дедлайны, как ванильный tick loop: `Skip`
-            // навсегда терял тик при опоздании на несколько миллисекунд и
-            // ронял TPS под нагрузкой.
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
+            let mut next = tokio::time::Instant::now();
             let mut rate = 20.0;
             loop {
-                tick.tick().await;
+                tokio::time::sleep_until(next).await;
+                // Опоздавшие тики догоняем, но не все: после подвисания мир
+                // иначе нёсся бы ускоренно, пока не отыграет каждый.
+                next += interval * (1 + skipped_ticks(next.elapsed(), interval));
                 let Some(plan) = plan.upgrade() else { return };
                 // Скорость и заморозка живут в замерах: там же их видят команды.
                 let (new_rate, frozen, step) = {
@@ -19399,11 +20733,15 @@ impl PlayPlan {
                 if (new_rate - rate).abs() > f64::EPSILON {
                     rate = new_rate;
                     interval = Duration::from_secs_f64(1.0 / rate);
-                    tick = tokio::time::interval(interval);
-                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
+                    next = tokio::time::Instant::now() + interval;
                 }
                 if frozen && !step {
                     continue;
+                }
+                // Задача плагина («создал сущность → настроил») не рвётся тиком
+                // мира. Долгая ждёт не больше тика и мир не останавливает.
+                if let Some(hooks) = plan.hooks() {
+                    hooks.settle(TICK);
                 }
                 plan.tick_once();
             }
@@ -19550,15 +20888,21 @@ impl PlayPlan {
             .collect();
         let mut gone = Vec::new();
         for e in &all {
-            let here = e.dim == self.active_dim() && view.sees(e.pos, PLAYER_TRACKING_RANGE);
+            let here = e.dim == self.active_dim()
+                && view.sees(e.pos, PLAYER_TRACKING_RANGE)
+                && !self.hub.hides(me, e.entity_id);
             match (here, visible.contains(&e.entity_id)) {
                 (true, false) => {
-                    out.extend(self.spawn_frame(e, me));
                     visible.insert(e.entity_id);
+                    if self.veto(Event::PlayerTrackEntity, me, || format!("P:{}", e.uuid)) {
+                        continue;
+                    }
+                    out.extend(self.spawn_frame(e, me));
                 }
                 (false, true) => {
                     gone.push(e.entity_id);
                     visible.remove(&e.entity_id);
+                    self.notify_event(Event::PlayerUntrackEntity, me, || format!("P:{}", e.uuid));
                 }
                 _ => {}
             }
@@ -19642,7 +20986,7 @@ impl PlayPlan {
         login.show_death_screen = !self.vars.flag("immediate_respawn");
         login.limited_crafting = self.vars.flag("limited_crafting");
         // Вход сразу в измерение сохранения.
-        login.spawn = self.dimension_spawn(self.active_dim(), &login);
+        login.spawn = self.dimension_spawn(uuid, self.active_dim(), &login);
         login.entity_id = me.entity_id;
         login.spawn.game_mode = state.game_mode.unwrap_or(login.spawn.game_mode);
         conn.send(&play::login(ids.login, &login)).await?;
@@ -19665,19 +21009,9 @@ impl PlayPlan {
         for packet in self.joined_packets(uuid) {
             conn.send(&packet).await?;
         }
-        conn.send(&play::player_abilities(
-            ids.player_abilities,
-            login.spawn.game_mode,
-            self.allow_flight.load(Ordering::Relaxed),
-        ))
-        .await?;
-        conn.send(&play::set_time(
-            ids.set_time,
-            self.game_time.load(Ordering::Relaxed),
-            self.day_time.load(Ordering::Relaxed),
-            self.vars.flag("advance_time"),
-        ))
-        .await?;
+        conn.send(&self.abilities_packet(uuid, login.spawn.game_mode))
+            .await?;
+        conn.send(&self.time_packet_for(uuid)).await?;
         let weather = self.vars.weather();
         let levels = *self.weather_levels.lock().unwrap();
         for (kind, value) in [
@@ -19695,7 +21029,7 @@ impl PlayPlan {
         ))
         .await?;
         let level = self.op_level(uuid);
-        conn.send(&self.commands_packet(level)).await?;
+        conn.send(&self.commands_packet(uuid, level)).await?;
         conn.send(&permission_event(ids.entity_event, me.entity_id, level))
             .await?;
         conn.send(&play::game_event(
@@ -19710,8 +21044,10 @@ impl PlayPlan {
             (me.pos[2].floor() as i32) >> 4,
         );
         // `ChunkMap.getPlayerViewDistance`: запрос клиента в пределах 2..обзор сервера.
-        let mut r_view = i32::from(me.view_distance).clamp(2, login.view_distance.max(2));
+        let mut r_view = self.player_view(uuid, me.view_distance);
         self.view_radius.fetch_max(r_view, Ordering::Relaxed);
+        // `Player.setViewDistance`: настройка клиента больше не меняет радиус.
+        let mut forced_view = false;
         let mut center = (cx, cz);
         let mut stream = stream::ChunkStream::new(center, r_view);
         stream.viewer = uuid;
@@ -19732,6 +21068,7 @@ impl PlayPlan {
             .lock()
             .unwrap()
             .values()
+            .filter(|p| !self.hub.hides(uuid, p.entity_id))
             .map(|p| p.entry.clone())
             .collect();
         // Свой TAB-лист тоже идёт через clientbound-мост: иначе плагин не
@@ -19745,6 +21082,9 @@ impl PlayPlan {
         let dim = self.active_dim();
         for e in others
             .iter()
+            // С плагинами соседей покажет первый тик слежения, как в Paper:
+            // `PlayerJoinEvent` успевает скрыть кого надо.
+            .filter(|_| self.hooks().is_none())
             .filter(|e| e.dim == dim && stream.sees(e.pos, PLAYER_TRACKING_RANGE))
         {
             out.extend(self.spawn_frame(e, me.entry.uuid));
@@ -19757,9 +21097,8 @@ impl PlayPlan {
         // Keep-alive: шлём раз в 15 с, ответ ждём не дольше 30 с.
         let mut ticker = tokio::time::interval(KEEP_ALIVE_INTERVAL);
         ticker.tick().await;
-        // `/setidletimeout`: минуты без игровых пакетов. Ноль — без таймаута.
-        // Ответ keep-alive не считается действием.
-        let mut last_action = Instant::now();
+        // `/setidletimeout`: минуты без действий игрока. Ноль — без таймаута.
+        let last_action = self.idle_clock(uuid);
         // Paper `lastBookTick`: с момента входа.
         let mut last_book_tick = self.server_ticks.load(Ordering::Relaxed);
         // Выживание: инвентарь, здоровье. Креатив (1) и наблюдатель (3) урона не получают.
@@ -19807,6 +21146,7 @@ impl PlayPlan {
         let mut sneaking = false;
         let mut jumping = false;
         let mut was_sleeping = false;
+        let mut watch = player_events::Watch::default();
         // Полёт на элитрах. Клиент включает его сам и гасит только по метаданным.
         let mut gliding = false;
         // `LivingEntity.swingState` игрока и момент последнего пересчёта его тиков.
@@ -19830,8 +21170,7 @@ impl PlayPlan {
         // `fallFlyTicks`: тики текущего полёта на элитрах.
         let mut fall_fly_ticks: u32 = 0;
         // Креатив/наблюдатель: клиент шлёт `player_abilities`, пока бит включён элитры нельзя.
-        let mut flying = login.spawn.game_mode == 3;
-        let mut allow_flight = self.allow_flight.load(Ordering::Relaxed);
+        let mut flying = self.abilities(uuid).flying;
         let mut food_ticker = tokio::time::interval(TICK);
         food_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         self.send_inventory(conn, &mut state.inv).await?;
@@ -19863,6 +21202,8 @@ impl PlayPlan {
         // и шесть слотов (предмет, extra), по которым карта не пересчитывается.
         let mut ench_attrs = Default::default();
         let mut ench_gear = [(-1, 0); 6];
+        let mut attribute_seen = u64::MAX;
+        let mut effects_seen: Vec<(i32, u8)> = Vec::new();
         // Ломка (`ServerPlayerGameMode`): тики сессии, текущий блок и отложенная
         // ломка (клиент закончил раньше, чем позволяет прогресс).
         let mut game_ticks: u64 = 0;
@@ -19883,6 +21224,7 @@ impl PlayPlan {
             if written > 0 {
                 self.count_bytes_out(written, 1);
             }
+            self.publish_top(uuid, window.as_ref());
             // Поручение от команды (`/give`, телепорт) уже в очереди — сначала
             // оно, потом следующий пакет клиента: у ванили команда меняет мир
             // сразу, и клик после `/give` видит выданный предмет. `select!`
@@ -19909,13 +21251,23 @@ impl PlayPlan {
                         }
                     }
                     let idle = self.vars.idle_timeout();
-                    if idle > 0 && last_action.elapsed() >= Duration::from_secs(idle as u64 * 60) {
-                        return Err(NetError::Timeout);
+                    if idle > 0
+                        && self.idle_for(&last_action) > Duration::from_secs(idle as u64 * 60)
+                    {
+                        conn.send(&text::disconnect_json(
+                            ids.disconnect,
+                            r#"{"translate":"multiplayer.disconnect.idling"}"#,
+                        ))
+                        .await?;
+                        conn.flush().await?;
+                        return Ok(());
                     }
                 }
                 Some(c) = controls.recv() => {
+                    self.control_taken(uuid, &c);
                     match c {
                         Control::Shutdown => return Ok(()),
+                        Control::Wake => {}
                         Control::Kick(reason) => {
                             // `ServerCommonPacketListenerImpl.disconnect`: причина клиенту.
                             conn.send(&text::disconnect_json(ids.disconnect, &reason)).await?;
@@ -19945,14 +21297,70 @@ impl PlayPlan {
                             }
                             self.send_slots(conn, &mut state.inv, &changed).await?;
                         }
-                        Control::Hurt(d, cause, origin, disable, breach) => {
+                        Control::Hurt(d, cause, origin, disable, breach, blame) => {
                             if !state.vitals.dead && matches!(login.spawn.game_mode, 0 | 2) {
-                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d, cause, origin, disable, breach).await?;
+                                let before = state.vitals.health + state.vitals.absorption;
+                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d, cause, origin, disable, breach, blame).await?;
+                                // `AbstractArrow.onHitEntity`: застряла, если ранила.
+                                if state.vitals.health + state.vitals.absorption < before
+                                    && !state.vitals.dead
+                                    && matches!(cause, Cause::Arrow | Cause::MobArrow(_))
+                                    && !blame.direct.is_some_and(|(id, _)| self.arrow_pierces(id))
+                                {
+                                    self.arrow_stuck(me.entity_id);
+                                }
+                                if matches!(cause, Cause::Mob("minecraft:bee"))
+                                    && state.vitals.health + state.vitals.absorption < before
+                                {
+                                    self.sting_stuck(me.entity_id);
+                                }
                             }
                             // Удар раввагера обработан (в том числе щитом);
                             // не оставляем след для следующих попаданий.
                             if matches!(cause, Cause::Mob("minecraft:ravager")) {
                                 self.mob_strikes.lock().unwrap().remove(&uuid);
+                            }
+                        }
+                        Control::Var(var, v) => {
+                            use crate::live::Var;
+                            let vitals = &mut state.vitals;
+                            match var {
+                                Var::Fire => vitals.fire_ticks = v.max(0.0) as u32,
+                                Var::Air => {
+                                    environment.air = v as i32;
+                                    vitals.air = environment.air;
+                                    let packet = chunkwake_protocol::inventory::set_entity_air(ids.set_entity_data, me.entity_id, environment.air);
+                                    conn.send(&packet).await?;
+                                    self.hub.send(Some(uuid), packet);
+                                }
+                                Var::Freeze => {
+                                    environment.frozen = v.max(0.0) as u32;
+                                    vitals.frozen = environment.frozen;
+                                    let packet = chunkwake_protocol::inventory::set_entity_frozen(ids.set_entity_data, me.entity_id, environment.frozen as i32);
+                                    conn.send(&packet).await?;
+                                    self.hub.send(Some(uuid), packet);
+                                }
+                                Var::Fall => vitals.set_fall(f64::from(v)),
+                                Var::Absorption => {
+                                    vitals.absorption = v.clamp(0.0, 2048.0);
+                                    self.send_absorption(conn, me, vitals).await?;
+                                }
+                                Var::NoDamage => vitals.set_no_damage_ticks(v.clamp(0.0, 255.0) as u8),
+                                Var::LastDamage => vitals.set_last_damage(v),
+                                Var::Invulnerable => vitals.immune = v != 0.0,
+                                // `LivingEntity.setGliding`: без элитр следующий тик снимет.
+                                Var::Gliding => {
+                                    gliding = v != 0.0;
+                                    self.mark_gliding(uuid, gliding);
+                                    self.send_pose(conn, me, player_flags(sneaking, vitals.sprinting, gliding, burning_visual)).await?;
+                                }
+                                Var::Glowing | Var::Invisible => {
+                                    let mask = if var == Var::Glowing { 0x40 } else { 0x20 };
+                                    if let Some(p) = self.hub.players.lock().unwrap().get_mut(&uuid) {
+                                        p.plugin_flags = if v != 0.0 { p.plugin_flags | mask } else { p.plugin_flags & !mask };
+                                    }
+                                    self.send_pose(conn, me, player_flags(sneaking, vitals.sprinting, gliding, burning_visual)).await?;
+                                }
                             }
                         }
                         Control::Ignite(ticks) => {
@@ -19961,6 +21369,7 @@ impl PlayPlan {
                             }
                         }
                         Control::Heal(amount) => {
+                            let amount = self.regain_event(uuid, amount, "CUSTOM");
                             if !state.vitals.dead {
                                 state.vitals.heal(amount);
                                 self.send_health(conn, &state.vitals).await?;
@@ -19968,10 +21377,13 @@ impl PlayPlan {
                         }
                         Control::Health(h) => {
                             if !state.vitals.dead {
-                                state.vitals.health = h.min(survival::MAX_HEALTH);
+                                state.vitals.max_health = self
+                                    .session_attribute(uuid, "minecraft:max_health", &state.inv, &state.vitals.effects)
+                                    as f32;
+                                state.vitals.health = h.min(state.vitals.max_health);
                                 self.send_health(conn, &state.vitals).await?;
                                 if h <= 0.0 && state.vitals.damage(0.0) {
-                                    self.die(conn, me, &mut state.inv, &mut state.xp, Cause::Generic).await?;
+                                    self.die(conn, me, &mut state.inv, &mut state.xp, Cause::Generic, survival::Blame::NONE, 0.0).await?;
                                 }
                             }
                         }
@@ -19993,7 +21405,7 @@ impl PlayPlan {
                                 state.vitals.reset_fall(feet);
                             }
                             self.set_game_mode(conn, uuid, mode, false).await?;
-                            flying = mode == 3;
+                            flying = self.abilities(uuid).flying;
                             self.refresh_glide(conn, me, state, sneaking, flying, &mut gliding)
                                 .await?;
                             self.send_health(conn, &state.vitals).await?;
@@ -20009,16 +21421,67 @@ impl PlayPlan {
                                 if let Some(w) = window.as_ref() {
                                     conn.send(&chunkwake_protocol::inventory::container_close(ids.container_close, w.id)).await?;
                                 }
-                                self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
+                                self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid, "OPEN_NEW").await;
                                 next_window = next_window % 100 + 1;
                                 let pos = plugin_pos(pid);
-                                let mut w = Window { id: next_window, kind: Kind::Chest(size), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0 };
+                                let mut w = Window { id: next_window, kind: Kind::Chest(size), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0, forced: false };
                                 w.slots = self.window_slots(&w);
                                 let title = serde_json::from_str(&title).unwrap_or_else(|_| serde_json::json!({"translate": "container.chest"}));
                                 conn.send(&chunkwake_protocol::inventory::open_screen(ids.open_screen, w.id, menu, &title)).await?;
                                 self.send_window(conn, &mut state.inv, Some(&w), w.id).await?;
                                 window = Some(w);
                                 self.container_viewers(uuid, &[pos], true);
+                            }
+                        }
+                        Control::OpenStation { id, kind, pos, title } => {
+                            if let Some((kind, pos, second, menu)) =
+                                self.station_window(&kind, pos).filter(|_| !state.vitals.dead)
+                            {
+                                if let Some(w) = window.as_ref() {
+                                    conn.send(&chunkwake_protocol::inventory::container_close(ids.container_close, w.id)).await?;
+                                }
+                                self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid, "OPEN_NEW").await;
+                                let mut w = Window::new(id, kind, pos);
+                                w.second = second;
+                                w.forced = true;
+                                if kind == Kind::EnderChest {
+                                    state.ender.resize(survival::ENDER_SLOTS, None);
+                                    w.slots = state.ender.clone();
+                                } else {
+                                    w.slots = self.window_slots(&w);
+                                }
+                                let title = serde_json::from_str(&title).unwrap_or_default();
+                                conn.send(&chunkwake_protocol::inventory::open_screen(ids.open_screen, w.id, menu, &title)).await?;
+                                self.send_window(conn, &mut state.inv, Some(&w), w.id).await?;
+                                self.send_window_data(conn, &mut w, state.xp.seed, uuid).await?;
+                                let positions = w.positions();
+                                window = Some(w);
+                                if matches!(kind, Kind::Chest(_) | Kind::EnderChest) {
+                                    for (pos, n) in self.container_viewers(uuid, &positions, true) {
+                                        self.show_container(pos, n, true);
+                                    }
+                                }
+                            }
+                        }
+                        Control::OpenMerchant { id, merchant, level, title } => {
+                            if !state.vitals.dead && self.is_villager(merchant) {
+                                if let Some(w) = window.as_ref() {
+                                    conn.send(&chunkwake_protocol::inventory::container_close(ids.container_close, w.id)).await?;
+                                }
+                                self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid, "OPEN_NEW").await;
+                                let mut w = Window::new(id, Kind::Merchant, me.pos.map(|c| c.floor() as i32));
+                                w.slots = vec![None; 3];
+                                w.merchant = Some(villagers::MerchantWindow { villager: merchant, selected: None });
+                                w.forced = true;
+                                let title = serde_json::from_str(&title).unwrap_or_default();
+                                conn.send(&chunkwake_protocol::inventory::open_screen(ids.open_screen, w.id, self.survival.menu_merchant, &title)).await?;
+                                self.send_window(conn, &mut state.inv, Some(&w), w.id).await?;
+                                let _ = level;
+                                if let Some(p) = self.villager_offers_packet(w.id, merchant, uuid) {
+                                    conn.send(&p).await?;
+                                }
+                                self.set_villager_trading(merchant, Some(uuid));
+                                window = Some(w);
                             }
                         }
                         Control::Payload(channel, data) => {
@@ -20028,7 +21491,7 @@ impl PlayPlan {
                         Control::CloseWindow => {
                             if let Some(w) = window.as_ref() {
                                 conn.send(&chunkwake_protocol::inventory::container_close(ids.container_close, w.id)).await?;
-                                self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
+                                self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid, "PLUGIN").await;
                                 self.send_inventory(conn, &mut state.inv).await?;
                             }
                         }
@@ -20061,6 +21524,29 @@ impl PlayPlan {
                             eating = None;
                             conn.send(&chunkwake_protocol::inventory::set_held_slot(ids.set_held_slot, s as i32)).await?;
                         }
+                        Control::Top(i, stack) => {
+                            if let Some(w) = window.as_mut()
+                                && let Some(slot) = w.slots.get_mut(i)
+                            {
+                                *slot = stack;
+                                if let Some(m) = w.merchant.filter(|_| i < 2) {
+                                    w.slots[2] = self.merchant_result(m, &w.slots[..2]);
+                                }
+                                let wid = w.id;
+                                self.send_window(conn, &mut state.inv, Some(&*w), wid).await?;
+                            } else if window.is_none() && i < 5 {
+                                state.inv.slots[i] = stack;
+                                self.send_slots(conn, &mut state.inv, &[i]).await?;
+                            }
+                        }
+                        Control::Cursor(s) => {
+                            state.inv.carried = s;
+                            if let Some(w) = window.as_ref() {
+                                self.send_window(conn, &mut state.inv, Some(w), w.id).await?;
+                            } else {
+                                self.send_inventory(conn, &mut state.inv).await?;
+                            }
+                        }
                         Control::Inventory => {
                             if let Some(w) = window.as_ref() {
                                 self.send_window(conn, &mut state.inv, Some(w), w.id).await?;
@@ -20068,34 +21554,91 @@ impl PlayPlan {
                                 self.send_inventory(conn, &mut state.inv).await?;
                             }
                         }
-                        Control::Velocity(v) => {
+                        Control::Attack(target) => {
+                            if !state.vitals.dead {
+                                let how = AttackPose {
+                                    mode: login.spawn.game_mode,
+                                    riding: in_boat || in_cart,
+                                    gliding,
+                                    sneaking,
+                                    burning: burning_visual,
+                                    far: true,
+                                };
+                                self.player_attacks(conn, me, state, target, how).await?;
+                            }
+                        }
+                        Control::Velocity(mut v) => {
+                            if let Some(reply) = self.sync_player_event(Event::PlayerVelocity, uuid, || format!("{} {} {}", v[0], v[1], v[2])) {
+                                if reply == "c" {
+                                    continue;
+                                }
+                                let mut f = reply.split(' ').filter_map(|p| p.parse::<f64>().ok());
+                                if let (Some(x), Some(y), Some(z)) = (f.next(), f.next(), f.next()) {
+                                    v = [x, y, z];
+                                }
+                            }
                             let speed = impulse2.sqrt() + (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
                             impulse2 = speed * speed;
                             conn.send(&play::set_entity_motion(ids.set_entity_motion, me.entity_id, v)).await?;
                         }
                         Control::AllowFlight(v) => {
-                            allow_flight = v;
-                            if !v {
-                                flying = false;
-                            }
-                            conn.send(&play::player_abilities_state(
-                                ids.player_abilities,
-                                login.spawn.game_mode,
-                                allow_flight,
-                                flying,
-                            )).await?;
+                            self.set_flight(uuid, Some(v), None);
+                            flying = self.abilities(uuid).flying;
+                            conn.send(&self.abilities_packet(uuid, login.spawn.game_mode)).await?;
                             self.refresh_glide(conn, me, state, sneaking, flying, &mut gliding).await?;
                         }
                         Control::Flying(v) => {
-                            flying = v && (allow_flight || matches!(login.spawn.game_mode, 1 | 3));
-                            conn.send(&play::player_abilities_state(
-                                ids.player_abilities,
-                                login.spawn.game_mode,
-                                allow_flight,
-                                flying,
-                            )).await?;
+                            self.set_flight(uuid, None, Some(v));
+                            flying = self.abilities(uuid).flying;
+                            conn.send(&self.abilities_packet(uuid, login.spawn.game_mode)).await?;
                             self.refresh_glide(conn, me, state, sneaking, flying, &mut gliding).await?;
                         }
+                        Control::Sneaking(v) => {
+                            sneaking = v;
+                            self.set_sneaking(uuid, v);
+                        }
+                        Control::Sprinting(v) => {
+                            state.vitals.sprinting = v;
+                            self.set_sprinting(uuid, v);
+                        }
+                        Control::HealthScale(scale) => {
+                            state.vitals.health_scale = scale;
+                            attribute_seen = u64::MAX;
+                            if scale.is_none() {
+                                // Настоящий максимум вернёт следующая сверка атрибутов.
+                                self.send_max_health(conn, me.entity_id, f64::from(state.vitals.max_health)).await?;
+                            }
+                            self.send_health(conn, &state.vitals).await?;
+                        }
+                        Control::ResetAttack => state.vitals.reset_attack(),
+                        Control::Visibility { id, on, hide, seq, player } => {
+                            if let Some(packet) = self.settle_visibility(uuid, id, on, hide, seq, player)
+                                && let Some(frame) = self.frame_for(uuid, &packet)
+                            {
+                                conn.send_frames(&frame).await?;
+                            }
+                        }
+                        Control::BreakBlock(pos) => {
+                            let block = self.block(pos).unwrap_or(AIR);
+                            if block != AIR && login.spawn.game_mode == 1 {
+                                self.break_block(conn, uuid, pos, None).await?;
+                            } else if block != AIR {
+                                self.mine(conn, uuid, pos, block, state).await?;
+                            }
+                        }
+                        Control::ViewDistance(n) => {
+                            let want = n.map_or_else(
+                                || self.player_view(uuid, me.view_distance),
+                                |n| i32::from(n).clamp(2, 32),
+                            );
+                            forced_view = n.is_some();
+                            if want != r_view {
+                                r_view = want;
+                                self.view_radius.fetch_max(r_view, Ordering::Relaxed);
+                                self.stream_resize(conn, &mut stream, r_view).await?;
+                            }
+                        }
+                        Control::Chat(text) => self.say(uuid, &me.entry.name, &text).await,
                         Control::Furnace(pos, data, items) => {
                             if let Some(w) = window.as_mut().filter(|w| w.pos == pos) {
                                 for (i, (&v, old)) in data.iter().zip(w.data.iter_mut()).enumerate() {
@@ -20188,7 +21731,7 @@ impl PlayPlan {
                         }
                         Control::DimensionChange(dim, pos, (yaw, pitch)) => {
                             self.wake_player(uuid);
-                            let mut spawn = self.dimension_spawn(dim, &login);
+                            let mut spawn = self.dimension_spawn(uuid, dim, &login);
                             // Режим нынешний, а не со входа: `respawn` его выставляет.
                             let mode = self.hub.players.lock().unwrap().get(&uuid)
                                 .map_or(spawn.game_mode, |p| p.entry.game_mode as u8);
@@ -20206,7 +21749,7 @@ impl PlayPlan {
                                 conn.send(&play::change_difficulty(ids.change_difficulty, self.difficulty().id(), self.survival.difficulty_locked.load(Ordering::Relaxed))).await?;
                                 let level = self.op_level(uuid);
                                 conn.send(&permission_event(ids.entity_event, me.entity_id, level)).await?;
-                                conn.send(&play::player_abilities(ids.player_abilities, mode, self.allow_flight.load(Ordering::Relaxed))).await?;
+                                conn.send(&self.abilities_packet(uuid, mode)).await?;
                                 visible.clear();
                                 out.clear();
                                 // После `respawn` клиент выбросил все чанки: поток
@@ -20214,6 +21757,11 @@ impl PlayPlan {
                                 // не пришли бы.
                                 let chunk = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
                                 stream.restart(chunk);
+                                if !forced_view {
+                                    r_view = self.player_view(uuid, me.view_distance);
+                                    self.view_radius.fetch_max(r_view, Ordering::Relaxed);
+                                    stream.set_radius(r_view);
+                                }
                                 conn.send(&play::set_chunk_cache_center(ids.set_chunk_cache_center, chunk.0, chunk.1)).await?;
                                 conn.send(&play::game_event(ids.game_event, game_event::LEVEL_CHUNKS_LOAD_START, 0.0)).await?;
                                 self.stream_start(conn, &mut stream).await?;
@@ -20287,16 +21835,23 @@ impl PlayPlan {
                     // иначе сундук можно было бы листать после жемчуга или телепорта.
                     if window
                         .as_ref()
-                        .is_some_and(|w| !self.window_valid(w) || !self.window_in_reach(w, uuid))
+                        .is_some_and(|w| state.vitals.dead || !self.window_valid(w) || !self.window_in_reach(w, uuid))
                     {
                         if let Some(w) = window.as_ref() {
                             conn.send(&chunkwake_protocol::inventory::container_close(ids.container_close, w.id)).await?;
                         }
-                        self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
+                        self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid, if state.vitals.dead { "DEATH" } else { "CANT_USE" }).await;
                         self.send_inventory(conn, &mut state.inv).await?;
                     }
                     // Плагин мог изменить block entity через `Container.getInventory()`:
                     // открытое окно догоняет ревизию, не дожидаясь клика.
+                    if let Some(w) = window.as_mut().filter(|w| plugin_of(w.pos).is_some()) {
+                        let now = self.linked_player_items(w.pos);
+                        if now.as_ref().is_some_and(|now| *now != w.slots) {
+                            w.slots = now.unwrap_or_default();
+                            self.send_window(conn, &mut state.inv, window.as_ref(), window.as_ref().map_or(0, |w| w.id)).await?;
+                        }
+                    }
                     if let Some(w) = window.as_mut() {
                         let revision = self.container_revision(&w.positions());
                         if revision > w.revision {
@@ -20411,7 +21966,7 @@ impl PlayPlan {
                                             && let Some(mut s) = state.inv.slots[b.slot]
                                         {
                                             state.inv.slots[b.slot] =
-                                                (!self.wear_one(&mut s)).then_some(s);
+                                                (!self.wear_player(uuid, &mut s, 1)).then_some(s);
                                             self.send_slots(conn, &mut state.inv, &[b.slot])
                                                 .await?;
                                         }
@@ -20455,7 +22010,7 @@ impl PlayPlan {
                     stream.pos = self.player_at(uuid).map(|p| p.0).unwrap_or(me.pos);
                     out.clear();
                     self.refresh_visible(uuid, &stream, &mut visible, &mut out);
-                    self.update_tracking(&stream, &mut visible, &mut out);
+                    self.update_tracking(uuid, &stream, &mut visible, &mut out);
                     if !out.is_empty() {
                         conn.send_frames(&out).await?;
                     }
@@ -20472,6 +22027,19 @@ impl PlayPlan {
                     }
                     let mut view = crate::environment::probe(feet, 0.6, 1.8, EYE_HEIGHT,
                         |p| self.environment_kind(self.block(p)));
+                    state.vitals.spin = state.vitals.spin.saturating_sub(1);
+                    let eye = self.update_pose(conn, me, PoseInput {
+                        sneaking,
+                        sprinting: state.vitals.sprinting,
+                        gliding,
+                        burning: burning_visual,
+                        flying,
+                        riding: in_boat || in_cart,
+                        spinning: state.vitals.spin > 0,
+                        free: login.spawn.game_mode == 3,
+                        in_water: view.water,
+                        under_water: view.submerged,
+                    }).await?;
                     if self.effect_amp(&state.vitals, "minecraft:water_breathing").is_some()
                         || self.effect_amp(&state.vitals, "minecraft:conduit_power").is_some()
                         || !survival
@@ -20479,7 +22047,24 @@ impl PlayPlan {
                     else if view.submerged && self.effect_amp(&state.vitals, "minecraft:breath_of_the_nautilus").is_some() {
                         view.hold_air = true;
                     }
+                    if view.submerged {
+                        view.oxygen = self.session_attribute(uuid, "minecraft:oxygen_bonus", &state.inv, &state.vitals.effects);
+                    }
                     let moved = (0..3).any(|axis| (feet[axis] - last_environment_pos[axis]).abs() > 0.003);
+                    if !state.vitals.dead && login.spawn.game_mode != 3 {
+                        let step = Step {
+                            feet,
+                            moved: (feet[0] - last_environment_pos[0]).hypot(feet[2] - last_environment_pos[2]),
+                            changed_block: feet.map(|v| v.floor()) != last_environment_pos.map(|v: f64| v.floor()),
+                            flying: flying || gliding,
+                            tick: game_ticks,
+                            creative: login.spawn.game_mode == 1,
+                        };
+                        let worn = self.boots_step(uuid, &mut state.inv, &mut state.vitals, step);
+                        if worn {
+                            self.send_slots(conn, &mut state.inv, &[8]).await?;
+                        }
+                    }
                     last_environment_pos = feet;
                     let leather = state.inv.slots[5..=8].iter().flatten()
                         .any(|s| self.item_name(s.item).starts_with("minecraft:leather_"));
@@ -20495,12 +22080,15 @@ impl PlayPlan {
                             state.vitals.fire_ticks -= 1;
                         }
                     }
+                    state.vitals.air = environment.air;
+                    state.vitals.frozen = environment.frozen;
                     let burning_now = environment.burning > 0 || state.vitals.fire_ticks > 0;
                     if burning_now != burning_visual {
                         burning_visual = burning_now;
                         self.mark_burning(uuid, burning_now);
                         self.send_pose(conn, me, player_flags(sneaking, state.vitals.sprinting, gliding, burning_now)).await?;
                     }
+                    environment.air = self.air_event(uuid, old_air, environment.air);
                     if environment.air != old_air {
                         let packet = chunkwake_protocol::inventory::set_entity_air(ids.set_entity_data, me.entity_id, environment.air);
                         conn.send(&packet).await?;
@@ -20513,11 +22101,17 @@ impl PlayPlan {
                     }
                     if survival && !state.vitals.dead {
                         let fire_damage = self.vars.flag("fire_damage");
+                        // `LivingEntity.baseTick`: спящий в стене не задыхается.
+                        let in_wall = view.walls
+                            && !was_sleeping
+                            && crate::environment::in_wall(feet, 0.6, eye, |c| self.suffocating(self.block(c), c));
                         let hits = [
+                            (in_wall, 1.0, Cause::Typed("minecraft:in_wall")),
                             (pulse.drown && self.vars.flag("drowning_damage"), 2.0, Cause::Drown),
                             (pulse.freeze && self.vars.flag("freeze_damage"), 1.0, Cause::Freeze),
                             (pulse.lava && fire_damage, 4.0, Cause::Lava),
-                            (pulse.burn && fire_damage && !pulse.lava, 1.0, Cause::Fire),
+                            (pulse.burn && fire_damage && !pulse.lava, 1.0,
+                                if view.fire { Cause::Typed("minecraft:in_fire") } else { Cause::Fire }),
                             (state.vitals.fire_ticks > 0
                                 && environment.burning == 0
                                 && state.vitals.fire_ticks.is_multiple_of(20)
@@ -20539,11 +22133,11 @@ impl PlayPlan {
                             let now = self.game_time.load(Ordering::Relaxed);
                             let amount = self.border_at(now).outside_damage(now, feet[0], feet[2]);
                             if amount > 0.0 {
-                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, amount, Cause::OutsideBorder, Some(feet), 0.0, 0).await?;
+                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, amount, Cause::OutsideBorder, Some(feet), 0.0, 0, survival::Blame::NONE).await?;
                             }
                         }
                     }
-                    self.sync_enchant_attrs(conn, uuid, me.entity_id, &state.inv, &mut ench_attrs, &mut ench_gear).await?;
+                    self.sync_attributes(conn, uuid, me.entity_id, state, &mut ench_attrs, &mut ench_gear, &mut effects_seen, &mut attribute_seen).await?;
                     let now = digging.or(delayed).and_then(|(pos, start)| {
                         let block = self.block(pos).unwrap_or(AIR);
                         let p = self.destroy_progress(uuid, block, state.inv.held(), state.inv.slots[5], &state.vitals);
@@ -20573,6 +22167,30 @@ impl PlayPlan {
                     if self.hooks().is_some() {
                         self.publish_live(uuid, state, login.spawn.game_mode);
                     }
+                    let using = drawing.map(|d| d.0)
+                        .or_else(|| trident_use.map(|t| t.0))
+                        .or_else(|| eating.as_ref().map(|e| e.0))
+                        .or_else(|| drinking.as_ref().map(|d| d.0))
+                        .or_else(|| spear_use.as_ref().map(|s| s.slot))
+                        .or_else(|| bundle_use.as_ref().map(|b| b.slot))
+                        .or(spyglass)
+                        .or_else(|| brush_use.as_ref().map(|b| b.slot))
+                        .or_else(|| state.vitals.block_use.map(|b| b.0));
+                    self.watch_player(uuid, &mut watch, state);
+                    let was_using = watch.use_ticks > 0;
+                    watch.use_ticks = if using.is_some() { watch.use_ticks.saturating_add(1) } else { 0 };
+                    if using.is_some() || was_using {
+                        self.note_using(uuid, using, watch.use_ticks);
+                    }
+                    if state.vitals.dead || !self.holds_rod(&state.inv) {
+                        self.stop_fishing(uuid);
+                    }
+                    if self.pull_ender(uuid, &mut state.ender)
+                        && let Some(w) = window.as_mut().filter(|w| w.kind == Kind::EnderChest)
+                    {
+                        w.slots.clone_from(&state.ender);
+                        self.send_window(conn, &mut state.inv, Some(&*w), w.id).await?;
+                    }
                     saved_ticks += 1;
                     if saved_ticks >= SNAPSHOT_TICKS {
                         saved_ticks = 0;
@@ -20594,8 +22212,16 @@ impl PlayPlan {
                     {
                         // Отменённые плагинами подборы (`EntityPickupItemEvent`).
                         let mut vetoed = HashSet::new();
+                        if self.event_listens(Event::PlayerAttemptPickupItem) {
+                            for (id, s) in self.pickup_candidates(uuid, feet) {
+                                let name = self.item_name(s.item);
+                                if self.veto(Event::PlayerAttemptPickupItem, uuid, || format!("{name} {} 0", s.count)) {
+                                    vetoed.insert(id);
+                                }
+                            }
+                        }
                         if self.hooks().is_some_and(|h| h.listens(Event::Pickup)) {
-                            for (id, s) in self.pickup_candidates(feet) {
+                            for (id, s) in self.pickup_candidates(uuid, feet) {
                                 let name = self.item_name(s.item);
                                 if self.cancelled(Event::Pickup, uuid, || format!("{name} {} 0", s.count)).await {
                                     vetoed.insert(id);
@@ -20618,7 +22244,13 @@ impl PlayPlan {
                         } else if let Some(orb) = self.orb_near(feet)
                             && self.absorb_orb(conn, uuid, me.entity_id, state, orb).await?
                         {
-                            xp_delay = crate::orbs::TAKE_DELAY;
+                            let delay = crate::orbs::TAKE_DELAY;
+                            xp_delay = self
+                                .sync_player_event(Event::PlayerExpCooldownChange, uuid, || {
+                                    format!("{delay} PICKUP_ORB")
+                                })
+                                .and_then(|r| r.trim().parse().ok())
+                                .unwrap_or(delay);
                         }
                     }
                     if let Some((slot, item, extra, done)) = drinking
@@ -20788,11 +22420,12 @@ impl PlayPlan {
                     }
                     if !state.vitals.dead {
                         if pulsed.heal > 0.0 {
-                            state.vitals.heal(pulsed.heal);
+                            let heal = self.regain_event(uuid, pulsed.heal, "MAGIC_REGEN");
+                            state.vitals.heal(heal);
                             self.send_health(conn, &state.vitals).await?;
                         }
                         if pulsed.exhaustion > 0.0 {
-                            state.vitals.exhaust(pulsed.exhaustion);
+                            self.exhaust(uuid, &mut state.vitals, pulsed.exhaustion, "HUNGER_EFFECT");
                         }
                         if survival && pulsed.poison && let Some(d) = survival::poison_hit(state.vitals.health) {
                             self.hurt(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d, Cause::Poison).await?;
@@ -20811,7 +22444,7 @@ impl PlayPlan {
                             && let Some(mut chest) = state.inv.slots[survival::CHEST]
                         {
                             let before = chest.damage;
-                            let broke = self.wear_one(&mut chest);
+                            let broke = self.wear_player(uuid, &mut chest, 1);
                             if broke {
                                 self.award_stat(
                                     uuid,
@@ -20831,6 +22464,7 @@ impl PlayPlan {
                     if !survival {
                         continue;
                     }
+                    let health_before = state.vitals.health;
                     let food_before = state.vitals.food;
                     let mut t = state.vitals.tick(
                         Difficulty::from_id(self.survival.difficulty.load(Ordering::Relaxed)),
@@ -20845,6 +22479,7 @@ impl PlayPlan {
                             t.changed = true;
                         }
                     }
+                    self.regained(uuid, health_before, &mut state.vitals, "SATIATED");
                     if let Some(d) = t.starve {
                         self.hurt(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d, Cause::Starve).await?;
                     } else if t.changed {
@@ -20917,8 +22552,8 @@ impl PlayPlan {
                         || x == ids.sb_container_click) {
                         self.wake_player(uuid);
                     }
-                    if id != ids.sb_keep_alive {
-                        last_action = Instant::now();
+                    if ids.active(id) || (ids.moves(id) && idle::moved_from(&packet, me.pos)) {
+                        last_action.store(self.idle_now(), Ordering::Relaxed);
                     }
                     let (has_pos, has_rot) = if id == ids.sb_move_pos {
                         (true, false)
@@ -21031,11 +22666,7 @@ impl PlayPlan {
                                 }).await.unwrap_or_default();
                                 let target = match reply.trim() {
                                     "c" => Some((from, fyaw, fpitch)),
-                                    r => r.strip_prefix("t ").and_then(|t| {
-                                        let v: Vec<f64> = t.split(' ').filter_map(|s| s.parse().ok()).collect();
-                                        (v.len() == 5 && v.iter().all(|x| x.is_finite()))
-                                            .then(|| ([v[0], v[1], v[2]], v[3] as f32, v[4] as f32))
-                                    }),
+                                    r => event_pose(r),
                                 };
                                 if let Some((pos, yaw, pitch)) = target {
                                     teleport_id += 1;
@@ -21043,6 +22674,27 @@ impl PlayPlan {
                                     state.vitals.reset_fall(pos);
                                     continue;
                                 }
+                            }
+                        }
+                        // `PlayerJumpEvent` (Paper `handleMovePlayer`): стоял на земле,
+                        // пакет — в воздухе и выше прежнего места.
+                        if let Some(to) = m.pos
+                            && !m.on_ground
+                            && let Some((from, fyaw, fpitch)) = self.player_at(uuid)
+                            && to[1] > from[1]
+                            && self.hooks().is_some_and(|h| h.listens(Event::PlayerJump))
+                            && self.hub.players.lock().unwrap().get(&uuid).is_some_and(|p| p.on_ground)
+                        {
+                            let (tyaw, tpitch) = m.rot.unwrap_or((fyaw, fpitch));
+                            let reply = self.plugin_event(Event::PlayerJump, uuid, || {
+                                format!("{} {} {} {fyaw} {fpitch} {} {} {} {tyaw} {tpitch}",
+                                    from[0], from[1], from[2], to[0], to[1], to[2])
+                            }).await.unwrap_or_default();
+                            if let Some((pos, yaw, pitch)) = event_pose(reply.trim()) {
+                                teleport_id += 1;
+                                center = self.teleport(conn, uuid, pos, yaw, pitch, teleport_id, &mut stream).await?;
+                                state.vitals.reset_fall(pos);
+                                continue;
                             }
                         }
                         if let Some(to) = m.pos
@@ -21065,11 +22717,13 @@ impl PlayPlan {
                         let jump_safe = self
                             .effect_amp(&state.vitals, "minecraft:jump_boost")
                             .map_or(0.0, |a| f64::from(a) + 1.0);
-                        state.vitals.safe_fall = self.attribute_base(
-                            uuid,
-                            "minecraft:safe_fall_distance",
-                            survival::BASE_SAFE_FALL,
-                        ) + jump_safe;
+                        state.vitals.safe_fall = jump_safe
+                            + self.session_attribute(
+                                uuid,
+                                "minecraft:safe_fall_distance",
+                                &state.inv,
+                                &[],
+                            );
                         let feet = m.pos.or_else(|| self.player_at(uuid).map(|(pos, _, _)| pos));
                         let in_water = feet.is_some_and(|p| self.standing_in_water(p));
                         let landing = state.vitals.landing_fall(m.pos, m.on_ground);
@@ -21093,7 +22747,8 @@ impl PlayPlan {
                                 feet.map_or(1.0, |p| self.fall_scale(p))
                             };
                             if scale > 0.0 && self.vars.flag("fall_damage") {
-                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d * scale, Cause::Fall, feet, 0.0, 0).await?;
+                                state.vitals.fallen = landing.unwrap_or(0.0);
+                                self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, d * scale, Cause::Fall, feet, 0.0, 0, survival::Blame::NONE).await?;
                             }
                         }
                         if !in_water && landing.is_some_and(|fall| fall > 0.0)
@@ -21115,6 +22770,7 @@ impl PlayPlan {
                         }
                         if survival && let (Some(fall), Some(feet)) = (landing, m.pos)
                             && rand::random::<f64>() < crate::soil::trample_chance(fall)
+                            && !self.trample_cancelled(uuid, feet)
                         {
                             self.trample_farmland(feet);
                         }
@@ -21123,7 +22779,7 @@ impl PlayPlan {
                             && last_void.is_none_or(|t| t.elapsed() >= TICK * survival::VOID_INTERVAL_TICKS as u32)
                         {
                             last_void = Some(Instant::now());
-                            self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, survival::VOID_DAMAGE, Cause::Void, m.pos, 0.0, 0).await?;
+                            self.hurt_at(conn, me, &mut state.vitals, &mut state.inv, &mut state.xp, survival::VOID_DAMAGE, Cause::Void, m.pos, 0.0, 0, survival::Blame::NONE).await?;
                         }
                         if let Some([x, _, z]) = m.pos {
                             let now = ((x.floor() as i32) >> 4, (z.floor() as i32) >> 4);                            if now != center {
@@ -21334,7 +22990,7 @@ impl PlayPlan {
                             state.vitals.reset_fall(feet);
                         }
                         self.set_game_mode(conn, uuid, mode, true).await?;
-                        flying = mode == 3;
+                        flying = self.abilities(uuid).flying;
                         self.refresh_glide(conn, me, state, sneaking, flying, &mut gliding).await?;
                         self.send_health(conn, &state.vitals).await?;
                         continue;
@@ -21346,7 +23002,8 @@ impl PlayPlan {
                             && let Some(item) = self.clone_item(uuid, pos, include_data)
                         {
                             let creative = login.spawn.game_mode == 1;
-                            if let Some(changed) = state.inv.pick_stack(item, creative) {
+                            let head = |source, target| format!("{} {} {} {} {source} {target}", pos[0], pos[1], pos[2], u8::from(include_data));
+                            if let Some(changed) = self.pick_event(uuid, Event::PlayerPickBlock, &mut state.inv, item, creative, head) {
                                 if !changed.is_empty() {
                                     self.send_slots(conn, &mut state.inv, &changed).await?;
                                 }
@@ -21357,14 +23014,15 @@ impl PlayPlan {
                     }
                     if id == ids.sb_pick_item_from_entity {
                         let target = r.var_int()?;
-                        let _include_data = r.bool()?;
+                        let include_data = r.bool()?;
                         // У ванили данные профиля копируются только для Avatar
                         // с правами администратора; таких сущностей здесь пока нет.
                         if !state.vitals.dead
                             && let Some(item) = self.clone_entity_item(uuid, target)
                         {
                             let creative = login.spawn.game_mode == 1;
-                            if let Some(changed) = state.inv.pick_stack(item, creative) {
+                            let head = |source, to| format!("{} {} {source} {to}", self.event_entity(target), u8::from(include_data));
+                            if let Some(changed) = self.pick_event(uuid, Event::PlayerPickEntity, &mut state.inv, item, creative, head) {
                                 if !changed.is_empty() {
                                     self.send_slots(conn, &mut state.inv, &changed).await?;
                                 }
@@ -21459,6 +23117,12 @@ impl PlayPlan {
                             Some(_) => continue,
                             None => None,
                         };
+                        let Some(stack) = self.creative_event(uuid, slot, stack) else {
+                            if slot >= 0 {
+                                self.send_slots(conn, &mut state.inv, &[slot as usize]).await?;
+                            }
+                            continue;
+                        };
                         {
                             // Слот < 0 — выброс из креатив-меню (`handleSetCreativeModeSlot`).
                             if slot < 0 {
@@ -21477,12 +23141,35 @@ impl PlayPlan {
                     if id == ids.sb_place_recipe {
                         let container = r.var_int()?;
                         let display = r.var_int()?;
-                        let use_max = r.bool()?;
-                        let entry = self
+                        let mut use_max = r.bool()?;
+                        let mut entry = self
                             .survival
                             .recipe_book
                             .entry_by_display(display)
                             .cloned();
+                        if self.event_listens(Event::PlayerRecipeBookClick)
+                            && let Some(found) = &entry
+                        {
+                            match self.sync_player_event(Event::PlayerRecipeBookClick, uuid, || {
+                                format!("{} {}", found.id, u8::from(use_max))
+                            }) {
+                                Some(r) if r == "c" => continue,
+                                Some(r) => {
+                                    if let Some((id, max)) = r.split_once(' ') {
+                                        use_max = max == "1";
+                                        let id = id.strip_prefix("minecraft:").unwrap_or(id);
+                                        entry = self
+                                            .survival
+                                            .recipe_book
+                                            .entry(&found.id)
+                                            .filter(|_| id == found.id.strip_prefix("minecraft:").unwrap_or(&found.id))
+                                            .or_else(|| self.survival.recipe_book.entry(id))
+                                            .cloned();
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
                         if let Some(entry) = entry
                             && self.recipe_known(uuid, &entry.id)
                         {
@@ -21523,6 +23210,14 @@ impl PlayPlan {
                         let kind = r.var_int()?;
                         let open = r.bool()?;
                         let filtering = r.bool()?;
+                        if let Some(name) = usize::try_from(kind)
+                            .ok()
+                            .and_then(|k| ["CRAFTING", "FURNACE", "BLAST_FURNACE", "SMOKER"].get(k))
+                        {
+                            self.notify_event(Event::PlayerRecipeBookSettingsChange, uuid, || {
+                                format!("{name} {} {}", u8::from(open), u8::from(filtering))
+                            });
+                        }
                         self.recipe_book_change_settings(uuid, kind, open, filtering);
                         continue;
                     }
@@ -21534,8 +23229,14 @@ impl PlayPlan {
                     if id == ids.sb_select_trade {
                         let idx = r.var_int()?;
                         if let Some(w) = window.as_mut().filter(|w| w.kind == Kind::Merchant) {
+                            if self.veto(Event::TradeSelect, uuid, || idx.max(0).to_string()) {
+                                continue;
+                            }
                             if let Some(m) = w.merchant.as_mut() {
                                 m.selected = Some(idx.max(0) as usize);
+                            }
+                            if let Some(m) = w.merchant {
+                                self.move_payment(m, &mut state.inv.slots, &mut w.slots);
                             }
                             let first = [w.slots[0], w.slots[1]];
                             w.slots[2] = w
@@ -21554,7 +23255,7 @@ impl PlayPlan {
                         // Сундук сломали, пока окно открыто: закрываем без клика.
                         if let Some(w) = window.as_ref().filter(|w| w.id == c.window && !self.window_valid(w)) {
                             conn.send(&chunkwake_protocol::inventory::container_close(ids.container_close, w.id)).await?;
-                            self.close_window(&mut state.inv, &mut window, uuid);
+                            self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid, "CANT_USE").await;
                             self.send_inventory(conn, &mut state.inv).await?;
                             continue;
                         }
@@ -21573,6 +23274,9 @@ impl PlayPlan {
                             let creative = login.spawn.game_mode == 1;
                             let old_level = state.xp.level;
                             let (thrown, resync) = self.click(&mut state.inv, &mut state.ender, &mut window, &c, &mut state.xp, creative, uuid);
+                            if window.as_ref().is_some_and(|w| w.kind == Kind::EnderChest) {
+                                self.push_ender(uuid, &state.ender);
+                            }
                             if old_level != state.xp.level { self.send_xp(conn, &state.xp).await?; }
                             if resync || plugin_changed || window.as_ref().is_some_and(|w| w.id == c.window && matches!(w.kind, Kind::Stonecutter | Kind::Anvil | Kind::Loom)) {
                                 self.send_window(conn, &mut state.inv, window.as_ref(), c.window).await?;
@@ -21648,10 +23352,16 @@ impl PlayPlan {
                         continue;
                     }
                     if id == ids.sb_client_information {
+                        self.client_options_event(uuid, r.remaining());
+                        if let Ok(language) = Reader::new(r.remaining()).string(16)
+                            && let Some(p) = self.hub.players.lock().unwrap().get_mut(&uuid)
+                        {
+                            language.clone_into(&mut p.locale);
+                        }
                         let info = chunkwake_protocol::configuration::read_client_information(&mut r)?;
                         self.client_information(uuid, me.entity_id, &info);
-                        let want = i32::from(info.view_distance).clamp(2, login.view_distance.max(2));
-                        if want != r_view {
+                        let want = self.player_view(uuid, info.view_distance);
+                        if want != r_view && !forced_view {
                             r_view = want;
                             self.view_radius.fetch_max(r_view, Ordering::Relaxed);
                             self.stream_resize(conn, &mut stream, r_view).await?;
@@ -21664,6 +23374,10 @@ impl PlayPlan {
                         continue;
                     }
                     if id == ids.sb_punch {
+                        if self.veto(Event::PlayerArmSwing, uuid, || "HAND".into()) {
+                            state.vitals.reset_attack();
+                            continue;
+                        }
                         let held = state.inv.slots[state.inv.held_slot()];
                         self.punch(me.entity_id, uuid, held, &state.vitals, &mut swing);
                         // `handlePunch`: каждый взмах сбрасывает заряд удара.
@@ -21672,87 +23386,21 @@ impl PlayPlan {
                     }
                     if id == ids.sb_attack {
                         let target = r.var_int()?;
-                        if !state.vitals.dead {
-                            let creative = login.spawn.game_mode == 1;
-                            let held = state.inv.slots[state.inv.held_slot()];
-                            let hit = self.melee_hit(uuid, held, &state.vitals, in_boat || in_cart, gliding);
-                            // `causeExtraKnockback` гасит спринт и без полного
-                            // заряда, если у оружия есть отбрасывание.
-                            let knockback_level = held.map_or(0, |s| {
-                                chunkwake_protocol::components::stack_level(
-                                    s.extra,
-                                    "minecraft:knockback",
-                                )
-                            });
-                            let stop_sprint = state.vitals.sprinting
-                                && (hit.scale > 0.9 || knockback_level > 0);
-                            let mut handled = false;
-                            if let Some(slot) = self.attack_player(
-                                uuid,
-                                target,
-                                &mut state.inv,
-                                &mut state.vitals,
-                                hit,
-                                creative,
-                            ) {
-                                handled = true;
-                                if state.inv.slots[slot].is_none() {
-                                    self.break_in_hand(me.entity_id, false);
-                                }
-                                self.send_slots(conn, &mut state.inv, &[slot]).await?;
-                            } else if self
-                                .attack_boat(uuid, target, held, creative, hit)
-                                .is_some()
-                                || self
-                                    .attack_minecart(uuid, target, held, creative, hit)
-                                    .is_some()
-                                || (login.spawn.game_mode != 3
-                                    && (self.attack_item_frame(uuid, target, creative).is_some()
-                                        || self.attack_painting(uuid, target, creative).is_some()
-                                        || self
-                                            .attack_armor_stand(uuid, target, creative)
-                                            .is_some()))
-                            {
-                                handled = true;
-                            } else if let Some(slot) = self
-                                .attack_mob(
-                                    uuid,
-                                    target,
-                                    &mut state.inv,
-                                    creative,
-                                    &mut state.vitals,
-                                    hit,
-                                )
-                                .await
-                            {
-                                handled = true;
-                                if state.inv.slots[slot].is_none() {
-                                    self.break_in_hand(me.entity_id, false);
-                                }
-                                self.send_slots(conn, &mut state.inv, &[slot]).await?;
-                            }
-                            if handled {
-                                state.vitals.reset_attack();
-                                if !creative {
-                                    // `Player.causeFoodExhaustion(0.1)`.
-                                    state.vitals.exhaust(0.1);
-                                }
-                                if stop_sprint {
-                                    state.vitals.sprinting = false;
-                                    self.set_sprinting(uuid, false);
-                                    self.send_pose(
-                                        conn,
-                                        me,
-                                        player_flags(
-                                            sneaking,
-                                            false,
-                                            gliding,
-                                            burning_visual,
-                                        ),
-                                    )
-                                    .await?;
-                                }
-                            }
+                        if !state.vitals.dead
+                            && !(self.event_listens(Event::PrePlayerAttackEntity)
+                                && self.veto(Event::PrePlayerAttackEntity, uuid, || {
+                                    format!("{} 1", self.event_entity(target))
+                                }))
+                        {
+                            let how = AttackPose {
+                                mode: login.spawn.game_mode,
+                                riding: in_boat || in_cart,
+                                gliding,
+                                sneaking,
+                                burning: burning_visual,
+                                far: false,
+                            };
+                            self.player_attacks(conn, me, state, target, how).await?;
                         }
                         continue;
                     }
@@ -21775,6 +23423,15 @@ impl PlayPlan {
                             || !it.at.iter().all(|v| v.is_finite())
                         {
                             continue;
+                        }
+                        if self.event_listens(Event::PlayerInteractAtEntity) {
+                            let entity = self.event_entity(it.entity);
+                            let hand = if it.hand == 0 { "HAND" } else { "OFF_HAND" };
+                            if self.veto(Event::PlayerInteractAtEntity, uuid, || {
+                                format!("{entity} {hand} {} {} {}", it.at[0], it.at[1], it.at[2])
+                            }) {
+                                continue;
+                            }
                         }
                         // `LeadItem`/`Leashable`: поводок на моба, лодку или узел.
                         if !state.vitals.dead && login.spawn.game_mode != 3
@@ -21810,17 +23467,18 @@ impl PlayPlan {
                                 conn.send(&chunkwake_protocol::inventory::container_close(ids.container_close, w.id))
                                     .await?;
                             }
-                            self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
+                            self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid, "OPEN_NEW").await;
                             next_window = next_window % 100 + 1;
                             let pos = [
                                 vpos[0].floor() as i32,
                                 vpos[1].floor() as i32,
                                 vpos[2].floor() as i32,
                             ];
-                            let mut w = Window { id: next_window, kind: Kind::Merchant, pos, second: None, slots: vec![None; 3], data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: Some(villagers::MerchantWindow { villager: it.entity, selected: None }), revision: 0 };
+                            let mut w = Window { id: next_window, kind: Kind::Merchant, pos, second: None, slots: vec![None; 3], data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: Some(villagers::MerchantWindow { villager: it.entity, selected: None }), revision: 0, forced: false };
                             let menu = self.survival.menu_merchant;
                             let title = self.villager_title(it.entity);
-                            if !self.inventory_open_allowed(uuid, &mut w, &title).await {
+                            let mut title = title;
+                            if !self.inventory_open_allowed(uuid, &mut w, &mut title).await {
                                 continue;
                             }
                             conn.send(&chunkwake_protocol::inventory::open_screen(ids.open_screen, w.id, menu, &title))
@@ -21862,14 +23520,15 @@ impl PlayPlan {
                                     if let Some(w) = window.as_ref() {
                                         conn.send(&chunkwake_protocol::inventory::container_close(ids.container_close, w.id)).await?;
                                     }
-                                    self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
+                                    self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid, "OPEN_NEW").await;
                                     self.unpack_minecart_loot(uuid, it.entity);
                                     next_window = next_window % 100 + 1;
                                     let menu = if size == 5 { self.survival.menu_hopper } else { self.survival.menu_chest };
                                     let pos = cart_pos(it.entity);
-                                    let mut w = Window { id: next_window, kind: Kind::Chest(size), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0 };
+                                    let mut w = Window { id: next_window, kind: Kind::Chest(size), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0, forced: false };
                                     w.slots = self.window_slots(&w);
-                                    if !self.inventory_open_allowed(uuid, &mut w, &title).await {
+                                    let mut title = title;
+                                    if !self.inventory_open_allowed(uuid, &mut w, &mut title).await {
                                         continue;
                                     }
                                     conn.send(&chunkwake_protocol::inventory::open_screen(ids.open_screen, w.id, menu, &title)).await?;
@@ -21961,7 +23620,7 @@ impl PlayPlan {
                         if self.is_item_frame(it.entity) {
                             if !state.vitals.dead && login.spawn.game_mode != 3
                                 && let Some(slot) = Self::hand_index(&state.inv, it.hand)
-                                && self.use_item_frame(it.entity, state.inv.slots[slot]) == Some(true)
+                                && self.use_item_frame(uuid, it.entity, state.inv.slots[slot]) == Some(true)
                             {
                                 if login.spawn.game_mode != 1 {
                                     state.inv.consume_at(slot);
@@ -21985,12 +23644,13 @@ impl PlayPlan {
                                         conn.send(&chunkwake_protocol::inventory::container_close(ids.container_close, w.id))
                                             .await?;
                                     }
-                                    self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
+                                    self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid, "OPEN_NEW").await;
                                     next_window = next_window % 100 + 1;
                                     let pos = boat_pos(it.entity);
-                                    let mut w = Window { id: next_window, kind: Kind::Chest(size), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0 };
+                                    let mut w = Window { id: next_window, kind: Kind::Chest(size), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0, forced: false };
                                     w.slots = self.window_slots(&w);
-                                    if !self.inventory_open_allowed(uuid, &mut w, &title).await {
+                                    let mut title = title;
+                                    if !self.inventory_open_allowed(uuid, &mut w, &mut title).await {
                                         continue;
                                     }
                                     conn.send(&chunkwake_protocol::inventory::open_screen(
@@ -22031,14 +23691,15 @@ impl PlayPlan {
                                             conn.send(&chunkwake_protocol::inventory::container_close(ids.container_close, w.id))
                                                 .await?;
                                         }
-                                        self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
+                                        self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid, "OPEN_NEW").await;
                                         next_window = next_window % 100 + 1;
                                         let columns = self.mob_mount_columns(it.entity);
                                         let pos = mount_pos(it.entity);
                                         let title = self.mob_mount_title(it.entity);
-                                        let mut w = Window { id: next_window, kind: Kind::Mount(columns), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0 };
+                                        let mut w = Window { id: next_window, kind: Kind::Mount(columns), pos, second: None, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0, forced: false };
                                         w.slots = self.window_slots(&w);
-                                        if !self.inventory_open_allowed(uuid, &mut w, &title).await {
+                                        let mut title = title;
+                                        if !self.inventory_open_allowed(uuid, &mut w, &mut title).await {
                                             continue;
                                         }
                                         self.set_mob_mount_slots(it.entity, &w.slots[2..]);
@@ -22096,6 +23757,10 @@ impl PlayPlan {
                     }
                     if id == ids.sb_player_input {
                         let input = r.u8()?;
+                        if watch.input.replace(input) != Some(input) {
+                            self.set_input(uuid, input);
+                            self.notify_event(Event::PlayerInput, uuid, || input.to_string());
+                        }
                         let shift = input & INPUT_SHIFT != 0;
                         // Paper: `PlayerToggleSneakEvent` при смене шифта; отмена —
                         // флаг приседа остаётся прежним, ввод транспорта идёт как есть.
@@ -22159,13 +23824,10 @@ impl PlayPlan {
                         }
                         let jump = input & 0x10 != 0;
                         if jump != jumping {
-                            if in_horse.is_some() {
-                                if jump {
-                                    self.horse_jump(uuid);
-                                } else {
+                            if in_horse.is_some()
+                                && !jump {
                                     self.camel_stop_jump(uuid);
                                 }
-                            }
                             jumping = jump;
                         }
                         continue;
@@ -22238,7 +23900,7 @@ impl PlayPlan {
                         let name = r.string(50)?.to_owned();
                         if let Some(w) = window.as_mut().filter(|w| w.kind == Kind::Anvil && self.window_valid(w)) {
                             w.anvil_name = Some(name);
-                            let result = self.anvil_result(w.slots[0], w.slots[1], w.anvil_name.as_deref(), login.spawn.game_mode == 1);
+                            let result = self.anvil_prepared(uuid, w.slots[0], w.slots[1], w.anvil_name.as_deref(), login.spawn.game_mode == 1);
                             w.slots[2] = result.output;
                             w.anvil_cost = result.cost;
                             w.anvil_materials = result.materials;
@@ -22253,6 +23915,12 @@ impl PlayPlan {
                         let button = r.var_int()?;
                         if let Some(w) = window.as_mut().filter(|w| w.id == wid && w.kind == Kind::Lectern && self.window_valid(w)) {
                             if button == 3 && !matches!(login.spawn.game_mode, 2 | 3) {
+                                let [x, y, z] = w.pos;
+                                if self.lectern_book(w.pos).is_some()
+                                    && self.veto(Event::TakeLecternBook, uuid, || format!("{x} {y} {z}"))
+                                {
+                                    continue;
+                                }
                                 if let Some(book) = self.lectern_take_book(w.pos) {
                                     if let Some(left) = state.inv.add_stack(book, self.max_stack(book.item))
                                         && let Some((feet, yaw, pitch)) = self.player_at(uuid) { self.throw(uuid, feet, yaw, pitch, left); }
@@ -22261,6 +23929,7 @@ impl PlayPlan {
                                     self.send_window(conn, &mut state.inv, Some(w), wid).await?;
                                 }
                             } else if let Some(requested) = lectern_page_request(button, self.lectern_page_state(w.pos).1)
+                                && let Some(requested) = self.lectern_page_event(uuid, w.pos, button, requested)
                                 && let Some(page) = self.lectern_set_page(w.pos, requested) {
                                     w.data[0] = page;
                                     conn.send(&chunkwake_protocol::inventory::container_set_data(ids.container_set_data, wid, 0, page as i16)).await?;
@@ -22271,6 +23940,19 @@ impl PlayPlan {
                             if button >= 0 && (button as usize) < self.loom_options(w.slots[2]).len()
                                 && self.loom_color(w.slots[1]).is_some()
                             {
+                                if self.event_listens(Event::PlayerLoomPatternSelect)
+                                    && let Some(&pattern) = self.loom_options(w.slots[2]).get(button as usize)
+                                    && self.veto(Event::PlayerLoomPatternSelect, uuid, || {
+                                        let mut arg = self.pattern_name(pattern);
+                                        for slot in &w.slots {
+                                            arg.push('\n');
+                                            arg.push_str(&self.slot_line(*slot));
+                                        }
+                                        arg
+                                    })
+                                {
+                                    continue;
+                                }
                                 w.loom_selection = Some(button as usize);
                                 w.slots[3] = self.loom_result(&w.slots, w.loom_selection);
                                 conn.send(&chunkwake_protocol::inventory::container_set_data(ids.container_set_data, wid, 0, button as i16)).await?;
@@ -22279,8 +23961,18 @@ impl PlayPlan {
                             continue;
                         }
                         if let Some(w) = window.as_mut().filter(|w| w.id == wid && w.kind == Kind::Stonecutter && self.window_valid(w)) {
-                            let choices = w.slots[0].map(|s| self.survival.recipes.stonecutting_for(s.item)).unwrap_or(&[]);
+                            let choices = w.slots[0].map(|s| self.stone_choices(&s)).unwrap_or_default();
                             if button >= 0 && (button as usize) < choices.len() {
+                                if self.event_listens(Event::PlayerStonecutterRecipeSelect) {
+                                    let output = self.stone_result(w.slots[0], Some(button as usize));
+                                    let recipe = output.map_or("minecraft:air", |s| self.item_name(s.item)).to_owned();
+                                    let input = w.slots[0];
+                                    if self.veto(Event::PlayerStonecutterRecipeSelect, uuid, || {
+                                        format!("{recipe}_from_stonecutting\n{}\n{}", self.slot_line(input), self.slot_line(output))
+                                    }) {
+                                        continue;
+                                    }
+                                }
                                 w.stone_selection = Some(button as usize);
                                 w.slots[1] = self.stone_result(w.slots[0], w.stone_selection);
                                 conn.send(&chunkwake_protocol::inventory::container_set_data(ids.container_set_data, wid, 0, button as i16)).await?;
@@ -22308,7 +24000,7 @@ impl PlayPlan {
                     }
                     if id == ids.sb_container_close {
                         let _id = r.var_int()?;
-                        self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid).await;
+                        self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid, "PLAYER").await;
                         self.send_inventory(conn, &mut state.inv).await?;
                         self.refresh_glide(conn, me, state, sneaking, flying, &mut gliding).await?;
                         continue;
@@ -22569,7 +24261,7 @@ impl PlayPlan {
                             drinking = None;
                             drawing = None;
                             state.inv.slots[slot] =
-                                self.fishing_use(uuid, held, login.spawn.game_mode == 1);
+                                self.fishing_use(uuid, held, login.spawn.game_mode == 1, slot == survival::OFFHAND);
                             self.send_slots(conn, &mut state.inv, &[slot]).await?;
                             conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence))
                                 .await?;
@@ -22792,8 +24484,7 @@ impl PlayPlan {
                                 drawing = None;
                                 if login.spawn.game_mode != 1 {
                                     let mut worn = stack;
-                                    let broken = self
-                                        .wear_many(&mut worn, crate::mobs::STRIDER_BOOST_DAMAGE);
+                                    let broken = self.wear_player(uuid, &mut worn, crate::mobs::STRIDER_BOOST_DAMAGE);
                                     state.inv.slots[slot] = if broken {
                                         self.item_id("minecraft:fishing_rod")
                                             .map(|id| Stack::new(id, 1))
@@ -22847,8 +24538,31 @@ impl PlayPlan {
                             }
                             // `FireworkRocketItem.use`: только в полёте на элитрах.
                             if item == "minecraft:firework_rocket" && gliding {
-                                self.boost_rocket(uuid, me.entity_id, stack);
-                                if login.spawn.game_mode != 1 {
+                                let rocket = self.boost_rocket(uuid, me.entity_id, stack);
+                                let mut consume = true;
+                                if let Some(rocket) = rocket
+                                    && self.event_listens(Event::PlayerElytraBoost)
+                                {
+                                    let which = if hand == 0 { "HAND" } else { "OFF_HAND" };
+                                    let token = self.event_entity(rocket);
+                                    match self.sync_player_event(Event::PlayerElytraBoost, uuid, || {
+                                        format!("{which} {token}\n{}", self.slot_line(Some(stack)))
+                                    }).as_deref() {
+                                        Some("c") => {
+                                            self.sim().arrows.lock().unwrap().remove(&rocket);
+                                            self.remove_entity(rocket);
+                                            self.send_slots(conn, &mut state.inv, &[slot]).await?;
+                                            conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence)).await?;
+                                            continue;
+                                        }
+                                        Some("k") => {
+                                            consume = false;
+                                            self.send_slots(conn, &mut state.inv, &[slot]).await?;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if consume && login.spawn.game_mode != 1 {
                                     state.inv.consume_at(slot);
                                     self.send_slots(conn, &mut state.inv, &[slot]).await?;
                                 }
@@ -22912,14 +24626,15 @@ impl PlayPlan {
                                 shot.owner = Some(uuid);
                                 shot.left_owner = false;
                                 // `ProjectileLaunchEvent`: отмена — ни снаряда, ни траты предмета.
-                                if self.launch_cancelled(uuid, kind, origin, vel, stack).await {
+                                let id = self.hold_shot(shot);
+                                let spend = self.launch_event(uuid, id, stack);
+                                if spend.is_none() || !self.release_shot(id, ty) {
                                     self.send_slots(conn, &mut state.inv, &[slot]).await?;
                                     conn.send(&play::block_changed_ack(ids.block_changed_ack, sequence)).await?;
                                     continue;
                                 }
-                                self.launch(ty, shot);
                                 self.player_sound(uuid, sound, 0.5, crate::sounds::pitch_09());
-                                if login.spawn.game_mode != 1 {
+                                if login.spawn.game_mode != 1 && spend == Some(true) {
                                     state.inv.consume_at(slot);
                                     self.send_slots(conn, &mut state.inv, &[slot]).await?;
                                 }
@@ -23127,9 +24842,18 @@ impl PlayPlan {
                     }
                     if id == ids.sb_player_abilities {
                         let flags = r.u8()?;
-                        let mayfly = allow_flight
-                            || matches!(login.spawn.game_mode, 1 | 3);
-                        flying = mayfly && flags & ABILITY_FLYING != 0;
+                        let want = self.abilities(uuid).may_fly && flags & ABILITY_FLYING != 0;
+                        if want != flying
+                            && self.veto(Event::PlayerToggleFlight, uuid, || u8::from(want).to_string())
+                        {
+                            conn.send(&self.abilities_packet(uuid, login.spawn.game_mode))
+                                .await?;
+                            continue;
+                        }
+                        if flying != want {
+                            flying = want;
+                            self.set_flight(uuid, None, Some(want));
+                        }
                         if flying {
                             self.refresh_glide(conn, me, state, sneaking, flying, &mut gliding)
                                 .await?;
@@ -23146,6 +24870,7 @@ impl PlayPlan {
                                 let power = r.var_int()?;
                                 if let Some(mount) = in_horse {
                                     self.nautilus_jump(uuid, mount, power);
+                                    self.horse_jump(uuid, power);
                                 }
                             }
                             play::START_SPRINTING | play::STOP_SPRINTING => {
@@ -23163,9 +24888,14 @@ impl PlayPlan {
                             play::START_FALL_FLYING => {
                                 // `canGlide` ложен при креативном полёте: иначе клиент
                                 // планирует (множитель 0.99) и остановка тянется, как в воде.
-                                gliding = !flying
+                                let want = !flying
                                     && self.wearing_elytra(&state.inv)
                                     && !state.vitals.dead;
+                                if want != gliding
+                                    && !self.veto(Event::EntityToggleGlide, uuid, || u8::from(want).to_string())
+                                {
+                                    gliding = want;
+                                }
                                 if gliding
                                     && let Some((feet, _, _)) = self.player_at(uuid)
                                 {
@@ -23190,6 +24920,9 @@ impl PlayPlan {
                     if id == ids.sb_player_loaded {
                         // `handleAcceptPlayerLoad` → `markClientLoaded`.
                         if !state.vitals.dead {
+                            if !self.client_loaded(uuid) {
+                                self.notify_event(Event::PlayerClientLoadedWorld, uuid, || "0".into());
+                            }
                             self.set_client_loading(uuid, None);
                         }
                         continue;
@@ -23263,8 +24996,9 @@ impl PlayPlan {
                                             1,
                                         );
                                     }
-                                    if self.state_name(block) == "minecraft:bell" {
-                                        self.ring_bell(uuid, a.pos, a.face as u8, block);
+                                    // `DragonEggBlock.attack`: удар тоже переносит яйцо.
+                                    if self.state_name(block) == "minecraft:dragon_egg" {
+                                        self.teleport_egg(a.pos, block);
                                     }
                                     if self.cancelled(Event::Interact, uuid, || {
                                         format!("LEFT_CLICK_BLOCK {} {} {} {face} HAND", a.pos[0], a.pos[1], a.pos[2])
@@ -23297,7 +25031,23 @@ impl PlayPlan {
                                         // `RedStoneOreBlock.attack`: удар зажигает руду.
                                         self.touch_redstone_ore(a.pos);
                                         let block = self.block(a.pos).unwrap_or(AIR);
-                                        let p = self.destroy_progress(uuid, block, held, state.inv.slots[5], &state.vitals);
+                                        let mut p = self.destroy_progress(uuid, block, held, state.inv.slots[5], &state.vitals);
+                                        // `BlockDamageEvent`: отмена — блок не копается, `setInstaBreak` ломает сразу.
+                                        if block != AIR && self.wants(Event::BlockDamage) {
+                                            let face = FACES.get(a.face as usize).copied().unwrap_or("UP");
+                                            let reply = self.plugin_event(Event::BlockDamage, uuid, || {
+                                                format!("{} {face} {}", world_events::xyz(a.pos), u8::from(p >= 1.0))
+                                            }).await;
+                                            match reply.as_deref() {
+                                                Some("c") => {
+                                                    conn.send(&play::block_update(ids.block_update, a.pos, block as i32)).await?;
+                                                    conn.send(&play::block_changed_ack(ids.block_changed_ack, a.sequence)).await?;
+                                                    continue;
+                                                }
+                                                Some("i") => p = 1.0,
+                                                _ => {}
+                                            }
+                                        }
                                         if block != AIR && p >= 1.0 {
                                             self.mine(conn, uuid, a.pos, block, state).await?;
                                         } else {
@@ -23328,7 +25078,9 @@ impl PlayPlan {
                                         if digging.is_some_and(|(pos, _)| pos != a.pos) {
                                             resync = true;
                                         }
-                                        digging = None;
+                                        if let Some((pos, _)) = digging.take() {
+                                            self.notify_event(Event::BlockDamageAbort, uuid, || world_events::xyz(pos));
+                                        }
                                     }
                                 } }
                                 if resync {
@@ -23375,6 +25127,19 @@ impl PlayPlan {
                                 self.send_slots(conn, &mut state.inv, &[held]).await?;
                             }
                             play::RELEASE_USE_ITEM => {
+                                let used = drawing.map(|(slot, _)| slot)
+                                    .or_else(|| trident_use.map(|(slot, ..)| slot))
+                                    .or_else(|| eating.map(|(slot, ..)| slot))
+                                    .or_else(|| drinking.map(|(slot, ..)| slot))
+                                    .or_else(|| spear_use.as_ref().map(|s| s.slot))
+                                    .or(spyglass);
+                                if let Some(slot) = used {
+                                    let stack = state.inv.slots[slot];
+                                    let ticks = watch.use_ticks;
+                                    self.notify_event(Event::PlayerStopUsingItem, uuid, || {
+                                        format!("{ticks}\n{}", self.slot_line(stack))
+                                    });
+                                }
                                 spyglass = None;
                                 brush_use = None;
                                 if let Some((slot, start)) = drawing.take() {
@@ -23399,6 +25164,12 @@ impl PlayPlan {
                                         login.spawn.game_mode == 1,
                                     )
                                 {
+                                    // `startAutoSpinAttack(20, …)`: рывок Тягуна.
+                                    if state.inv.slots[slot].is_some_and(|s| {
+                                        chunkwake_protocol::components::stack_level(s.extra, "minecraft:riptide") > 0
+                                    }) {
+                                        state.vitals.spin = 20;
+                                    }
                                     state.inv.slots[slot] = updated;
                                     self.send_slots(conn, &mut state.inv, &[slot]).await?;
                                     state.vitals.reset_attack();
@@ -23561,20 +25332,23 @@ impl PlayPlan {
                             } else {
                                 None
                             };
-                            if problem.is_none() {
-                                let point = SpawnPoint {
-                                    dim: self.active_dim(),
-                                    pos: head,
-                                    angle: [look_yaw, look_pitch],
-                                    forced: false,
-                                };
-                                let old = self.spawn_points.lock().unwrap().insert(uuid, Some(point));
-                                // `setRespawnPosition(.., true)`: сообщение только о новой точке.
-                                if !old.flatten().is_some_and(|o| o.dim == point.dim && o.pos == point.pos) {
-                                    let msg = serde_json::json!({"translate": "block.minecraft.set_spawn"});
-                                    conn.send(&text::system_chat_json(ids.system_chat, &msg.to_string(), false)).await?;
+                            if problem.is_none()
+                                && let Some((pos, yaw, forced, notify)) =
+                                    self.set_spawn_event(uuid, "BED", head, look_yaw, false, true)
+                                {
+                                    let point = SpawnPoint {
+                                        dim: self.active_dim(),
+                                        pos,
+                                        angle: [yaw, look_pitch],
+                                        forced,
+                                    };
+                                    let old = self.spawn_points.lock().unwrap().insert(uuid, Some(point));
+                                    // `setRespawnPosition(.., true)`: сообщение только о новой точке.
+                                    if notify && !old.flatten().is_some_and(|o| o.dim == point.dim && o.pos == point.pos) {
+                                        let msg = serde_json::json!({"translate": "block.minecraft.set_spawn"});
+                                        conn.send(&text::system_chat_json(ids.system_chat, &msg.to_string(), false)).await?;
+                                    }
                                 }
-                            }
                             let day = self.day_time.load(Ordering::Relaxed);
                             let weather = self.vars.weather();
                             let problem = problem.or_else(|| {
@@ -23736,6 +25510,31 @@ impl PlayPlan {
                                 .await?;
                             self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut swing);
                             continue;
+                        }
+                        // Ягоды, компостер, горшок, торт, свечи, колокол и прочие
+                        // блоки с собственным кликом. Шифт с предметом их обходит.
+                        if !state.vitals.dead
+                            && login.spawn.game_mode != 3
+                            && !(sneaking && (state.inv.held().is_some() || state.inv.slots[survival::OFFHAND].is_some()))
+                            && !self.spawn_blocked(uuid, u.pos)
+                            && let Some(slot) = Self::hand_index(&state.inv, u.hand)
+                            && self.player_at(uuid).is_some_and(|(p, _, _)| block_reach(eye_of(p), u.pos, self.block_interaction_range(uuid) + 1.0))
+                        {
+                            let click = block_use::Click {
+                                uuid,
+                                entity_id: me.entity_id,
+                                mode: login.spawn.game_mode as i32,
+                                at: &u,
+                                slot,
+                            };
+                            if self.use_block(conn, &click, state).await? {
+                                // Клиент мог предсказать действие, которое плагин отменил.
+                                let now = self.block(u.pos).unwrap_or(AIR);
+                                conn.send(&play::block_update(ids.block_update, u.pos, now as i32)).await?;
+                                self.reset_after_use(me.entity_id, uuid, u.hand, state, &mut swing);
+                                conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence)).await?;
+                                continue;
+                            }
                         }
                         // `ChiseledBookShelfBlock.useItemOn`/`useWithoutItem`:
                         // слот по месту удара; книга в пустой слот, из занятого —
@@ -23999,11 +25798,11 @@ impl PlayPlan {
                         {
                             let item = self.item_name(held.item);
                             if (item == "minecraft:flint_and_steel" || item == "minecraft:fire_charge")
-                                && self.prime_tnt(u.pos, crate::tnt::FUSE) {
+                                && self.prime_tnt(u.pos, crate::tnt::FUSE, "PLAYER", Some(uuid.as_u128()), None) {
                                     self.redstone_update(&crate::redstone::around(u.pos));
                                     if login.spawn.game_mode != 1 {
                                         if item == "minecraft:fire_charge" { state.inv.consume_at(slot); }
-                                        else if self.wear_one(&mut held) {
+                                        else if self.wear_player(uuid, &mut held, 1) {
                                             self.award_stat(uuid, "minecraft:broken", self.item_name(held.item), 1);
                                             state.inv.slots[slot] = None;
                                             self.break_in_hand(me.entity_id, u.hand != 0);
@@ -24024,8 +25823,8 @@ impl PlayPlan {
                             && let Some(d) = play::direction_offset(u.face)
                         {
                             let target = [u.pos[0] + d[0], u.pos[1] + d[1], u.pos[2] + d[2]];
-                            let light_campfire = matches!(clicked.as_str(), "minecraft:campfire" | "minecraft:soul_campfire");
-                            let place = if light_campfire { u.pos } else { target };
+                            let lights = self.block(u.pos).is_some_and(|s| block_use::can_light(&self.survival.placement, s));
+                            let place = if lights { u.pos } else { target };
                             if !self.spawn_blocked(uuid, place)
                                 && !self.ignite_cancelled(
                                     place,
@@ -24038,7 +25837,7 @@ impl PlayPlan {
                                 self.block_sound(None, "minecraft:item.flintandsteel.use", target, 1.0, 1.0);
                                 if login.spawn.game_mode != 1 {
                                     if self.item_name(held.item) == "minecraft:fire_charge" { state.inv.consume_at(slot); }
-                                    else if self.wear_one(&mut held) {
+                                    else if self.wear_player(uuid, &mut held, 1) {
                                         self.award_stat(uuid, "minecraft:broken", self.item_name(held.item), 1);
                                         state.inv.slots[slot] = None;
                                         self.break_in_hand(me.entity_id, u.hand != 0);
@@ -24128,7 +25927,7 @@ impl PlayPlan {
                                 }
                                 "minecraft:shears" if self.shear_hive(u.pos, feet, Some(uuid)) => {
                                     if !creative {
-                                        if self.wear_one(&mut held) {
+                                        if self.wear_player(uuid, &mut held, 1) {
                                             self.award_stat(uuid, "minecraft:broken", self.item_name(held.item), 1);
                                             state.inv.slots[slot] = None;
                                             self.break_in_hand(me.entity_id, u.hand != 0);
@@ -24303,7 +26102,8 @@ impl PlayPlan {
                                 survival::OFFHAND
                             };
                             if let Some(held) = state.inv.slots[slot]
-                                && self.lectern_place_book(u.pos, held)
+                                && let Some(book) = self.lectern_insert_event(uuid, u.pos, held)
+                                && self.lectern_place_book(u.pos, book)
                             {
                                 if login.spawn.game_mode != 1 {
                                     state.inv.slots[slot] = (held.count > 1).then_some(Stack {
@@ -24354,28 +26154,7 @@ impl PlayPlan {
                                 continue;
                             }
                         }
-                        let kind = match clicked.as_str() {
-                            "minecraft:crafting_table" => Some(Kind::Crafting),
-                            "minecraft:enchanting_table" => Some(Kind::Enchanting),
-                            "minecraft:grindstone" => Some(Kind::Grindstone),
-                            "minecraft:anvil" | "minecraft:chipped_anvil" | "minecraft:damaged_anvil" => Some(Kind::Anvil),
-                            "minecraft:stonecutter" => Some(Kind::Stonecutter),
-                            "minecraft:smithing_table" => Some(Kind::Smithing),
-                            "minecraft:loom" => Some(Kind::Loom),
-                            "minecraft:cartography_table" => Some(Kind::Cartography),
-                            "minecraft:lectern" if self.block(u.pos).is_some_and(|s| self.survival.placement.prop(s, "has_book") == Some("true")) => Some(Kind::Lectern),
-                            "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel" => Some(Kind::Chest(27)),
-                            "minecraft:ender_chest" => Some(Kind::EnderChest),
-                            "minecraft:brewing_stand" => Some(Kind::Brewing),
-                            "minecraft:beacon" => Some(Kind::Beacon),
-                            n if is_copper_chest(n) => Some(Kind::Chest(27)),
-                            "minecraft:hopper" => Some(Kind::Chest(5)),
-                            "minecraft:dispenser" | "minecraft:dropper" => Some(Kind::Chest(9)),
-                            n if n.ends_with("shulker_box") => Some(Kind::Chest(27)),
-                            "minecraft:crafter" => Some(Kind::Crafter(self.crafter_disabled(u.pos))),
-                            n if furnace_kind(n).is_some() => Some(Kind::Furnace),
-                            _ => None,
-                        };
+                        let kind = self.block_window(&clicked, u.pos);
                         // `useItemOn`: шифт с предметом в руке — не открывать, а ставить.
                         let bypass = sneaking && (state.inv.held().is_some() || state.inv.slots[survival::OFFHAND].is_some());
                         if !state.vitals.dead && login.spawn.game_mode != 3 && !bypass && u.hand == 0 {
@@ -24404,7 +26183,7 @@ impl PlayPlan {
                             for pos in opened {
                                 self.unpack_container_loot(uuid, pos);
                             }
-                            self.close_window(&mut state.inv, &mut window, uuid);
+                            self.close_with_event(&mut state.inv, &mut state.ender, &mut window, uuid, "OPEN_NEW").await;
                             next_window = next_window % 100 + 1;
                             // Двойной сундук: первая половина — та, что `type=right` (`CompoundContainer`).
                             let pair = self.chest_partner(u.pos);
@@ -24414,32 +26193,8 @@ impl PlayPlan {
                                 }
                                 _ => (kind, u.pos, None),
                             };
-                            let (menu, title) = match kind {
-                                Kind::Crafting => (self.survival.menu_crafting, "container.crafting"),
-                                Kind::Enchanting => (self.survival.menu_enchantment, "container.enchant"),
-                                Kind::Grindstone => (self.survival.menu_grindstone, "container.grindstone"),
-                                Kind::Anvil => (self.survival.menu_anvil, "container.repair"),
-                                Kind::Stonecutter => (self.survival.menu_stonecutter, "container.stonecutter"),
-                                Kind::Smithing => (self.survival.menu_smithing, "container.upgrade"),
-                                Kind::Loom => (self.survival.menu_loom, "container.loom"),
-                                Kind::Cartography => (self.survival.menu_cartography, "container.cartography_table"),
-                                Kind::Lectern => (self.survival.menu_lectern, "container.lectern"),
-                                Kind::Brewing => (self.survival.menu_brewing, "container.brewing"),
-                                Kind::Beacon => (self.survival.menu_beacon, "container.beacon"),
-                                Kind::Furnace => {
-                                    let k = furnace_kind(&clicked).unwrap_or(0) as usize;
-                                    (self.survival.menu_furnace[k], ["container.furnace", "container.blast_furnace", "container.smoker"][k])
-                                }
-                                Kind::Chest(54) => (self.survival.menu_double_chest, "container.chestDouble"),
-                                Kind::EnderChest => (self.survival.menu_chest, "container.enderchest"),
-                                Kind::Chest(5) => (self.survival.menu_hopper, "container.hopper"),
-                                Kind::Crafter(_) => (self.survival.menu_crafter, "container.crafter"),
-                                Kind::Chest(9) => (self.survival.menu_3x3, if clicked == "minecraft:dropper" { "container.dropper" } else { "container.dispenser" }),
-                                _ if clicked == "minecraft:barrel" => (self.survival.menu_chest, "container.barrel"),
-                                _ if clicked.ends_with("shulker_box") => (self.survival.menu_chest, "container.shulkerBox"),
-                                _ => (self.survival.menu_chest, "container.chest"),
-                            };
-                            let mut w = Window { id: next_window, kind, pos, second, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0 };
+                            let (menu, title) = self.window_menu(kind, &clicked);
+                            let mut w = Window { id: next_window, kind, pos, second, slots: Vec::new(), data: [0; 4], enchant: [i32::MIN; 10], offer: None, stone_selection: None, loom_selection: None, anvil_name: None, anvil_cost: 0, anvil_materials: 0, anvil_only_renaming: false, crafter: [i32::MIN; 10], merchant: None, revision: 0, forced: false };
                             if kind == Kind::EnderChest {
                                 if state.ender.len() < survival::ENDER_SLOTS {
                                     state.ender.resize(survival::ENDER_SLOTS, None);
@@ -24449,7 +26204,8 @@ impl PlayPlan {
                                 w.slots = self.window_slots(&w);
                             }
                             let title = serde_json::json!({"translate": title});
-                            if !self.inventory_open_allowed(uuid, &mut w, &title).await {
+                            let mut title = title;
+                            if !self.inventory_open_allowed(uuid, &mut w, &mut title).await {
                                 continue;
                             }
                             conn.send(&chunkwake_protocol::inventory::open_screen(ids.open_screen, w.id, menu, &title)).await?;
@@ -24504,51 +26260,7 @@ impl PlayPlan {
                             if let Some(stat) = open_stat {
                                 self.award_stat(uuid, "minecraft:custom", stat, 1);
                             }
-                            if kind == Kind::Enchanting {
-                                self.refresh_enchant(conn, &mut w, state.xp.seed, uuid).await?;
-                            }
-                            if kind == Kind::Loom {
-                                conn.send(&chunkwake_protocol::inventory::container_set_data(ids.container_set_data, w.id, 0, -1)).await?;
-                            }
-                            if kind == Kind::Lectern {
-                                let (_, page, _) = self.lectern_page_state(pos);
-                                conn.send(&chunkwake_protocol::inventory::container_set_data(ids.container_set_data, w.id, 0, page as i16)).await?;
-                                w.data[0] = page;
-                            }
-                            if kind == Kind::Furnace {
-                                let data = self.with_furnace(pos, |e| {
-                                    e.viewers.push(uuid);
-                                    e.f.data()
-                                }).unwrap_or_default();
-                                for (i, v) in data.into_iter().enumerate() {
-                                    conn.send(&chunkwake_protocol::inventory::container_set_data(ids.container_set_data, w.id, i as i16, v as i16)).await?;
-                                }
-                                w.data = data;
-                            }
-                            if kind == Kind::Brewing {
-                                let data = self.brewing_data(pos);
-                                for (i, v) in data.into_iter().enumerate() {
-                                    conn.send(&chunkwake_protocol::inventory::container_set_data(ids.container_set_data, w.id, i as i16, v as i16)).await?;
-                                }
-                                w.data[..2].copy_from_slice(&data);
-                            }
-                            if kind == Kind::Beacon {
-                                let data = self.beacon_data(pos);
-                                for (i, &v) in data.iter().take(3).enumerate() {
-                                    conn.send(&chunkwake_protocol::inventory::container_set_data(ids.container_set_data, w.id, i as i16, v as i16)).await?;
-                                }
-                                w.data[..3].copy_from_slice(&data[..3]);
-                            }
-                            if kind == Kind::Anvil {
-                                conn.send(&chunkwake_protocol::inventory::container_set_data(ids.container_set_data, w.id, 0, 0)).await?;
-                            }
-                            if matches!(kind, Kind::Crafter(_)) {
-                                let data = self.crafter_data(pos);
-                                for (i, v) in data.into_iter().enumerate() {
-                                    conn.send(&chunkwake_protocol::inventory::container_set_data(ids.container_set_data, w.id, i as i16, v as i16)).await?;
-                                }
-                                w.crafter = data;
-                            }
+                            self.send_window_data(conn, &mut w, state.xp.seed, uuid).await?;
                             window = Some(w);
                             if matches!(kind, Kind::Chest(_) | Kind::EnderChest) {
                                 let positions = window.as_ref().map(Window::positions).unwrap_or_default();
@@ -24567,7 +26279,7 @@ impl PlayPlan {
                             && (login.spawn.game_mode != 2 || self.adventure_can_place(stack, u.pos))
                             && !self.spawn_blocked(uuid, u.pos)
                             && self.player_at(uuid).is_some_and(|(feet, _, _)| block_reach(eye_of(feet), u.pos, self.block_interaction_range(uuid) + 1.0))
-                            && self.bonemeal_at(u.pos)
+                            && world_events::bonemealing(uuid, || self.bonemeal_at(u.pos))
                         {
                             if login.spawn.game_mode != 1 {
                                 state.inv.consume_at(i);
@@ -24590,7 +26302,7 @@ impl PlayPlan {
                             && self.douse_campfire(Some(uuid), u.pos, false)
                         {
                             if login.spawn.game_mode != 1 {
-                                if self.wear_one(&mut held) {
+                                if self.wear_player(uuid, &mut held, 1) {
                                     self.award_stat(uuid, "minecraft:broken", self.item_name(held.item), 1);
                                     state.inv.slots[i] = None;
                                     self.break_in_hand(me.entity_id, u.hand != 0);
@@ -24627,7 +26339,7 @@ impl PlayPlan {
                                 } else {
                                     let mut broke = false;
                                     for _ in 0..damage {
-                                        if self.wear_one(&mut held) {
+                                        if self.wear_player(uuid, &mut held, 1) {
                                             self.award_stat(uuid, "minecraft:broken", self.item_name(held.item), 1);
                                             broke = true;
                                             break;
@@ -24726,7 +26438,19 @@ impl PlayPlan {
                         if !place_blocked
                             && let (Some(mut place), Some(d)) = (place, play::direction_offset(u.face))
                         {
-                            let mut target = [u.pos[0] + d[0], u.pos[1] + d[1], u.pos[2] + d[2]];
+                            let clicked_state = self.block(u.pos).unwrap_or(AIR);
+                            // `BlockPlaceContext.replaceClicked`: трава, снег, лиана,
+                            // неполная стопка свечей уступают место сами.
+                            let item_state = place;
+                            let clicked_self = self.survival.placement.support.replaced_by(
+                                &self.survival.placement, clicked_state, item_state, sneaking,
+                                Some(u.face.clamp(0, 5) as usize),
+                            );
+                            let mut target = if clicked_self {
+                                u.pos
+                            } else {
+                                [u.pos[0] + d[0], u.pos[1] + d[1], u.pos[2] + d[2]]
+                            };
                             let (yaw, pitch) = self.player_at(uuid).map_or((0.0, 0.0), |p| (p.1, p.2));
                             let ctx = crate::placement::Ctx {
                                 face: u.face.clamp(0, 5) as usize,
@@ -24741,19 +26465,27 @@ impl PlayPlan {
                                 }),
                             };
                             let pl = &self.survival.placement;
-                            let clicked_state = self.block(u.pos).unwrap_or(AIR);
                             // Плита в плиту — двойная, на месте существующей.
                             let merged = pl.merge_slab(clicked_state, place, &ctx, true).map(|s| (u.pos, s)).or_else(|| {
                                 pl.merge_slab(self.block(target).unwrap_or(AIR), place, &ctx, false).map(|s| (target, s))
                             });
-                            let mut extra = Vec::new();
+                            let mut extra: Vec<([i32; 3], u32)> = Vec::new();
+                            let mut stands = true;
                             if let Some((pos, s)) = merged {
                                 target = pos;
                                 place = s;
                             } else if let Some(c) = self.survival.chests.get(&place).copied() {
                                 place = self.chest_placement(target, c, yaw, u.face, sneaking);
                             } else {
-                                let parts = pl.place(place, &ctx);
+                                let parts = if pl.support.is_empty() {
+                                    Some(pl.place(place, &ctx))
+                                } else {
+                                    pl.support.place(pl, place, &ctx, clicked_self, sneaking, target, &|p| {
+                                        self.block(p).unwrap_or(AIR)
+                                    })
+                                };
+                                stands = parts.is_some();
+                                let parts = parts.unwrap_or_else(|| pl.place(place, &ctx));
                                 place = parts[0].1;
                                 extra = parts[1..]
                                     .iter()
@@ -24763,7 +26495,16 @@ impl PlayPlan {
                             // Жидкость заменяема; в источник воды заводняемый блок встаёт заводнённым.
                             let here = self.block(target).unwrap_or(AIR);
                             let liquid = crate::fluids::fluid_of(self.state_name(here), None).is_some();
-                            if crate::fluids::state_fluid(pl, here).is_some_and(|f| f.source && f.kind == crate::fluids::Kind::Water)
+                            let source = |s: u32| crate::fluids::state_fluid(pl, s)
+                                .is_some_and(|f| f.source && f.kind == crate::fluids::Kind::Water);
+                            for (p, s) in &mut extra {
+                                let wet = source(self.block(*p).unwrap_or(AIR));
+                                *s = pl.with_prop(*s, "waterlogged", if wet { "true" } else { "false" }).unwrap_or(*s);
+                            }
+                            if !source(here) {
+                                // Коралл и огурец по умолчанию заводнены.
+                                place = pl.with_prop(place, "waterlogged", "false").unwrap_or(place);
+                            } else if merged.is_none()
                                 && let Some(w) = pl.with_prop(place, "waterlogged", "true")
                             {
                                 place = w;
@@ -24772,7 +26513,8 @@ impl PlayPlan {
                                     place = pl.with_prop(place, "lit", "false").unwrap_or(place);
                                 }
                             }
-                            let free = merged.is_some() || here == AIR || liquid;
+                            let free = merged.is_some() || clicked_self || here == AIR || liquid
+                                || pl.support.replaced_by(pl, here, item_state, sneaking, None);
                             let reach = self.block_interaction_range(uuid) + 1.0;
                             let feet = self.player_at(uuid).map(|p| p.0);
                             let in_reach = feet.is_some_and(|p| block_reach(eye_of(p), target, reach));
@@ -24782,15 +26524,47 @@ impl PlayPlan {
                             let name = self.state_name(place).to_owned();
                             // `BannerItem.canPlace`: стоячее знамя требует
                             // твёрдый блок снизу, настенное — за `facing`.
-                            let standable = banners::banner_color(&name).is_none()
-                                || banners::can_survive(pl, place, target, |p| self.block(p));
-                            if free && in_reach && !inside && !protected && standable && extra.iter().all(|(p, _)| self.block(*p) == Some(AIR)) {
-                                // `BlockPlaceEvent`: отмена — клиенту прежний блок и предмет.
-                                if self.cancelled(Event::Place, uuid, || format!(
-                                    "{} {} {} {name} {} {} {} {hand}",
-                                    target[0], target[1], target[2], u.pos[0], u.pos[1], u.pos[2],
+                            let standable = stands
+                                && (banners::banner_color(&name).is_none()
+                                    || banners::can_survive(pl, place, target, |p| self.block(p)));
+                            let mut can = free && !inside && standable && extra.iter().all(|(p, _)| {
+                                self.block(*p).is_some_and(|s| s == AIR || pl.support.replaceable(pl, s))
+                            });
+                            // `BlockCanBuildEvent`: плагин может разрешить или запретить.
+                            if in_reach && !protected && self.wants(Event::BlockCanBuild) {
+                                let side = if u.hand == 0 { "HAND" } else { "OFF_HAND" };
+                                if let Some(r) = self.plugin_event(Event::BlockCanBuild, uuid, || format!(
+                                    "{} {side} {}\n{}",
+                                    world_events::xyz(target), u8::from(can), self.state_string(place),
                                 )).await {
-                                    conn.send(&play::block_update(ids.block_update, target, AIR as i32)).await?;
+                                    can = r == "1";
+                                }
+                            }
+                            if in_reach && !protected && can {
+                                // `BlockPlaceEvent`: отмена — клиенту прежний блок и предмет.
+                                // Дверь, кровать, высокое растение: вместо обычного — `BlockMultiPlaceEvent`.
+                                let multi = !extra.is_empty() && self.wants(Event::BlockMultiPlace);
+                                let refused = if multi {
+                                    self.cancelled(Event::BlockMultiPlace, uuid, || {
+                                        let side = if u.hand == 0 { "HAND" } else { "OFF_HAND" };
+                                        let mut arg = format!("{} {side} {}", world_events::xyz(target), world_events::xyz(u.pos));
+                                        for &(p, s) in std::iter::once(&(target, place)).chain(extra.iter()) {
+                                            arg.push_str(&format!("\n{} {}", world_events::xyz(p), self.state_string(s)));
+                                        }
+                                        arg
+                                    }).await
+                                } else {
+                                    self.cancelled(Event::Place, uuid, || format!(
+                                        "{} {} {} {name} {} {} {} {hand}",
+                                        target[0], target[1], target[2], u.pos[0], u.pos[1], u.pos[2],
+                                    )).await
+                                };
+                                if refused {
+                                    conn.send(&play::block_update(ids.block_update, target, here as i32)).await?;
+                                    for (p, _) in &extra {
+                                        let was = self.block(*p).unwrap_or(AIR);
+                                        conn.send(&play::block_update(ids.block_update, *p, was as i32)).await?;
+                                    }
                                     let held = state.inv.held_slot();
                                     self.send_slots(conn, &mut state.inv, &[held]).await?;
                                     conn.send(&play::block_changed_ack(ids.block_changed_ack, u.sequence)).await?;
@@ -25211,8 +26985,19 @@ impl PlayPlan {
                         };
                         if !known {
                             tracing::warn!("{}: Unknown command: /{}", me.entry.name, log_line(&line));
-                            let msg = serde_json::json!({"text": format!("Unknown command: /{line}"), "color": "red"});
-                            conn.send(&text::system_chat_json(ids.system_chat, &msg.to_string(), false)).await?;
+                            let mut msg = serde_json::json!({"text": format!("Unknown command: /{line}"), "color": "red"}).to_string();
+                            // `UnknownCommandEvent`: сообщение можно заменить или убрать.
+                            if let Some(own) = self
+                                .plugin_event(Event::UnknownCommand, uuid, || format!("{line}\n{msg}"))
+                                .await
+                                .filter(|r| !r.is_empty())
+                            {
+                                if own == "-" {
+                                    continue;
+                                }
+                                msg = own;
+                            }
+                            conn.send(&text::system_chat_json(ids.system_chat, &msg, false)).await?;
                         }
                         continue;
                     }
@@ -25260,60 +27045,7 @@ impl PlayPlan {
                             conn.flush().await?;
                             return Ok(());
                         }
-                        // Плагины: `AsyncPlayerChatEvent`/`AsyncChatEvent` — отмена или своё сообщение.
-                        let reply = self.plugin_event(Event::Chat, uuid, || text.clone()).await;
-                        match reply.as_deref().map(str::trim) {
-                            Some("c") => {}
-                            Some(json) if !json.is_empty() => {
-                                if let Ok(v) = serde_json::from_str::<serde_json::Value>(json) {
-                                    tracing::info!("{}", log_line(&text::plain_text(&v)));
-                                    let now = std::time::SystemTime::now()
-                                        .duration_since(std::time::UNIX_EPOCH)
-                                        .map_or(0, |d| d.as_millis() as i64);
-                                    let name = serde_json::json!({ "text": "" });
-                                    let packet = play::player_chat(
-                                        ids.player_chat,
-                                        uuid,
-                                        0,
-                                        &play::PlayerChatBody {
-                                            content: &text,
-                                            timestamp: now,
-                                            salt: 0,
-                                            unsigned: &v,
-                                            chat_type: 0,
-                                            name: &name,
-                                            target: None,
-                                        },
-                                    );
-                                    self.hub.send_global(packet);
-                                }
-                            }
-                            _ => {
-                                tracing::info!("<{}> {}", me.entry.name, log_line(&text));
-                                // Ванильный путь: player chat (unsigned) вместо
-                                // system chat, чтобы плагины видели PLAYER_CHAT.
-                                let now = std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map_or(0, |d| d.as_millis() as i64);
-                                let unsigned = serde_json::json!({ "text": text });
-                                let name = serde_json::json!({ "text": "" });
-                                let packet = play::player_chat(
-                                    ids.player_chat,
-                                    uuid,
-                                    0,
-                                    &play::PlayerChatBody {
-                                        content: &text,
-                                        timestamp: now,
-                                        salt: 0,
-                                        unsigned: &unsigned,
-                                        chat_type: 0,
-                                        name: &name,
-                                        target: None,
-                                    },
-                                );
-                                self.hub.send_global(packet);
-                            }
-                        }
+                        self.say(uuid, &me.entry.name, &text).await;
                         continue;
                     }
                     // `ServerCommonPacketListenerImpl.handlePong`: ответ на
@@ -25538,177 +27270,6 @@ impl PlayPlan {
         self.advancement_effects_changed(uuid, &active, source);
     }
 
-    /// `LivingEntity.pushEntities`: давка, когда в хитбоксе слишком много
-    /// толкаемых сущностей. Пассажир сам проверку не делает. `0` правило выключает.
-    fn tick_entity_cramming(&self) {
-        let max = self.vars.number("max_entity_cramming");
-        if max <= 0 {
-            return;
-        }
-        // Без игроков и симуляции сущности спят: не строим O(n²) пары тел.
-        if self.hub.players.lock().unwrap().is_empty()
-            && self.simulated_set().is_empty()
-            && self.sim().forced.lock().unwrap().is_empty()
-        {
-            return;
-        }
-        let board = self.team_board();
-        let riding: std::collections::HashSet<Uuid> = self
-            .links
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, link)| link.vehicle.is_some())
-            .map(|(id, _)| *id)
-            .collect();
-        let modes: std::collections::HashMap<Uuid, (i32, f32)> = self
-            .live
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(id, live)| (*id, (i32::from(live.game_mode), live.health)))
-            .collect();
-        let players: Vec<(Uuid, String, [f64; 3], Dimension, i32)> = self
-            .hub
-            .players
-            .lock()
-            .unwrap()
-            .values()
-            .map(|player| {
-                (
-                    player.entry.uuid,
-                    player.entry.name.clone(),
-                    player.pos,
-                    player.dimension,
-                    player.entry.game_mode,
-                )
-            })
-            .collect();
-        let mut dims: Vec<Dimension> = self.dims.keys().copied().collect();
-        dims.sort();
-        for dim in dims {
-            let bodies = self.cram_bodies(dim, &players, &modes, &riding);
-            let hits = cram_hits(&bodies, &board, max);
-            self.apply_cram_hits(dim, &hits);
-        }
-    }
-
-    fn cram_bodies(
-        &self,
-        dim: Dimension,
-        players: &[(Uuid, String, [f64; 3], Dimension, i32)],
-        modes: &std::collections::HashMap<Uuid, (i32, f32)>,
-        riding: &std::collections::HashSet<Uuid>,
-    ) -> Vec<CramBody> {
-        let mut bodies = Vec::new();
-        for (uuid, name, pos, player_dim, tab_mode) in players {
-            if *player_dim != dim {
-                continue;
-            }
-            let (mode, health) = modes
-                .get(uuid)
-                .copied()
-                .unwrap_or((*tab_mode, survival::MAX_HEALTH));
-            bodies.push(CramBody {
-                id: CramId::Player(*uuid),
-                pos: *pos,
-                size: (PLAYER_WIDTH, PLAYER_HEIGHT),
-                team: Some(name.clone()),
-                passenger: riding.contains(uuid),
-                pushable: mode != 3 && health > 0.0,
-            });
-        }
-        with_dim(dim, || {
-            {
-                let mobs = self.sim().mobs.lock().unwrap();
-                for (id, entry) in mobs.iter() {
-                    let mob = &entry.mob;
-                    let alive = mob.health > 0.0 && mob.death_time == 0;
-                    let (mut width, mut height) = mob.species.size();
-                    if mob.age < 0 {
-                        width *= 0.5;
-                        height *= 0.5;
-                    }
-                    let uuid = Uuid::from_u128(mob.uuid);
-                    bodies.push(CramBody {
-                        id: CramId::Mob(*id),
-                        pos: mob.pos,
-                        size: (width, height),
-                        team: Some(mob.species.name().to_owned()),
-                        passenger: riding.contains(&uuid),
-                        pushable: alive,
-                    });
-                }
-            }
-            {
-                let boats = self.sim().boats.lock().unwrap();
-                for boat in boats.values() {
-                    bodies.push(CramBody {
-                        id: CramId::Other,
-                        pos: boat.pos,
-                        size: (crate::play::boats::WIDTH, crate::play::boats::HEIGHT),
-                        team: Some(boat.kind.clone()),
-                        passenger: riding.contains(&boat.uuid),
-                        pushable: true,
-                    });
-                }
-            }
-            {
-                let carts = self.sim().minecarts.lock().unwrap();
-                for cart in carts.values() {
-                    bodies.push(CramBody {
-                        id: CramId::Other,
-                        pos: cart.cart.pos,
-                        size: (crate::minecart::WIDTH, crate::minecart::HEIGHT),
-                        team: Some(cart.variant_name().to_owned()),
-                        passenger: riding.contains(&cart.uuid()),
-                        pushable: true,
-                    });
-                }
-            }
-        });
-        bodies
-    }
-
-    fn apply_cram_hits(&self, dim: Dimension, hits: &[CramId]) {
-        let mut mobs_hit = Vec::new();
-        for hit in hits {
-            match *hit {
-                CramId::Player(uuid) => self.cram_player(uuid),
-                CramId::Mob(id) => mobs_hit.push(id),
-                CramId::Other => {}
-            }
-        }
-        if mobs_hit.is_empty() {
-            return;
-        }
-        with_dim(dim, || {
-            let mut mobs = self.sim().mobs.lock().unwrap();
-            for id in mobs_hit {
-                if let Some(entry) = mobs.get_mut(&id) {
-                    let _ =
-                        crate::mobs::hurt(&mut entry.mob, 6.0, crate::mobs::Source::default(), 0.0);
-                }
-            }
-        });
-    }
-
-    fn cram_player(&self, uuid: Uuid) {
-        let mode = self
-            .live
-            .lock()
-            .unwrap()
-            .get(&uuid)
-            .map(|live| i32::from(live.game_mode));
-        if !matches!(mode, Some(0 | 2)) {
-            return;
-        }
-        let sent = self.push_control(uuid, Control::Hurt(6.0, Cause::Cramming, None, 0.0, 0));
-        if !sent && let Some(live) = self.live.lock().unwrap().get_mut(&uuid) {
-            live.health = (live.health - 6.0).max(0.0);
-        }
-    }
-
     /// `ServerPlayer.tick` → `CriteriaTriggers.LOCATION`: раз в тик по позиции.
     fn tick_player_triggers(&self) {
         self.siege_tick();
@@ -25781,6 +27342,16 @@ impl PlayPlan {
             && self.survival.placement.prop(state, "age") == Some("0")
         {
             kind &= !crate::environment::BERRIES;
+        }
+        let wall = crate::environment::suffocates(name).unwrap_or_else(|| {
+            self.survival
+                .block_tags
+                .get("minecraft:causes_suffocation")
+                .is_some_and(|tag| tag.contains(name))
+                && crate::mobs::full_block(self.shape_at(Some(state), [0; 3]))
+        });
+        if wall {
+            kind |= crate::environment::WALL;
         }
         if self.survival.placement.prop(state, "lit") == Some("true") {
             match name {
@@ -26069,7 +27640,13 @@ impl PlayPlan {
             return Ok(());
         }
         self.award_stat(uuid, "minecraft:mined", self.state_name(block), 1);
-        state.vitals.exhaust(survival::EXHAUSTION_BREAK);
+        self.exhaust(
+            uuid,
+            &mut state.vitals,
+            survival::EXHAUSTION_BREAK,
+            "BLOCK_MINED",
+        );
+        self.ice_broken(pos, block, held);
         // Опыт за руду (`DropExperienceBlock.spawnAfterBreak`) — сразу игроку, без сфер.
         let silk = held.map_or(0, |s| {
             chunkwake_protocol::components::stack_level(s.extra, "minecraft:silk_touch")
@@ -26172,9 +27749,27 @@ impl PlayPlan {
             self.item_name(l.slots[36 + l.selected].map_or(0, |s| s.item)) == "minecraft:shears"
         });
         let edit = self.world_edit.lock().unwrap();
-        let Some(old) = self.set_block(pos, AIR) else {
+        let left = self.block(pos).map_or(AIR, |s| self.remains(s));
+        let Some(old) = self.set_block(pos, left) else {
             return Ok(false);
         };
+        // Вторая половина двери, кровати, высокого растения. В креативе она
+        // снимается молча (`preventDropFromBottomPart`), в выживании её
+        // роняет волна обновлений — со своей таблицей добычи.
+        let partner = self.survival.placement.partner(old).and_then(|o| {
+            let p = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+            self.block(p)
+                .filter(|s| {
+                    self.survival.placement.partner(*s).is_some()
+                        && self.survival.placement.name(*s) == self.survival.placement.name(old)
+                })
+                .map(|s| (p, s))
+        });
+        if let Some((p, s)) = partner
+            && drops.is_none()
+        {
+            self.set_block(p, self.remains(s));
+        }
         // `DecoratedPotBlock.playerWillDestroy`: инструмент из
         // `breaks_decorated_pots` без шёлка трескает вазу до дропа.
         let loot_state = if self.state_name(old) == "minecraft:decorated_pot"
@@ -26254,23 +27849,20 @@ impl PlayPlan {
         self.unlink_chest(pos, old);
         let mut touched = self.update_connections(pos);
         touched.push(pos);
-        // Вторая половина двери, кровати, высокого растения.
-        if let Some(o) = self.survival.placement.partner(old) {
-            let p = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
-            if self.block(p).is_some_and(|s| {
-                self.survival.placement.partner(s).is_some()
-                    && self.survival.placement.name(s) == self.survival.placement.name(old)
-            }) {
-                self.set_block(p, AIR);
-                touched.push(p);
-                touched.extend(self.update_connections(p));
+        if let Some((p, s)) = partner {
+            // Без таблиц опор половину снимаем здесь: волна её не тронула.
+            if self.block(p) == Some(s) {
+                self.set_block(p, self.remains(s));
             }
+            touched.push(p);
+            touched.extend(self.update_connections(p));
         }
         drop(edit);
         if unstable_tnt {
             self.spawn_primed_tnt(
                 [pos[0] as f64 + 0.5, pos[1] as f64, pos[2] as f64 + 0.5],
                 crate::tnt::FUSE,
+                Some(uuid.as_u128()),
             );
         }
         // До подтверждения ломки — иначе клиент откатит соседей (мигание).
@@ -26354,7 +27946,8 @@ impl PlayPlan {
                 self.state_name(old),
                 self.block_loot(loot_state, held, be.as_ref().map(|b| &b.nbt)),
             );
-            for s in self.dress_banner_loot(be.as_ref(), loot) {
+            let loot = self.dress_banner_loot(be.as_ref(), loot);
+            for s in self.drop_item_event(uuid, pos, old, loot).await {
                 let vel = items::pop_velocity(rand::random(), rand::random());
                 self.drop_item(center, vel, s, items::BLOCK_DELAY);
             }
@@ -26588,10 +28181,14 @@ impl PlayPlan {
                 chunkwake_protocol::components::stack_level(s.extra, n)
             })
         };
-        let table = format!(
+        let mut table = format!(
             "minecraft:blocks/{}",
             block.strip_prefix("minecraft:").unwrap_or(block)
         );
+        // `Blocks.wallVariant`: у настенного вида таблица стоячего.
+        if block.contains("wall_") && self.survival.loot.table(&table).is_none() {
+            table = table.replacen("wall_", "", 1);
+        }
         let ctx = crate::loot::Ctx {
             prop: &prop,
             table: &table,
@@ -26727,7 +28324,7 @@ impl PlayPlan {
         recipe_book::CraftFacts {
             count: stack.count,
             damage: stack.damage,
-            max_damage: self.item_max_damage(stack.item),
+            max_damage: self.stack_max_damage(&stack),
             patterns: extra.banner_patterns.len(),
             generation,
             map_scale,
@@ -26759,29 +28356,20 @@ impl PlayPlan {
     }
 
     fn craft_result(&self, grid: &[Slot], size: usize, player: Option<Uuid>) -> Slot {
-        let ids: Vec<Option<i32>> = grid.iter().map(|s| s.map(|s| s.item)).collect();
-        if let Some((recipe, (item, count))) = self.survival.recipes.find_recipe(&ids, size) {
-            if !self.craft_allowed(player, recipe.id()) {
-                return None;
-            }
-            // `DecoratedPotRecipe.assemble`: компонент `pot_decorations` со
-            // четырьмя сторонами (back, left, right, front).
-            let extra = if matches!(recipe, chunkwake_data::recipes::Recipe::DecoratedPot { .. })
-                && size == 3
-            {
-                let sides =
-                    [1usize, 3, 5, 7].map(|i| grid.get(i).copied().flatten().map(|s| s.item));
-                self.pot_decorations_extra(sides)
-            } else {
-                0
-            };
-            return Some(Stack {
-                item,
-                count,
-                damage: 0,
-                extra,
-            });
+        self.craft_with_id(grid, size, player).map(|(_, out)| out)
+    }
+
+    /// Имя сработавшего рецепта и результат.
+    fn craft_with_id(
+        &self,
+        grid: &[Slot],
+        size: usize,
+        player: Option<Uuid>,
+    ) -> Option<(String, Stack)> {
+        if let Some((id, out)) = self.find_craft(grid, size) {
+            return self.craft_allowed(player, &id).then_some((id, out));
         }
+        let ids: Vec<Option<i32>> = grid.iter().map(|s| s.map(|s| s.item)).collect();
         let explosions: Vec<Option<chunkwake_protocol::components::Explosion>> = grid
             .iter()
             .map(|slot| {
@@ -26800,7 +28388,7 @@ impl PlayPlan {
             self.survival
                 .recipe_book
                 .special_craft(&ids, size, &explosions, &facts)?;
-        if !self.craft_allowed(player, recipe_id) {
+        if !self.recipe_kept(recipe_id) || !self.craft_allowed(player, recipe_id) {
             return None;
         }
         let base = special
@@ -26832,16 +28420,12 @@ impl PlayPlan {
         }
         if let Some(slot) = special.potion_slot
             && let Some(source) = grid.get(slot).copied().flatten()
-            && let Some(raw) = chunkwake_protocol::components::get(source.extra)
-                .raw
-                .as_deref()
-            && let Some(contents) =
-                crate::potions::read_contents(raw, self.survival.potion_component)
         {
-            let patch = crate::potions::contents_patch(&contents, self.survival.potion_component);
+            let from = chunkwake_protocol::components::get(source.extra);
             let mut e = (*chunkwake_protocol::components::get(extra)).clone();
-            e.raw = Some(patch);
-            extra = chunkwake_protocol::components::intern(e);
+            if crate::potions::copy_contents(&from, &mut e, self.survival.potion_component) {
+                extra = chunkwake_protocol::components::intern(e);
+            }
         }
         if let Some(product) = special.firework {
             let mut e = (*chunkwake_protocol::components::get(extra)).clone();
@@ -26873,16 +28457,17 @@ impl PlayPlan {
             extra = chunkwake_protocol::components::intern(e);
             damage = repair.damage;
         }
-        Some(Stack {
+        let out = Stack {
             item: special.item,
             count: special.count,
             damage,
             extra,
-        })
+        };
+        Some((recipe_id.to_owned(), out))
     }
 
     fn stone_result(&self, input: Slot, selected: Option<usize>) -> Slot {
-        stone_result_for(&self.survival.recipes, input, selected)
+        self.stone_choices(&input?).get(selected?).copied()
     }
 
     fn loom_options(&self, pattern: Slot) -> &[i32] {
@@ -26921,10 +28506,7 @@ impl PlayPlan {
     /// `ClientboundUpdateRecipesPacket`: пустые наборы свойств, затем рецепты камнереза.
     /// `Ingredient` и `TagSlotDisplay` передают развернутый набор item ID.
     fn stonecutter_recipes_packet(&self) -> Vec<u8> {
-        encode_stonecutter_recipes(
-            self.ids.update_recipes,
-            self.survival.recipes.stonecutting(),
-        )
+        encode_stonecutter_recipes(self.ids.update_recipes, &self.stone_list())
     }
 
     fn bundle_item(&self, item: i32) -> bool {
@@ -27091,7 +28673,7 @@ impl PlayPlan {
         };
         let anvil_name = window.as_ref().and_then(|w| w.anvil_name.clone());
         let anvil_before = if kind == Kind::Anvil {
-            self.anvil_result(view[0], view[1], anvil_name.as_deref(), creative)
+            self.anvil_prepared(me, view[0], view[1], anvil_name.as_deref(), creative)
         } else {
             Default::default()
         };
@@ -27122,10 +28704,10 @@ impl PlayPlan {
                 slots[2] = self.grind_result(slots[0], slots[1]);
             } else if kind == Kind::Anvil {
                 slots[2] = self
-                    .anvil_result(slots[0], slots[1], anvil_name.as_deref(), creative)
+                    .anvil_prepared(me, slots[0], slots[1], anvil_name.as_deref(), creative)
                     .output;
             } else if kind == Kind::Smithing {
-                slots[3] = crate::smithing::result(slots, &self.survival.smithing);
+                slots[3] = self.smithing_prepared(me, slots);
             } else if kind == Kind::Loom {
                 slots[3] = self.loom_result(slots, loom_selection.get());
             } else if kind == Kind::Cartography {
@@ -27138,7 +28720,7 @@ impl PlayPlan {
             } else if matches!(kind, Kind::Crafter(_)) {
                 slots[45] = self.crafter_result(&slots[..9]);
             } else if size > 0 {
-                slots[0] = self.craft_result(&slots[1..=size * size], size, Some(me));
+                slots[0] = self.craft_prepared(me, &slots[1..=size * size], size);
             }
         };
         // `ResultSlot.onTake`: остаток (ведро, бутылка) — в опустевшую ячейку, иначе в инвентарь.
@@ -27150,7 +28732,7 @@ impl PlayPlan {
         let mut smithing_recipe: Option<(String, Vec<String>)> = None;
         let mut loom_took = false;
         let mut carto_took = false;
-        let mut merchant_took: Option<(i32, usize)> = None;
+        let mut trade_vetoed = false;
         let mut craft = |slots: &mut [Slot]| {
             if kind == Kind::Merchant {
                 if let Some(m) = merchant
@@ -27161,9 +28743,23 @@ impl PlayPlan {
                     // `take(slot1, slot0)` (оплата могла лежать в любом слоте).
                     let (mut a, mut b) = (slots[0], slots[1]);
                     if offer.take(&mut a, &mut b) || offer.take(&mut b, &mut a) {
-                        slots[0] = a;
-                        slots[1] = b;
-                        merchant_took = Some((m.villager, idx));
+                        match self.trade_event(me, m.villager, &offer) {
+                            None => trade_vetoed = true,
+                            Some((uses, exp)) => {
+                                slots[0] = a;
+                                slots[1] = b;
+                                self.notify_trade(m.villager, idx, me, uses, exp);
+                                self.award_stat(
+                                    me,
+                                    "minecraft:custom",
+                                    "minecraft:traded_with_villager",
+                                    1,
+                                );
+                                if m.villager >= 0 {
+                                    self.advancement_trigger(me, "minecraft:villager_trade", None);
+                                }
+                            }
+                        }
                     }
                 }
                 slots[2] = None;
@@ -27187,20 +28783,12 @@ impl PlayPlan {
                 smithing_took = true;
                 // `SmithingMenu.onTake` → `triggerRecipeCrafted`: id рецепта
                 // и ингредиенты до расхода.
-                if let [Some(template), Some(base), Some(addition), ..] = slots[..3]
-                    && let Some(recipe) =
-                        self.survival
-                            .smithing
-                            .find(template.item, base.item, addition.item)
-                {
-                    smithing_recipe = Some((
-                        recipe.id.clone(),
-                        vec![
-                            self.item_name(template.item).to_owned(),
-                            self.item_name(base.item).to_owned(),
-                            self.item_name(addition.item).to_owned(),
-                        ],
-                    ));
+                if let Some((id, _)) = self.smithing_match(slots) {
+                    let used = slots[..3]
+                        .iter()
+                        .flatten()
+                        .map(|s| self.item_name(s.item).to_owned());
+                    smithing_recipe = Some((id, used.collect()));
                 }
                 for slot in &mut slots[..3] {
                     if let Some(s) = slot {
@@ -27297,9 +28885,9 @@ impl PlayPlan {
             .unwrap_or(0);
         let smeltable = |item: i32| {
             if kind == Kind::Stonecutter {
-                !self.survival.recipes.stonecutting_for(item).is_empty()
+                self.stone_accepts(item)
             } else {
-                self.survival.recipes.cooking(fk, item).is_some()
+                self.cooks_item(fk, item)
             }
         };
         let fuel = |item: i32| {
@@ -27308,9 +28896,8 @@ impl PlayPlan {
                 .get(item as usize)
                 .is_some_and(|i| i.fuel.is_some())
         };
-        let grindable = |s: &Stack| crate::grindstone::acceptable(s, self.item_max_damage(s.item));
-        let smithing_accept =
-            |slot, item| crate::smithing::accepts(&self.survival.smithing, slot, item);
+        let grindable = |s: &Stack| crate::grindstone::acceptable(s, self.stack_max_damage(s));
+        let smithing_accept = |slot, item| self.smithing_accepts(slot, item);
         let loom_accept = |slot, item| match slot {
             0 => self.item_name(item).ends_with("_banner"),
             1 => self
@@ -27402,9 +28989,8 @@ impl PlayPlan {
                     .filter(|&slot| slot < 3)
                     .and_then(|slot| view_before.get(slot).copied().flatten())
                     .filter(|stack| {
-                        chunkwake_protocol::components::get(stack.extra)
-                            .raw
-                            .is_some()
+                        let extra = chunkwake_protocol::components::get(stack.extra);
+                        crate::potions::contents(&extra, self.survival.potion_component).is_some()
                     })
             } else {
                 None
@@ -27444,11 +29030,6 @@ impl PlayPlan {
                 .and_then(|id| self.survival.potions.get(id as usize).map(String::as_str));
             self.advancement_brewed_potion(me, potion);
         }
-        if let Some((villager, idx)) = merchant_took {
-            self.notify_trade(villager, idx, me);
-            self.award_stat(me, "minecraft:custom", "minecraft:traded_with_villager", 1);
-            self.advancement_trigger(me, "minecraft:villager_trade", None);
-        }
         // `ShulkerBoxSlot.mayPlace`: шалкер в шалкер не кладётся. Клик
         // откатываем целиком, иначе предмет мог уехать в инвентарь.
         let shulker_reject = shulker_container
@@ -27456,7 +29037,8 @@ impl PlayPlan {
                 .iter()
                 .flatten()
                 .any(|s| self.item_name(s.item).ends_with("shulker_box"));
-        if shulker_reject {
+        // `PlayerTradeEvent` отменён: товар не выдан, оплата на месте.
+        if shulker_reject || trade_vetoed {
             view = view_before.clone();
             inv.slots = inv_before;
             inv.carried = carried_before;
@@ -27494,14 +29076,12 @@ impl PlayPlan {
             // сетки до расхода (сетка 2×2 в инвентаре, 3×3 у верстака).
             let size = if kind == Kind::Crafting { 3 } else { 2 };
             let grid = &view_before[1..1 + size * size];
-            let items: Vec<Option<i32>> = grid.iter().map(|s| s.map(|s| s.item)).collect();
-            if let Some((recipe, _)) = self.survival.recipes.find_recipe(&items, size) {
+            if let Some((id, _)) = self.find_craft(grid, size) {
                 let used: Vec<String> = grid
                     .iter()
                     .flatten()
                     .map(|s| self.item_name(s.item).to_owned())
                     .collect();
-                let id = recipe.id().to_owned();
                 self.advancement_recipe_crafted(me, &id, &used);
             }
         }
@@ -27558,7 +29138,7 @@ impl PlayPlan {
             self.notify_trade_updated(m.villager, view[2].is_some());
         }
         let anvil_after = if kind == Kind::Anvil {
-            self.anvil_result(view[0], view[1], anvil_name.as_deref(), creative)
+            self.anvil_prepared(me, view[0], view[1], anvil_name.as_deref(), creative)
         } else {
             Default::default()
         };
@@ -27674,6 +29254,11 @@ impl PlayPlan {
             self.block_sound(None, "minecraft:ui.loom.take_result", pos, 1.0, 1.0);
         }
         (thrown, resync)
+    }
+
+    /// Прочность стопки: компонент `max_damage` важнее описания предмета.
+    fn stack_max_damage(&self, stack: &Stack) -> i32 {
+        chunkwake_protocol::components::max_damage(stack.extra, self.item_max_damage(stack.item))
     }
 
     fn item_max_damage(&self, item: i32) -> i32 {
@@ -27843,12 +29428,233 @@ impl PlayPlan {
         );
     }
 
+    /// Какое окно открывает блок (`BlockState.getMenuProvider`).
+    fn block_window(&self, clicked: &str, pos: [i32; 3]) -> Option<Kind> {
+        match clicked {
+            "minecraft:crafting_table" => Some(Kind::Crafting),
+            "minecraft:enchanting_table" => Some(Kind::Enchanting),
+            "minecraft:grindstone" => Some(Kind::Grindstone),
+            "minecraft:anvil" | "minecraft:chipped_anvil" | "minecraft:damaged_anvil" => {
+                Some(Kind::Anvil)
+            }
+            "minecraft:stonecutter" => Some(Kind::Stonecutter),
+            "minecraft:smithing_table" => Some(Kind::Smithing),
+            "minecraft:loom" => Some(Kind::Loom),
+            "minecraft:cartography_table" => Some(Kind::Cartography),
+            "minecraft:lectern"
+                if self.block(pos).is_some_and(|s| {
+                    self.survival.placement.prop(s, "has_book") == Some("true")
+                }) =>
+            {
+                Some(Kind::Lectern)
+            }
+            "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel" => {
+                Some(Kind::Chest(27))
+            }
+            "minecraft:ender_chest" => Some(Kind::EnderChest),
+            "minecraft:brewing_stand" => Some(Kind::Brewing),
+            "minecraft:beacon" => Some(Kind::Beacon),
+            n if is_copper_chest(n) => Some(Kind::Chest(27)),
+            "minecraft:hopper" => Some(Kind::Chest(5)),
+            "minecraft:dispenser" | "minecraft:dropper" => Some(Kind::Chest(9)),
+            n if n.ends_with("shulker_box") => Some(Kind::Chest(27)),
+            "minecraft:crafter" => Some(Kind::Crafter(self.crafter_disabled(pos))),
+            n if furnace_kind(n).is_some() => Some(Kind::Furnace),
+            _ => None,
+        }
+    }
+
+    /// Меню и ключ заголовка окна.
+    fn window_menu(&self, kind: Kind, clicked: &str) -> (i32, &'static str) {
+        match kind {
+            Kind::Crafting => (self.survival.menu_crafting, "container.crafting"),
+            Kind::Enchanting => (self.survival.menu_enchantment, "container.enchant"),
+            Kind::Grindstone => (self.survival.menu_grindstone, "container.grindstone"),
+            Kind::Anvil => (self.survival.menu_anvil, "container.repair"),
+            Kind::Stonecutter => (self.survival.menu_stonecutter, "container.stonecutter"),
+            Kind::Smithing => (self.survival.menu_smithing, "container.upgrade"),
+            Kind::Loom => (self.survival.menu_loom, "container.loom"),
+            Kind::Cartography => (
+                self.survival.menu_cartography,
+                "container.cartography_table",
+            ),
+            Kind::Lectern => (self.survival.menu_lectern, "container.lectern"),
+            Kind::Brewing => (self.survival.menu_brewing, "container.brewing"),
+            Kind::Beacon => (self.survival.menu_beacon, "container.beacon"),
+            Kind::Furnace => {
+                let k = furnace_kind(clicked).unwrap_or(0) as usize;
+                (
+                    self.survival.menu_furnace[k],
+                    [
+                        "container.furnace",
+                        "container.blast_furnace",
+                        "container.smoker",
+                    ][k],
+                )
+            }
+            Kind::Chest(54) => (self.survival.menu_double_chest, "container.chestDouble"),
+            Kind::EnderChest => (self.survival.menu_chest, "container.enderchest"),
+            Kind::Chest(5) => (self.survival.menu_hopper, "container.hopper"),
+            Kind::Crafter(_) => (self.survival.menu_crafter, "container.crafter"),
+            Kind::Chest(9) => (
+                self.survival.menu_3x3,
+                if clicked == "minecraft:dropper" {
+                    "container.dropper"
+                } else {
+                    "container.dispenser"
+                },
+            ),
+            _ if clicked == "minecraft:barrel" => (self.survival.menu_chest, "container.barrel"),
+            _ if clicked.ends_with("shulker_box") => {
+                (self.survival.menu_chest, "container.shulkerBox")
+            }
+            _ => (self.survival.menu_chest, "container.chest"),
+        }
+    }
+
+    /// `AbstractContainerMenu.sendAllDataToRemote`: числовые поля окна сразу
+    /// после открытия.
+    async fn send_window_data(
+        &self,
+        conn: &mut Connection,
+        w: &mut Window,
+        seed: i32,
+        uuid: Uuid,
+    ) -> Result<(), NetError> {
+        let (kind, pos) = (w.kind, w.pos);
+        if kind == Kind::Enchanting {
+            self.refresh_enchant(conn, w, seed, uuid).await?;
+        }
+        if kind == Kind::Loom {
+            conn.send(&chunkwake_protocol::inventory::container_set_data(
+                self.ids.container_set_data,
+                w.id,
+                0,
+                -1,
+            ))
+            .await?;
+        }
+        if kind == Kind::Lectern {
+            let (_, page, _) = self.lectern_page_state(pos);
+            conn.send(&chunkwake_protocol::inventory::container_set_data(
+                self.ids.container_set_data,
+                w.id,
+                0,
+                page as i16,
+            ))
+            .await?;
+            w.data[0] = page;
+        }
+        if kind == Kind::Furnace {
+            let data = self
+                .with_furnace(pos, |e| {
+                    e.viewers.push(uuid);
+                    e.f.data()
+                })
+                .unwrap_or_default();
+            for (i, v) in data.into_iter().enumerate() {
+                conn.send(&chunkwake_protocol::inventory::container_set_data(
+                    self.ids.container_set_data,
+                    w.id,
+                    i as i16,
+                    v as i16,
+                ))
+                .await?;
+            }
+            w.data = data;
+        }
+        if kind == Kind::Brewing {
+            let data = self.brewing_data(pos);
+            for (i, v) in data.into_iter().enumerate() {
+                conn.send(&chunkwake_protocol::inventory::container_set_data(
+                    self.ids.container_set_data,
+                    w.id,
+                    i as i16,
+                    v as i16,
+                ))
+                .await?;
+            }
+            w.data[..2].copy_from_slice(&data);
+        }
+        if kind == Kind::Beacon {
+            let data = self.beacon_data(pos);
+            for (i, &v) in data.iter().take(3).enumerate() {
+                conn.send(&chunkwake_protocol::inventory::container_set_data(
+                    self.ids.container_set_data,
+                    w.id,
+                    i as i16,
+                    v as i16,
+                ))
+                .await?;
+            }
+            w.data[..3].copy_from_slice(&data[..3]);
+        }
+        if kind == Kind::Anvil {
+            conn.send(&chunkwake_protocol::inventory::container_set_data(
+                self.ids.container_set_data,
+                w.id,
+                0,
+                0,
+            ))
+            .await?;
+        }
+        if matches!(kind, Kind::Crafter(_)) {
+            let data = self.crafter_data(pos);
+            for (i, v) in data.into_iter().enumerate() {
+                conn.send(&chunkwake_protocol::inventory::container_set_data(
+                    self.ids.container_set_data,
+                    w.id,
+                    i as i16,
+                    v as i16,
+                ))
+                .await?;
+            }
+            w.crafter = data;
+        }
+        Ok(())
+    }
+
+    /// Вид окна для `Control::OpenStation`: станок по имени, `BLOCK` — по
+    /// блоку на месте.
+    #[allow(clippy::type_complexity)]
+    fn station_window(
+        &self,
+        kind: &str,
+        pos: [i32; 3],
+    ) -> Option<(Kind, [i32; 3], Option<[i32; 3]>, i32)> {
+        let name = self
+            .block(pos)
+            .map_or("minecraft:air", |s| self.state_name(s))
+            .to_owned();
+        let kind = match kind {
+            "WORKBENCH" => Kind::Crafting,
+            "ENCHANTING" => Kind::Enchanting,
+            "ANVIL" => Kind::Anvil,
+            "GRINDSTONE" => Kind::Grindstone,
+            "LOOM" => Kind::Loom,
+            "SMITHING" => Kind::Smithing,
+            "STONECUTTER" => Kind::Stonecutter,
+            "CARTOGRAPHY" => Kind::Cartography,
+            "BLOCK" => self.block_window(&name, pos)?,
+            _ => return None,
+        };
+        let (kind, pos, second) = match (kind, self.chest_partner(pos)) {
+            (Kind::Chest(_), Some((partner, true))) => (Kind::Chest(54), pos, Some(partner)),
+            (Kind::Chest(_), Some((partner, false))) => (Kind::Chest(54), partner, Some(pos)),
+            _ => (kind, pos, None),
+        };
+        Some((kind, pos, second, self.window_menu(kind, &name).0))
+    }
+
     /// Окно всё ещё у своего блока (сундук не сломали).
     /// Дальняя часть `stillValid`: блок — `isWithinBlockInteractionRange(pos,
     /// 4.0)` (`Container.stillValidBlockEntity`, `AbstractContainerMenu.stillValid`),
     /// вагонетка, лодка и торговец — `canInteractWithEntity(box, 4.0)`.
     /// Окна плагинов от места не зависят.
     fn window_in_reach(&self, w: &Window, uuid: Uuid) -> bool {
+        if w.forced {
+            return true;
+        }
         let Some((feet, _, _)) = self.player_at(uuid) else {
             return false;
         };
@@ -27902,6 +29708,9 @@ impl PlayPlan {
     }
 
     fn window_valid(&self, w: &Window) -> bool {
+        if w.forced {
+            return true;
+        }
         match w.kind {
             Kind::Chest(_) => w.positions().iter().all(|&p| match plugin_of(p) {
                 Some(id) => self.plugin_invs.lock().unwrap().contains_key(&id),
@@ -28010,6 +29819,15 @@ impl PlayPlan {
         me: &Online,
         flags: u8,
     ) -> Result<(), NetError> {
+        // Плавание ведёт `update_pose`, остальные биты известны сессии.
+        let flags = {
+            let mut players = self.hub.players.lock().unwrap();
+            let Some(p) = players.get_mut(&me.entry.uuid) else {
+                return Ok(());
+            };
+            p.shown = flags & !SWIMMING_FLAG | p.shown & SWIMMING_FLAG;
+            p.shown | p.plugin_flags
+        };
         let packet = chunkwake_protocol::inventory::set_entity_flags(
             self.ids.set_entity_data,
             me.entity_id,
@@ -28018,6 +29836,107 @@ impl PlayPlan {
         conn.send(&packet).await?;
         self.hub.send(Some(me.entry.uuid), packet);
         Ok(())
+    }
+
+    /// `Entity.updateSwimming` и `Player.updatePlayerPose`: флаги и поза
+    /// уходят всем, когда изменились. Возвращает высоту глаз.
+    async fn update_pose(
+        &self,
+        conn: &mut Connection,
+        me: &Online,
+        now: PoseInput,
+    ) -> Result<f64, NetError> {
+        let uuid = me.entry.uuid;
+        let (feet, shown, old, sleeping) = {
+            let players = self.hub.players.lock().unwrap();
+            let Some(p) = players.get(&uuid) else {
+                return Ok(EYE_HEIGHT);
+            };
+            (p.pos, p.shown, p.pose, p.sleeping.is_some())
+        };
+        let was = shown & SWIMMING_FLAG != 0;
+        let mut swimming = now.sprinting
+            && !now.flying
+            && !now.riding
+            && if was {
+                now.in_water
+            } else {
+                now.under_water
+                    && self
+                        .fluid_kind(feet.map(|v| v.floor() as i32))
+                        .is_some_and(|kind| kind == crate::fluids::Kind::Water)
+            };
+        if swimming != was
+            && self.veto(Event::EntityToggleSwim, uuid, || {
+                u8::from(swimming).to_string()
+            })
+        {
+            swimming = was;
+        }
+        let flags = player_flags(now.sneaking, now.sprinting, now.gliding, now.burning)
+            | if swimming { SWIMMING_FLAG } else { 0 };
+        let wanted = if sleeping {
+            POSE_SLEEPING
+        } else if swimming {
+            POSE_SWIMMING
+        } else if now.gliding {
+            POSE_GLIDING
+        } else if now.spinning {
+            POSE_SPINNING
+        } else if now.sneaking && !now.flying {
+            POSE_CROUCHING
+        } else {
+            POSE_STANDING
+        };
+        let fits = |pose: u8| {
+            let (width, height, _) = pose_size(pose);
+            crate::mobs::box_free(feet, width, height, &|c| self.shape_at(self.block(c), c))
+        };
+        let pose = if now.free || now.riding || fits(wanted) {
+            wanted
+        } else if !fits(POSE_SWIMMING) {
+            old
+        } else if fits(POSE_CROUCHING) {
+            POSE_CROUCHING
+        } else {
+            POSE_SWIMMING
+        };
+        if flags != shown {
+            if let Some(p) = self.hub.players.lock().unwrap().get_mut(&uuid) {
+                p.shown = flags;
+            }
+            self.send_pose(conn, me, flags).await?;
+        }
+        if pose != old {
+            if self.event_listens(Event::EntityPoseChange) {
+                self.sync_player_event(Event::EntityPoseChange, uuid, || pose.to_string());
+            }
+            if let Some(p) = self.hub.players.lock().unwrap().get_mut(&uuid) {
+                p.pose = pose;
+            }
+            // Сон рассылает `set_entity_sleeping` вместе с местом кровати.
+            if !sleeping {
+                let packet = chunkwake_protocol::inventory::set_entity_pose(
+                    self.ids.set_entity_data,
+                    me.entity_id,
+                    pose,
+                );
+                conn.send(&packet).await?;
+                self.hub.send(Some(uuid), packet);
+            }
+        }
+        Ok(pose_size(pose).2)
+    }
+
+    /// Душит ли блок голову, и до какой высоты: `BlockState.isSuffocating`.
+    pub(super) fn suffocating(&self, state: Option<u32>, cell: [i32; 3]) -> Option<f64> {
+        if self.environment_kind(state) & crate::environment::WALL == 0 {
+            return None;
+        }
+        self.shape_at(state, cell)
+            .iter()
+            .map(|b| b[4])
+            .reduce(f64::max)
     }
 
     /// Гасит элитры, если их сняли, игрок на земле, мёртв или включил креативный полёт.
@@ -28041,6 +29960,9 @@ impl PlayPlan {
             .get(&me.entry.uuid)
             .is_some_and(|p| p.on_ground);
         if state.vitals.dead || ground || flying || !self.wearing_elytra(&state.inv) {
+            if self.veto(Event::EntityToggleGlide, me.entry.uuid, || "0".into()) {
+                return Ok(());
+            }
             *gliding = false;
             self.mark_gliding(me.entry.uuid, false);
             let burning = self
@@ -28373,8 +30295,8 @@ impl PlayPlan {
                         let Some(count) = entry.get("count").and_then(Tag::as_i64) else {
                             continue;
                         };
-                        if let Some(index) = self.survival.recipes.cooking_index_by_id(id) {
-                            fur.used.insert(index as u32, count.max(0) as u32);
+                        if let Some(index) = self.cook_index(id) {
+                            fur.used.insert(index, count.max(0) as u32);
                         }
                     }
                 }
@@ -28396,20 +30318,9 @@ impl PlayPlan {
     }
 
     /// Рецепты, топливо и остатки для печи вида `kind`.
-    fn furnace_tick(&self, f: &mut Furnace) -> bool {
+    fn furnace_tick(&self, f: &mut Furnace, hooks: Option<&dyn furnace::Hooks>) -> bool {
         let k = f.kind;
-        let recipe = |item: i32| {
-            self.survival.recipes.cooking(k, item).map(|c| {
-                let recipe = self.survival.recipes.cooking_index(k, item).unwrap_or(0) as u32;
-                furnace::Cook {
-                    result: c.result.0,
-                    count: c.result.1,
-                    time: c.time,
-                    recipe,
-                    experience: c.experience,
-                }
-            })
-        };
+        let recipe = |s: &Stack| self.cook_recipe(k, s);
         let fuel = |item: i32| {
             let f = self.survival.items.get(item as usize)?.fuel?;
             Some((f.burn[k as usize], f.speed[k as usize]))
@@ -28417,6 +30328,7 @@ impl PlayPlan {
         let max = |item: i32| self.max_stack(item);
         let rem = |item: i32| self.craft_remainder(item);
         f.tick(&furnace::Env {
+            hooks,
             recipe: &recipe,
             fuel: &fuel,
             max_stack: &max,
@@ -28428,42 +30340,44 @@ impl PlayPlan {
     /// Предметы печи из окна игрока `me`: сохранить и показать остальным.
     fn set_furnace_slots(&self, pos: [i32; 3], slots: [Slot; 3], me: Uuid) {
         let k = self.with_furnace(pos, |e| e.f.kind).unwrap_or(0);
-        let recipe = |item: i32| {
-            self.survival.recipes.cooking(k, item).map(|c| {
-                let recipe = self.survival.recipes.cooking_index(k, item).unwrap_or(0) as u32;
-                furnace::Cook {
-                    result: c.result.0,
-                    count: c.result.1,
-                    time: c.time,
-                    recipe,
-                    experience: c.experience,
-                }
-            })
-        };
+        let recipe = |s: &Stack| self.cook_recipe(k, s);
         let none = |_: i32| None;
         let max = |item: i32| self.max_stack(item);
         let rem = |_: i32| None;
         let env = furnace::Env {
+            hooks: None,
             recipe: &recipe,
             fuel: &none,
             max_stack: &max,
             remainder: &rem,
             sponge: None,
         };
-        let Some((fur, viewers, xp)) = self.with_furnace(pos, |e| {
+        let Some((fur, viewers, mut xp, taken)) = self.with_furnace(pos, |e| {
             // Результат забрали — опыт за всё сготовленное (`FurnaceResultSlot`).
-            let taken = e.f.slots[furnace::RESULT].map_or(0, |r| r.count)
-                > slots[furnace::RESULT].map_or(0, |r| r.count);
+            let before = e.f.slots[furnace::RESULT];
+            let amount =
+                before.map_or(0, |r| r.count) - slots[furnace::RESULT].map_or(0, |r| r.count);
+            let item = before.filter(|_| amount > 0).map(|r| (r.item, amount));
+            let taken = amount > 0;
             e.f.set_slots(slots, &env);
             let xp = if taken {
                 e.f.take_xp(rand::random())
             } else {
                 0
             };
-            (e.f.clone(), e.viewers.clone(), xp)
+            (e.f.clone(), e.viewers.clone(), xp, item)
         }) else {
             return;
         };
+        if let Some((item, amount)) = taken
+            && let Some(changed) = self.sync_player_event(Event::FurnaceExtract, me, || {
+                let [x, y, z] = pos;
+                format!("{x} {y} {z} {} {amount} {xp}", self.item_name(item))
+            })
+            && let Ok(changed) = changed.trim().parse()
+        {
+            xp = changed;
+        }
         if xp > 0
             && let Some((feet, _, _)) = self.player_at(me)
         {
@@ -28498,9 +30412,9 @@ impl PlayPlan {
             .used
             .iter()
             .filter_map(|(&index, &count)| {
-                let id = self.survival.recipes.cooking_id(index as usize)?;
+                let id = self.cook_id(index)?;
                 let mut entry = Compound::new();
-                entry.insert("id".into(), Tag::String(id.to_owned()));
+                entry.insert("id".into(), Tag::String(id));
                 entry.insert("count".into(), Tag::Int(count as i32));
                 Some(Tag::Compound(entry))
             })
@@ -28604,52 +30518,17 @@ impl PlayPlan {
             return None;
         }
         let extra = chunkwake_protocol::components::get(stack.extra);
-        if let Some(raw) = extra.raw.as_deref() {
-            return crate::potions::read_contents(raw, self.survival.potion_component)
-                .and_then(|contents| contents.potion);
-        }
-        self.survival
-            .potions
-            .iter()
-            .position(|name| name == "minecraft:water")
-            .map(|i| i as i32)
+        crate::potions::contents(&extra, self.survival.potion_component)?.potion
     }
 
     /// Компоненты `extra` с зельем `potion` (`minecraft:water`) для `/give`;
     /// `None` — такого зелья нет.
-    fn with_potion(&self, item: i32, extra: u32, potion: &str) -> Option<u32> {
+    fn with_potion(&self, extra: u32, potion: &str) -> Option<u32> {
         let id = self.survival.potions.iter().position(|n| n == potion)?;
-        Some(
-            self.brewed_stack(
-                Stack {
-                    item,
-                    count: 1,
-                    damage: 0,
-                    extra,
-                },
-                item,
-                id as i32,
-            )
-            .extra,
-        )
-    }
-
-    fn brewed_stack(&self, mut input: Stack, item: i32, potion: i32) -> Stack {
-        let mut patch = Writer::new();
-        patch
-            .var_int(1)
-            .var_int(0)
-            .var_int(self.survival.potion_component)
-            .bool(true)
-            .var_int(potion)
-            .bool(false)
-            .var_int(0)
-            .bool(false);
-        let mut extra = (*chunkwake_protocol::components::get(input.extra)).clone();
-        extra.raw = Some(patch.buf);
-        input.item = item;
-        input.extra = chunkwake_protocol::components::intern(extra);
-        input
+        let mut extra = (*chunkwake_protocol::components::get(extra)).clone();
+        extra.potion = Some(id as i32);
+        extra.raw = None;
+        Some(chunkwake_protocol::components::intern(extra))
     }
 
     fn save_brewing_slots(&self, pos: [i32; 3], slots: [Slot; 5], me: Uuid) {
@@ -28690,15 +30569,22 @@ impl PlayPlan {
                 continue;
             };
             let before = stand.slots;
-            let (changed, leftover) = stand.tick(
+            let was = (self.wants(Event::Brew)
+                || self.wants(Event::BrewingStandFuel)
+                || self.wants(Event::BrewingStart))
+            .then(|| stand.clone());
+            let (changed, mut leftover) = stand.tick(
                 &self.survival.brewing,
                 blaze,
                 |stack| self.brewing_potion(stack),
-                |stack, item, potion| self.brewed_stack(stack, item, potion),
+                |_, item, potion| brewed_stack(item, potion),
                 |item| self.craft_remainder(item),
             );
             if !changed {
                 continue;
+            }
+            if let Some(was) = was {
+                self.brewing_events(pos, &was, &mut stand, &mut leftover);
             }
             let items = before != stand.slots;
             self.save_brewing(pos, &stand);
@@ -28757,6 +30643,7 @@ impl PlayPlan {
         lap!(PH_DEFERRED);
         self.scan_tripwires();
         self.scan_portals();
+        self.scan_entity_portals();
         lap!(PH_PLATES);
         self.scan_plates();
         lap!(PH_PLATES);
@@ -28846,6 +30733,17 @@ impl PlayPlan {
         self.mark_work();
     }
 
+    /// Есть ли кому, кроме игроков, наступить на нить или плиту: живой моб в
+    /// тикающем чанке или предмет. Замки берутся по одному.
+    fn any_presser(&self, simulated: &FastSet<(i32, i32)>) -> bool {
+        let mobs = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.values()
+                .any(|e| e.mob.alive() && self.mob_is_simulated(simulated, e.mob.pos))
+        };
+        mobs || !self.sim().dropped.lock().unwrap().is_empty()
+    }
+
     /// `TripWireBlock.entityInside`: нить под сущностью включается.
     ///
     /// Ванила зовёт `entityInside` при каждом движении сущности, то есть на
@@ -28857,19 +30755,10 @@ impl PlayPlan {
         // `hub.players` отпускаем до `live`: порядок `hub.players` -> `live`
         // нарушил бы канонический (`live` раньше), дав deadlock в параллели.
         let simulated = self.simulated_set();
+        let others = self.any_presser(&simulated);
         let collecting: Vec<(Uuid, [f64; 3])> = {
             let players = self.hub.players.lock().unwrap();
-            let mobs_here = self
-                .sim()
-                .mobs
-                .lock()
-                .unwrap()
-                .values()
-                .any(|e| e.mob.alive() && self.mob_is_simulated(&simulated, e.mob.pos));
-            if players.values().all(|p| !p.collects)
-                && !mobs_here
-                && self.sim().dropped.lock().unwrap().is_empty()
-            {
+            if !others && players.values().all(|p| !p.collects) {
                 return;
             }
             players
@@ -28919,15 +30808,19 @@ impl PlayPlan {
         // сортировались все клетки, хотя нить или сенсор есть в единицах.
         // Кандидаты обрабатываются в том же порядке (сортировка, dedup), и
         // блок перед действием перечитывается, как раньше. Пустая клетка
-        // (`None`: столбец снят на пролив света) остаётся кандидатом —
-        // ниже `block()` дождётся его, как и до правки.
+        // (`None`: столбца нет) остаётся кандидатом — ниже его прочтёт
+        // `block()`.
         let rare_ready = chunkwake_world::rare_flags_ready();
+        let support = &self.survival.placement.support;
+        let dripleaf = |s: u32| support.habit(s) == crate::support::Habit::Dripleaf;
         let mut spots: Vec<[i32; 3]> = self.with_world(|w| {
             spots
                 .into_iter()
                 .filter(|&p| {
                     w.block(p).is_none_or(|s| {
-                        if rare_ready {
+                        if dripleaf(s) {
+                            true
+                        } else if rare_ready {
                             chunkwake_world::has_rare(
                                 s,
                                 chunkwake_world::rare::TRIPWIRE
@@ -28946,6 +30839,18 @@ impl PlayPlan {
         spots.sort();
         spots.dedup();
         for p in spots {
+            // Лист большого капельника: ноги стоят в его же клетке (15/16).
+            if self.block(p).is_some_and(dripleaf) {
+                let c = p.map(f64::from);
+                let leaf = [c[0], c[1] + 0.6876, c[2]];
+                for by in self.tokens_in(leaf, [c[0] + 1.0, c[1] + 1.0, c[2] + 1.0]) {
+                    let y = self.token_feet(&by).unwrap_or(c[1]);
+                    if y < c[1] + 1.0 {
+                        self.step_on_dripleaf(p, y, &by);
+                    }
+                }
+                continue;
+            }
             // Нить занимает ту же клетку, что и ноги сущности.
             if self
                 .block(p)
@@ -28957,7 +30862,19 @@ impl PlayPlan {
                 let powered = pl.prop(state, "powered") == Some("true");
                 // Уже включённая нить ждёт своего тика: `entityInside` в
                 // ванили выходит, если `powered` или тик уже запланирован.
-                if !powered && self.tripwire_pressed(p, attached) {
+                let (low, high) = if attached {
+                    (0.0625, 0.15625)
+                } else {
+                    (0.0, 0.5)
+                };
+                if !powered
+                    && self.tripwire_pressed(p, attached)
+                    && self.press_allowed(
+                        p,
+                        [p[0] as f64, p[1] as f64 + low, p[2] as f64],
+                        [p[0] as f64 + 1.0, p[1] as f64 + high, p[2] as f64 + 1.0],
+                    )
+                {
                     self.tripwire_check(p);
                 }
             }
@@ -28978,19 +30895,9 @@ impl PlayPlan {
         // собирались пустые списки, брался замок и `plates` заменялся пустым
         // словарём, то есть простой сервер платил за полный обход.
         let simulated = self.simulated_set();
-        // `hub.players` раньше `sim.mobs`, как и в растяжках.
-        let idle = {
+        let idle = !self.any_presser(&simulated) && {
             let players = self.hub.players.lock().unwrap();
-            let mobs_here = self
-                .sim()
-                .mobs
-                .lock()
-                .unwrap()
-                .values()
-                .any(|e| e.mob.alive() && self.mob_is_simulated(&simulated, e.mob.pos));
             players.values().all(|p| !p.collects)
-                && !mobs_here
-                && self.sim().dropped.lock().unwrap().is_empty()
         };
         if idle {
             if !self.sim().plates.lock().unwrap().is_empty() {
@@ -29036,8 +30943,8 @@ impl PlayPlan {
         use chunkwake_world::extra as xf;
         let mut on: FastMap<[i32; 3], usize> = FastMap::default();
         // Все клетки под ногами — под одним замком мира, а не `block()` со
-        // своим замком на каждого моба. Пустая клетка (столбец снят на пролив
-        // света) перечитывается после через `block()`, который его дождётся.
+        // своим замком на каждого моба. Пустая клетка (столбца нет)
+        // перечитывается после через `block()`: в плоском мире это шаблон.
         let mut unsure: Vec<[i32; 3]> = Vec::new();
         self.with_world(|w| {
             for f in feet {
@@ -29121,6 +31028,20 @@ impl PlayPlan {
         } else {
             0
         };
+        if was == 0
+            && power > 0
+            && !self.press_allowed(
+                p,
+                [p[0] as f64 + 0.0625, p[1] as f64, p[2] as f64 + 0.0625],
+                [
+                    p[0] as f64 + 0.9375,
+                    p[1] as f64 + 0.25,
+                    p[2] as f64 + 0.9375,
+                ],
+            )
+        {
+            power = 0;
+        }
         if was != power {
             power = self.redstone_event(p, was, power);
         }
@@ -29178,7 +31099,14 @@ impl PlayPlan {
     ///
     /// Ось попадания — та, куда летела стрела; `dist` считается по двум
     /// другим осям, поэтому центр даёт 15, край — 1.
-    fn target_hit(&self, pos: [f64; 3], vel: [f64; 3], owner: Option<Uuid>, direct: &str) {
+    fn target_hit(
+        &self,
+        arrow: i32,
+        pos: [f64; 3],
+        vel: [f64; 3],
+        owner: Option<Uuid>,
+        direct: &str,
+    ) {
         let mut at = [
             pos[0].floor() as i32,
             pos[1].floor() as i32,
@@ -29234,7 +31162,29 @@ impl PlayPlan {
         };
         // `Mth.ceil(15 * Mth.clamp((0.5 - dist) / 0.5, 0, 1))`, минимум 1.
         let strength = ((0.5 - dist) / 0.5).clamp(0.0, 1.0);
-        let power = (15.0 * strength).ceil().max(1.0) as i32;
+        let mut power = (15.0 * strength).ceil().max(1.0) as i32;
+        if self.wants(Event::TargetHit) {
+            let face = match axis {
+                0 if vel[0] > 0.0 => "WEST",
+                0 => "EAST",
+                2 if vel[2] > 0.0 => "NORTH",
+                2 => "SOUTH",
+                _ if vel[1] > 0.0 => "DOWN",
+                _ => "UP",
+            };
+            let reply = self.sync_event(Event::TargetHit, || {
+                format!(
+                    "{} {face} {power} E:{arrow}:{direct}:{}",
+                    world_events::xyz(at),
+                    entity_uuid(arrow)
+                )
+            });
+            match reply.as_deref() {
+                Some("c") => return,
+                Some(r) => power = r.parse().map_or(power, |v: i32| v.clamp(0, 15)),
+                None => {}
+            }
+        }
         let pl = &self.survival.placement;
         let Some(next) = pl.with_prop(state, "power", &power.to_string()) else {
             return;
@@ -29584,14 +31534,21 @@ impl PlayPlan {
         self.redstone_update(&crate::redstone::around(pos));
     }
 
-    fn scheduled_tick(&self, pos: [i32; 3], now: u64) {
+    pub(super) fn scheduled_tick(&self, pos: [i32; 3], now: u64) {
         use crate::redstone as rs;
         let Some(state) = self.block(pos) else { return };
         if self.is_kind(state, kinds::LEAVES) {
             self.leaves_tick(pos, state);
             return;
         }
+        if self.support_tick(pos, state) {
+            return;
+        }
         let name = self.state_name(state).to_owned();
+        if name == "minecraft:frosted_ice" {
+            self.frosted_ice_tick(pos, state);
+            return;
+        }
         // `FrogspawnBlock.tick`: без воды под икрой — сломать, иначе вылупить
         // 2–5 головастиков со звуком `block.frogspawn.hatch`.
         if name == "minecraft:frogspawn" {
@@ -29612,7 +31569,7 @@ impl PlayPlan {
                 )
             }) && let Some(&dirt) = self.survival.block_defaults.get("minecraft:dirt")
             {
-                self.set_block(pos, dirt);
+                self.fade_block(pos, dirt);
             }
             return;
         }
@@ -29875,18 +31832,45 @@ impl PlayPlan {
             };
             let mut next: Vec<[i32; 3]> = Vec::new();
             let mut wires = Vec::new();
-            for &p in &pending {
+            // Опоры и форма блоков зависят только от прямых соседей, а
+            // `around` отдаёт и дальних (они нужны редстоуну): первые 7
+            // позиций каждой группы — сам блок и его соседи.
+            let grouped = pending
+                .chunks(25)
+                .all(|c| c.len() == 25 && c[24] == [c[0][0] + 2, c[0][1], c[0][2]]);
+            for (i, &p) in pending.iter().enumerate() {
                 let s = at(p);
                 if s == AIR {
                     continue;
                 }
-                // Опора в незагруженном чанке — не трогать.
-                if w.supported(p) == Some(false) && (0..6).all(|d| get(rs::step(p, d)).is_some()) {
-                    self.pop_block(p, s);
-                    cache.borrow_mut().clear();
-                    solved.clear();
-                    next.extend_from_slice(&rs::around(p));
-                    continue;
+                if pl.support.is_empty() {
+                    // Опора в незагруженном чанке — не трогать.
+                    if w.supported(p) == Some(false)
+                        && (0..6).all(|d| get(rs::step(p, d)).is_some())
+                    {
+                        self.pop_block(p, s);
+                        cache.borrow_mut().clear();
+                        solved.clear();
+                        next.extend_from_slice(&rs::around(p));
+                        continue;
+                    }
+                } else if (!grouped || i % 25 < 7)
+                    && pl.support.reacts(s)
+                    && (2..6).all(|d| get(rs::step(p, d)).is_some())
+                {
+                    match self.neighbour_reaction(p, s, grouped && i % 25 == 0, &at) {
+                        block_updates::Reaction::Keep => {}
+                        block_updates::Reaction::Put(n) => {
+                            put(p, n);
+                            next.extend_from_slice(&rs::around(p));
+                        }
+                        block_updates::Reaction::Changed => {
+                            cache.borrow_mut().clear();
+                            solved.clear();
+                            next.extend_from_slice(&rs::around(p));
+                            continue;
+                        }
+                    }
                 }
                 if !rs::is_wire(self.state_name(s)) {
                     continue;
@@ -30041,7 +32025,7 @@ impl PlayPlan {
                         .schedule(p, now, true);
                     self.mark_work();
                 } else if name == "minecraft:tnt" && w.powered(p) {
-                    if self.prime_tnt(p, crate::tnt::FUSE) {
+                    if self.prime_tnt(p, crate::tnt::FUSE, "REDSTONE", None, None) {
                         cache.borrow_mut().clear();
                         next.extend_from_slice(&rs::around(p));
                     }
@@ -30313,7 +32297,7 @@ impl PlayPlan {
     ) {
         for &d in plan.destroy.iter().rev() {
             if let Some(ds) = self.block(d) {
-                self.pop_block(d, ds);
+                self.pop_block_by(d, ds, Some(crate::redstone::step(d, dir ^ 1)));
             }
         }
         let states: Vec<u32> = plan
@@ -30833,7 +32817,7 @@ impl PlayPlan {
             if self
                 .sync_event(Event::HopperPickup, || {
                     format!(
-                        "{} {} {} {}",
+                        "{} {} {} {id} {}",
                         p[0],
                         p[1],
                         p[2],
@@ -30886,6 +32870,11 @@ impl PlayPlan {
             .filter(|&i| me.slots[i].is_some())
             .collect();
         if full.is_empty() {
+            if self.wants(Event::FailedDispense)
+                && self.world_cancelled(Event::FailedDispense, || world_events::xyz(pos))
+            {
+                return;
+            }
             self.hub.send(
                 None,
                 play::level_event(self.ids.level_event, hp::EVENT_FAIL, pos, 0, false),
@@ -30895,6 +32884,18 @@ impl PlayPlan {
         let i = full[rand::Rng::gen_range(&mut rand::thread_rng(), 0..full.len())];
         let Some(st) = me.slots[i] else { return };
         let one = Stack { count: 1, ..st };
+        // `BlockPreDispenseEvent`: раньше любого действия выбрасывателя и раздатчика.
+        if self.wants(Event::PreDispense)
+            && self.world_cancelled(Event::PreDispense, || {
+                format!(
+                    "{} {i}\n{}",
+                    world_events::xyz(pos),
+                    self.slot_line(Some(one))
+                )
+            })
+        {
+            return;
+        }
         let f = pl
             .prop(s, "facing")
             .and_then(|v| crate::redstone::DIRS.iter().position(|d| *d == v))
@@ -31065,7 +33066,7 @@ impl PlayPlan {
         let front_state = self.block(front)?;
         let front_name = self.state_name(front_state).to_owned();
         if (front_name == "minecraft:campfire" || front_name == "minecraft:soul_campfire")
-            && let Some(offer) = self.campfire_offer(st.item)
+            && let Some(offer) = self.campfire_offer(&st)
         {
             if self.campfire_room(front) {
                 let time = self.campfire_start_sync(front, st, &offer);
@@ -31155,7 +33156,7 @@ impl PlayPlan {
                 }
             }
             "minecraft:bone_meal" => {
-                if !self.bonemeal_at(front) {
+                if !world_events::bonemealing(Uuid::nil(), || self.bonemeal_at(front)) {
                     return Some(false);
                 }
                 crate::hoppers::take_one(&mut me.slots, i);
@@ -31199,7 +33200,7 @@ impl PlayPlan {
                 if !open {
                     return None;
                 }
-                self.spawn_primed_tnt(front.map(|v| v as f64 + 0.5), crate::tnt::FUSE);
+                self.spawn_primed_tnt(front.map(|v| v as f64 + 0.5), crate::tnt::FUSE, None);
                 crate::hoppers::take_one(&mut me.slots, i);
                 Some(true)
             }
@@ -31451,6 +33452,38 @@ impl PlayPlan {
             // Броня (`EquipmentDispenseItemBehavior`): на игрока перед раздатчиком в пустой слот.
             n if crate::arrows::armor_slot(n).is_some() => {
                 let slot = crate::arrows::armor_slot(n)?;
+                // `BlockDispenseArmorEvent`: цель ищется заранее, отмена — предмет остаётся.
+                if self.wants(Event::DispenseArmor) {
+                    let players: Vec<(Uuid, [f64; 3])> = self
+                        .hub
+                        .players
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .filter(|p| p.collects)
+                        .map(|p| (p.entry.uuid, p.pos))
+                        .collect();
+                    let found = players.into_iter().find(|(u, f)| {
+                        crate::arrows::in_cell(*f, front)
+                            && self
+                                .live
+                                .lock()
+                                .unwrap()
+                                .get(u)
+                                .is_some_and(|l| l.slots[slot].is_none())
+                    });
+                    if let Some((uuid, _)) = found
+                        && self.world_cancelled(Event::DispenseArmor, || {
+                            let item = self.slot_line(Some(Stack { count: 1, ..st }));
+                            format!(
+                                "{} P:{uuid}\n{item}",
+                                world_events::xyz(crate::redstone::step(front, facing ^ 1))
+                            )
+                        })
+                    {
+                        return Some(true);
+                    }
+                }
                 let target = {
                     let mut live = self.live.lock().unwrap();
                     let pos: Vec<(Uuid, [f64; 3])> = self
@@ -31486,7 +33519,15 @@ impl PlayPlan {
             }
             // Огниво: огонь в пустоте перед раздатчиком, −1 прочности.
             "minecraft:flint_and_steel" => {
-                if front_name == "minecraft:tnt" && self.prime_tnt(front, crate::tnt::FUSE) {
+                if front_name == "minecraft:tnt"
+                    && self.prime_tnt(
+                        front,
+                        crate::tnt::FUSE,
+                        "DISPENSER",
+                        None,
+                        Some(crate::redstone::step(front, facing ^ 1)),
+                    )
+                {
                     self.redstone_update(&crate::redstone::around(front));
                     let mut s = st;
                     me.slots[i] = (!self.wear_one(&mut s)).then_some(s);
@@ -31914,19 +33955,38 @@ impl PlayPlan {
             for c in changes {
                 match c {
                     fl::Change::Set { pos, fluid, wash } => {
+                        // `FlowingFluid.spread`: растекание — `BlockFromToEvent`,
+                        // смена уровня своей клетки — `FluidLevelChangeEvent`.
+                        let mut replaced = None;
+                        if pos != p
+                            && fluid.is_some()
+                            && self.world_cancelled(Event::BlockFromTo, || {
+                                format!("{} {}", world_events::xyz(p), world_events::xyz(pos))
+                            })
+                        {
+                            continue;
+                        }
+                        if pos == p && self.wants(Event::FluidLevel) {
+                            let new = self.fluid_state(fluid);
+                            match self.state_event(Event::FluidLevel, pos, new, String::new) {
+                                Some(s) => replaced = (s != new).then_some(s),
+                                None => continue,
+                            }
+                        }
                         if wash && let Some(s) = self.block(pos) {
                             // Лава сжигает без дропа, вода смывает с дропом.
                             if fluid.is_some_and(|f| f.kind == fl::Kind::Lava) {
                                 self.fizz(pos);
                             } else {
-                                self.pop_block(pos, s);
+                                self.pop_block_by(pos, s, Some(p));
                             }
                         }
-                        self.set_block(pos, self.fluid_state(fluid));
+                        self.set_block(pos, replaced.unwrap_or_else(|| self.fluid_state(fluid)));
                     }
                     fl::Change::Solidify { pos, block } => {
-                        if let Some(&id) = self.survival.block_defaults.get(block) {
-                            self.set_block(pos, id);
+                        if let Some(&id) = self.survival.block_defaults.get(block)
+                            && self.form_block(pos, id)
+                        {
                             self.fizz(pos);
                         }
                     }
@@ -31937,8 +33997,20 @@ impl PlayPlan {
 
     /// Компонент без опоры выпадает предметом (`canSurvive` → `destroyBlock`).
     fn pop_block(&self, p: [i32; 3], s: u32) {
+        self.pop_block_by(p, s, None);
+    }
+
+    /// То же с блоком-виновником (поршень, жидкость): у него своё событие.
+    fn pop_block_by(&self, p: [i32; 3], s: u32, source: Option<[i32; 3]>) {
+        let mut drops = true;
+        if source.is_none() && self.wants(Event::BlockDestroy) {
+            match self.destroy_event(p, s) {
+                Some(d) => drops = d,
+                None => return,
+            }
+        }
         let be = self.block_entity(p);
-        self.set_block(p, AIR);
+        self.set_block(p, self.remains(s));
         self.hub.send(
             None,
             play::level_event(
@@ -31950,7 +34022,11 @@ impl PlayPlan {
             ),
         );
         let center = [p[0] as f64 + 0.5, p[1] as f64 + 0.25, p[2] as f64 + 0.5];
-        for st in self.block_loot(s, None, be.as_ref().map(|b| &b.nbt)) {
+        let mut loot = self.block_loot(s, None, be.as_ref().map(|b| &b.nbt));
+        if let Some(source) = source {
+            loot = self.break_block_block_event(p, source, loot);
+        }
+        for st in loot.into_iter().filter(|_| drops) {
             let vel = items::pop_velocity(rand::random(), rand::random());
             self.drop_item(center, vel, st, items::BLOCK_DELAY);
         }
@@ -32169,14 +34245,13 @@ impl PlayPlan {
     }
 
     /// Рецепт костра для предмета.
-    fn campfire_offer(&self, item: i32) -> Option<CampOffer> {
-        let c = self.survival.recipes.campfire(item)?;
+    fn campfire_offer(&self, input: &Stack) -> Option<CampOffer> {
+        let (id, result, time, experience) = self.campfire_recipe(input)?;
         Some(CampOffer {
-            id: c.id.clone(),
-            experience: c.experience,
-            time: c.time,
-            result_item: c.result.0,
-            result_count: c.result.1,
+            id,
+            experience,
+            time,
+            result,
         })
     }
 
@@ -32424,6 +34499,47 @@ impl PlayPlan {
             },
         )
     }
+    /// Добыча таблицы сундуков в точке; `seed` 0 — случайная.
+    pub(super) fn table_loot(
+        &self,
+        table: &str,
+        pos: Option<[i32; 3]>,
+        nbt: Option<&Compound>,
+        seed: i64,
+    ) -> Vec<Stack> {
+        let ctx = crate::loot::Ctx {
+            prop: &|_| None,
+            table,
+            block: "",
+            tool: None,
+            level: &|_| 0,
+            entity: None,
+            killed_by_player: false,
+            smelt: &|_| None,
+        };
+        let state = pos.and_then(|p| self.block(p));
+        let drops = if seed != 0 {
+            use rand::SeedableRng;
+            let mut rng = rand::rngs::StdRng::seed_from_u64(seed as u64);
+            self.roll_with_modifiers(&ctx, state, nbt, &mut rng)
+        } else {
+            self.roll_with_modifiers(&ctx, state, nbt, &mut rand::thread_rng())
+        };
+        let mut loot = Vec::new();
+        for drop in drops {
+            let Some(item) = self.item_id(&drop.name) else {
+                continue;
+            };
+            let Some(map) = self.loot_extra(&drop, pos) else {
+                continue;
+            };
+            let mut stack = Stack::new(item, drop.count);
+            stack.damage = drop.damage;
+            stack.extra = commands::loot_cmd::combine_extra(drop.extra, map);
+            loot.push(stack);
+        }
+        loot
+    }
 
     /// `RandomizableContainerBlockEntity.unpackLootTable`: первое открытие
     /// контейнера с `LootTable` в NBT генерирует добычу и закрывает триггер.
@@ -32443,49 +34559,16 @@ impl PlayPlan {
             .get("LootTableSeed")
             .and_then(Tag::as_i64)
             .unwrap_or(0);
-        let ctx = crate::loot::Ctx {
-            prop: &|_| None,
-            table: &table,
-            block: "",
-            tool: None,
-            level: &|_| 0,
-            entity: None,
-            killed_by_player: false,
-            smelt: &|_| None,
-        };
-        let state = self.block(pos);
-        let drops = if seed != 0 {
-            use rand::SeedableRng;
-            let mut rng = rand::rngs::StdRng::seed_from_u64(seed as u64);
-            self.roll_with_modifiers(&ctx, state, Some(&be.nbt), &mut rng)
-        } else {
-            self.roll_with_modifiers(&ctx, state, Some(&be.nbt), &mut rand::thread_rng())
-        };
         let mut slots = self.container_slots(pos).unwrap_or_default();
-        let mut next = 0usize;
-        for drop in drops {
-            let Some(item) = self.item_id(&drop.name) else {
-                continue;
-            };
-            let Some(map) = self.loot_extra(&drop, Some(pos)) else {
-                continue;
-            };
-            let max = self.max_stack(item).max(1);
-            let mut left = drop.count;
-            while left > 0 && next < slots.len() {
-                if slots[next].is_some() {
-                    next += 1;
-                    continue;
-                }
-                let n = left.min(max);
-                let mut stack = Stack::new(item, n);
-                stack.damage = drop.damage;
-                stack.extra = commands::loot_cmd::combine_extra(drop.extra, map);
-                slots[next] = Some(stack);
-                left -= n;
-                next += 1;
-            }
-        }
+        let loot = self.table_loot(&table, Some(pos), Some(&be.nbt), seed);
+        self.fill_container_loot(
+            &mut slots,
+            &table,
+            loot,
+            &format!("B {} {} {}", pos[0], pos[1], pos[2]),
+            uuid,
+            seed,
+        );
         if let Some(mut be) = self.block_entity(pos) {
             be.nbt.remove("LootTable");
             be.nbt.remove("LootTableSeed");
@@ -32523,7 +34606,7 @@ impl PlayPlan {
             self.roll_with_modifiers(&ctx, None, None, &mut rand::thread_rng())
         };
         let mut slots = self.minecart_slots(cart).unwrap_or_default();
-        let mut next = 0usize;
+        let mut loot = Vec::new();
         for drop in drops {
             let Some(item) = self.item_id(&drop.name) else {
                 continue;
@@ -32531,22 +34614,19 @@ impl PlayPlan {
             let Some(map) = self.loot_extra(&drop, None) else {
                 continue;
             };
-            let max = self.max_stack(item).max(1);
-            let mut left = drop.count;
-            while left > 0 && next < slots.len() {
-                if slots[next].is_some() {
-                    next += 1;
-                    continue;
-                }
-                let n = left.min(max);
-                let mut stack = Stack::new(item, n);
-                stack.damage = drop.damage;
-                stack.extra = commands::loot_cmd::combine_extra(drop.extra, map);
-                slots[next] = Some(stack);
-                left -= n;
-                next += 1;
-            }
+            let mut stack = Stack::new(item, drop.count);
+            stack.damage = drop.damage;
+            stack.extra = commands::loot_cmd::combine_extra(drop.extra, map);
+            loot.push(stack);
         }
+        self.fill_container_loot(
+            &mut slots,
+            &table,
+            loot,
+            &self.object_token(cart, "minecraft:chest_minecart"),
+            uuid,
+            seed,
+        );
         self.clear_minecart_loot(cart);
         self.set_minecart_slots(cart, &slots);
         self.advancement_container_loot(uuid, &table);
@@ -32558,9 +34638,9 @@ impl PlayPlan {
         if name == "minecraft:ender_chest" {
             return None;
         }
-        // Печь и костёр хранят слоты в своих структурах, а не в `Items`.
-        if furnace_kind(name).is_some() || name.ends_with("campfire") {
-            return None;
+        // Печь хранит слоты в своей записи, а не в `Items`.
+        if furnace_kind(name).is_some() {
+            return self.with_furnace(pos, |e| e.f.slots.to_vec());
         }
         if !name.ends_with("chest")
             && !name.ends_with("barrel")
@@ -32581,6 +34661,17 @@ impl PlayPlan {
     /// `None` — в позиции не контейнер. Возвращает `false`, если чанк не
     /// материализован, а запись некуда положить.
     pub(crate) fn set_container_slots(&self, pos: [i32; 3], slots: &[Slot]) -> Option<bool> {
+        // Печь: слоты лежат в её записи, а сохранение — из неё же.
+        if furnace_kind(self.state_name(self.block(pos)?)).is_some() {
+            let f = self.with_furnace(pos, |e| {
+                for (to, from) in e.f.slots.iter_mut().zip(slots) {
+                    *to = *from;
+                }
+                e.f.clone()
+            })?;
+            self.save_furnace(pos, &f);
+            return Some(true);
+        }
         // Свежий сундук ещё не имеет блок-сущности: её создаёт первая запись.
         let (id, mut nbt) = match self.block_entity(pos) {
             Some(old) => (old.id, old.nbt),
@@ -32658,12 +34749,7 @@ impl PlayPlan {
     }
 
     fn campfire_start_arg(&self, pos: [i32; 3], held: Stack, offer: &CampOffer) -> String {
-        let result = Stack {
-            item: offer.result_item,
-            count: offer.result_count,
-            damage: 0,
-            extra: 0,
-        };
+        let result = offer.result;
         format!(
             "{} {} {}\n{} {} {}\n{}\n{}",
             pos[0],
@@ -32710,7 +34796,7 @@ impl PlayPlan {
         if !self.campfire_block(pos) {
             return false;
         }
-        let Some(offer) = self.campfire_offer(held.item) else {
+        let Some(offer) = self.campfire_offer(&held) else {
             return false;
         };
         if !self.campfire_room(pos) {
@@ -32778,7 +34864,7 @@ impl PlayPlan {
 
     /// `BlockCookEvent`: отмена, пустой результат или замена стопки.
     fn cook_finish(&self, pos: [i32; 3], source: Stack, result: Stack) -> crate::campfire::Finish {
-        let offer = self.campfire_offer(source.item);
+        let offer = self.campfire_offer(&source);
         let reply = self.sync_event(Event::Cook, || {
             self.cook_arg(pos, source, result, offer.as_ref())
         });
@@ -32869,12 +34955,7 @@ impl PlayPlan {
                 let Some(c) = map.get_mut(&pos) else {
                     return;
                 };
-                c.next_lit(|item| {
-                    self.survival
-                        .recipes
-                        .campfire(item)
-                        .map(|r| (r.result.0, r.result.1))
-                })
+                c.next_lit(|s| self.campfire_recipe(s).map(|r| r.1))
             };
             let crate::campfire::Action::Ready {
                 slot,
@@ -32925,6 +35006,9 @@ impl PlayPlan {
             self.with_furnace(pos, |_| ());
         }
         let mut done = Vec::new();
+        // Со слушателями событий печи тикают по одной вне общего замка.
+        let evented = self.furnace_listeners();
+        let mut deferred = Vec::new();
         {
             let mut map = self.sim().furnaces.lock().unwrap();
             if map.is_empty() {
@@ -32950,8 +35034,12 @@ impl PlayPlan {
                     done.push((pos, e.f.clone(), false, false, false, e.viewers.clone()));
                     return true;
                 }
+                if evented {
+                    deferred.push(pos);
+                    return true;
+                }
                 let before = e.f.slots;
-                let changed = self.furnace_tick(&mut e.f);
+                let changed = self.furnace_tick(&mut e.f, None);
                 let items = before != e.f.slots;
                 let active = !e.f.idle();
                 if changed || active || !e.viewers.is_empty() {
@@ -32966,6 +35054,40 @@ impl PlayPlan {
                 }
                 active || !e.viewers.is_empty()
             });
+        }
+        for pos in deferred {
+            let Some((before, viewers)) = self
+                .sim()
+                .furnaces
+                .lock()
+                .unwrap()
+                .get(&pos)
+                .map(|e| (e.f.clone(), e.viewers.clone()))
+            else {
+                continue;
+            };
+            let mut f = before.clone();
+            let hooks = world_events::FurnaceEvents { plan: self, pos };
+            let changed = self.furnace_tick(&mut f, Some(&hooks));
+            {
+                let mut map = self.sim().furnaces.lock().unwrap();
+                // Пока ждали плагины, печь могли переложить: тогда тик пропадает.
+                let Some(e) = map.get_mut(&pos).filter(|e| e.f == before) else {
+                    continue;
+                };
+                e.f = f.clone();
+            }
+            let items = before.slots != f.slots;
+            if changed || !f.idle() || !viewers.is_empty() {
+                done.push((
+                    pos,
+                    f.clone(),
+                    before.lit() != f.lit(),
+                    changed,
+                    items,
+                    viewers,
+                ));
+            }
         }
         let controls = self.controls.lock().unwrap();
         for (pos, f, _, _, items, viewers) in &done {
@@ -33401,6 +35523,16 @@ impl PlayPlan {
     /// `BellBlock.attemptToRing`: звук `block.bell.hit`, blockEvent 1 и
     /// статистика `bell_ring`.
     fn ring_bell(&self, uuid: Uuid, pos: [i32; 3], face: u8, state: u32) {
+        if self.wants(Event::BellRing)
+            && self
+                .sync_player_event(Event::BellRing, uuid, || {
+                    let side = FACES.get(face as usize).copied().unwrap_or("UP");
+                    format!("{} {side} P:{uuid}", world_events::xyz(pos))
+                })
+                .is_some_and(|r| r == "c")
+        {
+            return;
+        }
         let at = [
             pos[0] as f64 + 0.5,
             pos[1] as f64 + 0.5,
@@ -33425,7 +35557,7 @@ impl PlayPlan {
 
     fn play_note(&self, pos: [i32; 3]) -> bool {
         let pl = &self.survival.placement;
-        let Some(state) = self.block(pos) else {
+        let Some(mut state) = self.block(pos) else {
             return false;
         };
         if !crate::redstone::is_note_block(self.state_name(state)) {
@@ -33442,6 +35574,24 @@ impl PlayPlan {
         let above_air = chunkwake_world::has_flag(above, chunkwake_world::flags::AIR);
         if !crate::redstone::note_sounds(kind.works_above(), above_air) {
             return false;
+        }
+        let mut kind = kind;
+        if self.wants(Event::NotePlay) {
+            let instrument = pl.prop(state, "instrument").unwrap_or("harp");
+            let note = pl
+                .prop(state, "note")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            let Some((instrument, note)) = self.note_event(pos, instrument, note) else {
+                return false;
+            };
+            // Подмена действует только на звук: состояние блока не меняется.
+            if let Some(k) = chunkwake_data::world::NoteInstrument::parse(&instrument) {
+                kind = k;
+            }
+            state = pl
+                .with_prop(state, "note", &note.to_string())
+                .unwrap_or(state);
         }
         // `NoteBlock.playNote`: событие возникает вместе с `blockEvent`,
         // в том числе если у пользовательской головы не нашёлся звук.
@@ -33894,6 +36044,52 @@ impl PlayPlan {
         crate::redstone::nearest_rod(pos, &rods).map(|i| rods[i])
     }
 
+    /// `PlayerLecternPageChangeEvent`: страница из события, `None` — отменено.
+    /// Прыжок на страницу по номеру (`button >= 100`) события не вызывает.
+    fn lectern_page_event(&self, uuid: Uuid, pos: [i32; 3], button: i32, page: i32) -> Option<i32> {
+        if button >= 100 {
+            return Some(page);
+        }
+        let reply = self.sync_player_event(Event::LecternPageChange, uuid, || {
+            let [x, y, z] = pos;
+            let side = if button == 1 { "LEFT" } else { "RIGHT" };
+            format!(
+                "{x} {y} {z} {side} {} {page}",
+                self.lectern_page_state(pos).1
+            )
+        });
+        match reply.as_deref().map(str::trim) {
+            Some("c") => None,
+            Some(r) => Some(r.parse().unwrap_or(page)),
+            None => Some(page),
+        }
+    }
+
+    /// `PlayerInsertLecternBookEvent`: книга из события, `None` — отменено.
+    fn lectern_insert_event(&self, uuid: Uuid, pos: [i32; 3], held: Stack) -> Option<Stack> {
+        if !self.wants(Event::InsertLecternBook)
+            || !self
+                .block(pos)
+                .is_some_and(|s| crate::redstone::is_lectern(self.state_name(s)))
+            || self.lectern_page_state(pos).0
+            || !crate::redstone::is_lectern_book(self.item_name(held.item))
+        {
+            return Some(held);
+        }
+        let [x, y, z] = pos;
+        let reply = self.sync_player_event(Event::InsertLecternBook, uuid, || {
+            format!(
+                "{x} {y} {z}\n{}",
+                crate::stack_nbt::to_line(Stack { count: 1, ..held }, self.item_name(held.item))
+            )
+        });
+        match reply.as_deref().map(str::trim) {
+            Some("c") => None,
+            None | Some("") => Some(held),
+            Some(line) => crate::stack_nbt::from_line(line, |n| self.item_id(n)),
+        }
+    }
+
     /// `LecternBlock.tryPlaceBook`: положить книгу на лектор.
     ///
     /// Возвращает `false`, если книга уже есть или предмет — не книга. Номер
@@ -34162,8 +36358,9 @@ impl PlayPlan {
         for (k, v) in pl.props(state) {
             s = pl.with_prop(s, k, v).unwrap_or(s);
         }
-        self.set_block(pos, s);
-        self.redstone_update(&crate::redstone::around(pos));
+        if self.form_block(pos, s) {
+            self.redstone_update(&crate::redstone::around(pos));
+        }
     }
 
     /// Вторая половина двойного сундука и `true`, если `pos` — правая (первая) половина.
@@ -34293,7 +36490,6 @@ impl PlayPlan {
 
     fn block_entity(&self, pos: [i32; 3]) -> Option<BlockEntity> {
         let key = (pos[0] >> 4, pos[2] >> 4);
-        self.wait_lent(self.dim_state(), key);
         let world = self.dim_state().edited.read().unwrap();
         // Диск не читается: это вызывается и из тика.
         match world.get(&key) {
@@ -34306,7 +36502,6 @@ impl PlayPlan {
     /// Ставит или убирает блок-сущность; чанк сохранится и перекодируется.
     fn set_block_entity(&self, pos: [i32; 3], be: Option<BlockEntity>) {
         let key = (pos[0] >> 4, pos[2] >> 4);
-        self.wait_lent(self.dim_state(), key);
         if self.has_terrain() && !self.dim_state().edited.read().unwrap().contains_key(&key) {
             return;
         }
@@ -34329,6 +36524,13 @@ impl PlayPlan {
         self.dim_state().chunk_frames.lock().unwrap().remove(&key);
     }
 
+    /// Слоты игрока, чей инвентарь показывает окно; `None` — окно обычное.
+    fn linked_player_items(&self, pos: [i32; 3]) -> Option<Vec<Slot>> {
+        let id = plugin_of(pos)?;
+        self.plugin_invs.lock().unwrap().get(&id)?.player?;
+        Some(self.container_items(pos))
+    }
+
     /// 27 слотов сундука из `Items` его блок-сущности.
     fn container_items(&self, pos: [i32; 3]) -> Vec<Slot> {
         if let Some(id) = cart_of(pos) {
@@ -34338,12 +36540,16 @@ impl PlayPlan {
             return self.boat_slots(id).unwrap_or_default();
         }
         if let Some(id) = plugin_of(pos) {
-            return self
-                .plugin_invs
-                .lock()
-                .unwrap()
-                .get(&id)
-                .map_or_else(Vec::new, |p| p.slots.clone());
+            let (slots, player) = match self.plugin_invs.lock().unwrap().get(&id) {
+                Some(p) if p.player.is_none() => return p.slots.clone(),
+                Some(p) => (p.slots.len(), p.player),
+                None => return Vec::new(),
+            };
+            let live = self.live.lock().unwrap();
+            let of = player.and_then(|u| live.get(&u));
+            return (0..slots)
+                .map(|i| of.and_then(|l| l.slots[player_window_slot(i)?]))
+                .collect();
         }
         if self
             .block(pos)
@@ -34395,8 +36601,23 @@ impl PlayPlan {
             return;
         }
         if let Some(id) = plugin_of(pos) {
-            if let Some(p) = self.plugin_invs.lock().unwrap().get_mut(&id) {
-                p.slots = slots.to_vec();
+            let player = match self.plugin_invs.lock().unwrap().get_mut(&id) {
+                Some(p) if p.player.is_none() => {
+                    p.slots = slots.to_vec();
+                    return;
+                }
+                Some(p) => p.player,
+                None => return,
+            };
+            let old = self.container_items(pos);
+            if let Some(uuid) = player {
+                for (i, (new, old)) in slots.iter().zip(&old).enumerate() {
+                    if new != old
+                        && let Some(slot) = player_window_slot(i)
+                    {
+                        self.push_control(uuid, Control::Slot(slot, *new));
+                    }
+                }
             }
             return;
         }
@@ -34582,20 +36803,10 @@ impl PlayPlan {
             let mut out =
                 format!("furnace\nburn {burn}\ncook {cook}\ncook_total {total}\nspeed {speed}");
             for (index, count) in used {
-                let Some(recipe) = self.survival.recipes.cooking_at(index as usize) else {
-                    continue;
-                };
-                let input = recipe.ingredient.iter().copied().min().unwrap_or(0);
-                out.push_str(&format!(
-                    "\nrecipe {} {count} {} {} {} {} {} {}",
-                    recipe.id,
-                    recipe.kind,
-                    self.item_name(input),
-                    self.item_name(recipe.result.0),
-                    recipe.result.1,
-                    recipe.time,
-                    recipe.experience
-                ));
+                if let Some(line) = self.cook_line(index, count) {
+                    out.push('\n');
+                    out.push_str(&line);
+                }
             }
             return out;
         }
@@ -34607,18 +36818,12 @@ impl PlayPlan {
             );
         }
         if name == "minecraft:crafter" {
-            let ticks = self
-                .sim()
-                .crafters
-                .lock()
-                .unwrap()
-                .get(&pos)
-                .copied()
-                .unwrap_or_else(|| {
-                    self.block_entity(pos)
-                        .and_then(|be| be.nbt.get("crafting_ticks_remaining").and_then(Tag::as_i64))
-                        .unwrap_or(0) as i32
-                });
+            let running = self.sim().crafters.lock().unwrap().get(&pos).copied();
+            let ticks = running.unwrap_or_else(|| {
+                self.block_entity(pos)
+                    .and_then(|be| be.nbt.get("crafting_ticks_remaining").and_then(Tag::as_i64))
+                    .unwrap_or(0) as i32
+            });
             return format!(
                 "crafter\ncrafting_ticks {ticks}\ntriggered {}\ndisabled {}",
                 self.crafter_data(pos)[9],
@@ -34665,8 +36870,8 @@ impl PlayPlan {
             let float = value.trim().parse::<f32>().ok();
             let recipe = if key == "recipe" {
                 value.split_once(' ').and_then(|(id, count)| {
-                    let index = self.survival.recipes.cooking_index_by_id(id)?;
-                    Some((index as u32, count.trim().parse::<u32>().ok()?))
+                    let index = self.cook_index(id)?;
+                    Some((index, count.trim().parse::<u32>().ok()?))
                 })
             } else {
                 None
@@ -34998,6 +37203,72 @@ impl PlayPlan {
         serde_json::json!({"text": format!("Gave {count} {name}"), "item": item})
     }
 
+    /// Сообщение игрока в чат. Плагины (`AsyncPlayerChatEvent`/`AsyncChatEvent`)
+    /// могут отменить его или показать своё.
+    async fn say(&self, uuid: Uuid, name: &str, text: &str) {
+        let reply = self
+            .plugin_event(Event::Chat, uuid, || text.to_owned())
+            .await;
+        let shown = match reply.as_deref().map(str::trim) {
+            Some("c") => return,
+            // Плагин изменил круг зрителей или рисует сообщение каждому своё.
+            Some(own) if own.starts_with("each\n") => {
+                self.say_each(uuid, text, own);
+                return;
+            }
+            Some(json) if !json.is_empty() => {
+                let Ok(shown) = serde_json::from_str::<serde_json::Value>(json) else {
+                    return;
+                };
+                tracing::info!("{}", log_line(&text::plain_text(&shown)));
+                shown
+            }
+            _ => {
+                tracing::info!("<{name}> {}", log_line(text));
+                serde_json::json!({ "text": text })
+            }
+        };
+        self.hub.send_global(self.chat_packet(uuid, text, &shown));
+    }
+
+    /// Строки `<uuid или -> <json>`: `-` — журнал сервера.
+    fn say_each(&self, from: Uuid, text: &str, lines: &str) {
+        for line in lines.lines().skip(1) {
+            let Some((to, json)) = line.split_once(' ') else {
+                continue;
+            };
+            let Ok(shown) = serde_json::from_str::<serde_json::Value>(json) else {
+                continue;
+            };
+            match Uuid::parse_str(to) {
+                Ok(to) => self.send_to(to, self.chat_packet(from, text, &shown)),
+                Err(_) => tracing::info!("{}", log_line(&text::plain_text(&shown))),
+            }
+        }
+    }
+
+    /// Ванильный путь: player chat (unsigned) вместо system chat, чтобы
+    /// плагины видели `PLAYER_CHAT`.
+    fn chat_packet(&self, uuid: Uuid, text: &str, shown: &serde_json::Value) -> Vec<u8> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        play::player_chat(
+            self.ids.player_chat,
+            uuid,
+            0,
+            &play::PlayerChatBody {
+                content: text,
+                timestamp: now,
+                salt: 0,
+                unsigned: shown,
+                chat_type: 0,
+                name: &serde_json::json!({ "text": "" }),
+                target: None,
+            },
+        )
+    }
+
     /// Смена режима (`ServerPlayer.setGameMode`): событие клиенту, способности,
     /// таб-лист всем, сообщение как у ванилы.
     async fn set_game_mode(
@@ -35014,15 +37285,18 @@ impl PlayPlan {
             mode as f32,
         ))
         .await?;
-        conn.send(&play::player_abilities(
-            ids.player_abilities,
-            mode,
-            self.allow_flight.load(Ordering::Relaxed),
-        ))
-        .await?;
-        if let Some(p) = self.hub.players.lock().unwrap().get_mut(&uuid) {
-            p.entry.game_mode = mode as i32;
+        let old = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get_mut(&uuid)
+            .map(|p| std::mem::replace(&mut p.entry.game_mode, mode as i32));
+        // Без объявления — команда плагина: способности сменил `push_control`.
+        if announce {
+            self.set_mode_abilities(uuid, old.map_or(mode, |m| m as u8), mode);
         }
+        conn.send(&self.abilities_packet(uuid, mode)).await?;
         self.hub.send(
             None,
             play::player_info_game_mode(ids.player_info_update, uuid, mode as i32),
@@ -35116,12 +37390,6 @@ impl PlayPlan {
         pos: [i32; 3],
         yaw: f32,
     ) -> Result<bool, NetError> {
-        let state = self.block(pos).unwrap_or(AIR);
-        let name = self.state_name(state);
-        if name == "minecraft:bell" {
-            self.ring_bell(uuid, pos, 0, state);
-            return Ok(true);
-        }
         let Some(state) = self.block(pos) else {
             return Ok(false);
         };
@@ -35255,17 +37523,21 @@ impl PlayPlan {
         }
     }
 
-    /// Шлёт атрибуты от чар снаряжения (Эффективность, Подводник, Глубинный шаг…),
-    /// если они изменились: клиент сам их не считает.
-    async fn sync_enchant_attrs(
+    /// Шлёт атрибуты снаряжения, чар и эффектов, если они изменились: клиент
+    /// сам их не считает. Здесь же сервер берёт из атрибутов максимум здоровья.
+    #[allow(clippy::too_many_arguments)]
+    async fn sync_attributes(
         &self,
         conn: &mut Connection,
         uuid: Uuid,
         entity: i32,
-        inv: &survival::Inventory,
+        state: &mut PlayerState,
         last: &mut std::collections::BTreeMap<String, Vec<(String, f64, i32)>>,
         gear: &mut [(i32, u32); 6],
+        effects: &mut Vec<(i32, u8)>,
+        seen: &mut u64,
     ) -> Result<(), NetError> {
+        let inv = &state.inv;
         let piece = |i: usize| inv.slots[i].map(|s| (s.item, s.extra)).unwrap_or((-1, 0));
         let gear_now = [
             piece(inv.held_slot()),
@@ -35275,25 +37547,53 @@ impl PlayPlan {
             piece(7),
             piece(8),
         ];
-        if gear_now == *gear {
+        let version = self.attribute_version.load(Ordering::Relaxed);
+        let same_effects = effects.len() == state.vitals.effects.len()
+            && effects
+                .iter()
+                .zip(&state.vitals.effects)
+                .all(|(a, e)| *a == (e.id, e.amplifier));
+        let soul = state.vitals.soul_speed;
+        let same_soul = std::mem::replace(&mut state.vitals.soul_sent, soul) == soul;
+        if gear_now == *gear && same_effects && same_soul && version == *seen {
             return Ok(());
         }
-        let ench = |i: usize| inv.slots[i].map(|s| chunkwake_protocol::components::get(s.extra));
-        let slots = [
-            ("mainhand", ench(inv.held_slot())),
-            ("offhand", ench(survival::OFFHAND)),
-            ("head", ench(5)),
-            ("chest", ench(6)),
-            ("legs", ench(7)),
-            ("feet", ench(8)),
-        ];
-        let equipment: Vec<(&str, &[(i32, i32)])> = slots
-            .iter()
-            .filter_map(|(n, x)| x.as_ref().map(|x| (*n, x.enchantments.as_slice())))
-            .collect();
-        let now = crate::enchanting::attribute_modifiers(&self.survival.enchanting, &equipment);
+        if !same_effects {
+            effects.clear();
+            effects.extend(state.vitals.effects.iter().map(|e| (e.id, e.amplifier)));
+        }
+        *seen = version;
+        *gear = gear_now;
+        let mut now = self.equipment_modifiers(&inv.slots, inv.held_slot());
+        for name in commands::attribute::EFFECT_ATTRIBUTES {
+            let mods =
+                commands::attribute::effect_modifiers(self, name, &state.vitals.effects, false);
+            if !mods.is_empty() {
+                now.entry(name.to_owned()).or_default().splice(0..0, mods);
+            }
+        }
+        for name in ["minecraft:movement_speed", "minecraft:movement_efficiency"] {
+            if let Some(m) = crate::enchanting::soul_speed_modifier(name, soul) {
+                now.entry(name.to_owned()).or_default().push(m);
+            }
+        }
+        // `LivingEntity.onAttributeUpdated`: здоровье не выше нового максимума.
+        let max =
+            self.session_attribute(uuid, "minecraft:max_health", inv, &state.vitals.effects) as f32;
+        state.vitals.max_health = max;
+        if let Some(live) = self.live.lock().unwrap().get_mut(&uuid) {
+            live.extra.max_health = max;
+        }
+        if state.vitals.health > max {
+            state.vitals.health = max;
+            self.send_health(conn, &state.vitals).await?;
+        }
+        if let Some(scale) = state.vitals.health_scale {
+            // Модификаторы максимума клиент с масштабом видеть не должен.
+            now.remove("minecraft:max_health");
+            self.send_max_health(conn, entity, f64::from(scale)).await?;
+        }
         if now == *last {
-            *gear = gear_now;
             return Ok(());
         }
         let names: std::collections::BTreeSet<&String> = now.keys().chain(last.keys()).collect();
@@ -35319,7 +37619,6 @@ impl PlayPlan {
             .await?;
         }
         *last = now;
-        *gear = gear_now;
         Ok(())
     }
 
@@ -35471,40 +37770,14 @@ impl PlayPlan {
 
     /// Эффекты скорости, прыжка и гравитации из зеркала игрока.
     fn live_motion_modifiers(&self, uuid: Uuid, name: &str) -> Vec<(String, f64, i32)> {
-        let amp = |effect: &str| {
-            let id = *self.survival.effects.get(effect)?;
-            self.live
-                .lock()
-                .unwrap()
-                .get(&uuid)?
-                .effects
-                .iter()
-                .find(|active| active.id == id)
-                .map(|active| active.amplifier)
-        };
-        match name {
-            "minecraft:movement_speed" => {
-                let sprinting = self
-                    .live
-                    .lock()
-                    .unwrap()
-                    .get(&uuid)
-                    .is_some_and(|player| player.sprinting);
-                survival::speed_modifiers(
-                    sprinting,
-                    amp("minecraft:speed"),
-                    amp("minecraft:slowness"),
-                )
-            }
-            "minecraft:jump_strength" => Vec::new(),
-            "minecraft:safe_fall_distance" => {
-                survival::safe_fall_modifiers(amp("minecraft:jump_boost"))
-            }
-            "minecraft:gravity" => {
-                survival::gravity_modifiers(amp("minecraft:slow_falling").is_some())
-            }
-            _ => Vec::new(),
+        if commands::attribute::EFFECT_ATTRIBUTES.contains(&name) {
+            return Vec::new();
         }
+        let (effects, sprinting) = match self.live.lock().unwrap().get(&uuid) {
+            Some(p) => (p.effects.clone(), p.sprinting),
+            None => return Vec::new(),
+        };
+        commands::attribute::effect_modifiers(self, name, &effects, sprinting)
     }
 
     /// Запасная база, если команда её не меняла: игрок, моб или ноль.
@@ -35514,7 +37787,7 @@ impl PlayPlan {
                 "minecraft:movement_speed" => survival::BASE_MOVEMENT_SPEED,
                 "minecraft:jump_strength" => survival::BASE_JUMP_STRENGTH,
                 "minecraft:gravity" => survival::BASE_GRAVITY,
-                _ => crate::enchanting::attribute_base(name),
+                _ => commands::attribute::player_base(name),
             };
         }
         crate::enchanting::attribute_base(name)
@@ -35568,10 +37841,6 @@ impl PlayPlan {
         if let Some((feet, _, _)) = self.player_at(me.entry.uuid) {
             self.emit_vibration_from(feet, "minecraft:drink", me.entry.uuid);
         }
-        let raw = chunkwake_protocol::components::get(stack.extra).raw.clone();
-        let contents = raw
-            .as_deref()
-            .and_then(|b| crate::potions::read_contents(b, self.survival.potion_component));
         if takes_damage {
             let defined = self
                 .survival
@@ -35598,33 +37867,7 @@ impl PlayPlan {
             }
             self.send_inventory(conn, &mut state.inv).await?;
         }
-        let mut list = Vec::new();
-        if let Some(c) = contents {
-            if let Some(id) = c.potion
-                && let Some(name) = self
-                    .survival
-                    .potions
-                    .get(id as usize)
-                    .filter(|n| !n.is_empty())
-            {
-                for brew in crate::potions::effects(name) {
-                    if let Some(&eid) = self.survival.effects.get(brew.effect) {
-                        list.push(survival::Effect::plain(eid, brew.amplifier, brew.duration));
-                    }
-                }
-            }
-            for e in c.effects {
-                list.push(survival::Effect {
-                    id: e.id,
-                    amplifier: e.amplifier,
-                    duration: e.duration,
-                    ambient: e.ambient,
-                    particles: e.particles,
-                    show_icon: e.show_icon,
-                    age: 0,
-                });
-            }
-        }
+        let mut list = self.potion_effects(stack.extra);
         if self.item_name(stack.item) == "minecraft:ominous_bottle"
             && let Some(&id) = self.survival.effects.get("minecraft:bad_omen")
         {
@@ -35993,7 +38236,7 @@ impl PlayPlan {
         self.sync_effect_particles(conn, me, v).await?;
         match survival::instant_effect(name, e.amplifier) {
             survival::Instant::Heal(n) if !v.dead => {
-                v.heal(n);
+                v.heal(self.regain_event(me.entry.uuid, n, "MAGIC"));
                 self.send_health(conn, v).await?;
             }
             survival::Instant::Harm(n) if takes_damage && !v.dead => {
@@ -36373,12 +38616,37 @@ impl PlayPlan {
         true
     }
 
+    /// Клиенту — здоровье в масштабе `setHealthScale`, если он задан.
     async fn send_health(&self, conn: &mut Connection, v: &Vitals) -> Result<(), NetError> {
+        let health = match v.health_scale {
+            Some(scale) => v.health * scale / v.max_health.max(1e-3),
+            None => v.health,
+        };
         conn.send(&chunkwake_protocol::inventory::set_health(
             self.ids.set_health,
-            v.health,
+            health,
             v.food,
             v.saturation,
+        ))
+        .await
+    }
+
+    /// Подменить клиенту максимум здоровья (`CraftPlayer.injectScaledMaxHealth`).
+    async fn send_max_health(
+        &self,
+        conn: &mut Connection,
+        entity: i32,
+        max: f64,
+    ) -> Result<(), NetError> {
+        let Some(&id) = self.survival.attributes.get("minecraft:max_health") else {
+            return Ok(());
+        };
+        conn.send(&chunkwake_protocol::inventory::update_attribute(
+            self.ids.update_attributes,
+            entity,
+            id,
+            max,
+            &[],
         ))
         .await
     }
@@ -36412,7 +38680,17 @@ impl PlayPlan {
     /// `hasClientLoaded`: нет ожидания респауна и таймер истёк.
     pub(crate) fn client_loaded(&self, uuid: Uuid) -> bool {
         let now = self.game_time.load(Ordering::Relaxed);
-        self.client_loading.lock().unwrap().loaded(uuid, now)
+        let (loaded, timeout) = {
+            let mut loading = self.client_loading.lock().unwrap();
+            let waited = loading.players.contains_key(&uuid);
+            let loaded = loading.loaded(uuid, now);
+            (loaded, waited && loaded)
+        };
+        // Сюда попадают только с истёкшим таймером: пакет снимает запись сам.
+        if timeout {
+            self.notify_event(Event::PlayerClientLoadedWorld, uuid, || "1".into());
+        }
+        loaded
     }
 
     /// Урон игроку: здоровье, анимация у всех, при смерти — сообщение и падение.
@@ -36565,7 +38843,26 @@ impl PlayPlan {
             found = Some((slot, stack, stack_fx, defined));
             break;
         }
+        let hand = found.as_ref().map(|f| {
+            if f.0 == survival::OFFHAND {
+                "OFF_HAND"
+            } else {
+                "HAND"
+            }
+        });
+        let answer = self.sync_player_event(Event::EntityResurrect, me.entry.uuid, || {
+            hand.unwrap_or("-").into()
+        });
+        if answer.as_deref() == Some("c") {
+            return Ok(false);
+        }
         let Some((slot, stack, stack_fx, defined)) = found else {
+            // Плагин снял отмену: оживает без тотема.
+            if answer.as_deref() == Some("a") {
+                v.dead = false;
+                v.health = 1.0;
+                return Ok(true);
+            }
             return Ok(false);
         };
         if stack.count > 1 {
@@ -36644,6 +38941,7 @@ impl PlayPlan {
         cause: Cause,
         origin: Option<[f64; 3]>,
         disable_seconds: f32,
+        attacker: Option<u128>,
     ) -> Result<f32, NetError> {
         let Some((slot, _stack, info)) = self.blocking_with(v, inv) else {
             return Ok(0.0);
@@ -36677,7 +38975,7 @@ impl PlayPlan {
         {
             let mut broken = false;
             for _ in 0..wear {
-                if self.wear_one(&mut held) {
+                if self.wear_player(me.entry.uuid, &mut held, 1) {
                     self.award_stat(
                         me.entry.uuid,
                         "minecraft:broken",
@@ -36699,7 +38997,18 @@ impl PlayPlan {
         // `Player.blockUsingItem` → `BlocksAttacks.disable`: топор отключает
         // щит на `disable_blocking_for_seconds`, плюс звук поломки.
         if disable_seconds > 0.0 {
-            let ticks = (disable_seconds * 20.0).round().max(0.0) as u64;
+            let mut ticks = (disable_seconds * 20.0).round().max(0.0) as u64;
+            if ticks > 0 {
+                let reply = self.sync_player_event(Event::ShieldDisable, me.entry.uuid, || {
+                    let by = attacker.map_or_else(|| "-".to_owned(), |u| self.token_of(u));
+                    format!("{by} {ticks}")
+                });
+                match reply.as_deref().map(str::trim) {
+                    Some("c") => return Ok(blocked),
+                    Some(r) => ticks = r.parse().unwrap_or(ticks),
+                    None => {}
+                }
+            }
             if ticks > 0 {
                 v.stop_blocking();
                 v.block_disabled_until =
@@ -36743,8 +39052,20 @@ impl PlayPlan {
         amount: f32,
         cause: Cause,
     ) -> Result<(), NetError> {
-        self.hurt_at(conn, me, v, inv, xp, amount, cause, None, 0.0, 0)
-            .await
+        self.hurt_at(
+            conn,
+            me,
+            v,
+            inv,
+            xp,
+            amount,
+            cause,
+            None,
+            0.0,
+            0,
+            survival::Blame::NONE,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -36760,9 +39081,15 @@ impl PlayPlan {
         origin: Option<[f64; 3]>,
         disable_shield: f32,
         breach: i32,
+        blame: survival::Blame,
     ) -> Result<(), NetError> {
         // `ServerPlayer.isInvulnerableTo`: пока клиент не загрузился, урона нет.
         if !self.client_loaded(me.entry.uuid) {
+            return Ok(());
+        }
+        // `Entity.isInvulnerableToBase`: флаг плагина не спасает только от
+        // урона, обходящего неуязвимость (бездна и `/kill` идут мимо `hurt_at`).
+        if v.immune {
             return Ok(());
         }
         // `LivingEntity.hurtServer`: огонь не ранит с Огнестойкостью.
@@ -36773,7 +39100,17 @@ impl PlayPlan {
         let mut amount = amount.max(0.0);
         // `LivingEntity.hurt`: щит блокирует часть урона до брони и эффектов.
         let blocked = self
-            .apply_shield(conn, me, v, inv, amount, cause, origin, disable_shield)
+            .apply_shield(
+                conn,
+                me,
+                v,
+                inv,
+                amount,
+                cause,
+                origin,
+                disable_shield,
+                blame.by,
+            )
             .await?;
         if blocked > 0.0 {
             amount -= blocked;
@@ -36794,22 +39131,19 @@ impl PlayPlan {
         let Some(amount) = v.damage_cooldown(amount) else {
             return Ok(());
         };
-        let mut amount = survival::resisted(
-            amount,
-            self.effect_amp(v, "minecraft:resistance"),
-            cause.bypasses_resistance(),
-        );
+        // Слагаемые урона (`EntityDamageEvent.DamageModifier`).
+        let raw = amount + blocked;
+        let hit = amount;
+        // `LivingEntity.handleEntityDamage`: шлем, броня, Сопротивление, чары.
+        let mut amount = amount;
+        if cause.damages_helmet() && inv.slots[5].is_some() {
+            amount *= 0.75;
+        }
+        let hatted = amount;
         if !cause.bypasses_armor() {
-            let (armor, toughness) = (5..=8).fold((0.0, 0.0), |(a, t), i| {
-                let Some(stack) = inv.slots[i] else {
-                    return (a, t);
-                };
-                let info = self.survival.items.get(stack.item as usize);
-                (
-                    a + info.map_or(0.0, |n| n.armor),
-                    t + info.map_or(0.0, |n| n.toughness),
-                )
-            });
+            let value =
+                |name: &str| self.session_attribute(me.entry.uuid, name, inv, &v.effects) as f32;
+            let (armor, toughness) = (value("minecraft:armor"), value("minecraft:armor_toughness"));
             // `EnchantmentHelper.modifyArmorEffectiveness`: Breach ослабляет
             // долю брони, а не сами очки (`CombatRules.getDamageAfterAbsorb`).
             amount = survival::after_armor_effective(
@@ -36819,8 +39153,17 @@ impl PlayPlan {
                 survival::breach_effectiveness(breach),
             );
         }
-        // Чары брони (Защита, Невесомость…): `bypasses_enchantments` из наших причин нет.
-        let prot = {
+        let armored = amount;
+        amount = survival::resisted(
+            amount,
+            self.effect_amp(v, "minecraft:resistance"),
+            cause.bypasses_resistance(),
+        );
+        let resisted = amount;
+        // Чары брони (Защита, Невесомость…).
+        let prot = if cause.bypasses_enchantments() {
+            0.0
+        } else {
             let ench =
                 |i: usize| inv.slots[i].map(|s| chunkwake_protocol::components::get(s.extra));
             let armor = [
@@ -36842,7 +39185,24 @@ impl PlayPlan {
         amount = crate::enchanting::after_protection(amount, prot);
         if let Some(reply) = self
             .plugin_event(Event::Damage, me.entry.uuid, || {
-                format!("{} {amount}", cause.bukkit())
+                let bukkit = match cause {
+                    _ if blame.sweep => "ENTITY_SWEEP_ATTACK",
+                    // `CraftEventFactory`: взрыв с виновником — от сущности.
+                    Cause::Explosion if blame != survival::Blame::NONE => "ENTITY_EXPLOSION",
+                    c => c.bukkit(),
+                };
+                format!(
+                    "{bukkit} {} {raw} {} {} {} {} {} {} {}\n{}",
+                    cause.damage_type(),
+                    -blocked,
+                    hatted - hit,
+                    armored - hatted,
+                    resisted - armored,
+                    amount - resisted,
+                    -v.absorption.min(amount),
+                    u8::from(blame.crit),
+                    self.blame_tokens(blame),
+                )
             })
             .await
         {
@@ -36854,6 +39214,28 @@ impl PlayPlan {
                     }
                 }
             }
+        }
+        // `hurtHelmet` и `hurtArmor`: четверть удара до брони, не меньше единицы.
+        let mut worn = Vec::new();
+        if cause.damages_helmet() && self.wear_armor(me, inv, 5, hit, cause) {
+            worn.push(5);
+        }
+        if !cause.bypasses_armor() {
+            for slot in [8, 7, 6, 5] {
+                if self.wear_armor(me, inv, slot, hatted, cause) {
+                    worn.push(slot);
+                }
+            }
+        }
+        if let Some(by) = blame.by.filter(|_| !blame.quiet)
+            && crate::mobs::is_strike(cause.damage_type())
+        {
+            let direct =
+                blame.direct.is_none() && matches!(cause, Cause::Player(_) | Cause::Mob(_));
+            worn.extend(self.struck_player(me, inv, by, direct));
+        }
+        if !worn.is_empty() {
+            self.send_slots(conn, inv, &worn).await?;
         }
         if amount <= 0.0 {
             return Ok(());
@@ -36889,35 +39271,7 @@ impl PlayPlan {
             blocked > 0.0,
         );
         self.send_health(conn, v).await?;
-        let damage_type = match cause {
-            Cause::Fall => Some(self.survival.damage_fall),
-            Cause::Void => Some(self.survival.damage_void),
-            Cause::Starve => Some(self.survival.damage_starve),
-            Cause::Poison | Cause::Magic => Some(self.survival.damage_magic),
-            Cause::SonicBoom(_) => Some(self.survival.damage_sonic_boom),
-            Cause::Wither => Some(self.survival.damage_wither),
-            Cause::Arrow => Some(self.survival.damage_arrow),
-            Cause::Explosion => Some(self.survival.damage_explosion),
-            Cause::BadRespawnPoint => Some(self.survival.damage_bad_respawn),
-            Cause::Fire => Some(self.survival.damage_fire),
-            Cause::Lava => Some(self.survival.damage_lava),
-            Cause::Drown => Some(self.survival.damage_drown),
-            Cause::Cactus => Some(self.survival.damage_cactus),
-            Cause::Berry => Some(self.survival.damage_berry),
-            Cause::Freeze => Some(self.survival.damage_freeze),
-            Cause::Magma => Some(self.survival.damage_magma),
-            Cause::Campfire => Some(self.survival.damage_campfire),
-            // `minecraft:outside_border` — сетевой ID из реестра.
-            Cause::OutsideBorder => Some(self.survival.damage_void),
-            Cause::Mob(_) => Some(self.survival.damage_mob),
-            Cause::Player(_) => Some(self.survival.damage_player_attack),
-            Cause::MobArrow(_) => Some(self.survival.damage_arrow),
-            Cause::MobExplosion(_) => Some(self.survival.damage_explosion),
-            Cause::Fireworks(_) => Some(self.survival.damage_explosion),
-            Cause::Fireball => Some(self.survival.damage_fire),
-            Cause::WindCharge(_) => Some(self.survival.damage_explosion),
-            Cause::Cramming | Cause::Generic => None,
-        };
+        let damage_type = self.survival.damage_ids.get(cause.damage_type()).copied();
         if let Some(t) = damage_type {
             self.hub.send(
                 None,
@@ -36925,12 +39279,218 @@ impl PlayPlan {
             );
         }
         if died && !saved {
-            self.die(conn, me, inv, xp, cause).await?;
+            let fall = v.fallen;
+            self.die(conn, me, inv, xp, cause, blame, fall).await?;
         }
         Ok(())
     }
 
+    /// `ServerPlayer.attack`: удар рукой по сущности — от клиента и от плагина.
+    async fn player_attacks(
+        &self,
+        conn: &mut Connection,
+        me: &Online,
+        state: &mut PlayerState,
+        target: i32,
+        how: AttackPose,
+    ) -> Result<(), NetError> {
+        let AttackPose {
+            mode,
+            riding,
+            gliding,
+            sneaking,
+            burning,
+            far,
+        } = how;
+        let uuid = me.entry.uuid;
+        let creative = mode == 1;
+        let held = state.inv.slots[state.inv.held_slot()];
+        let mut hit = self.melee_hit(uuid, &state.inv, &state.vitals, riding, gliding);
+        hit.far = far;
+        // `causeExtraKnockback` гасит спринт и без полного
+        // заряда, если у оружия есть отбрасывание.
+        let knockback_level = held.map_or(0, |s| {
+            chunkwake_protocol::components::stack_level(s.extra, "minecraft:knockback")
+        });
+        let stop_sprint = state.vitals.sprinting && (hit.scale > 0.9 || knockback_level > 0);
+        let mut handled = false;
+        if let Some(slot) = self.attack_player(
+            uuid,
+            target,
+            &mut state.inv,
+            &mut state.vitals,
+            hit,
+            creative,
+        ) {
+            handled = true;
+            if state.inv.slots[slot].is_none() {
+                self.break_in_hand(me.entity_id, false);
+            }
+            self.send_slots(conn, &mut state.inv, &[slot]).await?;
+        } else if self
+            .attack_boat(uuid, target, held, creative, hit)
+            .is_some()
+            || self
+                .attack_minecart(uuid, target, held, creative, hit)
+                .is_some()
+            || (mode != 3
+                && (self.attack_item_frame(uuid, target, creative).is_some()
+                    || self.attack_painting(uuid, target, creative).is_some()
+                    || self.attack_armor_stand(uuid, target, creative).is_some()))
+        {
+            handled = true;
+        } else if let Some(slot) = self
+            .attack_mob(
+                uuid,
+                target,
+                &mut state.inv,
+                creative,
+                &mut state.vitals,
+                hit,
+            )
+            .await
+        {
+            handled = true;
+            if state.inv.slots[slot].is_none() {
+                self.break_in_hand(me.entity_id, false);
+            }
+            self.send_slots(conn, &mut state.inv, &[slot]).await?;
+        }
+        if handled {
+            state.vitals.reset_attack();
+            if !creative {
+                // `Player.causeFoodExhaustion(0.1)`.
+                self.exhaust(uuid, &mut state.vitals, 0.1, "ATTACK");
+            }
+            if stop_sprint {
+                state.vitals.sprinting = false;
+                self.set_sprinting(uuid, false);
+                self.send_pose(conn, me, player_flags(sneaking, false, gliding, burning))
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Отображаемое имя сущности с этим UUID и стопка в её руке.
+    fn fighter(&self, uuid: u128) -> Option<(serde_json::Value, Option<Stack>)> {
+        let id = Uuid::from_u128(uuid);
+        let name = {
+            let players = self.hub.players.lock().unwrap();
+            players.get(&id).map(|p| p.entry.name.clone())
+        };
+        if let Some(name) = name {
+            let held = self
+                .live
+                .lock()
+                .unwrap()
+                .get(&id)
+                .and_then(|l| l.slots[36 + l.selected]);
+            return Some((serde_json::json!(name), held));
+        }
+        let sim = self.sim();
+        let mobs = sim.mobs.lock().unwrap();
+        let e = mobs.values().find(|e| e.mob.uuid == uuid)?;
+        let name = match &e.mob.custom_name {
+            Some(name) => serde_json::json!(name),
+            None => {
+                serde_json::json!({"translate": format!("entity.minecraft.{}", e.mob.species.short())})
+            }
+        };
+        Some((name, e.mob.equipment[0]))
+    }
+
+    /// `CombatTracker.getDeathMessage`: падение с помощью врага, удар
+    /// названным предметом и смерть «при попытке спастись от…».
+    fn death_message(
+        &self,
+        me: &Online,
+        cause: Cause,
+        blame: survival::Blame,
+        fallen: f64,
+    ) -> serde_json::Value {
+        use serde_json::json;
+        let victim = json!(me.entry.name);
+        let key = cause.death_key();
+        if cause == Cause::BadRespawnPoint {
+            return json!({
+                "translate": key,
+                "with": [victim, {"translate": "death.attack.badRespawnPoint.link"}]
+            });
+        }
+        // `getMainHandItem` с `CUSTOM_NAME` попадает в сообщение.
+        let named = |held: Option<Stack>| {
+            held.filter(|s| {
+                s.extra != 0
+                    && chunkwake_protocol::components::get(s.extra)
+                        .custom_name
+                        .is_some()
+            })
+            .map(|s| {
+                let name = chunkwake_protocol::components::get(s.extra)
+                    .custom_name
+                    .clone();
+                let name = name.unwrap_or_default();
+                let name = serde_json::from_str(&name).unwrap_or(json!(name));
+                json!({"text": "[", "extra": [name, "]"]})
+            })
+        };
+        let owner = blame.by.and_then(|by| self.fighter(by));
+        if let Some((name, held)) = owner {
+            return match named(held) {
+                Some(item) => {
+                    json!({"translate": format!("{key}.item"), "with": [victim, name, item]})
+                }
+                None => json!({"translate": key, "with": [victim, name]}),
+            };
+        }
+        let direct = match (blame.direct, cause) {
+            (Some((_, kind)), _) | (_, Cause::Mob(kind) | Cause::MobArrow(kind)) => Some(kind),
+            (_, Cause::MobExplosion(kind)) => Some(kind),
+            (_, Cause::Arrow) => Some("minecraft:arrow"),
+            (_, Cause::Player(name) | Cause::Fireworks(Some(name))) => {
+                return json!({"translate": key, "with": [victim, name]});
+            }
+            _ => None,
+        };
+        if let Some(kind) = direct {
+            let kind = kind.strip_prefix("minecraft:").unwrap_or(kind);
+            return json!({
+                "translate": key,
+                "with": [victim, {"translate": format!("entity.minecraft.{kind}")}]
+            });
+        }
+        // `LivingEntity.getKillCredit`: кто бил последние 100 тиков.
+        let now = self.game_time.load(Ordering::Relaxed);
+        let credit = self
+            .live
+            .lock()
+            .unwrap()
+            .get(&me.entry.uuid)
+            .filter(|l| now - l.last_hurt_by_at <= 100)
+            .and_then(|l| l.last_hurt_by);
+        let credit = credit.and_then(|by| self.fighter(by));
+        if matches!(cause, Cause::Fall) && fallen > 5.0 {
+            return match credit {
+                Some((name, held)) => match named(held) {
+                    Some(item) => {
+                        json!({"translate": "death.fell.assist.item", "with": [victim, name, item]})
+                    }
+                    None => json!({"translate": "death.fell.assist", "with": [victim, name]}),
+                },
+                None => json!({"translate": "death.fell.accident.generic", "with": [victim]}),
+            };
+        }
+        match credit {
+            Some((name, _)) => {
+                json!({"translate": format!("{key}.player"), "with": [victim, name]})
+            }
+            None => json!({"translate": key, "with": [victim]}),
+        }
+    }
+
     /// Смерть (`ServerPlayer.die`): `PlayerDeathEvent`, выпадение инвентаря, сообщение.
+    #[allow(clippy::too_many_arguments)]
     async fn die(
         &self,
         conn: &mut Connection,
@@ -36938,6 +39498,8 @@ impl PlayPlan {
         inv: &mut Inventory,
         xp: &mut crate::xp::Experience,
         cause: Cause,
+        blame: survival::Blame,
+        fallen: f64,
     ) -> Result<(), NetError> {
         // Зеркало видит смерть до тика жемчуга: `ThrownEnderpearl` смотрит
         // `isAlive`, а не только пакет респауна.
@@ -36946,6 +39508,14 @@ impl PlayPlan {
         }
         self.wake_player(me.entry.uuid);
         // `markClientUnloadedAfterDeath`: неуязвим до респауна.
+        if let Some((pos, dim)) = {
+            let players = self.hub.players.lock().unwrap();
+            players.get(&me.entry.uuid).map(|p| (p.pos, p.dimension))
+        } {
+            // `Player.die`: `GlobalPos.of(level.dimension(), blockPosition())`.
+            let at = (dim.key().to_owned(), pos.map(|c| c.floor() as i32));
+            self.last_deaths.lock().unwrap().insert(me.entry.uuid, at);
+        }
         self.award_stat(me.entry.uuid, "minecraft:custom", "minecraft:deaths", 1);
         self.reset_stat(
             me.entry.uuid,
@@ -37006,35 +39576,11 @@ impl PlayPlan {
                     .chain(std::iter::once(&inv.carried))
                     .flatten()
                     .copied()
+                    // `destroyVanishingCursedItems`: Проклятие утраты.
+                    .filter(|s| !self.vanishes(s))
                     .collect()
             };
-            let msg = match cause {
-                Cause::Arrow => {
-                    serde_json::json!({"translate": cause.death_key(), "with": [me.entry.name, {"translate": "entity.minecraft.arrow"}]})
-                }
-                // `death.attack.mob`: «%1$s убит %2$s» — имя вида из языкового ключа сущности.
-                Cause::Mob(kind) | Cause::MobArrow(kind) | Cause::MobExplosion(kind) => {
-                    let key = format!(
-                        "entity.minecraft.{}",
-                        kind.strip_prefix("minecraft:").unwrap_or(kind)
-                    );
-                    serde_json::json!({"translate": cause.death_key(), "with": [me.entry.name, {"translate": key}]})
-                }
-                Cause::Player(attacker) => {
-                    serde_json::json!({"translate": cause.death_key(), "with": [me.entry.name, attacker]})
-                }
-                Cause::Fireworks(Some(attacker)) => {
-                    serde_json::json!({"translate": cause.death_key(), "with": [me.entry.name, attacker]})
-                }
-                Cause::BadRespawnPoint => serde_json::json!({
-                    "translate": cause.death_key(),
-                    "with": [
-                        me.entry.name,
-                        {"translate": "death.attack.badRespawnPoint.link"}
-                    ]
-                }),
-                _ => serde_json::json!({"translate": cause.death_key(), "with": [me.entry.name]}),
-            };
+            let msg = self.death_message(me, cause, blame, fallen);
             let mut message = Some(msg.to_string());
             let mut keep = keep_rule;
             // `getBaseExperienceReward`: уровень × 7, не больше 100 (keepInventory — 0).
@@ -37171,6 +39717,7 @@ impl PlayPlan {
         teleport_id: i32,
         client_dim: &mut Dimension,
     ) -> Result<(i32, i32), NetError> {
+        self.clear_body(me.entity_id);
         let lingering: Vec<i32> = v.effects.iter().map(|e| e.id).collect();
         let mut motion = 0u8;
         for id in lingering {
@@ -37183,10 +39730,14 @@ impl PlayPlan {
             self.hub.send(Some(me.entry.uuid), pkt);
             motion |= self.motion_mask(id);
         }
-        v.respawn();
         let uuid = me.entry.uuid;
+        self.respawn_attributes(uuid);
+        v.respawn();
+        v.max_health = self.session_attribute(uuid, "minecraft:max_health", inv, &[]) as f32;
+        v.health = v.max_health;
         if let Some(live) = self.live.lock().unwrap().get_mut(&uuid) {
             live.health = v.health;
+            live.extra.max_health = v.max_health;
         }
         // `restartClientLoadTimerAfterRespawn`.
         self.set_client_loading(uuid, Some(CLIENT_LOADED_TIMEOUT));
@@ -37207,7 +39758,7 @@ impl PlayPlan {
             .await?;
         }
         let dim = at.dim;
-        let mut info = self.dimension_spawn(dim, login);
+        let mut info = self.dimension_spawn(uuid, dim, login);
         let mut from = dim;
         if let Some(p) = self.hub.players.lock().unwrap().get_mut(&uuid) {
             info.game_mode = p.entry.game_mode as u8;
@@ -37301,6 +39852,15 @@ impl PlayPlan {
             ))
             .await?;
         }
+        self.notify_event(Event::PlayerPostRespawn, uuid, || {
+            let [x, y, z] = spawn;
+            format!(
+                "{x} {y} {z} {yaw} {pitch} {} {} {} DEATH",
+                u8::from(at.bed),
+                u8::from(at.anchor),
+                u8::from(at.missing)
+            )
+        });
         tracing::info!("{} respawned", me.entry.name);
         Ok(spawn_chunk)
     }
@@ -37375,6 +39935,7 @@ impl PlayPlan {
             Some(EntityEvent::Gone(id)) => {
                 if visible.remove(id) {
                     out.extend_from_slice(&b.packet);
+                    self.untracked(me, *id);
                 }
             }
             Some(EntityEvent::At(e)) => self.track(me, e, &b.packet, view, visible, out),
@@ -37382,6 +39943,7 @@ impl PlayPlan {
                 for id in ids.iter() {
                     if visible.remove(id) {
                         out.extend(self.remove_frame(*id));
+                        self.untracked(me, *id);
                     }
                 }
             }
@@ -37398,8 +39960,13 @@ impl PlayPlan {
                 }
             }
             Some(EntityEvent::Spawn(t)) => {
-                if !visible.contains(&t.id) && view.sees(t.pos, t.range) {
-                    if let (Some(raws), Some(hooks)) = (&b.raw_spawn, self.hooks())
+                if !visible.contains(&t.id)
+                    && view.sees(t.pos, t.range)
+                    && !self.hub.hides(me, t.id)
+                {
+                    if self.track_vetoed(me, t.id) {
+                        // Как в Paper: сущность считается увиденной, клиенту о ней не говорят.
+                    } else if let (Some(raws), Some(hooks)) = (&b.raw_spawn, self.hooks())
                         && hooks.packet_events()
                     {
                         for raw in raws.iter() {
@@ -37426,11 +39993,15 @@ impl PlayPlan {
         visible: &mut FastSet<i32>,
         out: &mut Vec<u8>,
     ) {
-        let here = e.dim == self.active_dim() && view.sees(e.pos, PLAYER_TRACKING_RANGE);
+        let here = e.dim == self.active_dim()
+            && view.sees(e.pos, PLAYER_TRACKING_RANGE)
+            && !self.hub.hides(me, e.entity_id);
         match (here, visible.contains(&e.entity_id)) {
             (true, true) => out.extend_from_slice(frame),
             (true, false) => {
-                out.extend(self.spawn_frame(e, me));
+                if !self.track_vetoed(me, e.entity_id) {
+                    out.extend(self.spawn_frame(e, me));
+                }
                 visible.insert(e.entity_id);
             }
             (false, true) => {
@@ -37439,6 +40010,7 @@ impl PlayPlan {
                 // кто её видел (при уходе в чащу это все игроки разом).
                 out.extend(self.remove_frame(e.entity_id));
                 visible.remove(&e.entity_id);
+                self.untracked(me, e.entity_id);
             }
             (false, false) => {}
         }
@@ -38036,6 +40608,67 @@ mod tests {
         }
     }
 
+    /// Пока волна считает свет, чанк остаётся в мире: тик читает и правит
+    /// блоки, правка и её ревизия не пропадают, а свет правки ждёт волну.
+    #[test]
+    fn light_wave_keeps_columns_in_the_world() {
+        // 0 — воздух, 1 — камень, 2 — факел.
+        let table =
+            chunkwake_world::light::LightTable::new([(0, 0, true), (0, 15, false), (14, 0, true)]);
+        let mut column = chunkwake_world::ChunkColumn::flat(&[(1, 4)], 4, 0, 2, 0, true);
+        column.set_block(0, 8, 8, 2);
+        let state = super::DimState::from_spec(
+            super::DimSpec {
+                dimension_type: 0,
+                template: column.clone(),
+                terrain: None,
+                trim_idle: None,
+                locate_biome: None,
+                locate_structure: None,
+                structures_at: None,
+                structures_full_at: None,
+                structure_start_at: None,
+                void_platform: None,
+                min_y: 0,
+                seed: 0,
+            },
+            true,
+        );
+        {
+            let mut world = state.edited.write().unwrap();
+            world.insert((0, 0), (column.clone(), 0));
+            // Сосед с правкой игрока, которую ещё не сохранили.
+            world.insert((-1, 0), (column.clone(), 57));
+        }
+        let (mut columns, revs) = state.lend_light(&[(0, 0)]);
+        {
+            let mut world = state.edited.write().unwrap();
+            let (neighbour, rev) = world.get_mut(&(-1, 0)).expect("чанк на месте");
+            neighbour.set_block(3, 10, 3, 1);
+            *rev += 1;
+            // Правка рядом с волной ждёт, далёкая — нет.
+            let mut points = vec![[-13, 10, 3], [100, 10, 100]];
+            state.defer_busy_light(&mut points);
+            assert_eq!(points, [[100, 10, 100]]);
+            assert_eq!(*state.pending_light.lock().unwrap(), [[-13, 10, 3]]);
+        }
+        let origins = std::iter::once((0, 0)).collect();
+        let touched = chunkwake_world::light::spread_wave(&mut columns, &origins, &table);
+        let resent = state.commit_light(&mut columns, &revs, &touched);
+        assert_eq!(resent, [(-1, 0)]);
+        let world = state.edited.read().unwrap();
+        let (neighbour, rev) = &world[&(-1, 0)];
+        assert_eq!(neighbour.block(3, 10, 3), 1);
+        assert_eq!(*rev, 59);
+        // Факел на границе светит и к соседу, и в свой чанк.
+        assert_eq!(neighbour.block_light[0].get(8 * 256 + 8 * 16 + 15), 13);
+        let (own, rev) = &world[&(0, 0)];
+        assert_eq!(own.block_light[0].get(8 * 256 + 8 * 16), 14);
+        assert_eq!(*rev, 0);
+        assert!(!state.light_busy([0, 0]));
+        assert!(state.dirty.lock().unwrap().contains(&(-1, 0)));
+    }
+
     #[test]
     fn precipitation_surface_matches_block_scan() {
         let template = chunkwake_world::ChunkColumn::flat(&[(1, 4)], 24, 0, 15, 6, true);
@@ -38216,46 +40849,11 @@ mod tests {
 
     #[test]
     fn stonecutter_recipe_selection_and_packet_order() {
-        use chunkwake_data::recipes::{Recipes, Stonecutting};
         use chunkwake_protocol::Reader;
         use chunkwake_protocol::inventory::Stack;
-        use std::collections::HashSet;
-        use std::sync::Arc;
 
-        let recipes = Recipes::from_parts(
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            vec![
-                Stonecutting {
-                    ingredient: Arc::new(HashSet::from([1, 2])),
-                    result: (7, 2),
-                },
-                Stonecutting {
-                    ingredient: Arc::new(HashSet::from([1])),
-                    result: (8, 1),
-                },
-            ],
-        );
-        assert_eq!(
-            super::stone_result_for(&recipes, Some(Stack::new(1, 3)), Some(0)),
-            Some(Stack::new(7, 2))
-        );
-        assert_eq!(
-            super::stone_result_for(&recipes, Some(Stack::new(1, 3)), Some(1)),
-            Some(Stack::new(8, 1))
-        );
-        assert_eq!(
-            super::stone_result_for(&recipes, Some(Stack::new(2, 3)), Some(1)),
-            None
-        );
-        assert_eq!(super::stone_result_for(&recipes, None, Some(0)), None);
-        assert_eq!(
-            super::stone_result_for(&recipes, Some(Stack::new(1, 3)), Some(99)),
-            None
-        );
-
-        let packet = super::encode_stonecutter_recipes(123, recipes.stonecutting());
+        let recipes = [(vec![1, 2], Stack::new(7, 2)), (vec![1], Stack::new(8, 1))];
+        let packet = super::encode_stonecutter_recipes(123, &recipes);
         let mut reader = Reader::new(&packet);
         assert_eq!(
             (
@@ -38882,6 +41480,7 @@ mod tests {
             sprinting: false,
             last_hurt_by: None,
             last_hurt_by_at: 0,
+            extra: Default::default(),
         };
         // Отпечаток меняется ровно тогда, когда меняется вывод.
         let text = |l: &Live| {
@@ -39077,12 +41676,12 @@ mod tests {
         assert_eq!(ticks.line(), "TPS: 15.0 MSPT: 10.0 interval: 100.0 ms");
     }
 
-    /// Ускоренный цикл виден: раньше обрезка `min(20.0)` скрывала его.
+    /// Тики, нагоняющие отставание, не показываются как «больше 20 TPS».
     #[test]
-    fn tick_stats_show_faster_than_twenty() {
+    fn tick_stats_never_show_more_than_twenty() {
         let mut ticks = chunkwake_metrics::TickStats::new();
         ticks.record(1.0, 25.0);
-        assert_eq!(ticks.line(), "TPS: 40.0 MSPT: 1.0 interval: 25.0 ms");
+        assert_eq!(ticks.line(), "TPS: 20.0 MSPT: 1.0 interval: 25.0 ms");
     }
 
     #[test]

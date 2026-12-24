@@ -1,7 +1,7 @@
 package net.minecraft.world.phys;
 
 /** NMS {@code Vec3}. */
-public class Vec3 {
+public class Vec3 implements net.minecraft.core.Position {
     public static final Vec3 ZERO = new Vec3(0, 0, 0);
     public final double x;
     public final double y;
@@ -74,5 +74,18 @@ public class Vec3 {
     @Override
     public String toString() {
         return "Vec3[" + this.x + ", " + this.y + ", " + this.z + "]";
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof Vec3 that
+                && Double.compare(this.x, that.x) == 0
+                && Double.compare(this.y, that.y) == 0
+                && Double.compare(this.z, that.z) == 0;
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.x, this.y, this.z);
     }
 }

@@ -135,7 +135,9 @@ pub fn game_classes(api_dir: &Path, game_jar: &Path) -> Result<Option<PathBuf>, 
     // Отпечаток исходного jar: пересборка сервера обновит и классы.
     let stamp = target.with_extension("stamp");
     let meta = std::fs::metadata(game_jar).map_err(|e| io("stat", game_jar, e))?;
-    let fingerprint = format!("{}\t{}\n", meta.len(), game_jar.display());
+    // Версия в отпечатке: старые распакованные jar'ы с подписями Mojang
+    // должны пересобраться в неподписанные.
+    let fingerprint = format!("unsigned-v1\t{}\t{}\n", meta.len(), game_jar.display());
     let fresh = target.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|s| s == fingerprint);
     let Ok(file) = std::fs::File::open(game_jar) else {
         return Ok(None);
@@ -167,9 +169,43 @@ pub fn game_classes(api_dir: &Path, game_jar: &Path) -> Result<Option<PathBuf>, 
     let mut bytes = Vec::with_capacity(entry.size() as usize);
     std::io::copy(&mut entry, &mut bytes).map_err(|e| format!("read {nested}: {e}"))?;
     drop(entry);
+    let bytes = strip_jar_signatures(&bytes)?;
     std::fs::write(&target, &bytes).map_err(|e| io("write", &target, e))?;
     let _ = std::fs::write(&stamp, fingerprint);
     Ok(Some(target))
+}
+
+/// Убирает подписи Mojang из вложенного jar игры.
+///
+/// Вложенный `server-<версия>.jar` подписан (`META-INF/MOJANGCS.SF/.RSA`), а
+/// `chunkwake-api.jar` содержит свои классы в тех же пакетах `net.minecraft.*`
+/// и идёт в classpath раньше. JVM запрещает смешивать в одном пакете классы
+/// с разными подписями (`SecurityException: signer information does not match`),
+/// поэтому подписи из копии для плагинов убираем: проверять их всё равно нечем.
+fn strip_jar_signatures(jar: &[u8]) -> Result<Vec<u8>, String> {
+    let mut source = zip::ZipArchive::new(std::io::Cursor::new(jar)).map_err(|e| e.to_string())?;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::with_capacity(jar.len())));
+    let manifest = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    writer
+        .start_file("META-INF/MANIFEST.MF", manifest)
+        .map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut writer, b"Manifest-Version: 1.0\r\n\r\n")
+        .map_err(|e| e.to_string())?;
+    for index in 0..source.len() {
+        let entry = source.by_index_raw(index).map_err(|e| e.to_string())?;
+        let name = entry.name().to_ascii_uppercase();
+        let signature = name.starts_with("META-INF/")
+            && [".SF", ".RSA", ".DSA", ".EC"]
+                .iter()
+                .any(|ext| name.ends_with(ext));
+        if entry.is_dir() || name == "META-INF/MANIFEST.MF" || signature {
+            continue;
+        }
+        writer.raw_copy_file(entry).map_err(|e| e.to_string())?;
+    }
+    let cursor = writer.finish().map_err(|e| e.to_string())?;
+    Ok(cursor.into_inner())
 }
 
 /// Распаковывает `META-INF/libraries/**/*.jar` из jar игры в `api/game-libs`.

@@ -66,8 +66,7 @@ impl Probe {
                     continue;
                 }
                 let mut ok = false;
-                loop {
-                    let Ok(index) = r.u8() else { break };
+                while let Ok(index) = r.u8() {
                     if index == 0xff {
                         break;
                     }

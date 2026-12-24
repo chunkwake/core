@@ -2,120 +2,70 @@ package dev.chunkwake.bridge;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import org.bukkit.Server;
+import org.bukkit.entity.Player;
 
 /**
- * Делегирование методов настоящего класса игрока
- * (`org.bukkit.craftbukkit.entity.CraftHumanEntity`) в {@link PlayerImpl}.
+ * Делегирование методов настоящих классов игрока и сервера
+ * (`org.bukkit.craftbukkit.entity.CraftHumanEntity`, `CraftServer`) в
+ * {@link PlayerImpl} и {@link ChunkwakeServer}.
  *
  * <p>LuckPerms и другие плагины требуют, чтобы объект игрока был обычным
  * классом (с полем {@code perm}), а не динамическим прокси. Поэтому игрок
- * реализован классом, который зовёт методы {@code PlayerImpl} через этот
- * помощник; отсутствующие методы получают значение по умолчанию.
+ * реализован классом, который держит обёртку {@link StubClasses} и отдаёт ей
+ * все методы {@code Player}; отсутствующие методы получают default интерфейса
+ * или мягкое значение, как и остальной API.
  */
 public final class PlayerCalls {
-    private static final Map<Method, Optional<Method>> CACHE = new ConcurrentHashMap<>();
+    private record Key(Class<?> type, String name) {
+    }
+
+    private static final Map<Key, Optional<Method>> CACHE = new ConcurrentHashMap<>();
 
     private PlayerCalls() {
     }
 
-    public static Object call(Object impl, String name, Class<?>[] types, Object[] args,
-            Class<?> returnType) {
-        Method target = find(impl.getClass(), name, types);
-        if (target != null) {
-            try {
-                return target.invoke(impl, args);
-            } catch (InvocationTargetException error) {
-                throw sneaky(error.getCause());
-            } catch (ReflectiveOperationException error) {
-                throw new IllegalStateException(error);
-            }
-        }
-        return defaultValue(returnType);
+    /** Прямые вызовы в {@code impl}; default-методы — от имени {@code self}. */
+    public static Player bind(Object impl, Player self) {
+        return Stub.within(Player.class, impl, self);
     }
 
-    private static <T extends Throwable> RuntimeException sneaky(Throwable error) throws T {
-        throw (T) error;
+    /** То же для сервера ({@code CraftServer}). */
+    public static Server bind(Object impl, Server self) {
+        return Stub.within(Server.class, impl, self);
     }
 
-    private static Method find(Class<?> type, String name, Class<?>[] types) {
-        Method[] methods = type.getMethods();
-        for (Method m : methods) {
-            if (!m.getName().equals(name) || m.getParameterCount() != types.length) {
-                continue;
-            }
-            Class<?>[] params = m.getParameterTypes();
-            boolean ok = true;
-            for (int i = 0; i < params.length; i++) {
-                if (!params[i].isAssignableFrom(types[i]) && !types[i].isAssignableFrom(params[i])) {
-                    ok = false;
-                    break;
+    /**
+     * Метод CraftBukkit, которого нет в интерфейсе API (`addChannel`,
+     * `syncCommands`): зовётся по имени, если делегат его умеет.
+     */
+    public static void extra(Object impl, String name, Object... args) {
+        Method target = CACHE.computeIfAbsent(new Key(impl.getClass(), name), k -> {
+            for (Method m : k.type.getMethods()) {
+                if (m.getName().equals(k.name) && m.getParameterCount() == args.length) {
+                    m.setAccessible(true);
+                    return Optional.of(m);
                 }
             }
-            if (ok) {
-                return m;
-            }
-        }
-        return null;
-    }
-
-    private static Object defaultValue(Class<?> type) {
-        if (type == void.class) {
-            return null;
-        }
-        if (type == boolean.class || type == Boolean.class) {
-            return Boolean.FALSE;
-        }
-        if (type == int.class || type == Integer.class) {
-            return 0;
-        }
-        if (type == long.class || type == Long.class) {
-            return 0L;
-        }
-        if (type == short.class || type == Short.class) {
-            return (short) 0;
-        }
-        if (type == byte.class || type == Byte.class) {
-            return (byte) 0;
-        }
-        if (type == float.class || type == Float.class) {
-            return 0.0f;
-        }
-        if (type == double.class || type == Double.class) {
-            return 0.0;
-        }
-        if (type == char.class || type == Character.class) {
-            return '\0';
-        }
-        if (type == Optional.class) {
             return Optional.empty();
+        }).orElse(null);
+        if (target == null) {
+            return;
         }
-        if (type == List.class) {
-            return Collections.emptyList();
+        try {
+            target.invoke(impl, args);
+        } catch (InvocationTargetException error) {
+            throw PlayerCalls.<RuntimeException>sneaky(error.getCause());
+        } catch (IllegalAccessException error) {
+            throw new IllegalStateException(error);
         }
-        if (type == Set.class) {
-            return Collections.emptySet();
-        }
-        if (type == Map.class) {
-            return Collections.emptyMap();
-        }
-        if (type.isArray()) {
-            return java.lang.reflect.Array.newInstance(type.getComponentType(), 0);
-        }
-        if (type == String.class) {
-            return "";
-        }
-        return null;
     }
 
-    static {
-        // ссылка на Arrays, чтобы не потерять импорт при рефакторинге
-        Arrays.asList();
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> RuntimeException sneaky(Throwable error) throws T {
+        throw (T) error;
     }
 }

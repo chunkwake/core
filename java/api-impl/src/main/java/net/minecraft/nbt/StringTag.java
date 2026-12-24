@@ -25,4 +25,14 @@ public final class StringTag implements Tag {
     public String toString() {
         return this.value;
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof StringTag tag && java.util.Objects.equals(this.value, tag.value);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hashCode(this.value);
+    }
 }

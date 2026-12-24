@@ -28,7 +28,9 @@ import org.bukkit.entity.Player;
  * {@code data/paper/metadata.dat} и {@code data/paper/persistent_data_container.dat}
  * каталога измерения: мир с Paper переносится вместе с ними.
  */
-public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implements WorldHandle {
+public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implements WorldHandle, WorldMore {
+    public World world() { return api; }
+
     static final String OVERWORLD = "minecraft:overworld";
     static final String NETHER = "minecraft:the_nether";
     static final String END = "minecraft:the_end";
@@ -46,9 +48,6 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
     /** NMS-уровень для плагинов (Orebfuscator: {@code world.getHandle()}). */
     private final net.minecraft.server.level.ServerLevel handle =
             new net.minecraft.server.level.ServerLevel();
-    /** Java-зеркало дропнутых предметов для getEntities/getNearbyEntities. */
-    private final List<BlockEvents.GroundItem> groundItems =
-            new java.util.concurrent.CopyOnWriteArrayList<>();
 
     WorldImpl(ChunkwakeServer server, String dim) {
         this.server = server;
@@ -148,6 +147,21 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         }
     }
 
+    /** Номер мира для числовых вызовов моста ({@link BlockStates}); -1 — ещё не спрошен. */
+    private volatile int bridgeId = -1;
+
+    int bridgeId() {
+        int id = bridgeId;
+        if (id < 0) {
+            String text = request("dimid");
+            if (text.isEmpty()) {
+                return -1;
+            }
+            bridgeId = id = Integer.parseInt(text);
+        }
+        return id;
+    }
+
     /** Запрос к миру этого измерения. */
     String request(String line) {
         return Bridge.world("@" + dim + " " + line);
@@ -225,12 +239,12 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         if (uuid == null) {
             return null;
         }
-        for (org.bukkit.entity.Entity entity : getEntities()) {
-            if (uuid.equals(entity.getUniqueId())) {
-                return entity;
-            }
+        org.bukkit.entity.Player player = org.bukkit.Bukkit.getPlayer(uuid);
+        if (player != null) {
+            return player.getWorld().equals(api) ? player : null;
         }
-        return null;
+        String id = request("byuuid " + uuid).trim();
+        return id.isEmpty() ? null : Facet.resolve(this, Integer.parseInt(id));
     }
 
     /** {@code World#getEntitiesByClasses}: фильтр по классам Bukkit-сущностей. */
@@ -358,7 +372,7 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
             synchronized (this) {
                 current = this.border;
                 if (current == null) {
-                    current = new WorldBorderImpl(this.api);
+                    current = new WorldBorderImpl(this);
                     this.border = current;
                 }
             }
@@ -379,7 +393,11 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         };
     }
 
-    void markUnloaded() { this.unloaded = true; }
+    void markUnloaded() {
+        this.unloaded = true;
+        // слот мира может занять другой: номер спросим заново
+        this.bridgeId = -1;
+    }
 
     boolean isUnloaded() { return this.unloaded; }
 
@@ -739,14 +757,7 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
     // --- Сущности ---
 
     public Entity spawnEntity(Location l, org.bukkit.entity.EntityType type) {
-        String s = MobImpl.species(type);
-        if (s != null) {
-            return MobImpl.spawn(this, l, s);
-        }
-        if (NonMobImpl.supported(type)) {
-            return NonMobImpl.spawn(this, l, type);
-        }
-        throw new UnsupportedOperationException("chunkwake: spawnEntity " + type);
+        return spawnEntity(l, type, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CUSTOM, null);
     }
 
     public Entity spawnEntity(Location l, org.bukkit.entity.EntityType type, boolean randomize) {
@@ -755,13 +766,20 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
 
     public Entity spawnEntity(Location l, org.bukkit.entity.EntityType type,
             org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason) {
-        return spawnEntity(l, type);
+        return spawnEntity(l, type, reason, null);
     }
 
     public Entity spawnEntity(Location l, org.bukkit.entity.EntityType type,
             org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason,
             java.util.function.Consumer<? super Entity> init) {
-        Entity e = spawnEntity(l, type);
+        String s = MobImpl.species(type);
+        if (s != null) {
+            return MobImpl.spawn(this, l, s, reason == null ? org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CUSTOM : reason, init);
+        }
+        if (!NonMobImpl.supported(type)) {
+            throw new UnsupportedOperationException("chunkwake: spawnEntity " + type);
+        }
+        Entity e = NonMobImpl.spawn(this, l, type);
         if (init != null) {
             init.accept(e);
         }
@@ -779,19 +797,13 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
 
     public <T extends Entity> T spawn(Location l, Class<T> type,
             org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason) {
-        return spawn(l, type, (java.util.function.Consumer<? super T>) null);
-    }
-
-    public <T extends Entity> T spawn(Location l, Class<T> type,
-            org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason,
-            java.util.function.Consumer<? super T> init) {
-        return spawn(l, type, init);
+        return spawn(l, type, reason, null);
     }
 
     public <T extends Entity> T spawn(Location l, Class<T> type,
             java.util.function.Consumer<? super T> init,
             org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason) {
-        return spawn(l, type, init);
+        return spawn(l, type, reason, init);
     }
 
     public <T extends Entity> T spawn(Location l, Class<T> type, boolean randomize,
@@ -799,23 +811,35 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         return spawn(l, type, init);
     }
 
+    /** {@code CraftRegionAccessor.createEntity}: вид по умолчанию для общих классов. */
+    private static Class<? extends Entity> concrete(Class<? extends Entity> type) {
+        if (type == org.bukkit.entity.AbstractArrow.class || type == org.bukkit.entity.TippedArrow.class) return org.bukkit.entity.Arrow.class;
+        if (type == org.bukkit.entity.AbstractHorse.class) return org.bukkit.entity.Horse.class;
+        if (type == org.bukkit.entity.AbstractCow.class) return org.bukkit.entity.Cow.class;
+        if (type == org.bukkit.entity.AbstractCubeMob.class) return org.bukkit.entity.Slime.class;
+        if (type == org.bukkit.entity.Fireball.class || type == org.bukkit.entity.SizedFireball.class) return org.bukkit.entity.LargeFireball.class;
+        if (type == org.bukkit.entity.ThrownPotion.class) return org.bukkit.entity.SplashPotion.class;
+        return type;
+    }
+
     public <T extends Entity> T spawn(Location l, Class<T> type, java.util.function.Consumer<? super T> init) {
-        Entity e;
-        String s = MobImpl.species(type);
+        return spawn(l, type, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CUSTOM, init);
+    }
+
+    public <T extends Entity> T spawn(Location l, Class<T> type,
+            org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason,
+            java.util.function.Consumer<? super T> init) {
+        java.util.function.Consumer<? super Entity> c = init == null ? null : e -> init.accept(type.cast(e));
+        Class<? extends Entity> concrete = concrete(type);
+        String s = MobImpl.species(concrete);
         if (s != null) {
-            e = MobImpl.spawn(this, l, s);
-        } else {
-            org.bukkit.entity.EntityType et = NonMobImpl.type(type);
-            if (et == null) {
-                throw new UnsupportedOperationException("chunkwake: spawn " + type.getSimpleName());
-            }
-            e = NonMobImpl.spawn(this, l, et);
+            return type.cast(MobImpl.spawn(this, l, s, reason == null ? org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CUSTOM : reason, c));
         }
-        T result = type.cast(e);
-        if (init != null) {
-            init.accept(result);
+        org.bukkit.entity.EntityType et = NonMobImpl.type(concrete);
+        if (et == null) {
+            throw new UnsupportedOperationException("chunkwake: spawn " + type.getSimpleName());
         }
-        return result;
+        return type.cast(spawnEntity(l, et, reason, c));
     }
 
     /** Игроки этого мира, как {@code CraftWorld.getPlayers}. */
@@ -1174,6 +1198,35 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
                 + location.getY() + " " + location.getZ() + " " + data + " " + radius);
     }
 
+    public org.bukkit.entity.FallingBlock spawnFallingBlock(Location l, org.bukkit.block.data.BlockData data) {
+        if (l == null || data == null) {
+            throw new IllegalArgumentException(l == null ? "Location cannot be null" : "BlockData cannot be null");
+        }
+        String[] f = request("entity falling " + l.getX() + " " + l.getY() + " " + l.getZ() + " "
+                + data.getAsString()).trim().split(" ");
+        if (f.length < 2) {
+            throw new IllegalStateException("chunkwake: spawnFallingBlock " + data.getAsString());
+        }
+        return (org.bukkit.entity.FallingBlock) NonMobImpl.wrap(this, Integer.parseInt(f[0]),
+                "minecraft:falling_block", java.util.UUID.fromString(f[1]), org.bukkit.entity.EntityType.FALLING_BLOCK);
+    }
+
+    @SuppressWarnings("deprecation")
+    public org.bukkit.entity.FallingBlock spawnFallingBlock(Location l, org.bukkit.Material material, byte data) {
+        if (material == null || !material.isBlock()) {
+            throw new IllegalArgumentException("Material must be a block");
+        }
+        return spawnFallingBlock(l, org.bukkit.Bukkit.getUnsafe().fromLegacy(material, data));
+    }
+
+    @SuppressWarnings("deprecation")
+    public org.bukkit.entity.FallingBlock spawnFallingBlock(Location l, org.bukkit.material.MaterialData data) {
+        if (data == null) {
+            throw new IllegalArgumentException("MaterialData cannot be null");
+        }
+        return spawnFallingBlock(l, data.getItemType(), data.getData());
+    }
+
     public org.bukkit.entity.LightningStrike strikeLightning(Location loc) {
         return strikeLightning0(loc, false);
     }
@@ -1359,9 +1412,6 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         List<Entity> out = new ArrayList<>(getPlayers());
         out.addAll(MobImpl.all(this));
         out.addAll(NonMobImpl.all(this));
-        for (BlockEvents.GroundItem item : this.groundItems) {
-            out.add(Stub.of(org.bukkit.entity.Item.class, item));
-        }
         return out;
     }
 
@@ -1369,6 +1419,81 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         List<LivingEntity> out = new ArrayList<>(getPlayers());
         out.addAll(MobImpl.all(this));
         return out;
+    }
+
+    // ----- рейды
+
+    public List<org.bukkit.Raid> getRaids() { return RaidImpl.all(this); }
+    public boolean hasRaids() { return dim.equals(OVERWORLD); }
+
+    public org.bukkit.Raid getRaid(int id) {
+        return getRaids().stream().filter(r -> r.getId() == id).findFirst().orElse(null);
+    }
+
+    /** {@code Raids#getNearbyRaid}: ближайший активный в радиусе. */
+    public org.bukkit.Raid locateNearestRaid(Location at, int radius) {
+        org.bukkit.Raid best = null;
+        double near = (double) radius * radius;
+        for (var raid : getRaids()) {
+            double d = raid.getLocation().distanceSquared(at);
+            if (d < near) {
+                best = raid;
+                near = d;
+            }
+        }
+        return best;
+    }
+
+    // ----- чанки и появление мобов
+
+    /** Чанк сгенерирован: загружен или уже лежит на диске. */
+    public boolean isChunkGenerated(int x, int z) {
+        return isChunkLoaded(x, z) || "1".equals(request("wq generated " + x + " " + z).trim());
+    }
+
+    public Collection<Player> getPlayersSeeingChunk(int x, int z) {
+        return getPlayers().stream().filter(p -> {
+            Location l = p.getLocation();
+            int far = p.getViewDistance() + 1;
+            return Math.abs((l.getBlockX() >> 4) - x) <= far && Math.abs((l.getBlockZ() >> 4) - z) <= far;
+        }).toList();
+    }
+
+    public Collection<Player> getPlayersSeeingChunk(org.bukkit.Chunk chunk) {
+        return getPlayersSeeingChunk(chunk.getX(), chunk.getZ());
+    }
+
+    public boolean getAllowMonsters() {
+        return Boolean.TRUE.equals(getGameRuleValue(org.bukkit.GameRules.SPAWN_MONSTERS))
+                && getDifficulty() != org.bukkit.Difficulty.PEACEFUL;
+    }
+
+    public boolean getAllowAnimals() { return true; }
+    public boolean canGenerateStructures() { return server.getGenerateStructures(); }
+
+    /** Лимиты категорий: свои мира, затем {@code bukkit.yml}. */
+    public int getSpawnLimit(org.bukkit.entity.SpawnCategory category) {
+        return SpawnRules.limit(getKey().toString(), category);
+    }
+    public long getTicksPerSpawns(org.bukkit.entity.SpawnCategory category) {
+        return SpawnRules.period(getKey().toString(), category);
+    }
+    public void setSpawnLimit(org.bukkit.entity.SpawnCategory category, int limit) {
+        SpawnRules.set(getKey().toString(), category, "limit", limit);
+    }
+    public void setTicksPerSpawns(org.bukkit.entity.SpawnCategory category, int ticks) {
+        SpawnRules.set(getKey().toString(), category, "period", ticks);
+    }
+
+    // ----- урон пустоты (`WorldInfo`, ванильные значения)
+
+    public boolean isVoidDamageEnabled() { return true; }
+    public float getVoidDamageAmount() { return 4.0F; }
+    public double getVoidDamageMinBuildHeightOffset() { return -64.0; }
+
+    @SafeVarargs
+    public final Collection<Entity> getEntitiesByClass(Class<? extends Entity>... types) {
+        return getEntitiesByClasses(types);
     }
 
     public <T extends Entity> Collection<T> getEntitiesByClass(Class<T> type) {
@@ -1382,13 +1507,417 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
     }
 
     public Collection<Entity> getNearbyEntities(Location l, double x, double y, double z) {
+        return getNearbyEntities(new org.bukkit.util.BoundingBox(l.getX() - x, l.getY() - y, l.getZ() - z,
+                l.getX() + x, l.getY() + y, l.getZ() + z), null);
+    }
+
+    public Collection<Entity> getNearbyEntities(Location l, double x, double y, double z,
+            java.util.function.Predicate<? super Entity> filter) {
+        return getNearbyEntities(new org.bukkit.util.BoundingBox(l.getX() - x, l.getY() - y, l.getZ() - z,
+                l.getX() + x, l.getY() + y, l.getZ() + z), filter);
+    }
+
+    /** Как в ваниле: сущность входит, если её прямоугольник пересекает ящик. */
+    public Collection<Entity> getNearbyEntities(org.bukkit.util.BoundingBox box,
+            java.util.function.Predicate<? super Entity> filter) {
+        EntityBoxes.Snapshot boxes = new EntityBoxes.Snapshot(api);
         List<Entity> out = new ArrayList<>();
         for (var e : getEntities()) {
-            var at = e.getLocation();
-            if (Math.abs(at.getX() - l.getX()) <= x && Math.abs(at.getY() - l.getY()) <= y
-                    && Math.abs(at.getZ() - l.getZ()) <= z) {
+            if (boxes.of(e).overlaps(box) && (filter == null || filter.test(e))) {
                 out.add(e);
             }
+        }
+        return out;
+    }
+
+    // --- Лучи ---
+
+    private Location at(io.papermc.paper.math.Position p) {
+        if (p instanceof Location l) {
+            return l;
+        }
+        return new Location(api, p.x(), p.y(), p.z());
+    }
+
+    public org.bukkit.util.RayTraceResult rayTraceBlocks(io.papermc.paper.math.Position start,
+            org.bukkit.util.Vector direction, double max, org.bukkit.FluidCollisionMode fluid,
+            boolean ignorePassable, java.util.function.Predicate<? super org.bukkit.block.Block> canCollide) {
+        return RayTracing.blocks(api, at(start), direction, max, fluid, ignorePassable, canCollide);
+    }
+
+    public org.bukkit.util.RayTraceResult rayTraceEntities(io.papermc.paper.math.Position start,
+            org.bukkit.util.Vector direction, double max, double raySize,
+            java.util.function.Predicate<? super Entity> filter) {
+        return RayTracing.entities(api, at(start), direction, max, raySize, filter);
+    }
+
+    public org.bukkit.util.RayTraceResult rayTrace(io.papermc.paper.math.Position start,
+            org.bukkit.util.Vector direction, double max, org.bukkit.FluidCollisionMode fluid,
+            boolean ignorePassable, double raySize, java.util.function.Predicate<? super Entity> entities,
+            java.util.function.Predicate<? super org.bukkit.block.Block> blocks) {
+        return RayTracing.both(api, at(start), direction, max, fluid, ignorePassable, raySize, entities, blocks);
+    }
+
+    public boolean lineOfSightExists(Location from, Location to) {
+        return RayTracing.clearPath(from, to);
+    }
+
+    /** Коллизии блоков и лодок с шалкерами (`CollisionGetter.noCollision`). */
+    public boolean hasCollisionsIn(org.bukkit.util.BoundingBox box) {
+        // Заборы выше клетки: захватываем и слой под ящиком.
+        for (int x = (int) Math.floor(box.getMinX()); x <= (int) Math.floor(box.getMaxX()); x++) {
+            for (int y = (int) Math.floor(box.getMinY()) - 1; y <= (int) Math.floor(box.getMaxY()); y++) {
+                for (int z = (int) Math.floor(box.getMinZ()); z <= (int) Math.floor(box.getMaxZ()); z++) {
+                    for (var shape : getBlockAt(x, y, z).getCollisionShape().getBoundingBoxes()) {
+                        if (shape.shift(x, y, z).overlaps(box)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return !getNearbyEntities(box, e -> e instanceof org.bukkit.entity.Boat
+                || e instanceof org.bukkit.entity.Shulker).isEmpty();
+    }
+
+    // --- Блоки и биомы по координатам (`RegionAccessor`) ---
+
+    public org.bukkit.block.data.BlockData getBlockData(int x, int y, int z) {
+        return getBlockAt(x, y, z).getBlockData();
+    }
+
+    public void setBlockData(int x, int y, int z, org.bukkit.block.data.BlockData data) {
+        getBlockAt(x, y, z).setBlockData(data);
+    }
+
+    public org.bukkit.block.BlockState getBlockState(int x, int y, int z) {
+        return getBlockAt(x, y, z).getState();
+    }
+
+    public org.bukkit.block.Biome getBiome(int x, int y, int z) {
+        return getBlockAt(x, y, z).getBiome();
+    }
+
+    public org.bukkit.block.Biome getComputedBiome(int x, int y, int z) {
+        return getBiome(x, y, z);
+    }
+
+    public void setBiome(int x, int y, int z, org.bukkit.block.Biome biome) {
+        if (biome == null) {
+            throw new IllegalArgumentException("biome cannot be null");
+        }
+        ensureChunk(x, z);
+        request("blk setbiome " + x + " " + y + " " + z + " " + biome.getKey());
+    }
+
+    @Deprecated
+    public void setBiome(int x, int z, org.bukkit.block.Biome biome) {
+        for (int y = getMinHeight(); y < getMaxHeight(); y += 4) {
+            setBiome(x, y, z, biome);
+        }
+    }
+
+    public double getTemperature(int x, int y, int z) {
+        return getBlockAt(x, y, z).getTemperature();
+    }
+
+    public double getHumidity(int x, int y, int z) {
+        return getBlockAt(x, y, z).getHumidity();
+    }
+
+    public int getHighestBlockYAt(int x, int z, org.bukkit.HeightMap type) {
+        ensureChunk(x, z);
+        String y = request("wq top " + x + " " + z + " " + type.name()).trim();
+        return y.isEmpty() ? getMinHeight() - 1 : Integer.parseInt(y);
+    }
+
+    public int getHighestBlockYAt(int x, int z) {
+        return getHighestBlockYAt(x, z, org.bukkit.HeightMap.MOTION_BLOCKING);
+    }
+
+    public int getHighestBlockYAt(Location l) {
+        return getHighestBlockYAt(l.getBlockX(), l.getBlockZ());
+    }
+
+    public int getHighestBlockYAt(Location l, org.bukkit.HeightMap type) {
+        return getHighestBlockYAt(l.getBlockX(), l.getBlockZ(), type);
+    }
+
+    public io.papermc.paper.world.MoonPhase getMoonPhase() {
+        return io.papermc.paper.world.MoonPhase.getPhase(getFullTime() / 24_000L);
+    }
+
+    public boolean isFixedTime() { return getEnvironment() != World.Environment.NORMAL; }
+
+    // --- Погода ---
+
+    /** дождь, гроза, ясно, тики дождя, тики грозы. */
+    private long[] weather() {
+        String[] f = request("wq weather").split(" ");
+        long[] out = new long[5];
+        for (int i = 0; i < f.length && i < 5; i++) {
+            out[i] = f[i].isEmpty() ? 0 : Long.parseLong(f[i]);
+        }
+        return out;
+    }
+
+    private void weather(long[] w) {
+        request("wq setweather " + w[0] + " " + w[1] + " " + w[2] + " " + w[3] + " " + w[4]);
+    }
+
+    public boolean hasStorm() { return weather()[0] != 0; }
+    public boolean isThundering() { return weather()[1] != 0; }
+    public int getClearWeatherDuration() { return (int) weather()[2]; }
+    public int getWeatherDuration() { return (int) weather()[3]; }
+    public int getThunderDuration() { return (int) weather()[4]; }
+
+    /** Как `CraftWorld.setStorm`: флаг и сброс таймеров дождя и ясной погоды. */
+    public void setStorm(boolean storm) {
+        long[] w = weather();
+        w[0] = storm ? 1 : 0;
+        w[2] = 0;
+        w[3] = 0;
+        weather(w);
+    }
+
+    public void setThundering(boolean thundering) {
+        long[] w = weather();
+        w[1] = thundering ? 1 : 0;
+        w[2] = 0;
+        w[4] = 0;
+        weather(w);
+    }
+
+    public void setClearWeatherDuration(int ticks) {
+        long[] w = weather();
+        w[2] = ticks;
+        weather(w);
+    }
+
+    public void setWeatherDuration(int ticks) {
+        long[] w = weather();
+        w[3] = ticks;
+        weather(w);
+    }
+
+    public void setThunderDuration(int ticks) {
+        long[] w = weather();
+        w[4] = ticks;
+        weather(w);
+    }
+
+    // --- Поиск (`/locate`) ---
+
+    private Location locate(String kind, String key, Location origin) {
+        String[] f = request("wq " + kind + " " + key + " " + origin.getBlockX() + " " + origin.getBlockY()
+                + " " + origin.getBlockZ()).split(" ");
+        return f.length == 3
+                ? new Location(api, Integer.parseInt(f[0]), Integer.parseInt(f[1]), Integer.parseInt(f[2]))
+                : null;
+    }
+
+    private static boolean inRadius(Location a, Location b, double blocks) {
+        return Math.abs(a.getX() - b.getX()) <= blocks && Math.abs(a.getZ() - b.getZ()) <= blocks;
+    }
+
+    public org.bukkit.util.BiomeSearchResult locateNearestBiome(Location origin, int radius,
+            int horizontalInterval, int verticalInterval, org.bukkit.block.Biome... biomes) {
+        Location best = null;
+        org.bukkit.block.Biome found = null;
+        for (org.bukkit.block.Biome biome : biomes) {
+            Location at = locate("biome", biome.getKey().toString(), origin);
+            if (at != null && inRadius(at, origin, radius)
+                    && (best == null || at.distanceSquared(origin) < best.distanceSquared(origin))) {
+                best = at;
+                found = biome;
+            }
+        }
+        if (best == null) {
+            return null;
+        }
+        Location location = best;
+        org.bukkit.block.Biome biome = found;
+        return Stub.of(org.bukkit.util.BiomeSearchResult.class, new Object() {
+            public org.bukkit.block.Biome getBiome() { return biome; }
+            public Location getLocation() { return location.clone(); }
+        });
+    }
+
+    /** {@code radius} — в чанках, как у ванильного поиска структур. */
+    public org.bukkit.util.StructureSearchResult locateNearestStructure(Location origin,
+            org.bukkit.generator.structure.Structure structure, int radius, boolean findUnexplored) {
+        Location at = locate("structure", structure.getKey().toString(), origin);
+        if (at == null || !inRadius(at, origin, radius * 16.0)) {
+            return null;
+        }
+        return Stub.of(org.bukkit.util.StructureSearchResult.class, new Object() {
+            public org.bukkit.generator.structure.Structure getStructure() { return structure; }
+            public Location getLocation() { return at.clone(); }
+        });
+    }
+
+    // --- Чанки ---
+
+    public org.bukkit.Chunk getChunkAt(org.bukkit.block.Block block) {
+        return getChunkAt(block.getX() >> 4, block.getZ() >> 4);
+    }
+
+    public org.bukkit.Chunk getChunkAt(int x, int z, boolean generate) {
+        return generate ? getChunkAt(x, z) : ChunkImpl.api(this, x, z);
+    }
+
+    public boolean isChunkLoaded(org.bukkit.Chunk chunk) { return isChunkLoaded(chunk.getX(), chunk.getZ()); }
+    public boolean isChunkInUse(int x, int z) { return isChunkLoaded(x, z); }
+    public void loadChunk(org.bukkit.Chunk chunk) { getChunkAt(chunk.getX(), chunk.getZ()); }
+    public boolean unloadChunkRequest(int x, int z) { return unloadChunk(x, z); }
+
+    public boolean loadChunk(int x, int z, boolean generate) {
+        return "1".equals(request("loadchunk " + x + " " + z + (generate ? " 1" : " 0")).trim());
+    }
+
+    public void getChunkAtAsync(int x, int z, boolean generate, boolean urgent,
+            java.util.function.Consumer<? super org.bukkit.Chunk> consumer) {
+        consumer.accept(getChunkAt(x, z, generate));
+    }
+
+    public void getChunksAtAsync(int minX, int minZ, int maxX, int maxZ, boolean urgent, Runnable done) {
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                getChunkAt(x, z);
+            }
+        }
+        done.run();
+    }
+
+    public int getChunkCount() { return getLoadedChunks().length; }
+    public int getEntityCount() { return getEntities().size(); }
+
+    public Collection<org.bukkit.Chunk> getIntersectingChunks(org.bukkit.util.BoundingBox box) {
+        List<org.bukkit.Chunk> out = new ArrayList<>();
+        for (int x = (int) Math.floor(box.getMinX()) >> 4; x <= (int) Math.floor(box.getMaxX()) >> 4; x++) {
+            for (int z = (int) Math.floor(box.getMinZ()) >> 4; z <= (int) Math.floor(box.getMaxZ()) >> 4; z++) {
+                out.add(ChunkImpl.api(this, x, z));
+            }
+        }
+        return out;
+    }
+
+    public boolean isChunkForceLoaded(int x, int z) { return ChunkImpl.api(this, x, z).isForceLoaded(); }
+
+    public void setChunkForceLoaded(int x, int z, boolean forced) {
+        ChunkImpl.api(this, x, z).setForceLoaded(forced);
+    }
+
+    public Collection<org.bukkit.Chunk> getForceLoadedChunks() {
+        List<org.bukkit.Chunk> out = new ArrayList<>();
+        for (String line : request("wq forced").split("\n")) {
+            String[] f = line.split(" ");
+            if (f.length == 2) {
+                var chunk = ChunkImpl.api(this, Integer.parseInt(f[0]), Integer.parseInt(f[1]));
+                if (chunk.isForceLoaded()) {
+                    out.add(chunk);
+                }
+            }
+        }
+        return out;
+    }
+
+    public boolean addPluginChunkTicket(int x, int z, org.bukkit.plugin.Plugin plugin) {
+        return ChunkImpl.api(this, x, z).addPluginChunkTicket(plugin);
+    }
+
+    public boolean removePluginChunkTicket(int x, int z, org.bukkit.plugin.Plugin plugin) {
+        return ChunkImpl.api(this, x, z).removePluginChunkTicket(plugin);
+    }
+
+    public Collection<org.bukkit.plugin.Plugin> getPluginChunkTickets(int x, int z) {
+        return ChunkImpl.api(this, x, z).getPluginChunkTickets();
+    }
+
+    public void removePluginChunkTickets(org.bukkit.plugin.Plugin plugin) {
+        for (var entry : getPluginChunkTickets().entrySet()) {
+            if (entry.getKey() == plugin) {
+                for (org.bukkit.Chunk chunk : entry.getValue()) {
+                    chunk.removePluginChunkTicket(plugin);
+                }
+            }
+        }
+    }
+
+    public java.util.Map<org.bukkit.plugin.Plugin, Collection<org.bukkit.Chunk>> getPluginChunkTickets() {
+        java.util.Map<org.bukkit.plugin.Plugin, Collection<org.bukkit.Chunk>> out = new java.util.HashMap<>();
+        ChunkImpl.forTickets(this, (chunk, plugins) -> {
+            for (var plugin : plugins) {
+                out.computeIfAbsent(plugin, k -> new ArrayList<>()).add(chunk);
+            }
+        });
+        return out;
+    }
+
+    // --- Прочее ---
+
+    /** Свои обзор и симуляция мира; -1 — из настроек сервера. */
+    private volatile int ownView = -1;
+    private volatile int ownSend = -1;
+    private volatile int ownSimulation = -1;
+
+    private static int distance(int value, String what) {
+        if (value < 2 || value > 32) {
+            throw new IllegalArgumentException(what + " " + value + " is out of range of [2, 32]");
+        }
+        return value;
+    }
+
+    /** Мир хранит дальности в ядре; игроки со своей дальностью её и сохраняют. */
+    private void applyDistances() {
+        int view = ownView > 0 && ownSend > 0 ? Math.min(ownView, ownSend) : Math.max(ownView, ownSend);
+        request("wq distance " + Math.max(0, view) + " " + Math.max(0, ownSimulation));
+        for (Player p : getPlayers()) {
+            if (p.getViewDistance() == getViewDistance()) {
+                Bridge.playerControl(p.getUniqueId(), "viewdistance");
+            }
+        }
+    }
+
+    public int getViewDistance() { return ownView > 0 ? ownView : server.getViewDistance(); }
+    public void setViewDistance(int distance) {
+        ownView = distance(distance, "View distance");
+        applyDistances();
+    }
+    public int getSendViewDistance() { return ownSend > 0 ? ownSend : getViewDistance(); }
+    public void setSendViewDistance(int distance) {
+        ownSend = distance == -1 ? -1 : distance(distance, "Send view distance");
+        applyDistances();
+    }
+    public int getSimulationDistance() {
+        return ownSimulation > 0 ? ownSimulation : server.getSimulationDistance();
+    }
+    public void setSimulationDistance(int distance) {
+        ownSimulation = distance(distance, "Simulation distance");
+        applyDistances();
+    }
+    public boolean isHardcore() { return server.isHardcore(); }
+
+    public boolean createExplosion(Location l, float power, boolean setFire, boolean breakBlocks,
+            Entity source) {
+        return explode(l, power, setFire, breakBlocks, source);
+    }
+
+    public boolean createExplosion(double x, double y, double z, float power, boolean setFire,
+            boolean breakBlocks, Entity source) {
+        return explode(new Location(api, x, y, z), power, setFire, breakBlocks, source);
+    }
+
+    public void sendPluginMessage(org.bukkit.plugin.Plugin source, String channel, byte[] message) {
+        for (var player : getPlayers()) {
+            player.sendPluginMessage(source, channel, message);
+        }
+    }
+
+    public java.util.Set<String> getListeningPluginChannels() {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (var player : getPlayers()) {
+            out.addAll(player.getListeningPluginChannels());
         }
         return out;
     }
@@ -1396,6 +1925,24 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
     /** Предмет на земле без разброса. */
     public org.bukkit.entity.Item dropItem(Location l, org.bukkit.inventory.ItemStack s) {
         return drop(l, s, false);
+    }
+
+    public org.bukkit.entity.Item dropItem(Location l, org.bukkit.inventory.ItemStack s,
+            java.util.function.Consumer<? super org.bukkit.entity.Item> init) {
+        org.bukkit.entity.Item item = drop(l, s, false);
+        if (init != null) {
+            init.accept(item);
+        }
+        return item;
+    }
+
+    public org.bukkit.entity.Item dropItemNaturally(Location l, org.bukkit.inventory.ItemStack s,
+            java.util.function.Consumer<? super org.bukkit.entity.Item> init) {
+        org.bukkit.entity.Item item = drop(l, s, true);
+        if (init != null) {
+            init.accept(item);
+        }
+        return item;
     }
 
     /** Предмет с разбросом, как из сломанного блока. */
@@ -1408,14 +1955,13 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
         if (line == null) {
             throw new IllegalArgumentException("Cannot drop air");
         }
-        request("dropitem " + l.getX() + " " + l.getY() + " " + l.getZ() + " " + (natural ? 1 : 0) + " " + line);
-        BlockEvents.GroundItem item = new BlockEvents.GroundItem(l.clone(), s.clone());
-        this.groundItems.add(item);
-        // Не даём Java-зеркалу расти бесконечно на долгоживущем мире.
-        while (this.groundItems.size() > 4096) {
-            this.groundItems.remove(0);
+        String reply = request("dropitem " + l.getX() + " " + l.getY() + " " + l.getZ() + " " + (natural ? 1 : 0)
+                + " " + line).trim();
+        int space = reply.indexOf(' ');
+        if (space < 0) {
+            throw new IllegalStateException("chunkwake: dropItem failed: " + s);
         }
-        return Stub.of(org.bukkit.entity.Item.class, item);
+        return (org.bukkit.entity.Item) NonMobImpl.item(this, Integer.parseInt(reply.substring(0, space)));
     }
 
     @Override

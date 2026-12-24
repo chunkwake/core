@@ -23,7 +23,8 @@ import org.bukkit.profile.PlayerTextures;
  * session server и API имён Mojang, когда включён online-mode; в offline-mode
  * {@code completeFromCache} выводит UUID игрока из имени.
  */
-final class ProfileImpl implements PlayerProfile {
+@org.bukkit.configuration.serialization.SerializableAs("PlayerProfile")
+public final class ProfileImpl implements PlayerProfile {
     /** Предел свойств профиля (`ExtraCodecs.MAX_PROPERTIES`). */
     private static final int MAX_PROPERTIES = 16;
 
@@ -296,6 +297,21 @@ final class ProfileImpl implements PlayerProfile {
         ProfileImpl copy = new ProfileImpl(id, name);
         copy.properties.putAll(properties);
         return copy;
+    }
+
+    /** Точка входа {@code ConfigurationSerialization} (владелец головы в YAML). */
+    public static ProfileImpl deserialize(Map<String, Object> map) {
+        Object id = map.get("uniqueId");
+        ProfileImpl out = new ProfileImpl(id == null ? null : UUID.fromString(id.toString()),
+                (String) map.get("name"));
+        if (map.get("properties") instanceof List<?> list) {
+            for (Object entry : list) {
+                Map<?, ?> p = (Map<?, ?>) entry;
+                out.setProperty(new ProfileProperty((String) p.get("name"), (String) p.get("value"),
+                        (String) p.get("signature")));
+            }
+        }
+        return out;
     }
 
     @Override

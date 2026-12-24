@@ -38,8 +38,7 @@ impl Probe {
         let Ok(entity) = r.var_int() else {
             return;
         };
-        loop {
-            let Ok(index) = r.u8() else { break };
+        while let Ok(index) = r.u8() {
             if index == 0xff {
                 break;
             }

@@ -31,7 +31,21 @@ import org.joml.Vector3f;
  * <p>UUID выводится сервером из ID сущности детерминированно. У лодок и
  * вагонеток он не совпадает с UUID, который ушёл клиентам при спавне.
  */
-final class NonMobImpl {
+final class NonMobImpl implements Stub.Chained {
+    private volatile Object[] chain;
+
+    /** Интерфейс Bukkit этой сущности: по нему собирается цепочка делегатов. */
+    private final Class<? extends Entity> face;
+
+    @Override
+    public Object[] chain() {
+        Object[] out = chain;
+        if (out == null) {
+            chain = out = Facet.chain(face, new Facet.Ctx(world(), id, () -> api), this);
+        }
+        return out;
+    }
+
     /** Виды, у которых есть серверный хелпер `summon_*` в Rust. */
     private static final EntityType[] DIRECT = {
         EntityType.ARROW,
@@ -42,6 +56,12 @@ final class NonMobImpl {
         EntityType.SPLASH_POTION,
         EntityType.LINGERING_POTION,
         EntityType.EXPERIENCE_BOTTLE,
+        EntityType.SMALL_FIREBALL,
+        EntityType.FIREBALL,
+        EntityType.WIND_CHARGE,
+        EntityType.SHULKER_BULLET,
+        EntityType.LLAMA_SPIT,
+        EntityType.FIREWORK_ROCKET,
         EntityType.ARMOR_STAND,
         EntityType.ITEM,
         EntityType.FALLING_BLOCK,
@@ -80,59 +100,11 @@ final class NonMobImpl {
     final Entity api;
     /** Последний снимок {@code entity get}: вид uuid x y z yaw pitch. */
     private volatile String[] last;
+    /** Стрелок и место снаряда, которого уже нет в мире. */
+    private Entity shooterHint;
     /** Сущность была в последнем ответе Rust (снимок может остаться и после удаления). */
     private volatile boolean present = true;
     private volatile boolean removed;
-
-    private static final java.util.concurrent.ConcurrentHashMap<UUID, PdcImpl> PDCS =
-            new java.util.concurrent.ConcurrentHashMap<>();
-    private static final java.util.Set<String> PDC_LOADED =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    private static void loadPdc(WorldImpl world) {
-        String uid = world.getUID().toString();
-        if (!PDC_LOADED.add(uid)) {
-            return;
-        }
-        java.nio.file.Path file = world.getWorldPath().resolve("chunkwake_entity_pdc.json");
-        if (!java.nio.file.Files.isRegularFile(file)) {
-            return;
-        }
-        try {
-            var parsed = com.google.gson.JsonParser.parseString(
-                    java.nio.file.Files.readString(file, java.nio.charset.StandardCharsets.UTF_8));
-            if (!parsed.isJsonObject()) {
-                return;
-            }
-            for (var entry : parsed.getAsJsonObject().entrySet()) {
-                UUID id;
-                try {
-                    id = UUID.fromString(entry.getKey());
-                } catch (IllegalArgumentException invalid) {
-                    continue;
-                }
-                var tags = PdcImpl.Nbt.decode(entry.getValue().getAsJsonObject());
-                PDCS.put(id, new PdcImpl(tags, ignored -> savePdc(world)));
-            }
-        } catch (Exception ignored) {
-            // битый файл — начинаем с пустых PDC
-        }
-    }
-
-    private static void savePdc(WorldImpl world) {
-        com.google.gson.JsonObject root = new com.google.gson.JsonObject();
-        for (var entry : PDCS.entrySet()) {
-            root.add(entry.getKey().toString(), PdcImpl.Nbt.encode(entry.getValue().tags));
-        }
-        java.nio.file.Path file = world.getWorldPath().resolve("chunkwake_entity_pdc.json");
-        try {
-            java.nio.file.Files.createDirectories(file.getParent());
-            java.nio.file.Files.writeString(file, root.toString(),
-                    java.nio.charset.StandardCharsets.UTF_8);
-        } catch (Exception ignored) {
-            // ошибка записи не ломает вызов плагина
-        }
-    }
 
     private NonMobImpl(WorldImpl world, int id, String kind, UUID uuid, EntityType type) {
         this(world, id, kind, uuid, type, apiClass(type, kind));
@@ -156,8 +128,10 @@ final class NonMobImpl {
         if (cls == null) {
             throw new UnsupportedOperationException("chunkwake: spawn " + type);
         }
+        // До обёртки: она спрашивает цепочку, пока собирает класс.
+        this.face = cls;
         this.api = (Entity) Stub.ofAll(
-                new Class<?>[] {cls, org.bukkit.craftbukkit.entity.CraftEntity.class}, this);
+                new Class<?>[] {cls, NmsEntities.craft(cls)}, this);
     }
 
     /** {@link EntityType} поддерживается, если Rust умеет его создать. */
@@ -241,6 +215,24 @@ final class NonMobImpl {
         return new NonMobImpl(world, id, kind, uuid, type).api;
     }
 
+    /** Лежащий предмет по ID. */
+    static Entity item(WorldImpl world, int id) {
+        // Та же схема, что `entity_uuid` в Rust: id в средних битах.
+        return wrap(world, id, "minecraft:item", uuidOf(id), EntityType.ITEM);
+    }
+
+    /** UUID немобовой сущности: выводится из ID, как {@code entity_uuid} в Rust. */
+    static UUID uuidOf(int id) {
+        return new UUID(0, (id & 0xFFFFFFFFL) << 32);
+    }
+
+    /** Снаряд из события: {@code shooter} отвечает, когда самого снаряда уже нет. */
+    static Entity wrap(WorldImpl world, int id, String kind, UUID uuid, EntityType type, Entity shooter) {
+        NonMobImpl impl = new NonMobImpl(world, id, kind, uuid, type);
+        impl.shooterHint = shooter;
+        return impl.api;
+    }
+
     /** То же с явным Java-интерфейсом (у `TippedArrow` нет своего `EntityType`). */
     static Entity wrap(WorldImpl world, int id, String kind, UUID uuid, EntityType type,
             Class<? extends Entity> cls) {
@@ -278,7 +270,7 @@ final class NonMobImpl {
                 } catch (IllegalArgumentException ignored) {
                     continue;
                 }
-                if (type == null || !supported(type)) {
+                if (type == null || type.getEntityClass() == null) {
                     // Чужой вид не должен ломать перечисление мира.
                     continue;
                 }
@@ -319,7 +311,7 @@ final class NonMobImpl {
 
     /** Свежий снимок; {@code null} — сущности уже нет. */
     private String[] refresh() {
-        String r = world.request("entity get " + id).trim();
+        String r = world().request("entity get " + id).trim();
         if (r.isEmpty()) {
             present = false;
             return null;
@@ -361,11 +353,11 @@ final class NonMobImpl {
     // --- Display / Interaction ------------------------------------------------
 
     private String display(String field) {
-        return world.request("entity display " + id + " " + field).trim();
+        return world().request("entity display " + id + " " + field).trim();
     }
 
     private void display(String field, String value) {
-        world.request("entity display " + id + " " + field + " " + value);
+        world().request("entity display " + id + " " + field + " " + value);
     }
 
     private int displayInt(String field, int fallback) {
@@ -684,16 +676,20 @@ final class NonMobImpl {
 
     public Interaction.PreviousInteraction getLastInteraction() { return null; }
 
-    public World getWorld() { return world.api; }
+    /** Мир сейчас: обёртка переживает переход в другой. */
+    WorldImpl world() { return EntityFacet.worldOf(id, world); }
+
+    public World getWorld() { return world().api; }
 
     public org.bukkit.Server getServer() { return Bridge.server.api; }
 
     public Location getLocation() {
-        return location(getWorld(), state());
+        String[] s = state();
+        return s == null && shooterHint != null ? shooterHint.getLocation() : location(getWorld(), s);
     }
 
     public org.bukkit.util.Vector getVelocity() {
-        String reply = world.request("entity velocity " + id).trim();
+        String reply = world().request("entity velocity " + id).trim();
         String[] f = reply.split(" ");
         if (f.length < 3) {
             return new org.bukkit.util.Vector();
@@ -710,18 +706,18 @@ final class NonMobImpl {
         if (v == null) {
             throw new IllegalArgumentException("Velocity cannot be null");
         }
-        world.request("entity setvelocity " + id + " "
+        world().request("entity setvelocity " + id + " "
                 + v.getX() + " " + v.getY() + " " + v.getZ());
     }
 
     private String[] shooter() {
-        return world.request("entity shooter " + id).trim().split(" ");
+        return world().request("entity shooter " + id).trim().split(" ");
     }
 
     public org.bukkit.projectiles.ProjectileSource getShooter() {
         String[] f = shooter();
         if (f.length < 1 || f[0].isEmpty()) {
-            return null;
+            return shooterHint instanceof org.bukkit.projectiles.ProjectileSource source ? source : null;
         }
         try {
             if (f[0].equals("e") && f.length >= 2) {
@@ -742,7 +738,7 @@ final class NonMobImpl {
     private org.bukkit.projectiles.BlockProjectileSource blockSource(int x, int y, int z) {
         Object impl = new Object() {
             public org.bukkit.block.Block getBlock() {
-                return world.getBlockAt(x, y, z);
+                return world().getBlockAt(x, y, z);
             }
 
             @Override
@@ -757,7 +753,7 @@ final class NonMobImpl {
     public java.util.UUID getOwnerUniqueId() {
         String[] f = shooter();
         if (f.length < 2 || !f[0].equals("e")) {
-            return null;
+            return f[0].isEmpty() && shooterHint != null ? shooterHint.getUniqueId() : null;
         }
         try {
             return UUID.fromString(f[1]);
@@ -768,17 +764,17 @@ final class NonMobImpl {
 
     public void setShooter(org.bukkit.projectiles.ProjectileSource source) {
         if (source == null) {
-            world.request("entity setshooter " + id + " -");
+            world().request("entity setshooter " + id + " -");
             return;
         }
         if (source instanceof org.bukkit.projectiles.BlockProjectileSource block) {
             org.bukkit.block.Block at = block.getBlock();
-            world.request("entity setshooterblock " + id + " "
+            world().request("entity setshooterblock " + id + " "
                     + at.getX() + " " + at.getY() + " " + at.getZ());
             return;
         }
         if (source instanceof org.bukkit.entity.Entity entity) {
-            world.request("entity setshooter " + id + " " + entity.getUniqueId());
+            world().request("entity setshooter " + id + " " + entity.getUniqueId());
             return;
         }
         throw new IllegalArgumentException("chunkwake: unsupported shooter " + source);
@@ -791,29 +787,23 @@ final class NonMobImpl {
     }
 
     public void setHasLeftShooter(boolean left) {
-        world.request("entity setleftshooter " + id + " " + (left ? "1" : "0"));
+        world().request("entity setleftshooter " + id + " " + (left ? "1" : "0"));
     }
 
     public boolean doesBounce() { return false; }
     public void setBounce(boolean bounce) {}
     public boolean hasBeenShot() {
-        return "1".equals(world.request("entity shot " + id).trim());
+        return "1".equals(world().request("entity shot " + id).trim());
     }
     public void setHasBeenShot(boolean shot) {
-        world.request("entity setshot " + id + " " + (shot ? "1" : "0"));
+        world().request("entity setshot " + id + " " + (shot ? "1" : "0"));
     }
     public boolean canHitEntity(Entity entity) { return true; }
     public void hitEntity(Entity entity) {}
     public void hitEntity(Entity entity, org.bukkit.util.Vector velocity) {}
 
-    public org.bukkit.persistence.PersistentDataContainer getPersistentDataContainer() {
-        loadPdc(this.world);
-        return PDCS.computeIfAbsent(this.uuid,
-                ignored -> new PdcImpl(new java.util.LinkedHashMap<>(), tags -> savePdc(this.world))).api;
-    }
-
     private String[] xpFields() {
-        return world.request("entity xp " + id).trim().split(" ");
+        return world().request("entity xp " + id).trim().split(" ");
     }
 
     public int getExperience() {
@@ -826,7 +816,7 @@ final class NonMobImpl {
     }
 
     public void setExperience(int experience) {
-        world.request("entity setxp " + id + " " + Math.max(0, experience) + " "
+        world().request("entity setxp " + id + " " + Math.max(0, experience) + " "
                 + Math.max(1, getCount()));
     }
 
@@ -840,7 +830,7 @@ final class NonMobImpl {
     }
 
     public void setCount(int count) {
-        world.request("entity setxp " + id + " " + getExperience() + " "
+        world().request("entity setxp " + id + " " + getExperience() + " "
                 + Math.max(1, count));
     }
 
@@ -899,10 +889,8 @@ final class NonMobImpl {
             return;
         }
         removed = true;
-        world.request("entity remove " + id);
+        world().request("entity remove " + id);
     }
-
-    public String getName() { return type.getName(); }
 
     /** NMS-представление сущности для CraftBukkit-прокси, как у мобов. */
     private net.minecraft.world.entity.Entity handle;
@@ -919,7 +907,9 @@ final class NonMobImpl {
                 nms = new net.minecraft.world.entity.EntityType<>(id.toString());
                 net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.register(id, nms);
             }
-            this.handle = new net.minecraft.world.entity.Entity(nms, null, getUniqueId());
+            this.handle = org.bukkit.entity.LivingEntity.class.isAssignableFrom(face)
+                    ? new net.minecraft.world.entity.LivingEntity(nms, getUniqueId())
+                    : new net.minecraft.world.entity.Entity(nms, null, getUniqueId());
         }
         return this.handle;
     }
@@ -934,7 +924,7 @@ final class NonMobImpl {
     }
 
     @Override
-    public int hashCode() { return id; }
+    public int hashCode() { return uuid.hashCode(); }
 
     @Override
     public String toString() {

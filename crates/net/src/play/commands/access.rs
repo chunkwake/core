@@ -12,7 +12,7 @@ use crate::play::PlayPlan;
 use chunkwake_world::BlockEntity;
 use chunkwake_world::nbt::{Compound, Tag};
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// `replace <filter>`: имя блока или `#тег` из каталога блоков.
 fn block_filter_matches(name: &str, filter: &str, tags: &chunkwake_data::world::TagMap) -> bool {
@@ -262,6 +262,7 @@ impl PlayPlan {
                 out.push(entity_ref(*entity_id, eye.pos, "minecraft:eye_of_ender"));
             }
         }
+        out.extend(self.fixture_targets());
         let tags = self.entity_tags.lock().unwrap();
         let (before, after) = out.split_at_mut(mob_end);
         for target in before[..mob_start].iter_mut().chain(after) {
@@ -277,13 +278,11 @@ impl PlayPlan {
     /// Полный снимок перебирает игроков, мобов и предметы: для `@s` и
     /// «цель по UUID» это лишняя работа на каждую команду.
     pub(crate) fn command_target(&self, uuid: Uuid) -> Option<Target> {
+        let uuid = self.core_uuid(uuid);
+        // `live` берётся раньше списка игроков, как в тике мобов.
+        let mode = self.live.lock().unwrap().get(&uuid).map(|l| l.game_mode);
         if let Some(player) = self.hub.players.lock().unwrap().get(&uuid) {
-            let game_mode = self
-                .live
-                .lock()
-                .unwrap()
-                .get(&uuid)
-                .map_or(Some(0), |live| Some(live.game_mode));
+            let game_mode = Some(mode.unwrap_or(0));
             let tags = self
                 .entity_tags
                 .lock()
@@ -341,47 +340,122 @@ impl PlayPlan {
         Some(target)
     }
 
+    /// Стойки, рамки, картины, дисплеи и падающие блоки.
+    fn fixture_targets(&self) -> Vec<Target> {
+        let sim = self.sim();
+        let mut out = Vec::new();
+        let mut add = |id: i32, pos: [f64; 3], yaw: f32, pitch: f32, name: &str| {
+            let mut target = entity_ref(id, pos, name);
+            (target.yaw, target.pitch) = (yaw, pitch);
+            out.push(target);
+        };
+        for (&id, st) in sim.armor_stands.lock().unwrap().iter() {
+            add(id, st.pos, st.yaw, 0.0, "minecraft:armor_stand");
+        }
+        for (&id, d) in sim.displays.lock().unwrap().iter() {
+            add(id, d.pos, d.yaw, d.pitch, d.kind);
+        }
+        for (&id, f) in sim.item_frames.lock().unwrap().iter() {
+            let name = if f.glow {
+                "minecraft:glow_item_frame"
+            } else {
+                "minecraft:item_frame"
+            };
+            add(id, f.pos.map(|v| f64::from(v) + 0.5), 0.0, 0.0, name);
+        }
+        for (&id, p) in sim.paintings.lock().unwrap().iter() {
+            add(
+                id,
+                p.pos.map(|v| f64::from(v) + 0.5),
+                0.0,
+                0.0,
+                "minecraft:painting",
+            );
+        }
+        for (&id, b) in sim.falling_blocks.lock().unwrap().iter() {
+            add(id, b.pos, 0.0, 0.0, "minecraft:falling_block");
+        }
+        out
+    }
+
+    /// Виновник из селектора (`/damage … by`).
+    pub(crate) fn blame_target(&self, target: &Target) -> crate::survival::Blame {
+        use crate::survival::{Blame, intern_name};
+        if target.game_mode.is_some() {
+            return Blame::by(target.uuid.as_u128());
+        }
+        match self.mob_uuid(target.entity_id) {
+            Some(uuid) => Blame::by(uuid),
+            None => Blame::NONE.via(target.entity_id, intern_name(&target.name)),
+        }
+    }
+
+    /// NBT из `/summon`, который не разобрал сам вид: метки и хвост `/data`.
+    pub(crate) fn keep_summoned_nbt(&self, target: &Target, nbt: &Compound) {
+        if let Some(Tag::List(tags)) = nbt.get("Tags") {
+            for tag in tags.iter().filter_map(Tag::as_str) {
+                self.add_tag(target, tag);
+            }
+        }
+        self.restore_extras(target.entity_id, nbt);
+    }
+
     /// Лодка, вагонетка, снаряд и поплавок: селектор знает их по id сущности.
     fn command_target_vehicle(&self, uuid: Uuid) -> Option<Target> {
-        let boats = self.sim().boats.lock().unwrap();
-        boats
-            .iter()
-            .find_map(|(&id, boat)| {
+        // UUID выведен из id: прямой поиск вместо перебора всего мира.
+        let id = uuid.as_u128().rotate_right(32) as u32 as i32;
+        if entity_uuid(id) == uuid
+            && let Some(e) = self.plugin_entity(id)
+        {
+            let kind = match e.kind.as_str() {
+                "minecraft:tipped_arrow" => "minecraft:arrow",
+                kind => kind,
+            };
+            let mut target = entity_ref(id, e.pos, kind);
+            (target.yaw, target.pitch) = (e.yaw, e.pitch);
+            return Some(target);
+        }
+        let boat = {
+            let boats = self.sim().boats.lock().unwrap();
+            boats.iter().find_map(|(&id, boat)| {
                 (entity_uuid(id) == uuid || boat.uuid == uuid).then(|| {
                     let mut target = entity_ref(id, boat.pos, &boat.kind);
                     target.yaw = boat.yaw;
                     target
                 })
             })
-            .or_else(|| {
-                let carts = self.sim().minecarts.lock().unwrap();
-                carts.iter().find_map(|(&id, entry)| {
+        };
+        boat.or_else(|| {
+            let carts = self.sim().minecarts.lock().unwrap();
+            carts
+                .iter()
+                .find_map(|(&id, entry)| {
                     (entity_uuid(id) == uuid || entry.saved_uuid() == uuid).then(|| {
                         let mut target = entity_ref(id, entry.cart.pos, entry.variant_name());
                         target.yaw = entry.cart.yaw;
                         target
                     })
                 })
-            })
-            .or_else(|| {
-                let arrows = self.sim().arrows.lock().unwrap();
-                arrows.iter().find_map(|(&id, arrow)| {
-                    (entity_uuid(id) == uuid).then(|| {
-                        let (yaw, pitch) = crate::arrows::rotation(arrow.vel);
-                        let mut target = entity_ref(id, arrow.pos, arrow.entity_name());
-                        target.yaw = yaw;
-                        target.pitch = pitch;
-                        target
+                .or_else(|| {
+                    let arrows = self.sim().arrows.lock().unwrap();
+                    arrows.iter().find_map(|(&id, arrow)| {
+                        (entity_uuid(id) == uuid).then(|| {
+                            let (yaw, pitch) = crate::arrows::rotation(arrow.vel);
+                            let mut target = entity_ref(id, arrow.pos, arrow.entity_name());
+                            target.yaw = yaw;
+                            target.pitch = pitch;
+                            target
+                        })
                     })
                 })
-            })
-            .or_else(|| {
-                let fish = self.sim().fish.lock().unwrap();
-                fish.iter().find_map(|(&id, bobber)| {
-                    (entity_uuid(id) == uuid || bobber.uuid == uuid)
-                        .then(|| entity_ref(id, bobber.pos, "minecraft:fishing_bobber"))
+                .or_else(|| {
+                    let fish = self.sim().fish.lock().unwrap();
+                    fish.iter().find_map(|(&id, bobber)| {
+                        (entity_uuid(id) == uuid || bobber.uuid == uuid)
+                            .then(|| entity_ref(id, bobber.pos, "minecraft:fishing_bobber"))
+                    })
                 })
-            })
+        })
     }
 
     /// UUID игрока по имени без сборки снимка мира.
@@ -405,7 +479,8 @@ impl PlayPlan {
 
     /// Предел игроков из `max-players`.
     pub(crate) fn max_players(&self) -> usize {
-        self.login.max_players.max(0) as usize
+        let own = self.listing.lock().unwrap().0;
+        own.unwrap_or(self.login.max_players.max(0) as usize)
     }
 
     /// Зерно мира для `/seed`: у динамического мира — своё, у ванильных —
@@ -530,7 +605,7 @@ impl PlayPlan {
                 crate::mobs::hurt(
                     &mut entry.mob,
                     f32::MAX,
-                    crate::mobs::Source::default(),
+                    crate::mobs::Source::of("minecraft:generic_kill"),
                     0.0,
                 )
                 .and_then(|died| died.then_some(entry.mob.pos))
@@ -651,6 +726,35 @@ impl PlayPlan {
         denied
     }
 
+    /// `PlayerList.isWhiteListedLogin` с `ProfileWhitelistVerifyEvent`.
+    fn whitelist_denial(&self, name: &str, uuid: Uuid) -> Option<String> {
+        use super::state::AccessList;
+        let enabled = self.whitelist_enabled();
+        let op = self.op_level(uuid) > 0;
+        let listed = !enabled || op || self.vars.is_allowed(AccessList::Whitelist, name);
+        let vanilla = (!listed).then(|| {
+            serde_json::json!({"text": "You are not white-listed on this server!"}).to_string()
+        });
+        let kind = crate::live::Event::ProfileWhitelistVerify;
+        let Some(reply) = self.hooks().filter(|h| h.listens(kind)).and_then(|h| {
+            let arg = format!(
+                "{name} {uuid} {} {} {}",
+                u8::from(enabled),
+                u8::from(listed),
+                u8::from(op)
+            );
+            h.event(kind, uuid, arg)
+                .and_then(|rx| crate::play::block_on_reply(rx, super::super::PLUGIN_TIMEOUT))
+        }) else {
+            return vanilla;
+        };
+        match reply.strip_prefix("d ") {
+            Some(json) => Some(json.to_owned()),
+            None if reply == "a" => None,
+            None => vanilla,
+        }
+    }
+
     /// Ванильный отказ: бан IP, бан игрока, белый список (оператор проходит), нет мест.
     fn vanilla_denial(
         &self,
@@ -672,17 +776,13 @@ impl PlayPlan {
         if self.vars.is_allowed(AccessList::BannedPlayers, name) {
             return Some(("KICK_BANNED", text("You are banned from this server.")));
         }
-        if self.whitelist_enabled()
-            && self.op_level(uuid) == 0
-            && !self.vars.is_allowed(AccessList::Whitelist, name)
-        {
-            return Some((
-                "KICK_WHITELIST",
-                text("You are not white-listed on this server!"),
-            ));
+        if let Some(json) = self.whitelist_denial(name, uuid) {
+            return Some(("KICK_WHITELIST", json));
         }
         // `bypassesPlayerLimit` у операторов не храним: в полный сервер не пускаем никого.
-        if full {
+        let own = self.listing.lock().unwrap().0;
+        let online = self.hub.players.lock().unwrap().len();
+        if own.map_or(full, |max| online >= max) {
             return Some(("KICK_FULL", text("The server is full!")));
         }
         None
@@ -698,6 +798,17 @@ impl PlayPlan {
         angle: [f32; 2],
         dim: super::super::Dimension,
     ) {
+        let mut pos = pos;
+        let mut angle = angle;
+        if let Some(at) = pos {
+            let Some((at, yaw, _, _)) =
+                self.set_spawn_event(uuid, "COMMAND", at, angle[0], true, false)
+            else {
+                return;
+            };
+            pos = Some(at);
+            angle[0] = yaw;
+        }
         self.spawn_points.lock().unwrap().insert(
             uuid,
             pos.map(|pos| super::super::SpawnPoint {
@@ -1122,77 +1233,17 @@ impl PlayPlan {
             flashes.retain(|(id, _, _)| *id != entity_id);
             before != flashes.len()
         };
-        let removed = mob.is_some()
-            | boat.is_some()
-            | villager.is_some()
-            | lightning
-            | self
-                .sim()
-                .dropped
-                .lock()
-                .unwrap()
-                .remove(&entity_id)
-                .is_some()
-            | self
-                .sim()
-                .arrows
-                .lock()
-                .unwrap()
-                .remove(&entity_id)
-                .is_some()
-            | self
-                .sim()
-                .minecarts
-                .lock()
-                .unwrap()
-                .remove(&entity_id)
-                .is_some()
-            | self.sim().tnt.lock().unwrap().remove(&entity_id).is_some()
-            | self.sim().orbs.lock().unwrap().remove(&entity_id).is_some()
-            | self
-                .sim()
-                .clouds
-                .lock()
-                .unwrap()
-                .remove(&entity_id)
-                .is_some()
-            | self.sim().eyes.lock().unwrap().remove(&entity_id).is_some()
-            | self
-                .sim()
-                .armor_stands
-                .lock()
-                .unwrap()
-                .remove(&entity_id)
-                .is_some()
-            | self
-                .sim()
-                .falling_blocks
-                .lock()
-                .unwrap()
-                .remove(&entity_id)
-                .is_some()
-            | self
-                .sim()
-                .item_frames
-                .lock()
-                .unwrap()
-                .remove(&entity_id)
-                .is_some()
-            | self
-                .sim()
-                .paintings
-                .lock()
-                .unwrap()
-                .remove(&entity_id)
-                .is_some()
-            | self
-                .sim()
-                .displays
-                .lock()
-                .unwrap()
-                .remove(&entity_id)
-                .is_some()
-            | self.sim().fish.lock().unwrap().remove(&entity_id).is_some();
+        let mut removed = mob.is_some() | boat.is_some() | villager.is_some() | lightning;
+        // Замки по одному: в цепочке `|` они жили бы до конца выражения.
+        macro_rules! take {
+            ($($kind:ident)*) => {
+                $(removed |= self.sim().$kind.lock().unwrap().remove(&entity_id).is_some();)*
+            };
+        }
+        take!(
+            dropped arrows minecarts tnt orbs clouds eyes
+            armor_stands falling_blocks item_frames paintings displays fish
+        );
         if let Some(b) = boat {
             self.remove_boat(entity_id, &b);
             self.mark_entity_changed(b.pos);
@@ -1302,6 +1353,7 @@ impl PlayPlan {
         if self.survival.difficulty_locked.load(Ordering::Relaxed) {
             return;
         }
+        self.difficulty_event(level.min(3));
         self.survival
             .difficulty
             .store(level.min(3), Ordering::Relaxed);
@@ -1403,6 +1455,9 @@ impl PlayPlan {
 
     /// Белый список включён или выключен (`/whitelist on|off`).
     pub(crate) fn set_whitelist_enabled(&self, on: bool) {
+        self.notify_event(crate::live::Event::WhitelistToggle, Uuid::nil(), || {
+            u8::from(on).to_string()
+        });
         self.whitelist_enabled
             .store(on, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1444,13 +1499,47 @@ impl PlayPlan {
     pub(crate) fn block_nbt(&self, pos: [i32; 3]) -> Option<Compound> {
         let be = self
             .block_entity(pos)
-            .or_else(|| self.ensure_container(pos))?;
+            .or_else(|| self.ensure_container(pos))
+            .or_else(|| self.default_block_entity(pos))?;
         let mut nbt = be.nbt.clone();
         nbt.insert("id".into(), Tag::String(be.id));
         nbt.insert("x".into(), Tag::Int(pos[0]));
         nbt.insert("y".into(), Tag::Int(pos[1]));
         nbt.insert("z".into(), Tag::Int(pos[2]));
         Some(nbt)
+    }
+
+    /// NBT команды поверх блок-сущности блока; `false` — её у блока нет.
+    pub(super) fn merge_block_nbt(&self, pos: [i32; 3], tag: &Compound) -> bool {
+        let Some(mut nbt) = self.block_nbt(pos) else {
+            return false;
+        };
+        super::snbt::merge_compounds(&mut nbt, tag);
+        self.store_block_nbt(pos, nbt)
+    }
+
+    /// То же для всех блоков `state` области (`/fill … блок{nbt}`).
+    pub(super) fn merge_region_nbt(
+        &self,
+        from: [i32; 3],
+        to: [i32; 3],
+        state: u32,
+        tag: &Compound,
+    ) {
+        let (lo, hi) = (
+            std::array::from_fn::<_, 3, _>(|i| from[i].min(to[i])),
+            std::array::from_fn::<_, 3, _>(|i| from[i].max(to[i])),
+        );
+        for x in lo[0]..=hi[0] {
+            for y in lo[1]..=hi[1] {
+                for z in lo[2]..=hi[2] {
+                    if self.block([x, y, z]) == Some(state) && !self.merge_block_nbt([x, y, z], tag)
+                    {
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     /// Пишет NBT блок-сущности. Координаты и `id` в сохранённый compound не входят.
@@ -1460,40 +1549,29 @@ impl PlayPlan {
             .and_then(Tag::as_str)
             .map(str::to_owned)
             .or_else(|| self.block_entity(pos).map(|be| be.id))
-            .or_else(|| {
-                let name = self.block_name_at(pos)?;
-                super::super::container_entity(&name)
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        matches!(
-                            name.as_str(),
-                            "minecraft:command_block"
-                                | "minecraft:chain_command_block"
-                                | "minecraft:repeating_command_block"
-                        )
-                        .then(|| "minecraft:command_block".to_owned())
-                    })
-            });
+            .or_else(|| self.default_block_entity(pos).map(|be| be.id));
         let Some(id) = id else {
             return false;
         };
-        let is_block_entity_block = self.block_name_at(pos).is_some_and(|name| {
-            super::super::container_entity(&name).is_some()
-                || matches!(
-                    name.as_str(),
-                    "minecraft:command_block"
-                        | "minecraft:chain_command_block"
-                        | "minecraft:repeating_command_block"
-                )
-        });
-        if self.block_entity(pos).is_none() && !is_block_entity_block {
+        if self.block_entity(pos).is_none() && self.default_block_entity(pos).is_none() {
             return false;
         }
         for key in ["id", "x", "y", "z"] {
             nbt.remove(key);
         }
-        self.set_block_entity(pos, Some(BlockEntity { id, nbt }));
+        let be = BlockEntity { id, nbt };
+        let tag = chunkwake_world::update_tag(&be);
+        let id = be.id.clone();
+        self.set_block_entity(pos, Some(be));
+        if let Some(tag) = tag {
+            self.sync_editor_entity(pos, &id, &tag);
+        }
         true
+    }
+
+    /// Блок-сущность, с которой блок появляется в ванили; `None` — её нет.
+    fn default_block_entity(&self, pos: [i32; 3]) -> Option<BlockEntity> {
+        super::super::generated_block_entity(&self.block_name_at(pos)?)
     }
 
     /// Пустая блок-сущность, если блок её ещё не имеет.
@@ -1530,6 +1608,9 @@ impl PlayPlan {
                 }
             }
         }
+        if target.game_mode.is_none() {
+            self.shared_of(target.entity_id).write(&mut base);
+        }
         if target.tags.is_empty() {
             base.remove("Tags");
         } else {
@@ -1544,6 +1625,17 @@ impl PlayPlan {
     /// Записывает снимок: живые поля применяются к игроку или мобу, остальное хранится.
     pub(crate) fn store_entity_nbt(&self, target: &Target, mut nbt: Compound) -> bool {
         self.apply_entity_fields(target, &nbt);
+        // Что вид хранит сам, в хвост не идёт: иначе `data get` застыл бы на
+        // записанном, хотя плагин уже сменил поле.
+        let mut own = Compound::new();
+        if target.game_mode.is_none() {
+            let id = target.entity_id;
+            let shared = super::super::shared::Shared::from_nbt(&nbt);
+            if shared != self.shared_of(id) {
+                self.edit_shared(id, |s| *s = shared);
+            }
+            own = self.fixture_nbt(id).unwrap_or_default();
+        }
         let tags = match nbt.remove("Tags") {
             Some(Tag::List(items)) => items
                 .into_iter()
@@ -1557,7 +1649,7 @@ impl PlayPlan {
         self.edit_tags(target, |entry| *entry = tags);
         let extra = nbt
             .into_iter()
-            .filter(|(key, _)| !is_live_key(key))
+            .filter(|(key, _)| !is_live_key(key) && !own.contains_key(key))
             .collect();
         self.entity_extra.lock().unwrap().insert(target.uuid, extra);
         true
@@ -1625,6 +1717,9 @@ impl PlayPlan {
 
     /// Камера одного игрока (`/spectate`).
     pub(crate) fn set_camera(&self, uuid: Uuid, entity_id: i32) {
+        if self.camera_vetoed(uuid, entity_id) {
+            return;
+        }
         self.send_to(
             uuid,
             chunkwake_protocol::play::set_camera(self.ids.set_camera, entity_id),
@@ -1851,6 +1946,30 @@ impl PlayPlan {
             .iter()
             .find(|(_, entry)| entry.mob.uuid == uuid.as_u128())
             .map(|(id, _)| *id)
+    }
+
+    /// Сущность с таким UUID в любом мире, начиная с текущего.
+    pub(crate) fn target_anywhere(&self, uuid: Uuid) -> Option<Target> {
+        let here = self.active_dim();
+        std::iter::once(here)
+            .chain(self.dims.keys().copied().filter(|&d| d != here))
+            .find_map(|dim| {
+                crate::play::with_dim(dim, || {
+                    let id = self.entity_by_uuid(uuid)?;
+                    let list = self.command_targets();
+                    list.into_iter().find(|t| t.entity_id == id)
+                })
+            })
+    }
+
+    /// `World.getEntity(UUID)`: номер сущности этого мира, кроме игроков.
+    pub(crate) fn entity_by_uuid(&self, uuid: Uuid) -> Option<i32> {
+        if self.hub.players.lock().unwrap().contains_key(&uuid) {
+            return None;
+        }
+        self.registered_id(uuid)
+            .or_else(|| self.entity_network_id(uuid))
+            .or_else(|| self.command_target(uuid).map(|t| t.entity_id))
     }
 
     fn entity_id_of(&self, uuid: Uuid) -> Option<i32> {
@@ -2128,6 +2247,9 @@ impl PlayPlan {
                 }
                 return root;
             }
+        }
+        if let Some(nbt) = self.fixture_nbt(target.entity_id) {
+            return nbt;
         }
         let mobs = self.sim().mobs.lock().unwrap();
         if let Some(entry) = mobs.get(&target.entity_id) {
@@ -2500,7 +2622,7 @@ impl PlayPlan {
 
     /// `Pos` и `Rotation` у лодки, вагонетки и прочих не-мобов. `Motion` не
     /// трогаем. Без этих тегов — `false`, и командный NBT вагонетки идёт дальше.
-    fn apply_data_pose(&self, id: i32, nbt: &Compound) -> bool {
+    pub(in crate::play) fn apply_data_pose(&self, id: i32, nbt: &Compound) -> bool {
         let pos = list3(nbt.get("Pos"));
         let rot = list2(nbt.get("Rotation"));
         if pos.is_none() && rot.is_none() {
@@ -2678,6 +2800,9 @@ impl PlayPlan {
         }
         // Лодка, вагонетка и прочие не-мобы: `Pos`/`Rotation` уже читаются,
         // но без записи `data merge` оставлял старую точку.
+        if self.patch_fixture(target.entity_id, nbt) {
+            return;
+        }
         let posed = self.apply_data_pose(target.entity_id, nbt);
         if self.apply_minecart_data(target.entity_id, nbt) || posed {
             return;
@@ -3195,8 +3320,8 @@ impl PlayPlan {
         }
         let packets = {
             let world = self.dim_state().edited.read().unwrap();
-            let mut dirty = self.dim_state().dirty.lock().unwrap();
             let mut frames = self.dim_state().chunk_frames.lock().unwrap();
+            let mut dirty = self.dim_state().dirty.lock().unwrap();
             let mut parts = Vec::new();
             for chunk in changed {
                 dirty.insert(chunk);
@@ -3941,6 +4066,9 @@ fn args_name(name: &str) -> String {
 }
 
 fn is_live_key(key: &str) -> bool {
+    if super::super::shared::Shared::owns_key(key) {
+        return true;
+    }
     // Всё, что `entity_base` собирает из живого состояния: такие поля нельзя
     // замораживать в `entity_extra`, иначе `data get` покажет старое значение
     // (`Sitting` после клика, `equipment` после починки брони, ...).
@@ -4146,6 +4274,7 @@ fn player_windows() -> impl Iterator<Item = usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
     fn entity_names_are_namespaced() {

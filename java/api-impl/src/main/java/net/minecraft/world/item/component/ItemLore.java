@@ -44,4 +44,16 @@ public class ItemLore {
         next.add(line);
         return new ItemLore(next);
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof ItemLore that
+                && java.util.Objects.equals(this.lines, that.lines)
+                && java.util.Objects.equals(this.styledLines, that.styledLines);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.lines, this.styledLines);
+    }
 }

@@ -44,6 +44,40 @@ impl PlayPlan {
         }
     }
 
+    /// Обзор и симуляция мира: заданные плагином (`World.setViewDistance`,
+    /// `setSimulationDistance`) или из настроек сервера.
+    pub(super) fn world_distances(&self, dim: Dimension) -> [i32; 2] {
+        let own = self.dims.get(&dim).map_or([0; 2], |d| {
+            [0, 1].map(|i| d.distances[i].load(Ordering::Relaxed))
+        });
+        let view = if own[0] > 0 {
+            own[0]
+        } else {
+            self.login.view_distance.max(2)
+        };
+        let simulation = if own[1] > 0 {
+            own[1]
+        } else {
+            self.login.simulation_distance
+        };
+        [view, simulation]
+    }
+
+    /// `ChunkMap.getPlayerViewDistance`: запрос клиента в пределах 2..обзор
+    /// мира, где игрок сейчас. `asked` — пока записи игрока ещё нет.
+    pub(super) fn player_view(&self, uuid: Uuid, asked: u8) -> i32 {
+        let (dim, asked) = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .map_or((self.active_dim(), asked), |p| {
+                (p.dimension, p.view_distance)
+            });
+        i32::from(asked).clamp(2, self.world_distances(dim)[0])
+    }
+
     /// Новый радиус обзора: выгрузить кольцо за ним или догрузить новое.
     pub(super) async fn stream_resize(
         &self,

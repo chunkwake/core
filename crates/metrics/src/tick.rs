@@ -39,11 +39,13 @@ impl GapAverage {
         }
     }
 
+    /// Не выше заданной скорости: короткие интервалы — это догон после
+    /// задержки, а не сервер быстрее обычного.
     fn tps(&self, target: f64) -> f64 {
         if self.count == 0 {
             target
         } else {
-            1000.0 / (self.sum / self.count as f64)
+            (1000.0 / (self.sum / self.count as f64)).min(target)
         }
     }
 }
@@ -475,6 +477,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Догон после задержки идёт короткими интервалами — но сервер от этого
+    /// не быстрее 20 тиков в секунду, во всех окнах.
+    #[test]
+    fn catching_up_never_shows_more_than_the_target() {
+        let mut stats = TickStats::new();
+        for _ in 0..PERCENTILE_TICKS * 2 {
+            stats.record(5.0, 40.0);
+        }
+        let report = stats.report();
+        for tps in [report.tps_now, report.tps_1m, report.tps_5m, report.tps_15m] {
+            assert_eq!(tps, 20.0);
+        }
+        assert_eq!(stats.tps_over(100), 20.0);
+        assert_eq!(stats.window(100).unwrap().tps, 20.0);
+        // `/tick rate 30` поднимает и предел.
+        stats.set_rate(30.0);
+        assert_eq!(stats.tps_over(100), 25.0);
     }
 
     /// `/tick query`: перцентили времени тика, как в Paper.

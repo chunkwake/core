@@ -369,10 +369,19 @@ async fn serve(dir: &Path) -> Result<(), String> {
             gate.admission_denied(name, uuid, addr, properties, full)
         },
     )));
+    let gate = play.clone();
+    net.ping = Some(chunkwake_net::Ping(std::sync::Arc::new(
+        move |addr, protocol, host, port, json| {
+            gate.server_list_ping(addr, protocol, host, port, json)
+        },
+    )));
     let server = Server::new(net);
     if let Some(translator) = bridge.as_ref().and_then(|b| b.translator()) {
         server.set_translator(translator);
         tracing::info!("ViaVersion: clients of other versions are translated");
+    }
+    if let Some(tap) = bridge.as_ref().and_then(|b| b.tap()) {
+        server.set_tap(tap);
     }
     let world = play.clone();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);

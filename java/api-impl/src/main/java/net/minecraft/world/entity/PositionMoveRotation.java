@@ -31,4 +31,18 @@ public final class PositionMoveRotation {
     public float xRot() {
         return this.xRot;
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof PositionMoveRotation that
+                && java.util.Objects.equals(this.position, that.position)
+                && java.util.Objects.equals(this.deltaMovement, that.deltaMovement)
+                && Float.compare(this.yRot, that.yRot) == 0
+                && Float.compare(this.xRot, that.xRot) == 0;
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.position, this.deltaMovement, this.yRot, this.xRot);
+    }
 }

@@ -42,14 +42,60 @@ pub(super) extern "C" fn emit(dir: i32, ptr: *const u8, len: i32) {
     });
 }
 
+/// «Версии», с которыми открывают не перевод: канал плагинов и вопрос о Via
+/// (`Bridge.TAP_PROTOCOL`, `Bridge.VIA_PRESENT`).
+const TAP: i32 = -1;
+const PRESENT: i32 = -2;
+
 /// ViaVersion в JVM моста как переводчик протокола.
 pub struct ViaTranslator {
     table: &'static Table,
 }
 
-impl ViaTranslator {
-    /// `None` — Java не поставила слоты (Via не загружена).
+/// Netty-канал плагинов (PacketEvents): те же слоты и тот же обмен, но
+/// сессия открывается любому клиенту, если в приём соединений кто-то встроился.
+pub struct NettyTap(ViaTranslator);
+
+impl NettyTap {
     pub(super) fn new(table: &'static Table) -> Option<Self> {
+        ViaTranslator::slots(table).map(Self)
+    }
+}
+
+impl Translator for NettyTap {
+    fn open(&self, _protocol: i32, addr: SocketAddr) -> Option<u64> {
+        self.0.open(TAP, addr)
+    }
+
+    fn translate(
+        &self,
+        id: u64,
+        dir: Dir,
+        packet: &[u8],
+        out: &mut Translated,
+    ) -> Result<(), String> {
+        self.0.translate(id, dir, packet, out)
+    }
+
+    fn poll(&self, id: u64, out: &mut Translated) -> Result<(), String> {
+        self.0.poll(id, out)
+    }
+
+    fn close(&self, id: u64) {
+        self.0.close(id);
+    }
+}
+
+impl ViaTranslator {
+    /// `None` — Via не загружена.
+    pub(super) fn new(table: &'static Table) -> Option<Self> {
+        let via = Self::slots(table)?;
+        let nowhere = SocketAddr::from(([0, 0, 0, 0], 0));
+        via.open(PRESENT, nowhere).is_some().then_some(via)
+    }
+
+    /// `None` — Java не поставила слоты.
+    fn slots(table: &'static Table) -> Option<Self> {
         [
             Slot::UpViaOpen,
             Slot::UpVia,

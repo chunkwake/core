@@ -36,6 +36,48 @@ pub struct EnchantDef {
     /// `effects."minecraft:damage_protection"`: условия по тегам типа урона
     /// (типы урона тега, ожидаемое) и прибавка защиты.
     pub protection: Vec<Protection>,
+    /// `effects."minecraft:damage"`: виды целей (`None` — любая) и прибавка.
+    pub damage: Vec<(Option<HashSet<String>>, LevelValue)>,
+    /// `effects."minecraft:post_attack"`: что бывает после удара.
+    pub post_attack: Vec<PostAttack>,
+    /// `minecraft:prevent_equipment_drop`: при смерти предмет исчезает.
+    pub vanishes: bool,
+}
+
+/// `TargetedConditionalEffect` из `post_attack`.
+#[derive(Clone, Debug)]
+pub struct PostAttack {
+    /// Чары на вещах жертвы (`enchanted: victim`), а не бьющего.
+    pub by_victim: bool,
+    /// Достаётся бьющему (`affected: attacker`).
+    pub to_attacker: bool,
+    /// Виды жертвы, на которых действует; `None` — любая.
+    pub victims: Option<HashSet<String>>,
+    /// Только удар рукой, а не снаряд (`is_direct`).
+    pub direct: bool,
+    pub chance: Option<LevelValue>,
+    pub effects: Vec<PostEffect>,
+}
+
+/// `EnchantmentEntityEffect` ударов.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PostEffect {
+    /// Поджог на столько секунд.
+    Ignite(LevelValue),
+    /// Урон вида `kind` между `min` и `max`.
+    Hurt {
+        kind: String,
+        min: LevelValue,
+        max: LevelValue,
+    },
+    /// Износ самой вещи.
+    Wear(LevelValue),
+    /// Эффект зелья: имя, секунды от и до, усилитель от и до.
+    Effect {
+        name: String,
+        duration: (LevelValue, LevelValue),
+        amplifier: (LevelValue, LevelValue),
+    },
 }
 
 /// Условия по тегам типа урона (типы тега, ожидаемое) и прибавка защиты.
@@ -52,7 +94,7 @@ pub struct AttrEffect {
 }
 
 /// `LevelBasedValue`: величина от уровня чар.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LevelValue {
     Constant(f32),
     Linear {
@@ -224,6 +266,40 @@ pub fn load(root: &Path, names: &[String]) -> Result<Enchanting, DataError> {
                     Some((tags_req, value))
                 })
                 .collect(),
+            damage: v["effects"]["minecraft:damage"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| {
+                    if d["effect"]["type"].as_str()? != "minecraft:add" {
+                        return None;
+                    }
+                    let value = LevelValue::parse(&d["effect"]["value"])?;
+                    let mut rules = Rules::default();
+                    rules.read(&mut tags, &d["requirements"])?;
+                    Some((rules.victims, value))
+                })
+                .collect(),
+            post_attack: v["effects"]["minecraft:post_attack"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| {
+                    let mut rules = Rules::default();
+                    rules.read(&mut tags, &p["requirements"])?;
+                    let mut effects = Vec::new();
+                    post_effects(&p["effect"], &mut effects)?;
+                    Some(PostAttack {
+                        by_victim: p["enchanted"].as_str()? == "victim",
+                        to_attacker: p["affected"].as_str()? == "attacker",
+                        victims: rules.victims,
+                        direct: rules.direct,
+                        chance: rules.chance,
+                        effects,
+                    })
+                })
+                .collect(),
+            vanishes: !v["effects"]["minecraft:prevent_equipment_drop"].is_null(),
             slots: v["slots"]
                 .as_array()
                 .into_iter()
@@ -353,6 +429,89 @@ pub fn plugin_lines(root: &Path, names: &[String]) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// Условия чар, которые ядро умеет проверять; прочие читаются как `None`, и
+/// такое действие не загружается (его делает код удара: `power`, `wind_burst`).
+#[derive(Default)]
+struct Rules {
+    victims: Option<HashSet<String>>,
+    direct: bool,
+    chance: Option<LevelValue>,
+}
+
+impl Rules {
+    fn read(&mut self, tags: &mut Tags, v: &serde_json::Value) -> Option<()> {
+        if v.is_null() {
+            return Some(());
+        }
+        match v["type"].as_str()? {
+            "minecraft:all_of" => {
+                for term in v["terms"].as_array()? {
+                    self.read(tags, term)?;
+                }
+            }
+            "minecraft:entity_properties" if v["entity"] == "this" => {
+                let p = v["predicate"].as_object()?;
+                if p.len() != 1 {
+                    return None;
+                }
+                let kind = p.get("minecraft:entity_type")?;
+                self.victims = Some(match kind {
+                    serde_json::Value::String(s) => tags.values("entity_type", s),
+                    list => list
+                        .as_array()?
+                        .iter()
+                        .filter_map(|e| e.as_str())
+                        .flat_map(|s| tags.values("entity_type", s))
+                        .collect(),
+                });
+            }
+            "minecraft:damage_source_properties" => {
+                let p = v["predicate"].as_object()?;
+                if p.len() != 1 {
+                    return None;
+                }
+                self.direct = p.get("is_direct")?.as_bool()?;
+            }
+            "minecraft:random_chance" => {
+                let c = &v["chance"];
+                self.chance = Some(if c["type"] == "minecraft:enchantment_level" {
+                    LevelValue::parse(&c["amount"])?
+                } else {
+                    LevelValue::parse(c)?
+                });
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+fn post_effects(v: &serde_json::Value, out: &mut Vec<PostEffect>) -> Option<()> {
+    let value = |k: &str| LevelValue::parse(&v[k]);
+    out.push(match v["type"].as_str()? {
+        "minecraft:all_of" => {
+            for e in v["effects"].as_array()? {
+                post_effects(e, out)?;
+            }
+            return Some(());
+        }
+        "minecraft:ignite" => PostEffect::Ignite(value("duration")?),
+        "minecraft:damage_entity" => PostEffect::Hurt {
+            kind: v["damage_type"].as_str()?.to_owned(),
+            min: value("min_damage")?,
+            max: value("max_damage")?,
+        },
+        "minecraft:change_item_damage" => PostEffect::Wear(value("amount")?),
+        "minecraft:apply_mob_effect" => PostEffect::Effect {
+            name: v["to_apply"].as_str()?.to_owned(),
+            duration: (value("min_duration")?, value("max_duration")?),
+            amplifier: (value("min_amplifier")?, value("max_amplifier")?),
+        },
+        _ => return None,
+    });
+    Some(())
 }
 
 /// Разворачивает теги `data/<ns>/tags/<kind>/<path>.json` (с вложенными) в имена.

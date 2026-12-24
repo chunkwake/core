@@ -8,6 +8,8 @@ pub struct BiomeWeather {
     pub has_precipitation: bool,
     /// `temperature_modifier: frozen` — `Biome.TemperatureModifier.FROZEN`.
     pub frozen: bool,
+    /// `downfall` (`Block.getHumidity`).
+    pub downfall: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +88,7 @@ pub fn load_biomes(data_dir: &Path, names: &[String]) -> Vec<BiomeWeather> {
                 temperature: value["temperature"].as_f64().unwrap_or(0.5),
                 has_precipitation: value["has_precipitation"].as_bool().unwrap_or(false),
                 frozen: value["temperature_modifier"].as_str() == Some("frozen"),
+                downfall: value["downfall"].as_f64().unwrap_or(0.0),
             }
         })
         .collect()
@@ -101,16 +104,19 @@ mod tests {
             temperature: 2.0,
             has_precipitation: false,
             frozen: false,
+            downfall: 0.0,
         };
         let plains = BiomeWeather {
             temperature: 0.8,
             has_precipitation: true,
             frozen: false,
+            downfall: 0.0,
         };
         let mountains = BiomeWeather {
             temperature: 0.2,
             has_precipitation: true,
             frozen: false,
+            downfall: 0.0,
         };
         assert_eq!(desert.at(64), Precipitation::None);
         assert_eq!(plains.at(64), Precipitation::Rain);
@@ -124,11 +130,13 @@ mod tests {
             temperature: 0.8,
             has_precipitation: true,
             frozen: false,
+            downfall: 0.0,
         };
         let cold = BiomeWeather {
             temperature: 0.1,
             has_precipitation: true,
             frozen: false,
+            downfall: 0.0,
         };
         assert_eq!(plains.precipitation_at([0, 64, 0], 64), Precipitation::Rain);
         assert_eq!(cold.precipitation_at([0, 64, 0], 64), Precipitation::Snow);

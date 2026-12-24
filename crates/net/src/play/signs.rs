@@ -102,7 +102,7 @@ pub(super) fn messages(side: &Compound) -> Vec<Tag> {
 }
 
 /// `Component.getString` для литералов: текст и `extra`.
-fn plain(t: &Tag) -> String {
+pub(super) fn plain(t: &Tag) -> String {
     match t {
         Tag::String(s) => s.clone(),
         Tag::List(l) => l.iter().map(plain).collect(),
@@ -390,6 +390,32 @@ impl PlayPlan {
             kind,
             &bytes,
         ))
+    }
+
+    /// `Player.sendSignChange`: лицевая сторона таблички только для клиента.
+    pub(super) fn fake_sign_packet(
+        &self,
+        pos: [i32; 3],
+        color: &str,
+        glow: bool,
+        lines: &[serde_json::Value],
+    ) -> Option<Vec<u8>> {
+        let mut text = empty_text();
+        let empty = serde_json::json!({"text": ""});
+        let messages = (0..4)
+            .map(|i| lines.get(i).unwrap_or(&empty).clone())
+            .collect();
+        text.insert(
+            "messages".into(),
+            crate::configuration::json_to_nbt(&serde_json::Value::Array(messages)),
+        );
+        text.insert("color".into(), Tag::String(color.to_owned()));
+        text.insert("has_glowing_text".into(), Tag::Byte(i8::from(glow)));
+        let mut nbt = new_sign_nbt();
+        nbt.insert("front_text".into(), Tag::Compound(text));
+        // Блока таблички на сервере может не быть: плагин показывает её сам.
+        let id = self.sign_at(pos).map_or("minecraft:sign", |(id, _)| id);
+        self.sign_packet(pos, id, &nbt)
     }
 
     /// Табличка в этом месте: тип блок-сущности и её NBT.

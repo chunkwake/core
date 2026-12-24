@@ -231,6 +231,35 @@ fn panic_trigger_active(hurt_by: bool, hostile: Option<[f64; 3]>) -> bool {
     hurt_by || hostile.is_some()
 }
 
+/// Где останавливаются ухаживающие. `stop_point` считает цель достигнутой за
+/// полблока до неё, а ближе √5 — условие `VillagerMakeLove.tick`: с запасом 2
+/// пара замирала в 2,4 блока и ребёнок не рождался.
+const COURT_STOP: f64 = 1.5;
+
+/// Что шаг одного жителя делает с другими. Применяется после обхода: во время
+/// шага замок жителей занят, и взять его снова — остановить мир навсегда.
+enum Later {
+    /// `eatAndDigestFood` партнёру.
+    Eat(i32),
+    /// `VillagerMakeLove`: партнёру — ухаживающий рядом, вот здесь: подойти и
+    /// смотреть на него.
+    Come(i32, [f64; 3]),
+    /// `RingBell`: колокол слышат все жители в 32 блоках.
+    Bell([i32; 3]),
+}
+
+/// `VillagerCalmDown.feelScared`: свежий удар, враг на виду или обидчик не
+/// дальше 6 блоков. Ушедший обидчик не пугает, даже если он жив.
+fn still_scared(
+    pos: [f64; 3],
+    hurt_by: bool,
+    hostile: Option<[f64; 3]>,
+    hurt_from: Option<[f64; 3]>,
+) -> bool {
+    panic_trigger_active(hurt_by, hostile)
+        || hurt_from.is_some_and(|from| crate::mobs::dist2(pos, from) <= 36.0)
+}
+
 /// Panic-пакет: сначала `SetWalkTargetAwayFrom(NEAREST_HOSTILE)`, затем
 /// `SetWalkTargetAwayFrom(HURT_BY_ENTITY)`.
 fn panic_threat(hostile: Option<[f64; 3]>, hurt_from: Option<[f64; 3]>) -> Option<[f64; 3]> {
@@ -639,6 +668,11 @@ fn potential_job_walk_allowed(activity: Activity) -> bool {
     matches!(activity, Activity::Idle | Activity::Work | Activity::Play)
 }
 
+/// Цель пути — клетка вплотную к рабочему блоку.
+fn beside_job(target: [f64; 3], site: [i32; 3]) -> bool {
+    block_manhattan(target.map(|v| v.floor() as i32), site) <= 1
+}
+
 /// `GoToPotentialJobSite`: 1200 тиков на дорогу до потенциальной работы
 /// (`Behavior.endTimestamp`; `since = 0` — ещё не стартовало). Таймаут по
 /// `gameTime > endTimestamp`, то есть на 1201-м тике.
@@ -869,6 +903,11 @@ fn work_start_ready(now: i64, last_check: i64, roll: u32) -> bool {
     now.saturating_sub(last_check) >= 300 && roll.is_multiple_of(2)
 }
 
+/// `Behavior.timedOut`: `WorkAtPoi` идёт 60 тиков (`DEFAULT_DURATION`).
+fn work_shift_over(now: i64, started: i64) -> bool {
+    now > started + 60
+}
+
 /// `WorkAtPoi.start`: `LAST_WORKED_AT_POI` = текущий тик.
 fn work_started_at(now: i64) -> i64 {
     now
@@ -892,6 +931,7 @@ fn restock_demand(demand: i32, uses: i32, max_uses: i32) -> i32 {
 }
 
 /// Аргумент `VillagerReplenishTradeEvent` (см. `live::Event::VillagerReplenish`).
+#[allow(clippy::too_many_arguments)]
 fn replenish_event_arg<'a>(
     dim: &str,
     id: i32,
@@ -1061,9 +1101,42 @@ fn bonemeal_ready(tick_count: i64, last_session: i64) -> bool {
     tick_count % 10 == 0 && (last_session == 0 || last_session + 160 <= tick_count)
 }
 
-/// Скорость `WalkTarget`: у поведения своя, иначе общая 0.14.
-fn walk_speed(move_speed: f64) -> f64 {
-    if move_speed > 0.0 { move_speed } else { 0.14 }
+/// Итог [`PlayPlan::fall_step`].
+#[derive(Default)]
+struct Fell {
+    moved: bool,
+    damage: Option<f32>,
+}
+
+/// Ближе этого по горизонтали обычная ходьба считает цель достигнутой.
+const ARRIVED: f64 = 0.8;
+
+/// Множитель скорости `WalkTarget`: у поведения свой, иначе обычная прогулка.
+fn walk_modifier(move_speed: f64, trader: TraderKind) -> f64 {
+    if move_speed > 0.0 {
+        move_speed
+    } else if trader == TraderKind::Wandering {
+        // `WanderToPositionGoal`, `WaterAvoidingRandomStrollGoal`.
+        0.35
+    } else {
+        0.5
+    }
+}
+
+/// Блоков за тик при множителе поведения.
+///
+/// `MoveControl` ставит и скорость, и ввод `zza` равными `атрибут × множитель`,
+/// поэтому ускорение — их произведение с `INPUT_FRICTION` 0.98; на земле с
+/// трением 0.6 от хода остаётся `0.6 × 0.91`.
+fn walk_blocks(trader: TraderKind, modifier: f64) -> f64 {
+    // `MOVEMENT_SPEED`: у жителя 0.5, у странствующего торговца — 0.7 по умолчанию.
+    let attribute = if trader == TraderKind::Wandering {
+        0.7
+    } else {
+        0.5
+    };
+    let speed = attribute * modifier;
+    speed * speed * 0.98 / (1.0 - 0.6 * 0.91)
 }
 
 /// `MoveToTargetSink.reachedTarget`: `distManhattan <= closeEnoughDist`.
@@ -1288,10 +1361,10 @@ fn show_trades_end(now: i64, roll: u32) -> i64 {
     now + 400 + i64::from(roll % 1201)
 }
 
-/// `SetLookAndInteract.create(PLAYER, 4)`: `distanceToSqr(entity) <= 4`
-/// (в пределах 2 блоков) и цель видна (`NEAREST_VISIBLE_LIVING_ENTITIES`).
+/// `SetLookAndInteract.create(PLAYER, 4)`: `distanceToSqr <= 4 * 4`
+/// (в пределах 4 блоков) и цель видна (`NEAREST_VISIBLE_LIVING_ENTITIES`).
 fn look_and_interact_near(dist2: f64, visible: bool) -> bool {
-    dist2 <= 4.0 && visible
+    dist2 <= 4.0 * 4.0 && visible
 }
 
 /// `JumpOnBed`: `remainingJumps = 3 + nextInt(4)`, 100 тиков на дорогу,
@@ -1822,6 +1895,171 @@ impl PlayPlan {
         false
     }
 
+    /// Строки сделки для Java (см. `Trades.recipe`).
+    fn offer_lines(&self, o: &Offer) -> String {
+        let cost = |(item, count): (i32, i32), extra: u32| {
+            let stack = Stack {
+                item,
+                count,
+                damage: 0,
+                extra,
+            };
+            crate::stack_nbt::to_line(stack, self.item_name(item))
+        };
+        format!(
+            "{} {} {} {} {} {} {} {}\n{}\n{}\n{}",
+            o.uses,
+            o.max_uses,
+            o.xp,
+            o.price_mul,
+            o.demand,
+            o.special_price,
+            u8::from(o.reward_exp),
+            u8::from(o.ignore_discounts),
+            cost(o.buy, o.wants[0]),
+            o.buy_b.map_or_else(|| "-".into(), |b| cost(b, o.wants[1])),
+            crate::stack_nbt::to_line(o.sell, self.item_name(o.sell.item)),
+        )
+    }
+
+    fn offer_from_lines(&self, text: &str) -> Option<Offer> {
+        let lines: Vec<&str> = text.split('\n').collect();
+        let [head, a, b, sell] = lines[..] else {
+            return None;
+        };
+        let n: Vec<f64> = head.split(' ').filter_map(|v| v.parse().ok()).collect();
+        let stack = |l: &str| crate::stack_nbt::from_line(l, |n| self.item_id(n));
+        let buy = stack(a)?;
+        let [uses, max_uses, xp, mul, demand, special, exp, ignore] = n[..] else {
+            return None;
+        };
+        Some(Offer {
+            buy: (buy.item, buy.count),
+            buy_b: stack(b).map(|s| (s.item, s.count)),
+            wants: [buy.extra, stack(b).map_or(0, |s| s.extra)],
+            sell: stack(sell)?,
+            uses: uses as i32,
+            max_uses: max_uses as i32,
+            xp: xp as i32,
+            price_mul: mul as f32,
+            demand: demand as i32,
+            special_price: special as i32,
+            max_stack: self.max_stack(buy.item),
+            reward_exp: exp != 0.0,
+            ignore_discounts: ignore != 0.0,
+        })
+    }
+
+    fn villager_token(&self, id: i32, trader: TraderKind) -> String {
+        self.object_token(id, trader.entity_name())
+    }
+
+    /// `AbstractVillager.tryAcquireTrade`: `VillagerAcquireTradeEvent` на сделку.
+    /// Звать без замка жителей.
+    fn acquire_trades(&self, id: i32, offers: Vec<Offer>) -> Vec<Offer> {
+        if !self.event_listens(Event::VillagerAcquireTrade) {
+            return offers;
+        }
+        let token = self.villager_token(id, TraderKind::Villager);
+        offers
+            .into_iter()
+            .filter_map(|o| {
+                let reply = self.sync_event(Event::VillagerAcquireTrade, || {
+                    format!("{token}\n{}", self.offer_lines(&o))
+                });
+                match reply.as_deref() {
+                    Some("c") => None,
+                    Some(text) if !text.is_empty() => self.offer_from_lines(text),
+                    _ => Some(o),
+                }
+            })
+            .collect()
+    }
+
+    /// `PlayerTradeEvent`: `None` — отменено, иначе растить ли `uses` и давать
+    /// ли опыт.
+    pub(super) fn trade_event(&self, player: Uuid, id: i32, offer: &Offer) -> Option<(bool, bool)> {
+        if id < 0 {
+            let reply = self.sync_player_event(Event::PlayerPurchase, player, || {
+                format!("{id}\n{}", self.offer_lines(offer))
+            });
+            return match reply.as_deref().map(str::trim) {
+                Some("c") => None,
+                Some(r) if r.len() == 3 => Some((r.starts_with('1'), r.ends_with('1'))),
+                _ => Some((true, offer.reward_exp)),
+            };
+        }
+        if !self.event_listens(Event::PlayerTrade) {
+            return Some((true, offer.reward_exp));
+        }
+        let trader = self.sim().villagers.lock().unwrap().get(&id)?.trader;
+        let reply = self.sync_player_event(Event::PlayerTrade, player, || {
+            format!(
+                "{}\n{}",
+                self.villager_token(id, trader),
+                self.offer_lines(offer)
+            )
+        });
+        match reply.as_deref().map(str::trim) {
+            Some("c") => None,
+            Some(r) if r.len() == 3 => Some((r.starts_with('1'), r.ends_with('1'))),
+            _ => Some((true, offer.reward_exp)),
+        }
+    }
+
+    /// Смена профессии после обхода жителей: `VillagerCareerChangeEvent`,
+    /// затем данные и сделки. `None` — отменено или житель пропал.
+    fn change_career(
+        &self,
+        (id, profession, reason): (i32, String, &str),
+    ) -> Option<(i32, String, String, i32)> {
+        let mut profession = profession;
+        let reply = self.sync_event(Event::VillagerCareer, || {
+            format!(
+                "{} {profession} {reason}",
+                self.villager_token(id, TraderKind::Villager)
+            )
+        });
+        match reply.as_deref().map(str::trim) {
+            Some("c") => return None,
+            Some(own) if !own.is_empty() => own.clone_into(&mut profession),
+            _ => {}
+        }
+        let (kind, pos) = {
+            let mut villagers = self.sim().villagers.lock().unwrap();
+            let v = villagers.get_mut(&id)?;
+            v.profession.clone_from(&profession);
+            v.xp = 0;
+            v.level = 1;
+            v.offers.clear();
+            (v.kind.clone(), v.pos)
+        };
+        let offers = self.acquire_trades(id, self.offers_for(&profession, 1, &kind, pos));
+        self.sim().villagers.lock().unwrap().get_mut(&id)?.offers = offers;
+        Some((id, kind, profession, 1))
+    }
+
+    /// Жители, начавшие работу в этом тике: пополнение с событиями плагинов.
+    fn restock_due(&self, now: i64) {
+        let due: Vec<(i32, Villager)> = self
+            .sim()
+            .villagers
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .filter_map(|(&id, v)| std::mem::take(&mut v.restock_due).then(|| (id, v.clone())))
+            .collect();
+        for (id, mut v) in due {
+            self.try_restock(id, &mut v, now);
+            if let Some(live) = self.sim().villagers.lock().unwrap().get_mut(&id) {
+                live.offers = v.offers;
+                live.last_restock = v.last_restock;
+                live.last_restock_check_day = v.last_restock_check_day;
+                live.restocks_today = v.restocks_today;
+            }
+        }
+    }
+
     /// `Villager.shouldRestock` + `restock` (на старте `WorkAtPoi`).
     fn try_restock(&self, id: i32, v: &mut Villager, now: i64) {
         let mut cancelled = |v: &Villager, o: &Offer| {
@@ -1882,6 +2120,8 @@ impl PlayPlan {
 pub struct Offer {
     pub buy: (i32, i32),
     pub buy_b: Option<(i32, i32)>,
+    /// Компоненты, которых требует каждая цена; 0 — подойдёт любой такой предмет.
+    pub wants: [u32; 2],
     pub sell: Stack,
     pub uses: i32,
     pub max_uses: i32,
@@ -1898,6 +2138,30 @@ pub struct Offer {
     pub ignore_discounts: bool,
 }
 
+/// Сделка в `merchant_offers`.
+fn wire_offer(o: &Offer) -> inv::MerchantOffer {
+    inv::MerchantOffer {
+        // `writeToStream` шлёт `getItemCostA()` — базовую цену без
+        // скидок; клиент сам применяет demand/priceMultiplier/diff.
+        buy: o.buy,
+        buy_b: o.buy_b,
+        wants: o.wants,
+        sell: Some(o.sell),
+        out_of_stock: o.out_of_stock(),
+        uses: o.uses,
+        max_uses: o.max_uses,
+        xp: o.xp,
+        price_diff: o.special_price,
+        price_mul: o.price_mul,
+        demand: o.demand,
+    }
+}
+
+/// `ItemCost.test`: предмет и нужные компоненты, без числа.
+fn pays(s: &Stack, item: i32, wants: u32) -> bool {
+    s.item == item && crate::survival::components_satisfy(s.extra, wants)
+}
+
 impl Offer {
     fn out_of_stock(&self) -> bool {
         self.uses >= self.max_uses
@@ -1905,14 +2169,14 @@ impl Offer {
 
     /// `MerchantOffer.satisfiedBy`: цена есть в слоте в нужном количестве.
     fn satisfied(&self, a: Slot, b: Slot) -> bool {
-        let check = |s: Slot, (item, count): (i32, i32)| {
-            s.is_some_and(|s| s.item == item && s.count >= count)
+        let check = |s: Slot, (item, count): (i32, i32), wants: u32| {
+            s.is_some_and(|s| s.count >= count && pays(&s, item, wants))
         };
-        if !check(a, (self.buy.0, self.price())) {
+        if !check(a, (self.buy.0, self.price()), self.wants[0]) {
             return false;
         }
         match self.buy_b {
-            Some(cost) => check(b, cost),
+            Some(cost) => check(b, cost, self.wants[1]),
             None => true,
         }
     }
@@ -1997,6 +2261,8 @@ pub struct Villager {
     pub restocks_today: i32,
     /// `lastRestockCheckDay`: день последней проверки (сброс бюджета за день).
     pub last_restock_check_day: i64,
+    /// Начал работу в этом тике: пополнение ждёт конца обхода.
+    pub restock_due: bool,
     /// Последняя проверка рабочего блока (в игровых тиках).
     /// Занятое рабочее место; `None` — безработный или место потеряно.
     pub job_site: Option<[i32; 3]>,
@@ -2032,7 +2298,7 @@ pub struct Villager {
     pub home: Option<[i32; 3]>,
     /// Точка, к которой идёт житель (`WalkTarget`).
     pub move_target: Option<[f64; 3]>,
-    /// Скорость `WalkTarget` (0.0 — общая 0.14).
+    /// Скорость `WalkTarget` (0.0 — обычная прогулка).
     pub move_speed: f64,
     /// `WalkTarget.getCloseEnoughDist`: `reachedTarget` по Манхэттену.
     pub move_close: i32,
@@ -2108,6 +2374,9 @@ pub struct Villager {
     pub last_bed_check: i64,
     /// `Entity.onGround`: false в прыжке.
     pub airborne: bool,
+    /// Скорость падения, блоков за тик, и сколько уже пролетел (`fallDistance`).
+    pub fall_speed: f64,
+    pub fallen: f64,
     /// `HarvestFarmland`: цель и пауза между действиями.
     pub farm_target: Option<[i32; 3]>,
     pub farm_cooldown: i64,
@@ -2141,14 +2410,15 @@ pub struct Villager {
     /// `LOOK_TARGET`: точка взгляда и пауза перед новым выбором.
     pub look_at: Option<[f64; 3]>,
     pub look_timer: i32,
-    /// `SetLookAndInteract(PLAYER, 4)`: цель-игрок и таймер.
+    /// `SetLookAndInteract(PLAYER, 4)`: цель-игрок.
     pub player_target: Option<Uuid>,
-    pub player_timer: i32,
     pub goal_timer: i32,
     /// `MemoryModuleType.BREED_TARGET` и время рождения.
     pub breed_target: Option<u128>,
     pub breed_partner: Option<i32>,
     pub breed_until: i64,
+    /// Ухаживающий рядом: где он и в какой тик звал (`WALK_TARGET` партнёра).
+    pub courted: Option<([f64; 3], i64)>,
     /// `InteractWithDoor` cooldown после закрытия двери.
     pub door_node: Option<[i32; 3]>,
     pub door_cooldown: i64,
@@ -2409,7 +2679,74 @@ pub struct MerchantWindow {
     pub selected: Option<usize>,
 }
 
+/// Торговец плагина (`CraftMerchantCustom`): только сделки, без сущности.
+#[derive(Default)]
+pub struct PluginMerchant {
+    pub offers: Vec<Offer>,
+    pub trader: Option<Uuid>,
+}
+
 impl PlayPlan {
+    /// Сделки жителя или торговца плагина (номер меньше нуля).
+    fn with_offers<R>(&self, id: i32, f: impl FnOnce(&mut Vec<Offer>) -> R) -> Option<R> {
+        if id < 0 {
+            let mut merchants = self.merchants.lock().unwrap();
+            return merchants.get_mut(&id).map(|m| f(&mut m.offers));
+        }
+        let mut villagers = self.sim().villagers.lock().unwrap();
+        villagers.get_mut(&id).map(|v| f(&mut v.offers))
+    }
+
+    /// Запросы `Merchant` плагина: `new`, `free <id>`, `get <id>` → игрок и
+    /// по четыре строки на сделку, `set <id>\n<строки>`.
+    pub(super) fn merchant_request(&self, line: &str) -> String {
+        let (head, rest) = line.split_once('\n').unwrap_or((line, ""));
+        let mut f = head.split(' ');
+        let op = f.next().unwrap_or("");
+        let id = f.next().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+        match op {
+            "new" => {
+                let id = self.next_merchant.fetch_sub(1, Ordering::Relaxed);
+                self.merchants
+                    .lock()
+                    .unwrap()
+                    .insert(id, PluginMerchant::default());
+                id.to_string()
+            }
+            "free" => {
+                self.merchants.lock().unwrap().remove(&id);
+                String::new()
+            }
+            "get" => {
+                let merchants = self.merchants.lock().unwrap();
+                let Some(m) = merchants.get(&id) else {
+                    return String::new();
+                };
+                let mut out = m.trader.map_or_else(|| "-".to_owned(), |u| u.to_string());
+                for o in &m.offers {
+                    out.push('\n');
+                    out.push_str(&self.offer_lines(o));
+                }
+                out
+            }
+            "set" => {
+                let lines: Vec<&str> = rest.split('\n').filter(|l| !l.is_empty()).collect();
+                let offers: Option<Vec<Offer>> = lines
+                    .chunks(4)
+                    .map(|c| self.offer_from_lines(&c.join("\n")))
+                    .collect();
+                let Some(offers) = offers else {
+                    return "0".into();
+                };
+                u8::from(self.with_offers(id, |o| *o = offers).is_some()).to_string()
+            }
+            _ => {
+                unknown_request("merchant", line);
+                String::new()
+            }
+        }
+    }
+
     fn type_of(&self, trader: TraderKind) -> Option<i32> {
         self.survival
             .entity_types
@@ -2681,6 +3018,7 @@ impl PlayPlan {
                 .additional
                 .as_ref()
                 .and_then(|item| Some((self.item_id(&item.id)?, item.count.max(1)))),
+            wants: [0; 2],
             sell,
             uses: 0,
             max_uses: def.max_uses.max(1),
@@ -2761,10 +3099,7 @@ impl PlayPlan {
             let Some(site) = giver.potential_job_site else {
                 continue;
             };
-            let Some(kind) = self
-                .block(site)
-                .and_then(|s| poi::of_block(self.state_name(s)))
-            else {
+            let Some(kind) = self.block(site).and_then(|s| self.poi_kind(s)) else {
                 continue;
             };
             let giver_pos = giver.pos;
@@ -2875,10 +3210,7 @@ impl PlayPlan {
                 continue;
             };
             // `PoiManager.getType(pos)`: без POI скан ничего не делает.
-            let Some(kind) = self
-                .block(site)
-                .and_then(|s| poi::of_block(self.state_name(s)))
-            else {
+            let Some(kind) = self.block(site).and_then(|s| self.poi_kind(s)) else {
                 continue;
             };
             let pos = current.pos;
@@ -3161,10 +3493,7 @@ impl PlayPlan {
             return;
         };
         let dist = crate::mobs::dist2(v.pos, Self::poi_center(bell));
-        let exists = self
-            .block(bell)
-            .and_then(|s| poi::of_block(self.state_name(s)))
-            == Some("minecraft:meeting");
+        let exists = self.block(bell).and_then(|s| self.poi_kind(s)) == Some("minecraft:meeting");
         if validate_poi(dist, exists, false, false, false) != PoiValidation::Keep {
             v.meeting_point = None;
         }
@@ -3183,8 +3512,7 @@ impl PlayPlan {
             return;
         }
         let state = self.block(home);
-        let exists =
-            state.and_then(|s| poi::of_block(self.state_name(s))) == Some("minecraft:home");
+        let exists = state.and_then(|s| self.poi_kind(s)) == Some("minecraft:home");
         let occupied =
             state.is_some_and(|s| self.survival.placement.prop(s, "occupied") == Some("true"));
         // `bedIsOccupiedByVillager` нужен только для занятой кровати, когда
@@ -3216,37 +3544,43 @@ impl PlayPlan {
         if dist >= 16.0 * 16.0 {
             return;
         }
-        let exists = self
-            .block(site)
-            .and_then(|s| poi::of_block(self.state_name(s)))
-            == Some(v.profession.as_str());
+        let exists = self.block(site).and_then(|s| self.poi_kind(s)) == Some(v.profession.as_str());
         if validate_poi(dist, exists, false, false, false) != PoiValidation::Keep {
             v.job_site = None;
         }
     }
 
-    /// `ResetProfession` (work-пакет, каждый тик): без `JOB_SITE` и
-    /// `POTENTIAL_JOB_SITE` профессия не `none`/`nitwit` при `Xp=0` и уровне 1
-    /// сбрасывается в `none` (`RefreshBrain`, очистка `offers`).
+    /// `GoToPotentialJobSite.tick`: цель ставится каждый тик, поэтому прогулка
+    /// её не перебивает. Место у блока не меняем, пока житель к нему идёт.
+    fn walk_to_potential_job(&self, v: &mut Villager, site: [i32; 3]) {
+        if !v.move_target.is_some_and(|t| beside_job(t, site)) {
+            let Some(target) = self.stand_near(site, v.pos) else {
+                return;
+            };
+            v.move_target = Some(target);
+        }
+        v.move_speed = 0.5;
+        // `closeEnoughDist = 1` ваниль считает до самого блока, а здесь цель —
+        // клетка рядом с ним.
+        v.move_close = 0;
+        v.look_at = Some(Self::poi_center(site));
+        v.look_timer = 40;
+    }
+
+    /// `ResetProfession` (основной набор, каждый тик и в любой час): без
+    /// `JOB_SITE` при `Xp=0` и уровне 1 профессия сбрасывается в `none`
+    /// (`RefreshBrain`, очистка `offers`).
     fn reset_villager_profession(
         &self,
         id: i32,
         v: &mut Villager,
-    ) -> Option<(i32, String, String, i32)> {
-        if v.activity != Activity::Work
-            || v.job_site.is_some()
-            || v.potential_job_site.is_some()
-            || !should_reset_profession(&v.profession, v.xp, v.level)
-        {
+    ) -> Option<(i32, String, &'static str)> {
+        if v.job_site.is_some() || !should_reset_profession(&v.profession, v.xp, v.level) {
             return None;
         }
-        v.profession = "minecraft:none".into();
-        v.xp = 0;
-        v.level = 1;
-        v.offers.clear();
         v.work_active = false;
         v.goal_timer = 0;
-        Some((id, v.kind.clone(), v.profession.clone(), v.level))
+        Some((id, "minecraft:none".into(), "LOSING_JOB"))
     }
 
     /// `AcquirePoi(HOME, …, requiresFreeTicket = false)`: свободная кровать в
@@ -3648,11 +3982,7 @@ impl PlayPlan {
     fn stop_villager_sleep(&self, id: i32, v: &mut Villager, others: &[VillagerRef]) {
         if let Some(bed) = self.wake_villager(id, v, others) {
             // Кровать исчезла: забываем `HOME`, чтобы стек ушёл в `Idle`.
-            if self
-                .block(bed)
-                .and_then(|s| poi::of_block(self.state_name(s)))
-                != Some("minecraft:home")
-            {
+            if self.block(bed).and_then(|s| self.poi_kind(s)) != Some("minecraft:home") {
                 self.release_poi(bed);
                 v.home = None;
             }
@@ -3674,7 +4004,7 @@ impl PlayPlan {
         breedable: &[(i32, bool, String)],
         babies: &[(i32, u128, [f64; 3], Option<u128>)],
         births: &mut Vec<Birth>,
-        feed: &mut Vec<i32>,
+        later: &mut Vec<Later>,
         gossip: &mut Vec<(i32, i32)>,
     ) -> Option<([f64; 3], f32)> {
         // `MEETING_POINT` ищется до выбора цели, иначе стек не увидит встречу.
@@ -3691,7 +4021,7 @@ impl PlayPlan {
         }
         // `WanderingTrader.registerGoals` → `AvoidEntityGoal<Zombie>` и
         // `AvoidEntityGoal<Illager>`: без торговли торговец убегает от
-        // зомби/иллагеров/вексов в 8 блоках со скоростью 0.6. Это идёт раньше
+        // зомби/иллагеров/вексов в 8 блоках со множителем 0.5. Это идёт раньше
         // `VillagerPanicTrigger`, иначе паника съедает ход.
         if v.trader == TraderKind::Wandering
             && v.trading_player.is_none()
@@ -3699,8 +4029,8 @@ impl PlayPlan {
         {
             let away = trader_flee_target(v.pos, threat);
             v.move_target = Some(away);
-            v.move_speed = 0.6;
-            return self.walk_step(v, away, 0.6);
+            v.move_speed = 0.5;
+            return self.walk_step(v, away, 0.5);
         }
         // `VillagerPanicTrigger` (core, priority 0): `HURT_BY` или
         // `NEAREST_HOSTILE` включают `Activity.PANIC`; `start` один раз
@@ -3720,12 +4050,7 @@ impl PlayPlan {
             v.path_to = None;
         }
         if v.panicking {
-            // `VillagerCalmDown`: спокойствие только без `HURT_BY`,
-            // без `HURT_BY_ENTITY` и без `NEAREST_HOSTILE` ближе 6 блоков.
-            let hostile_near = v
-                .nearest_hostile
-                .is_some_and(|hostile| crate::mobs::dist2(v.pos, hostile) < 36.0);
-            if !v.hurt_by && v.hurt_entity.is_none() && !hostile_near {
+            if !still_scared(v.pos, v.hurt_by, v.nearest_hostile, v.hurt_from) {
                 v.hurt_by = false;
                 v.hurt_entity = None;
                 v.hurt_from = None;
@@ -3755,7 +4080,7 @@ impl PlayPlan {
         }
         // `SetRaidStatus`: пре-рейд/укрытие важнее расписания.
         if v.raid_phase != RaidPhase::None
-            && let Some(step) = self.raid_step(id, v)
+            && let Some(step) = self.raid_step(id, v, later)
         {
             return Some(step);
         }
@@ -3800,7 +4125,7 @@ impl PlayPlan {
         {
             return Some(step);
         }
-        // `WanderingTrader.WanderToPositionGoal(0.6)`: идёт к `WanderTarget`
+        // `WanderingTrader.WanderToPositionGoal(0.35)`: идёт к `WanderTarget`
         // и стирает его по достижении.
         if v.trader == TraderKind::Wandering
             && v.trading_player.is_none()
@@ -3815,8 +4140,8 @@ impl PlayPlan {
                 v.wander_target = None;
             } else {
                 v.move_target = Some(center);
-                v.move_speed = 0.6;
-                return self.walk_step(v, center, 0.6);
+                v.move_speed = 0.35;
+                return self.walk_step(v, center, 0.35);
             }
         }
         // `GoToWantedItem` (work-пакет, приоритет 5).
@@ -3884,8 +4209,10 @@ impl PlayPlan {
                         v.cant_reach_target = Some(cell);
                         v.cant_reach_since = 0;
                     }
-                    // Скорость из `WalkTarget` (у поведения своя, иначе 0.14).
-                    if let Some(step) = self.walk_step(v, target, walk_speed(v.move_speed)) {
+                    // Скорость из `WalkTarget` (у поведения своя, иначе обычная).
+                    if let Some(step) =
+                        self.walk_step(v, target, walk_modifier(v.move_speed, v.trader))
+                    {
                         return Some(step);
                     }
                     // Путь не построен/житель застрял (`tryComputePath` false).
@@ -3985,7 +4312,8 @@ impl PlayPlan {
                     if ready {
                         v.work_cooldown = now;
                     }
-                    if !at_site {
+                    // `Behavior.DEFAULT_DURATION`: потом `RunOne` выбирает заново.
+                    if !at_site || v.work_active && work_shift_over(now, v.work_cooldown) {
                         v.work_active = false;
                         v.goal_timer = 0;
                     } else {
@@ -4004,7 +4332,7 @@ impl PlayPlan {
                                     );
                                 }
                                 self.use_workstation(v);
-                                self.try_restock(id, v, now);
+                                v.restock_due = true;
                             } else {
                                 // Старт не состоялся — RunOne перевыбирает.
                                 v.goal_timer = 0;
@@ -4274,7 +4602,7 @@ impl PlayPlan {
         // Навигация продолжается, пока поведение-«однократка» уже
         // завершилось (`MoveToTargetSink`).
         if let Some(target) = v.move_target
-            && let Some(step) = self.walk_step(v, target, 0.14)
+            && let Some(step) = self.walk_step(v, target, walk_modifier(0.0, v.trader))
         {
             return Some(step);
         }
@@ -4330,6 +4658,30 @@ impl PlayPlan {
                 }
             }
         }
+        // `VillagerMakeLove` — свой `GateBehavior` рядом с `RunOne`: пока есть
+        // `BREED_TARGET`, он тикает при любой ветке. Иначе пауза или беседа
+        // съедала единственный тик, в который рождается ребёнок.
+        if v.activity == Activity::Idle
+            && v.breed_target.is_some()
+            && let Some(step) = self.breed_step(id, v, others, breedable, births, later)
+        {
+            return Some(step);
+        }
+        // Нас держит рядом чужой `VillagerMakeLove`: ни прогулка, ни беседа не
+        // уводят, пока ухаживающий ближе 5 (в квадрате).
+        if v.activity == Activity::Idle
+            && let Some((suitor, at)) = v.courted
+        {
+            if self.game_time() - at <= 1 {
+                let yaw = look_yaw(v.pos, suitor);
+                v.yaw = yaw;
+                return match stop_point(v.pos, suitor, COURT_STOP) {
+                    Some(step) => self.walk_step(v, step, 0.5),
+                    None => Some((v.pos, yaw)),
+                };
+            }
+            v.courted = None;
+        }
         // `getIdlePackage` RunOne: кошка/прыжки/размножение по весам.
         if v.activity == Activity::Idle {
             match v.idle_goal {
@@ -4346,7 +4698,7 @@ impl PlayPlan {
                     v.goal_timer = 0;
                 }
                 IdleGoal::Breed if self.can_breed(v) => {
-                    if let Some(step) = self.breed_step(id, v, others, breedable, births, feed) {
+                    if let Some(step) = self.breed_step(id, v, others, breedable, births, later) {
                         return Some(step);
                     }
                     v.goal_timer = 0;
@@ -4411,7 +4763,7 @@ impl PlayPlan {
         }
         if v.activity == Activity::Idle
             && (v.breed_target.is_some() || self.can_breed(v))
-            && let Some(step) = self.breed_step(id, v, others, breedable, births, feed)
+            && let Some(step) = self.breed_step(id, v, others, breedable, births, later)
         {
             return Some(step);
         }
@@ -4484,7 +4836,7 @@ impl PlayPlan {
                 v.move_target
             }
         }?;
-        self.walk_step(v, target, 0.14)
+        self.walk_step(v, target, walk_modifier(0.0, v.trader))
     }
 
     /// `Sensing.hasLineOfSight`: трассировка взгляда по клеткам.
@@ -4653,8 +5005,8 @@ impl PlayPlan {
         {
             let away = trader_flee_target(v.pos, threat);
             v.move_target = Some(away);
-            v.move_speed = 0.6;
-            return self.walk_step(v, away, 0.6);
+            v.move_speed = 0.5;
+            return self.walk_step(v, away, 0.5);
         }
         if v.trading_player.is_none()
             && let Some(target) = v.wander_target
@@ -4668,8 +5020,8 @@ impl PlayPlan {
                 v.wander_target = None;
             } else {
                 v.move_target = Some(center);
-                v.move_speed = 0.6;
-                return self.walk_step(v, center, 0.6);
+                v.move_speed = 0.35;
+                return self.walk_step(v, center, 0.35);
             }
         }
         None
@@ -4808,7 +5160,6 @@ impl PlayPlan {
                 }
             }
         }
-        v.yaw = look_yaw(v.pos, pos);
         v.show_timer -= 1;
         if v.show_timer <= 0 {
             self.stop_showing(id, v);
@@ -4946,7 +5297,7 @@ impl PlayPlan {
     }
 
     /// `BlockAndLightGetter.canSeeSky`: небесный свет 15 в клетке.
-    fn can_see_sky(&self, pos: [f64; 3]) -> bool {
+    pub(super) fn can_see_sky(&self, pos: [f64; 3]) -> bool {
         let cell = [
             pos[0].floor() as i32,
             pos[1].floor() as i32,
@@ -5170,10 +5521,7 @@ impl PlayPlan {
                 h
             }
         };
-        let valid = self
-            .block(hiding)
-            .and_then(|s| poi::of_block(self.state_name(s)))
-            == Some("minecraft:home");
+        let valid = self.block(hiding).and_then(|s| self.poi_kind(s)) == Some("minecraft:home");
         if !valid {
             v.hiding_place = None;
             return None;
@@ -5195,7 +5543,12 @@ impl PlayPlan {
     }
 
     /// `getPreRaidPackage`/`getRaidPackage`: сбор у колокола или укрытие.
-    fn raid_step(&self, id: i32, v: &mut Villager) -> Option<([f64; 3], f32)> {
+    fn raid_step(
+        &self,
+        id: i32,
+        v: &mut Villager,
+        later: &mut Vec<Later>,
+    ) -> Option<([f64; 3], f32)> {
         match v.raid_phase {
             RaidPhase::None => None,
             RaidPhase::Victory => {
@@ -5277,7 +5630,7 @@ impl PlayPlan {
                 {
                     self.ring_villager_bell(bell);
                     // `BellBlockEntity.updateEntities`: слышат все в 32 блоках.
-                    self.alert_villagers_bell(bell);
+                    later.push(Later::Bell(bell));
                 }
                 let now = self.game_time();
                 // `SetWalkTargetFromBlockMemory(MEETING_POINT, 0.75, 2, 150, 200)`:
@@ -5404,49 +5757,41 @@ impl PlayPlan {
         !self.secondary_job_sites(v.pos).is_empty()
     }
 
-    /// `SetLookAndInteract(PLAYER, 4)`: запомнить игрока в 4 блоках и
-    /// смотреть на него (`INTERACTION_TARGET`).
-    fn player_interact_step(
-        &self,
-        v: &mut Villager,
-        players: &[(Uuid, [f64; 3], Option<Stack>)],
-    ) -> Option<f32> {
-        if let Some(target) = v.player_target {
-            let Some(pos) = players
-                .iter()
-                .find(|(uuid, _, _)| *uuid == target)
-                .map(|(_, pos, _)| *pos)
-            else {
-                // Игрока нет в зоне трекинга — `ShowTradesToPlayer.stop`
-                // сотрёт `INTERACTION_TARGET`.
-                return None;
-            };
-            if v.player_timer > 0
-                && crate::mobs::dist2(v.pos, pos) <= 17.0
-                && self.has_line_of_sight(v.pos, pos)
-            {
-                v.player_timer -= 1;
-                return Some(look_yaw(v.pos, pos));
-            }
-            // `LookAtTargetSink` истёк, но `INTERACTION_TARGET`
-            // (память) живёт до `ShowTradesToPlayer.stop`.
-            return None;
+    /// `SetLookAndInteract(PLAYER, 4)`: запомнить видимого игрока в 4 блоках
+    /// (`INTERACTION_TARGET`). Своя задача мозга: идёт каждый тик, даже когда
+    /// житель шагает или смотрит на что-то другое.
+    fn notice_player(&self, v: &mut Villager, players: &[(Uuid, [f64; 3], Option<Stack>)]) {
+        if v.player_target.is_some() {
+            return;
         }
-        let target = players
+        let nearest = players
             .iter()
             .filter(|(_, pos, _)| {
-                look_and_interact_near(
-                    crate::mobs::dist2(v.pos, *pos),
-                    self.has_line_of_sight(v.pos, *pos),
-                )
+                let dist = crate::mobs::dist2(v.pos, *pos);
+                // Луч зрения — только к тем, кто уже достаточно близко.
+                look_and_interact_near(dist, true)
+                    && look_and_interact_near(dist, self.has_line_of_sight(v.pos, *pos))
             })
             .min_by(|a, b| {
                 crate::mobs::dist2(v.pos, a.1).total_cmp(&crate::mobs::dist2(v.pos, b.1))
-            })?;
-        v.player_target = Some(target.0);
-        // `LookAtTargetSink(45, 90)` держит LOOK_TARGET после OneShot.
-        v.player_timer = 45 + (rand::random::<u32>() % 46) as i32;
-        Some(look_yaw(v.pos, target.1))
+            });
+        if let Some(target) = nearest {
+            v.player_target = Some(target.0);
+        }
+    }
+
+    /// `ShowTradesToPlayer.lookAtTarget`: пока житель показывает сделки, он
+    /// каждый тик ставит `LOOK_TARGET` на игрока — важнее прочих взглядов.
+    fn look_at_customer(
+        &self,
+        v: &Villager,
+        players: &[(Uuid, [f64; 3], Option<Stack>)],
+    ) -> Option<f32> {
+        let customer = v.show_player?;
+        players
+            .iter()
+            .find(|(uuid, _, _)| *uuid == customer)
+            .map(|(_, pos, _)| look_yaw(v.pos, *pos))
     }
 
     /// `getFullLookBehavior`/`getMinimalLookBehavior`: `RunOne` с весами
@@ -5560,7 +5905,7 @@ impl PlayPlan {
             if v.cat_timer > 0 {
                 v.cat_timer -= 1;
                 if crate::mobs::dist2(v.pos, cat) > 4.0 {
-                    return self.walk_step(v, [cat[0], v.pos[1], cat[2]], 0.14);
+                    return self.walk_step(v, [cat[0], v.pos[1], cat[2]], 0.5);
                 }
                 let yaw = look_yaw(v.pos, cat);
                 v.yaw = yaw;
@@ -5587,7 +5932,7 @@ impl PlayPlan {
             v.yaw = yaw;
             Some((v.pos, yaw))
         } else {
-            self.walk_step(v, [cat[0], v.pos[1], cat[2]], 0.14)
+            self.walk_step(v, [cat[0], v.pos[1], cat[2]], 0.5)
         }
     }
 
@@ -5651,8 +5996,11 @@ impl PlayPlan {
             return None;
         }
         // `UseBonemeal.checkExtraStartConditions`: `tickCount % 10`, сессии
-        // не чаще 160 тиков.
-        if v.work_goal == WorkGoal::UseBonemeal && !bonemeal_ready(v.tick_count, v.last_bonemeal) {
+        // не чаще 160 тиков. Идущую сессию это условие не прерывает.
+        if v.work_goal == WorkGoal::UseBonemeal
+            && v.farm_deadline == 0
+            && !bonemeal_ready(v.tick_count, v.last_bonemeal)
+        {
             return None;
         }
         // `checkExtraStartConditions`: `countItem(BONE_MEAL) > 0` только для
@@ -5687,6 +6035,13 @@ impl PlayPlan {
                     }
                 }
                 return Some((v.pos, v.yaw));
+            }
+            // Приподнятая грядка: у самой клетки обычная ходьба уже считает цель
+            // достигнутой, а работать можно, только взойдя на неё.
+            let (dx, dz) = (center[0] - v.pos[0], center[2] - v.pos[2]);
+            if dx * dx + dz * dz < ARRIVED * ARRIVED {
+                let at = [center[0], v.pos[1], center[2]];
+                return self.walk_step_direct(v, at, walk_blocks(v.trader, 0.5), 0.1);
             }
             // `WalkTarget(aboveFarmlandPos/cropPos, 0.5, 1)`.
             return self.walk_step(v, [center[0], v.pos[1], center[2]], 0.5);
@@ -5970,7 +6325,7 @@ impl PlayPlan {
             let mut dropped = self.sim().dropped.lock().unwrap();
             if let Some(id) = v.pickup_target {
                 if let Some(d) = dropped.get(&id) {
-                    if d.pickup_delay == 0
+                    if d.free_for_mobs()
                         && villager_wants_item(self.item_name(d.stack.item), &v.profession)
                     {
                         found = Some((id, d.pos, d.stack));
@@ -5988,7 +6343,7 @@ impl PlayPlan {
                 let nearest = dropped
                     .iter()
                     .filter(|(_, d)| {
-                        d.pickup_delay == 0
+                        d.free_for_mobs()
                             && villager_wants_item(self.item_name(d.stack.item), &v.profession)
                             && villager_sees_item(v.pos, d.pos)
                             && self.has_line_of_sight(v.pos, d.pos)
@@ -6026,7 +6381,7 @@ impl PlayPlan {
         }
         let (_, pos, _) = found?;
         v.move_target = Some(pos);
-        self.walk_step(v, pos, 0.3)
+        self.walk_step(v, pos, 0.5)
     }
 
     /// `Mob.aiStep`: каждый тик подбирает предметы, чьи AABB пересекаются с
@@ -6035,7 +6390,7 @@ impl PlayPlan {
         let mut dropped = self.sim().dropped.lock().unwrap();
         let mut taken = Vec::new();
         for (&id, d) in dropped.iter_mut() {
-            if d.pickup_delay > 0
+            if !d.free_for_mobs()
                 || !villager_wants_item(self.item_name(d.stack.item), &v.profession)
                 || !villager_in_reach(v.pos, d.pos)
             {
@@ -6599,7 +6954,7 @@ impl PlayPlan {
         others: &[VillagerRef],
         breedable: &[(i32, bool, String)],
         births: &mut Vec<Birth>,
-        feed: &mut Vec<i32>,
+        later: &mut Vec<Later>,
     ) -> Option<([f64; 3], f32)> {
         let now = self.game_time();
         if let Some(target) = v.breed_target {
@@ -6643,21 +6998,23 @@ impl PlayPlan {
             if dist > 5.0 {
                 // `tick`: пока пара дальше 5 (в квадрате), идём навстречу
                 // (`lockGazeAndWalkToEachOther(..., 0.5, 2)`).
-                if let Some(step) = stop_point(v.pos, *pos, 2.0) {
+                if let Some(step) = stop_point(v.pos, *pos, COURT_STOP) {
                     return self.walk_step(v, step, 0.5);
                 }
                 let yaw = look_yaw(v.pos, *pos);
                 v.yaw = yaw;
                 return Some((v.pos, yaw));
             }
-            // Близко: взгляд друг на друга каждый тик.
+            // Близко: взгляд друг на друга и шаг навстречу каждый тик, причём
+            // обоим — `lockGazeAndWalkToEachOther` ставит цель и партнёру.
             let yaw = look_yaw(v.pos, *pos);
             v.yaw = yaw;
+            later.push(Later::Come(*other_id, v.pos));
             if now >= v.breed_until {
                 // `eatAndDigestFood` обоим, затем `tryToGiveBirth`.
                 self.eat_and_digest_food(v);
                 if let Some(partner) = v.breed_partner {
-                    feed.push(partner);
+                    later.push(Later::Eat(partner));
                 }
                 self.try_birth(id, v, breedable, births);
             } else if rand::random::<u32>().is_multiple_of(35) {
@@ -6975,7 +7332,7 @@ impl PlayPlan {
     }
 
     /// Жидкость состояния блока: вода/лава (как `state_fluid`).
-    fn fluid_kind(&self, p: [i32; 3]) -> Option<crate::fluids::Kind> {
+    pub(super) fn fluid_kind(&self, p: [i32; 3]) -> Option<crate::fluids::Kind> {
         self.block(p)
             .and_then(|s| crate::fluids::state_fluid(&self.survival.placement, s))
             .map(|f| f.kind)
@@ -7042,13 +7399,65 @@ impl PlayPlan {
         moved
     }
 
+    /// `LivingEntity.travel` по вертикали: без опоры под ногами житель падает.
+    ///
+    /// Опору даёт клетка под центром: ходьба считает ноги так же. В жидкости
+    /// высоту задаёт [`Self::swim_step`], в прыжке на кровати — сам прыжок.
+    fn fall_step(&self, v: &mut Villager, weightless: bool) -> Fell {
+        let mut fell = Fell::default();
+        if weightless || v.jump_phase > 0 || self.fluid_surface(v.pos).is_some() {
+            (v.fall_speed, v.fallen) = (0.0, 0.0);
+            return fell;
+        }
+        let (x, z) = (v.pos[0].floor() as i32, v.pos[2].floor() as i32);
+        // Ноги ровно на грани стоят на клетке ниже неё. Невыданный чанк — опора.
+        let support = |y: f64| {
+            let cell = [x, (y - 1e-6).floor() as i32, z];
+            (self.block(cell).is_none() || self.walk_blocked(cell)).then_some(cell[1] + 1)
+        };
+        if support(v.pos[1]).is_none() {
+            v.fall_speed = (v.fall_speed + 0.08) * 0.98;
+            let to = v.pos[1] - v.fall_speed;
+            // Клетки по пути: за тик на большой скорости можно пролететь несколько.
+            let mut y = v.pos[1].ceil() - 1.0;
+            let mut land = None;
+            while y > to && land.is_none() {
+                land = support(y).map(f64::from);
+                y -= 1.0;
+            }
+            let land = land.or_else(|| support(to).map(f64::from).filter(|top| *top >= to));
+            let next = land.unwrap_or(to).min(v.pos[1]);
+            v.fallen += v.pos[1] - next;
+            v.pos[1] = next;
+            v.airborne = land.is_none();
+            fell.moved = true;
+            if land.is_none() {
+                return fell;
+            }
+        }
+        if v.fallen > 0.0 {
+            let damage = crate::mobs::fall_damage(v.fallen, 3.0);
+            fell.damage = (damage > 0.0).then_some(damage);
+        }
+        (v.fall_speed, v.fallen) = (0.0, 0.0);
+        fell
+    }
+
     /// `PathNavigation`: строит A*-путь к цели и ведёт жителя по узлам.
     /// Прямой шаг остаётся запасным, если путь не найден.
-    fn walk_step(&self, v: &mut Villager, target: [f64; 3], speed: f64) -> Option<([f64; 3], f32)> {
+    ///
+    /// `modifier` — множитель поведения (`speedModifier`), а не блоки за тик.
+    fn walk_step(
+        &self,
+        v: &mut Villager,
+        target: [f64; 3],
+        modifier: f64,
+    ) -> Option<([f64; 3], f32)> {
+        let speed = walk_blocks(v.trader, modifier);
         let dx = target[0] - v.pos[0];
         let dz = target[2] - v.pos[2];
         let dist = (dx * dx + dz * dz).sqrt();
-        if dist < 0.8 {
+        if dist < ARRIVED {
             v.move_target = None;
             v.move_speed = 0.0;
             v.path_from = None;
@@ -7100,7 +7509,7 @@ impl PlayPlan {
                 f64::from(node[1]),
                 f64::from(node[2]) + 0.5,
             ];
-            let out = self.walk_step_direct(v, step, speed);
+            let out = self.walk_step_direct(v, step, speed, ARRIVED);
             if out.is_none() {
                 // Путь устарел (дверь/блок/динамическая преграда) —
                 // перестроим чуть позже, не каждый тик.
@@ -7110,7 +7519,7 @@ impl PlayPlan {
             }
             return out;
         }
-        let out = self.walk_step_direct(v, target, speed);
+        let out = self.walk_step_direct(v, target, speed, ARRIVED);
         if out.is_none() {
             v.nav_goal = Some(goal);
             v.nav_repath = now + 200;
@@ -7124,11 +7533,12 @@ impl PlayPlan {
         v: &mut Villager,
         target: [f64; 3],
         speed: f64,
+        arrived: f64,
     ) -> Option<([f64; 3], f32)> {
         let dx = target[0] - v.pos[0];
         let dz = target[2] - v.pos[2];
         let dist = (dx * dx + dz * dz).sqrt();
-        if dist < 0.8 {
+        if dist < arrived {
             v.move_target = None;
             v.move_speed = 0.0;
             v.path_from = None;
@@ -7160,14 +7570,11 @@ impl PlayPlan {
         if stepped_y > v.pos[1] {
             // Подъём на блок: ноги сразу на его верхней грани.
             v.pos[1] = stepped_y;
-        } else {
+        } else if let Some(surface) = self.fluid_surface(v.pos) {
             // В жидкости вертикаль задаёт плавучесть (`Swim`), а не Y узла
-            // пути: иначе житель шёл бы по дну водоёма.
-            let y_target = match self.fluid_surface(v.pos) {
-                Some(surface) => target[1].max(surface),
-                None => target[1],
-            };
-            v.pos[1] += (y_target - v.pos[1]).clamp(-0.2, 0.2);
+            // пути: иначе житель шёл бы по дну водоёма. На суше вниз ведёт
+            // только падение, см. [`Self::fall_step`].
+            v.pos[1] += (target[1].max(surface) - v.pos[1]).clamp(-0.2, 0.2);
         }
         v.yaw = yaw;
         v.airborne = false;
@@ -7180,7 +7587,11 @@ impl PlayPlan {
     /// получает её профессию; если блок исчез или сменился, профессия
     /// сбрасывается в `none`, а место освобождается. Возвращает данные для
     /// `DATA_VILLAGER_DATA`, если профессия/уровень изменились.
-    fn update_villager_job(&self, id: i32, v: &mut Villager) -> Option<(i32, String, String, i32)> {
+    fn update_villager_job(
+        &self,
+        id: i32,
+        v: &mut Villager,
+    ) -> Option<(i32, String, &'static str)> {
         if v.trader != TraderKind::Villager {
             return None;
         }
@@ -7197,9 +7608,7 @@ impl PlayPlan {
         // `GoToPotentialJobSite`: 1200 тиков на дорогу, `stop` освобождает POI.
         if let Some(site) = v.potential_job_site {
             let dist = crate::mobs::dist2(v.pos, Self::poi_center(site));
-            let kind = self
-                .block(site)
-                .and_then(|s| poi::of_block(self.state_name(s)));
+            let kind = self.block(site).and_then(|s| self.poi_kind(s));
             // `ValidateNearbyPoi(POTENTIAL_JOB_SITE)`: только ближе 16; при
             // исчезновении POI память стирается без `release` (claim снимает
             // `note_poi` при изменении блока).
@@ -7230,11 +7639,7 @@ impl PlayPlan {
                 self.hub
                     .send_about(id, inv::entity_event(self.ids.entity_event, id, 14));
                 if should_assign_profession(&v.profession) {
-                    v.profession = kind.to_owned();
-                    v.xp = 0;
-                    v.level = 1;
-                    v.offers = self.offers_for(&v.profession, v.level, &v.kind, v.pos);
-                    return Some((id, v.kind.clone(), v.profession.clone(), v.level));
+                    return Some((id, kind.to_owned(), "EMPLOYED"));
                 }
                 return None;
             }
@@ -7247,12 +7652,7 @@ impl PlayPlan {
                 v.potential_job_since = now;
             }
             // `tick`: `setWalkAndLookTargetMemories(villager, pos, 0.5, 1)`.
-            if let Some(target) = self.stand_near(site, v.pos) {
-                v.move_target = Some(target);
-                v.move_speed = 0.5;
-                v.look_at = Some(Self::poi_center(site));
-                v.look_timer = 40;
-            }
+            self.walk_to_potential_job(v, site);
             return None;
         }
         let types = if v.profession == "minecraft:none" {
@@ -7281,10 +7681,7 @@ impl PlayPlan {
                 }
                 retry.mark_attempt(now);
             }
-            let Some(kind) = self
-                .block(site)
-                .and_then(|s| poi::of_block(self.state_name(s)))
-            else {
+            let Some(kind) = self.block(site).and_then(|s| self.poi_kind(s)) else {
                 continue;
             };
             if v.profession != "minecraft:none" && kind != v.profession {
@@ -7322,12 +7719,7 @@ impl PlayPlan {
             v.potential_job_since = 0;
             if potential_job_walk_allowed(v.activity) {
                 v.potential_job_since = now;
-                if let Some(target) = self.stand_near(site, v.pos) {
-                    v.move_target = Some(target);
-                    v.move_speed = 0.5;
-                    v.look_at = Some(Self::poi_center(site));
-                    v.look_timer = 40;
-                }
+                self.walk_to_potential_job(v, site);
             }
             return None;
         }
@@ -7405,6 +7797,7 @@ impl PlayPlan {
             last_restock: 0,
             restocks_today: 0,
             last_restock_check_day: 0,
+            restock_due: false,
             gift_timer: 600,
             gift_wait: None,
             gossips: BTreeMap::new(),
@@ -7456,6 +7849,8 @@ impl PlayPlan {
             jump_reach: 0,
             last_bed_check: 0,
             airborne: false,
+            fall_speed: 0.0,
+            fallen: 0.0,
             farm_target: None,
             farm_cooldown: 0,
             last_bonemeal: 0,
@@ -7477,11 +7872,11 @@ impl PlayPlan {
             look_at: None,
             look_timer: 0,
             player_target: None,
-            player_timer: 0,
             goal_timer: 0,
             breed_target: None,
             breed_partner: None,
             breed_until: 0,
+            courted: None,
             door_node: None,
             door_cooldown: 0,
             inventory: [None; 8],
@@ -7530,6 +7925,7 @@ impl PlayPlan {
         }
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         self.sim().villagers.lock().unwrap().insert(id, v.clone());
+        self.note_native(id, v.uuid);
         self.mark_work();
         self.sim().entity_new.lock().unwrap().insert((
             (v.pos[0].floor() as i32) >> 4,
@@ -7559,8 +7955,8 @@ impl PlayPlan {
             0,
         )];
         if v.trader == TraderKind::Villager {
-            // `Villager.DATA_VILLAGER_DATA` (индекс 18) и
-            // `DATA_VILLAGER_DATA_FINALIZED` (19).
+            // `Villager.DATA_VILLAGER_DATA` (индекс 19) и
+            // `DATA_VILLAGER_DATA_FINALIZED` (20).
             out.push(play::entity_meta(
                 self.ids.set_entity_data,
                 id,
@@ -7569,22 +7965,22 @@ impl PlayPlan {
                     // раньше остальных метаданных.
                     (16, play::Meta::Bool(v.age < 0)),
                     (
-                        18,
+                        19,
                         play::Meta::VillagerData {
                             kind: self.villager_type_id(&v.kind),
                             profession: self.profession_id(&v.profession),
                             level: v.level,
                         },
                     ),
-                    (19, play::Meta::Bool(true)),
+                    (20, play::Meta::Bool(true)),
                 ],
             ));
         } else {
-            // `AbstractVillager.DATA_UNHAPPY_COUNTER` (17).
+            // `AbstractVillager.DATA_UNHAPPY_COUNTER` (18).
             out.push(play::entity_meta(
                 self.ids.set_entity_data,
                 id,
-                &[(17, play::Meta::Int(0))],
+                &[(18, play::Meta::Int(0))],
             ));
         }
         Some(out)
@@ -7754,8 +8150,10 @@ impl PlayPlan {
                 pos: v.pos,
                 range: self.tracking_range(self.type_of(v.trader).unwrap_or(0)),
             };
+            let (uuid, named) = (v.uuid, v.custom_name.is_some());
             self.sim().villagers.lock().unwrap().insert(id, v);
             self.hub.spawn_tracked(tracked, packets);
+            self.note_spawned(id, uuid, named);
             self.mark_work();
         }
         if self.sim().villagers.lock().unwrap().is_empty() {
@@ -7885,11 +8283,23 @@ impl PlayPlan {
             .filter(|e| e.mob.alive() && e.mob.species == crate::mobs::Species::IronGolem)
             .map(|e| e.mob.pos)
             .collect();
+        // Жители видят игроков своего мира, но не зрителей.
+        let dim = self.active_dim();
+        let visible: std::collections::HashSet<Uuid> = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p)| p.collects && p.dimension == dim)
+            .map(|(uuid, _)| *uuid)
+            .collect();
         let players: Vec<(Uuid, [f64; 3], Option<Stack>)> = self
             .live
             .lock()
             .unwrap()
             .iter()
+            .filter(|(uuid, _)| visible.contains(uuid))
             .map(|(uuid, l)| (*uuid, l.pos, l.slots[36 + l.selected.min(8)]))
             .collect();
         let paths: Vec<VillagerPath> = self
@@ -7901,10 +8311,12 @@ impl PlayPlan {
             .filter_map(|(&id, v)| Some((id, v.pos, v.path_from?, v.path_to?)))
             .collect();
         let mut births: Vec<Birth> = Vec::new();
-        let mut feed: Vec<i32> = Vec::new();
+        let mut later: Vec<Later> = Vec::new();
+        // `Entity.isNoGravity`: флаг общий для всех сущностей и живёт в реестре.
+        let weightless = self.weightless(&ids);
         let mut gossip: Vec<(i32, i32)> = Vec::new();
         let mut gone = Vec::new();
-        let mut jobs: Vec<(i32, String, String, i32)> = Vec::new();
+        let mut jobs: Vec<(i32, String, &'static str)> = Vec::new();
         let hero_id = self
             .survival
             .effects
@@ -7923,6 +8335,7 @@ impl PlayPlan {
         };
         let mut gifts: Vec<([f64; 3], [f64; 3], String, bool)> = Vec::new();
         let mut golem_checks: Vec<(i32, usize)> = Vec::new();
+        let mut falls: Vec<(i32, f32)> = Vec::new();
         let mut zombie_hits: Vec<(i32, f32, Uuid, crate::mobs::Species, [f64; 3])> = Vec::new();
         // `Villager.customServerAiStep`: event 14 после `broadcastEntityEvent`.
         let mut trade_events: Vec<i32> = Vec::new();
@@ -7997,8 +8410,13 @@ impl PlayPlan {
                     zombie_hits.push((id, damage, *uuid, *species, *pos));
                 }
             }
-            if v.trader == TraderKind::Villager {
-                if v.last_job_check == 0 {
+            if v.trader == TraderKind::Villager && !v.no_ai {
+                if v.potential_job_site.is_some() {
+                    // `GoToPotentialJobSite` и `AssignProfessionFromJobSite` — каждый тик.
+                    if let Some(change) = self.update_villager_job(id, v) {
+                        jobs.push(change);
+                    }
+                } else if v.last_job_check == 0 {
                     // `AcquirePoi`: первый скан откладывается на 0..19 тиков.
                     v.last_job_check = first_poi_scan(now, rand::random());
                 } else if now >= v.last_job_check {
@@ -8155,9 +8573,13 @@ impl PlayPlan {
             if v.trader == TraderKind::Villager && !v.no_ai {
                 self.validate_meeting_poi(v);
                 // `ValidateNearbyPoi(JOB_SITE)` и `ResetProfession` — каждый тик.
-                self.validate_villager_job(v);
-                if let Some(change) = self.reset_villager_profession(id, v) {
-                    jobs.push(change);
+                // Нанятый в этом тике получит профессию в его конце: до тех пор
+                // место сверять не с чем, и оно сразу бы освободилось.
+                if !jobs.iter().any(|(hired, ..)| *hired == id) {
+                    self.validate_villager_job(v);
+                    if let Some(change) = self.reset_villager_profession(id, v) {
+                        jobs.push(change);
+                    }
                 }
                 // `ValidateNearbyPoi(HOME)` — каждый тик.
                 self.validate_villager_home(v, &villager_pos);
@@ -8171,9 +8593,7 @@ impl PlayPlan {
                     }
                 }
                 let bed_gone = v.sleeping.is_some_and(|bed| {
-                    self.block(bed)
-                        .and_then(|s| poi::of_block(self.state_name(s)))
-                        != Some("minecraft:home")
+                    self.block(bed).and_then(|s| self.poi_kind(s)) != Some("minecraft:home")
                 });
                 // `SleepInBed.canStillUse`: REST (без паники/рейда/HIDE), дом
                 // на месте, `y > bedY + 0.4` и `closerToCenterThan(…, 1.14)`.
@@ -8199,6 +8619,10 @@ impl PlayPlan {
                 if v.sleeping.is_none() {
                     // `Swim` (core-пакет): всплывание в воде/лаве каждый тик.
                     let swam = self.swim_step(v);
+                    let fell = self.fall_step(v, weightless.contains(&id));
+                    if let Some(damage) = fell.damage {
+                        falls.push((id, damage));
+                    }
                     if let Some((pos, yaw)) = self.villager_ai_step(
                         id,
                         v,
@@ -8208,32 +8632,27 @@ impl PlayPlan {
                         &breedable,
                         &babies,
                         &mut births,
-                        &mut feed,
+                        &mut later,
                         &mut gossip,
                     ) {
                         moves.push((id, pos, yaw, v.sent_pos, !v.airborne));
                         v.sent_pos = play::quantize(v.pos);
-                    } else if let Some(yaw) =
-                        self.look_step(v, &others, &players, &cats, &look_targets)
+                    } else if let Some(yaw) = self
+                        .look_at_customer(v, &players)
+                        .or_else(|| self.look_step(v, &others, &players, &cats, &look_targets))
                     {
                         v.yaw = yaw;
                         moves.push((id, v.pos, yaw, v.sent_pos, true));
                         v.sent_pos = play::quantize(v.pos);
-                    } else if let Some(yaw) = self.player_interact_step(v, &players) {
-                        // `SetLookAndInteract` ниже по приоритету (10), чем
-                        // look-RunOne (5) — срабатывает только в паузе
-                        // `DoNothing`, а не вместо взгляда на кошку/жителя.
-                        v.yaw = yaw;
-                        moves.push((id, v.pos, yaw, v.sent_pos, true));
-                        v.sent_pos = play::quantize(v.pos);
-                    } else if swam {
-                        // Житель всплыл, но других целей в этом тике нет.
-                        moves.push((id, v.pos, v.yaw, v.sent_pos, false));
+                    } else if swam || fell.moved {
+                        // Житель всплыл или упал, но других целей в этом тике нет.
+                        moves.push((id, v.pos, v.yaw, v.sent_pos, !swam && !v.airborne));
                         v.sent_pos = play::quantize(v.pos);
                     }
                 }
                 if trades_and_gifts_active(v.activity) {
                     self.show_trades_step(id, v, &players);
+                    self.notice_player(v, &players);
                 } else if v.show_player.is_some() || v.show_sent.is_some() {
                     // Активность без `ShowTradesToPlayer` — `stop`: снять
                     // предмет и стереть `INTERACTION_TARGET`.
@@ -8241,13 +8660,17 @@ impl PlayPlan {
                 }
                 self.sync_bonemeal_hand(id, v);
             }
-            if v.trader == TraderKind::Wandering
-                && !v.no_ai
-                && v.sleeping.is_none()
-                && let Some((pos, yaw)) = self.trader_ai_step(v)
-            {
-                moves.push((id, pos, yaw, v.sent_pos, !v.airborne));
-                v.sent_pos = play::quantize(v.pos);
+            if v.trader == TraderKind::Wandering && !v.no_ai && v.sleeping.is_none() {
+                let fell = self.fall_step(v, weightless.contains(&id));
+                if let Some(damage) = fell.damage {
+                    falls.push((id, damage));
+                }
+                let step = self.trader_ai_step(v);
+                if step.is_some() || fell.moved {
+                    let (pos, yaw) = step.unwrap_or((v.pos, v.yaw));
+                    moves.push((id, pos, yaw, v.sent_pos, !v.airborne));
+                    v.sent_pos = play::quantize(v.pos);
+                }
             }
             if v.trader == TraderKind::Villager
                 && !trades_and_gifts_active(v.activity)
@@ -8323,7 +8746,6 @@ impl PlayPlan {
                             // с `ShowTradesToPlayer`).
                             v.gift_wait = Some(100);
                             v.player_target = Some(hero_uuid);
-                            v.player_timer = 0;
                         }
                     }
                     None => {
@@ -8341,13 +8763,25 @@ impl PlayPlan {
             self.hub
                 .send(None, inv::entity_event(self.ids.entity_event, id, 14));
         }
+        for (id, damage) in falls {
+            self.hurt_villager_inner(id, damage, None, None, Some("FALL minecraft:fall"));
+        }
         for (id, damage, uuid, species, pos) in zombie_hits {
             self.hurt_villager_by_mob(id, damage, uuid, species, pos);
         }
-        // `eatAndDigestFood` партнёру, который не тикал сам в этот тик.
-        for fid in feed {
-            if let Some(p) = self.sim().villagers.lock().unwrap().get_mut(&fid) {
-                self.eat_and_digest_food(p);
+        for act in later {
+            match act {
+                Later::Eat(partner) => {
+                    if let Some(p) = self.sim().villagers.lock().unwrap().get_mut(&partner) {
+                        self.eat_and_digest_food(p);
+                    }
+                }
+                Later::Come(partner, suitor) => {
+                    if let Some(p) = self.sim().villagers.lock().unwrap().get_mut(&partner) {
+                        p.courted = Some((suitor, now));
+                    }
+                }
+                Later::Bell(bell) => self.alert_villagers_bell(bell),
             }
         }
         self.process_births(births);
@@ -8441,14 +8875,16 @@ impl PlayPlan {
                     !ids.is_empty()
                 });
         }
-        for (id, kind, profession, level) in jobs {
+        self.restock_due(now);
+        for (id, kind, profession, level) in jobs.into_iter().filter_map(|j| self.change_career(j))
+        {
             self.hub.send(
                 None,
                 play::entity_meta(
                     self.ids.set_entity_data,
                     id,
                     &[(
-                        18,
+                        19,
                         play::Meta::VillagerData {
                             kind: self.villager_type_id(&kind),
                             profession: self.profession_id(&profession),
@@ -8488,6 +8924,9 @@ impl PlayPlan {
     }
 
     pub(super) fn is_villager(&self, id: i32) -> bool {
+        if id < 0 {
+            return self.merchants.lock().unwrap().contains_key(&id);
+        }
         self.sim().villagers.lock().unwrap().contains_key(&id)
     }
 
@@ -8519,7 +8958,7 @@ impl PlayPlan {
 
     /// `Villager.hurt`: урон жителю, слухи о нападавшем и смерть.
     pub(super) fn hurt_villager(&self, id: i32, amount: f32, attacker: Option<Uuid>) -> bool {
-        self.hurt_villager_inner(id, amount, attacker, None)
+        self.hurt_villager_inner(id, amount, attacker, None, None)
     }
 
     /// Удар зомби: при смерти с шансом сложности житель превращается в
@@ -8532,7 +8971,7 @@ impl PlayPlan {
         species: crate::mobs::Species,
         from: [f64; 3],
     ) -> bool {
-        self.hurt_villager_inner(id, amount, None, Some((attacker, species, from)))
+        self.hurt_villager_inner(id, amount, None, Some((attacker, species, from)), None)
     }
 
     fn hurt_villager_inner(
@@ -8541,7 +8980,41 @@ impl PlayPlan {
         amount: f32,
         attacker: Option<Uuid>,
         mob: Option<(Uuid, crate::mobs::Species, [f64; 3])>,
+        source: Option<&str>,
     ) -> bool {
+        let mut amount = amount;
+        let blame = survival::Blame::owner(attacker.or(mob.map(|m| m.0)).map(|u| u.as_u128()));
+        let cause = match blame.by {
+            Some(_) if mob.is_some() => "ENTITY_ATTACK minecraft:mob_attack",
+            Some(_) => "ENTITY_ATTACK minecraft:player_attack",
+            None if amount == f32::MAX => "KILL minecraft:generic_kill",
+            None => source.unwrap_or("CUSTOM minecraft:generic"),
+        };
+        // `Entity.isInvulnerableTo`: неуязвимого берут только `/kill` и игрок в
+        // творческом.
+        if amount != f32::MAX
+            && self.is_immune(id)
+            && !attacker.is_some_and(|a| self.is_creative(a))
+        {
+            return false;
+        }
+        let reply = self.sync_event(crate::live::Event::MobDamage, || {
+            entity_events::damage_arg(
+                &self.event_entity(id),
+                cause,
+                amount,
+                &format!("0\n{}", self.blame_tokens(blame)),
+            )
+        });
+        match reply.as_deref().map(str::trim) {
+            Some("c") => return false,
+            Some(r) => {
+                if let Some(a) = r.strip_prefix("d ").and_then(|a| a.parse().ok()) {
+                    amount = a;
+                }
+            }
+            None => {}
+        }
         let (pos, died, pitch, infected) = {
             let mut villagers = self.sim().villagers.lock().unwrap();
             let Some(v) = villagers.get_mut(&id) else {
@@ -8592,21 +9065,13 @@ impl PlayPlan {
                 .send(None, inv::entity_event(self.ids.entity_event, id, 13));
         }
         if let Some(player) = attacker {
-            let pos = self
-                .live
-                .lock()
-                .unwrap()
-                .get(&player)
-                .map(|l| l.pos)
-                .or_else(|| {
-                    self.sim()
-                        .mobs
-                        .lock()
-                        .unwrap()
-                        .values()
-                        .find(|e| e.mob.uuid == player.as_u128())
-                        .map(|e| e.mob.pos)
-                });
+            let live = self.live.lock().unwrap().get(&player).map(|l| l.pos);
+            let pos = live.or_else(|| {
+                let mobs = self.sim().mobs.lock().unwrap();
+                mobs.values()
+                    .find(|e| e.mob.uuid == player.as_u128())
+                    .map(|e| e.mob.pos)
+            });
             if let Some(pos) = pos {
                 let mut villagers = self.sim().villagers.lock().unwrap();
                 if let Some(v) = villagers.get_mut(&id) {
@@ -8674,6 +9139,19 @@ impl PlayPlan {
         id: i32,
         uuid: Uuid,
     ) -> Option<Vec<u8>> {
+        if id < 0 {
+            let offers: Vec<inv::MerchantOffer> =
+                self.with_offers(id, |o| o.iter().map(wire_offer).collect())?;
+            return Some(inv::merchant_offers(
+                self.ids.merchant_offers,
+                window,
+                &offers,
+                1,
+                0,
+                false,
+                false,
+            ));
+        }
         let amplifier = self.hero_amplifier(uuid);
         let mut villagers = self.sim().villagers.lock().unwrap();
         let v = villagers.get_mut(&id)?;
@@ -8684,24 +9162,7 @@ impl PlayPlan {
             let reputation = v.reputation(uuid.as_u128());
             v.update_special_prices(amplifier, reputation);
         }
-        let offers: Vec<inv::MerchantOffer> = v
-            .offers
-            .iter()
-            .map(|o| inv::MerchantOffer {
-                // `writeToStream` шлёт `getItemCostA()` — базовую цену без
-                // скидок; клиент сам применяет demand/priceMultiplier/diff.
-                buy: o.buy,
-                buy_b: o.buy_b,
-                sell: Some(o.sell),
-                out_of_stock: o.out_of_stock(),
-                uses: o.uses,
-                max_uses: o.max_uses,
-                xp: o.xp,
-                price_diff: o.special_price,
-                price_mul: o.price_mul,
-                demand: o.demand,
-            })
-            .collect();
+        let offers: Vec<inv::MerchantOffer> = v.offers.iter().map(wire_offer).collect();
         // `openTradingScreen(..., level)`: у торговца уровень 1,
         // `showProgressBar`/`canRestock` — false (у жителя — true).
         let (level, xp) = if wandering { (1, 0) } else { (v.level, v.xp) };
@@ -8718,12 +9179,7 @@ impl PlayPlan {
 
     /// Сделка жителя по индексу.
     pub(super) fn villager_offer(&self, id: i32, idx: usize) -> Option<Offer> {
-        self.sim()
-            .villagers
-            .lock()
-            .unwrap()
-            .get(&id)
-            .and_then(|v| v.offers.get(idx).copied())
+        self.with_offers(id, |offers| offers.get(idx).copied())?
     }
 
     /// `MerchantContainer.getRecipeFor`: выбранная сделка, если цена в слотах
@@ -8736,6 +9192,10 @@ impl PlayPlan {
             let Some(v) = villagers.get_mut(&id) else {
                 return false;
             };
+            // `AbstractVillager.resetOffers`: новый набор сделок уровня.
+            if nbt.contains_key("cw.reset_offers") {
+                v.offers = self.offers_for(&v.profession, v.level, &v.kind, v.pos);
+            }
             apply_villager_nbt(v, nbt, |n| self.item_id(n), |i| self.max_stack(i));
             if let Some(health) = nbt.get("Health").and_then(number) {
                 v.health = (health as f32).clamp(0.0, 20.0);
@@ -8772,14 +9232,14 @@ impl PlayPlan {
                     id,
                     &[
                         (
-                            18,
+                            19,
                             play::Meta::VillagerData {
                                 kind: meta.1,
                                 profession: meta.2,
                                 level: meta.3,
                             },
                         ),
-                        (19, play::Meta::Bool(true)),
+                        (20, play::Meta::Bool(true)),
                     ],
                 ),
             );
@@ -8791,9 +9251,68 @@ impl PlayPlan {
         true
     }
 
+    /// `MerchantMenu.tryMoveItems`: щелчок по сделке возвращает прошлую
+    /// оплату в инвентарь и кладёт новую.
+    pub(super) fn move_payment(&self, m: MerchantWindow, inv: &mut [Slot], pay: &mut [Slot]) {
+        let Some(offer) = m.selected.and_then(|i| self.villager_offer(m.villager, i)) else {
+            return;
+        };
+        for slot in pay.iter_mut().take(2) {
+            let Some(mut old) = slot.take() else {
+                continue;
+            };
+            let max = self.max_stack(old.item);
+            // `moveItemStackTo(…, 3, 39, true)`: с конца пояса, сначала к таким же.
+            for merge in [true, false] {
+                for held in inv[9..45].iter_mut().rev() {
+                    match held {
+                        Some(s) if merge && s.same_kind(&old) && s.count < max => {
+                            let n = old.count.min(max - s.count);
+                            s.count += n;
+                            old.count -= n;
+                        }
+                        None if !merge && old.count > 0 => {
+                            *held = Some(old);
+                            old.count = 0;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if old.count > 0 {
+                *slot = Some(old);
+                return;
+            }
+        }
+        let costs = [Some(offer.buy), offer.buy_b];
+        for (slot, cost) in costs.into_iter().enumerate() {
+            let Some((item, _)) = cost else { continue };
+            for held in &mut inv[9..45] {
+                let Some(s) = held.filter(|s| pays(s, item, offer.wants[slot])) else {
+                    continue;
+                };
+                let have = pay[slot].map_or(0, |p| p.count);
+                if pay[slot].is_some_and(|p| !p.same_kind(&s)) {
+                    continue;
+                }
+                let max = self.max_stack(s.item);
+                let n = s.count.min(max - have);
+                pay[slot] = Some(Stack {
+                    count: have + n,
+                    ..s
+                });
+                *held = (s.count > n).then_some(Stack {
+                    count: s.count - n,
+                    ..s
+                });
+                if have + n >= max {
+                    break;
+                }
+            }
+        }
+    }
+
     pub(super) fn merchant_match(&self, m: MerchantWindow, slots: &[Slot]) -> Option<usize> {
-        let villagers = self.sim().villagers.lock().unwrap();
-        let v = villagers.get(&m.villager)?;
         // `MerchantContainer.updateSellItem`: если слот 0 пуст, оплата
         // берётся из слота 1 (`stackB` тогда пуст).
         let (a, b) = if slots.first().copied().flatten().is_none() {
@@ -8802,15 +9321,17 @@ impl PlayPlan {
             (*slots.first()?, *slots.get(1)?)
         };
         let hint = m.selected.unwrap_or(0);
-        let mut idx = merchant_recipe_for(&v.offers, a, b, hint);
-        // `updateSellItem`: если сделка не найдена или распродана, ваниль
-        // повторяет поиск с переставленными стеками.
-        if idx.is_none_or(|i| v.offers[i].out_of_stock())
-            && let Some(swapped) = merchant_recipe_for(&v.offers, b, a, hint)
-        {
-            idx = Some(swapped);
-        }
-        idx.filter(|&i| !v.offers[i].out_of_stock())
+        self.with_offers(m.villager, |offers| {
+            let mut idx = merchant_recipe_for(offers, a, b, hint);
+            // `updateSellItem`: если сделка не найдена или распродана, ваниль
+            // повторяет поиск с переставленными стеками.
+            if idx.is_none_or(|i| offers[i].out_of_stock())
+                && let Some(swapped) = merchant_recipe_for(offers, b, a, hint)
+            {
+                idx = Some(swapped);
+            }
+            idx.filter(|&i| !offers[i].out_of_stock())
+        })?
     }
 
     /// Результат обмена для слота 2 (`MerchantOffer.assemble`).
@@ -8821,12 +9342,37 @@ impl PlayPlan {
 
     /// `MerchantResultSlot.onTake`: `uses += 1`, `Xp += xp`, уровень по
     /// порогам. Возвращает `(сделка, сменился ли уровень)`.
-    pub(super) fn notify_trade(&self, id: i32, idx: usize, player: Uuid) -> Option<(Offer, bool)> {
+    pub(super) fn notify_trade(
+        &self,
+        id: i32,
+        idx: usize,
+        player: Uuid,
+        uses: bool,
+        reward_exp: bool,
+    ) -> Option<(Offer, bool)> {
+        if id < 0 {
+            // `MinecraftMerchant.processTrade`: опыт падает у покупателя.
+            let offer = self.with_offers(id, |offers| {
+                let o = offers.get_mut(idx)?;
+                o.uses += i32::from(uses);
+                Some(*o)
+            })??;
+            if reward_exp && let Some((pos, _, _)) = self.player_at(player) {
+                self.spawn_orbs_with(
+                    pos,
+                    offer.xp,
+                    crate::orbs::REASON_VILLAGER_TRADE,
+                    Some(player),
+                    None,
+                );
+            }
+            return Some((offer, false));
+        }
         let amplifier = self.hero_amplifier(player);
         let mut villagers = self.sim().villagers.lock().unwrap();
         let v = villagers.get_mut(&id)?;
         let offer = *v.offers.get(idx)?;
-        if let Some(o) = v.offers.get_mut(idx) {
+        if uses && let Some(o) = v.offers.get_mut(idx) {
             o.uses += 1;
         }
         // `Villager.rewardTradeXp`: Xp += xp, затем ровно один уровень при
@@ -8847,26 +9393,28 @@ impl PlayPlan {
                 // `increaseMerchantCareer` -> `updateTrades(level)`: сделки
                 // только нового уровня (`VillagerProfession.getTrades`) и
                 // пересчёт скидок для текущего торговца.
-                v.offers.extend(self.offers_for_levels(
-                    &v.profession,
-                    v.level,
-                    v.level,
-                    &v.kind,
-                    v.pos,
-                ));
                 // `increaseMerchantCareer`: регенерация на 200 тиков.
                 if let Some(id) = self.survival.effects.get("minecraft:regeneration").copied() {
                     v.add_effect(crate::survival::Effect::plain(id, 0, 200));
                 }
-                let reputation = v.reputation(player.as_u128());
-                v.update_special_prices(amplifier, reputation);
             }
             leveled
         };
         let pos = v.pos;
+        let career = (v.profession.clone(), v.level, v.kind.clone());
         // `AbstractVillager.notifyTrade`: `ambientSoundTime = -interval`.
         v.ambient_timer = -80;
         drop(villagers);
+        if leveled {
+            let (profession, level, kind) = career;
+            let fresh = self.offers_for_levels(&profession, level, level, &kind, pos);
+            let fresh = self.acquire_trades(id, fresh);
+            if let Some(v) = self.sim().villagers.lock().unwrap().get_mut(&id) {
+                v.offers.extend(fresh);
+                let reputation = v.reputation(player.as_u128());
+                v.update_special_prices(amplifier, reputation);
+            }
+        }
         // `MerchantMenu.playTradeSound`: `getNotifyTradeSound` (громкость 1.0).
         self.play_sound(
             None,
@@ -8876,7 +9424,7 @@ impl PlayPlan {
             1.0,
             1.0,
         );
-        if offer.reward_exp {
+        if reward_exp {
             self.spawn_orbs_with(
                 [pos[0], pos[1] + 0.5, pos[2]],
                 trade_xp_orb(rand::random::<i32>(), leveled),
@@ -8916,6 +9464,12 @@ impl PlayPlan {
 
     /// `Villager.setTradingPlayer`: открыто/закрыто окно торговли.
     pub(super) fn set_villager_trading(&self, id: i32, player: Option<Uuid>) {
+        if id < 0 {
+            if let Some(m) = self.merchants.lock().unwrap().get_mut(&id) {
+                m.trader = player;
+            }
+            return;
+        }
         if let Some(v) = self.sim().villagers.lock().unwrap().get_mut(&id) {
             v.trading_player = player;
         }
@@ -8923,6 +9477,11 @@ impl PlayPlan {
 
     /// Отключение игрока: сбросить его торговые окна.
     pub(super) fn clear_trading_player(&self, uuid: Uuid) {
+        for m in self.merchants.lock().unwrap().values_mut() {
+            if m.trader == Some(uuid) {
+                m.trader = None;
+            }
+        }
         for v in self.sim().villagers.lock().unwrap().values_mut() {
             if v.trading_player == Some(uuid) {
                 v.trading_player = None;
@@ -8935,9 +9494,10 @@ impl PlayPlan {
         let mut recipes = Vec::new();
         for o in &v.offers {
             let mut c = Compound::new();
-            c.insert("buy".into(), item_cost_nbt(o.buy, &|i| self.item_name(i)));
+            let cost = |c, wants| item_cost_nbt(c, wants, &|i| self.item_name(i));
+            c.insert("buy".into(), cost(o.buy, o.wants[0]));
             if let Some(b) = o.buy_b {
-                c.insert("buyB".into(), item_cost_nbt(b, &|i| self.item_name(i)));
+                c.insert("buyB".into(), cost(b, o.wants[1]));
             }
             c.insert(
                 "sell".into(),
@@ -9104,6 +9664,7 @@ impl PlayPlan {
             last_restock: 0,
             restocks_today: 0,
             last_restock_check_day: 0,
+            restock_due: false,
             job_site: None,
             potential_job_site: None,
             potential_job_since: 0,
@@ -9162,6 +9723,8 @@ impl PlayPlan {
             jump_reach: 0,
             last_bed_check: 0,
             airborne: false,
+            fall_speed: 0.0,
+            fallen: 0.0,
             farm_target: None,
             farm_cooldown: 0,
             last_bonemeal: 0,
@@ -9183,11 +9746,11 @@ impl PlayPlan {
             look_at: None,
             look_timer: 0,
             player_target: None,
-            player_timer: 0,
             goal_timer: 0,
             breed_target: None,
             breed_partner: None,
             breed_until: 0,
+            courted: None,
             door_node: None,
             door_cooldown: 0,
             inventory: [None; 8],
@@ -9259,8 +9822,24 @@ fn should_increase_level(level: i32, xp: i32) -> bool {
     (1..5).contains(&level) && xp >= LEVEL_XP[level as usize]
 }
 
-fn item_cost_nbt<'a>((item, count): (i32, i32), name_of: &dyn Fn(i32) -> &'a str) -> Tag {
+fn item_cost_nbt<'a>(
+    (item, count): (i32, i32),
+    wants: u32,
+    name_of: &dyn Fn(i32) -> &'a str,
+) -> Tag {
     let mut c = Compound::new();
+    let stack = Stack {
+        item,
+        count,
+        damage: 0,
+        extra: wants,
+    };
+    if wants != 0
+        && let Some(components) = crate::stack_nbt::to_nbt(stack, name_of(item))
+            .and_then(|mut full| full.remove("components"))
+    {
+        c.insert("components".into(), components);
+    }
     c.insert("id".into(), Tag::String(name_of(item).to_owned()));
     c.insert("count".into(), Tag::Int(count));
     Tag::Compound(c)
@@ -9307,17 +9886,22 @@ fn apply_villager_nbt(
             .iter()
             .filter_map(|r| {
                 let Tag::Compound(r) = r else { return None };
-                let cost = |tag: &Tag| -> Option<(i32, i32)> {
+                let cost = |tag: &Tag| -> Option<((i32, i32), u32)> {
                     let Tag::Compound(c) = tag else { return None };
                     let Tag::String(id) = c.get("id")? else {
                         return None;
                     };
-                    let item = item(id)?;
+                    let found = item(id)?;
                     let count = c.get("count").and_then(Tag::as_i64).unwrap_or(1) as i32;
-                    Some((item, count))
+                    let wants = if c.contains_key("components") {
+                        crate::stack_nbt::from_nbt(c, &item)?.extra
+                    } else {
+                        0
+                    };
+                    Some(((found, count), wants))
                 };
-                let buy = cost(r.get("buy")?)?;
-                let buy_b = r.get("buyB").and_then(cost);
+                let (buy, want_a) = cost(r.get("buy")?)?;
+                let (buy_b, want_b) = r.get("buyB").and_then(cost).unzip();
                 let sell_tag = r.get("sell")?;
                 let Tag::Compound(sell_c) = sell_tag else {
                     return None;
@@ -9326,6 +9910,7 @@ fn apply_villager_nbt(
                 Some(Offer {
                     buy,
                     buy_b,
+                    wants: [want_a, want_b.unwrap_or(0)],
                     sell,
                     uses: r.get("uses").and_then(Tag::as_i64).unwrap_or(0) as i32,
                     max_uses: r.get("maxUses").and_then(Tag::as_i64).unwrap_or(4) as i32,
@@ -9602,6 +10187,7 @@ mod tests {
         let mut offer = Offer {
             buy: (1, 20),
             buy_b: None,
+            wants: [0; 2],
             sell: Stack::new(2, 1),
             uses: 0,
             max_uses: 12,
@@ -9634,6 +10220,7 @@ mod tests {
         let mut offer = Offer {
             buy: (1, 10),
             buy_b: None,
+            wants: [0; 2],
             sell: Stack::new(2, 1),
             uses: 0,
             max_uses: 12,
@@ -9657,6 +10244,7 @@ mod tests {
         let mut offer = Offer {
             buy: (1, 20),
             buy_b: None,
+            wants: [0; 2],
             sell: Stack::new(2, 1),
             uses: 0,
             max_uses: 12,
@@ -9692,6 +10280,7 @@ mod tests {
             last_restock: 0,
             restocks_today: 0,
             last_restock_check_day: 0,
+            restock_due: false,
             job_site: None,
             potential_job_site: None,
             potential_job_since: 0,
@@ -9750,6 +10339,8 @@ mod tests {
             jump_reach: 0,
             last_bed_check: 0,
             airborne: false,
+            fall_speed: 0.0,
+            fallen: 0.0,
             farm_target: None,
             farm_cooldown: 0,
             last_bonemeal: 0,
@@ -9771,11 +10362,11 @@ mod tests {
             look_at: None,
             look_timer: 0,
             player_target: None,
-            player_timer: 0,
             goal_timer: 0,
             breed_target: None,
             breed_partner: None,
             breed_until: 0,
+            courted: None,
             door_node: None,
             door_cooldown: 0,
             inventory: [None; 8],
@@ -9880,6 +10471,7 @@ mod tests {
         let o = Offer {
             buy: (1, 20),
             buy_b: Some((2, 1)),
+            wants: [0; 2],
             sell: Stack::new(3, 1),
             uses: 2,
             max_uses: 12,
@@ -9980,9 +10572,14 @@ mod tests {
 
     #[test]
     fn walk_speed_uses_behavior_value_or_default() {
-        assert!((walk_speed(0.0) - 0.14).abs() < 1e-9);
-        assert!((walk_speed(0.5) - 0.5).abs() < 1e-9);
-        assert!((walk_speed(0.75) - 0.75).abs() < 1e-9);
+        use TraderKind::{Villager, Wandering};
+        assert_eq!(walk_modifier(0.0, Villager), 0.5);
+        assert_eq!(walk_modifier(0.0, Wandering), 0.35);
+        assert_eq!(walk_modifier(0.75, Villager), 0.75);
+        // Установившийся ход ванили: прогулка 2.7 блока в секунду, паника 6.1.
+        assert!((walk_blocks(Villager, 0.5) - 0.1349).abs() < 1e-3);
+        assert!((walk_blocks(Villager, 0.75) - 0.3035).abs() < 1e-3);
+        assert!((walk_blocks(Wandering, 0.35) - 0.1296).abs() < 1e-3);
     }
 
     #[test]
@@ -10121,6 +10718,23 @@ mod tests {
         assert!(potential_job_expired(100, 1301));
     }
 
+    /// `WorkAtPoi` держит жителя у блока 60 тиков, а не до конца смены.
+    #[test]
+    fn work_at_poi_times_out() {
+        assert!(!work_shift_over(160, 100));
+        assert!(work_shift_over(161, 100));
+    }
+
+    /// Цель прогулки не считается дорогой к работе, клетка у блока — считается.
+    #[test]
+    fn walk_target_beside_the_job_block_is_kept() {
+        let site = [9, -60, 4];
+        assert!(beside_job([8.5, -60.0, 4.5], site));
+        assert!(beside_job([9.5, -59.0, 4.5], site));
+        assert!(!beside_job([8.5, -60.0, 3.5], site));
+        assert!(!beside_job([-3.2, -60.0, 1.0], site));
+    }
+
     #[test]
     fn potential_job_walk_only_in_idle_work_play() {
         // `GoToPotentialJobSite.checkExtraStartConditions`.
@@ -10246,6 +10860,16 @@ mod tests {
     }
 
     #[test]
+    fn villager_calms_down_when_the_attacker_walks_away() {
+        let me = [0.0, 64.0, 0.0];
+        assert!(still_scared(me, true, None, None));
+        assert!(still_scared(me, false, Some([15.0, 64.0, 0.0]), None));
+        assert!(still_scared(me, false, None, Some([6.0, 64.0, 0.0])));
+        assert!(!still_scared(me, false, None, Some([6.1, 64.0, 0.0])));
+        assert!(!still_scared(me, false, None, None));
+    }
+
+    #[test]
     fn raid_victory_celebrates_for_600_ticks() {
         assert_eq!(celebrate_window(1000), 1600);
         // `TriggerGate.triggerOneShuffled`: 5/7 — `MoveToSkySeeingSpot`,
@@ -10356,12 +10980,11 @@ mod tests {
     }
 
     #[test]
-    fn set_look_and_interact_range_is_two_blocks() {
-        // `SetLookAndInteract.create(PLAYER, 4)`: `distanceToSqr <= 4`.
+    fn set_look_and_interact_range_is_four_blocks() {
+        // `SetLookAndInteract.create(PLAYER, 4)`: `interactionRangeSqr = 4 * 4`.
         assert!(look_and_interact_near(0.0, true));
-        assert!(look_and_interact_near(4.0, true));
-        assert!(!look_and_interact_near(4.0 + 1e-9, true));
-        assert!(!look_and_interact_near(16.0, true));
+        assert!(look_and_interact_near(16.0, true));
+        assert!(!look_and_interact_near(16.0 + 1e-9, true));
         // `NEAREST_VISIBLE_LIVING_ENTITIES` уже отфильтрован по видимости.
         assert!(!look_and_interact_near(1.0, false));
     }
@@ -10936,6 +11559,7 @@ mod tests {
         let mut offer = Offer {
             buy: (1, 20),
             buy_b: None,
+            wants: [0; 2],
             sell: Stack::new(2, 1),
             uses: 0,
             max_uses: 12,
@@ -10969,6 +11593,7 @@ mod tests {
         let mk = |buy: (i32, i32), buy_b: Option<(i32, i32)>| Offer {
             buy,
             buy_b,
+            wants: [0; 2],
             sell: Stack::new(9, 1),
             uses: 0,
             max_uses: 12,

@@ -15,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 /// Пишется последним; меняется при изменении состава кэша.
-pub const CACHE_MARKER: &str = ".chunkwake-cache-v15";
+pub const CACHE_MARKER: &str = ".chunkwake-cache-v16";
 
 /// Вложенные `.jar` версии лежат здесь (бандлер распаковывает сервер сюда).
 const VERSION_JAR_PREFIX: &str = "META-INF/versions/";
@@ -133,6 +133,11 @@ pub fn ensure_generated_with(
     std::fs::write(class_dir.join("ChunkwakeShapes.class"), SHAPES_EXTRACTOR)
         .map_err(|e| io("write", &class_dir.join("ChunkwakeShapes.class"), e))?;
     std::fs::write(
+        class_dir.join("ChunkwakeBlockTraits.class"),
+        BLOCK_TRAITS_EXTRACTOR,
+    )
+    .map_err(|e| io("write", &class_dir.join("ChunkwakeBlockTraits.class"), e))?;
+    std::fs::write(
         class_dir.join("ChunkwakeInstruments.class"),
         INSTRUMENTS_EXTRACTOR,
     )
@@ -201,6 +206,16 @@ pub fn ensure_generated_with(
         "[3/3] shapes extractor",
         progress,
     )?;
+    progress("[3/3] extracting block traits");
+    run_extractor(
+        java,
+        &work,
+        &classpath,
+        "ChunkwakeBlockTraits",
+        &tmp_abs.join("reports/block_traits.csv"),
+        "[3/3] block traits extractor",
+        progress,
+    )?;
     progress("[3/3] extracting note block instruments");
     run_extractor(
         java,
@@ -266,6 +281,12 @@ const LIGHT_EXTRACTOR: &[u8] =
 /// Выгрузка климатических параметров биомов (`extractor/ChunkwakeBiomes.java`).
 const BIOME_EXTRACTOR: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/extractor/ChunkwakeBiomes.class"));
+
+/// Выгрузка свойств блоков для API плагинов (`extractor/ChunkwakeBlockTraits.java`).
+const BLOCK_TRAITS_EXTRACTOR: &[u8] = include_bytes!(concat!(
+    env!("OUT_DIR"),
+    "/extractor/ChunkwakeBlockTraits.class"
+));
 
 /// Выгрузка коллизии и трения блоков (`extractor/ChunkwakeShapes.java`).
 const SHAPES_EXTRACTOR: &[u8] =

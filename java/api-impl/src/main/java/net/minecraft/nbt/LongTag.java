@@ -25,4 +25,14 @@ public final class LongTag implements Tag {
     public String toString() {
         return Long.toString(this.value);
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof LongTag tag && this.value == tag.value;
+    }
+
+    @Override
+    public int hashCode() {
+        return Long.hashCode(this.value);
+    }
 }

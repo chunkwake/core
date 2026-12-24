@@ -501,7 +501,8 @@ fn plugin_generator_chunk(
                 (i32, i32),
                 chunkwake_worldgen::pipeline::PluginOverlayFlags,
             >::new());
-            let overlay_chunk = {
+
+            {
                 let center_states = &decoded.states;
                 let terrain = |fcx: i32, fcz: i32| -> Option<Vec<u32>> {
                     if fcx == cx && fcz == cz {
@@ -527,8 +528,7 @@ fn plugin_generator_chunk(
                         parsed
                     };
                 world.plugin_chunk(cx, cz, &terrain, &flags_fn)
-            };
-            overlay_chunk
+            }
         }
         _ => None,
     };
@@ -544,13 +544,9 @@ fn plugin_generator_chunk(
                 .entry(pos)
                 .or_insert(chunkwake_world::BlockEntity { id, nbt });
         }
-        column.entities.extend(overlay_chunk.entities.drain(..));
-        column
-            .fluid_posts
-            .extend(overlay_chunk.fluid_posts.drain(..));
-        column
-            .block_ticks
-            .extend(overlay_chunk.block_ticks.drain(..));
+        column.entities.append(&mut overlay_chunk.entities);
+        column.fluid_posts.append(&mut overlay_chunk.fluid_posts);
+        column.block_ticks.append(&mut overlay_chunk.block_ticks);
     }
     attach_plugin_block_entities(&mut column, cx, cz, min_y, state_names);
     column.skip_initial_mobs = !flags.mobs;
@@ -559,6 +555,7 @@ fn plugin_generator_chunk(
 
 /// Обернуть террейн динамического мира: при активном Java-`ChunkGenerator`
 /// чанк отдаёт плагин, иначе (или при ошибке) — базовый генератор.
+#[allow(clippy::too_many_arguments)]
 fn wrap_plugin_terrain(
     key: &str,
     generator: chunkwake_net::play::DynamicGen,
@@ -1195,6 +1192,7 @@ pub fn build_play_plan(
             previous_game_mode: None,
             is_debug: false,
             is_flat,
+            last_death: None,
             portal_cooldown: 0,
             sea_level,
         },
@@ -1678,6 +1676,7 @@ fn survival_data(
         let effects =
             chunkwake_data::registries::builtin_entries_of(builtin, "mob_effect").map_err(s)?;
         chunkwake_net::mobs::set_poison_effect(effects.get("minecraft:poison").copied());
+        chunkwake_net::mobs::set_resistance_effect(effects.get("minecraft:resistance").copied());
         chunkwake_net::mobs::set_movement_effects(
             effects.get("minecraft:speed").copied(),
             effects.get("minecraft:slowness").copied(),
@@ -1710,6 +1709,20 @@ fn survival_data(
         };
         let order = std::sync::atomic::Ordering::Relaxed;
         c::ENCHANTMENTS_COMPONENT.store(component("minecraft:enchantments")?, order);
+        c::MAX_STACK_SIZE_COMPONENT.store(component("minecraft:max_stack_size")?, order);
+        c::MAX_DAMAGE_COMPONENT.store(component("minecraft:max_damage")?, order);
+        c::ENCHANTABLE_COMPONENT.store(component("minecraft:enchantable")?, order);
+        c::GLIDER_COMPONENT.store(component("minecraft:glider")?, order);
+        c::DAMAGE_RESISTANT_COMPONENT.store(component("minecraft:damage_resistant")?, order);
+        c::JUKEBOX_PLAYABLE_COMPONENT.store(component("minecraft:jukebox_playable")?, order);
+        c::LODESTONE_TRACKER_COMPONENT.store(component("minecraft:lodestone_tracker")?, order);
+        for reg in &registries.synchronized {
+            match reg.name.as_str() {
+                "damage_type" => c::set_damage_types(reg.entries.clone()),
+                "jukebox_song" => c::set_jukebox_songs(reg.entries.clone()),
+                _ => {}
+            }
+        }
         c::CUSTOM_NAME_COMPONENT.store(component("minecraft:custom_name")?, order);
         c::LORE_COMPONENT.store(component("minecraft:lore")?, order);
         c::STORED_ENCHANTMENTS_COMPONENT.store(component("minecraft:stored_enchantments")?, order);
@@ -1959,6 +1972,7 @@ fn survival_data(
         advancements,
         recipe_book_categories,
         recipe_book,
+        plugin_recipes: Default::default(),
         menu_rows: [
             menu("minecraft:generic_9x1")?,
             menu("minecraft:generic_9x2")?,
@@ -2010,13 +2024,14 @@ fn survival_data(
             chunkwake_server::alloc_count::log_phase("survival_data: brewing");
             v
         },
-        enchanting: loaded.enchanting,
+        enchanting: Arc::new(loaded.enchanting),
         menu_furnace: [
             menu("minecraft:furnace")?,
             menu("minecraft:blast_furnace")?,
             menu("minecraft:smoker")?,
         ],
         furnace_lit,
+        registry_tags: registries.tags.clone(),
         registry_keys: {
             let v =
                 chunkwake_data::registries::all_keys(data_dir, builtin, registries).map_err(s)?;
@@ -2116,6 +2131,12 @@ fn survival_data(
         damage_drown: registries
             .network_id("damage_type", "minecraft:drown")
             .map_err(s)?,
+        damage_ids: registries
+            .synchronized
+            .iter()
+            .find(|r| r.name == "damage_type")
+            .map(|r| (0..).zip(&r.entries).map(|(i, n)| (n.clone(), i)).collect())
+            .unwrap_or_default(),
         damage_cactus: registries
             .network_id("damage_type", "minecraft:cactus")
             .map_err(s)?,
@@ -2343,6 +2364,12 @@ fn survival_data(
             v
         },
     };
+    // Правила опор читают теги и формы, поэтому собираются последними.
+    survival.placement.support = chunkwake_net::support::Support::build(
+        &survival.placement,
+        &survival.block_tags,
+        survival.physics.as_deref(),
+    );
     // Клетки поиска пути: теги, которых нет в выгрузке, — по состояниям мира.
     survival.path_cells =
         chunkwake_net::mobs::path::load_cells(data_dir, &survival.placement, &survival.block_tags)
@@ -2718,7 +2745,18 @@ fn poi_bits(states: &[Option<(String, chunkwake_data::world::Properties)>]) -> V
     use chunkwake_net::play::poi_group;
     states
         .iter()
-        .map(|s| s.as_ref().map_or(0, |(name, _)| poi_group(name)))
+        .map(|s| {
+            s.as_ref().map_or(0, |(name, props)| {
+                // `PoiTypes.HOME` — только изголовья.
+                if props
+                    .iter()
+                    .any(|(key, value)| key == "part" && value == "foot")
+                {
+                    return 0;
+                }
+                poi_group(name)
+            })
+        })
         .collect()
 }
 

@@ -47,6 +47,15 @@ public class Level implements LevelAccessor, net.minecraft.world.level.LevelHeig
         return this.dimensionTypeRegistration;
     }
 
+    @SuppressWarnings("unchecked")
+    public net.minecraft.resources.ResourceKey<Level> dimension() {
+        return (net.minecraft.resources.ResourceKey<Level>) this.dimension;
+    }
+
+    public net.minecraft.world.level.chunk.ChunkSource getChunkSource() {
+        return null;
+    }
+
     /** {@code Level.isLoaded(BlockPos)} (CraftEngine). */
     public boolean isLoaded(net.minecraft.core.BlockPos pos) {
         return true;

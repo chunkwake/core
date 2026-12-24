@@ -592,19 +592,37 @@ public final class ItemComponents {
 
     static final class BlockPropertiesBuilder implements BlockItemDataProperties.Builder {
         @Override public BlockItemDataProperties build() {
-            return new BlockPropertiesValue();
+            return new BlockPropertiesValue(Map.of());
         }
     }
 
-    record BlockPropertiesValue() implements BlockItemDataProperties {
-        @Override public org.bukkit.block.data.BlockData createBlockData(
-                org.bukkit.block.BlockType type) {
-            return type == null ? null : type.createBlockData();
+    /** {@code BlockItemStateProperties}: свойства состояния, которые предмет ставит блоку. */
+    record BlockPropertiesValue(Map<String, String> properties) implements BlockItemDataProperties {
+        BlockPropertiesValue {
+            properties = Map.copyOf(properties);
         }
 
+        @Override public org.bukkit.block.data.BlockData createBlockData(
+                org.bukkit.block.BlockType type) {
+            return type == null ? null : applyTo(type.createBlockData());
+        }
+
+        /** Чужие блоку свойства и негодные значения пропускаются, как в ваниле. */
         @Override public org.bukkit.block.data.BlockData applyTo(
                 org.bukkit.block.data.BlockData data) {
-            return data;
+            org.bukkit.block.data.BlockData out = data;
+            for (var e : properties.entrySet()) {
+                String text = out.getAsString();
+                String now = text.replaceAll("([\\[,]" + e.getKey() + "=)[^,\\]]*", "$1" + e.getValue());
+                if (!now.equals(text)) {
+                    try {
+                        out = org.bukkit.Bukkit.createBlockData(now);
+                    } catch (IllegalArgumentException wrong) {
+                        // Такого значения у свойства нет.
+                    }
+                }
+            }
+            return out;
         }
     }
 

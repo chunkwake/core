@@ -19,6 +19,12 @@ pub struct Dropped {
     pub age: u32,
     /// `ItemEntity.getOwner()`: игрок, выбросивший предмет (UUID как u128).
     pub owner: Option<u128>,
+    /// `ItemEntity.target`: поднять может только этот игрок.
+    pub target: Option<u128>,
+    /// `Item.setCanMobPickup`.
+    pub mob_pickup: bool,
+    /// `Entity.isNoGravity`: висит, где оставили.
+    pub no_gravity: bool,
 }
 
 impl Dropped {
@@ -31,12 +37,25 @@ impl Dropped {
             pickup_delay: delay.as_millis().div_ceil(50).min(u128::from(u32::MAX)) as u32,
             age: 0,
             owner: None,
+            target: None,
+            mob_pickup: true,
+            no_gravity: false,
         }
+    }
+
+    /// Поднимет ли сейчас моб.
+    pub fn free_for_mobs(&self) -> bool {
+        self.pickup_delay == 0 && self.mob_pickup
+    }
+
+    /// Поднимет ли сейчас этот игрок (`ItemEntity.playerTouch`).
+    pub fn free_for(&self, player: u128) -> bool {
+        self.pickup_delay == 0 && self.target.is_none_or(|t| t == player)
     }
 
     /// `age >= 6000`: пора исчезнуть.
     pub fn expired(&self) -> bool {
-        self.age >= LIFETIME_TICKS
+        self.age as i32 >= LIFETIME_TICKS as i32
     }
 
     /// Лежит неподвижно: тикать не нужно, пока под ним есть блок.
@@ -50,6 +69,8 @@ pub const THROW_DELAY: Duration = Duration::from_millis(2000);
 pub const BLOCK_DELAY: Duration = Duration::from_millis(500);
 /// Предмет исчезает через 6000 тиков своего возраста (5 минут при 20 TPS).
 pub const LIFETIME_TICKS: u32 = 6000;
+/// `INFINITE_LIFETIME`: возраст −32768 стоит, предмет не исчезает.
+pub const NO_AGE: u32 = -32768i32 as u32;
 /// Глаза игрока над ногами и высота выброса под ними.
 pub const EYE_HEIGHT: f64 = 1.62;
 const THROW_BELOW_EYES: f64 = 0.3;
@@ -71,7 +92,9 @@ pub fn step(d: &mut Dropped, solid: impl Fn([i32; 3]) -> bool) -> bool {
     let block = |p: [f64; 3]| p.map(|c| c.floor() as i32);
     let was_on_ground = d.on_ground;
     let mut hit = false;
-    d.vel[1] -= GRAVITY;
+    if !d.no_gravity {
+        d.vel[1] -= GRAVITY;
+    }
     // Горизонталь: упёрся в блок — скорость по оси гасится.
     for axis in [0, 2] {
         let mut next = d.pos;
@@ -105,7 +128,9 @@ pub fn step(d: &mut Dropped, solid: impl Fn([i32; 3]) -> bool) -> bool {
     if d.resting() {
         d.vel = [0.0; 3];
     }
-    d.age += 1;
+    if d.age != NO_AGE {
+        d.age = d.age.wrapping_add(1);
+    }
     hit || d.on_ground != was_on_ground
 }
 
@@ -235,6 +260,25 @@ mod tests {
         let p = settle([0.5, 1.0, 0.5], [0.0, 0.0, 1.0], -64.0, wall).unwrap();
         assert!(p[2] < 2.0);
         assert_eq!(settle([0.5, 1.0, 0.5], [0.0; 3], 0.0, |_| false), None);
+    }
+
+    #[test]
+    fn plugin_rules_decide_who_picks_up_and_when_it_expires() {
+        let mut d = Dropped::new([0.5, 0.0, 0.5], [0.0; 3], Stack::new(1, 1), Duration::ZERO);
+        assert!(d.free_for(1) && d.free_for_mobs());
+        d.target = Some(2);
+        d.mob_pickup = false;
+        assert!(d.free_for(2) && !d.free_for(1) && !d.free_for_mobs());
+        d.pickup_delay = 1;
+        assert!(!d.free_for(2));
+        // `INFINITE_LIFETIME`: возраст стоит и к сроку не приближается.
+        d.age = NO_AGE;
+        d.vel = [0.1, 0.0, 0.0];
+        step(&mut d, floor);
+        assert_eq!(d.age, NO_AGE);
+        assert!(!d.expired());
+        d.age = LIFETIME_TICKS;
+        assert!(d.expired());
     }
 
     #[test]

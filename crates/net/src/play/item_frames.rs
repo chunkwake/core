@@ -36,7 +36,7 @@ pub(crate) struct ItemFrame {
     pub drop_chance: f32,
     pub invisible: bool,
     pub fixed: bool,
-    custom_name: Option<Tag>,
+    pub(super) custom_name: Option<Tag>,
     /// `ticksSinceLastCheck`.
     since_check: i32,
     /// `ServerEntity.tickCount`.
@@ -300,8 +300,10 @@ impl PlayPlan {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let packets = self.frame_packets(id, &f);
         let tracked = self.frame_tracked(id, &f);
+        let (uuid, named) = (f.uuid, f.custom_name.is_some());
         self.sim().item_frames.lock().unwrap().insert(id, f);
         self.hub.spawn_tracked(tracked, packets);
+        self.note_spawned(id, uuid, named);
         id
     }
 
@@ -450,9 +452,52 @@ impl PlayPlan {
             .map(|f| (f.kind(), f.center()))
     }
 
+    /// `PlayerItemFrameChangeEvent`: `None` — отменено, иначе стопка из события.
+    fn frame_change_event(
+        &self,
+        uuid: Uuid,
+        target: i32,
+        action: &str,
+        stack: Stack,
+    ) -> Option<Stack> {
+        let reply = self.sync_player_event(Event::ItemFrameChange, uuid, || {
+            format!(
+                "{} {action}\n{}",
+                self.event_entity(target),
+                crate::stack_nbt::to_line(Stack { count: 1, ..stack }, self.item_name(stack.item))
+            )
+        });
+        match reply.as_deref().map(str::trim) {
+            None | Some("") => Some(stack),
+            Some("c") => None,
+            Some(line) => crate::stack_nbt::from_line(line, |n| self.item_id(n)),
+        }
+    }
+
     /// `ItemFrame.interact`: в пустую — предмет из руки, в занятую — поворот.
     /// `Some(true)` — рука тратит один предмет; `None` — не рамка или мимо.
-    pub(super) fn use_item_frame(&self, target: i32, held: Slot) -> Option<bool> {
+    pub(super) fn use_item_frame(&self, uuid: Uuid, target: i32, held: Slot) -> Option<bool> {
+        let mut held = held;
+        if self.wants(Event::ItemFrameChange) {
+            let shown = {
+                let frames = self.sim().item_frames.lock().unwrap();
+                let f = frames.get(&target).filter(|f| !f.fixed)?;
+                f.item
+            };
+            let (action, stack) = match (shown, held) {
+                (Some(item), _) => ("ROTATE", item),
+                (None, Some(item)) => ("PLACE", item),
+                (None, None) => return None,
+            };
+            let changed = self.frame_change_event(uuid, target, action, stack)?;
+            if shown.is_none() {
+                held = Some(changed);
+            } else if changed != stack
+                && let Some(f) = self.sim().item_frames.lock().unwrap().get_mut(&target)
+            {
+                f.item = Some(changed);
+            }
+        }
         let mut frames = self.sim().item_frames.lock().unwrap();
         let f = frames.get_mut(&target)?;
         if f.fixed {
@@ -494,6 +539,10 @@ impl PlayPlan {
     /// Удар игрока (`skipAttackInteraction` → `hurtServer`): первый удар
     /// снимает предмет, следующий ломает рамку. В творческом ничего не падает.
     pub(super) fn attack_item_frame(&self, uuid: Uuid, target: i32, creative: bool) -> Option<()> {
+        // `Entity.isInvulnerable`: ломает только творческий игрок.
+        if !creative && self.is_immune(target) {
+            return None;
+        }
         let feet = self.player_at(uuid)?.0;
         let reach2 = (self.entity_interaction_range(uuid) + 3.0).powi(2);
         let (pos, center, fixed, has_item) = {
@@ -510,6 +559,23 @@ impl PlayPlan {
             return Some(());
         }
         if has_item && !fixed {
+            if self.wants(Event::ItemFrameChange) {
+                let shown = {
+                    let frames = self.sim().item_frames.lock().unwrap();
+                    frames.get(&target).and_then(|f| f.item)
+                };
+                if let Some(item) = shown {
+                    match self.frame_change_event(uuid, target, "REMOVE", item) {
+                        None => return Some(()),
+                        Some(changed) => {
+                            if let Some(f) = self.sim().item_frames.lock().unwrap().get_mut(&target)
+                            {
+                                f.item = Some(changed);
+                            }
+                        }
+                    }
+                }
+            }
             // `hurtServer`: `dropItem` (предмет падает сразу), звук, а данные
             // рамки уходят следующим тиком.
             let (loot, packet, center, sound) = {
@@ -662,7 +728,9 @@ impl PlayPlan {
             .map(|(&id, _)| id)
             .collect();
         for id in hit {
-            self.break_item_frame(id, false);
+            if self.hanging_break_event(id, "EXPLOSION") {
+                self.break_item_frame(id, false);
+            }
         }
     }
 
@@ -718,18 +786,20 @@ impl PlayPlan {
             self.tick_framed_map(map, frame);
         }
         for (id, pos, facing, fixed) in check {
-            if !self.frame_survives(Some(id), pos, facing, fixed) {
+            if !self.frame_survives(Some(id), pos, facing, fixed)
+                && self.hanging_break_event(id, "PHYSICS")
+            {
                 self.break_item_frame(id, false);
             }
         }
     }
 
     /// Рамки чанка `entities/*.mca`.
-    pub(super) fn load_item_frame(&self, c: &Compound) -> bool {
+    pub(super) fn load_item_frame(&self, c: &Compound) -> Option<i32> {
         let glow = match c.get("id") {
             Some(Tag::String(k)) if k == "minecraft:item_frame" => false,
             Some(Tag::String(k)) if k == "minecraft:glow_item_frame" => true,
-            _ => return false,
+            _ => return None,
         };
         let pos = match c.get("block_pos") {
             Some(Tag::IntArray(p)) if p.len() == 3 => [p[0], p[1], p[2]],
@@ -749,7 +819,7 @@ impl PlayPlan {
                         v[2].floor() as i32,
                     ]
                 }
-                _ => return false,
+                _ => return None,
             },
         };
         let byte = |k: &str| c.get(k).and_then(Tag::as_i64);
@@ -775,8 +845,7 @@ impl PlayPlan {
         f.invisible = byte("Invisible").is_some_and(|v| v != 0);
         f.fixed = byte("Fixed").is_some_and(|v| v != 0);
         f.custom_name = c.get("CustomName").cloned();
-        self.add_item_frame(f);
-        true
+        Some(self.add_item_frame(f))
     }
 
     /// Рамки для записи `entities/*.mca`, по чанкам.

@@ -30,6 +30,7 @@ async fn start() -> (std::net::SocketAddr, mpsc::UnboundedReceiver<LoggedIn>) {
         session_server: String::new(),
         configuration: None,
         admit: None,
+        ping: None,
     });
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(server.serve(listener, move |p, _conn| {

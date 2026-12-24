@@ -52,6 +52,10 @@ pub struct Board {
 }
 
 impl Board {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.teams.is_empty()
+    }
+
     /// Команды для `data/chunkwake_scoreboard.json`.
     pub(crate) fn to_json(&self) -> Value {
         let teams: Vec<Value> = self

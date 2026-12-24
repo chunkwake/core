@@ -25,4 +25,14 @@ public final class ShortTag implements Tag {
     public String toString() {
         return Short.toString(this.value);
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof ShortTag tag && this.value == tag.value;
+    }
+
+    @Override
+    public int hashCode() {
+        return Short.hashCode(this.value);
+    }
 }

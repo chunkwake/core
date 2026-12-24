@@ -7,7 +7,6 @@
 use chunkwake_protocol::components::{self, Extra};
 use chunkwake_protocol::inventory::Stack;
 use chunkwake_world::nbt::{Compound, Tag};
-use std::collections::{HashMap, HashSet};
 
 /// `ItemPredicate.test` для предмета в главной руке.
 pub(crate) fn can_unlock(
@@ -137,6 +136,7 @@ fn exact_components_match(expected: &Tag, stack: Option<Stack>, extra: &Extra) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{HashMap, HashSet};
 
     fn compound(text: &str) -> Compound {
         crate::play::commands::snbt::parse_value(text)

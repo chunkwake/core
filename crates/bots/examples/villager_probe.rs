@@ -254,9 +254,8 @@ async fn main() {
     );
 
     // 2. Первая сделка: 20 пшеницы → 1 изумруд.
+    // `MerchantMenu.tryMoveItems`: выбор сделки сам кладёт оплату в слоты.
     p.trade_select(0).await;
-    p.click(window, 30).await; // пшеница из хотбара в курсор
-    p.click(window, 0).await; // в слот покупки
     p.click(window, 2).await; // забрать результат
     p.click(window, 31).await; // изумруд в хотбар
     p.pump(300).await;
@@ -281,8 +280,6 @@ async fn main() {
 
     // 3. Выбор другой сделки (изумруд → хлеб) и повторный обмен.
     p.trade_select(1).await;
-    p.click(window, 31).await; // изумруд в курсор
-    p.click(window, 0).await;
     p.click(window, 2).await; // забрать хлеб
     p.click(window, 32).await;
     p.pump(300).await;

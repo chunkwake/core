@@ -11,7 +11,7 @@ use super::*;
 
 impl PlayPlan {
     /// `(stat_type, значение)` → id реестров.
-    fn stat_id(&self, kind: &str, value: &str) -> Option<(i32, i32)> {
+    pub(super) fn stat_id(&self, kind: &str, value: &str) -> Option<(i32, i32)> {
         let stat = *self.survival.stat_types.get(kind)?;
         let value = match kind {
             "minecraft:custom" => *self.survival.custom_stats.get(value)?,
@@ -27,6 +27,18 @@ impl PlayPlan {
         let Some((stat, id)) = self.stat_id(kind, value) else {
             return;
         };
+        if self.event_listens(crate::live::Event::PlayerStatisticIncrement) {
+            let old = self
+                .stats
+                .lock()
+                .unwrap()
+                .get(&uuid)
+                .and_then(|m| m.get(&(kind.to_owned(), value.to_owned())).copied())
+                .unwrap_or(0);
+            if self.statistic_vetoed(uuid, kind, value, old, old + amount) {
+                return;
+            }
+        }
         let total = {
             let mut all = self.stats.lock().unwrap();
             let entry = all

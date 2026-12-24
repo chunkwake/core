@@ -43,7 +43,7 @@ public class ServerLevel extends net.minecraft.world.level.Level implements Comm
         return this.worldBorder;
     }
 
-    private final ServerChunkCache chunkSource = new ServerChunkCache();
+    private final ServerChunkCache chunkSource = new ServerChunkCache(this);
     private final BiomeManager biomeManager = new BiomeManager();
     private final DimensionType dimensionType = new DimensionType();
     /** Поле, которое ищет CraftEngine (getDimension). */
@@ -108,7 +108,7 @@ public class ServerLevel extends net.minecraft.world.level.Level implements Comm
     // --- CommonLevelAccessor / LevelReader ---
 
     public net.minecraft.world.level.storage.SavedDataStorage getDataStorage() {
-        return new net.minecraft.world.level.storage.SavedDataStorage();
+        return this.chunkSource.getDataStorage();
     }
 
     private final ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkTaskScheduler
@@ -126,6 +126,16 @@ public class ServerLevel extends net.minecraft.world.level.Level implements Comm
 
     public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean load) {
         return new net.minecraft.world.level.chunk.LevelChunk(this, x, z);
+    }
+
+    public net.minecraft.world.level.chunk.LevelChunk getChunk(int x, int z) {
+        return new net.minecraft.world.level.chunk.LevelChunk(this, x, z);
+    }
+
+    /** {@code BlockAndLightGetter.canSeeSky}: свет неба в блоке полный. */
+    public boolean canSeeSky(BlockPos pos) {
+        return this.getWorld() instanceof org.bukkit.World world
+                && world.getBlockAt(pos.getX(), pos.getY(), pos.getZ()).getLightFromSky() >= 15;
     }
 
     @Override

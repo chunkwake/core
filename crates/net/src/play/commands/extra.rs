@@ -66,6 +66,7 @@ impl PlayPlan {
             bar_progress(bar),
             bar.color,
             bar.overlay,
+            0,
         )
     }
 
@@ -217,6 +218,15 @@ impl PlayPlan {
                 self.move_locator(target.uuid);
             }
             return self.teleport_to(target.uuid, pos, yaw, pitch);
+        }
+        // `/execute in … run tp`: сущность из другого мира уходит в этот.
+        if let Some(from) = self.entity_dim(target.entity_id)
+            && from != self.active_dim()
+        {
+            let to = self.active_dim();
+            return crate::play::with_dim(from, || {
+                self.travel_entity(target.entity_id, to, pos, (yaw, pitch), None)
+            });
         }
         let teleported = {
             let mut mobs = self.sim().mobs.lock().unwrap();

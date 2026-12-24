@@ -293,7 +293,7 @@ async fn main() {
     p.villager = None;
     p.window = None;
     p.cmd(&format!(
-        "summon minecraft:villager {} {} {} {{VillagerData:{{profession:\"minecraft:farmer\",level:1}},Xp:0}}",
+        "summon minecraft:villager {} {} {} {{VillagerData:{{profession:\"minecraft:farmer\",level:1}},Xp:1,Offers:{{Recipes:[{{buy:{{id:\"minecraft:wheat\",count:20}},sell:{{id:\"minecraft:emerald\",count:1}},maxUses:16,rewardExp:1b,xp:2,priceMultiplier:0.05f}}]}}}}",
         BX as f64 + 4.5,
         by as f64,
         BZ as f64 + 0.5
@@ -304,8 +304,7 @@ async fn main() {
     p.interact(villager).await;
     let window = p.window.expect("окно торговли не открылось");
     p.trade_select(0).await;
-    p.click(window, 30).await;
-    p.click(window, 0).await;
+    // Оплату в слоты уже переложил `select_trade` (`MerchantMenu.tryMoveItems`).
     p.click(window, 2).await;
     p.click(window, 31).await;
     p.pump(500).await;

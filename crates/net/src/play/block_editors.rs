@@ -387,7 +387,7 @@ fn test_instance_default_entity() -> BlockEntity {
     }
 }
 
-/// Блок-сущность по умолчанию для только что поставленного блока редактора.
+/// Блок-сущность по умолчанию для только что поставленного блока.
 /// Вызывается под замком `edited` из [`PlayPlan::set_block`], поэтому не
 /// читает мир.
 pub(super) fn default_entity_for_state(plan: &PlayPlan, state: u32) -> Option<BlockEntity> {
@@ -397,7 +397,10 @@ pub(super) fn default_entity_for_state(plan: &PlayPlan, state: u32) -> Option<Bl
         STRUCTURE_BLOCK => Some(structure_default_entity(mode_of_state(plan, state))),
         TEST_BLOCK => Some(test_default_entity(test_mode_of_state(plan, state))),
         TEST_INSTANCE_BLOCK => Some(test_instance_default_entity()),
-        _ => None,
+        // Движущийся блок заводит свою блок-сущность сам, с грузом.
+        "minecraft:moving_piston" => None,
+        // `LevelChunk.setBlockState`: `EntityBlock.newBlockEntity`.
+        _ => super::generated_block_entity(name),
     }
 }
 
@@ -447,7 +450,7 @@ impl PlayPlan {
         be
     }
 
-    fn sync_editor_entity(&self, pos: [i32; 3], entity: &str, nbt: &Compound) {
+    pub(super) fn sync_editor_entity(&self, pos: [i32; 3], entity: &str, nbt: &Compound) {
         let Some(&kind) = chunkwake_world::BLOCK_ENTITY_TYPES
             .get()
             .and_then(|types| types.get(entity))
@@ -901,13 +904,8 @@ impl PlayPlan {
                     if templates::template_skips(&name) {
                         continue;
                     }
-                    let props: Vec<(String, String)> = self
-                        .survival
-                        .placement
-                        .props(state)
-                        .iter()
-                        .cloned()
-                        .collect();
+                    let props: Vec<(String, String)> =
+                        self.survival.placement.props(state).to_vec();
                     let be = self.block_entity(at).map(|mut be| {
                         if !be.nbt.contains_key("id") {
                             be.nbt.insert("id".into(), Tag::String(be.id.clone()));
@@ -1084,7 +1082,8 @@ impl PlayPlan {
                                     let source = super::commands::dispatch::Source::player(
                                         uuid, "Server", 4,
                                     );
-                                    let failed = match self.run_command(&source, &line) {
+
+                                    match self.run_command(&source, &line) {
                                         Some(
                                             super::commands::dispatch::Outcome::Feedback(value)
                                             | super::commands::dispatch::Outcome::Broadcast(value),
@@ -1098,8 +1097,7 @@ impl PlayPlan {
                                         }
                                         Some(super::commands::dispatch::Outcome::Silent) => false,
                                         None => true,
-                                    };
-                                    failed
+                                    }
                                 } else {
                                     self.enqueue_game_test(
                                         meta_origin(self, u.pos, &data, def),
@@ -1341,13 +1339,8 @@ impl PlayPlan {
                     if templates::template_skips(&name) {
                         continue;
                     }
-                    let props: Vec<(String, String)> = self
-                        .survival
-                        .placement
-                        .props(state)
-                        .iter()
-                        .cloned()
-                        .collect();
+                    let props: Vec<(String, String)> =
+                        self.survival.placement.props(state).to_vec();
                     let be = self.block_entity(at).map(|mut be| {
                         if !be.nbt.contains_key("id") {
                             be.nbt.insert("id".into(), Tag::String(be.id.clone()));

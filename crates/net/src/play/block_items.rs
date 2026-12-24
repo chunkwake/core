@@ -328,11 +328,8 @@ impl PlayPlan {
             .iter()
             .position(|n| n == "minecraft:water");
         let extra = chunkwake_protocol::components::get(st.extra);
-        let potion = extra
-            .raw
-            .as_deref()
-            .and_then(|raw| crate::potions::read_contents(raw, self.survival.potion_component))
-            .and_then(|c| c.potion);
+        let potion =
+            crate::potions::contents(&extra, self.survival.potion_component).and_then(|c| c.potion);
         water.is_some_and(|w| potion == Some(w as i32))
     }
 
@@ -343,7 +340,7 @@ impl PlayPlan {
             .potions
             .iter()
             .position(|n| n == "minecraft:water")?;
-        Some(self.brewed_stack(Stack::new(item, 1), item, water as i32))
+        Some(brewed_stack(item, water as i32))
     }
 
     /// Земля под водой из бутылки (`BlockTags.CONVERTIBLE_TO_MUD`) → грязь:

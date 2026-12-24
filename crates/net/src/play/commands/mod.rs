@@ -130,7 +130,11 @@ impl<'a> Context<'a> {
     ) -> Result<Vec<Target>, args::ArgError> {
         let out = self.select_any(source, token, allow_entities)?;
         if out.is_empty() {
-            return Err(args::ArgError::new("argument.entity.notfound.player"));
+            return Err(args::ArgError::new(if allow_entities {
+                "argument.entity.notfound.entity"
+            } else {
+                "argument.entity.notfound.player"
+            }));
         }
         Ok(out)
     }
@@ -145,11 +149,22 @@ impl<'a> Context<'a> {
         token: &str,
         allow_entities: bool,
     ) -> Result<Vec<Target>, args::ArgError> {
-        let selector = Selector::parse(token)?;
+        let mut selector = Selector::parse(token)?;
         if selector.entities && !allow_entities && selector.kind != selector::Kind::AllEntities {
             return Err(args::ArgError::new("argument.entity.invalid"));
         }
-        let targets = self.targets();
+        let mut targets = self.targets();
+        // Цели снимка помечены номером, а в команде — настоящий UUID сущности;
+        // `EntitySelector.findEntities` ищет его по всем мирам.
+        if let Some(uuid) = selector.uuid
+            && !targets.iter().any(|t| t.uuid == uuid)
+            && let Some(target) = self.plan.target_anywhere(uuid)
+        {
+            selector.uuid = Some(target.uuid);
+            if !targets.iter().any(|t| t.uuid == target.uuid) {
+                targets.push(target);
+            }
+        }
         let me = source.uuid.and_then(|uuid| {
             targets
                 .iter()
@@ -360,7 +375,11 @@ pub fn execute_with(
 }
 
 /// Пакет `commands` для уровня прав: встроенные и команды плагинов.
-pub fn commands_packet(plan: &PlayPlan, level: i32) -> Vec<u8> {
+pub fn commands_packet(
+    plan: &PlayPlan,
+    level: i32,
+    shown: impl FnOnce(Vec<&str>) -> Option<Vec<String>>,
+) -> Vec<u8> {
     let plugins = plan.plugin_commands();
     let mut roots = vanilla_roots(level, &plugins);
     roots.extend(plugins.iter().filter(|c| c.visible(level)).map(|c| {
@@ -377,6 +396,22 @@ pub fn commands_packet(plan: &PlayPlan, level: i32) -> Vec<u8> {
             )],
         )
     }));
+    // `PlayerCommandSendEvent`: плагины убирают корни из дерева игрока.
+    let names = roots
+        .iter()
+        .filter_map(|n| match n {
+            chunkwake_protocol::text::Node::Literal { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let Some(hidden) = shown(names) {
+        roots.retain(|n| match n {
+            chunkwake_protocol::text::Node::Literal { name, .. } => {
+                !hidden.iter().any(|h| h.as_str() == name.as_str())
+            }
+            _ => true,
+        });
+    }
     chunkwake_protocol::text::commands_tree(plan.commands_id(), &roots, plan.parsers().clone())
 }
 

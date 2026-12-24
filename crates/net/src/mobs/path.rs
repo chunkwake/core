@@ -2448,7 +2448,7 @@ pub fn move_control(m: &mut Mob, w: &World, in_water: bool) {
             let top = shape.iter().map(|s| s[4]).fold(f64::MIN, f64::max);
             let c = cell(w, b);
             let width = m.size().0 as f32;
-            if (dy > f64::from(m.species.info().step_height as f32)
+            if (dy > f64::from(m.step_height() as f32)
                 && dx * dx + dz * dz < f64::from(1.0f32.max(width)))
                 || (!shape.is_empty()
                     && m.pos[1] < top + b[1] as f64

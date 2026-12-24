@@ -11,6 +11,8 @@ pub const MAGMA: u16 = 64;
 pub const CAMPFIRE: u16 = 128;
 /// Горящий костёр душ: `fireDamage` 2.
 pub const SOUL_CAMPFIRE: u16 = 256;
+/// `BlockState.isSuffocating`: голова внутри такого блока задыхается.
+pub const WALL: u16 = 512;
 
 pub const MAX_AIR: i32 = 300;
 pub const MAX_FROZEN: u32 = 140;
@@ -36,6 +38,8 @@ pub struct View {
     pub submerged: bool,
     /// `Breath of the Nautilus` останавливает расход воздуха, но не пополняет его.
     pub hold_air: bool,
+    /// Атрибут `oxygen_bonus` (Подводное дыхание).
+    pub oxygen: f64,
     pub lava: bool,
     pub fire: bool,
     pub cactus: bool,
@@ -44,6 +48,8 @@ pub struct View {
     pub magma: bool,
     pub campfire: bool,
     pub soul_campfire: bool,
+    /// Рамку задевает душащий блок: стоит спросить [`in_wall`].
+    pub walls: bool,
 }
 
 /// Сканирует AABB сущности; `eye` — высота глаз от ног.
@@ -84,6 +90,7 @@ pub fn probe(
         pos[2].floor() as i32,
     ];
     View {
+        oxygen: 0.0,
         water: bits & WATER != 0,
         submerged: at(eye_cell) & WATER != 0,
         hold_air: false,
@@ -95,6 +102,42 @@ pub fn probe(
         magma: at(below) & MAGMA != 0,
         campfire: bits & CAMPFIRE != 0,
         soul_campfire: bits & SOUL_CAMPFIRE != 0,
+        walls: bits & WALL != 0,
+    }
+}
+
+/// `Entity.isInWall`: плоская рамка в 0.8 ширины на уровне глаз внутри
+/// душащего блока. `at` — душит ли клетка и до какой высоты её коробка.
+pub fn in_wall(
+    pos: [f64; 3],
+    width: f64,
+    eye: f64,
+    mut at: impl FnMut([i32; 3]) -> Option<f64>,
+) -> bool {
+    let half = width * 0.4;
+    let y = pos[1] + eye;
+    let cell = |v: f64| v.floor() as i32;
+    (cell(pos[0] - half)..=cell(pos[0] + half)).any(|x| {
+        (cell(pos[2] - half)..=cell(pos[2] + half))
+            .any(|z| at([x, cell(y), z]).is_some_and(|top| y - y.floor() < top))
+    })
+}
+
+/// Блоки со своим `isSuffocating`: `Some(true)` — душит и неполный куб,
+/// `Some(false)` — не душит никогда, `None` — по метке и форме.
+pub fn suffocates(name: &str) -> Option<bool> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    match name {
+        "farmland" | "soul_sand" | "dirt_path" | "mud" => Some(true),
+        "mangrove_roots" | "moving_piston" | "glass" => Some(false),
+        _ if name.ends_with("_leaves")
+            || name.ends_with("_stained_glass")
+            || name == "tinted_glass"
+            || name.ends_with("copper_grate") =>
+        {
+            Some(false)
+        }
+        _ => None,
     }
 }
 
@@ -134,7 +177,10 @@ impl State {
         if !view.submerged {
             self.air = (self.air + 4).min(MAX_AIR);
         } else if !view.hold_air {
-            self.air -= 1;
+            // `decreaseAirSupply`: Подводное дыхание — шанс не тратить воздух.
+            if view.oxygen <= 0.0 || rand::random::<f64>() < 1.0 / (view.oxygen + 1.0) {
+                self.air -= 1;
+            }
             if self.air <= -20 {
                 self.air = 0;
                 pulse.drown = true;
@@ -177,6 +223,22 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_inside_a_block_suffocates() {
+        let stone = |c: [i32; 3]| (c == [0, 1, 0]).then_some(1.0);
+        assert!(super::in_wall([0.5, 0.0, 0.5], 0.6, 1.62, stone));
+        // Рядом со стеной: рамка глаз уже тела и блока не касается.
+        assert!(!super::in_wall([1.3, 0.0, 0.5], 0.6, 1.62, stone));
+        assert!(super::in_wall([1.2, 0.0, 0.5], 0.6, 1.62, stone));
+        // Ползком под блоком голова ниже.
+        assert!(!super::in_wall([0.5, 0.0, 0.5], 0.6, 0.4, stone));
+        // Песок душ ниже полного куба.
+        assert!(!super::in_wall([0.5, 0.3, 0.5], 0.6, 1.62, |_| Some(0.875)));
+        assert_eq!(super::suffocates("minecraft:oak_leaves"), Some(false));
+        assert_eq!(super::suffocates("minecraft:mud"), Some(true));
+        assert_eq!(super::suffocates("minecraft:stone"), None);
+    }
 
     #[test]
     fn nautilus_breath_pauses_air_until_dismount_effect_expires() {

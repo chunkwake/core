@@ -34,7 +34,11 @@ public final class GenProviders {
     private static final Set<String> HANDWRITTEN = Set.of(
             "io.papermc.paper.plugin.lifecycle.event.types.LifecycleEventTypeProvider",
             "io.papermc.paper.registry.event.RegistryEventTypeProvider",
-            "io.papermc.paper.datacomponent.item.ItemComponentTypesBridge");
+            "io.papermc.paper.datacomponent.item.ItemComponentTypesBridge",
+            "io.papermc.paper.datacomponent.item.consumable.ConsumableTypesBridge",
+            "io.papermc.paper.datacomponent.item.attribute.AttributeModifierDisplayBridge",
+            "io.papermc.paper.datacomponent.item.blocksattacks.BlocksAttacksBridge",
+            "io.papermc.paper.command.brigadier.argument.VanillaArgumentProvider");
 
     public static void main(String[] args) throws Exception {
         if (args.length < 3) {
@@ -85,31 +89,7 @@ public final class GenProviders {
                     .append(" implements ").append(simple).append(" {\n\n");
             src.append("    public ").append(className).append("() {}\n");
             int count = 0;
-            boolean argumentProvider = name.equals(
-                    "io.papermc.paper.command.brigadier.argument.VanillaArgumentProvider");
             for (Method m : abstractMethods(type)) {
-                if (argumentProvider
-                        && (m.getParameterCount() == 0
-                                ? (m.getName().equals("player")
-                                        || m.getName().equals("players")
-                                        || m.getName().equals("playerProfiles")
-                                        || m.getName().equals("rotation"))
-                                : (m.getName().equals("resource")
-                                        && m.getParameterCount() == 1))) {
-                    src.append("\n    @Override\n    public ").append(declaration(m)).append(" {\n");
-                    src.append("        return dev.chunkwake.bridge.CommandArguments.")
-                            .append(m.getName()).append("(");
-                    for (int i = 0; i < m.getParameterCount(); i++) {
-                        if (i > 0) {
-                            src.append(", ");
-                        }
-                        src.append("p").append(i);
-                    }
-                    src.append(");\n");
-                    src.append("    }\n");
-                    count++;
-                    continue;
-                }
                 src.append("\n    @Override\n    public ").append(declaration(m)).append(" {\n");
                 src.append("        dev.chunkwake.bridge.SoftValue.note(\"").append(simple).append('.')
                         .append(m.getName()).append("\");\n");
@@ -262,11 +242,6 @@ public final class GenProviders {
         if (type.isArray()) {
             String component = typeName(type.getComponentType());
             return "dev.chunkwake.bridge.SoftValue.array(" + component + ".class)";
-        }
-        // Brigadier ArgumentType: null ломает построение команды
-        // (zMenu: "Argument type cannot be null"), поэтому отдаём реальный.
-        if (type.getSimpleName().equals("ArgumentType")) {
-            return "dev.chunkwake.bridge.ArgumentTypeFactory.byName(\"" + m.getName() + "\")";
         }
         return "dev.chunkwake.bridge.SoftValue.object()";
     }

@@ -41,8 +41,9 @@ pub struct ConfigurationPlan {
 pub enum Outcome {
     /// Клиент подтвердил finish_configuration и перешёл в play; настройки —
     /// последний `client_information` (без него — `ClientInformation.createDefault`).
-    /// Настройки клиента и каналы плагинов из `minecraft:register`.
-    Finished(cfg::ClientInfo, Vec<String>),
+    /// Настройки клиента, каналы плагинов из `minecraft:register`, язык и
+    /// `minecraft:brand`.
+    Finished(cfg::ClientInfo, Vec<String>, String, String),
     /// Клиент отключён с сообщением.
     Rejected,
 }
@@ -162,6 +163,7 @@ impl ConfigurationPlan {
         let mut synced = false;
         let mut client = cfg::ClientInfo::DEFAULT;
         let mut channels = Vec::new();
+        let (mut locale, mut brand) = (String::from("en_us"), String::new());
         loop {
             let packet = match conn.read_packet().await {
                 Ok(packet) => packet,
@@ -233,8 +235,11 @@ impl ConfigurationPlan {
                 }
                 synced = true;
             } else if id == self.ids.sb_finish && synced {
-                return Ok(Outcome::Finished(client, channels));
+                return Ok(Outcome::Finished(client, channels, locale, brand));
             } else if id == self.ids.sb_client_information {
+                if let Ok(language) = Reader::new(r.remaining()).string(16) {
+                    locale = language.to_owned();
+                }
                 client = cfg::read_client_information(&mut r)?;
             } else if id == self.ids.sb_pong {
                 let _ = r.i32()?;
@@ -250,7 +255,12 @@ impl ConfigurationPlan {
             } else if id == self.ids.sb_custom_payload {
                 // Моды объявляют каналы ещё до входа в мир; плагины узнают о них
                 // после `PlayerJoinEvent`, как в Paper.
-                if r.string(32767)? == "minecraft:register" {
+                let channel = r.string(32767)?;
+                if channel == "minecraft:brand" {
+                    if let Ok(name) = Reader::new(r.remaining()).string(256) {
+                        brand = name.to_owned();
+                    }
+                } else if channel == "minecraft:register" {
                     // Предел на клиента, а не на пакет: пакеты можно слать подряд.
                     let room = crate::payload::MAX_CHANNELS.saturating_sub(channels.len());
                     channels.extend(
@@ -260,7 +270,7 @@ impl ConfigurationPlan {
                     );
                 }
             }
-            // keep_alive, brand и т.п. пока игнорируются.
+            // keep_alive и т.п. пока игнорируются.
         }
     }
 }

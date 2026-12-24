@@ -17,6 +17,8 @@ pub struct SpawnInfo {
     pub previous_game_mode: Option<u8>,
     pub is_debug: bool,
     pub is_flat: bool,
+    /// Измерение и блок последней смерти: на них указывает компас восстановления.
+    pub last_death: Option<(String, [i32; 3])>,
     pub portal_cooldown: i32,
     pub sea_level: i32,
 }
@@ -67,9 +69,11 @@ pub fn write_spawn_info(w: &mut Writer, s: &SpawnInfo) {
         .var_int(s.previous_game_mode.map_or(0, |g| g as i32 + 1))
         .bool(s.is_debug)
         .bool(s.is_flat)
-        .bool(false) // last death location
-        .var_int(s.portal_cooldown)
-        .var_int(s.sea_level);
+        .bool(s.last_death.is_some());
+    if let Some((dimension, pos)) = &s.last_death {
+        w.string(dimension).i64(pack_block_pos(*pos));
+    }
+    w.var_int(s.portal_cooldown).var_int(s.sea_level);
 }
 
 /// Коды `ClientboundGameEventPacket.Type`.
@@ -253,6 +257,7 @@ pub fn boss_event_add(
     progress: f32,
     color: i32,
     overlay: i32,
+    flags: u8,
 ) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id).uuid(uuid).var_int(0);
@@ -260,7 +265,14 @@ pub fn boss_event_add(
     w.f32(progress.clamp(0.0, 1.0))
         .var_int(color)
         .var_int(overlay)
-        .u8(0);
+        .u8(flags);
+    w.buf
+}
+
+/// `boss_event` UPDATE_PROPERTIES: 1 — темнеет небо, 2 — музыка, 4 — туман.
+pub fn boss_event_flags(id: i32, uuid: Uuid, flags: u8) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).uuid(uuid).var_int(5).u8(flags);
     w.buf
 }
 
@@ -412,6 +424,7 @@ mod tests {
                 previous_game_mode: None,
                 is_debug: false,
                 is_flat: true,
+                last_death: None,
                 portal_cooldown: 0,
                 sea_level: 63,
             },
@@ -423,6 +436,13 @@ mod tests {
         let some = login(0x30, &l);
         assert_eq!(none.len(), some.len(), "both 1-byte VarInts");
         assert_ne!(none, some);
+        // `Optional<GlobalPos>`: ключ измерения и упакованный блок.
+        l.spawn.last_death = Some(("minecraft:the_nether".into(), [1, 2, 3]));
+        let died = login(0x30, &l);
+        assert_eq!(
+            died.len(),
+            some.len() + 1 + "minecraft:the_nether".len() + 8
+        );
     }
 
     #[test]
@@ -528,10 +548,14 @@ mod tests {
         assert_eq!(r.var_int().unwrap(), 3);
         assert_eq!(r.remaining(), &[1, 2, 3]);
 
-        let survival = player_abilities(1, 0, false);
+        let survival = player_abilities(1, 0, false, false, 0.05, 0.1);
         assert_eq!(survival[1], 0);
-        let allowed = player_abilities(1, 0, true);
+        let allowed = player_abilities(1, 0, true, false, 0.05, 0.1);
         assert_eq!(allowed[1], 0x04);
+        let creative = player_abilities(1, 1, true, true, 0.1, 0.2);
+        assert_eq!(creative[1], 0x0f);
+        assert_eq!(creative[2..6], 0.1f32.to_be_bytes());
+        assert_eq!(creative[6..10], 0.2f32.to_be_bytes());
 
         let point = waypoint_position(141, 0, uuid, "minecraft:default", Some(0xFF5555), [1, 2, 3]);
         let mut r = Reader::new(&point);
@@ -661,6 +685,10 @@ pub struct PlayerEntry {
     pub latency_ms: i32,
     /// `isModelPartShown(HAT)`: второй слой головы в таб-листе.
     pub show_hat: bool,
+    /// Имя в таб-листе от плагина (`setPlayerListName`); `None` — ник.
+    pub display_name: Option<serde_json::Value>,
+    /// `setPlayerListOrder`: больше — выше в списке.
+    pub list_order: i32,
 }
 
 /// Действия `ClientboundPlayerInfoUpdatePacket$Action` (порядковые номера в EnumSet).
@@ -668,16 +696,26 @@ const ADD_PLAYER: u8 = 1 << 0;
 const UPDATE_GAME_MODE: u8 = 1 << 2;
 const UPDATE_LISTED: u8 = 1 << 3;
 const UPDATE_LATENCY: u8 = 1 << 4;
+const UPDATE_DISPLAY_NAME: u8 = 1 << 5;
+const UPDATE_LIST_ORDER: u8 = 1 << 6;
 
 /// `player_info_update` с добавлением игроков в таб-лист.
 ///
-/// Как `createPlayerInitializing`, кроме чата, имени в списке и порядка:
-/// они у сервера пока не меняются и совпадают с умолчаниями клиента.
+/// Как `createPlayerInitializing`, кроме сеанса чата: подписанного чата нет.
+/// Имя и порядок едут, только если их хоть у кого-то меняли.
 pub fn player_info_add(id: i32, players: &[PlayerEntry]) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id);
     // EnumSet из 8 действий — фиксированный битсет в 1 байт.
-    w.u8(ADD_PLAYER | UPDATE_GAME_MODE | UPDATE_LISTED | UPDATE_LATENCY | UPDATE_HAT);
+    let custom = players
+        .iter()
+        .any(|p| p.display_name.is_some() || p.list_order != 0);
+    let extra = if custom {
+        UPDATE_DISPLAY_NAME | UPDATE_LIST_ORDER
+    } else {
+        0
+    };
+    w.u8(ADD_PLAYER | UPDATE_GAME_MODE | UPDATE_LISTED | UPDATE_LATENCY | UPDATE_HAT | extra);
     w.var_int(players.len() as i32);
     for p in players {
         w.uuid(p.uuid).string(&p.name);
@@ -690,11 +728,47 @@ pub fn player_info_add(id: i32, players: &[PlayerEntry]) -> Vec<u8> {
                 w.string(sig);
             }
         }
-        w.var_int(p.game_mode)
-            .bool(true)
-            .var_int(p.latency_ms)
-            .bool(p.show_hat);
+        w.var_int(p.game_mode).bool(true).var_int(p.latency_ms);
+        if custom {
+            write_list_name(&mut w, p.display_name.as_ref());
+            w.var_int(p.list_order);
+        }
+        w.bool(p.show_hat);
     }
+    w.buf
+}
+
+fn write_list_name(w: &mut Writer, name: Option<&serde_json::Value>) {
+    w.bool(name.is_some());
+    if let Some(name) = name {
+        crate::text::write_component(w, name);
+    }
+}
+
+fn player_info_one(id: i32, action: u8, uuid: Uuid) -> Writer {
+    let mut w = Writer::new();
+    w.var_int(id).u8(action).var_int(1).uuid(uuid);
+    w
+}
+
+/// `player_info_update`: имя в таб-листе (`None` — вернуть ник).
+pub fn player_info_display_name(id: i32, uuid: Uuid, name: Option<&serde_json::Value>) -> Vec<u8> {
+    let mut w = player_info_one(id, UPDATE_DISPLAY_NAME, uuid);
+    write_list_name(&mut w, name);
+    w.buf
+}
+
+/// `player_info_update`: порядок в таб-листе.
+pub fn player_info_order(id: i32, uuid: Uuid, order: i32) -> Vec<u8> {
+    let mut w = player_info_one(id, UPDATE_LIST_ORDER, uuid);
+    w.var_int(order);
+    w.buf
+}
+
+/// `player_info_update`: показывать ли игрока в таб-листе.
+pub fn player_info_listed(id: i32, uuid: Uuid, listed: bool) -> Vec<u8> {
+    let mut w = player_info_one(id, UPDATE_LISTED, uuid);
+    w.bool(listed);
     w.buf
 }
 
@@ -860,29 +934,29 @@ pub fn dust_body(argb: i32, scale: f32) -> Vec<u8> {
     w.buf
 }
 
-/// `player_abilities` по режиму игры (`GameType.updatePlayerAbilities`):
-/// неуязвимость, полёт, мгновенная ломка; скорости полёта и ходьбы ванилы.
-///
-/// `allow_flight` включает бит may-fly и в выживании с приключением.
-pub fn player_abilities(id: i32, game_mode: u8, allow_flight: bool) -> Vec<u8> {
-    player_abilities_state(id, game_mode, allow_flight, false)
-}
-
-/// `player_abilities` с явным флагом полёта (Bukkit `setFlying`).
-pub fn player_abilities_state(id: i32, game_mode: u8, allow_flight: bool, flying: bool) -> Vec<u8> {
+/// `ClientboundPlayerAbilitiesPacket`: неуязвимость и мгновенная ломка — по
+/// режиму игры, полёт и скорости — нынешние способности игрока.
+pub fn player_abilities(
+    id: i32,
+    game_mode: u8,
+    may_fly: bool,
+    flying: bool,
+    fly_speed: f32,
+    walk_speed: f32,
+) -> Vec<u8> {
     let mut flags: u8 = match game_mode {
-        1 => 0x01 | 0x04 | 0x08,
-        3 => 0x01 | 0x02 | 0x04,
+        1 => 0x01 | 0x08,
+        3 => 0x01,
         _ => 0,
     };
-    if allow_flight {
-        flags |= 0x04;
-    }
     if flying {
         flags |= 0x02;
     }
+    if may_fly {
+        flags |= 0x04;
+    }
     let mut w = Writer::new();
-    w.var_int(id).u8(flags).f32(0.05).f32(0.1);
+    w.var_int(id).u8(flags).f32(fly_speed).f32(walk_speed);
     w.buf
 }
 
@@ -1167,6 +1241,38 @@ mod chat_tests {
     use super::*;
 
     #[test]
+    fn equipment_slots_travel_as_ordinals() {
+        // Номера `getId`: рука, ступни, ноги, грудь, голова, вторая рука.
+        let slots: Vec<_> = (0..8).map(|id| (id, None)).collect();
+        let p = set_equipment(1, 9, &slots);
+        // id пакета, сущность, затем пары «слот, пустая стопка».
+        let wire: Vec<u8> = p[2..].iter().step_by(2).map(|b| b & 0x7f).collect();
+        assert_eq!(wire, [0, 2, 3, 4, 5, 1, 6, 7]);
+        assert_eq!(p[p.len() - 2] & 0x80, 0);
+    }
+
+    #[test]
+    fn player_info_carries_custom_name_and_order() {
+        let entry = PlayerEntry {
+            uuid: Uuid::from_u128(7),
+            name: "Steve".into(),
+            properties: vec![],
+            game_mode: 0,
+            latency_ms: 0,
+            show_hat: false,
+            display_name: Some(serde_json::json!({"text": "Boss"})),
+            list_order: 5,
+        };
+        let p = player_info_add(0x40, std::slice::from_ref(&entry));
+        // Все действия, кроме `INITIALIZE_CHAT`.
+        assert_eq!(p[1], 0b1111_1101);
+        // Конец записи: порядок и шляпа.
+        assert_eq!(p[p.len() - 2..], [5, 0]);
+        let reset = player_info_display_name(0x40, entry.uuid, None);
+        assert_eq!((reset[1], reset[reset.len() - 1]), (0b10_0000, 0));
+    }
+
+    #[test]
     fn player_info_layout() {
         let u = Uuid::from_u128(7);
         let p = player_info_add(
@@ -1178,6 +1284,8 @@ mod chat_tests {
                 game_mode: 1,
                 latency_ms: 5,
                 show_hat: true,
+                display_name: None,
+                list_order: 0,
             }],
         );
         let mut r = Reader::new(&p);
@@ -1545,15 +1653,18 @@ mod move_tests {
         assert_eq!(ids(Meta::WeatheringState(1)), 38);
         assert_eq!(ids(Meta::Vector3([0.0; 3])), 39);
         assert_eq!(ids(Meta::Quaternion([0.0; 4])), 40);
-        // `mob_data`: BOOLEAN для детёныша и `custom_name_visible`.
-        let data = mob_data(0, 5, 20.0, Some(true), None, Some(&serde_json::json!("x")));
+        // `mob_data`: BOOLEAN для детёныша; видимость имени шлют общие поля.
+        let data = mob_data(
+            0,
+            5,
+            Some(20.0),
+            Some(true),
+            None,
+            Some(&serde_json::json!("x")),
+        );
         assert!(
             data.windows(3).any(|w| w == [16, 8, 1]),
             "baby serializer: {data:?}"
-        );
-        assert!(
-            data.ends_with(&[3, 8, 1, 0xff]),
-            "custom_name_visible serializer: {data:?}"
         );
         let sleeping = crate::inventory::set_entity_sleeping(0, 5, None);
         assert!(sleeping.windows(2).any(|w| w == [6, 20]), "{sleeping:?}");
@@ -2387,20 +2498,22 @@ pub fn read_set_beacon(r: &mut Reader) -> Result<(Option<i32>, Option<i32>)> {
     Ok((primary, secondary))
 }
 
-/// Метаданные живого моба (`set_entity_data`): здоровье (9, `FLOAT`), детёныш
+/// Метаданные моба (`set_entity_data`): здоровье живого (9, `FLOAT`), детёныш
 /// (`AgeableMob.DATA_BABY_ID` 16, `BOOLEAN`), шерсть овцы (`Sheep.DATA_WOOL_ID` 18, `BYTE`),
 /// имя (2, `OPTIONAL_COMPONENT`) и его видимость (3, `BOOLEAN`).
 pub fn mob_data(
     id: i32,
     entity_id: i32,
-    health: f32,
+    health: Option<f32>,
     baby: Option<bool>,
     wool: Option<u8>,
     name: Option<&serde_json::Value>,
 ) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id).var_int(entity_id);
-    w.u8(9).var_int(3).f32(health);
+    if let Some(health) = health {
+        w.u8(9).var_int(3).f32(health);
+    }
     if let Some(baby) = baby {
         w.u8(16).var_int(8).bool(baby);
     }
@@ -2410,7 +2523,6 @@ pub fn mob_data(
     if let Some(name) = name {
         w.u8(2).var_int(6).bool(true);
         crate::text::write_component(&mut w, name);
-        w.u8(3).var_int(8).bool(true);
     }
     w.u8(0xff);
     w.buf
@@ -2437,6 +2549,8 @@ pub enum Meta {
     String(String),
     /// `EntityDataSerializers.COMPONENT` (id 5).
     Component(serde_json::Value),
+    /// `EntityDataSerializers.OPTIONAL_COMPONENT` (id 6): `CustomName`.
+    OptComponent(Option<serde_json::Value>),
     /// `EntityDataSerializers.ITEM_STACK` (id 7): `ItemStack.OPTIONAL_STREAM_CODEC`.
     Slot(crate::inventory::Slot),
     /// `EntityDataSerializers.ROTATIONS` (id 9): три угла `FLOAT`.
@@ -2495,7 +2609,9 @@ pub enum Meta {
     OptInt(Option<i32>),
     /// `EntityDataSerializers.OPTIONAL_BLOCK_POS` (id 11): флаг + позиция.
     OptBlockPos(Option<[i32; 3]>),
-    /// `EntityDataSerializers.OPTIONAL_BLOCK_STATE` (id 15): флаг + ID состояния.
+    /// `EntityDataSerializers.BLOCK_STATE` (id 14): ID состояния.
+    BlockState(i32),
+    /// `EntityDataSerializers.OPTIONAL_BLOCK_STATE` (id 15): ID состояния, 0 — нет.
     OptBlockState(Option<i32>),
     /// `EntityDataSerializers.DIRECTION` (id 12): 3D data value как VarInt.
     Direction(u8),
@@ -2539,6 +2655,12 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
             Meta::Component(c) => {
                 w.u8(*i).var_int(5);
                 crate::text::write_component(&mut w, c);
+            }
+            Meta::OptComponent(c) => {
+                w.u8(*i).var_int(6).bool(c.is_some());
+                if let Some(c) = c {
+                    crate::text::write_component(&mut w, c);
+                }
             }
             Meta::Slot(s) => {
                 w.u8(*i).var_int(7);
@@ -2652,16 +2774,12 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
             Meta::Pose(pose) => {
                 w.u8(*i).var_int(20).var_int(i32::from(*pose));
             }
+            Meta::BlockState(state) => {
+                w.u8(*i).var_int(14).var_int(*state);
+            }
             Meta::OptBlockState(state) => {
-                w.u8(*i).var_int(15);
-                match state {
-                    Some(id) => {
-                        w.bool(true).var_int(*id);
-                    }
-                    None => {
-                        w.bool(false);
-                    }
-                }
+                // `OPTIONAL_BLOCK_STATE_CODEC`: одно число, 0 — блока нет.
+                w.u8(*i).var_int(15).var_int(state.unwrap_or(0));
             }
             Meta::Direction(dir) => {
                 w.u8(*i).var_int(12).var_int(i32::from(*dir));
@@ -2684,13 +2802,18 @@ pub fn entity_meta(id: i32, entity_id: i32, fields: &[(u8, Meta)]) -> Vec<u8> {
     w.buf
 }
 
-/// `set_equipment`: слоты (`EquipmentSlot` id, 0 — основная рука) и стопки.
+/// `EquipmentSlot.getId` (рука, ступни, ноги, грудь, голова, вторая рука, тело,
+/// седло) в `ordinal`, где вторая рука идёт сразу за первой.
+const EQUIPMENT_ORDINALS: [u8; 8] = [0, 2, 3, 4, 5, 1, 6, 7];
+
+/// `set_equipment`: слоты (`EquipmentSlot.getId`, 0 — основная рука) и стопки.
+/// По сети едет не `getId`, а порядковый номер слота.
 pub fn set_equipment(id: i32, entity_id: i32, slots: &[(u8, crate::inventory::Slot)]) -> Vec<u8> {
     let mut w = Writer::new();
     w.var_int(id).var_int(entity_id);
     for (n, &(slot, stack)) in slots.iter().enumerate() {
         let more = if n + 1 < slots.len() { 0x80 } else { 0 };
-        w.u8(slot | more);
+        w.u8(EQUIPMENT_ORDINALS[usize::from(slot & 7)] | more);
         crate::inventory::write_stack(&mut w, stack);
     }
     w.buf

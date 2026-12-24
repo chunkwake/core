@@ -8,6 +8,8 @@ use chunkwake_protocol::{Reader, Writer};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
+pub mod entity_fields;
+
 #[derive(Clone, Copy)]
 pub struct Ids {
     cfg_known_packs: i32,
@@ -28,6 +30,8 @@ pub struct Ids {
     sb_player_loaded: i32,
     login: i32,
     add_entity: i32,
+    set_entity_data: i32,
+    update_attributes: i32,
     move_entity_pos_rot: i32,
     move_entity_pos: i32,
     move_entity_rot: i32,
@@ -73,6 +77,8 @@ impl Ids {
             sb_player_loaded: id(Play, S, "player_loaded")?,
             login: id(Play, C, "login")?,
             add_entity: id(Play, C, "add_entity")?,
+            set_entity_data: id(Play, C, "set_entity_data")?,
+            update_attributes: id(Play, C, "update_attributes")?,
             move_entity_pos_rot: id(Play, C, "move_entity_pos_rot")?,
             move_entity_pos: id(Play, C, "move_entity_pos")?,
             move_entity_rot: id(Play, C, "move_entity_rot")?,
@@ -99,6 +105,9 @@ impl Ids {
 pub struct Client {
     conn: Connection,
     ids: Ids,
+    known: entity_fields::Known,
+    /// Копить ошибки полей вместо разрыва связи: `Some` — список.
+    pub field_errors: Option<Vec<String>>,
     pub join_time: Duration,
     /// Server entity id from the clientbound `login` packet.
     pub entity_id: i32,
@@ -389,6 +398,8 @@ impl Client {
             entity_id: 0,
             packets_in: 0,
             chunks_in: 0,
+            known: entity_fields::Known::default(),
+            field_errors: None,
             capture: None,
             loaded: std::collections::HashSet::new(),
             captured: Vec::new(),
@@ -410,6 +421,10 @@ impl Client {
         let id = r.var_int().map_err(err)?;
         if id == self.ids.login {
             self.entity_id = r.i32().map_err(err)?;
+            self.known.add(
+                self.entity_id,
+                entity_fields::type_id("minecraft:player").unwrap_or(-1),
+            );
             return Ok(Event::Other);
         }
         if id == self.ids.level_chunk {
@@ -432,6 +447,23 @@ impl Client {
         }
         if self.capture_also.contains(&id) {
             self.captured_by.push((id, r.remaining().to_vec()));
+        }
+        let accepted = if id == self.ids.set_entity_data {
+            self.known.check(r.remaining())
+        } else if id == self.ids.update_attributes {
+            self.known.check_attributes(r.remaining())
+        } else {
+            Ok(())
+        };
+        if let Err(wrong) = accepted {
+            // Клиент в этом месте отключается, а многие пробы ошибку чтения
+            // считают концом связи — поэтому причина идёт и в журнал.
+            if let Some(errors) = &mut self.field_errors {
+                errors.push(wrong);
+                return Ok(Event::Other);
+            }
+            eprintln!("клиент отключился бы: {wrong}");
+            return Err(format!("invalid entity data: {wrong}"));
         }
         if id == self.ids.chunk_batch_finished {
             // Как клиент: подтвердить пачку, иначе ваниль держит чанки «в
@@ -514,6 +546,7 @@ impl Client {
             let entity_id = r.var_int().map_err(err)?;
             let _uuid = r.uuid().map_err(err)?;
             let kind = r.var_int().map_err(err)?;
+            self.known.add(entity_id, kind);
             let pos = [
                 r.f64().map_err(err)?,
                 r.f64().map_err(err)?,
@@ -592,7 +625,9 @@ impl Client {
             let count = r.var_int().map_err(err)?;
             let mut ids = Vec::new();
             for _ in 0..count.max(0) {
-                ids.push(r.var_int().map_err(err)?);
+                let entity = r.var_int().map_err(err)?;
+                self.known.remove(entity);
+                ids.push(entity);
             }
             Ok(Event::EntityRemoved(ids))
         } else if id == self.ids.set_passengers {

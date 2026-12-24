@@ -22,4 +22,16 @@ public class EntityDataAccessor<T> {
     public String toString() {
         return "EntityDataAccessor[" + this.id + "]";
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof EntityDataAccessor<?> that
+                && this.id == that.id
+                && java.util.Objects.equals(this.serializer, that.serializer);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.id, this.serializer);
+    }
 }

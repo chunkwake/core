@@ -36,4 +36,25 @@ public class ServerGamePacketListenerImpl extends ServerCommonPacketListenerImpl
     public ServerGamePacketListenerImpl() {
         super();
     }
+
+    public ServerGamePacketListenerImpl(net.minecraft.network.Connection connection) {
+        super(connection);
+    }
+
+    private org.bukkit.entity.Player player() {
+        java.util.UUID owner = this.connection == null ? null : this.connection.owner();
+        return owner == null ? null : org.bukkit.Bukkit.getPlayer(owner);
+    }
+
+    /** Принимает ли соединение пакеты: игрок ещё на сервере. */
+    public boolean isAcceptingMessages() {
+        return this.player() != null;
+    }
+
+    public void disconnect(net.minecraft.network.chat.Component reason) {
+        org.bukkit.entity.Player player = this.player();
+        if (player != null) {
+            player.kick(dev.chunkwake.bridge.NmsText.adventure(reason));
+        }
+    }
 }

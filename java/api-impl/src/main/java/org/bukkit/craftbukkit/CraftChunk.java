@@ -1,26 +1,26 @@
 package org.bukkit.craftbukkit;
 
-/** CraftBukkit {@code CraftChunk} (CraftEngine). */
-public class CraftChunk {
-    /** Поля {@code level}/{@code worldServer}, которые ищет CraftChunkProxy. */
-    private Object level;
+import net.minecraft.world.level.chunk.LevelChunk;
 
-    public CraftChunk() {
+/** CraftBukkit {@code CraftChunk}: предок каждого {@link org.bukkit.Chunk} сервера. */
+public abstract class CraftChunk implements org.bukkit.Chunk {
+    /** Поле, которое ищет CraftEngine. */
+    private Object level;
+    private LevelChunk handle;
+
+    protected CraftChunk() {
     }
 
     /** Конструктор 26.x: {@code CraftChunk(LevelChunk)}. */
-    public CraftChunk(net.minecraft.world.level.chunk.LevelChunk chunk) {
+    public CraftChunk(LevelChunk chunk) {
+        this.handle = chunk;
     }
 
-    public static org.bukkit.Chunk newInstance(Object handle) {
-        return null;
-    }
-
-    public Object getWorld() {
-        return this.level;
-    }
-
-    public void setWorld(Object world) {
-        this.level = world;
+    public net.minecraft.world.level.chunk.LevelChunk getHandle(
+            net.minecraft.world.level.chunk.status.ChunkStatus status) {
+        if (this.handle == null) {
+            this.handle = new LevelChunk();
+        }
+        return this.handle;
     }
 }

@@ -254,7 +254,9 @@ pub(super) fn time(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             let Some(ticks) = args::daytime(token) else {
                 return usage("/time set <time>");
             };
-            ctx.plan.set_day_time(ticks);
+            if let Some(to) = ctx.plan.time_skip("COMMAND", ticks.rem_euclid(24_000)) {
+                ctx.plan.set_day_time(to);
+            }
             Outcome::Feedback(translate("commands.time.set", vec![Value::from(ticks)]))
         }
         "add" => {

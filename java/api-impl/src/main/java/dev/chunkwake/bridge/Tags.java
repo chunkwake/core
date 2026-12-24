@@ -58,16 +58,8 @@ final class Tags {
     private record PackTag(boolean replace, List<String> values) {}
 
     /** {@code Server.getTag}: только реестры блоков и предметов, значения — {@link Material}. */
-    @SuppressWarnings("unchecked")
     static <T extends Keyed> Tag<T> get(String registry, NamespacedKey key, Class<T> clazz) {
-        String kind = switch (registry) {
-            case Tag.REGISTRY_BLOCKS -> "block";
-            case Tag.REGISTRY_ITEMS -> "item";
-            case Tag.REGISTRY_ENTITY_TYPES -> "entity_types";
-            case Tag.REGISTRY_FLUIDS -> "fluid";
-            case Tag.REGISTRY_GAME_EVENTS -> "game_event";
-            default -> null;
-        };
+        String kind = kind(registry);
         if (kind == null) {
             return new SimpleTag<>(key, Collections.emptySet());
         }
@@ -85,6 +77,100 @@ final class Tags {
         return new SimpleTag<>(key, Collections.unmodifiableSet(values));
     }
 
+    private static String kind(String registry) {
+        return switch (registry) {
+            case Tag.REGISTRY_BLOCKS -> "block";
+            case Tag.REGISTRY_ITEMS -> "item";
+            case Tag.REGISTRY_ENTITY_TYPES -> "entity_type";
+            case Tag.REGISTRY_FLUIDS -> "fluid";
+            case Tag.REGISTRY_GAME_EVENTS -> "game_event";
+            default -> null;
+        };
+    }
+
+    /** {@code Server.getTags}: все теги реестра Bukkit. */
+    static <T extends Keyed> List<Tag<T>> all(String registry, Class<T> clazz) {
+        String kind = kind(registry);
+        List<Tag<T>> out = new ArrayList<>();
+        for (String name : kind == null ? Set.<String>of() : names(kind)) {
+            out.add(get(registry, NamespacedKey.fromString(name), clazz));
+        }
+        return out;
+    }
+
+    /** Имена тегов реестра: ванильные и из датапаков плагинов. */
+    private static Set<String> names(String kind) {
+        Set<String> out = new LinkedHashSet<>();
+        int seen = 0;
+        while (true) {
+            String part = Registries.world("tags " + kind + " " + seen);
+            if (part.isEmpty()) {
+                break;
+            }
+            for (String name : part.split("\n")) {
+                if (!name.isEmpty()) {
+                    out.add(name);
+                    seen++;
+                }
+            }
+        }
+        out.addAll(PACKS.getOrDefault(kind, Map.of()).keySet());
+        return out;
+    }
+
+    /** {@code Registry.hasTag}. */
+    static boolean has(io.papermc.paper.registry.tag.TagKey<?> key) {
+        return resolve(kind(key.registryKey()), key.key().asString(), new HashSet<>()) != null;
+    }
+
+    /** {@code Registry.getTag}; {@code null} — тега нет. */
+    static <T extends Keyed> io.papermc.paper.registry.tag.Tag<T> of(
+            io.papermc.paper.registry.tag.TagKey<T> key) {
+        Set<String> ids = resolve(kind(key.registryKey()), key.key().asString(), new HashSet<>());
+        if (ids == null) {
+            return null;
+        }
+        List<io.papermc.paper.registry.TypedKey<T>> values = new ArrayList<>(ids.size());
+        for (String id : ids) {
+            values.add(io.papermc.paper.registry.TypedKey.create(key.registryKey(), id));
+        }
+        return new KeySet<>(key, List.copyOf(values));
+    }
+
+    /** {@code Registry.getTags}. */
+    static <T extends Keyed> List<io.papermc.paper.registry.tag.Tag<T>> of(
+            io.papermc.paper.registry.RegistryKey<T> registry) {
+        List<io.papermc.paper.registry.tag.Tag<T>> out = new ArrayList<>();
+        for (String name : names(kind(registry))) {
+            out.add(of(io.papermc.paper.registry.tag.TagKey.create(registry, name)));
+        }
+        return out;
+    }
+
+    /** Тег реестра Paper ({@code NamedRegistryKeySetImpl}). */
+    record KeySet<T extends Keyed>(io.papermc.paper.registry.tag.TagKey<T> tagKey,
+            List<io.papermc.paper.registry.TypedKey<T>> values) implements io.papermc.paper.registry.tag.Tag<T> {
+        @Override public io.papermc.paper.registry.RegistryKey<T> registryKey() {
+            return tagKey.registryKey();
+        }
+
+        @Override public java.util.Collection<T> resolve(org.bukkit.Registry<T> registry) {
+            List<T> out = new ArrayList<>(values.size());
+            for (var key : values) {
+                T value = registry.get(key);
+                if (value != null) {
+                    out.add(value);
+                }
+            }
+            return Collections.unmodifiableList(out);
+        }
+
+        @Override public boolean contains(io.papermc.paper.registry.TypedKey<T> value) {
+            return values.contains(value);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
     private static <T> T convert(String id, Class<T> clazz) {
         if (clazz == Material.class) {
             return clazz.cast(Material.matchMaterial(id));
@@ -97,6 +183,13 @@ final class Tags {
             } catch (IllegalArgumentException ignored) {
                 return null;
             }
+        }
+        NamespacedKey key = NamespacedKey.fromString(id);
+        if (clazz == org.bukkit.Fluid.class) {
+            return (T) org.bukkit.Registry.FLUID.get(key);
+        }
+        if (clazz == org.bukkit.GameEvent.class) {
+            return (T) org.bukkit.Registry.GAME_EVENT.get(key);
         }
         return null;
     }
@@ -115,7 +208,7 @@ final class Tags {
         Set<String> out = new LinkedHashSet<>();
         boolean known = false;
         if (pack == null || !pack.replace()) {
-            String vanilla = Bridge.world("tag " + kind + " " + name);
+            String vanilla = Registries.world("tag " + kind + " " + name);
             if (!vanilla.equals("!")) {
                 known = true;
                 if (!vanilla.isEmpty()) {
@@ -158,7 +251,8 @@ final class Tags {
         }
         for (Path ns : namespaces) {
             String namespace = ns.getFileName().toString().replace("/", "");
-            for (String kind : List.of("block", "item")) {
+            for (String kind : List.of("block", "item", "entity_type", "fluid", "game_event", "damage_type",
+                    "enchantment", "banner_pattern")) {
                 Path dir = ns.resolve("tags").resolve(kind);
                 if (!Files.isDirectory(dir)) {
                     continue;
@@ -302,12 +396,7 @@ final class Tags {
     }
 
     private static String kind(io.papermc.paper.registry.RegistryKey<?> key) {
-        if (key == io.papermc.paper.registry.RegistryKey.BLOCK) return "block";
-        if (key == io.papermc.paper.registry.RegistryKey.ITEM) return "item";
-        if (key == io.papermc.paper.registry.RegistryKey.ENTITY_TYPE) return "entity_types";
-        if (key == io.papermc.paper.registry.RegistryKey.FLUID) return "fluid";
-        if (key == io.papermc.paper.registry.RegistryKey.GAME_EVENT) return "game_event";
-        return null;
+        return key.key().value();
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

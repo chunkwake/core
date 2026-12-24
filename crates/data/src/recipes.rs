@@ -69,6 +69,8 @@ pub struct CampfireCook {
 /// Рецепт камнереза в порядке передачи клиенту.
 #[derive(Clone, Debug)]
 pub struct Stonecutting {
+    /// `minecraft:<имя файла>`.
+    pub id: String,
     pub ingredient: Ingredient,
     pub result: (i32, i32),
 }
@@ -150,11 +152,18 @@ pub fn load_brewing(
 }
 
 impl SmithingData {
-    pub fn find(&self, template: i32, base: i32, addition: i32) -> Option<&Smithing> {
+    pub fn find(
+        &self,
+        template: i32,
+        base: i32,
+        addition: i32,
+        keep: impl Fn(&Smithing) -> bool,
+    ) -> Option<&Smithing> {
         self.recipes.iter().find(|r| {
             r.template.as_ref().is_none_or(|i| i.contains(&template))
                 && r.base.contains(&base)
                 && r.addition.as_ref().is_none_or(|i| i.contains(&addition))
+                && keep(r)
         })
     }
 }
@@ -366,6 +375,16 @@ impl Recipes {
 
     /// Рецепт и `(результат, количество)` для сетки `size × size`.
     pub fn find_recipe(&self, grid: &[Option<i32>], size: usize) -> Option<(&Recipe, (i32, i32))> {
+        self.find_recipe_where(grid, size, |_| true)
+    }
+
+    /// То же среди рецептов, чьё имя пропускает `keep` (плагин мог убрать часть).
+    pub fn find_recipe_where(
+        &self,
+        grid: &[Option<i32>],
+        size: usize,
+        keep: impl Fn(&str) -> bool,
+    ) -> Option<(&Recipe, (i32, i32))> {
         let filled: Vec<(usize, usize)> = (0..grid.len())
             .filter(|&i| grid[i].is_some())
             .map(|i| (i % size, i / size))
@@ -378,12 +397,11 @@ impl Recipes {
         let w = filled.iter().map(|p| p.0).max()? - x0 + 1;
         let h = filled.iter().map(|p| p.1).max()? - y0 + 1;
         let at = |x: usize, y: usize| grid[(y0 + y) * size + x0 + x];
-        self.list.iter().find_map(|r| match r {
+        let matches = |r: &Recipe| match r {
             Recipe::Shaped {
                 width,
                 height,
                 cells,
-                result,
                 ..
             } if *width == w && *height == h => {
                 let fits = |mirror: bool| {
@@ -398,30 +416,27 @@ impl Recipes {
                         })
                     })
                 };
-                (fits(false) || fits(true)).then_some((r, *result))
+                fits(false) || fits(true)
             }
-            Recipe::Shapeless {
-                ingredients,
-                result,
-                ..
-            } if ingredients.len() == filled.len() => {
+            Recipe::Shapeless { ingredients, .. } if ingredients.len() == filled.len() => {
                 let items: Vec<i32> = grid.iter().flatten().copied().collect();
                 matches_all(ingredients, &items, &mut vec![false; items.len()])
-                    .then_some((r, *result))
             }
             // `DecoratedPotRecipe.matches`: сетка 3×3, ровно 4 ингредиента
             // крестиком. После обрезки до рамки это даёт w = h = 3.
-            Recipe::DecoratedPot {
-                patterns, result, ..
-            } if w == 3 && h == 3 && filled.len() == 4 => {
+            Recipe::DecoratedPot { patterns, .. } if w == 3 && h == 3 && filled.len() == 4 => {
                 let sides = [(1, 0, 0), (0, 1, 1), (2, 1, 2), (1, 2, 3)];
-                let ok = sides
+                sides
                     .iter()
-                    .all(|&(x, y, i)| at(x, y).is_some_and(|item| patterns[i].contains(&item)));
-                ok.then_some((r, *result))
+                    .all(|&(x, y, i)| at(x, y).is_some_and(|item| patterns[i].contains(&item)))
             }
-            _ => None,
-        })
+            _ => false,
+        };
+        let found = self.list.iter().find(|r| matches(r) && keep(r.id()))?;
+        let (Recipe::Shaped { result, .. }
+        | Recipe::Shapeless { result, .. }
+        | Recipe::DecoratedPot { result, .. }) = found;
+        Some((found, *result))
     }
 }
 
@@ -641,7 +656,11 @@ pub fn load_recipes(root: &Path, items: &HashMap<String, i32>) -> Result<Recipes
             && let (Some(ingredient), Some(result)) =
                 (tags.ingredient(&json["ingredient"]), result(&json, items))
         {
-            stonecutting_list.push(Stonecutting { ingredient, result });
+            stonecutting_list.push(Stonecutting {
+                id: recipe_id,
+                ingredient,
+                result,
+            });
         }
     }
     Ok(Recipes {
@@ -696,10 +715,10 @@ mod tests {
         let data = load_smithing(&root, &items, &registries).unwrap();
         assert_eq!(data.recipes.len(), 2);
         assert_eq!(data.materials.get(&3), Some(&0));
-        let transform = data.find(1, 2, 3).unwrap();
+        let transform = data.find(1, 2, 3, |_| true).unwrap();
         assert!(matches!(transform.kind, SmithingKind::Transform(4)));
         assert_eq!(transform.id, "minecraft:upgrade");
-        let trim = data.find(5, 4, 3).unwrap();
+        let trim = data.find(5, 4, 3, |_| true).unwrap();
         assert!(matches!(trim.kind, SmithingKind::Trim(0)));
         assert_eq!(trim.id, "minecraft:trim");
         std::fs::remove_dir_all(root).unwrap();

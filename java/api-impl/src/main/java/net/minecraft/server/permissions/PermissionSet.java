@@ -9,8 +9,11 @@ package net.minecraft.server.permissions;
  * Bukkit-permission.
  */
 public interface PermissionSet {
+    PermissionSet NO_PERMISSIONS = permission -> false;
+    PermissionSet ALL_PERMISSIONS = permission -> true;
+
     static PermissionSet all() {
-        return permission -> true;
+        return ALL_PERMISSIONS;
     }
 
     boolean hasPermission(Permission permission);

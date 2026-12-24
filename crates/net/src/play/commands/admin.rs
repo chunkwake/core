@@ -109,9 +109,7 @@ pub(super) fn whitelist(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 return usage("/whitelist <add|remove> <player>");
             };
             let added = sub == "add";
-            let changed = ctx
-                .vars()
-                .update_access(AccessList::Whitelist, name, Some(added));
+            let changed = ctx.plan.set_whitelisted(name, added);
             let key = match (added, changed) {
                 (true, true) => "commands.whitelist.add.success",
                 (false, true) => "commands.whitelist.remove.success",

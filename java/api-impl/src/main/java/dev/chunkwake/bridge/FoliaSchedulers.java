@@ -32,8 +32,11 @@ import org.bukkit.plugin.Plugin;
  * идут в глобальный планировщик, как у Paper. Тиковые задачи живут в общей
  * очереди {@link Scheduler}, но скрыты от {@code BukkitScheduler}
  * ({@code getPendingTasks}, {@code cancelTasks}), как и в Paper.
+ *
+ * <p>Классы открыты, как в Paper: плагины без Folia в зависимостях зовут
+ * планировщики отражением через {@code getClass().getMethod(…)}.
  */
-final class FoliaSchedulers {
+public final class FoliaSchedulers {
     private final Scheduler ticks;
     /** Невыполненные задачи всех видов — для {@link #cancelTasks}. */
     private final Set<Task> live = ConcurrentHashMap.newKeySet();
@@ -98,7 +101,7 @@ final class FoliaSchedulers {
      * IDLE/FINISHED, отмена — CANCELLED или CANCELLED_RUNNING у идущей
      * повторяющейся задачи.
      */
-    abstract class Task implements ScheduledTask {
+    public abstract class Task implements ScheduledTask {
         static final int IDLE = 0, RUNNING = 1, FINISHED = 2, CANCELLED = 3, CANCELLED_RUNNING = 4;
         final AtomicInteger state = new AtomicInteger(IDLE);
         final Plugin plugin;
@@ -190,7 +193,7 @@ final class FoliaSchedulers {
     }
 
     /** Задача главного тика: глобальная, региональная или сущности. */
-    private class TickTask extends Task {
+    public class TickTask extends Task {
         private final String kind;
         volatile Scheduler.Task handle;
 
@@ -226,7 +229,7 @@ final class FoliaSchedulers {
         @Override String kind() { return kind; }
     }
 
-    private final class Global implements GlobalRegionScheduler {
+    public final class Global implements GlobalRegionScheduler {
         @Override
         public void execute(Plugin plugin, Runnable run) {
             Objects.requireNonNull(plugin, "Plugin may not be null");
@@ -277,7 +280,7 @@ final class FoliaSchedulers {
     }
 
     /** Как {@code FallbackRegionScheduler}: регион один, всё уходит в глобальный планировщик. */
-    private final class Region implements RegionScheduler {
+    public final class Region implements RegionScheduler {
         @Override
         public void execute(Plugin plugin, World world, int chunkX, int chunkZ, Runnable run) {
             Objects.requireNonNull(plugin, "Plugin may not be null");
@@ -345,7 +348,7 @@ final class FoliaSchedulers {
     }
 
     /** {@link ScheduledTask} поверх регионной задачи. */
-    final class RegionTask implements ScheduledTask {
+    public final class RegionTask implements ScheduledTask {
         private final Plugin plugin;
         private final boolean repeating;
         private final java.util.concurrent.atomic.AtomicInteger state =
@@ -413,7 +416,7 @@ final class FoliaSchedulers {
     }
 
     /** Асинхронная задача: таймер отсчитывает время, тело — в виртуальном потоке. */
-    private final class AsyncTask extends Task {
+    public final class AsyncTask extends Task {
         private final long periodNanos;
         private long due;
         private volatile Future<?> pending;
@@ -454,7 +457,7 @@ final class FoliaSchedulers {
         @Override String kind() { return "Async"; }
     }
 
-    private final class Async implements AsyncScheduler {
+    public final class Async implements AsyncScheduler {
         @Override
         public ScheduledTask runNow(Plugin plugin, Consumer<ScheduledTask> task) {
             Objects.requireNonNull(plugin, "Plugin may not be null");
@@ -509,14 +512,14 @@ final class FoliaSchedulers {
      * сущность исчезла — вместо задачи один раз вызывается {@code retired},
      * а планирование на исчезнувшей сущности возвращает {@code null}/{@code false}.
      */
-    private final class Entity implements EntityScheduler {
+    public final class Entity implements EntityScheduler {
         private final BooleanSupplier isRetired;
 
         Entity(BooleanSupplier isRetired) {
             this.isRetired = isRetired;
         }
 
-        private final class EntityTask extends TickTask {
+        public final class EntityTask extends TickTask {
             private final Runnable retired;
 
             EntityTask(Plugin plugin, Consumer<ScheduledTask> body, Runnable retired, long period) {

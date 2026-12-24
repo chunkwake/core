@@ -85,6 +85,46 @@ impl<'a> Input<'a> {
         Some(&rest[..end])
     }
 
+    /// `BlockStateArgument`: `id[свойства]{nbt}` — свойства и NBT могут
+    /// содержать пробелы. NBT отдаётся отдельно, со скобками.
+    pub fn block(&mut self) -> Option<(&'a str, Option<&'a str>)> {
+        self.rest = self.rest.trim_start();
+        let bytes = self.rest.as_bytes();
+        let (mut depth, mut nbt, mut end) = (0usize, None, bytes.len());
+        let mut quote = None;
+        let mut i = 0;
+        while i < bytes.len() {
+            let c = bytes[i];
+            match quote {
+                Some(_) if c == b'\\' => i += 1,
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None => match c {
+                    b'"' | b'\'' if depth > 0 => quote = Some(c),
+                    b'{' | b'[' => {
+                        if depth == 0 && c == b'{' {
+                            nbt.get_or_insert(i);
+                        }
+                        depth += 1;
+                    }
+                    b'}' | b']' => depth = depth.saturating_sub(1),
+                    b' ' if depth == 0 => {
+                        end = i;
+                        break;
+                    }
+                    _ => {}
+                },
+            }
+            i += 1;
+        }
+        let token = &self.rest[..end];
+        self.rest = self.rest[end..].trim_start();
+        (!token.is_empty()).then(|| match nbt {
+            Some(at) => (&token[..at], Some(&token[at..])),
+            None => (token, None),
+        })
+    }
+
     /// Следующее слово: до пробела или целиком строка в кавычках.
     pub fn word(&mut self) -> Option<&'a str> {
         self.rest = self.rest.trim_start();
@@ -300,10 +340,11 @@ pub fn coords3(a: &str, b: &str, c: &str) -> Option<[Coord; 3]> {
 
 /// Похоже ли слово на координату: так `/tp` отличает цель от позиции.
 pub fn is_coord(token: &str) -> bool {
+    // UUID цели часто начинается с цифры.
     matches!(
         token.as_bytes().first(),
         Some(b'~' | b'^' | b'+' | b'-' | b'0'..=b'9' | b'.')
-    )
+    ) && uuid::Uuid::parse_str(token).is_err()
 }
 
 /// Блок-позиция: целые, `~` и `^`, с округлением вниз как у ванилы.
@@ -494,6 +535,27 @@ pub fn accepts(parser: &Parser, token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_token_splits_state_and_nbt() {
+        let mut input =
+            Input::new("chest[facing=west, type=single]{Lock:\"a } b\",Items:[{id:'x y'}]} keep");
+        assert_eq!(
+            input.block(),
+            Some((
+                "chest[facing=west, type=single]",
+                Some("{Lock:\"a } b\",Items:[{id:'x y'}]}")
+            ))
+        );
+        assert_eq!(input.word(), Some("keep"));
+        assert_eq!(Input::new("stone").block(), Some(("stone", None)));
+        assert_eq!(Input::new("  ").block(), None);
+        // Незакрытая скобка: всё до конца — токен, разберёт и отвергнет SNBT.
+        assert_eq!(
+            Input::new("sign{a: 1").block(),
+            Some(("sign", Some("{a: 1")))
+        );
+    }
 
     #[test]
     fn words_and_quotes() {

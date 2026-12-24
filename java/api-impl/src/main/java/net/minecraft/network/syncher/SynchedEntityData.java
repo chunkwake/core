@@ -21,6 +21,11 @@ public class SynchedEntityData {
         return value;
     }
 
+    /** {@code SynchedEntityData.getItem(EntityDataAccessor)} (LevelledMobs). */
+    private <T> DataItem<T> getItem(EntityDataAccessor<T> accessor) {
+        return new DataItem<>(accessor, this.get(accessor));
+    }
+
     public java.util.List<DataValue<?>> packAll() {
         return this.getNonDefaultValues();
     }

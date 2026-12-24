@@ -245,15 +245,10 @@ fn apply_stack(
                 .as_str()
                 .ok_or(ModifierError::Syntax)?;
             let id = args::resource_name(id);
-            let Some(index) = plan.survival.potions.iter().position(|name| name == &id) else {
+            let Some(extra) = plan.with_potion(stack.extra, &id) else {
                 return Err(ModifierError::Message(format!("unknown potion {id}")));
             };
-            let Some(extra) = plan.with_potion(stack.item, stack.extra, &id) else {
-                return Err(ModifierError::Message(format!("unknown potion {id}")));
-            };
-            let mut extra = (*components::get(extra)).clone();
-            extra.potion = Some(index as i32);
-            stack.extra = components::intern(extra);
+            stack.extra = extra;
         }
         "furnace_smelt" => {
             let Some(plan) = scene.plan else {

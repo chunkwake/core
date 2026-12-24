@@ -49,6 +49,6 @@ public class Avatar extends Entity {
                 return living;
             }
         }
-        return new org.bukkit.craftbukkit.entity.CraftLivingEntity(this);
+        return (org.bukkit.craftbukkit.entity.CraftLivingEntity) dev.chunkwake.bridge.NmsEntities.wrap(this);
     }
 }

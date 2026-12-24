@@ -7,7 +7,7 @@
 //! `version.json`: после смены версии или формата он собирается заново.
 
 use crate::DataError;
-use crate::enchanting::{AttrEffect, EnchantDef, Enchanting, LevelValue};
+use crate::enchanting::{AttrEffect, EnchantDef, Enchanting, LevelValue, PostAttack, PostEffect};
 use crate::packets::{Direction, PacketTable, State};
 use crate::recipes::{CampfireCook, Cooking, Ingredient, Recipe, Recipes, Stonecutting};
 use crate::registries::{Builtin, Registry, RegistryData, RegistryTags};
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Версия формата. Меняется вместе с любым полем образа.
-const SCHEMA: u32 = 14;
+const SCHEMA: u32 = 18;
 const MAGIC: u32 = 0x434B_424F; // "CKBO"
 const FILE: &str = "boot.v11.bin";
 
@@ -434,6 +434,7 @@ fn w_items(w: &mut W, items: &[ItemInfo]) {
         w.f32(i.attack_speed);
         w.u8(i.swing.0);
         w.u8(i.swing.1);
+        w.u8(i.compost);
         w.opt(i.attack_range, |w, a| {
             w.f32(a.min_reach);
             w.f32(a.max_reach);
@@ -624,9 +625,40 @@ fn w_recipes(w: &mut W, r: &Recipes) {
     }
     w.u32(stonecutting.len() as u32);
     for recipe in stonecutting {
+        w.str(&recipe.id);
         w_ingredient(w, &recipe.ingredient);
         w.i32(recipe.result.0);
         w.i32(recipe.result.1);
+    }
+}
+
+fn w_post_effect(w: &mut W, e: &PostEffect) {
+    match e {
+        PostEffect::Ignite(v) => {
+            w.u8(0);
+            w_level_value(w, v);
+        }
+        PostEffect::Hurt { kind, min, max } => {
+            w.u8(1);
+            w.str(kind);
+            w_level_value(w, min);
+            w_level_value(w, max);
+        }
+        PostEffect::Wear(v) => {
+            w.u8(2);
+            w_level_value(w, v);
+        }
+        PostEffect::Effect {
+            name,
+            duration,
+            amplifier,
+        } => {
+            w.u8(3);
+            w.str(name);
+            for v in [&duration.0, &duration.1, &amplifier.0, &amplifier.1] {
+                w_level_value(w, v);
+            }
+        }
     }
 }
 
@@ -701,6 +733,24 @@ fn w_enchanting(w: &mut W, e: &Enchanting) {
             }
             w_level_value(w, value);
         }
+        w.u32(d.damage.len() as u32);
+        for (victims, value) in &d.damage {
+            w.opt(victims.as_ref(), |w, v| w.set(v));
+            w_level_value(w, value);
+        }
+        w.u32(d.post_attack.len() as u32);
+        for p in &d.post_attack {
+            w.bool(p.by_victim);
+            w.bool(p.to_attacker);
+            w.bool(p.direct);
+            w.opt(p.victims.as_ref(), |w, v| w.set(v));
+            w.opt(p.chance.as_ref(), w_level_value);
+            w.u32(p.effects.len() as u32);
+            for e in &p.effects {
+                w_post_effect(w, e);
+            }
+        }
+        w.bool(d.vanishes);
     }
     let mut enchantable: Vec<(&String, &i32)> = e.enchantable.iter().collect();
     enchantable.sort();
@@ -1046,6 +1096,7 @@ fn r_items(r: &mut R<'_>) -> Result<Vec<ItemInfo>, DataError> {
             attack: r.f32()?,
             attack_speed: r.f32()?,
             swing: (r.u8()?, r.u8()?),
+            compost: r.u8()?,
             attack_range: r.opt(|r| {
                 Ok(AttackRangeInfo {
                     min_reach: r.f32()?,
@@ -1307,6 +1358,7 @@ fn r_recipes(r: &mut R<'_>) -> Result<Recipes, DataError> {
     let mut stonecutting = Vec::with_capacity(n);
     for _ in 0..n {
         stonecutting.push(Stonecutting {
+            id: r.str()?,
             ingredient: r_ingredient(r)?,
             result: (r.i32()?, r.i32()?),
         });
@@ -1330,6 +1382,24 @@ fn r_level_value(r: &mut R<'_>) -> Result<LevelValue, DataError> {
             max: r.f32()?,
         },
         _ => return Err(corrupt("unknown level value")),
+    })
+}
+
+fn r_post_effect(r: &mut R<'_>) -> Result<PostEffect, DataError> {
+    Ok(match r.u8()? {
+        0 => PostEffect::Ignite(r_level_value(r)?),
+        1 => PostEffect::Hurt {
+            kind: r.str()?,
+            min: r_level_value(r)?,
+            max: r_level_value(r)?,
+        },
+        2 => PostEffect::Wear(r_level_value(r)?),
+        3 => PostEffect::Effect {
+            name: r.str()?,
+            duration: (r_level_value(r)?, r_level_value(r)?),
+            amplifier: (r_level_value(r)?, r_level_value(r)?),
+        },
+        _ => return Err(corrupt("unknown enchantment effect")),
     })
 }
 
@@ -1378,6 +1448,32 @@ fn r_enchanting(r: &mut R<'_>) -> Result<Enchanting, DataError> {
             }
             protection.push((req, r_level_value(r)?));
         }
+        let m = r.count()?;
+        let mut damage = Vec::with_capacity(m);
+        for _ in 0..m {
+            damage.push((r.opt(R::set)?, r_level_value(r)?));
+        }
+        let m = r.count()?;
+        let mut post_attack = Vec::with_capacity(m);
+        for _ in 0..m {
+            let (by_victim, to_attacker, direct) = (r.bool()?, r.bool()?, r.bool()?);
+            let victims = r.opt(R::set)?;
+            let chance = r.opt(r_level_value)?;
+            let k = r.count()?;
+            let mut effects = Vec::with_capacity(k);
+            for _ in 0..k {
+                effects.push(r_post_effect(r)?);
+            }
+            post_attack.push(PostAttack {
+                by_victim,
+                to_attacker,
+                victims,
+                direct,
+                chance,
+                effects,
+            });
+        }
+        let vanishes = r.bool()?;
         defs.push(EnchantDef {
             id,
             name,
@@ -1396,6 +1492,9 @@ fn r_enchanting(r: &mut R<'_>) -> Result<Enchanting, DataError> {
             slots,
             attributes,
             protection,
+            damage,
+            post_attack,
+            vanishes,
         });
     }
     let n = r.count()?;
@@ -1520,6 +1619,7 @@ mod tests {
                 toughness: 2.0,
                 attack: 5.0,
                 attack_speed: -2.4,
+                compost: 65,
                 swing: (2, 13),
                 attack_range: Some(AttackRangeInfo {
                     min_reach: 2.0,
@@ -1624,6 +1724,7 @@ mod tests {
                 experience: 0.35,
             }],
             vec![Stonecutting {
+                id: "minecraft:slab_from_stone_stonecutting".into(),
                 ingredient: Arc::new(HashSet::from([1])),
                 result: (2, 2),
             }],
@@ -1662,6 +1763,35 @@ mod tests {
                     max: 4.0,
                 },
             )],
+            damage: vec![
+                (None, LevelValue::Constant(1.0)),
+                (
+                    Some(HashSet::from(["minecraft:zombie".to_owned()])),
+                    LevelValue::Constant(2.5),
+                ),
+            ],
+            post_attack: vec![PostAttack {
+                by_victim: true,
+                to_attacker: true,
+                victims: Some(HashSet::from(["minecraft:spider".to_owned()])),
+                direct: true,
+                chance: Some(LevelValue::Constant(0.15)),
+                effects: vec![
+                    PostEffect::Ignite(LevelValue::Constant(4.0)),
+                    PostEffect::Hurt {
+                        kind: "minecraft:thorns".into(),
+                        min: LevelValue::Constant(1.0),
+                        max: LevelValue::Constant(5.0),
+                    },
+                    PostEffect::Wear(LevelValue::Constant(2.0)),
+                    PostEffect::Effect {
+                        name: "minecraft:slowness".into(),
+                        duration: (LevelValue::Constant(1.5), LevelValue::Constant(2.0)),
+                        amplifier: (LevelValue::Constant(3.0), LevelValue::Constant(3.0)),
+                    },
+                ],
+            }],
+            vanishes: true,
         });
         enchanting.enchantable.insert("minecraft:stone".into(), 5);
         enchanting.providers.insert("minecraft:bookshelf".into());

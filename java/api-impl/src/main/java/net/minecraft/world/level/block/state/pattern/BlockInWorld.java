@@ -17,6 +17,9 @@ public class BlockInWorld {
     }
 
     public net.minecraft.world.level.block.state.BlockState getState() {
+        if (this.state == null && this.level != null) {
+            this.state = this.level.getBlockState(this.pos);
+        }
         return this.state;
     }
 

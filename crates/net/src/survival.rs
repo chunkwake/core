@@ -216,6 +216,7 @@ impl Inventory {
     /// Кладёт стопку как есть (с износом и компонентами): такая — только в пустой слот.
     /// Возвращает не влезшее.
     pub fn add_stack(&mut self, s: Stack, max_stack: i32) -> Option<Stack> {
+        let max_stack = chunkwake_protocol::components::max_stack(s.extra, max_stack);
         if s.damage == 0 && s.extra == 0 {
             let (_, left) = self.add(s.item, s.count, max_stack);
             return (left > 0).then_some(Stack { count: left, ..s });
@@ -339,6 +340,14 @@ pub enum Cause {
     WindCharge(Option<&'static str>),
     /// Давка (`minecraft:cramming`): слишком много толкаемых сущностей в хитбоксе.
     Cramming,
+    /// Песок, гравий и блоки плагинов (`minecraft:falling_block`).
+    FallingBlock,
+    /// Наковальня (`minecraft:falling_anvil`).
+    FallingAnvil,
+    /// Сталактит (`minecraft:falling_stalactite`).
+    FallingStalactite,
+    /// Остальные типы реестра `damage_type`: полный ключ.
+    Typed(&'static str),
 }
 
 /// Имя игрока для `death.attack.player`: одна аллокация на имя.
@@ -355,19 +364,64 @@ pub fn intern_name(name: &str) -> &'static str {
     s
 }
 
+/// Виновник урона (`DamageSource.getEntity` и `getDirectEntity`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Blame {
+    /// UUID игрока или моба, который отвечает за урон.
+    pub by: Option<u128>,
+    /// Сущность, которая задела цель сама (снаряд, динамит), если это не `by`.
+    pub direct: Option<(i32, &'static str)>,
+    pub crit: bool,
+    /// Разящий удар (`ENTITY_SWEEP_ATTACK`).
+    pub sweep: bool,
+    /// Урон плагина (`damage(amount, source)`): чары после удара не срабатывают.
+    pub quiet: bool,
+}
+
+impl Blame {
+    pub const NONE: Self = Self {
+        by: None,
+        direct: None,
+        crit: false,
+        sweep: false,
+        quiet: false,
+    };
+
+    pub fn by(uuid: u128) -> Self {
+        Self {
+            by: Some(uuid),
+            ..Self::NONE
+        }
+    }
+
+    pub fn owner(uuid: Option<u128>) -> Self {
+        Self {
+            by: uuid,
+            ..Self::NONE
+        }
+    }
+
+    pub fn via(self, id: i32, name: &'static str) -> Self {
+        Self {
+            direct: Some((id, name)),
+            ..self
+        }
+    }
+}
+
 impl Cause {
-    /// Тип урона из `/damage … <type>`: неизвестный — обычный урон.
+    /// Тип урона из `/damage … <type>`: остальные — по ключу реестра.
     pub fn from_damage_type(name: &str) -> Self {
         match name.strip_prefix("minecraft:").unwrap_or(name) {
             "fall" => Cause::Fall,
             "out_of_world" => Cause::Void,
             "starve" => Cause::Starve,
-            "magic" | "indirect_magic" | "thorns" | "sonic_boom" => Cause::Magic,
+            "magic" => Cause::Magic,
             "wither" => Cause::Wither,
-            "arrow" | "trident" | "mob_projectile" => Cause::Arrow,
-            "explosion" | "player_explosion" => Cause::Explosion,
+            "arrow" => Cause::Arrow,
+            "explosion" => Cause::Explosion,
             "bad_respawn_point" => Cause::BadRespawnPoint,
-            "in_fire" | "on_fire" => Cause::Fire,
+            "on_fire" => Cause::Fire,
             "lava" => Cause::Lava,
             "drown" => Cause::Drown,
             "cactus" => Cause::Cactus,
@@ -376,9 +430,12 @@ impl Cause {
             "hot_floor" => Cause::Magma,
             "campfire" => Cause::Campfire,
             "outside_border" => Cause::OutsideBorder,
-            "player_attack" => Cause::Player("Player"),
             "cramming" => Cause::Cramming,
-            _ => Cause::Generic,
+            "falling_block" => Cause::FallingBlock,
+            "falling_anvil" => Cause::FallingAnvil,
+            "falling_stalactite" => Cause::FallingStalactite,
+            "" | "generic" | "player_attack" => Cause::Generic,
+            other => Cause::Typed(intern_name(&format!("minecraft:{other}"))),
         }
     }
 
@@ -414,6 +471,10 @@ impl Cause {
             Cause::WindCharge(Some(_)) => "death.attack.mob",
             Cause::WindCharge(None) => "death.attack.generic",
             Cause::Cramming => "death.attack.cramming",
+            Cause::FallingBlock => "death.attack.fallingBlock",
+            Cause::FallingAnvil => "death.attack.anvil",
+            Cause::FallingStalactite => "death.attack.fallingStalactite",
+            Cause::Typed(key) => typed_message(key),
         }
     }
 
@@ -442,11 +503,13 @@ impl Cause {
             Cause::MobArrow(_) => "PROJECTILE",
             Cause::MobExplosion(_) => "ENTITY_EXPLOSION",
             Cause::Player(_) => "ENTITY_ATTACK",
-            Cause::SonicBoom(_) => "MAGIC",
+            Cause::SonicBoom(_) => "SONIC_BOOM",
             Cause::Fireworks(_) => "ENTITY_EXPLOSION",
             Cause::Fireball => "PROJECTILE",
-            Cause::WindCharge(_) => "MAGIC",
+            Cause::WindCharge(_) => "PROJECTILE",
             Cause::Cramming => "CRAMMING",
+            Cause::FallingBlock | Cause::FallingAnvil | Cause::FallingStalactite => "FALLING_BLOCK",
+            Cause::Typed(key) => crate::play::bukkit_cause(key, true),
         }
     }
 
@@ -480,6 +543,10 @@ impl Cause {
             Cause::Fireball => "minecraft:unattributed_fireball",
             Cause::WindCharge(_) => "minecraft:wind_charge",
             Cause::Cramming => "minecraft:cramming",
+            Cause::FallingBlock => "minecraft:falling_block",
+            Cause::FallingAnvil => "minecraft:falling_anvil",
+            Cause::FallingStalactite => "minecraft:falling_stalactite",
+            Cause::Typed(key) => key,
         }
     }
 
@@ -487,28 +554,77 @@ impl Cause {
     pub fn is_fire(self) -> bool {
         matches!(
             self,
-            Cause::Fire | Cause::Lava | Cause::Magma | Cause::Campfire | Cause::Fireball
+            Cause::Fire
+                | Cause::Lava
+                | Cause::Magma
+                | Cause::Campfire
+                | Cause::Fireball
+                | Cause::Typed(
+                    "minecraft:in_fire" | "minecraft:sulfur_cube_hot" | "minecraft:fireball"
+                )
         )
     }
 
-    /// Пустота (`bypasses_resistance`) и голод (`bypasses_effects`) не режутся Сопротивлением.
+    /// Сопротивление не помогает от `#bypasses_resistance` (пустота, `/kill`)
+    /// и `#bypasses_effects` (голод).
     pub fn bypasses_resistance(self) -> bool {
-        matches!(self, Cause::Void | Cause::Starve)
-    }
-
-    /// Пустота, голод и магия не режутся бронёй (`bypasses_armor`).
-    pub fn bypasses_armor(self) -> bool {
         matches!(
             self,
-            Cause::Void
-                | Cause::Starve
-                | Cause::Magic
-                | Cause::Poison
-                | Cause::Fire
-                | Cause::Drown
-                | Cause::Freeze
-                | Cause::SonicBoom(_)
+            Cause::Void | Cause::Starve | Cause::Typed("minecraft:generic_kill")
         )
+    }
+
+    /// `#minecraft:bypasses_armor`: падение, магия, удушье и прочее мимо брони.
+    pub fn bypasses_armor(self) -> bool {
+        crate::attributes::bypasses_armor(self.damage_type())
+    }
+
+    /// `#minecraft:damages_helmet`: шлем гасит четверть и изнашивается.
+    pub fn damages_helmet(self) -> bool {
+        matches!(
+            self,
+            Cause::FallingBlock | Cause::FallingAnvil | Cause::FallingStalactite
+        )
+    }
+
+    /// `#bypasses_enchantments` и `#bypasses_effects`: чары брони не помогают.
+    pub fn bypasses_enchantments(self) -> bool {
+        matches!(
+            self,
+            Cause::Starve | Cause::SonicBoom(_) | Cause::Typed("minecraft:sonic_boom")
+        )
+    }
+}
+
+/// `message_id` типа урона, которому не нужен свой [`Cause`].
+fn typed_message(key: &str) -> &'static str {
+    match key.strip_prefix("minecraft:").unwrap_or(key) {
+        "thorns" => "death.attack.thorns",
+        "indirect_magic" => "death.attack.indirectMagic",
+        "in_fire" => "death.attack.inFire",
+        "trident" => "death.attack.trident",
+        "mob_attack" | "mob_projectile" | "mob_attack_no_aggro" | "spit" => "death.attack.mob",
+        "thrown" => "death.attack.thrown",
+        "dragon_breath" => "death.attack.dragonBreath",
+        "dry_out" => "death.attack.dryout",
+        "ender_pearl" => "death.attack.fall",
+        "fireball" => "death.attack.fireball",
+        "fly_into_wall" => "death.attack.flyIntoWall",
+        "generic_kill" => "death.attack.genericKill",
+        "in_wall" => "death.attack.inWall",
+        "lightning_bolt" => "death.attack.lightningBolt",
+        "mace_smash" => "death.attack.mace_smash",
+        "spear" => "death.attack.spear",
+        "stalagmite" => "death.attack.stalagmite",
+        "sting" => "death.attack.sting",
+        "sulfur_cube_hot" => "death.attack.sulfurCubeHot",
+        "wither_skull" => "death.attack.witherSkull",
+        "sonic_boom" => "death.attack.sonic_boom",
+        "player_explosion" => "death.attack.explosion.player",
+        "fireworks" => "death.attack.fireworks",
+        "unattributed_fireball" => "death.attack.onFire",
+        "wind_charge" => "death.attack.mob",
+        _ => "death.attack.generic",
     }
 }
 
@@ -928,6 +1044,7 @@ pub struct EffectKinds {
     pub speed: Option<i32>,
     pub slowness: Option<i32>,
     pub weakness: Option<i32>,
+    pub strength: Option<i32>,
 }
 
 /// Итог тика эффектов: лечение, флаги урона, истощение и истёкшие.
@@ -943,12 +1060,24 @@ pub struct EffectTick {
 #[derive(Clone, Debug)]
 pub struct Vitals {
     pub health: f32,
+    /// Атрибут `max_health` со снаряжением и эффектами.
+    pub max_health: f32,
+    /// `CraftPlayer.healthScale`: сколько здоровья показывать полным.
+    pub health_scale: Option<f32>,
     pub food: i32,
     pub saturation: f32,
     /// `LivingEntity.absorptionAmount`: запас жёлтых сердец, которые
     /// урон снимает раньше здоровья (`Attributes.MAX_ABSORPTION` — 2048).
     pub absorption: f32,
     /// Пройденное вниз расстояние в текущем падении.
+    /// Высота падения, урон от которого считается сейчас (`CombatEntry.fallDistance`).
+    pub fallen: f64,
+    /// `autoSpinAttackTicks`: тиков вращения после рывка Тягуна.
+    pub spin: u8,
+    /// Уровень Скорости души, пока игрок на песке душ; 0 — не действует.
+    pub soul_speed: i32,
+    /// Уровень, с которым атрибуты уже ушли клиенту.
+    pub soul_sent: i32,
     fall: f64,
     /// `Attributes.SAFE_FALL_DISTANCE` с модификатором Прыгучести.
     pub safe_fall: f64,
@@ -975,16 +1104,27 @@ pub struct Vitals {
     pub fire_ticks: u32,
     /// `Player.getCooldowns` щита после удара топором.
     pub block_disabled_until: Option<std::time::Instant>,
+    /// Воздух и заморозка из `environment::State` — для снимка плагинов.
+    pub air: i32,
+    pub frozen: u32,
+    /// `Entity.setInvulnerable` от плагина.
+    pub immune: bool,
 }
 
 impl Default for Vitals {
     fn default() -> Self {
         Self {
             health: MAX_HEALTH,
+            max_health: MAX_HEALTH,
+            health_scale: None,
             food: MAX_FOOD,
             saturation: START_SATURATION,
             absorption: 0.0,
             fall: 0.0,
+            fallen: 0.0,
+            spin: 0,
+            soul_speed: 0,
+            soul_sent: 0,
             safe_fall: BASE_SAFE_FALL,
             last_pos: None,
             on_ground: true,
@@ -1001,6 +1141,9 @@ impl Default for Vitals {
             last_damage: 0.0,
             fire_ticks: 0,
             block_disabled_until: None,
+            air: crate::environment::MAX_AIR,
+            frozen: 0,
+            immune: false,
         }
     }
 }
@@ -1062,10 +1205,31 @@ impl Vitals {
         self.attack_ticker = 0;
     }
 
+    pub fn attack_ticks(&self) -> u32 {
+        self.attack_ticker
+    }
+
     /// `Player.getAttackStrengthScale(0.5)`: `(тики + 0.5) / (20 / скорость)`.
     pub fn attack_scale(&self, attack_speed: f32) -> f32 {
         let delay = 20.0 / attack_speed.max(1e-4);
         ((self.attack_ticker as f32 + 0.5) / delay).clamp(0.0, 1.0)
+    }
+
+    /// `LivingEntity.invulnerableTime` и `lastHurt` для API плагинов.
+    pub fn no_damage(&self) -> (u8, f32) {
+        (self.invulnerable, self.last_damage)
+    }
+
+    pub fn set_no_damage_ticks(&mut self, ticks: u8) {
+        self.invulnerable = ticks;
+    }
+
+    pub fn set_last_damage(&mut self, amount: f32) {
+        self.last_damage = amount;
+    }
+
+    pub fn set_fall(&mut self, distance: f64) {
+        self.fall = distance.max(0.0);
     }
 
     /// Текущая высота падения (`LivingEntity.fallDistance`).
@@ -1213,7 +1377,7 @@ impl Vitals {
         // 10 тиков +1 еды.
         if difficulty == Difficulty::Peaceful && natural_regen {
             if self.tick_count.is_multiple_of(20) {
-                if self.health < MAX_HEALTH {
+                if self.health < self.max_health {
                     self.heal(1.0);
                     out.changed = true;
                 }
@@ -1237,7 +1401,7 @@ impl Vitals {
                 out.changed = true;
             }
         }
-        let hurt = self.health < MAX_HEALTH;
+        let hurt = self.health < self.max_health;
         if natural_regen && hurt && self.saturation > 0.0 && self.food >= MAX_FOOD {
             // Быстрая регенерация при полной еде: раз в 10 тиков, за счёт насыщения.
             self.food_timer += 1;
@@ -1282,7 +1446,7 @@ impl Vitals {
     }
 
     pub fn heal(&mut self, amount: f32) {
-        self.health = (self.health + amount).min(MAX_HEALTH);
+        self.health = (self.health + amount).min(self.max_health);
     }
 
     pub fn respawn(&mut self) {
@@ -1475,6 +1639,8 @@ pub struct PlayerSave {
     pub spawn_dimension: Option<String>,
     /// Взгляд в точке возрождения (`respawn.yaw`/`pitch`).
     pub spawn_angle: [f32; 2],
+    /// `LastDeathLocation`: измерение и блок последней смерти.
+    pub last_death: Option<(String, [i32; 3])>,
     /// `seenCredits`: титры Края уже показаны.
     pub seen_credits: bool,
     /// `Dimension`: ключ измерения игрока; `None` — оверворлд.
@@ -1483,6 +1649,10 @@ pub struct PlayerSave {
     pub bukkit_values: Option<chunkwake_world::nbt::Compound>,
     /// `RootVehicle`: транспорт, ушедший с игроком при выходе (`Attach`, `Entity`).
     pub root_vehicle: Option<chunkwake_world::nbt::Compound>,
+    /// `abilities`: скорости и полёт.
+    pub abilities: Option<crate::play::Abilities>,
+    /// `attributes`: базы и постоянные модификаторы игрока.
+    pub attributes: Vec<(String, crate::attributes::AttrState)>,
     pub stats: Vec<((String, String), i32)>,
     /// Достижения: id → (критерий → время получения).
     pub advancements: Vec<(String, Vec<(String, i64)>)>,
@@ -1521,7 +1691,10 @@ impl PlayerState {
             }
         }
         st.game_mode = s.game_mode.filter(|&m| m <= 3);
-        st.vitals.health = s.health.clamp(0.0, MAX_HEALTH);
+        // Максимум со снаряжением и эффектами уточнит первый тик сессии, поэтому
+        // здоровье из файла здесь не срезается.
+        st.vitals.health = s.health.max(0.0);
+        st.vitals.max_health = st.vitals.health.max(MAX_HEALTH);
         st.vitals.food = s.food.clamp(0, MAX_FOOD);
         st.vitals.saturation = s.saturation.clamp(0.0, st.vitals.food as f32);
         st.vitals.exhaustion = s.exhaustion.clamp(0.0, 40.0);
@@ -1554,9 +1727,12 @@ impl PlayerState {
             spawn_forced: true,
             spawn_dimension: None,
             spawn_angle: [0.0; 2],
+            last_death: None,
             seen_credits: false,
             bukkit_values: None,
             root_vehicle: None,
+            abilities: None,
+            attributes: Vec::new(),
             stats: Vec::new(),
             advancements: Vec::new(),
             recipes: Vec::new(),
@@ -2097,7 +2273,8 @@ mod tests {
         assert_eq!(breach_effectiveness(7), 0.0);
         assert!(Cause::Magic.bypasses_armor());
         assert!(Cause::Poison.bypasses_armor());
-        assert!(!Cause::Fall.bypasses_armor());
+        assert!(Cause::Fall.bypasses_armor());
+        assert!(Cause::Wither.bypasses_armor() && Cause::Cramming.bypasses_armor());
         assert!(!Cause::Arrow.bypasses_armor());
     }
 

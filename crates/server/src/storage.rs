@@ -75,6 +75,15 @@ pub struct WorldStorage {
     codec: chunkwake_world::anvil::Codec,
 }
 
+/// Регион (`x.z`) → размер и время записи файла при последней проверке.
+type CheckedRegions = std::collections::BTreeMap<String, (u64, u64)>;
+
+/// Есть ли в распакованном NBT чанка тег `Heightmaps` (compound с этим именем).
+fn names_heightmaps(raw: &[u8]) -> bool {
+    const TAG: &[u8] = b"\x0a\x00\x0aHeightmaps";
+    raw.windows(TAG.len()).any(|w| w == TAG)
+}
+
 /// Хранилище одного измерения: чанки и сущности.
 pub struct DimStore {
     store: RegionStore,
@@ -218,43 +227,77 @@ impl WorldStorage {
     /// поверхность — BlueMap из-за этого не рисовал чанк. Блоки не трогаем:
     /// чанк читается, heightmaps считаются по его секциям и пишутся рядом.
     ///
-    /// Работает один раз: чанки, у которых раздел уже есть, пропускаются.
+    /// Регионы идут по одному, и разбираются только чанки без раздела: весь
+    /// мир в виде NBT занимал гигабайты при каждом старте. Проверенные файлы
+    /// запоминаются по размеру и времени записи, поэтому второй старт читает
+    /// лишь те, что с тех пор менялись.
     pub fn backfill_heightmaps(&self) -> Result<usize, String> {
         let _guard = self.save_lock.lock().unwrap();
-        let stored = self
-            .dim("minecraft:overworld")
-            .get("minecraft:overworld")
-            .unwrap()
-            .store
-            .load_all()?;
-        let mut updated = Vec::new();
-        for (pos, root) in stored {
-            // `Compound` — псевдоним `BTreeMap`, поэтому `contains_key` есть,
-            // но clippy-совет про него здесь верен: раздел маленький.
-            if root.contains_key("Heightmaps") {
+        let dims = self.dim("minecraft:overworld");
+        let store = &dims.get("minecraft:overworld").unwrap().store;
+        let list = self
+            .world_dir
+            .join("data")
+            .join("chunkwake_heightmaps.json");
+        let before: CheckedRegions = std::fs::read(&list)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let mut checked = CheckedRegions::new();
+        let mut updated = 0;
+        for (rx, rz) in store.regions()? {
+            let key = format!("{rx}.{rz}");
+            let stamp = store.region_stamp(rx, rz);
+            if let Some(stamp) = stamp
+                && before.get(&key) == Some(&stamp)
+            {
+                checked.insert(key, stamp);
                 continue;
             }
+            match self.backfill_region(store, rx, rz) {
+                Ok(n) => updated += n,
+                // Битый регион не мешает остальным; проверим его снова.
+                Err(error) => {
+                    tracing::warn!("heightmaps: {error}");
+                    continue;
+                }
+            }
+            if let Some(stamp) = store.region_stamp(rx, rz) {
+                checked.insert(key, stamp);
+            }
+        }
+        if checked != before {
+            // Список — только ускорение: без него следующий старт проверит всё.
+            let written = std::fs::create_dir_all(list.parent().unwrap_or(&self.world_dir))
+                .map_err(|e| e.to_string())
+                .and_then(|()| serde_json::to_vec(&checked).map_err(|e| e.to_string()))
+                .and_then(|bytes| std::fs::write(&list, bytes).map_err(|e| e.to_string()));
+            if let Err(error) = written {
+                tracing::warn!("heightmaps: {}: {error}", list.display());
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Чанки одного региона без `Heightmaps`: досчитать и записать.
+    fn backfill_region(&self, store: &RegionStore, rx: i32, rz: i32) -> Result<usize, String> {
+        let missing = store.load_region_where(rx, rz, |raw| !names_heightmaps(raw))?;
+        let mut updated = Vec::with_capacity(missing.len());
+        for (pos, mut root) in missing {
             // Считаем по самому чанку: `chunk_from_nbt` даёт секции, а
-            // `heightmaps_nbt` — готовый раздел из них.
+            // `heightmaps_for_nbt` — готовый раздел из них.
             let Ok((column, _)) =
                 anvil::chunk_from_nbt(&root, &self.template, self.format, &self.names)
             else {
                 continue;
             };
-            let mut fixed = root;
-            fixed.insert("Heightmaps".into(), anvil::heightmaps_for_nbt(&column));
-            updated.push((pos, fixed));
+            root.insert("Heightmaps".into(), anvil::heightmaps_for_nbt(&column));
+            updated.push((pos, root));
         }
-        if updated.is_empty() {
-            return Ok(0);
+        if !updated.is_empty() {
+            store.save(&updated)?;
         }
-        let n = updated.len();
-        self.dim("minecraft:overworld")
-            .get("minecraft:overworld")
-            .unwrap()
-            .store
-            .save(&updated)?;
-        Ok(n)
+        Ok(updated.len())
     }
 
     /// Записывает изменённые чанки; возвращает их число.
@@ -582,6 +625,56 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Дописывается только недостающий раздел, проверенный регион второй раз
+    /// не читается, а изменённый — проверяется снова.
+    #[test]
+    fn heightmaps_are_backfilled_region_by_region() {
+        use chunkwake_world::anvil::{Codec, RegionStore, chunk_to_nbt};
+        let world =
+            std::env::temp_dir().join(format!("chunkwake-heightmaps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&world);
+        let blocks = chunkwake_data::world::Blocks::parse(&serde_json::json!({
+            "minecraft:air": {"states": [{"id": 0, "default": true}]},
+            "minecraft:stone": {"states": [{"id": 1, "default": true}]},
+        }))
+        .unwrap();
+        let column = chunkwake_world::ChunkColumn::flat(&[(1, 1)], 24, 0, 1, 0, true);
+        let storage = super::WorldStorage::new(
+            &world,
+            blocks,
+            vec!["minecraft:plains".into()],
+            5023,
+            -64,
+            column.clone(),
+            std::sync::Arc::new(chunkwake_world::light::LightTable::new([
+                (0, 0, true),
+                (0, 15, false),
+            ])),
+            HashMap::new(),
+            HashMap::new(),
+            Codec::Deflate,
+        );
+        let full = |pos| chunk_to_nbt(&column, pos, storage.format, &storage.names).unwrap();
+        let bare = |pos| {
+            let mut nbt = full(pos);
+            nbt.remove("Heightmaps").unwrap();
+            (pos, nbt)
+        };
+        let store = RegionStore::new(region_dir(&world, "minecraft:overworld"));
+        store
+            .save(&[bare((0, 0)), ((1, 0), full((1, 0))), bare((40, 0))])
+            .unwrap();
+        assert_eq!(storage.backfill_heightmaps().unwrap(), 2);
+        for (pos, nbt) in store.load_all().unwrap() {
+            assert_eq!(nbt, full(pos), "{pos:?}");
+        }
+        assert_eq!(storage.backfill_heightmaps().unwrap(), 0);
+        // Регион поменял внешний редактор: он проверяется снова.
+        store.save(&[bare((2, 0)), bare((3, 0))]).unwrap();
+        assert_eq!(storage.backfill_heightmaps().unwrap(), 2);
+        std::fs::remove_dir_all(&world).unwrap();
     }
 
     /// Известное измерение не берёт замок записи: выгрузчик держит замок

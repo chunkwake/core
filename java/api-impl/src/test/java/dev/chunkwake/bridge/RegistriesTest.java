@@ -124,8 +124,51 @@ class RegistriesTest {
                         || name.equals("fire_spread_radius_around_player");
                 return name + (number ? " int 3 3" : " bool true false");
             }).toList());
+            case "tag" -> tag(f[1], f[2]);
+            case "tags" -> page(dataKeys("tags/" + f[1]), Integer.parseInt(f[2]));
             default -> "";
         };
+    }
+
+    /** Состав тега строками с раскрытием вложенных, как отвечает Rust. */
+    private static String tag(String registry, String name) {
+        Path file = ROOT.resolve("data/minecraft/tags").resolve(registry)
+                .resolve(name.substring(name.indexOf(':') + 1) + ".json");
+        if (!Files.isRegularFile(file)) {
+            return "!";
+        }
+        try {
+            java.util.Set<String> out = new java.util.LinkedHashSet<>();
+            for (var e : JsonParser.parseString(Files.readString(file)).getAsJsonObject().getAsJsonArray("values")) {
+                String id = e.isJsonObject() ? e.getAsJsonObject().get("id").getAsString() : e.getAsString();
+                if (id.startsWith("#")) {
+                    out.addAll(List.of(tag(registry, id.substring(1)).split(" ")));
+                } else {
+                    out.add(id);
+                }
+            }
+            return String.join(" ", out);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Test
+    void registriesKnowTheirTags() {
+        var damage = io.papermc.paper.registry.RegistryAccess.registryAccess()
+                .getRegistry(io.papermc.paper.registry.RegistryKey.DAMAGE_TYPE);
+        var fire = io.papermc.paper.registry.keys.tags.DamageTypeTagKeys.IS_FIRE;
+        assertTrue(damage.hasTag(fire));
+        assertTrue(damage.getTag(fire).contains(io.papermc.paper.registry.keys.DamageTypeKeys.LAVA));
+        assertTrue(damage.getTag(fire).resolve(damage).contains(org.bukkit.damage.DamageType.LAVA));
+        assertTrue(damage.getTags().size() > 20);
+        var none = io.papermc.paper.registry.tag.TagKey.create(io.papermc.paper.registry.RegistryKey.DAMAGE_TYPE,
+                net.kyori.adventure.key.Key.key("test:none"));
+        assertTrue(!damage.hasTag(none));
+        org.junit.jupiter.api.Assertions.assertThrows(java.util.NoSuchElementException.class,
+                () -> damage.getTag(none));
+        assertTrue(Tags.all(org.bukkit.Tag.REGISTRY_FLUIDS, org.bukkit.Fluid.class).stream()
+                .anyMatch(t -> t.isTagged(org.bukkit.Fluid.WATER)));
     }
 
     @Test

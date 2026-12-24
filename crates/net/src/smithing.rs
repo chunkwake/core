@@ -1,34 +1,43 @@
 //! Результат кузнечного стола (`smithing_transform`, `smithing_trim`).
 
-use chunkwake_data::recipes::{SmithingData, SmithingKind};
+use chunkwake_data::recipes::{Smithing, SmithingData, SmithingKind};
 use chunkwake_protocol::components::{self, Extra};
 use chunkwake_protocol::inventory::{Slot, Stack};
 
-pub fn result(slots: &[Slot], data: &SmithingData) -> Slot {
+/// Имя и результат первого рецепта, который пропускает `keep` (плагин мог убрать часть).
+pub fn result_where(
+    slots: &[Slot],
+    data: &SmithingData,
+    keep: impl Fn(&Smithing) -> bool,
+) -> Option<(String, Stack)> {
     let [Some(template), Some(base), Some(addition), ..] = slots else {
         return None;
     };
-    let recipe = data.find(template.item, base.item, addition.item)?;
-    match recipe.kind {
+    let recipe = data.find(template.item, base.item, addition.item, keep)?;
+    let out = match recipe.kind {
         SmithingKind::Transform(item) => Some(Stack {
             item,
             count: 1,
             ..*base
         }),
-        SmithingKind::Trim(pattern) => {
-            let material = *data.materials.get(&addition.item)?;
-            let mut extra: Extra = (*components::get(base.extra)).clone();
-            if extra.trim == Some((material, pattern)) {
-                return None;
-            }
-            extra.trim = Some((material, pattern));
-            Some(Stack {
-                count: 1,
-                extra: components::intern(extra),
-                ..*base
-            })
-        }
+        SmithingKind::Trim(pattern) => trimmed(*base, *addition, pattern, data),
+    }?;
+    Some((recipe.id.clone(), out))
+}
+
+/// `SmithingTrimRecipe.applyTrim`: `None` — отделка уже такая.
+pub fn trimmed(base: Stack, addition: Stack, pattern: i32, data: &SmithingData) -> Slot {
+    let material = *data.materials.get(&addition.item)?;
+    let mut extra: Extra = (*components::get(base.extra)).clone();
+    if extra.trim == Some((material, pattern)) {
+        return None;
     }
+    extra.trim = Some((material, pattern));
+    Some(Stack {
+        count: 1,
+        extra: components::intern(extra),
+        ..base
+    })
 }
 
 pub fn accepts(data: &SmithingData, slot: usize, item: i32) -> bool {
@@ -43,7 +52,10 @@ pub fn accepts(data: &SmithingData, slot: usize, item: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chunkwake_data::recipes::{Smithing, SmithingKind};
+
+    fn result(slots: &[Slot], data: &SmithingData) -> Slot {
+        result_where(slots, data, |_| true).map(|(_, out)| out)
+    }
     use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
 

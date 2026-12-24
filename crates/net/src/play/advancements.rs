@@ -1771,7 +1771,7 @@ impl PlayPlan {
     }
 
     /// `Level.getMaxLocalRawBrightness`: свет с учётом времени и погоды.
-    fn raw_brightness_at(&self, pos: [i32; 3]) -> Option<i32> {
+    pub(super) fn raw_brightness_at(&self, pos: [i32; 3]) -> Option<i32> {
         let (sky, block) =
             self.with_world(|w| Some((w.sky_light_at(pos)?, w.block_light_at(pos)?)))?;
         let weather = self.vars.weather();
@@ -2240,6 +2240,9 @@ impl PlayPlan {
             .map_or(0, |d| d.as_millis() as i64);
         let mut changed = Vec::new();
         let mut completed = Vec::new();
+        // Выданные критерии — для события после замка.
+        let mut granted = Vec::new();
+        let watched = self.event_listens(crate::live::Event::PlayerAdvancementCriterionGrant);
         {
             let mut all = self.advancement_progress.lock().unwrap();
             let progress = all.entry(uuid).or_default();
@@ -2272,6 +2275,9 @@ impl PlayPlan {
                             if !entry.contains_key(&c.name) {
                                 entry.insert(c.name.clone(), now);
                                 touched = true;
+                                if watched {
+                                    granted.push((def.id.clone(), c.name.clone()));
+                                }
                             }
                         }
                     }
@@ -2287,6 +2293,20 @@ impl PlayPlan {
                 if !pass {
                     break;
                 }
+            }
+        }
+        for (id, criterion) in granted {
+            if self.criterion_vetoed(uuid, &id, &criterion) {
+                if let Some(p) = self
+                    .advancement_progress
+                    .lock()
+                    .unwrap()
+                    .get_mut(&uuid)
+                    .and_then(|all| all.get_mut(&id))
+                {
+                    p.remove(&criterion);
+                }
+                completed.retain(|c| *c != id);
             }
         }
         changed.sort();
@@ -2339,16 +2359,15 @@ impl PlayPlan {
         let Some(def) = self.adv(id) else {
             return;
         };
-        let Some(display) = &def.display else {
+        // Тост уходит пакетом прогресса и при выключенном правиле. Чат — нет.
+        let display = def
+            .display
+            .as_ref()
+            .filter(|d| d.announce && !d.hidden && self.vars.flag("show_advancement_messages"));
+        let Some(display) = display else {
+            self.advancement_done(uuid, id, None);
             return;
         };
-        if !display.announce || display.hidden {
-            return;
-        }
-        // Тост уходит пакетом прогресса и при выключенном правиле. Чат — нет.
-        if !self.vars.flag("show_advancement_messages") {
-            return;
-        }
         let name = self
             .hub
             .players
@@ -2366,7 +2385,12 @@ impl PlayPlan {
             "translate": format!("chat.type.advancement.{kind}"),
             "with": [{"text": name}, display.title],
         });
-        let text = message.to_string();
+        let mut text = message.to_string();
+        match self.advancement_done(uuid, id, Some(&text)) {
+            Some(None) => return,
+            Some(Some(changed)) => text = changed,
+            None => {}
+        }
         self.advancement_chat.lock().unwrap().push(text.clone());
         self.hub.send(
             None,
@@ -2582,6 +2606,25 @@ impl PlayPlan {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
         let mut changed = vec![id.to_owned()];
+        let mut names: Vec<String> = def
+            .criteria
+            .iter()
+            .filter(|c| criterion.is_none_or(|name| c.name == name))
+            .map(|c| c.name.clone())
+            .collect();
+        if self.event_listens(crate::live::Event::PlayerAdvancementCriterionGrant) {
+            // Уже выданные не переспрашиваем; событие — без замка прогресса.
+            if let Some(have) = self
+                .advancement_progress
+                .lock()
+                .unwrap()
+                .get(&uuid)
+                .and_then(|all| all.get(id))
+            {
+                names.retain(|n| !have.contains_key(n));
+            }
+            names.retain(|n| !self.criterion_vetoed(uuid, id, n));
+        }
         {
             let mut all = self.advancement_progress.lock().unwrap();
             let entry = all
@@ -2589,15 +2632,6 @@ impl PlayPlan {
                 .or_default()
                 .entry(id.to_owned())
                 .or_default();
-            let names: Vec<String> = match criterion {
-                Some(name) => def
-                    .criteria
-                    .iter()
-                    .filter(|c| c.name == name)
-                    .map(|c| c.name.clone())
-                    .collect(),
-                None => def.criteria.iter().map(|c| c.name.clone()).collect(),
-            };
             for name in names {
                 entry.entry(name).or_insert(now);
             }

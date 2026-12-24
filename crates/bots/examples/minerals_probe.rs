@@ -279,6 +279,8 @@ async fn main() {
     );
     p.cmd("gamerule random_tick_speed 0").await;
     p.pump(500).await;
+    // Правило хранится в мире: вернуть ванильное значение.
+    p.cmd("gamerule random_tick_speed 3").await;
     p.log.push("== budding amethyst after 400 ticks".into());
     for d in [
         [0, -1, 0],

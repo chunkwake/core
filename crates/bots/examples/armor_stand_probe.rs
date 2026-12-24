@@ -93,7 +93,7 @@ async fn main() {
                 let Ok(stack) = chunkwake_protocol::inventory::read_stack(&mut r) else {
                     break;
                 };
-                if slot == 4 && stack.is_some_and(|s| s.item == helmet) {
+                if slot == 5 && stack.is_some_and(|s| s.item == helmet) {
                     head = true;
                 }
                 if !more {

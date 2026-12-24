@@ -25,4 +25,14 @@ public final class FloatTag implements Tag {
     public String toString() {
         return Float.toString(this.value);
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof FloatTag tag && Float.compare(this.value, tag.value) == 0;
+    }
+
+    @Override
+    public int hashCode() {
+        return Float.hashCode(this.value);
+    }
 }

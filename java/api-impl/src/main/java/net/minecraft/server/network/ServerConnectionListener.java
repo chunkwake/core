@@ -18,4 +18,8 @@ public class ServerConnectionListener extends ServerConnection {
     /** Принятые соединения (vanilla {@code connections}). */
     public final List<net.minecraft.network.Connection> nmsConnections =
             new CopyOnWriteArrayList<>();
+
+    public ServerConnectionListener() {
+        dev.chunkwake.bridge.NettyTap.listen(this);
+    }
 }

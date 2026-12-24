@@ -21,4 +21,16 @@ public class Vec2 {
     public float y() {
         return this.y;
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof Vec2 that
+                && Float.compare(this.x, that.x) == 0
+                && Float.compare(this.y, that.y) == 0;
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.x, this.y);
+    }
 }

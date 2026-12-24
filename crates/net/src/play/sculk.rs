@@ -208,6 +208,20 @@ impl PlayPlan {
             .placement
             .default_state("minecraft:sculk_vein");
         let count = (charge.max(1) * 4).clamp(4, 120) as usize;
+        let mut count = count;
+        if self.wants(Event::SculkBloom) {
+            let reply = self.sync_event(Event::SculkBloom, || {
+                format!("{} {charge}", super::world_events::xyz(catalyst))
+            });
+            match reply.as_deref() {
+                Some("c") => return,
+                Some(r) => {
+                    let charge: i32 = r.parse().unwrap_or(charge);
+                    count = (charge.max(0) * 4).clamp(0, 120) as usize;
+                }
+                None => {}
+            }
+        }
         if let Some(state) = self.block(catalyst)
             && let Some(bloom) = self.survival.placement.with_prop(state, "bloom", "true")
         {

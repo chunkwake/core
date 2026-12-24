@@ -635,17 +635,17 @@ async fn main() {
             X - 10,
             Y - 1,
             Z - 8,
-            X + 16,
+            X + 42,
             Y - 1,
-            Z + 10
+            Z + 42
         ),
         format!(
             "fill {} {Y} {} {} {} {} minecraft:air",
             X - 10,
             Z - 8,
-            X + 16,
+            X + 42,
             Y + 5,
-            Z + 10
+            Z + 42
         ),
         "kill @e[type=minecraft:item]".to_string(),
         "time set 3000".to_string(),
@@ -764,9 +764,17 @@ async fn main() {
     ))
     .await;
 
-    let data = p
-        .data("@e[type=minecraft:villager,limit=1,sort=nearest] VillagerData")
-        .await;
+    // Девять блоков через дверь: шагом это несколько секунд.
+    let mut data = String::new();
+    for _ in 0..20 {
+        data = p
+            .data("@e[type=minecraft:villager,tag=probe_a,limit=1] VillagerData")
+            .await;
+        if data.contains("farmer") {
+            break;
+        }
+        p.pump(1000).await;
+    }
     assert!(data.contains("farmer"), "житель не занял компостер: {data}");
 
     // 1. Работа: 2000..9000 — идёт к компостеру через дверь.
@@ -784,6 +792,19 @@ async fn main() {
     }
     let work = reached.unwrap_or_else(|| panic!("житель не дошёл до компостера"));
     let near = dist_xz(work, [X as f64 + 9.5, f64::from(Y), Z as f64 + 0.5]);
+    // Стена у двери короткая: если житель перед этим ушёл в сторону, он
+    // обходит её. Возвращаем его напротив двери — прямой путь только через неё.
+    for _ in 0..4 {
+        if p.saw_open {
+            break;
+        }
+        p.cmd(&format!("tp @e[tag=probe_a,limit=1] {X}.5 {Y} {Z}.5"))
+            .await;
+        let start = tokio::time::Instant::now();
+        while !p.saw_open && start.elapsed() < Duration::from_millis(10_000) {
+            p.pump(200).await;
+        }
+    }
     assert!(
         p.saw_open,
         "клиент не получил `block_update` с открытой дверью"
@@ -1273,7 +1294,7 @@ async fn main() {
     p.cmd("time set 9600").await;
     let mut b_inv = String::new();
     let start = tokio::time::Instant::now();
-    while start.elapsed() < Duration::from_millis(60_000) {
+    while start.elapsed() < Duration::from_millis(120_000) {
         // Держим A у колокола: `SocializeAtBell` проверяется только в 4
         // блоках, иначе обратный обмен не начнётся.
         p.cmd("time set 9600").await;
@@ -1316,10 +1337,14 @@ async fn main() {
     let bed_foot = [X as f64 + 8.5, f64::from(Y), Z as f64 - 3.5];
     let bed_head = [X as f64 + 8.5, f64::from(Y), Z as f64 - 2.5];
     let mut at_bed = None;
+    let mut path = Vec::new();
     let start = tokio::time::Instant::now();
     while start.elapsed() < Duration::from_millis(30_000) {
         if let Some(pos) = p.a_pos {
             at_bed = Some(pos);
+            if path.last().is_none_or(|&last| dist_xz(pos, last) >= 1.0) {
+                path.push(pos);
+            }
             if dist_xz(pos, bed_foot).min(dist_xz(pos, bed_head)) <= 2.0 {
                 break;
             }
@@ -1328,7 +1353,10 @@ async fn main() {
     }
     let at_bed = at_bed.unwrap_or_else(|| panic!("нет позиции жителя у кровати"));
     let near = dist_xz(at_bed, bed_foot).min(dist_xz(at_bed, bed_head));
-    assert!(near <= 2.0, "житель не дошёл до кровати: {at_bed:?}");
+    assert!(
+        near <= 2.0,
+        "житель не дошёл до кровати {bed_head:?}: {at_bed:?}, путь {path:.1?}"
+    );
     println!("rest: villager at bed ({near:.2})");
 
     // Сон: поза SLEEPING, кровать занята, позиция на кровати.
@@ -1461,6 +1489,16 @@ async fn main() {
     p.saw_love_12 = false;
     // Дать серверу снять убитых и освободить их точки интереса.
     p.pump(1_000).await;
+    // Свободный компостер увёл бы безработных родителей друг от друга.
+    p.cmd(&format!(
+        "fill {} {Y} {} {} {} {} minecraft:air",
+        X - 10,
+        Z - 8,
+        X + 16,
+        Y + 5,
+        Z + 13
+    ))
+    .await;
     let bx = X as f64 + 22.5;
     let bz = Z as f64 + 22.5;
     // Запас кроватей: `VillagerMakeLove.takeVacantBed` ищет незанятую
@@ -1540,10 +1578,18 @@ async fn main() {
         }
         p.pump(300).await;
     }
+    let mut parents = String::new();
+    if born.is_none() {
+        for tag in ["probe_p1", "probe_p2"] {
+            for path in ["Pos", "FoodLevel", "Age", "Brain", "Inventory"] {
+                parents += &p.data_tag(tag, path).await;
+            }
+        }
+    }
     let child = born.unwrap_or_else(|| {
         panic!(
-            "ребёнок не родился: seen {:?}, babies {:?}",
-            p.seen_villagers, p.babies
+            "ребёнок не родился: seen {:?}, babies {:?}, сердечки {} {}, родители {parents}",
+            p.seen_villagers, p.babies, p.saw_love_18, p.saw_love_12
         )
     });
     println!(

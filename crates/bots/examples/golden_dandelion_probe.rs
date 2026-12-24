@@ -76,10 +76,7 @@ impl Probe {
                 if Some(entity) != self.cow {
                     continue;
                 }
-                loop {
-                    let Ok(idx) = r.u8() else {
-                        break;
-                    };
+                while let Ok(idx) = r.u8() {
                     if idx == 0xff {
                         break;
                     }

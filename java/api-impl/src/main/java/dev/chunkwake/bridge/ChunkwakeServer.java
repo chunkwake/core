@@ -67,7 +67,7 @@ final class ChunkwakeServer {
     private final ViaLoader via = new ViaLoader();
     /** Загрузчики плагинов, которые видят классы друг друга. */
     private final PluginClassGroup classGroup = new PluginClassGroup(logger);
-    private final Map<UUID, PlayerImpl> online = new LinkedHashMap<>();
+    final Map<UUID, PlayerImpl> online = new LinkedHashMap<>();
     final ConsoleCommandSender console = Stub.of(ConsoleCommandSender.class, new Console(this));
     /** Оверворлд: события без мира (тик блоков и мобов) идут сюда. */
     final WorldImpl overworld = new WorldImpl(this, WorldImpl.OVERWORLD);
@@ -130,6 +130,11 @@ final class ChunkwakeServer {
             }
             return worlds;
         }
+    }
+
+    /** Игрок онлайн по UUID; {@code null} — вышел. */
+    PlayerImpl onlineImpl(UUID id) {
+        return online.get(id);
     }
 
     /** Мир по ключу измерения; неизвестный — оверворлд. */
@@ -201,6 +206,7 @@ final class ChunkwakeServer {
     void disablePlugins() {
         stopping = true;
         plugins.disablePlugins();
+        net.minecraft.server.MinecraftServer.getServer().savePluginData().join();
         via.stop(logger);
     }
 
@@ -232,9 +238,105 @@ final class ChunkwakeServer {
         services.unregisterAll(plugin);
     }
 
+    /** Главный класс плагина: загрузчик Paper, bootstrap, конструктор; `onLoad` — за вызывающим. */
+    private JavaPlugin create(PluginLoader loader, PluginDescriptionFile desc) throws Throwable {
+        // `paper-plugin.yml`: `loader:` runs before the main class,
+        // `bootstrapper:` prepares state for onLoad.
+        loader.runPaperLoader(logger);
+        // Paper-семантика: во время bootstrap `Bukkit.getServer()`
+        // ещё null (сервер создаётся позже). Плагины вроде CommandAPI
+        // именно так различают bootstrap- и onLoad-регистрацию.
+        java.lang.reflect.Field bukkitServer =
+                org.bukkit.Bukkit.class.getDeclaredField("server");
+        bukkitServer.setAccessible(true);
+        Object savedServer = bukkitServer.get(null);
+        try {
+            bukkitServer.set(null, null);
+            loader.runBootstrapper();
+        } finally {
+            bukkitServer.set(null, savedServer);
+        }
+        JavaPlugin plugin;
+        try {
+            plugin = loader.create();
+        } catch (Throwable t) {
+            classGroup.remove(loader);
+            throw t;
+        }
+        plugins.plugins.put(desc.getName(), plugin);
+        return plugin;
+    }
+
+    /** Команды и права из {@code plugin.yml} — до {@code onEnable} ({@code CraftServer.enablePlugin}). */
+    private void declare(JavaPlugin plugin) {
+        commands.registerAll(plugin.getName().toLowerCase(java.util.Locale.ROOT),
+                PluginCommandYamlParser.parse(plugin));
+        // Права из plugin.yml — до onEnable (`CraftServer.enablePlugin`).
+        for (org.bukkit.permissions.Permission perm : plugin.getDescription().getPermissions()) {
+            try {
+                plugins.addPermission(perm);
+            } catch (IllegalArgumentException e) {
+                logger.log(Level.WARNING, "Plugin " + plugin.getName() + " tried to register permission '"
+                        + perm.getName() + "' but it's already registered", e);
+            }
+        }
+    }
+
+    /** {@code PluginManager.loadPlugin}: плагин на ходу; включает его вызывающий. */
+    JavaPlugin loadPlugin(File jar) throws org.bukkit.plugin.InvalidPluginException,
+            org.bukkit.plugin.InvalidDescriptionException {
+        if (!jar.isFile()) {
+            throw new org.bukkit.plugin.InvalidPluginException(new java.io.FileNotFoundException(jar + " does not exist"));
+        }
+        PluginDescriptionFile desc;
+        List<String> missing;
+        try {
+            desc = PluginLoader.describe(jar);
+            missing = PluginOrder.missing(desc, PluginLoader.paperDeps(jar),
+                    new java.util.HashSet<>(plugins.plugins.keySet()));
+        } catch (java.io.IOException e) {
+            throw new org.bukkit.plugin.InvalidDescriptionException(e);
+        }
+        if (plugins.plugins.containsKey(desc.getName())) {
+            throw new org.bukkit.plugin.InvalidPluginException("Plugin " + desc.getName() + " is already loaded");
+        }
+        if (!missing.isEmpty()) {
+            throw new org.bukkit.plugin.UnknownDependencyException(missing, jar.getName());
+        }
+        PluginLoader loader = null;
+        try {
+            loader = new PluginLoader(this, jar, desc, via.parent(getClass().getClassLoader()), classGroup);
+            classGroup.add(loader);
+            loader.addDeclaredLibraries(logger);
+            JavaPlugin plugin = create(loader, desc);
+            plugin.onLoad();
+            declare(plugin);
+            publishCommands();
+            return plugin;
+        } catch (Throwable t) {
+            if (loader != null) {
+                classGroup.remove(loader);
+            }
+            plugins.plugins.remove(desc.getName());
+            throw new org.bukkit.plugin.InvalidPluginException(t);
+        }
+    }
+
     /** {@code UnsafeValues}: только версии, их спрашивают ViaVersion и ProtocolLib. */
     @SuppressWarnings("deprecation")
     public static final class Unsafe {
+        public int nextEntityId() { return Integer.parseInt(Bridge.world("srv nextid")); }
+        public int nextEntityId(World world) { return nextEntityId(); }
+        public boolean isSupportedApiVersion(String version) {
+            // `ApiVersion`: от 1.13 до версии сервера.
+            if (version == null || !version.matches("\\d+(\\.\\d+){1,2}")) {
+                return false;
+            }
+            int[] want = java.util.Arrays.stream(version.split("\\.")).mapToInt(Integer::parseInt).toArray();
+            return java.util.Arrays.compare(want, new int[] {1, 13}) >= 0
+                    && java.util.Arrays.compare(want, new int[] {26, 3, Integer.MAX_VALUE}) <= 0;
+        }
+
         static final int PROTOCOL = 777;
         /**
          * Paper {@code UnsafeValues.get(RegistryKey, NamespacedKey)}:
@@ -250,7 +352,24 @@ final class ChunkwakeServer {
             if (registryKey == io.papermc.paper.registry.RegistryKey.ENCHANTMENT) {
                 return (T) Registries.enchantment(key);
             }
-            return null;
+            // Остальное (PotionEffect из YAML идёт сюда за MOB_EFFECT) — из реестров API.
+            return io.papermc.paper.registry.RegistryAccess.registryAccess().getRegistry(registryKey).get(key);
+        }
+
+        /** {@code PotionType.getPotionEffects} и остальное о типе зелья идёт сюда. */
+        public org.bukkit.potion.PotionType.InternalPotionData getInternalPotionData(org.bukkit.NamespacedKey key) {
+            return new PotionData(key);
+        }
+
+        /** Материал с числом данных до 1.13 ({@code CraftLegacy.fromLegacyData}). */
+        public org.bukkit.block.data.BlockData fromLegacy(org.bukkit.Material type, byte data) {
+            return fromLegacy(new org.bukkit.material.MaterialData(type, data), true).createBlockData();
+        }
+
+        /** Версию проверяет загрузчик ({@code PluginLoaders}), код переписывает {@link LegacyCode}. */
+        public void checkSupported(org.bukkit.plugin.PluginDescriptionFile description) { }
+        public byte[] processClass(org.bukkit.plugin.PluginDescriptionFile description, String path, byte[] code) {
+            return code;
         }
 
         public int getProtocolVersion() { return PROTOCOL; }
@@ -293,6 +412,45 @@ final class ChunkwakeServer {
 
         public org.bukkit.Material getMaterial(String name, int data) {
             return org.bukkit.Material.matchMaterial(name);
+        }
+
+        /** {@code ItemStack#modifyItemStack}: компоненты {@code [..]} поверх стопки. */
+        public org.bukkit.inventory.ItemStack modifyItemStack(org.bukkit.inventory.ItemStack stack, String arguments) {
+            org.bukkit.inventory.ItemStack parsed = ItemFactoryImpl.API.createItemStack(
+                    stack.getType().getKey() + arguments.trim());
+            StackImpl.Data data = StackImpl.data(stack).copy();
+            net.minecraft.nbt.CompoundTag components = ItemWire.write(data);
+            net.minecraft.nbt.CompoundTag added = ItemWire.write(StackImpl.data(parsed));
+            added.keySet().forEach(k -> components.put(k, added.get(k)));
+            StackImpl.Data merged = new StackImpl.Data();
+            ItemWire.read(components, merged);
+            stack.setItemMeta(ItemKinds.create(stack.getType(), merged));
+            return stack;
+        }
+
+        /** {@code ItemStack.deserialize} нового формата (YAML плагинов). */
+        public org.bukkit.inventory.ItemStack deserializeStack(java.util.Map<String, Object> map) {
+            return StackImpl.deserializeStack(map);
+        }
+
+        /** {@code ItemStack.CODEC} в JSON с {@code DataVersion}. */
+        public com.google.gson.JsonObject serializeItemAsJson(org.bukkit.inventory.ItemStack item) {
+            net.minecraft.nbt.CompoundTag tag = ItemWire.stackTag(item);
+            if (tag == null) {
+                throw new IllegalArgumentException("Cannot serialize empty item");
+            }
+            com.google.gson.JsonObject json = ItemWire.json(tag).getAsJsonObject();
+            json.addProperty("DataVersion", DATA_VERSION);
+            return json;
+        }
+
+        public org.bukkit.inventory.ItemStack deserializeItemFromJson(com.google.gson.JsonObject json) {
+            if (json == null || !json.has("id")) {
+                throw new IllegalArgumentException("Not an item: " + json);
+            }
+            com.google.gson.JsonObject copy = json.deepCopy();
+            copy.remove("DataVersion");
+            return ItemWire.stack((net.minecraft.nbt.CompoundTag) ItemNbtCodec.jsonToTag(copy));
         }
 
         /**
@@ -341,6 +499,7 @@ final class ChunkwakeServer {
             commands.register("viaversion", via.command());
         }
         registerBuiltins();
+        SpawnRules.load(new File(dir.getAbsoluteFile().getParentFile(), "bukkit.yml"));
         // Загрузка плагинов останавливает сервер на всё время `onEnable`: тик
         // ещё не пошёл, игроки ждут. Без сообщений это выглядело как зависание,
         // поэтому каждая фаза объявляется заранее — видно, на чём именно стоит.
@@ -416,30 +575,7 @@ final class ChunkwakeServer {
                     classGroup.remove(loader);
                     continue;
                 }
-                // `paper-plugin.yml`: `loader:` runs before the main class,
-                // `bootstrapper:` prepares state for onLoad.
-                loader.runPaperLoader(logger);
-                // Paper-семантика: во время bootstrap `Bukkit.getServer()`
-                // ещё null (сервер создаётся позже). Плагины вроде CommandAPI
-                // именно так различают bootstrap- и onLoad-регистрацию.
-                java.lang.reflect.Field bukkitServer =
-                        org.bukkit.Bukkit.class.getDeclaredField("server");
-                bukkitServer.setAccessible(true);
-                Object savedServer = bukkitServer.get(null);
-                try {
-                    bukkitServer.set(null, null);
-                    loader.runBootstrapper();
-                } finally {
-                    bukkitServer.set(null, savedServer);
-                }
-                JavaPlugin plugin;
-                try {
-                    plugin = loader.create();
-                } catch (Throwable t) {
-                    classGroup.remove(loader);
-                    throw t;
-                }
-                plugins.plugins.put(desc.getName(), plugin);
+                JavaPlugin plugin = create(loader, desc);
                 loadedNames.add(desc.getName());
                 loadedNames.addAll(desc.getProvides());
                 plugin.onLoad();
@@ -458,17 +594,7 @@ final class ChunkwakeServer {
         for (JavaPlugin plugin : loaded) {
             long one = System.nanoTime();
             logger.info("plugins: enabling " + plugin.getName() + "...");
-            commands.registerAll(plugin.getName().toLowerCase(java.util.Locale.ROOT),
-                    PluginCommandYamlParser.parse(plugin));
-            // Права из plugin.yml — до onEnable (`CraftServer.enablePlugin`).
-            for (org.bukkit.permissions.Permission perm : plugin.getDescription().getPermissions()) {
-                try {
-                    plugins.addPermission(perm);
-                } catch (IllegalArgumentException e) {
-                    logger.log(Level.WARNING, "Plugin " + plugin.getName() + " tried to register permission '"
-                            + perm.getName() + "' but it's already registered", e);
-                }
-            }
+            declare(plugin);
             // ProtocolLib: привязать CHAT_COMMAND к нашему NMS-классу до onEnable.
             ProtocolBridge.prepare(plugin);
             // WorldEdit без NMS-адаптера: подписаться на ConfigurationLoadEvent,
@@ -488,16 +614,25 @@ final class ChunkwakeServer {
         // `CraftServer.enablePlugins(POSTWORLD)`: `/help` — запасной, после плагинов.
         // Paper: LifecycleEvents.COMMANDS выполняются после onEnable всех
         // плагинов (Incendo Cloud ожидает именно этот порядок).
-        flushLifecycleTags();
-        flushLifecycleCommands();
-        commands.setFallbackCommands();
-        help.rebuild(commands.getCommands());
+        // Плагины уже включены: сбой одного из шагов не повод выключать их всех.
+        guarded("tag lifecycle", this::flushLifecycleTags);
+        guarded("command lifecycle", this::flushLifecycleCommands);
+        guarded("fallback commands", commands::setFallbackCommands);
+        guarded("help topics", () -> help.rebuild(commands.getCommands()));
         publishCommands();
         logger.info("plugins: " + enabled + " of " + loaded.size() + " enabled"
                 + (skipped > 0 ? ", " + skipped + " skipped (missing server internals)" : "")
                 + " in " + ms(started) + " ms");
         plugins.callEvent(new org.bukkit.event.server.ServerLoadEvent(loadType));
         return enabled;
+    }
+
+    private void guarded(String step, Runnable action) {
+        try {
+            action.run();
+        } catch (Throwable t) {
+            logger.log(Level.SEVERE, "plugins: " + step + " failed", t);
+        }
     }
 
     /** Тип для {@code ServerLoadEvent}: запуск или `/reload`. */
@@ -565,9 +700,9 @@ final class ChunkwakeServer {
     }
 
     /**
-     * Заглушка ванильной команды для {@code CommandMap}: исполняет команду
-     * Rust-дерево, поэтому в {@link #publishCommands()} она не должна
-     * перекрывать встроенную команду.
+     * Ванильная команда в {@code CommandMap}: исполняет её Rust-дерево
+     * ({@code Bukkit.dispatchCommand}, {@code Player.performCommand}), поэтому
+     * в {@link #publishCommands()} она не должна перекрывать встроенную.
      */
     private static final class VanillaCommand extends org.bukkit.command.Command {
         VanillaCommand(String name) {
@@ -577,7 +712,38 @@ final class ChunkwakeServer {
         @Override
         public boolean execute(org.bukkit.command.CommandSender sender, String label,
                 String[] args) {
-            return false;
+            String line = getName() + (args.length == 0 ? "" : " " + String.join(" ", args));
+            String reply = run(sender, line.startsWith("minecraft:") ? line.substring(10) : line);
+            if (reply.isEmpty() || reply.charAt(0) == 'U') {
+                return false;
+            }
+            String text = reply.substring(1);
+            if (reply.charAt(0) == 'T' && !text.isEmpty()) {
+                sender.sendMessage(text);
+            } else if (reply.charAt(0) == 'F') {
+                sender.sendMessage(net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson()
+                        .deserialize(text));
+            }
+            return true;
+        }
+
+        /** Как {@code VanillaCommandWrapper.getListener}: чьими правами и откуда. */
+        private static String run(org.bukkit.command.CommandSender sender, String line) {
+            if (sender instanceof org.bukkit.command.ProxiedCommandSender proxied) {
+                return run(proxied.getCallee(), line);
+            }
+            if (sender instanceof org.bukkit.entity.Player player) {
+                return Bridge.world("command " + player.getUniqueId() + " - " + line);
+            }
+            org.bukkit.Location at = sender instanceof org.bukkit.entity.Entity entity ? entity.getLocation()
+                    : sender instanceof org.bukkit.command.BlockCommandSender block
+                            ? block.getBlock().getLocation().add(0.5, 0.5, 0.5) : null;
+            if (at == null) {
+                boolean console = sender instanceof org.bukkit.command.ConsoleCommandSender;
+                return Bridge.world("command " + (console ? "!" : "-") + " - " + line);
+            }
+            return WorldImpl.request(at.getWorld(), "command - " + at.getX() + "," + at.getY() + "," + at.getZ()
+                    + "," + at.getYaw() + "," + at.getPitch() + " " + line);
         }
 
         @Override
@@ -784,28 +950,42 @@ final class ChunkwakeServer {
         p.sendSupportedChannels(messenger.getIncomingChannels());
     }
 
+    /** Сущности с {@code setVisibleByDefault(false)}. */
+    final java.util.Set<Integer> hiddenByDefault = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Набор нужных событий изменился не из-за слушателей (разговор с игроком). */
+    void listenersChanged() { plugins.updateListenerMask(); }
+
     void quit(UUID id) {
         logins.remove(id);
         PlayerImpl p = online.get(id);
         if (p == null) {
             return;
         }
+        p.closeLocal(org.bukkit.event.inventory.InventoryCloseEvent.Reason.DISCONNECT);
         Component msg = Component.translatable("multiplayer.player.left", NamedTextColor.YELLOW,
                 Component.text(p.name));
         // После `PlayerKickEvent` — его сообщение о выходе и причина KICKED, как у Paper.
         if (p.kicked) {
             msg = p.kickLeaveMessage;
         }
+        MapViewImpl.forget(p.id);
         PlayerQuitEvent e = new PlayerQuitEvent(p.api, msg,
                 p.kicked ? PlayerQuitEvent.QuitReason.KICKED : PlayerQuitEvent.QuitReason.DISCONNECTED);
         plugins.callEvent(e);
+        p.conversations.abandonAll();
+        BossBars.quit(id);
+        EntityExtras.ALLIES.remove(id);
+        LivingExtras.EXEMPT.remove(id);
         online.remove(id);
+        online.values().forEach(other -> other.forget(p));
         knownNames.put(id, p.name);
         seen.put(id, System.currentTimeMillis());
         p.online = false;
         if (e.quitMessage() != null) {
             announce(e.quitMessage());
         }
+        PlayerEventTable.connectionClosed(this, p);
     }
 
     /** true — событие отменено, блок надо вернуть. */
@@ -826,7 +1006,46 @@ final class ChunkwakeServer {
     }
 
     /** Событие с ответом из Rust (формат — {@link Events}). */
+    /** Мир события, которое сейчас разбирает поток ({@code MobImpl.of} по id). */
+    private final ThreadLocal<WorldImpl> eventWorld = new ThreadLocal<>();
+
+    /** Мир текущего события; вне события — оверворлд. */
+    WorldImpl eventWorld() {
+        WorldImpl w = eventWorld.get();
+        return w != null ? w : overworld;
+    }
+
+    /** Событие из Rust: метка измерения {@code \1ключ\1} снимается здесь. */
     String event(int kind, UUID id, String arg) {
+        WorldImpl in = overworld;
+        if (!arg.isEmpty() && arg.charAt(0) == 1) {
+            int end = arg.indexOf(1, 1);
+            in = world(arg.substring(1, end));
+            arg = arg.substring(end + 1);
+        }
+        WorldImpl outer = eventWorld.get();
+        eventWorld.set(in);
+        try {
+            EventTable.Entry entry = EventTable.get(kind);
+            if (kind == Bridge.EVENT_INVENTORY_CLICK || kind == Bridge.EVENT_INVENTORY_CLOSE
+                    || kind == Bridge.EVENT_INVENTORY_OPEN) {
+                ViewImpl.IN_EVENT.set(true);
+            }
+            return entry != null ? entry.fire(this, id, in, arg) : event(kind, id, arg, in.api);
+        } finally {
+            if (kind == Bridge.EVENT_INVENTORY_CLICK || kind == Bridge.EVENT_INVENTORY_CLOSE
+                    || kind == Bridge.EVENT_INVENTORY_OPEN) {
+                ViewImpl.IN_EVENT.remove();
+            }
+            if (outer == null) {
+                eventWorld.remove();
+            } else {
+                eventWorld.set(outer);
+            }
+        }
+    }
+
+    private String event(int kind, UUID id, String arg, World world) {
         if (kind == Bridge.EVENT_CHUNK_GENERATOR) {
             return ChunkGeneratorHost.generate(arg);
         }
@@ -866,7 +1085,7 @@ final class ChunkwakeServer {
                 || kind == Bridge.EVENT_CAMPFIRE_START || kind == Bridge.EVENT_COOK) {
             return BlockEvents.fire(api.getPluginManager(), world, kind, arg);
         }
-        if (kind == Bridge.EVENT_MOB_DEATH || kind == Bridge.EVENT_CREATURE_SPAWN || kind == Bridge.EVENT_BREED
+        if (kind == Bridge.EVENT_CREATURE_SPAWN || kind == Bridge.EVENT_BREED
                 || kind == Bridge.EVENT_SLIME_SPLIT) {
             return MobImpl.fire(api.getPluginManager(), kind, arg);
         }
@@ -933,19 +1152,6 @@ final class ChunkwakeServer {
             api.getPluginManager().callEvent(e);
             return e.isCancelled() ? "c" : "";
         }
-        if (kind == Bridge.EVENT_PROJECTILE_HIT && id.getMostSignificantBits() == 0
-                && id.getLeastSignificantBits() == 0) {
-            // Снаряд моба: первая строка `мир id вид` стрелка, дальше — как у игрока.
-            String[] parts = arg.split("\n", 2);
-            String[] s = parts[0].trim().split(" ");
-            if (s.length < 3 || parts.length < 2) {
-                return "";
-            }
-            WorldImpl w = world(s[0]);
-            var shooter = MobImpl.of(Integer.parseInt(s[1]), s[2]);
-            return Events.projectileHit(api.getPluginManager(), (w != null ? w : overworld).api,
-                    shooter instanceof org.bukkit.projectiles.ProjectileSource src ? src : null, parts[1]);
-        }
         if (kind == Bridge.EVENT_ENTITY_TARGET) {
             // Строка на смену цели: `id вид ЦЕЛЬ` (`P uuid`, `M id вид`, `-`).
             String[] lines = arg.split("\n", -1);
@@ -1011,10 +1217,9 @@ final class ChunkwakeServer {
             return "";
         }
         if (kind == Bridge.EVENT_TAB_COMPLETE) {
-            List<String> out = commands.tabComplete(p.api, arg);
-            return out == null ? "" : String.join("\n", out);
+            return PlayerEventTable.tabComplete(this, p.api, arg);
         }
-        if (kind == Bridge.EVENT_MOB_DAMAGE || kind == Bridge.EVENT_INTERACT_ENTITY || kind == Bridge.EVENT_SHEAR) {
+        if (kind == Bridge.EVENT_INTERACT_ENTITY || kind == Bridge.EVENT_SHEAR) {
             return MobImpl.fire(api.getPluginManager(), p, kind, arg);
         }
         return Events.fire(api.getPluginManager(), p, kind, arg);
@@ -1087,6 +1292,17 @@ final class ChunkwakeServer {
 
     public String getName() { return "Chunkwake"; }
 
+    public org.bukkit.inventory.Merchant createMerchant() { return VirtualMerchant.create(null).api; }
+    public org.bukkit.inventory.Merchant createMerchant(Component title) {
+        if (title == null) {
+            throw new IllegalArgumentException("Title cannot be null");
+        }
+        return VirtualMerchant.create(title).api;
+    }
+    public org.bukkit.inventory.Merchant createMerchant(String title) {
+        return title == null ? createMerchant() : createMerchant(legacy(title));
+    }
+
     public org.bukkit.inventory.Inventory createInventory(org.bukkit.inventory.InventoryHolder h, int size) {
         return PluginInventory.create(h, org.bukkit.event.inventory.InventoryType.CHEST, size, null);
     }
@@ -1107,16 +1323,15 @@ final class ChunkwakeServer {
     }
 
     public org.bukkit.block.data.BlockData createBlockData(org.bukkit.Material m) {
-        return BlockDataImpl.parse(Bridge.world("defaultdata " + m.getKey()));
+        org.bukkit.block.data.BlockData data = BlockDataImpl.defaults(m.getKey().toString());
+        if (data == null) {
+            throw new IllegalArgumentException("Cannot get BlockData of non-block Material " + m);
+        }
+        return data;
     }
 
     public org.bukkit.block.data.BlockData createBlockData(String data) {
-        String name = data.contains("[") ? data.substring(0, data.indexOf('[')) : data;
-        if (!name.contains(":")) {
-            name = "minecraft:" + name;
-        }
-        org.bukkit.block.data.BlockData base = BlockDataImpl.parse(Bridge.world("defaultdata " + name));
-        return data.contains("[") ? base.merge(BlockDataImpl.parse(name + data.substring(data.indexOf('[')))) : base;
+        return BlockDataImpl.parseStrict(data);
     }
 
     public org.bukkit.block.data.BlockData createBlockData(org.bukkit.Material m, String data) {
@@ -1241,7 +1456,251 @@ final class ChunkwakeServer {
     public org.bukkit.boss.KeyedBossBar createBossBar(org.bukkit.NamespacedKey key,
             String title, org.bukkit.boss.BarColor color, org.bukkit.boss.BarStyle style,
             org.bukkit.boss.BarFlag... flags) {
-        return new KeyedBossBarImpl(key, title, color, style, flags);
+        var bar = new KeyedBossBarImpl(key, title, color, style, flags);
+        this.bossBars.put(key, bar);
+        return bar;
+    }
+
+    private final java.util.Map<org.bukkit.NamespacedKey, org.bukkit.boss.KeyedBossBar> bossBars =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public org.bukkit.boss.KeyedBossBar getBossBar(org.bukkit.NamespacedKey key) { return this.bossBars.get(key); }
+
+    public java.util.Iterator<org.bukkit.boss.KeyedBossBar> getBossBars() {
+        return java.util.List.copyOf(this.bossBars.values()).iterator();
+    }
+
+    public boolean removeBossBar(org.bukkit.NamespacedKey key) {
+        var bar = this.bossBars.remove(key);
+        if (bar != null) {
+            bar.removeAll();
+        }
+        return bar != null;
+    }
+
+    // --- настройки из server.properties ---
+
+    /** Правка до перезапуска: файл не меняется, как и у Paper. */
+    private synchronized void override(String key, String value) {
+        property(key, "");
+        properties.setProperty(key, value);
+    }
+
+    public void setMaxPlayers(int max) {
+        if (max < 0) {
+            throw new IllegalArgumentException("maxPlayers must be >= 0");
+        }
+        override("max-players", Integer.toString(max));
+        Bridge.world("srv listing max " + max);
+    }
+
+    /** Приветствие компонентом; {@code null} — из {@code server.properties}. */
+    private volatile Component motd;
+
+    public Component motd() { return motd != null ? motd : legacy(getMotd()); }
+
+    public void motd(Component motd) {
+        this.motd = java.util.Objects.requireNonNull(motd, "motd");
+        override("motd", net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection()
+                .serialize(motd));
+        Bridge.world("srv listing motd " + GsonComponentSerializer.gson().serialize(motd));
+    }
+
+    public void setMotd(String motd) { motd(legacy(motd)); }
+
+    public void setDefaultGameMode(org.bukkit.GameMode mode) {
+        if (mode == null) {
+            throw new IllegalArgumentException("GameMode cannot be null");
+        }
+        override("gamemode", mode.name().toLowerCase(java.util.Locale.ROOT));
+        Bridge.world("srv gamemode " + mode.ordinal());
+    }
+
+    public void setWhitelistEnforced(boolean value) { override("enforce-whitelist", Boolean.toString(value)); }
+
+    public void setSpawnRadius(int value) { override("spawn-protection", Integer.toString(value)); }
+
+    /** {@code CraftEntityFactory}: снимок из строки NBT с ключом {@code id}. */
+    public org.bukkit.entity.EntityFactory getEntityFactory() {
+        return snbt -> {
+            var tags = ItemNbtCodec.compoundToMap(net.minecraft.nbt.TagParser.parseCompoundFully(snbt));
+            var type = tags.get("id") instanceof String id
+                    ? org.bukkit.Registry.ENTITY_TYPE.get(org.bukkit.NamespacedKey.fromString(id)) : null;
+            if (type == null) {
+                throw new IllegalArgumentException("Could not create Entity from NBT: " + snbt);
+            }
+            return new SnapshotImpl(type, tags).api;
+        };
+    }
+
+    /** {@code null} — такой таблицы в датапаках нет. */
+    public org.bukkit.loot.LootTable getLootTable(org.bukkit.NamespacedKey key) {
+        return Bridge.world("blk loot 0 0 0 " + key).startsWith("?") ? null : TileNbt.lootTable(key.toString());
+    }
+
+    public com.destroystokyo.paper.entity.ai.MobGoals getMobGoals() { return MobGoalsImpl.INSTANCE; }
+
+    public boolean isTickingWorlds() { return false; }
+
+    public boolean isPaused() { return false; }
+
+    public org.bukkit.GameMode getDefaultGameMode() {
+        String mode = property("gamemode", "survival").toUpperCase(java.util.Locale.ROOT);
+        for (org.bukkit.GameMode value : org.bukkit.GameMode.values()) {
+            if (value.name().equals(mode) || String.valueOf(value.getValue()).equals(mode)) {
+                return value;
+            }
+        }
+        return org.bukkit.GameMode.SURVIVAL;
+    }
+
+    public boolean getAllowEnd() { return true; }
+    public boolean getGenerateStructures() { return property("generate-structures", "true").equals("true"); }
+    public String getWorldType() { return property("level-type", "DEFAULT"); }
+    public int getMaxWorldSize() { return intProperty("max-world-size", 29999984); }
+    public boolean getHideOnlinePlayers() { return property("hide-online-players", "false").equals("true"); }
+    public int getIdleTimeout() { return intProperty("player-idle-timeout", 0); }
+    public String getUpdateFolder() { return "update"; }
+    public java.io.File getUpdateFolderFile() {
+        return new java.io.File(getPluginsFolder(), getUpdateFolder());
+    }
+
+
+    // --- рецепты ---
+
+    public boolean addRecipe(org.bukkit.inventory.Recipe recipe) { return Recipes.add(recipe, false); }
+    public boolean addRecipe(org.bukkit.inventory.Recipe recipe, boolean resend) {
+        return Recipes.add(recipe, resend);
+    }
+    public boolean addRecipes(Iterable<org.bukkit.inventory.Recipe> recipes) {
+        boolean all = true;
+        for (org.bukkit.inventory.Recipe recipe : recipes) {
+            all &= Recipes.add(recipe, false);
+        }
+        Recipes.sync();
+        return all;
+    }
+    public List<org.bukkit.inventory.Recipe> getRecipesFor(org.bukkit.inventory.ItemStack result) {
+        return Recipes.producing(result);
+    }
+    public org.bukkit.inventory.Recipe getRecipe(org.bukkit.NamespacedKey key) { return Recipes.get(key); }
+    public org.bukkit.inventory.Recipe getCraftingRecipe(org.bukkit.inventory.ItemStack[] matrix, World world) {
+        return Recipes.matching(matrix);
+    }
+    public org.bukkit.inventory.ItemCraftResult craftItemResult(org.bukkit.inventory.ItemStack[] matrix,
+            World world, Player player) {
+        return Recipes.craftResult(matrix);
+    }
+    public org.bukkit.inventory.ItemCraftResult craftItemResult(org.bukkit.inventory.ItemStack[] matrix,
+            World world) {
+        return Recipes.craftResult(matrix);
+    }
+    public java.util.Iterator<org.bukkit.inventory.Recipe> recipeIterator() { return Recipes.iterator(); }
+    public void clearRecipes() { Recipes.clear(); }
+    public void resetRecipes() { Recipes.reset(); }
+    public void updateRecipes() { Recipes.sync(); }
+    public boolean hasRecipe(org.bukkit.NamespacedKey key) { return Recipes.has(key); }
+    public boolean removeRecipe(org.bukkit.NamespacedKey key) { return Recipes.remove(key); }
+    public boolean removeRecipe(org.bukkit.NamespacedKey key, boolean resend) {
+        boolean removed = Recipes.remove(key);
+        if (removed && resend) {
+            Recipes.sync();
+        }
+        return removed;
+    }
+    public boolean removeRecipes(Iterable<org.bukkit.NamespacedKey> keys) {
+        boolean any = false;
+        for (org.bukkit.NamespacedKey key : keys) {
+            any |= Recipes.remove(key);
+        }
+        if (any) {
+            Recipes.sync();
+        }
+        return any;
+    }
+
+    public World getRespawnWorld() { return getWorlds().get(0); }
+    @SuppressWarnings("deprecation")
+    public String getShutdownMessage() {
+        return net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection()
+                .serialize(shutdownMessage());
+    }
+    public net.kyori.adventure.text.Component shutdownMessage() {
+        return net.kyori.adventure.text.Component.translatable("multiplayer.disconnect.server_shutdown");
+    }
+
+    public java.util.Map<String, String[]> getCommandAliases() { return new java.util.HashMap<>(); }
+
+    // --- действия через команды сервера: состояние там одно ---
+
+    private void console(String line) {
+        dispatchCommand(getConsoleSender(), line);
+    }
+
+    public void savePlayers() { console("save-all"); }
+    /** Скрипта перезапуска нет: как Paper без него, просто останавливаемся. */
+    public void restart() { console("stop"); }
+    public void shutdown() { console("stop"); }
+    public void setWhitelist(boolean value) { console(value ? "whitelist on" : "whitelist off"); }
+    public void reloadWhitelist() { console("whitelist reload"); }
+    public void setIdleTimeout(int minutes) { console("setidletimeout " + minutes); }
+    public void banIP(String address) { console("ban-ip " + address); }
+    public void banIP(java.net.InetAddress address) { banIP(address.getHostAddress()); }
+    public void unbanIP(String address) { console("pardon-ip " + address); }
+    public void unbanIP(java.net.InetAddress address) { unbanIP(address.getHostAddress()); }
+
+    // --- игроки и рассылка ---
+
+    public Iterable<? extends net.kyori.adventure.audience.Audience> audiences() {
+        java.util.List<net.kyori.adventure.audience.Audience> out = new java.util.ArrayList<>(getOnlinePlayers());
+        out.add(getConsoleSender());
+        return out;
+    }
+
+    public int broadcast(Component message, String permission) {
+        int sent = 0;
+        for (var player : getOnlinePlayers()) {
+            if (player.hasPermission(permission)) {
+                player.sendMessage(message);
+                sent++;
+            }
+        }
+        var console = getConsoleSender();
+        if (console.hasPermission(permission)) {
+            console.sendMessage(message);
+            sent++;
+        }
+        return sent;
+    }
+
+    /** Как {@code CraftServer.matchPlayer}: точное имя или все с таким вхождением. */
+    public java.util.List<Player> matchPlayer(String partial) {
+        String needle = partial.toLowerCase(java.util.Locale.ROOT);
+        java.util.List<Player> out = new java.util.ArrayList<>();
+        for (Player player : getOnlinePlayers()) {
+            String name = player.getName().toLowerCase(java.util.Locale.ROOT);
+            if (name.equals(needle)) {
+                return new java.util.ArrayList<>(java.util.List.of(player));
+            }
+            if (name.contains(needle)) {
+                out.add(player);
+            }
+        }
+        return out;
+    }
+
+    public UUID getPlayerUniqueId(String name) {
+        var player = getOfflinePlayer(name);
+        return player == null ? null : player.getUniqueId();
+    }
+
+    public org.bukkit.block.data.BlockData createBlockData(org.bukkit.Material material,
+            java.util.function.Consumer<? super org.bukkit.block.data.BlockData> consumer) {
+        var data = createBlockData(material);
+        if (consumer != null) {
+            consumer.accept(data);
+        }
+        return data;
     }
 
     public int getViewDistance() { return intProperty("view-distance", 10); }
@@ -1249,6 +1708,31 @@ final class ChunkwakeServer {
     public boolean getAllowNether() { return property("allow-nether", "true").equals("true"); }
     public boolean getAllowFlight() { return property("allow-flight", "false").equals("true"); }
     public boolean isHardcore() { return property("hardcore", "false").equals("true"); }
+    public org.bukkit.util.CachedServerIcon loadServerIcon(java.io.File file) throws Exception {
+        java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(file);
+        if (image == null) {
+            throw new IllegalArgumentException("Not an image: " + file);
+        }
+        return loadServerIcon(image);
+    }
+
+    public org.bukkit.util.CachedServerIcon loadServerIcon(java.awt.image.BufferedImage image) throws Exception {
+        return PlayerEventTable.icon(image);
+    }
+
+    /** `server-icon.png` из корня сервера; нет файла — пустой значок. */
+    public org.bukkit.util.CachedServerIcon getServerIcon() {
+        java.nio.file.Path dir = levelDirectory == null ? null : levelDirectory.getParent();
+        java.io.File root = dir == null ? new java.io.File("server-icon.png") : dir.resolve("server-icon.png").toFile();
+        try {
+            return root.isFile() ? loadServerIcon(root) : Stub.of(org.bukkit.util.CachedServerIcon.class,
+                    new PlayerEventTable.Icon(null));
+        } catch (Exception e) {
+            logger.log(Level.WARNING, "Could not load server-icon.png", e);
+            return Stub.of(org.bukkit.util.CachedServerIcon.class, new PlayerEventTable.Icon(null));
+        }
+    }
+
     public boolean hasWhitelist() { return property("white-list", "false").equals("true"); }
 
     /** `server.properties` рабочего каталога (JVM живёт в процессе сервера). */
@@ -1614,6 +2098,99 @@ final class ChunkwakeServer {
         return out;
     }
 
+    // ----- достижения, карты, граница, тики, селекторы
+
+    public org.bukkit.advancement.Advancement getAdvancement(org.bukkit.NamespacedKey key) {
+        return Advancements.get(java.util.Objects.requireNonNull(key, "key"));
+    }
+
+    public java.util.Iterator<org.bukkit.advancement.Advancement> advancementIterator() {
+        return Advancements.iterator();
+    }
+
+    public org.bukkit.WorldBorder createWorldBorder() { return new WorldBorderImpl(null); }
+
+    private final org.bukkit.ServerTickManager tickManager = new TickManagerImpl();
+    public org.bukkit.ServerTickManager getServerTickManager() { return tickManager; }
+
+    public org.bukkit.map.MapView getMap(int id) {
+        return Bridge.world("mapview " + id).isBlank() ? null : MapViewImpl.of(id);
+    }
+
+    public org.bukkit.map.MapView createMap(World world) {
+        return MapViewImpl.of(Integer.parseInt(WorldImpl.request(world, "srv map").trim()));
+    }
+
+    /** {@code Bukkit.selectEntities}: селектор глазами отправителя. */
+    public List<org.bukkit.entity.Entity> selectEntities(CommandSender sender, String selector) {
+        org.bukkit.Location at = sender instanceof org.bukkit.entity.Entity e ? e.getLocation()
+                : sender instanceof org.bukkit.command.BlockCommandSender b ? b.getBlock().getLocation()
+                : getWorlds().get(0).getSpawnLocation();
+        String who = sender instanceof Player p ? p.getUniqueId().toString() : "-";
+        String reply = WorldImpl.request(at.getWorld(), "srv select " + who + " " + at.getX() + " " + at.getY() + " "
+                + at.getZ() + " " + at.getYaw() + " " + at.getPitch() + " " + selector);
+        if (reply.startsWith("!")) {
+            throw new IllegalArgumentException("Could not parse selector: " + selector);
+        }
+        List<org.bukkit.entity.Entity> out = new java.util.ArrayList<>();
+        for (String line : reply.split("\n")) {
+            org.bukkit.entity.Entity e = line.isBlank() ? null : getEntity(UUID.fromString(line.trim()));
+            if (e != null) {
+                out.add(e);
+            }
+        }
+        return out;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public <B extends org.bukkit.BanList<?>> B getBanList(io.papermc.paper.ban.BanListType<B> type) {
+        return (B) getBanList(type == (io.papermc.paper.ban.BanListType) io.papermc.paper.ban.BanListType.IP
+                ? org.bukkit.BanList.Type.IP : org.bukkit.BanList.Type.PROFILE);
+    }
+
+    public org.bukkit.profile.PlayerProfile createPlayerProfile(UUID id) { return createProfile(id); }
+    public org.bukkit.profile.PlayerProfile createPlayerProfile(String name) { return createProfile(name); }
+    public org.bukkit.profile.PlayerProfile createPlayerProfile(UUID id, String name) {
+        return createProfile(id, name);
+    }
+
+    // ----- настройки сервера
+
+    /** Лимиты появления мобов ({@code spawn-limits} в {@code bukkit.yml}). */
+    public int getSpawnLimit(org.bukkit.entity.SpawnCategory category) { return SpawnRules.limit("*", category); }
+
+    public int getTicksPerSpawns(org.bukkit.entity.SpawnCategory category) {
+        return (int) SpawnRules.period("*", category);
+    }
+
+    public int getSpawnRadius() { return intProperty("spawn-protection", 16); }
+    public boolean isWhitelistEnforced() { return property("enforce-whitelist", "false").equals("true"); }
+    public boolean isEnforcingSecureProfiles() {
+        return getOnlineMode() && property("enforce-secure-profile", "true").equals("true");
+    }
+    public boolean isAcceptingTransfers() { return property("accepts-transfers", "false").equals("true"); }
+    public boolean isLoggingIPs() { return property("log-ips", "true").equals("true"); }
+    public boolean forcesDefaultGameMode() { return property("force-gamemode", "false").equals("true"); }
+    public String getResourcePack() { return property("resource-pack", ""); }
+    public String getResourcePackHash() { return property("resource-pack-sha1", "").toUpperCase(java.util.Locale.ROOT); }
+    public String getResourcePackPrompt() { return property("resource-pack-prompt", ""); }
+    public boolean isResourcePackRequired() { return property("require-resource-pack", "false").equals("true"); }
+    public int getMaxChainedNeighborUpdates() { return intProperty("max-chained-neighbor-updates", 1000000); }
+    public int getPauseWhenEmptyTime() { return intProperty("pause-when-empty-seconds", 60); }
+    public long getConnectionThrottle() { return -1; }
+    public org.bukkit.Warning.WarningState getWarningState() { return org.bukkit.Warning.WarningState.DEFAULT; }
+    public boolean suggestPlayerNamesWhenNullTabCompletions() { return true; }
+    public String getPermissionMessage() { return LEGACY_DENIED; }
+    private static final String LEGACY_DENIED = "\u00a7cI'm sorry, but you do not have permission to perform this "
+            + "command. Please contact the server administrators if you believe that this is in error.";
+    public List<String> getInitialEnabledPacks() {
+        return List.of(property("initial-enabled-packs", "vanilla").split(","));
+    }
+    public List<String> getInitialDisabledPacks() {
+        String packs = property("initial-disabled-packs", "");
+        return packs.isEmpty() ? List.of() : List.of(packs.split(","));
+    }
+
     /** `Server.getBanList`: NAME/IP; PROFILE обслуживает тот же файл имён. */
     public org.bukkit.BanList<?> getBanList(org.bukkit.BanList.Type type) {
         if (type == null) {
@@ -1812,6 +2389,11 @@ final class ChunkwakeServer {
         return Tags.get(registry, tag, clazz);
     }
 
+    /** {@code Server.getTags}: все теги реестра. */
+    public <T extends org.bukkit.Keyed> Iterable<org.bukkit.Tag<T>> getTags(String registry, Class<T> clazz) {
+        return Tags.all(registry, clazz);
+    }
+
     /** {@code Server.getRegistry(Class)} (Skript/Paper API). */
     public <T extends org.bukkit.Keyed> org.bukkit.Registry<T> getRegistry(Class<T> type) {
         return io.papermc.paper.registry.RegistryAccess.registryAccess().getRegistry(type);
@@ -1863,22 +2445,44 @@ final class ChunkwakeServer {
         }
     }
 
+    SimpleCommandMap commandMap() { return commands; }
+
     public boolean dispatchCommand(CommandSender sender, String line) {
         return commands.dispatch(sender, line);
     }
 
     public int broadcastMessage(String message) {
-        announce(legacy(message));
-        return online.size();
+        return broadcast(legacy(message));
     }
 
     public int broadcast(Component message) {
-        announce(message);
-        return online.size();
+        return PlayerEventTable.broadcast(this, message);
+    }
+
+    /** {@code FeedbackForwardingSender}: права консоли, ответы — плагину. */
+    public CommandSender createCommandSender(java.util.function.Consumer<? super Component> feedback) {
+        return Stub.of(CommandSender.class, new Forwarding(this, feedback));
+    }
+
+    static final class Forwarding extends Console {
+        private final java.util.function.Consumer<? super Component> feedback;
+
+        Forwarding(ChunkwakeServer server, java.util.function.Consumer<? super Component> feedback) {
+            super(server);
+            this.feedback = java.util.Objects.requireNonNull(feedback, "feedback");
+        }
+
+        @Override public String getName() { return "FeedbackForwardingSender"; }
+        @Override public Component name() { return Component.text(getName()); }
+        @Override public void sendMessage(String m) { sendMessage(legacy(m)); }
+        @Override public void sendMessage(Component c) { feedback.accept(c); }
+        public void setOp(boolean value) {
+            throw new UnsupportedOperationException("Cannot change operator status of " + getName());
+        }
     }
 
     /** Консоль: сообщения уходят в лог. */
-    static final class Console {
+    static class Console {
         private final ChunkwakeServer server;
         private final Spigot spigot = new Spigot();
 

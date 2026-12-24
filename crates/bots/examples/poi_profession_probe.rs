@@ -147,7 +147,8 @@ async fn main() {
     ] {
         p.cmd(&line).await;
     }
-    p.pump(2500).await;
+    // Поиск места — раз в 20–40 тиков, потом дорога шагом.
+    p.pump(5000).await;
 
     // 1. Безработный занимает компостер и становится фермером.
     let data = p.query("VillagerData").await;
@@ -177,7 +178,8 @@ async fn main() {
     // 2. Разрушение компостера сбрасывает профессию и сделки.
     p.cmd(&format!("setblock {} {} {} minecraft:air", BX + 2, by, BZ))
         .await;
-    p.pump(2500).await;
+    // Поиск места — раз в 20–40 тиков, потом дорога шагом.
+    p.pump(5000).await;
     let data = p.query("VillagerData").await;
     assert!(
         data.contains("minecraft:none"),
@@ -195,7 +197,8 @@ async fn main() {
         BZ
     ))
     .await;
-    p.pump(2500).await;
+    // Поиск места — раз в 20–40 тиков, потом дорога шагом.
+    p.pump(5000).await;
     let data = p.query("VillagerData").await;
     assert!(
         data.contains("minecraft:librarian"),
@@ -219,7 +222,8 @@ async fn main() {
         BZ as f64 + 0.5
     ))
     .await;
-    p.pump(2500).await;
+    // Поиск места — раз в 20–40 тиков, потом дорога шагом.
+    p.pump(5000).await;
     let data = p.query("VillagerData").await;
     assert!(
         data.contains("minecraft:librarian"),

@@ -173,17 +173,17 @@ impl PlayPlan {
         // `CrafterBlock.dispenseFrom`: id рецепта нужен триггеру
         // `crafter_recipe_crafted`.
         let recipe = {
-            let ids: Vec<Option<i32>> = me.slots[..9].iter().map(|s| s.map(|s| s.item)).collect();
-            self.survival
-                .recipes
-                .find_recipe(&ids, 3)
-                .map(|(r, _)| r.id().to_owned())
+            self.craft_with_id(&me.slots[..9], 3, None)
+                .map(|(id, _)| id)
         };
         let Some(result) = self.crafter_result(&me.slots) else {
             self.hub.send(
                 None,
                 play::level_event(self.ids.level_event, EVENT_FAIL, pos, 0, false),
             );
+            return;
+        };
+        let Some(result) = self.crafter_event(pos, result) else {
             return;
         };
         let pl = &self.survival.placement;

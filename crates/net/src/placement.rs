@@ -6,9 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Грани как в протоколе: низ, верх, север, юг, запад, восток.
-const DIRS: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
-const DOWN: usize = 0;
-const UP: usize = 1;
+pub(crate) const DIRS: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+pub(crate) const DOWN: usize = 0;
+pub(crate) const UP: usize = 1;
 
 /// Смещение блока по направлению.
 pub fn step(dir: usize) -> [i32; 3] {
@@ -22,7 +22,7 @@ pub fn step(dir: usize) -> [i32; 3] {
     }
 }
 
-fn opposite(dir: usize) -> usize {
+pub(crate) fn opposite(dir: usize) -> usize {
     dir ^ 1
 }
 
@@ -59,7 +59,7 @@ pub struct Ctx {
 
 impl Ctx {
     /// `getHorizontalDirection`: куда смотрит игрок.
-    fn horizontal(&self) -> usize {
+    pub(crate) fn horizontal(&self) -> usize {
         [3, 4, 2, 5][((self.yaw / 90.0 + 0.5).floor() as i32 & 3) as usize]
     }
 
@@ -72,6 +72,40 @@ impl Ctx {
         } else {
             self.horizontal()
         }
+    }
+
+    /// `BlockPlaceContext.getNearestLookingDirections`: стороны от ближайшей
+    /// ко взгляду; если блок встаёт рядом с кликнутым, первой идёт сторона
+    /// самого кликнутого блока.
+    pub(crate) fn order(&self, replaces_clicked: bool) -> [usize; 6] {
+        let (pitch, yaw) = (self.pitch.to_radians(), -self.yaw.to_radians());
+        let (ps, pc, ys, yc) = (pitch.sin(), pitch.cos(), yaw.sin(), yaw.cos());
+        let x = if ys > 0.0 { 5 } else { 4 };
+        let y = if ps < 0.0 { UP } else { DOWN };
+        let z = if yc > 0.0 { 3 } else { 2 };
+        let (xm, ym, zm) = (ys.abs() * pc, ps.abs(), yc.abs() * pc);
+        let [a, b, c] = if ys.abs() > yc.abs() {
+            if ym > xm {
+                [y, x, z]
+            } else if zm > ym {
+                [x, z, y]
+            } else {
+                [x, y, z]
+            }
+        } else if ym > zm {
+            [y, z, x]
+        } else if xm > ym {
+            [z, x, y]
+        } else {
+            [z, y, x]
+        };
+        let mut out = [a, b, c, opposite(c), opposite(b), opposite(a)];
+        if !replaces_clicked {
+            let first = opposite(self.face);
+            let i = out.iter().position(|d| *d == first).unwrap_or(0);
+            out[..=i].rotate_right(1);
+        }
+        out
     }
 
     /// Верхняя половина: клик снизу или в верхнюю часть боковой грани.
@@ -103,6 +137,8 @@ pub struct Placement {
     sturdy: Vec<u8>,
     /// Тег `minecraft:walls`.
     walls: HashSet<String>,
+    /// Правила опор ([`crate::support`]); пусто, пока их не собрали.
+    pub support: crate::support::Support,
 }
 
 /// Чем блок соединяется с соседями (`CrossCollisionBlock`, `WallBlock`).
@@ -244,6 +280,7 @@ impl Placement {
             by_name,
             sturdy,
             walls,
+            support: Default::default(),
         }
     }
 
@@ -258,6 +295,10 @@ impl Placement {
         } else {
             None
         }
+    }
+
+    pub(crate) fn state_count(&self) -> usize {
+        self.states.len()
     }
 
     /// Соединяемый ли блок (забор, стена, стекло, решётка).
@@ -398,7 +439,7 @@ impl Placement {
     }
 
     /// Настенный вариант: `torch` → `wall_torch`, `oak_sign` → `oak_wall_sign`.
-    fn wall_variant(&self, state: u32) -> Option<u32> {
+    pub(crate) fn wall_variant(&self, state: u32) -> Option<u32> {
         let name = self.name(state)?;
         let (ns, path) = name.split_once(':')?;
         let wall = match path.rsplit_once('_') {

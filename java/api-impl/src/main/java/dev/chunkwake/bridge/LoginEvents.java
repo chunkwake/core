@@ -122,6 +122,7 @@ final class LoginEvents {
         }
         ProfileImpl stored = PROFILES.remove(h.id());
         ProfileImpl profile = stored != null ? stored : profile(h, lines, 2);
+        NettyTap.bind(h.address(), h.id());
         PlayerImpl p = new PlayerImpl(server, h.id(), h.name());
         p.online = false;
         p.profile = profile;
@@ -133,6 +134,22 @@ final class LoginEvents {
         Component result = validate.isAllowed() ? null : validate.getKickMessage();
         if (result != null && kind == PlayerLoginEvent.Result.ALLOWED) {
             kind = PlayerLoginEvent.Result.KICK_OTHER;
+        }
+        // `canBypassFullServerLogin`: спрашивается у каждого, кого не отсекли бан и список.
+        if (kind == PlayerLoginEvent.Result.ALLOWED || kind == PlayerLoginEvent.Result.KICK_FULL) {
+            boolean fits = kind == PlayerLoginEvent.Result.ALLOWED;
+            var full = new io.papermc.paper.event.player.PlayerServerFullCheckEvent(profile,
+                    fits ? Component.translatable("multiplayer.disconnect.server_full") : denial, !fits);
+            plugins.callEvent(full);
+            if (full.isAllowed()) {
+                kind = PlayerLoginEvent.Result.ALLOWED;
+                denial = null;
+                result = null;
+            } else {
+                kind = PlayerLoginEvent.Result.KICK_FULL;
+                denial = full.kickMessage();
+                result = denial;
+            }
         }
         // `HorriblePlayerLoginEventHack`: устаревшее событие только при слушателях.
         if (PlayerLoginEvent.getHandlerList().getRegisteredListeners().length > 0) {
@@ -153,6 +170,34 @@ final class LoginEvents {
         }
         server.logins.put(h.id(), p);
         return "a";
+    }
+
+    /** Место появления: событие Paper, затем устаревшее Spigot — с игроком, которого ещё нет в мире. */
+    static org.bukkit.Location initialSpawn(ChunkwakeServer server, UUID id, org.bukkit.Location at,
+            boolean newcomer) {
+        PlayerImpl p = server.logins.get(id);
+        if (p == null) {
+            return at;
+        }
+        var plugins = server.api.getPluginManager();
+        com.destroystokyo.paper.profile.PlayerProfile profile = p.profile;
+        var link = Stub.of(io.papermc.paper.connection.PlayerConfigurationConnection.class, new Object() {
+            public com.destroystokyo.paper.profile.PlayerProfile getProfile() { return profile; }
+            public java.net.SocketAddress getAddress() { return p.address; }
+            public InetSocketAddress getClientAddress() { return p.address; }
+            public boolean isConnected() { return true; }
+            public boolean isTransferred() { return false; }
+        });
+        var e = new io.papermc.paper.event.player.AsyncPlayerSpawnLocationEvent(link, at, newcomer);
+        plugins.callEvent(e);
+        at = e.getSpawnLocation();
+        if (org.spigotmc.event.player.PlayerSpawnLocationEvent.getHandlerList().getRegisteredListeners().length > 0) {
+            @SuppressWarnings("deprecation")
+            var old = new org.spigotmc.event.player.PlayerSpawnLocationEvent(p.api, at);
+            plugins.callEvent(old);
+            at = old.getSpawnLocation();
+        }
+        return at;
     }
 
     /** Соединение входа ({@code PaperPlayerLoginConnection}): профиль и адрес. */

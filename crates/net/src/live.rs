@@ -46,6 +46,104 @@ pub struct Live {
     pub last_hurt_by: Option<u128>,
     /// `LivingEntity.getLastHurtByMobTimestamp` (тики игры).
     pub last_hurt_by_at: i64,
+    pub extra: Extra,
+}
+
+/// `Extra::flags`: полёт разрешён и игрок летит.
+pub const MAY_FLY_FLAG: u8 = 2;
+pub const FLYING_FLAG: u8 = 4;
+pub const FLIGHT_FLAGS: u8 = MAY_FLY_FLAG | FLYING_FLAG;
+
+/// Поля снимка только для геттеров плагинов (вторая половина первой строки).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Extra {
+    pub on_ground: bool,
+    pub fire_ticks: u32,
+    pub air: i32,
+    pub frozen: u32,
+    pub fall: f32,
+    pub absorption: f32,
+    pub no_damage: u8,
+    pub last_damage: f32,
+    pub gliding: bool,
+    /// Тики сна; -1 — не спит.
+    pub sleep_ticks: i32,
+    /// Изголовье занятой кровати (имеет смысл при `sleep_ticks >= 0`).
+    pub bed: [i32; 3],
+    pub view_distance: u8,
+    pub entity_id: i32,
+    /// Биты `Entity.setInvulnerable`/`setGlowing`/`setInvisible`: 1, 0x40, 0x20;
+    /// `MAY_FLY_FLAG` и `FLYING_FLAG`.
+    pub flags: u8,
+    /// Предмет на курсоре (`containerMenu.getCarried`).
+    pub cursor: Slot,
+    pub max_health: f32,
+    /// Действующий уровень Скорости души.
+    pub soul_speed: i32,
+    /// `Entity.getPose`: порядковый номер позы.
+    pub pose: u8,
+    /// Тик, с которого копится заряд удара. В снимок не входит: плагин
+    /// спрашивает его отдельно.
+    pub attack_from: i64,
+}
+
+impl Default for Extra {
+    fn default() -> Self {
+        Self {
+            on_ground: true,
+            fire_ticks: 0,
+            air: crate::environment::MAX_AIR,
+            frozen: 0,
+            fall: 0.0,
+            absorption: 0.0,
+            no_damage: 0,
+            last_damage: 0.0,
+            gliding: false,
+            sleep_ticks: -1,
+            bed: [0; 3],
+            view_distance: 10,
+            entity_id: 0,
+            flags: 0,
+            cursor: None,
+            max_health: crate::survival::MAX_HEALTH,
+            soul_speed: 0,
+            pose: 0,
+            attack_from: 0,
+        }
+    }
+}
+
+/// Хеш отпечатка: умножение в 128 бит со сложением половин.
+///
+/// Отпечаток считается на каждый геттер игрока у плагинов, и `SipHash` тут
+/// дорог. `FxHasher` не годится: у круглых `f64` значащи только старшие биты,
+/// умножение по модулю 2^64 их вниз не переносит, и телепорт, меняющий сразу
+/// x и z, мог бы совпасть отпечатком с прежним местом.
+struct Fold(u64);
+
+impl std::hash::Hasher for Fold {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b.into());
+        }
+    }
+    fn write_u8(&mut self, v: u8) {
+        self.write_u64(v.into());
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(v.into());
+    }
+    fn write_u64(&mut self, v: u64) {
+        let m = u128::from(self.0 ^ v) * 0xD6E8_FEB8_6659_FD93;
+        // Сложение с входом: ноль в состоянии не должен залипать.
+        self.0 = (m as u64 ^ (m >> 64) as u64).wrapping_add(v ^ 0xA076_1D64_78BD_642F);
+    }
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 impl Live {
@@ -56,7 +154,7 @@ impl Live {
     /// строчка молча отдала бы плагину устаревшее состояние. Отпечаток
     /// считается по самим полям, поэтому промахнуться невозможно.
     pub fn fingerprint(&self) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = Fold(0x9E37_79B9_7F4A_7C15);
         use std::hash::{Hash, Hasher};
         self.health.to_bits().hash(&mut h);
         self.food.hash(&mut h);
@@ -75,6 +173,25 @@ impl Live {
         self.sneaking.hash(&mut h);
         self.sprinting.hash(&mut h);
         self.dimension.hash(&mut h);
+        let x = &self.extra;
+        (x.on_ground, x.fire_ticks, x.air, x.frozen, x.gliding).hash(&mut h);
+        (
+            x.fall.to_bits(),
+            x.absorption.to_bits(),
+            x.last_damage.to_bits(),
+            x.max_health.to_bits(),
+        )
+            .hash(&mut h);
+        (
+            x.no_damage,
+            x.sleep_ticks,
+            x.bed,
+            x.view_distance,
+            x.entity_id,
+            x.flags,
+            x.pose,
+        )
+            .hash(&mut h);
         // Слоты: `Option<Stack>` — сравнивается всё, что печатается в строку.
         for s in &self.slots {
             match s {
@@ -87,6 +204,7 @@ impl Live {
                 None => 0u8.hash(&mut h),
             }
         }
+        x.cursor.hash(&mut h);
         for e in &self.effects {
             e.id.hash(&mut h);
             e.amplifier.hash(&mut h);
@@ -124,6 +242,27 @@ impl Live {
             u8::from(self.sneaking),
             self.dimension.key()
         );
+        let e = &self.extra;
+        let [bx, by, bz] = e.bed;
+        out += &format!(
+            " {} {} {} {} {} {} {} {} {} {} {bx},{by},{bz} {} {} {} {} {} {}",
+            u8::from(e.on_ground),
+            e.fire_ticks,
+            e.air,
+            e.frozen,
+            e.fall,
+            e.absorption,
+            e.no_damage,
+            e.last_damage,
+            u8::from(e.gliding),
+            e.sleep_ticks,
+            e.view_distance,
+            e.entity_id,
+            e.flags,
+            u8::from(self.sprinting),
+            e.max_health,
+            e.pose,
+        );
         for i in 0..BUKKIT_SLOTS {
             out.push('\n');
             let stack = bukkit_to_window(i).and_then(|w| self.slots[w]);
@@ -144,6 +283,13 @@ impl Live {
                 );
             }
         }
+        // Курсор почти всегда пуст, поэтому строка есть только с предметом.
+        if let Some(s) = self.extra.cursor
+            && let Some(name) = item_name(s.item)
+        {
+            out += "\nc ";
+            out += &crate::stack_nbt::to_line(s, name);
+        }
         out
     }
 }
@@ -153,6 +299,9 @@ impl Live {
 pub enum Control {
     /// Внутреннее: штатно завершить сессию при остановке сервера.
     Shutdown,
+    /// Пустое поручение: сессия делает виток и забирает у переводчика и канала
+    /// плагинов то, что они отправили сами.
+    Wake,
     Health(f32),
     Food(i32),
     Saturation(f32),
@@ -161,15 +310,42 @@ pub enum Control {
     GameMode(u8),
     /// Слот окна и стопка.
     Slot(usize, Slot),
+    /// Предмет на курсоре (`HumanEntity.setItemOnCursor`).
+    Cursor(Slot),
+    /// Слот открытого станка (`getOpenInventory().getTopInventory().setItem`).
+    Top(usize, Slot),
     Selected(usize),
     /// Переслать игроку актуальный инвентарь (`Player.updateInventory`).
     Inventory,
     /// Задать скорость игрока (`Player.setVelocity`): `set_entity_motion`.
+    /// `Player.attack(Entity)`: удар плагина тем же путём, что и клиента.
+    Attack(i32),
     Velocity([f64; 3]),
     /// Разрешить/запретить полёт (`Player.setAllowFlight`).
     AllowFlight(bool),
     /// Включить/выключить полёт (`Player.setFlying`).
     Flying(bool),
+    /// `Player.setSneaking`/`setSprinting`.
+    Sneaking(bool),
+    Sprinting(bool),
+    /// `Player.chat`: сообщение от имени игрока без события клиента.
+    Chat(String),
+    /// `Player.setHealthScale`; `None` — без масштаба.
+    HealthScale(Option<f32>),
+    /// `Player.resetCooldown`: заряд удара с нуля.
+    ResetAttack,
+    /// Плагин скрыл или показал сущность этому игроку.
+    Visibility {
+        id: i32,
+        on: bool,
+        hide: bool,
+        seq: u64,
+        player: Option<uuid::Uuid>,
+    },
+    /// `Player.breakBlock`: как `ServerPlayerGameMode.destroyBlock`.
+    BreakBlock([i32; 3]),
+    /// `Player.setViewDistance`; `None` — как просит клиент.
+    ViewDistance(Option<u8>),
     /// Телепорт: позиция, поворот.
     Teleport([f64; 3], f32, f32),
     /// Переход в другое измерение: `respawn` клиенту и новый поток чанков.
@@ -196,7 +372,14 @@ pub enum Control {
     },
     /// Внутреннее: урон извне сессии (стрела из раздатчика). Последнее поле —
     /// уровень `minecraft:breach` у оружия атакующего (0 — без Breach).
-    Hurt(f32, crate::survival::Cause, Option<[f64; 3]>, f32, i32),
+    Hurt(
+        f32,
+        crate::survival::Cause,
+        Option<[f64; 3]>,
+        f32,
+        i32,
+        crate::survival::Blame,
+    ),
     /// Внутреннее: поджечь игрока на N тиков (`Entity.igniteForSeconds`).
     Ignite(u32),
     /// Мгновенное лечение от взрывного зелья с силой по расстоянию.
@@ -221,6 +404,22 @@ pub enum Control {
     Xp(crate::xp::XpChange),
     /// Открыть окно плагина: `open <id> <заголовок JSON>`.
     OpenPlugin(i32, String),
+    /// Окно станка или контейнера от плагина (`openWorkbench`,
+    /// `openInventory(chest)`): номер окна, вид, место, заголовок.
+    OpenStation {
+        id: i32,
+        kind: String,
+        pos: [i32; 3],
+        title: String,
+    },
+    /// `HumanEntity.openMerchant`: окно, торговец (меньше нуля — торговец
+    /// плагина), уровень, заголовок.
+    OpenMerchant {
+        id: i32,
+        merchant: i32,
+        level: i32,
+        title: String,
+    },
     /// Сообщение канала плагина клиенту: `payload <канал> <hex>`.
     Payload(String, Vec<u8>),
     /// Закрыть открытое окно (`closewin`).
@@ -229,6 +428,61 @@ pub enum Control {
     Kick(String),
     /// Переслать на другой сервер (`/transfer`).
     Transfer(String, u16),
+    /// Поле сущности от плагина: `var <имя> <число>`.
+    Var(Var, f32),
+}
+
+/// Что меняет [`Control::Var`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Var {
+    Fire,
+    Air,
+    Freeze,
+    Fall,
+    Absorption,
+    NoDamage,
+    LastDamage,
+    Invulnerable,
+    Glowing,
+    Invisible,
+    Gliding,
+}
+
+impl Var {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "fire" => Var::Fire,
+            "air" => Var::Air,
+            "freeze" => Var::Freeze,
+            "fall" => Var::Fall,
+            "absorption" => Var::Absorption,
+            "nodamage" => Var::NoDamage,
+            "lastdamage" => Var::LastDamage,
+            "invulnerable" => Var::Invulnerable,
+            "glowing" => Var::Glowing,
+            "invisible" => Var::Invisible,
+            "gliding" => Var::Gliding,
+            _ => return None,
+        })
+    }
+
+    /// Зеркало меняется сразу: плагин читает записанное без ожидания тика.
+    fn apply(self, x: &mut Extra, v: f32) {
+        let bit = |f: &mut u8, mask: u8| *f = if v != 0.0 { *f | mask } else { *f & !mask };
+        match self {
+            Var::Fire => x.fire_ticks = v.max(0.0) as u32,
+            Var::Air => x.air = v as i32,
+            Var::Freeze => x.frozen = v.max(0.0) as u32,
+            Var::Fall => x.fall = v.max(0.0),
+            Var::Absorption => x.absorption = v.max(0.0),
+            Var::NoDamage => x.no_damage = v.clamp(0.0, 255.0) as u8,
+            Var::LastDamage => x.last_damage = v,
+            Var::Invulnerable => bit(&mut x.flags, 1),
+            Var::Glowing => bit(&mut x.flags, 0x40),
+            Var::Invisible => bit(&mut x.flags, 0x20),
+            Var::Gliding => x.gliding = v != 0.0,
+        }
+    }
 }
 
 impl Control {
@@ -251,6 +505,7 @@ impl Control {
                 .filter(|v| v.is_finite())
         };
         Some(match it.next()? {
+            "wake" => Control::Wake,
             "health" => Control::Health(f(it.next())?.max(0.0)),
             "food" => Control::Food(it.next()?.parse::<i32>().ok()?.clamp(0, 20)),
             "saturation" => Control::Saturation(f(it.next())?.max(0.0)),
@@ -322,7 +577,40 @@ impl Control {
                     .trim();
                 Control::OpenPlugin(id, title.to_owned())
             }
+            "station" => {
+                let mut p = line.trim_start().splitn(7, ' ').skip(1);
+                let id = p.next()?.parse().ok()?;
+                let kind = p.next()?.to_owned();
+                let mut n = || p.next()?.parse::<i32>().ok();
+                let pos = [n()?, n()?, n()?];
+                Control::OpenStation {
+                    id,
+                    kind,
+                    pos,
+                    title: p.next()?.to_owned(),
+                }
+            }
+            "merchant" => {
+                let mut p = line.trim_start().splitn(5, ' ').skip(1);
+                let mut n = || p.next()?.parse::<i32>().ok();
+                let (id, merchant, level) = (n()?, n()?, n()?);
+                Control::OpenMerchant {
+                    id,
+                    merchant,
+                    level,
+                    title: p.next()?.to_owned(),
+                }
+            }
             "closewin" => Control::CloseWindow,
+            "var" => Control::Var(Var::parse(it.next()?)?, f(it.next())?),
+            // `Damageable.damage`: обычный урон с его событием и неуязвимостью.
+            "damage" => {
+                let amount = f(it.next())?.max(0.0);
+                let (cause, mut blame) = api_blame(&mut it);
+                blame.quiet = true;
+                Control::Hurt(amount, cause, None, 0.0, 0, blame)
+            }
+            "attack" => Control::Attack(it.next()?.parse().ok()?),
             // `Player.kick`: событие плагин уже вызвал, здесь только причина.
             "kick" => Control::Kick(
                 line.trim_start()
@@ -350,6 +638,20 @@ impl Control {
             }
             "allowflight" => Control::AllowFlight(it.next()? != "0"),
             "flying" => Control::Flying(it.next()? != "0"),
+            "transfer" => {
+                let port = it.next()?.parse().ok()?;
+                Control::Transfer(it.next()?.to_owned(), port)
+            }
+            "healthscale" => Control::HealthScale(f(it.next()).filter(|v| *v > 0.0)),
+            "resetattack" => Control::ResetAttack,
+            "break" => {
+                let mut n = || it.next().and_then(|s| s.parse::<i32>().ok());
+                Control::BreakBlock([n()?, n()?, n()?])
+            }
+            "viewdistance" => Control::ViewDistance(it.next().and_then(|s| s.parse().ok())),
+            "sneak" => Control::Sneaking(it.next()? != "0"),
+            "sprint" => Control::Sprinting(it.next()? != "0"),
+            "chat" => Control::Chat(line.strip_prefix("chat ")?.to_owned()),
             "slot" => {
                 let window = bukkit_to_window(it.next()?.parse().ok()?)?;
                 // Остаток строки после номера — стопка (`-` — пусто).
@@ -364,6 +666,21 @@ impl Control {
                 };
                 Control::Slot(window, stack)
             }
+            "top" => {
+                let rest = line.trim_start().splitn(3, ' ').collect::<Vec<_>>();
+                let [_, slot, stack] = rest[..] else {
+                    return None;
+                };
+                let stack = match stack.trim() {
+                    "-" => None,
+                    l => Some(crate::stack_nbt::from_line(l, &item_id)?),
+                };
+                Control::Top(slot.parse().ok()?, stack)
+            }
+            "cursor" => Control::Cursor(match line.trim_start().split_once(' ')?.1.trim() {
+                "-" => None,
+                l => Some(crate::stack_nbt::from_line(l, &item_id)?),
+            }),
             _ => return None,
         })
     }
@@ -373,19 +690,36 @@ impl Control {
         match *self {
             Control::Health(h) => live.health = h,
             Control::Heal(amount) => {
-                live.health = (live.health + amount).min(crate::survival::MAX_HEALTH)
+                live.health = (live.health + amount).min(live.extra.max_health)
             }
             Control::Food(f) => live.food = f,
             Control::Saturation(s) => live.saturation = s,
             Control::Exhaustion(e) => live.exhaustion = e,
             Control::GameMode(m) => live.game_mode = m,
             Control::Slot(w, s) => live.slots[w] = s,
+            Control::Cursor(s) => live.extra.cursor = s,
             Control::Selected(s) => live.selected = s,
-            Control::Inventory => {}
-            Control::Velocity(_) => {}
+            Control::Inventory | Control::Top(..) => {}
+            Control::Velocity(_) | Control::Attack(_) => {}
             Control::Ignite(_) => {}
-            Control::AllowFlight(_) => {}
-            Control::Flying(_) => {}
+            Control::Var(var, v) => var.apply(&mut live.extra, v),
+            Control::AllowFlight(v) => {
+                let on = if v { MAY_FLY_FLAG } else { 0 };
+                let keep = if v { !0 } else { !FLIGHT_FLAGS };
+                live.extra.flags = live.extra.flags & keep | on;
+            }
+            Control::Flying(v) => {
+                let on = if v { FLYING_FLAG } else { 0 };
+                live.extra.flags = live.extra.flags & !FLYING_FLAG | on;
+            }
+            Control::Sneaking(v) => live.sneaking = v,
+            Control::Sprinting(v) => live.sprinting = v,
+            Control::Chat(_)
+            | Control::HealthScale(_)
+            | Control::ResetAttack
+            | Control::Visibility { .. }
+            | Control::BreakBlock(_)
+            | Control::ViewDistance(_) => {}
             Control::Teleport(p, yaw, pitch) => {
                 live.pos = p;
                 live.yaw = yaw;
@@ -441,6 +775,8 @@ impl Control {
             }
             Control::ContainerChanged(_)
             | Control::OpenPlugin(..)
+            | Control::OpenStation { .. }
+            | Control::OpenMerchant { .. }
             | Control::Payload(..)
             | Control::CloseWindow
             | Control::Kick(_)
@@ -448,6 +784,7 @@ impl Control {
             | Control::Furnace(..)
             | Control::Brewing(..)
             | Control::Shutdown
+            | Control::Wake
             | Control::Hurt(..) => {}
         }
     }
@@ -640,18 +977,344 @@ pub enum Event {
     /// <uuid игрока>` → `c` (пропустить фантома), `a` (отменить и прервать
     /// группу) или пусто.
     PhantomPreSpawn = 73,
+
+    // --- 100–169: игрок, окна, сервер (`PlayerEventTable.java`) ---
+    /// `PlayerJumpEvent`: `fx fy fz fyaw fpitch tx ty tz tyaw tpitch` →
+    /// `t x y z yaw pitch` (отмена: вернуть сюда) или пусто.
+    PlayerJump = 100,
+    /// `ip порт протокол`, `хост порт`, MOTD (JSON), `max online`, версия, строки `uuid имя` → `c`, пусто или новый набор (`протокол max online скрыть`, версия, MOTD, значок|-, игроки).
+    ServerListPing = 101,
+    /// команда консоли → `c`, `m <команда>` или пусто.
+    ServerCommand = 102,
+    /// имена корней дерева команд через пробел → убранные плагинами.
+    PlayerCommandSend = 103,
+    /// `1|0`.
+    WhitelistToggle = 104,
+    /// `имя uuid включён пускать оп` → `a`, `d <json>` или пусто.
+    ProfileWhitelistVerify = 105,
+    /// `было стало`.
+    PlayerLevelChange = 106,
+    /// `СЛОТ`, старая и новая стопка.
+    PlayerArmorChange = 107,
+    /// слоты через пробел, затем пары стопок.
+    EntityEquipmentChanged = 108,
+    /// `слот`, старая и новая стопка.
+    PlayerInventorySlotChange = 109,
+    /// пусто → `c`.
+    PlayerDeepSleep = 110,
+    /// `LEFT|RIGHT`.
+    PlayerChangedMainHand = 111,
+    /// язык.
+    PlayerLocaleChange = 112,
+    /// `дальность чат цвета кожа рука фильтр список частицы`, язык.
+    PlayerClientOptionsChange = 113,
+    /// новый запас воздуха → `c`, пусто или другой.
+    EntityAirChange = 114,
+    /// биты `player_input`.
+    PlayerInput = 115,
+    /// `HAND|OFF_HAND` → `c` или пусто.
+    PlayerArmSwing = 116,
+    /// `сущность будет(1|0)` → `c` или пусто.
+    PrePlayerAttackEntity = 117,
+    /// `сущность HAND|OFF_HAND x y z` → `c` или пусто.
+    PlayerInteractAtEntity = 118,
+    /// `урон исходный`, стопка → `c`, пусто или новый урон.
+    PlayerItemDamage = 119,
+    /// пустая строка, стопка.
+    PlayerItemBreak = 120,
+    /// `задержка ПРИЧИНА` → новая или пусто.
+    PlayerExpCooldownChange = 121,
+    /// `1|0` → `c` или пусто.
+    PlayerToggleFlight = 122,
+    /// `1|0` → `c` или пусто.
+    EntityToggleGlide = 123,
+    /// `HAND|OFF_HAND|-` → `c` или `a` (воскресить).
+    EntityResurrect = 124,
+    /// `vx vy vz`, стопка → `c` или пусто.
+    PlayerRiptide = 125,
+    /// `HAND|OFF_HAND фейерверк`, стопка → `c`, `k` (не тратить) или пусто.
+    PlayerElytraBoost = 126,
+    /// `x y z yaw pitch кровать якорь нет_блока ПРИЧИНА`.
+    PlayerPostRespawn = 127,
+    /// `x y z ставить_точку` → `c` или пусто.
+    PlayerBedLeave = 128,
+    /// `ПРИЧИНА x y z yaw forced notify` → `c`, пусто или `x y z yaw forced notify`.
+    PlayerSetSpawn = 129,
+    /// `тип значение было стало` → `c` или пусто.
+    PlayerStatisticIncrement = 130,
+    /// `id`, сообщение (JSON|-) → пусто, `n` или `m <json>`.
+    PlayerAdvancementDone = 131,
+    /// `id`, критерий → `c` или пусто.
+    PlayerAdvancementCriterionGrant = 132,
+    /// `id notify` → `c` или пусто.
+    PlayerRecipeDiscover = 133,
+    /// `id всё` → `c`, пусто или новые `id всё`.
+    PlayerRecipeBookClick = 134,
+    /// `ТИП открыта фильтр`.
+    PlayerRecipeBookSettingsChange = 135,
+    /// `предмет число остаток` → `c` или пусто.
+    PlayerAttemptPickupItem = 136,
+    /// `тиков`, стопка.
+    PlayerStopUsingItem = 137,
+    /// `x y z с_данными откуда куда`, стопка → `c`, пусто или `откуда куда`.
+    PlayerPickBlock = 138,
+    /// `сущность с_данными откуда куда`, стопка → как у блока.
+    PlayerPickEntity = 139,
+    /// `сущность` → `c` или пусто.
+    PlayerStartSpectatingEntity = 140,
+    /// `прежняя_сущность` → `c` или пусто.
+    PlayerStopSpectatingEntity = 141,
+    /// `сколько ПРИЧИНА` → `c`, пусто или другое.
+    EntityRegainHealth = 142,
+    /// `x y z` → `c`, пусто или новые `x y z`.
+    PlayerVelocity = 143,
+    /// `x z` чанка.
+    PlayerChunkLoad = 145,
+    /// `x z` чанка.
+    PlayerChunkUnload = 146,
+    /// `размер рецепт ремонт`, результат и матрица → пусто или `i <стопка>`.
+    PrepareItemCraft = 150,
+    /// `цена имя`, два входа и результат → пусто или `цена`, стопка.
+    PrepareAnvil = 151,
+    /// пустая строка, три входа и результат → пусто или `i <стопка>`.
+    PrepareSmithing = 152,
+    /// `слот`, стопка → `c`, пусто или `i <стопка>`.
+    InventoryCreative = 153,
+    /// `номер` → `c` или пусто.
+    TradeSelect = 154,
+    /// `x y z предмет число опыт` → новый опыт или пусто.
+    FurnaceExtract = 155,
+    /// `id`, вход и результат → `c` или пусто.
+    PlayerStonecutterRecipeSelect = 156,
+    /// `узор`, слоты → `c` или пусто.
+    PlayerLoomPatternSelect = 157,
+    /// `сущность`, имя (JSON) → `c`, пусто или `1|0`, имя.
+    PlayerNameEntity = 159,
+    /// `сущность РУКА СЛОТ`, вещь игрока и стойки → `c` или пусто.
+    PlayerArmorStandManipulate = 160,
+    // --- 170–239: сущности (`EntityEventTable.java`) ---
+    // Формат аргумента и ответа — у обработчика того же номера в Java.
+    EntityKnockback = 170,
+    EntityPushedByEntityAttack = 171,
+    MobRegainHealth = 172,
+    EntityCombust = 173,
+    ExplosionPrime = 174,
+    EntityExplode = 175,
+    EntityChangeBlock = 176,
+    EntitySpawn = 177,
+    ItemSpawn = 178,
+    ItemDespawn = 179,
+    ItemMerge = 180,
+    EntityPlace = 181,
+    EntityTeleport = 182,
+    EntityTame = 183,
+    EntityTransform = 184,
+    EntityUnleash = 185,
+    PlayerLeashEntity = 186,
+    PlayerUnleashEntity = 187,
+    EntityEnterLoveMode = 188,
+    EntityMount = 189,
+    EntityDismount = 190,
+    EntityAddToWorld = 191,
+    EntityRemoveFromWorld = 192,
+    EntityRemove = 193,
+    PotionSplash = 194,
+    LingeringPotionSplash = 195,
+    AreaEffectCloudApply = 196,
+    WaterBottleSplash = 197,
+    FireworkExplode = 198,
+    ExpBottle = 199,
+    ThrownEgg = 200,
+    EntitySpellCast = 201,
+    CreeperPower = 202,
+    CreeperIgnite = 203,
+    EnderDragonChangePhase = 204,
+    SheepDyeWool = 205,
+    SheepRegrowWool = 206,
+    PiglinBarter = 207,
+    PigZombieAnger = 208,
+    EntityInteract = 209,
+    MobShootBow = 210,
+    MobPickup = 211,
+    EntityDropItem = 212,
+    PlayerBucketEntity = 213,
+    SpawnerSpawn = 214,
+    PreSpawnerSpawn = 215,
+    PreCreatureSpawn = 216,
+    EntityBreakDoor = 217,
+    StriderTemperature = 218,
+    EntityMove = 219,
+    WitchThrowPotion = 220,
+    SkeletonHorseTrap = 221,
+    ElderGuardianAppearance = 222,
+    WardenAngerChange = 223,
+    PufferFishState = 224,
+    ShulkerDuplicate = 225,
+    MobEquipmentChanged = 226,
+    ExperienceOrbMerge = 227,
+    TameableDeathMessage = 228,
+    // --- 240–309: блоки, мир, транспорт (`WorldEventTable.java`) ---
+    // Форматы аргументов и ответов описаны у обработчиков в Java.
+    BlockPhysics = 240,
+    BlockFade = 241,
+    BlockForm = 242,
+    BlockSpread = 243,
+    BlockGrow = 244,
+    MoistureChange = 246,
+    FluidLevel = 247,
+    BlockFromTo = 248,
+    CauldronLevel = 249,
+    BlockDamage = 251,
+    BlockDamageAbort = 252,
+    BlockCanBuild = 253,
+    BlockMultiPlace = 254,
+    BlockDropItem = 255,
+    BlockFertilize = 256,
+    StructureGrow = 257,
+    NotePlay = 258,
+    BellRing = 259,
+    TargetHit = 261,
+    BlockDestroy = 263,
+    BlockBreakBlock = 264,
+    SculkBloom = 266,
+    BlockReceiveGame = 267,
+    GenericGame = 268,
+    FurnaceBurn = 270,
+    FurnaceSmelt = 271,
+    FurnaceStartSmelt = 272,
+    Brew = 273,
+    BrewingStandFuel = 274,
+    CrafterCraft = 275,
+    DispenseArmor = 276,
+    PreDispense = 277,
+    FailedDispense = 278,
+    BeaconActivated = 279,
+    BeaconDeactivated = 280,
+    BeaconEffect = 281,
+    VehicleCreate = 285,
+    VehicleDamage = 286,
+    VehicleDestroy = 287,
+    VehicleMove = 288,
+    VehicleUpdate = 289,
+    HangingPhysics = 292,
+    ChunkUnload = 295,
+    ChunkPopulate = 296,
+    WorldSave = 299,
+    TimeSkip = 300,
+    PortalCreate = 301,
+    LightningWeather = 302,
+    MapInitialize = 303,
+    SpawnChange = 304,
+    Difficulty = 305,
+    GameRule = 306,
+    SpongeAbsorb = 307,
+    HarvestBlock = 308,
+    CompostItem = 309,
+    FlowerPot = 310,
+    ShearBlock = 311,
+    /// `PlayerFishEvent`: `состояние РУКА|- опыт крючок пойманное|-` →
+    /// `c` или опыт.
+    PlayerFish = 312,
+    /// `RaidTriggerEvent`: строка рейда → `c`.
+    RaidTrigger = 313,
+    /// Рейд (уведомление): `WAVE|FINISH|STOP причина|- ` и строка рейда ниже.
+    Raid = 314,
+    /// `LootGenerateEvent`: `таблица B x y z|токен` и стопки → `c`, пусто или
+    /// `i` с новыми стопками.
+    LootGenerate = 315,
+    /// `HorseJumpEvent`: `токен сила` → `c`.
+    HorseJump = 316,
+    /// `EntityPortalEnterEvent`: `токен вид x y z` → `c`.
+    EntityPortalEnter = 317,
+    /// `VillagerCareerChangeEvent`: `токен профессия причина` → `c` или профессия.
+    VillagerCareer = 318,
+    /// `VillagerAcquireTradeEvent`: `токен` и сделка → `c`, пусто или сделка.
+    VillagerAcquireTrade = 319,
+    /// `PlayerTradeEvent`: `токен` и сделка → `c` или `uses(1|0) опыт(1|0)`.
+    PlayerTrade = 320,
+    /// `UnknownCommandEvent`: команда и сообщение JSON → `-`, пусто или JSON.
+    UnknownCommand = 321,
+    /// Настройка моба плагином до его появления: `метка id вид`.
+    SpawnInit = 322,
+    /// `EntityPortalEvent`: `токен вид x y z рыскание тангаж мир поиск`.
+    EntityPortal = 323,
+    /// `EntityTeleportEvent` и `EntityPortalExitEvent` при переходе.
+    EntityPortalExit = 324,
+    /// `EntityPortalReadyEvent`: `токен вид мир` → пусто, `c` или мир.
+    EntityPortalReady = 325,
+    /// Сущности ушли в другой мир: `мир id…` (для обёрток плагинов).
+    EntityMoved = 326,
+    /// `EntityToggleSwimEvent`: `плывёт`.
+    EntityToggleSwim = 327,
+    /// `EntityPoseChangeEvent`: `поза`.
+    EntityPoseChange = 328,
+    /// `PlayerTrackEntityEvent`: `токен`.
+    PlayerTrackEntity = 329,
+    /// `PlayerUntrackEntityEvent`: `токен`.
+    PlayerUntrackEntity = 330,
+    /// `PlayerClientLoadedWorldEvent`: `по таймеру`.
+    PlayerClientLoadedWorld = 331,
+    /// `TNTPrimeEvent`: `x y z причина токен x y z` (последние три — или `-`).
+    TntPrime = 332,
+    /// `WorldBorderBoundsChangeEvent`: `мир было стало тики` → `c` или `стало тики`.
+    BorderBoundsChange = 333,
+    /// `WorldBorderBoundsChangeFinishEvent`: `мир было стало тики`.
+    BorderBoundsFinish = 334,
+    /// `WorldBorderCenterChangeEvent`: `мир x z x z` → `c` или `x z`.
+    BorderCenterChange = 335,
+    /// `WhitelistStateUpdateEvent`: `имя ADDED|REMOVED uuid`.
+    WhitelistStateUpdate = 336,
+    /// `PlayerLecternPageChangeEvent`: `x y z LEFT|RIGHT было стало` → `c` или страница.
+    LecternPageChange = 337,
+    /// `PlayerTakeLecternBookEvent`: `x y z`.
+    TakeLecternBook = 338,
+    /// `PlayerInsertLecternBookEvent`: `x y z`, стопка → `c` или стопка.
+    InsertLecternBook = 339,
+    /// `PlayerItemFrameChangeEvent`: `токен действие`, стопка → `c` или стопка.
+    ItemFrameChange = 340,
+    /// `PlayerShieldDisableEvent`: `токен тики` → `c` или тики.
+    ShieldDisable = 341,
+    /// `PlayerItemCooldownEvent`: `предмет группа тики` → `c` или тики.
+    ItemCooldown = 342,
+    /// `EntityExhaustionEvent`: `причина расход` → `c` или расход.
+    EntityExhaustion = 343,
+    /// `FishHookStateChangeEvent`: `токен состояние`.
+    FishHookState = 344,
+    /// `PlayerPurchaseEvent`: строки сделки торговца плагина → `c` или `1|0 1|0`.
+    PlayerPurchase = 345,
+    /// `ArrowBodyCountChangeEvent`: `токен было стало сброс` → `c` или число.
+    ArrowBodyCountChange = 346,
+    /// `EntityCollideWithEntityEvent`: `кого кто` → `c`.
+    EntityCollideWithEntity = 347,
+    /// `PlayerLaunchProjectileEvent`: `токен снаряда`, предмет → `c` или `k`
+    /// (предмет не тратить).
+    PlayerLaunchProjectile = 348,
+    /// `VehicleBlockCollisionEvent`: `повозка x y z vx vy vz`.
+    VehicleBlockCollision = 349,
+    /// `VehicleEntityCollisionEvent`: `повозка кто` → `c` (не толкать) и `p`
+    /// (не подбирать).
+    VehicleEntityCollision = 350,
+    /// `EntitiesUnloadEvent`: строки `x z токен…`.
+    EntitiesUnload = 351,
+    /// `BrewingStartEvent`: `x y z срок` и ингредиент → `осталось весь срок`.
+    BrewingStart = 352,
+    /// `ExperienceOrbMergeEvent`: `куда что` → `c`.
+    OrbMerge = 353,
+    /// `AsyncPlayerSpawnLocationEvent`: `мир x y z yaw pitch новичок` → то же место.
+    InitialSpawn = 354,
 }
 
 impl Event {
-    /// Слово и бит в маске слушателей: события 0–61 — `FLAG_LISTENERS`
-    /// (`4 << n`, младшие биты — `LISTEN_*`), дальше — `FLAG_LISTENERS2`
-    /// (`1 << (n - 62)`).
+    /// Слово и бит в маске слушателей: события 0–61 — слово 0
+    /// (`4 << n`, младшие биты — `LISTEN_*`), дальше по 64 события на слово
+    /// (`1 << ((n - 62) % 64)`). Раскладка та же в `EventTable.java`.
     pub fn listener_bit(self) -> (usize, u64) {
         let n = self as u32;
         if n < 62 {
             (0, 4 << n)
         } else {
-            (1, 1 << (n - 62))
+            let n = n - 62;
+            (1 + (n / 64) as usize, 1 << (n % 64))
         }
     }
 }
@@ -666,9 +1329,74 @@ pub fn parse_stacks<'a>(
         .collect()
 }
 
+/// `Damageable.damage(amount, source)`: `P uuid имя`, `M uuid вид` или `E id вид`.
+/// Причина — как в `CraftLivingEntity.damage`: удар игрока, моба или общая.
+/// Перед виновником может стоять `S тип` — урон с готовым `DamageSource`.
+pub(crate) fn api_blame<'a>(
+    f: &mut impl Iterator<Item = &'a str>,
+) -> (crate::survival::Cause, crate::survival::Blame) {
+    use crate::survival::{Blame, Cause, intern_name};
+    let mut first = f.next();
+    let mut typed = None;
+    if first == Some("S") {
+        typed = f.next();
+        first = f.next();
+    }
+    let blamed = match (first, f.next(), f.next()) {
+        (Some(kind), Some(id), Some(name)) => {
+            let owner = || Blame::owner(id.parse::<uuid::Uuid>().ok().map(|u| u.as_u128()));
+            match kind {
+                "P" => (Cause::Player(intern_name(name)), owner()),
+                "M" => (Cause::Mob(intern_name(name)), owner()),
+                _ => (
+                    Cause::Generic,
+                    id.parse()
+                        .map_or(Blame::NONE, |id| Blame::NONE.via(id, intern_name(name))),
+                ),
+            }
+        }
+        _ => (Cause::Generic, Blame::NONE),
+    };
+    let Some(typed) = typed else {
+        return blamed;
+    };
+    let cause = match (typed, blamed.0) {
+        ("minecraft:player_attack", by @ Cause::Player(_))
+        | ("minecraft:mob_attack", by @ Cause::Mob(_)) => by,
+        ("minecraft:arrow", Cause::Mob(kind)) => Cause::MobArrow(kind),
+        ("minecraft:player_attack", _) => Cause::Typed("minecraft:player_attack"),
+        _ => Cause::from_damage_type(typed),
+    };
+    (cause, blamed.1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_damage_keeps_the_source_type() {
+        use crate::survival::{Blame, Cause};
+        let ask = |line: &str| api_blame(&mut line.split(' '));
+        assert_eq!(ask(""), (Cause::Generic, Blame::NONE));
+        assert_eq!(
+            ask("S minecraft:thorns"),
+            (Cause::Typed("minecraft:thorns"), Blame::NONE)
+        );
+        let u = "00000000-0000-0000-0000-000000000007";
+        assert_eq!(
+            ask(&format!("S minecraft:mob_attack M {u} minecraft:zombie")),
+            (Cause::Mob("minecraft:zombie"), Blame::by(7))
+        );
+        assert_eq!(
+            ask(&format!("S minecraft:magic P {u} Bob")),
+            (Cause::Magic, Blame::by(7))
+        );
+        assert_eq!(
+            ask("S minecraft:mob_attack").0.damage_type(),
+            "minecraft:mob_attack"
+        );
+    }
 
     #[test]
     fn listener_bits_split_into_two_words() {
@@ -678,6 +1406,7 @@ mod tests {
         assert_eq!(Event::ProjectileLaunch.listener_bit(), (1, 1));
         assert_eq!(Event::VillagerReplenish.listener_bit(), (1, 1 << 10));
         assert_eq!(Event::PhantomPreSpawn.listener_bit(), (1, 1 << 11));
+        assert_eq!(Event::PlayerJump.listener_bit(), (1, 1 << 38));
     }
 
     fn ids(name: &str) -> Option<i32> {
@@ -685,6 +1414,41 @@ mod tests {
             "minecraft:stone" => Some(1),
             "minecraft:bread" => Some(2),
             _ => None,
+        }
+    }
+
+    #[test]
+    fn var_control_updates_the_mirror() {
+        let mut x = Extra::default();
+        for line in [
+            "var fire 100",
+            "var air -5",
+            "var glowing 1",
+            "var invulnerable 1",
+            "var glowing 0",
+        ] {
+            let Some(Control::Var(var, v)) = Control::parse_t(line, ids) else {
+                panic!("{line}");
+            };
+            var.apply(&mut x, v);
+        }
+        assert_eq!((x.fire_ticks, x.air, x.flags), (100, -5, 1));
+        assert!(Control::parse_t("var nothing 1", ids).is_none());
+    }
+
+    #[test]
+    fn round_coordinates_do_not_collide() {
+        use std::hash::Hasher;
+        // Круглые координаты: у таких `f64` младшие биты нулевые.
+        let mut seen = std::collections::HashSet::new();
+        for x in -400..400 {
+            for z in -400..400 {
+                let mut h = Fold(1);
+                for v in [f64::from(x) * 16.0, 64.0, f64::from(z) * 16.0] {
+                    h.write_u64(v.to_bits());
+                }
+                assert!(seen.insert(h.finish()), "{x} {z}");
+            }
         }
     }
 
@@ -721,6 +1485,7 @@ mod tests {
             dimension: crate::play::Dimension::Overworld,
             last_hurt_by: None,
             last_hurt_by_at: 0,
+            extra: Default::default(),
         };
         let c = Control::parse_t("slot 0 minecraft:bread 3", ids).unwrap();
         assert_eq!(
@@ -783,8 +1548,11 @@ e minecraft:haste 1 200 0 0 1"
         let mut lines = text.lines();
         assert_eq!(
             lines.next(),
-            Some("7.5 20 5 0 0 0 1 64 -2.5 90 0 0 0 0 0 minecraft:overworld"),
-            "первая строка: присед (0/1), затем ключ измерения"
+            Some(
+                "7.5 20 5 0 0 0 1 64 -2.5 90 0 0 0 0 0 minecraft:overworld \
+                 1 0 300 0 0 0 0 0 0 -1 0,0,0 10 0 0 0 20 0"
+            ),
+            "первая строка: присед (0/1), ключ измерения, затем поля `Extra`"
         );
         assert_eq!(lines.next(), Some("minecraft:bread 3"));
         assert_eq!(text.lines().count(), 1 + BUKKIT_SLOTS);
@@ -792,6 +1560,16 @@ e minecraft:haste 1 200 0 0 1"
             Control::parse_t("slot 3 -", ids),
             Some(Control::Slot(39, None))
         );
+        // Курсор: строка появляется только с предметом и снова исчезает.
+        Control::parse_t("cursor minecraft:bread 2", ids)
+            .unwrap()
+            .apply(&mut live);
+        let text = |l: &Live| l.render(|id| (id == 2).then_some("minecraft:bread"), |_| None);
+        assert!(text(&live).ends_with("\nc minecraft:bread 2"));
+        let held = live.fingerprint();
+        Control::parse_t("cursor -", ids).unwrap().apply(&mut live);
+        assert!(!text(&live).contains("\nc "));
+        assert_ne!(held, live.fingerprint());
         assert_eq!(Control::parse_t("mode 9", ids), None);
         assert_eq!(
             Control::parse_t("tp 1 2.5 3 90 -10", ids),

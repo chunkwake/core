@@ -16,6 +16,14 @@ public final class PacketWireAccess {
         return Bridge.sendPacket(owner, wire);
     }
 
+    /** Номер записи встроенного реестра в сети; {@code -1} — такой нет. */
+    public static int networkId(String registry, String id) {
+        return NETWORK_IDS.computeIfAbsent(registry, Registries::registryLines).indexOf(id);
+    }
+
+    private static final java.util.Map<String, java.util.List<String>> NETWORK_IDS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     public static void log(String message) {
         Bridge.log(2, message);
     }

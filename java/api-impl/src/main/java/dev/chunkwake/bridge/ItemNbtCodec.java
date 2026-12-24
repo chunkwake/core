@@ -36,21 +36,6 @@ import org.bukkit.enchantments.Enchantment;
  * и NBT-компонентами ({@code components} в {@code ItemStack.CODEC} / NBT-API).
  */
 final class ItemNbtCodec {
-    private static final String CUSTOM_NAME = "minecraft:custom_name";
-    private static final String ITEM_NAME = "minecraft:item_name";
-    private static final String LORE = "minecraft:lore";
-    private static final String ENCHANTMENTS = "minecraft:enchantments";
-    private static final String STORED_ENCHANTMENTS = "minecraft:stored_enchantments";
-    private static final String DAMAGE = "minecraft:damage";
-    private static final String UNBREAKABLE = "minecraft:unbreakable";
-    private static final String CUSTOM_DATA = "minecraft:custom_data";
-    private static final String CUSTOM_MODEL_DATA = "minecraft:custom_model_data";
-    private static final String ITEM_MODEL = "minecraft:item_model";
-    private static final String TOOLTIP_STYLE = "minecraft:tooltip_style";
-    private static final String MAP_ID = "minecraft:map_id";
-    private static final String ENCHANTMENT_GLINT_OVERRIDE = "minecraft:enchantment_glint_override";
-    private static final String HIDE_TOOLTIP = "minecraft:tooltip_display";
-
     private ItemNbtCodec() {
     }
 
@@ -70,65 +55,7 @@ final class ItemNbtCodec {
         if (data == null) {
             return out;
         }
-        if (data.damage > 0) {
-            out.putInt(DAMAGE, data.damage);
-        }
-        if (!data.enchants.isEmpty()) {
-            CompoundTag enchants = new CompoundTag();
-            for (Map.Entry<Enchantment, Integer> e : data.enchants.entrySet()) {
-                enchants.putInt(e.getKey().getKey().toString(), e.getValue());
-            }
-            out.put(ENCHANTMENTS, enchants);
-        }
-        if (data.stored != null && !data.stored.isEmpty()) {
-            CompoundTag stored = new CompoundTag();
-            for (Map.Entry<String, JsonElement> e : data.stored.entrySet()) {
-                if (e.getValue().isJsonPrimitive() && e.getValue().getAsJsonPrimitive().isNumber()) {
-                    stored.putInt(e.getKey(), e.getValue().getAsInt());
-                }
-            }
-            if (!stored.isEmpty()) {
-                out.put(STORED_ENCHANTMENTS, stored);
-            }
-        }
-        if (data.name != null) {
-            out.put(CUSTOM_NAME, componentToTag(data.name));
-        }
-        if (data.itemName != null) {
-            out.put(ITEM_NAME, componentToTag(data.itemName));
-        }
-        if (!data.lore.isEmpty()) {
-            ListTag lore = new ListTag();
-            for (Component lineComponent : data.lore) {
-                lore.add(componentToTag(lineComponent));
-            }
-            out.put(LORE, lore);
-        }
-        if (!data.customOut().isEmpty()) {
-            out.put(CUSTOM_DATA, mapToCompound(data.customOut()));
-        }
-        if (data.unbreakable) {
-            out.putBoolean(UNBREAKABLE, true);
-        }
-        if (data.customModelData != null) {
-            out.putInt(CUSTOM_MODEL_DATA, data.customModelData);
-        }
-        if (data.itemModel != null) {
-            out.putString(ITEM_MODEL, data.itemModel);
-        }
-        if (data.tooltipStyle != null) {
-            out.putString(TOOLTIP_STYLE, data.tooltipStyle);
-        }
-        if (data.mapId != null) {
-            out.putInt(MAP_ID, data.mapId);
-        }
-        if (data.glintOverride != null) {
-            out.putBoolean(ENCHANTMENT_GLINT_OVERRIDE, data.glintOverride);
-        }
-        if (data.hideTooltip) {
-            out.putBoolean(HIDE_TOOLTIP, true);
-        }
-        return out;
+        return ItemWire.write(data);
     }
 
     /** Строка {@code id count [json]} из NBT-компонентов и/или старого {@code tag}. */
@@ -143,7 +70,7 @@ final class ItemNbtCodec {
             applyLegacyTag(data, legacy);
         }
         if (components != null) {
-            applyComponents(data, components);
+            ItemWire.read(components, data);
         }
         int amount = Math.max(count, 1);
         Material type = material == null ? Material.AIR : material;
@@ -161,93 +88,6 @@ final class ItemNbtCodec {
             return "minecraft:air";
         }
         return id.indexOf(':') >= 0 ? id : "minecraft:" + id;
-    }
-
-    private static void applyComponents(StackImpl.Data data, CompoundTag components) {
-        Tag customName = componentTag(components, CUSTOM_NAME);
-        if (customName != null) {
-            data.name = tagToComponent(customName);
-        }
-        Tag itemName = componentTag(components, ITEM_NAME);
-        if (itemName != null) {
-            data.itemName = tagToComponent(itemName);
-        }
-        Tag loreTag = componentTag(components, LORE);
-        if (loreTag instanceof ListTag loreList) {
-            data.lore = new ArrayList<>();
-            for (Tag line : loreList) {
-                data.lore.add(tagToComponent(line));
-            }
-        } else if (loreTag != null) {
-            data.lore = new ArrayList<>(List.of(tagToComponent(loreTag)));
-        }
-        Tag enchTag = componentTag(components, ENCHANTMENTS);
-        if (enchTag instanceof CompoundTag enchants) {
-            CompoundTag levels = enchants.get("levels") instanceof CompoundTag inner ? inner : enchants;
-            for (String key : levels.keySet()) {
-                Tag value = levels.get(key);
-                if (value instanceof IntTag level) {
-                    Enchantment ench = enchantment(key);
-                    if (ench != null && level.getAsInt() > 0) {
-                        data.enchants.put(ench, level.getAsInt());
-                    }
-                }
-            }
-        }
-        Tag storedTag = componentTag(components, STORED_ENCHANTMENTS);
-        if (storedTag instanceof CompoundTag stored) {
-            CompoundTag levels = stored.get("levels") instanceof CompoundTag inner ? inner : stored;
-            JsonObject out = new JsonObject();
-            for (String key : levels.keySet()) {
-                Tag value = levels.get(key);
-                if (value instanceof IntTag level) {
-                    String id = normalizeId(key);
-                    out.addProperty(id, level.getAsInt());
-                }
-            }
-            if (!out.isEmpty()) {
-                data.stored = out;
-            }
-        }
-        if (components.get(DAMAGE) instanceof IntTag damage) {
-            data.damage = damage.getAsInt();
-        }
-        if (components.contains(UNBREAKABLE)) {
-            Tag value = components.get(UNBREAKABLE);
-            data.unbreakable = !(value instanceof ByteTag b) || b.getAsByte() != 0;
-        }
-        if (components.get(CUSTOM_DATA) instanceof CompoundTag custom) {
-            data.custom = compoundToMap(custom);
-        }
-        if (components.get(CUSTOM_MODEL_DATA) instanceof IntTag cmd) {
-            data.customModelData = cmd.getAsInt();
-        }
-        if (components.get(ITEM_MODEL) instanceof StringTag model) {
-            data.itemModel = model.getAsString();
-        }
-        if (components.get(TOOLTIP_STYLE) instanceof StringTag style) {
-            data.tooltipStyle = style.getAsString();
-        }
-        if (components.get(MAP_ID) instanceof IntTag map) {
-            data.mapId = map.getAsInt();
-        }
-        if (components.get(ENCHANTMENT_GLINT_OVERRIDE) instanceof ByteTag glint) {
-            data.glintOverride = glint.getAsByte() != 0;
-        }
-        if (components.contains(HIDE_TOOLTIP)) {
-            data.hideTooltip = true;
-        }
-    }
-
-    private static Tag componentTag(CompoundTag components, String key) {
-        Tag tag = components.get(key);
-        if (tag != null) {
-            return tag;
-        }
-        if (key.startsWith("minecraft:")) {
-            return components.get(key.substring("minecraft:".length()));
-        }
-        return null;
     }
 
     private static void applyLegacyTag(StackImpl.Data data, CompoundTag legacy) {
@@ -286,7 +126,7 @@ final class ItemNbtCodec {
             data.unbreakable = unbreakable.getAsByte() != 0;
         }
         if (legacy.get("CustomModelData") instanceof IntTag cmd) {
-            data.customModelData = cmd.getAsInt();
+            data.extra.addProperty("custom_model_data", cmd.getAsInt());
         }
     }
 

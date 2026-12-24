@@ -1,5 +1,5 @@
-//! Зацеп сущностей поплавком: боббер цепляет моба, тянет к игроку,
-//! при вытягивании снимается.
+//! Зацеп сущностей поплавком: боббер цепляет моба, подмотка дёргает его к
+//! игроку (`FishingHook.pullEntity`) и снимает поплавок.
 //!
 //! `fishing_hook_probe <addr> <packets.json> <registries.json>`
 use chunkwake_bots::{Client, Event, Ids};
@@ -199,7 +199,7 @@ async fn main() {
 
     p.cow = None;
     p.cmd(&format!(
-        "summon minecraft:cow {} {} {} {{NoAI:1b}}",
+        "summon minecraft:cow {} {} {} {{attributes:[{{id:\"minecraft:movement_speed\",base:0d}}]}}",
         BX as f64 + 2.5,
         by as f64,
         BZ as f64 + 0.5
@@ -211,24 +211,24 @@ async fn main() {
     p.bobber = None;
     p.cow_dx = 0.0;
     p.use_item(-90.0, 0.0).await;
-    p.pump(3000).await;
+    p.pump(1500).await;
     let bobber = p.bobber.expect("поплавок не появился");
-    assert!(
-        p.cow_dx < -0.01,
-        "корова не подтянулась к игроку: dx={}",
-        p.cow_dx
-    );
-    println!("bobber hook pull ok (dx={:.2})", p.cow_dx);
 
     p.removed.clear();
+    p.cow_dx = 0.0;
     p.use_item(-90.0, 0.0).await;
-    p.pump(500).await;
+    p.pump(1500).await;
     assert!(
         p.removed.contains(&bobber),
         "поплавок не снят при вытягивании: removed={:?}",
         p.removed
     );
-    println!("bobber reel ok (cow {cow})");
+    assert!(
+        p.cow_dx < -0.01,
+        "корова не подтянулась к игроку: dx={}",
+        p.cow_dx
+    );
+    println!("bobber reel ok (cow {cow}, dx={:.2})", p.cow_dx);
 
     p.cmd("kill @e[type=minecraft:cow]").await;
     println!("fishing_hook: ok");

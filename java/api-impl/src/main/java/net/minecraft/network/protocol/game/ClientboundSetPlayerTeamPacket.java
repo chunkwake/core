@@ -28,4 +28,19 @@ public class ClientboundSetPlayerTeamPacket {
             net.minecraft.world.scores.PlayerTeam team, boolean update) {
         return new ClientboundSetPlayerTeamPacket();
     }
+
+    /** {@code ClientboundSetPlayerTeamPacket.Action}. */
+    public enum Action {
+        ADD,
+        REMOVE
+    }
+
+    /** {@code ClientboundSetPlayerTeamPacket.Parameters}: вид команды. */
+    public static class Parameters {
+        public Parameters() {
+        }
+
+        public Parameters(net.minecraft.world.scores.PlayerTeam team) {
+        }
+    }
 }

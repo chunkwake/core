@@ -7,6 +7,8 @@ public class AttributeMap {
     /** Поле, которое MythicMobs читает рефлексией. */
     private final java.util.Map<Attribute, AttributeInstance> attributes =
             new java.util.LinkedHashMap<>();
+    /** Поле, которое ищет AxAPI (AxGraves). */
+    private final AttributeSupplier supplier = AttributeSupplier.EMPTY;
 
     public AttributeMap() {
     }

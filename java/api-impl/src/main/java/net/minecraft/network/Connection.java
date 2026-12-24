@@ -4,23 +4,27 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 
 /**
- * Минимальное NMS {@code Connection}: транспортный фасад для ProtocolLib
- * (TAB/DecentHolograms и инжектор). Реальный ввод-вывод идёт через Rust.
+ * NMS {@code Connection}: последний обработчик конвейера ({@code packet_handler}).
  *
- * <p>В пайплайне есть заглушки {@code encoder}/{@code decoder}: инжектор
- * ProtocolLib ищет именно их, чтобы вставить свои обработчики.
+ * <p>Ввод-вывод ведёт Rust. Если в приём соединений встроился плагин
+ * (PacketEvents), канал живой — см. {@link dev.chunkwake.bridge.NettyTap};
+ * иначе это заглушка с ванильными именами обработчиков для тех, кто ищет их
+ * у уже вошедшего игрока (ProtocolLib, DecentHolograms).
  */
-public class Connection {
+public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
     public Channel channel;
     /** Исходный EmbeddedChannel: ProtocolLib подменяет {@link #channel}
      *  своим прокси, из-за чего PacketEvents (GrimAC) перестаёт узнавать
      *  канал и кикает игрока. После событий входа возвращаем исходный. */
     private final Channel originalChannel;
+    /** Канал настоящий: через него идут пакеты, закрывать его нельзя. */
+    private final boolean live;
     private PacketListener listener;
     /** Алиас, который ищет CraftEngine (ConnectionProxy#setPacketListener). */
     private PacketListener packetListener;
@@ -32,9 +36,33 @@ public class Connection {
         embedded.pipeline().addLast("decoder", new ChannelInboundHandlerAdapter());
         // `packet_handler` нужен плагинам (DecentHolograms), которые
         // вставляют свои обработчики через addBefore("packet_handler", ...).
-        embedded.pipeline().addLast("packet_handler", new ChannelInboundHandlerAdapter());
+        embedded.pipeline().addLast("packet_handler", this);
         this.channel = embedded;
         this.originalChannel = embedded;
+        this.live = false;
+    }
+
+    /** Соединение живого канала: обработчики в него ставит {@link dev.chunkwake.bridge.NettyTap}. */
+    public Connection(Channel channel) {
+        this.channel = channel;
+        this.originalChannel = channel;
+        this.live = true;
+    }
+
+    @Override
+    public void channelRead(ChannelHandlerContext context, Object message) throws Exception {
+        if (!dev.chunkwake.bridge.NettyTap.handled(context.channel(), message)) {
+            super.channelRead(context, message);
+        }
+    }
+
+    @Override
+    protected void channelRead0(ChannelHandlerContext context, Packet<?> packet) {
+    }
+
+    @Override
+    public void exceptionCaught(ChannelHandlerContext context, Throwable cause) {
+        dev.chunkwake.bridge.PacketWireAccess.log("netty: " + cause);
     }
 
     /** Возвращает исходный канал, если плагин подменил поле прокси. */
@@ -45,7 +73,7 @@ public class Connection {
             // открыт и узнать его не удалось. Наш EmbeddedChannel не
             // используется для ввода-вывода (транспорт в Rust), поэтому
             // закрываем его: тогда клиент не выкидывается.
-            if (this.originalChannel.isOpen()) {
+            if (!this.live && this.originalChannel.isOpen()) {
                 this.originalChannel.close();
             }
         }

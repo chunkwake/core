@@ -26,4 +26,8 @@ public final class SharedConstants {
     public static int c() {
         return RELEASE_NETWORK_PROTOCOL_VERSION;
     }
+
+    /** Версия известна заранее: определять нечего. */
+    public static void tryDetectVersion() {
+    }
 }

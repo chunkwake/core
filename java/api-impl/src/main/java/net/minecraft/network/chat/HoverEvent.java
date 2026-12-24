@@ -1,7 +1,7 @@
 package net.minecraft.network.chat;
 
-/** NMS {@code HoverEvent} (CraftEngine). */
-public class HoverEvent {
-    public HoverEvent() {
+/** NMS {@code HoverEvent}: подсказка над текстом. */
+public interface HoverEvent {
+    record ShowText(Component value) implements HoverEvent {
     }
 }

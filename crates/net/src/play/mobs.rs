@@ -1,6 +1,7 @@
 //! Живые мобы в `PlayPlan`: появление у клиентов, тик, удар игрока, смерть с лутом.
 //! Логика самих мобов — в [`crate::mobs`].
 
+use super::entity_events;
 use super::*;
 use crate::mobs::{self as mb, Mob, Species};
 
@@ -443,9 +444,17 @@ fn no_fx_fastpath() -> bool {
     *ON.get_or_init(|| std::env::var("CHUNKWAKE_NO_FX_FASTPATH").as_deref() == Ok("1"))
 }
 
+std::thread_local! {
+    /// Метка настройки моба, которого сейчас создаёт плагин (`World.spawn`).
+    static SPAWN_INIT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Моб и то, что о нём уже знают клиенты.
+#[derive(Clone)]
 pub(super) struct MobEntry {
     pub mob: Mob,
+    /// Добыча выпала (`LivingEntity.die` роняет её сразу, а не через 20 тиков).
+    pub looted: bool,
     /// Последние `DATA_EFFECT_PARTICLES`/`DATA_EFFECT_AMBIENCE_ID`.
     effect_meta: (Vec<i32>, bool),
     /// Разосланные активные эффекты `(id, amplifier, flags)`.
@@ -456,11 +465,13 @@ pub(super) struct MobEntry {
     moves: u32,
     /// Убит игроком: лут с `killed_by_player` и опыт.
     /// Тип урона добивающего удара (`minecraft:arrow`, `minecraft:trident`, ...).
-    killer_damage: Option<&'static str>,
-    killer: Option<(Uuid, i32)>,
+    pub(super) killer_damage: Option<&'static str>,
+    pub(super) killer: Option<(Uuid, i32)>,
     /// Убит взрывом заряженного крипера: при дропе `charged_creeper/*`
     /// выдаётся голова вида.
     pub(super) charged_creeper_kill: bool,
+    /// `CreatureSpawnEvent.SpawnReason`, с которой моб появился (`Paper.SpawnReason`).
+    pub(super) spawn_reason: Option<Box<str>>,
     pub(super) environment: crate::environment::State,
     /// Транспорт моба (лодка): позицию и поворот задаёт он (`rideTick`).
     pub(super) vehicle: Option<i32>,
@@ -479,6 +490,8 @@ pub(super) struct MobEntry {
     pub(super) tags: Vec<String>,
     /// PersistentDataContainer (`BukkitValues`).
     pub(super) pdc: Option<chunkwake_world::nbt::Compound>,
+    /// Имя с оформлением, свечение и прочие поля `Entity`; пусто — по умолчанию.
+    pub(super) shared: Option<Box<shared::Shared>>,
 }
 
 /// Синхронизируемые поля вида (`SynchedEntityData`), которые меняет тик.
@@ -904,14 +917,14 @@ impl MobMeta {
                     out.push((17, Meta::GolemState(self.golem)));
                 }
             }
-            // `Pufferfish.PUFF_STATE` после полей `AgeableMob` и
-            // `AbstractFish` (18): 19.
+            // `Pufferfish.PUFF_STATE`: 17 после `AbstractFish.FROM_BUCKET` (16) —
+            // рыбы не `AgeableMob`.
             Species::Pufferfish if old.is_none_or(|m| m.puff != self.puff) => {
-                out.push((19, Meta::Int(self.puff)));
+                out.push((17, Meta::Int(self.puff)));
             }
-            // `TropicalFish.DATA_ID_TYPE_VARIANT`: тот же 19 в своей иерархии.
+            // `TropicalFish.DATA_ID_TYPE_VARIANT`: тоже 17.
             Species::TropicalFish if old.is_none_or(|m| m.tropical != self.tropical) => {
-                out.push((19, Meta::Int(self.tropical)));
+                out.push((17, Meta::Int(self.tropical)));
             }
             // `EnderDragon.DATA_PHASE`: 16 после полей `Mob`.
             Species::EnderDragon if old.is_none_or(|m| m.dragon_phase != self.dragon_phase) => {
@@ -1280,7 +1293,34 @@ impl MobEntry {
             })
             .unwrap_or_default();
         entry.pdc = c.get("BukkitValues").and_then(Tag::as_compound).cloned();
+        entry.spawn_reason = c
+            .get("Paper.SpawnReason")
+            .and_then(Tag::as_str)
+            .map(Into::into);
+        entry.set_shared(shared::Shared::from_nbt(c));
         entry
+    }
+
+    /// Общие поля и то, что из них читает сам моб.
+    pub(super) fn set_shared(&mut self, mut shared: shared::Shared) {
+        // Гаст и шалкер невесомы сами по себе: это не флаг `NoGravity`.
+        if Mob::new(self.mob.species, [0.0; 3], 0).no_gravity {
+            shared.no_gravity = false;
+        } else {
+            self.mob.no_gravity = shared.no_gravity;
+        }
+        self.mob.silent = shared.silent;
+        self.mob.immune = shared.invulnerable;
+        self.shared = (shared != shared::Shared::default()).then(|| Box::new(shared));
+    }
+
+    fn shared_bits(&self) -> u8 {
+        self.shared.as_ref().map_or(0, |s| s.bits())
+    }
+
+    /// `setPersistent(false)`: моб не пишется в сохранение.
+    fn transient(&self) -> bool {
+        self.shared.as_ref().is_some_and(|s| s.transient)
     }
 
     fn new(mob: Mob) -> Self {
@@ -1295,9 +1335,11 @@ impl MobEntry {
             sent_rot: (mob.yaw, mob.pitch, mob.head_yaw),
             mob,
             moves: 0,
+            looted: false,
             killer: None,
             killer_damage: None,
             charged_creeper_kill: false,
+            spawn_reason: None,
             environment: Default::default(),
             vehicle: None,
             vehicle_seat: 0,
@@ -1309,6 +1351,7 @@ impl MobEntry {
             sent_effects,
             tags: Vec::new(),
             pdc: None,
+            shared: None,
         }
     }
 
@@ -1336,6 +1379,48 @@ pub(super) struct MeleeHit {
     pub crit: bool,
     /// `LivingEntity.isFallFlying`: ломает smash-атаку булавы.
     pub gliding: bool,
+    /// Атрибут `attack_damage`: рука, оружие, эффекты, модификаторы.
+    pub base: f32,
+    /// Добавка `attack_knockback` к отбрасыванию (`getKnockback` / 2).
+    pub push: f64,
+    /// Удар от плагина: `Player.attack` без проверки дальности.
+    pub far: bool,
+}
+
+/// Толчок игрока ударом: `LivingEntity.hurtServer` отбрасывает на 0.4 от
+/// атакующего, затем `causeExtraKnockback` гасит это вдвое и добавляет `extra`
+/// по его взгляду. `yields` — доля, которую пропускает `knockback_resistance`.
+fn melee_push(
+    away: [f64; 2],
+    yaw: f32,
+    extra: f64,
+    yields: f64,
+    on_ground: bool,
+) -> Option<[f64; 3]> {
+    let len = away[0].hypot(away[1]);
+    let mut vel = [0.0; 3];
+    let base = mb::KNOCKBACK * yields;
+    if len > 1e-6 && base > 0.0 {
+        vel = [
+            away[0] / len * base,
+            if on_ground { base.min(0.4) } else { 0.0 },
+            away[1] / len * base,
+        ];
+    }
+    let extra = extra * yields;
+    if extra > 0.0 {
+        let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
+        vel = [
+            vel[0] / 2.0 - sin * extra,
+            if on_ground {
+                (vel[1] / 2.0 + extra).min(0.4)
+            } else {
+                vel[1]
+            },
+            vel[2] / 2.0 + cos * extra,
+        ];
+    }
+    (vel != [0.0; 3]).then_some(vel)
 }
 
 /// `Player.doSweepAttack`: база урона, заряд и Sweeping Edge.
@@ -1346,7 +1431,7 @@ pub(super) struct SweepHit {
     /// Урон предмета без чар (`1 + attack_damage`).
     pub item_damage: f32,
     /// Бонус Остроты (`getEnchantedDamage`).
-    pub sharpness: f32,
+    pub weapon: Slot,
     pub sweeping: i32,
     /// Уровень `minecraft:breach` у меча (обычно 0 — Breach только на булаве).
     pub breach: i32,
@@ -1354,6 +1439,14 @@ pub(super) struct SweepHit {
 
 /// Экипировка сущности для триггеров: слот, имя предмета, прочность.
 pub(super) type MobEquipment = Vec<(&'static str, String, i32)>;
+
+/// Правка блока пчелой, отложенная до конца прохода по мобам.
+enum BeeWork {
+    /// Опылённая культура: клетка и новое состояние.
+    Grow([i32; 3], u32),
+    /// Вход в улей: клетка и NBT пчелы.
+    Hive([i32; 3], Compound),
+}
 
 impl PlayPlan {
     /// `/summon minecraft:item <pos> {Item:{...}}`: `ItemEntity` с готовой
@@ -1398,7 +1491,8 @@ impl PlayPlan {
                 let dead = crate::mobs::hurt(
                     &mut e.mob,
                     8.0,
-                    crate::mobs::Source::at(feet, Some(uuid.as_u128())),
+                    crate::mobs::Source::at(feet, Some(uuid.as_u128()))
+                        .kind("minecraft:player_attack"),
                     0.3,
                 )
                 .is_some_and(|dead| dead);
@@ -1416,28 +1510,6 @@ impl PlayPlan {
                 self.emit_vibration(pos, "minecraft:entity_die");
             }
         }
-    }
-
-    /// `MobType.isAquatic`: цель для Impaling.
-    pub(super) fn is_aquatic(species: Species) -> bool {
-        matches!(
-            species.name(),
-            "minecraft:drowned"
-                | "minecraft:nautilus"
-                | "minecraft:zombie_nautilus"
-                | "minecraft:guardian"
-                | "minecraft:elder_guardian"
-                | "minecraft:squid"
-                | "minecraft:glow_squid"
-                | "minecraft:dolphin"
-                | "minecraft:turtle"
-                | "minecraft:cod"
-                | "minecraft:salmon"
-                | "minecraft:tropical_fish"
-                | "minecraft:pufferfish"
-                | "minecraft:axolotl"
-                | "minecraft:tadpole"
-        )
     }
 
     /// Вид и «детёныш ли» моб: для триггеров взаимодействия.
@@ -1571,6 +1643,9 @@ impl PlayPlan {
     /// `set_passengers`. Приручённой нужна взрослость и седло, дикую
     /// взрослую лошадь так же сажают для приручения (`RunAroundLikeCrazy`).
     pub(super) fn mount_horse(&self, uuid: Uuid, entity_id: i32, horse: i32) -> bool {
+        if !self.mount_allowed(uuid, horse) {
+            return false;
+        }
         let desc = self
             .sim()
             .mobs
@@ -1681,25 +1756,37 @@ impl PlayPlan {
         Some(pos)
     }
 
-    /// `AbstractHorse.getJumpPower`: прыжок всадника.
-    pub(super) fn horse_jump(&self, uuid: Uuid) {
-        let Some((id, vel)) = ({
-            let mut mobs = self.sim().mobs.lock().unwrap();
-            mobs.iter_mut()
+    /// `AbstractHorse.handleStartJump`: сам прыжок считает клиент всадника и
+    /// шлёт `move_vehicle`; серверу остаются событие и звук.
+    pub(super) fn horse_jump(&self, uuid: Uuid, charge: i32) {
+        let found = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.iter()
                 .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))
-                .and_then(|(&id, e)| {
-                    if e.mob.species.is_camel() || e.mob.species.is_nautilus() || !e.mob.on_ground {
-                        return None;
-                    }
-                    e.mob.vel[1] = 0.4 + e.mob.horse_jump * 0.4;
-                    Some((id, e.mob.vel))
-                })
-        }) else {
+                .filter(|(_, e)| e.mob.is_equine() && e.mob.horse_saddle && charge > 0)
+                .map(|(&id, e)| (id, e.mob.species, e.mob.pos))
+        };
+        let Some((id, species, pos)) = found else {
             return;
         };
-        self.hub.send_about(
-            id,
-            play::set_entity_motion(self.ids.set_entity_motion, id, vel),
+        // `onPlayerJump`: с 90 % заряда прыжок полный.
+        let power = if charge >= 90 {
+            1.0
+        } else {
+            0.4 + 0.4 * f64::from(charge) / 90.0
+        };
+        if self.entity_cancelled(Event::HorseJump, || {
+            format!("{} {power}", entity_events::mob_token(id, species))
+        }) {
+            return;
+        }
+        self.play_sound(
+            None,
+            "minecraft:entity.horse.jump",
+            crate::sounds::NEUTRAL,
+            pos,
+            0.4,
+            1.0,
         );
     }
 
@@ -1766,7 +1853,7 @@ impl PlayPlan {
             .unwrap_or_default()
     }
 
-    fn mob_packets(&self, id: i32, m: &Mob) -> Vec<Vec<u8>> {
+    pub(super) fn mob_packets(&self, id: i32, m: &Mob) -> Vec<Vec<u8>> {
         let name = m
             .custom_name
             .as_ref()
@@ -1790,7 +1877,7 @@ impl PlayPlan {
             play::mob_data(
                 self.ids.set_entity_data,
                 id,
-                m.health,
+                m.synced_health(),
                 ageable.then_some(m.is_baby()),
                 (m.species == Species::Sheep).then_some(m.color | u8::from(m.sheared) << 4),
                 name.as_ref(),
@@ -1817,6 +1904,7 @@ impl PlayPlan {
                 fx.flags(),
             ));
         }
+        out.extend(self.mob_attribute_packets(id, m));
         // `DATA_EFFECT_PARTICLES`/`DATA_EFFECT_AMBIENCE_ID`: клиент рисует
         // частицы эффектов сам по метаданным.
         let (colors, ambient) = self.effect_particles(&m.effects);
@@ -2110,6 +2198,19 @@ impl PlayPlan {
         saved: Option<&Compound>,
         setup: impl FnOnce(&mut Mob),
     ) -> Option<i32> {
+        if reason == Some("NATURAL")
+            && self.entity_cancelled(crate::live::Event::PreCreatureSpawn, || {
+                format!(
+                    "{} {} {} {} NATURAL",
+                    species.name().trim_start_matches("minecraft:"),
+                    pos[0],
+                    pos[1],
+                    pos[2]
+                )
+            })
+        {
+            return None;
+        }
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         let mut m = Mob::new(species, pos, rand::random());
         (m.yaw, m.head_yaw) = (yaw, yaw);
@@ -2374,12 +2475,15 @@ impl PlayPlan {
             m.equipment[5] = self.ominous_banner();
             m.drop_chances[5] = 2.0;
         }
-        let packets = self.mob_packets(id, &m);
+        let mut packets = self.mob_packets(id, &m);
         let tracked = self.mob_tracked(id, &m);
-        let entry = match saved {
+        let mut entry = match saved {
             Some(tag) => MobEntry::saved(m, tag),
             None => MobEntry::new(m),
         };
+        if let Some(reason) = reason {
+            entry.spawn_reason = Some(reason.into());
+        }
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             if saved.is_some_and(|tag| tag.contains_key("UUID"))
@@ -2390,6 +2494,17 @@ impl PlayPlan {
             mobs.insert(id, entry);
         }
         self.mark_work();
+        let init = SPAWN_INIT.take();
+        if init != 0 {
+            self.sync_event(Event::SpawnInit, || {
+                format!("{init} {id} {}", species.short())
+            });
+            // Плагин мог сменить облик: клиенту уходит уже настроенный моб.
+            let mobs = self.sim().mobs.lock().unwrap();
+            if let Some(e) = mobs.get(&id) {
+                packets = self.mob_packets(id, &e.mob);
+            }
+        }
         // Моб уже в мире (плагин может спросить о нём), но клиентам — только после события.
         if let Some(reason) = reason
             && self
@@ -2416,6 +2531,17 @@ impl PlayPlan {
         // Три пакета спавна — одной рассылкой: одно сжатие и одно
         // пробуждение получателей вместо трёх.
         self.hub.spawn_tracked(tracked, packets);
+        // Имя и свечение из `/summon` или от плагина в событии.
+        if self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|e| e.shared.is_some())
+        {
+            self.send_shared(id);
+        }
         // После CreatureSpawn: отмена появления утопленника не оставит пустого маунта.
         if nautilus_jockey
             && let Some(mount) = self.spawn_nautilus_jockey_at(rider_pos, rider_yaw, reason)
@@ -2565,7 +2691,7 @@ impl PlayPlan {
         Some(out)
     }
 
-    fn mob_tracked(&self, id: i32, m: &Mob) -> Tracked {
+    pub(super) fn mob_tracked(&self, id: i32, m: &Mob) -> Tracked {
         Tracked {
             id,
             pos: m.pos,
@@ -2643,8 +2769,12 @@ impl PlayPlan {
                 let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
                 let packets = self.mob_packets(id, &e.mob);
                 let tracked = self.mob_tracked(id, &e.mob);
+                let rich = e.shared.is_some();
                 self.sim().mobs.lock().unwrap().insert(id, e);
                 self.hub.spawn_tracked(tracked, packets);
+                if rich {
+                    self.send_shared(id);
+                }
                 let mut ids = Vec::with_capacity(passengers.len());
                 for (seat, mut rider) in passengers.into_iter().enumerate() {
                     restored.insert(rider.mob.uuid);
@@ -2653,8 +2783,12 @@ impl PlayPlan {
                     rider.vehicle_seat = seat as u8;
                     let packets = self.mob_packets(rid, &rider.mob);
                     let tracked = self.mob_tracked(rid, &rider.mob);
+                    let rich = rider.shared.is_some();
                     self.sim().mobs.lock().unwrap().insert(rid, rider);
                     self.hub.spawn_tracked(tracked, packets);
+                    if rich {
+                        self.send_shared(rid);
+                    }
                     ids.push(rid);
                 }
                 if !ids.is_empty() {
@@ -2941,11 +3075,12 @@ impl PlayPlan {
         // `Warden.applyDarknessAround`: кому наложить тьму в этот тик.
         let mut darkness: Vec<Uuid> = Vec::new();
         // `SonicBoom.tick`: (цель, грудь стража, глаза цели, направление).
-        type BoomShot = (Uuid, [f64; 3], [f64; 3], [f64; 3]);
+        type BoomShot = (Uuid, [f64; 3], [f64; 3], [f64; 3], u128);
         let mut booms: Vec<BoomShot> = Vec::new();
         // `EvokerSummonSpellGoal.performSpellCasting`: 3 позиции vexes.
         let mut vex_summons: Vec<[f64; 3]> = Vec::new();
         let mut trampling = Vec::new();
+        let mut bee_works = Vec::new();
         let mut vibrations = Vec::new();
         // `OfferFlowerGoal.stop`: кому вручить цветок (UUID, item).
         let mut gift_poppies: Vec<(u128, i32)> = Vec::new();
@@ -3004,7 +3139,11 @@ impl PlayPlan {
                     pos: d.pos,
                     item: d.stack.item,
                     count: d.stack.count,
-                    pickup_delay: d.pickup_delay,
+                    pickup_delay: if d.mob_pickup {
+                        d.pickup_delay
+                    } else {
+                        u32::MAX
+                    },
                     ominous_banner: white_banner == Some(d.stack.item)
                         && d.stack.count == 1
                         && ominous_banner_stack(&d.stack),
@@ -3033,6 +3172,8 @@ impl PlayPlan {
                 .collect()
         };
         let team_board = self.team_board();
+        let watch = self.watch_mobs();
+        let mut resync = Vec::new();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let mob_uuids: FastMap<i32, u128> =
@@ -3723,6 +3864,8 @@ impl PlayPlan {
                     at,
                 })
             }));
+            let server_tick = self.server_tick();
+            let job = self.hooks().map_or(0, |h| h.job());
             if has_dragon {
                 for e in mobs.values_mut() {
                     if e.mob.species == Species::EnderDragon {
@@ -3827,6 +3970,7 @@ impl PlayPlan {
                         let mut booms = Vec::new();
                         let mut vex_summons = Vec::new();
                         let mut trampling = Vec::new();
+                        let mut bee_works = Vec::new();
                         let mut vibrations = Vec::new();
                         let mut gift_poppies = Vec::new();
                         let mut enderman_blocks = Vec::new();
@@ -3838,6 +3982,11 @@ impl PlayPlan {
                             // Выгруженный чанк не тикает: иначе исследование мира копит
                             // работу, которую никто не видит.
                             if !awake(e.mob.pos) {
+                                continue;
+                            }
+                            // Плагин ещё настраивает нового моба (`setGravity`, `setAI`):
+                            // у Paper тик мира ждал бы конца его кода.
+                            if e.mob.born_tick == server_tick || job != 0 && e.mob.born_job == job {
                                 continue;
                             }
                             e.mob.passenger = e.vehicle.is_some();
@@ -4035,7 +4184,8 @@ impl PlayPlan {
                                     sky: sky == 15,
                                     sea_level: self.login.spawn.sea_level,
                                     air: species == Species::Phantom
-                                        && state.is_some_and(|s| self.state_name(s).ends_with(":air")),
+                                        && state
+                                            .is_some_and(|s| self.state_name(s).ends_with(":air")),
                                     sweet_berry_age: state.and_then(|s| {
                                         (self.state_name(s) == "minecraft:sweet_berry_bush")
                                             .then(|| {
@@ -4371,7 +4521,10 @@ impl PlayPlan {
                                 {
                                     e.mob.flower_target = self.bee_flower(w, &e.mob);
                                 }
-                                if e.mob.has_nectar && self.bee_grow_crop(w, &e.mob) {
+                                if e.mob.has_nectar
+                                    && let Some((at, next)) = self.bee_grow_crop(w, &e.mob)
+                                {
+                                    bee_works.push(BeeWork::Grow(at, next));
                                     e.mob.crops_grown = e.mob.crops_grown.saturating_add(1);
                                 }
                             }
@@ -4861,7 +5014,9 @@ impl PlayPlan {
                                 e.mob.no_action = 0;
                             }
                             if let Some(hive) = e.mob.enter_hive.take() {
-                                self.bee_enter_hive(hive, &e.mob);
+                                let data =
+                                    mob_to_nbt(&e.mob, &self.survival.effects, &self.item_names);
+                                bee_works.push(BeeWork::Hive(hive, data));
                                 despawned.push(id);
                                 continue;
                             }
@@ -5173,6 +5328,7 @@ impl PlayPlan {
                                                     source,
                                                     eye,
                                                     [d[0] / len, d[1] / len, d[2] / len],
+                                                    e.mob.uuid,
                                                 ));
                                             }
                                         }
@@ -5231,6 +5387,7 @@ impl PlayPlan {
                                             Some(e.mob.pos),
                                             0.4,
                                             0,
+                                            survival::Blame::by(e.mob.uuid),
                                         ),
                                     );
                                 }
@@ -5271,7 +5428,7 @@ impl PlayPlan {
                                 if species != Species::Phantom
                                     && rand() < crate::soil::trample_chance(fall)
                                 {
-                                    trampling.push(e.mob.pos);
+                                    trampling.push((id, species, e.mob.pos));
                                 }
                                 e.fall = 0.0;
                                 Some(fall)
@@ -5313,7 +5470,7 @@ impl PlayPlan {
                                     mb::fall_damage_for(
                                         species,
                                         fall,
-                                        mb::safe_fall_distance(species.safe_fall(), jump_boost),
+                                        mb::safe_fall_distance(e.mob.safe_fall(), jump_boost),
                                     )
                                 };
                                 if damage > 0.0
@@ -5329,7 +5486,7 @@ impl PlayPlan {
                                         play::mob_data(
                                             self.ids.set_entity_data,
                                             id,
-                                            e.mob.health,
+                                            e.mob.synced_health(),
                                             None,
                                             None,
                                             None,
@@ -5380,7 +5537,7 @@ impl PlayPlan {
                                         }
                                     };
                                     if let (_, Some(helmet)) = protection(&e.mob) {
-                                        let max = self.item_max_damage(helmet.item);
+                                        let max = self.stack_max_damage(&helmet);
                                         if wear_sun_helmet(&mut e.mob, (rand() * 2.0) as i32, max)
                                             .is_some()
                                         {
@@ -5408,8 +5565,12 @@ impl PlayPlan {
                                     mb::strider_wet_tick(e.mob.strider_wet_ticks, wet);
                                 e.mob.strider_wet_ticks = ticks;
                                 if damage
-                                    && let Some(died) =
-                                        mb::hurt(&mut e.mob, 1.0, mb::Source::default(), 0.0)
+                                    && let Some(died) = mb::hurt(
+                                        &mut e.mob,
+                                        1.0,
+                                        mb::Source::of("minecraft:drown"),
+                                        0.0,
+                                    )
                                 {
                                     packets.push((
                                         id,
@@ -5420,7 +5581,7 @@ impl PlayPlan {
                                         play::mob_data(
                                             self.ids.set_entity_data,
                                             id,
-                                            e.mob.health,
+                                            e.mob.synced_health(),
                                             None,
                                             None,
                                             None,
@@ -5459,7 +5620,7 @@ impl PlayPlan {
                                             == crate::weather::Precipitation::Rain);
                                 if mb::snow_golem_melts(biome_weather.temperature, wet)
                                     && let Some(died) =
-                                        mb::hurt(&mut e.mob, 1.0, mb::Source::default(), 0.0)
+                                        mb::hurt(&mut e.mob, 1.0, mb::Source::of("melting"), 0.0)
                                 {
                                     packets.push((
                                         id,
@@ -5470,7 +5631,7 @@ impl PlayPlan {
                                         play::mob_data(
                                             self.ids.set_entity_data,
                                             id,
-                                            e.mob.health,
+                                            e.mob.synced_health(),
                                             None,
                                             None,
                                             None,
@@ -5534,7 +5695,7 @@ impl PlayPlan {
                                                     play::mob_data(
                                                         self.ids.set_entity_data,
                                                         id,
-                                                        e.mob.health,
+                                                        e.mob.synced_health(),
                                                         None,
                                                         None,
                                                         None,
@@ -5691,7 +5852,7 @@ impl PlayPlan {
                                     inv::set_entity_flags(
                                         self.ids.set_entity_data,
                                         id,
-                                        u8::from(e.environment.burning > 0),
+                                        u8::from(e.environment.burning > 0) | e.shared_bits(),
                                     ),
                                 ));
                             }
@@ -5718,6 +5879,13 @@ impl PlayPlan {
                             let moving = e.mob.vel.iter().any(|v| v.abs() > 0.003);
                             // Зелья: регенерация лечит, яд и иссушение бьют раз в
                             // `25 >> amp` / `40 >> amp` тиков (`LivingEntity.tickEffects`).
+                            let worn = e.mob.worn();
+                            crate::attributes::MobAttrs::refresh(
+                                &mut e.mob.attrs,
+                                worn,
+                                |item| self.survival.items.get(item as usize),
+                                &self.survival.enchanting,
+                            );
                             let fx = e.mob.tick_effects(self.effect_kinds());
                             let effect_meta = if !no_fx_fastpath()
                                 && e.mob.effects.is_empty()
@@ -5764,7 +5932,7 @@ impl PlayPlan {
                                     play::mob_data(
                                         self.ids.set_entity_data,
                                         id,
-                                        e.mob.health,
+                                        e.mob.synced_health(),
                                         None,
                                         None,
                                         None,
@@ -5780,26 +5948,39 @@ impl PlayPlan {
                                     .effects
                                     .get("minecraft:fire_resistance")
                                     .is_some_and(|id| e.mob.effects.iter().any(|x| x.id == *id));
-                            for (hit, amount) in [
-                                (pulse.drown && drowning_damage, 2.0),
-                                (dry_out, 2.0),
-                                (pulse.freeze && freeze_damage, 1.0),
-                                (pulse.lava && burns, 4.0),
-                                (pulse.burn && burns && !pulse.lava, 1.0),
-                                (pulse.cactus, 1.0),
-                                (pulse.berries && moving, 1.0),
-                                (pulse.magma && burns, 1.0),
-                                (pulse.campfire > 0.0 && burns, pulse.campfire),
+                            let in_wall = view.walls
+                                && !matches!(species, Species::Vex | Species::EnderDragon)
+                                && crate::environment::in_wall(
+                                    e.mob.pos,
+                                    width,
+                                    e.mob.eye_height(),
+                                    |c| self.suffocating(w.block(c), c),
+                                );
+                            for (hit, amount, kind) in [
+                                (in_wall, 1.0, "minecraft:in_wall"),
+                                (pulse.drown && drowning_damage, 2.0, "minecraft:drown"),
+                                (dry_out, 2.0, "minecraft:dry_out"),
+                                (pulse.freeze && freeze_damage, 1.0, "minecraft:freeze"),
+                                (pulse.lava && burns, 4.0, "minecraft:lava"),
+                                (pulse.burn && burns && !pulse.lava, 1.0, "minecraft:on_fire"),
+                                (pulse.cactus, 1.0, "minecraft:cactus"),
+                                (pulse.berries && moving, 1.0, "minecraft:sweet_berry_bush"),
+                                (pulse.magma && burns, 1.0, "minecraft:hot_floor"),
+                                (
+                                    pulse.campfire > 0.0 && burns,
+                                    pulse.campfire,
+                                    "minecraft:campfire",
+                                ),
                             ]
                             .into_iter()
                             .chain([
                                 // `PoisonMobEffect`: не добивает, пока здоровье > 1.
-                                (fx.poison && e.mob.health > 1.0, 1.0),
-                                (fx.wither, 1.0),
+                                (fx.poison && e.mob.health > 1.0, 1.0, "poison"),
+                                (fx.wither, 1.0, "minecraft:wither"),
                             ]) {
                                 if hit
                                     && let Some(died) =
-                                        mb::hurt(&mut e.mob, amount, mb::Source::default(), 0.0)
+                                        mb::hurt(&mut e.mob, amount, mb::Source::of(kind), 0.0)
                                 {
                                     packets.push((
                                         id,
@@ -5810,7 +5991,7 @@ impl PlayPlan {
                                         play::mob_data(
                                             self.ids.set_entity_data,
                                             id,
-                                            e.mob.health,
+                                            e.mob.synced_health(),
                                             None,
                                             None,
                                             None,
@@ -6124,6 +6305,7 @@ impl PlayPlan {
                             elder_curses,
                             exact_sounds,
                             sulfur_blasts,
+                            bee_works,
                         )
                     })
                 };
@@ -6163,6 +6345,7 @@ impl PlayPlan {
                     elder_curses.extend(part.16);
                     exact_sounds.extend(part.17);
                     sulfur_blasts.extend(part.18);
+                    bee_works.extend(part.19);
                 }
             });
             // `TransportItemsBetweenContainers`: отложенные операции големов
@@ -6181,6 +6364,10 @@ impl PlayPlan {
             }
             drop(mobs);
             self.apply_copper_transport_ops(transport_ops);
+        }
+        if let Some(watch) = watch {
+            resync = self.check_mobs(watch, &mut outs, &mut vex_summons, &mut enderman_blocks);
+            packets.retain(|(id, _)| !resync.contains(id));
         }
         // `Mob.aiStep` + `Fox.pickUpItem`: лиса подбирает предмет, с которым
         // пересекается её хитбокс (+1 по XZ), и меняет несъедобный предмет
@@ -6237,7 +6424,7 @@ impl PlayPlan {
                 }
                 let Some((item_id, stack)) = dropped
                     .iter()
-                    .filter(|(_, d)| d.pickup_delay == 0 && reach(&e.mob, d.pos))
+                    .filter(|(_, d)| d.free_for_mobs() && reach(&e.mob, d.pos))
                     .min_by(|a, b| {
                         mb::dist2(a.1.pos, e.mob.pos).total_cmp(&mb::dist2(b.1.pos, e.mob.pos))
                     })
@@ -6351,7 +6538,42 @@ impl PlayPlan {
         // Движения и повороты всех мобов тика — одной рассылкой: при стаде,
         // где сдвинулись все, это одна запись в канал вместо сотни.
         self.hub.send_many_about(packets);
-        for feet in trampling {
+        self.resync_mobs(&resync);
+        // Пчёлы правят блоки после снятия замка мобов: `set_block` будит соседей.
+        for work in bee_works {
+            match work {
+                BeeWork::Grow(at, next) => {
+                    self.hub.send(
+                        None,
+                        play::level_event(self.ids.level_event, 2011, at, 15, false),
+                    );
+                    self.set_block(at, next);
+                }
+                BeeWork::Hive(hive, data) => self.bee_enter_hive(hive, data),
+            }
+        }
+        for (id, species, feet) in trampling {
+            let cell = [
+                feet[0].floor() as i32,
+                (feet[1] - 0.2).floor() as i32,
+                feet[2].floor() as i32,
+            ];
+            if self.wants(crate::live::Event::EntityInteract)
+                && self
+                    .block(cell)
+                    .is_some_and(|s| self.state_name(s) == "minecraft:farmland")
+                && self.entity_cancelled(crate::live::Event::EntityInteract, || {
+                    format!(
+                        "{} {} {} {}",
+                        entity_events::mob_token(id, species),
+                        cell[0],
+                        cell[1],
+                        cell[2]
+                    )
+                })
+            {
+                continue;
+            }
             self.trample_farmland(feet);
         }
         for (name, pos, vol, baby, source) in sounds {
@@ -6369,6 +6591,9 @@ impl PlayPlan {
                 .copied()
         {
             for uuid in elder_curses {
+                if !self.elder_curse_allowed(uuid) {
+                    continue;
+                }
                 let _ = self.push_control(
                     uuid,
                     Control::Effect {
@@ -6432,7 +6657,7 @@ impl PlayPlan {
             }
         }
         // `SonicBoom.tick`: частицы по лучу, звук, 10 урона и отбрасывание.
-        for (target, source, eye, dir) in booms {
+        for (target, source, eye, dir, warden) in booms {
             self.play_sound(
                 None,
                 "minecraft:entity.warden.sonic_boom",
@@ -6488,6 +6713,7 @@ impl PlayPlan {
                     Some(source),
                     0.0,
                     0,
+                    survival::Blame::by(warden),
                 ),
             );
             if let Some(entity) = entity {
@@ -6570,8 +6796,40 @@ impl PlayPlan {
         for (species, attacker, target, from, damage) in strikes {
             self.mob_strike(species, Uuid::from_u128(attacker), target, from, damage);
         }
+        // `ExplosionPrimeEvent`: отменённый крипер остаётся и сдувается.
+        let blasts: Vec<_> = blasts
+            .into_iter()
+            .filter_map(|(id, uuid, powered, effects, pos, power, kind)| {
+                let species = Species::from_name(kind).unwrap_or(Species::Creeper);
+                let token = self.blast_token(|| entity_events::mob_token(id, species));
+                match self.prime_explosion(&token, power, false) {
+                    Some((power, fire)) => {
+                        Some((id, uuid, powered, effects, pos, power, kind, token, fire))
+                    }
+                    None => {
+                        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+                            e.mob.swell = 0;
+                            e.mob.swell_dir = -1;
+                            e.mob.ignited = false;
+                        }
+                        None
+                    }
+                }
+            })
+            .collect();
         if !blasts.is_empty() {
             let ids: Vec<i32> = blasts.iter().map(|b| b.0).collect();
+            // Сущность убираем после взрыва: `EntityExplodeEvent` её читает.
+            for (_, uuid, powered, effects, pos, power, kind, token, fire) in blasts {
+                entity_events::as_exploder(token, fire, || {
+                    if kind == "minecraft:creeper" {
+                        self.explode_creeper(pos, power, uuid, powered);
+                    } else {
+                        self.explode_mob(pos, power, kind);
+                    }
+                });
+                self.spawn_creeper_cloud(pos, effects);
+            }
             let released: Vec<Uuid> = {
                 let mut mobs = self.sim().mobs.lock().unwrap();
                 ids.iter()
@@ -6587,15 +6845,8 @@ impl PlayPlan {
             for uuid in released {
                 self.release_viewer(uuid);
             }
+            self.removal_cause(&ids, "EXPLODE");
             self.hub.remove_tracked(&ids);
-            for (_, uuid, powered, effects, pos, power, kind) in blasts {
-                if kind == "minecraft:creeper" {
-                    self.explode_creeper(pos, power, uuid, powered);
-                } else {
-                    self.explode_mob(pos, power, kind);
-                }
-                self.spawn_creeper_cloud(pos, effects);
-            }
         }
         for (pos, power, fire) in sulfur_blasts {
             if self.vars.flag("tnt_explodes") {
@@ -6684,7 +6935,9 @@ impl PlayPlan {
                 if e.mob.opened_chest_pos.is_some() {
                     self.release_viewer(Uuid::from_u128(e.mob.uuid));
                 }
-                self.mob_loot(id, &e);
+                if !e.looted {
+                    self.mob_loot(id, &e);
+                }
                 if e.mob.species == Species::EnderDragon
                     && self.active_dim() == crate::play::Dimension::End
                 {
@@ -7158,32 +7411,33 @@ impl PlayPlan {
         }
         let nausea = self.survival.effects.get("minecraft:nausea").copied();
         for (id, target, sound) in converted {
-            let Some(old) = self.sim().mobs.lock().unwrap().remove(&id) else {
+            let Some(entry) = self.sim().mobs.lock().unwrap().remove(&id) else {
                 continue;
             };
-            let old = old.mob;
-            self.hub.remove_tracked(&[id]);
-            self.play_sound(None, sound, crate::sounds::HOSTILE, old.pos, 1.0, 1.0);
+            let at = entry.mob.pos;
+            self.play_sound(None, sound, crate::sounds::HOSTILE, at, 1.0, 1.0);
             // `ConversionType.SINGLE`: имя, постоянство, `NoAI`, детёныш,
             // снаряжение с шансами выпадения; `addEffect(NAUSEA, 200)`.
-            self.spawn_mob_final(
-                target,
-                old.pos,
-                old.yaw,
-                old.age < 0,
-                Some("CONVERSION"),
-                false,
-                |m| {
-                    copy_conversion(&old, m);
-                    if target == Species::ZombifiedPiglin {
-                        m.equipment = old.equipment;
-                        m.drop_chances = old.drop_chances;
-                    }
-                    if let Some(nausea) = nausea {
-                        m.add_effect(crate::survival::Effect::plain(nausea, 0, 200));
-                    }
-                },
-            );
+            self.transform(id, entry, "PIGLIN_ZOMBIFIED", |old| {
+                self.spawn_mob_final(
+                    target,
+                    old.pos,
+                    old.yaw,
+                    old.age < 0,
+                    Some("CONVERSION"),
+                    false,
+                    |m| {
+                        copy_conversion(old, m);
+                        if target == Species::ZombifiedPiglin {
+                            m.equipment = old.equipment;
+                            m.drop_chances = old.drop_chances;
+                        }
+                        if let Some(nausea) = nausea {
+                            m.add_effect(crate::survival::Effect::plain(nausea, 0, 200));
+                        }
+                    },
+                )
+            });
         }
     }
 
@@ -7240,27 +7494,32 @@ impl PlayPlan {
             }
         }
         for (id, target, sound) in converts {
-            let Some(old) = self.sim().mobs.lock().unwrap().remove(&id) else {
+            let Some(entry) = self.sim().mobs.lock().unwrap().remove(&id) else {
                 continue;
             };
-            let old = old.mob;
-            self.hub.remove_tracked(&[id]);
-            self.spawn_mob_final(
-                target,
-                old.pos,
-                old.yaw,
-                old.age < 0,
-                Some("CONVERSION"),
-                false,
-                |m| {
-                    copy_conversion(&old, m);
-                    m.equipment = old.equipment;
-                    m.drop_chances = old.drop_chances;
-                },
-            );
+            let at = entry.mob.pos;
+            let reason = match target {
+                Species::Stray => "FROZEN",
+                _ => "DROWNED",
+            };
+            self.transform(id, entry, reason, |old| {
+                self.spawn_mob_final(
+                    target,
+                    old.pos,
+                    old.yaw,
+                    old.age < 0,
+                    Some("CONVERSION"),
+                    false,
+                    |m| {
+                        copy_conversion(old, m);
+                        m.equipment = old.equipment;
+                        m.drop_chances = old.drop_chances;
+                    },
+                )
+            });
             // `levelEvent` 1040/1041/1048: громкость 2, высота 1 ± 0.2.
             let pitch = 1.0 + (rand::random::<f32>() - rand::random::<f32>()) * 0.2;
-            self.play_sound(None, sound, crate::sounds::HOSTILE, old.pos, 2.0, pitch);
+            self.play_sound(None, sound, crate::sounds::HOSTILE, at, 2.0, pitch);
         }
     }
 
@@ -7513,6 +7772,7 @@ impl PlayPlan {
                             survival::Effect::plain(effect_id, 0, 1),
                             survival::instant_effect("minecraft:instant_health", 0),
                             strength,
+                            None,
                         );
                     }
                 } else if let Some(&effect_id) = self.survival.effects.get("minecraft:regeneration")
@@ -7523,6 +7783,7 @@ impl PlayPlan {
                         survival::Effect::plain(effect_id, 0, duration.max(1)),
                         survival::instant_effect("minecraft:regeneration", 0),
                         strength,
+                        None,
                     );
                 }
             }
@@ -7650,7 +7911,7 @@ impl PlayPlan {
 
     /// `BeehiveBlockEntity.addOccupant`: пчела входит в улей, её NBT остаётся
     /// в `bees`; мёд прибавляется на 1 (до 5).
-    fn bee_enter_hive(&self, hive: [i32; 3], m: &Mob) {
+    fn bee_enter_hive(&self, hive: [i32; 3], data: Compound) {
         let mut be = self
             .block_entity(hive)
             .unwrap_or(chunkwake_world::BlockEntity {
@@ -7661,7 +7922,6 @@ impl PlayPlan {
             Some(Tag::List(list)) => list.clone(),
             _ => Vec::new(),
         };
-        let data = mob_to_nbt(m, &self.survival.effects, &self.item_names);
         list.push(Tag::Compound(Compound::from([(
             "entity_data".into(),
             Tag::Compound(data),
@@ -7717,17 +7977,15 @@ impl PlayPlan {
 
     /// `BeeGrowCropGoal`: с шансом 0.3 раз в 20 тиков поднимает на 1 возраст
     /// культуры из `#minecraft:bee_growables`.
-    fn bee_grow_crop(&self, w: &WorldView<'_>, m: &Mob) -> bool {
+    fn bee_grow_crop(&self, w: &WorldView<'_>, m: &Mob) -> Option<([i32; 3], u32)> {
         if !m.has_nectar
             || m.crops_grown >= 10
             || !m.tick_count.is_multiple_of(20)
             || rand::random::<f32>() >= 0.3
         {
-            return false;
+            return None;
         }
-        let Some(growables) = self.survival.block_tags.get("minecraft:bee_growables") else {
-            return false;
-        };
+        let growables = self.survival.block_tags.get("minecraft:bee_growables")?;
         let b = [
             m.pos[0].floor() as i32,
             m.pos[1].floor() as i32,
@@ -7756,15 +8014,10 @@ impl PlayPlan {
                 .placement
                 .with_prop(s, "age", &next_age.to_string());
             if let Some(next) = next {
-                self.hub.send(
-                    None,
-                    play::level_event(self.ids.level_event, 2011, p, 15, false),
-                );
-                self.set_block(p, next);
-                return true;
+                return Some((p, next));
             }
         }
-        false
+        None
     }
 
     pub(super) fn water_at(&self, s: Option<u32>) -> bool {
@@ -7929,26 +8182,64 @@ impl PlayPlan {
         }
     }
 
-    fn mob_loot(&self, id: i32, e: &MobEntry) {
+    /// `LivingEntity.lastHurtByPlayer`: удар игрока (или его волка) засчитывается
+    /// ещё 100 тиков, даже если добили падение, огонь или другой моб.
+    pub(super) fn kill_credit(&self, e: &MobEntry) -> Option<(Uuid, i32)> {
+        e.killer.or_else(|| {
+            let (who, _) = e.mob.last_hurt_by?;
+            let is_player = |u: u128| {
+                self.hub
+                    .players
+                    .lock()
+                    .unwrap()
+                    .contains_key(&Uuid::from_u128(u))
+            };
+            if is_player(who) {
+                return Some((Uuid::from_u128(who), -1));
+            }
+            let owner = {
+                let mobs = self.sim().mobs.lock().unwrap();
+                mobs.values()
+                    .find(|o| o.mob.uuid == who)
+                    .filter(|o| o.mob.species == Species::Wolf && o.mob.tamed)
+                    .and_then(|o| o.mob.owner)?
+            };
+            is_player(owner).then(|| (Uuid::from_u128(owner), -1))
+        })
+    }
+
+    /// Добыча и опыт (`LivingEntity.dropAllDeathLoot`). `Some(здоровье)` —
+    /// плагин отменил смерть.
+    pub(super) fn mob_loot(&self, id: i32, e: &MobEntry) -> Option<f32> {
         // Моб умер в режиме размножения: его запись в `love_cause` больше
         // никому не нужна. ID не переиспользуются, без этого каждая смерть
         // оставляла в карте запись навсегда.
         self.love_cause.lock().unwrap().remove(&id);
         let m = &e.mob;
+        let killer = self.kill_credit(e);
+        let killer_damage = match e.killer {
+            Some(_) => e.killer_damage,
+            None => Some("minecraft:generic"),
+        };
         // `CopperGolem` antenna: `setGuaranteedDrop` — выпадает всегда.
         if let Some(antenna) = m.antenna {
             self.drop_item(m.pos, [0.0; 3], antenna, items::BLOCK_DELAY);
         }
         // `WitherBoss.die`: взрыв силой 7 (`ExplosionInteraction.MOB`).
         if m.species == Species::Wither {
-            self.explode_mob(
-                [m.pos[0], m.pos[1] + m.size().1 / 2.0, m.pos[2]],
-                7.0,
-                "minecraft:wither",
-            );
+            let token = self.blast_token(|| entity_events::mob_token(id, Species::Wither));
+            if let Some((power, fire)) = self.prime_explosion(&token, 7.0, false) {
+                entity_events::as_exploder(token, fire, || {
+                    self.explode_mob(
+                        [m.pos[0], m.pos[1] + m.size().1 / 2.0, m.pos[2]],
+                        power,
+                        "minecraft:wither",
+                    );
+                });
+            }
         }
         // Детёныши животных ничего не роняют; детёныш зомби — как взрослый.
-        if let Some((uuid, _)) = e.killer {
+        if let Some((uuid, _)) = killer {
             // Убийство капитана рейда (`Raider.isCaptain`): Bad Omen I на
             // 100 минут, затем у деревни он станет Raid Omen.
             if m.raid_leader
@@ -7973,14 +8264,14 @@ impl PlayPlan {
                 m.species.name(),
                 m.pos,
                 killer_pos,
-                e.killer_damage,
+                killer_damage,
             );
         }
-        if m.is_baby() && m.species.is_animal() {
-            return;
-        }
-        let weapon = e.killer.and_then(|(_, slot)| (slot >= 0).then_some(slot));
-        let held: Slot = e.killer.and_then(|(uuid, _)| {
+        // `shouldDropLoot`/`shouldDropExperience`: событие смерти приходит и
+        // для детёныша, но с пустым списком.
+        let barren = m.is_baby() && m.species.is_animal();
+        let weapon = killer.and_then(|(_, slot)| (slot >= 0).then_some(slot));
+        let held: Slot = killer.and_then(|(uuid, _)| {
             let live = self.live.lock().unwrap();
             let l = live.get(&uuid)?;
             weapon.and_then(|s| l.slots[s as usize])
@@ -8004,8 +8295,8 @@ impl PlayPlan {
         };
         let smelt = |name: &str| {
             let item = self.item_id(name)?;
-            let c = self.survival.recipes.cooking(0, item)?;
-            Some(self.item_name(c.result.0).to_owned())
+            let c = self.cook_recipe(0, &Stack::new(item, 1))?;
+            Some(self.item_name(c.result.item).to_owned())
         };
         let no_prop = |_: &str| None;
         let ctx = crate::loot::Ctx {
@@ -8015,35 +8306,36 @@ impl PlayPlan {
             tool,
             level: &level,
             entity: Some(&props),
-            killed_by_player: e.killer.is_some(),
+            killed_by_player: killer.is_some(),
             smelt: &smelt,
         };
         let center = [m.pos[0], m.pos[1] + m.size().1 / 2.0, m.pos[2]];
         let origin = m.pos.map(|v| v.floor() as i32);
-        let mut drops: Vec<Stack> =
-            crate::loot::roll(&self.survival.loot, &ctx, &mut rand::thread_rng())
-                .into_iter()
-                .filter_map(|drop| {
-                    let item = self.item_id(&drop.name)?;
-                    let extra = self.loot_extra(&drop, Some(origin))?;
-                    let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
-                    stack.extra = extra;
-                    Some(stack)
-                })
-                .collect();
-        let mut xp = if e.killer.is_some() {
+        let mut drops: Vec<Stack> = (!barren)
+            .then(|| crate::loot::roll(&self.survival.loot, &ctx, &mut rand::thread_rng()))
+            .into_iter()
+            .flatten()
+            .filter_map(|drop| {
+                let item = self.item_id(&drop.name)?;
+                let extra = self.loot_extra(&drop, Some(origin))?;
+                let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
+                stack.extra = extra;
+                Some(stack)
+            })
+            .collect();
+        let mut xp = if killer.is_some() && !barren {
             m.xp(rand::random())
         } else {
             0
         };
         // `Mob.dropCustomDeathLoot`: экипировка по `drop_chances` (с бонусом
         // Добычи 0.01 за уровень); без убийцы — только «сохраняемые» (> 1).
-        let killed_by_player = e.killer.is_some();
+        let killed_by_player = killer.is_some();
         let looting = level("minecraft:looting");
         for (slot, _) in mb::EQUIPMENT_SLOTS.iter().enumerate() {
             let Some(stack) = m.item(slot) else { continue };
             let mut chance = m.drop_chance(slot);
-            if chance == 0.0 {
+            if chance == 0.0 || self.vanishes(&stack) {
                 continue;
             }
             let preserve = chance > 1.0;
@@ -8106,11 +8398,12 @@ impl PlayPlan {
         // `EntityDeathEvent`: плагин меняет дроп и опыт.
         if let Some(reply) = self.sync_event(Event::MobDeath, || {
             let mut arg = format!(
-                "{id} {} {} {} {} {xp}",
-                m.species.short(),
+                "{} {} {} {} {xp} {}",
+                entity_events::mob_token(id, m.species),
                 m.pos[0],
                 m.pos[1],
-                m.pos[2]
+                m.pos[2],
+                killer.map_or_else(|| "-".to_owned(), |(u, _)| u.to_string()),
             );
             for s in &drops {
                 arg.push('\n');
@@ -8119,6 +8412,9 @@ impl PlayPlan {
             arg
         }) && !reply.trim().is_empty()
         {
+            if let Some(health) = reply.strip_prefix("c ") {
+                return Some(health.trim().parse().unwrap_or(1.0));
+            }
             let mut lines = reply.lines();
             xp = lines
                 .next()
@@ -8136,12 +8432,16 @@ impl PlayPlan {
                 xp,
                 crate::orbs::REASON_ENTITY_DEATH,
                 Some(Uuid::from_u128(m.uuid)),
-                e.killer.map(|(uuid, _)| uuid),
+                killer.map(|(uuid, _)| uuid),
             );
+        }
+        if barren {
+            return None;
         }
         // `SculkCatalystBlockEntity`: смерть моба рядом со скалк-катализатором.
         let charge = m.xp(rand::random()).max(1);
         self.sculk_catalyst_death(m.pos, charge);
+        None
     }
 
     /// `Creeper.readAdditionalSaveData`: только `powered`, `Fuse`,
@@ -8180,6 +8480,10 @@ impl PlayPlan {
             if let Some(Tag::Byte(on_ground)) = nbt.get("wasOnGround") {
                 m.was_on_ground = *on_ground != 0;
             }
+        }
+        // Атрибуты раньше здоровья: `Health` ограничен новым `max_health`.
+        if matches!(nbt.get("attributes"), Some(Tag::List(_))) {
+            load_mob_attributes(m, nbt);
         }
         if let Some(health) = nbt
             .get("Health")
@@ -8842,15 +9146,13 @@ impl PlayPlan {
     pub(super) fn melee_hit(
         &self,
         uuid: Uuid,
-        held: Slot,
+        inv: &Inventory,
         vitals: &Vitals,
         passenger: bool,
         gliding: bool,
     ) -> MeleeHit {
-        let speed = 4.0
-            + held
-                .and_then(|s| self.survival.items.get(s.item as usize))
-                .map_or(0.0, |i| i.attack_speed);
+        let value = |name: &str| self.session_attribute(uuid, name, inv, &vitals.effects);
+        let speed = value("minecraft:attack_speed") as f32;
         let scale = vitals.attack_scale(speed);
         let (pos, on_ground) = self
             .hub
@@ -8872,6 +9174,9 @@ impl PlayPlan {
             scale,
             crit,
             gliding,
+            base: value("minecraft:attack_damage") as f32,
+            push: value("minecraft:attack_knockback") / 2.0,
+            far: false,
         }
     }
 
@@ -9026,6 +9331,7 @@ impl PlayPlan {
         slot: usize,
         ids: &[i32],
         damage: f32,
+        weapon: Stack,
         deals_knockback: bool,
         knockback_level: i32,
     ) -> usize {
@@ -9040,10 +9346,11 @@ impl PlayPlan {
                     continue;
                 }
                 let mut died = false;
+                let bonus = self.weapon_bonus(Some(weapon), e.mob.species.name());
                 let mut hit = mb::hurt(
                     &mut e.mob,
-                    damage,
-                    mb::Source::at(eye, Some(uuid.as_u128())),
+                    damage + bonus,
+                    mb::Source::at(eye, Some(uuid.as_u128())).kind("minecraft:player_attack"),
                     mb::KNOCKBACK,
                 )
                 .is_some_and(|d| {
@@ -9135,12 +9442,6 @@ impl PlayPlan {
         }
         targets.sort_by(|a, b| a.0.total_cmp(&b.0));
         let level = |n: &str| chunkwake_protocol::components::stack_level(stack.extra, n);
-        let sharp = level("minecraft:sharpness");
-        let bonus = if sharp > 0 {
-            0.5 * sharp as f32 + 0.5
-        } else {
-            0.0
-        };
         let ids: Vec<i32> = targets.into_iter().map(|(_, id)| id).collect();
         let hit = self.stab_targets(
             uuid,
@@ -9148,7 +9449,8 @@ impl PlayPlan {
             yaw,
             slot,
             &ids,
-            1.0 + item.attack + bonus,
+            1.0 + item.attack,
+            stack,
             piercing.deals_knockback,
             level("minecraft:knockback"),
         );
@@ -9157,7 +9459,7 @@ impl PlayPlan {
             && let Some(mut worn) = inv.slots[slot]
         {
             for _ in 0..hit {
-                if self.wear_one(&mut worn) {
+                if self.wear_player(uuid, &mut worn, 1) {
                     inv.slots[slot] = None;
                     break;
                 }
@@ -9174,8 +9476,9 @@ impl PlayPlan {
         if let Some(s) = piercing.sound {
             self.play_sound(None, s, crate::sounds::PLAYERS, eye, 1.0, 1.0);
         }
+        let lunged = self.lunge(uuid, inv, vitals, creative, yaw);
         vitals.reset_attack();
-        hit > 0
+        hit > 0 || lunged
     }
 
     /// `KineticWeapon.damageEntities`: пока копьё удерживают, цели вдоль
@@ -9220,12 +9523,6 @@ impl PlayPlan {
         let cooldown = Duration::from_millis((kinetic.contact_cooldown_ticks.max(0) as u64) * 50);
         let base = 1.0 + item.attack;
         let level = |n: &str| chunkwake_protocol::components::stack_level(stack.extra, n);
-        let sharp = level("minecraft:sharpness");
-        let bonus = if sharp > 0 {
-            0.5 * sharp as f32 + 0.5
-        } else {
-            0.0
-        };
         let mut chosen: Vec<(i32, f32, bool, bool)> = Vec::new();
         {
             let mobs = self.sim().mobs.lock().unwrap();
@@ -9258,6 +9555,7 @@ impl PlayPlan {
                 }
                 let amount =
                     f64::from(base) + (relative * f64::from(kinetic.damage_multiplier)).floor();
+                let bonus = self.weapon_bonus(Some(stack), e.mob.species.name());
                 chosen.push((id, (amount as f32) + bonus, damage, knockback));
             }
         }
@@ -9280,7 +9578,7 @@ impl PlayPlan {
                     && let Some(d) = mb::hurt(
                         &mut e.mob,
                         damage,
-                        mb::Source::at(eye, Some(uuid.as_u128())),
+                        mb::Source::at(eye, Some(uuid.as_u128())).kind("minecraft:player_attack"),
                         mb::KNOCKBACK,
                     )
                 {
@@ -9323,7 +9621,7 @@ impl PlayPlan {
         if !hits.is_empty() {
             if !creative && let Some(mut worn) = inv.slots[slot] {
                 for _ in 0..hits.len() {
-                    if self.wear_one(&mut worn) {
+                    if self.wear_player(uuid, &mut worn, 1) {
                         inv.slots[slot] = None;
                         break;
                     }
@@ -9391,14 +9689,16 @@ impl PlayPlan {
         let slot = inv.held_slot();
         let held = inv.slots[slot];
         let item = held.and_then(|s| self.survival.items.get(s.item as usize));
-        if !self.in_attack_range(
-            super::eye_of(pos),
-            target_pos,
-            (0.6, 1.8),
-            self.attack_range_for(held),
-            creative,
-            false,
-        ) {
+        if !hit.far
+            && !self.in_attack_range(
+                super::eye_of(pos),
+                target_pos,
+                (0.6, 1.8),
+                self.attack_range_for(held),
+                creative,
+                false,
+            )
+        {
             return None;
         }
         let level = |n: &str| {
@@ -9406,13 +9706,8 @@ impl PlayPlan {
                 chunkwake_protocol::components::stack_level(s.extra, n)
             })
         };
-        let base = 1.0 + item.map_or(0.0, |i| i.attack);
-        let sharp = level("minecraft:sharpness");
-        let bonus = if sharp > 0 {
-            0.5 * sharp as f32 + 0.5
-        } else {
-            0.0
-        };
+        let base = hit.base;
+        let bonus = self.weapon_bonus(held, "minecraft:player");
         let full = hit.scale > 0.9;
         let sprint_knock = vitals.sprinting && full;
         let sword = held.is_some_and(|s| {
@@ -9434,8 +9729,8 @@ impl PlayPlan {
         }
         let full = hit.scale > 0.9;
         let sprint_knock = vitals.sprinting && full;
-        let power = 0.4
-            + 0.5 * f64::from(level("minecraft:knockback"))
+        let extra = 0.5 * f64::from(level("minecraft:knockback"))
+            + hit.push
             + if sprint_knock { 0.5 } else { 0.0 };
         let name = self
             .hub
@@ -9455,6 +9750,10 @@ impl PlayPlan {
                 Some(pos),
                 disable,
                 level("minecraft:breach"),
+                survival::Blame {
+                    crit: hit.crit,
+                    ..survival::Blame::by(uuid.as_u128())
+                },
             ),
         ) {
             return None;
@@ -9463,15 +9762,11 @@ impl PlayPlan {
             l.last_hurt_by = Some(uuid.as_u128());
             l.last_hurt_by_at = self.game_time.load(Ordering::Relaxed);
         }
-        // `causeExtraKnockback`: толчок от атакующего (20 тиков/с клиент).
-        let (dx, dz) = (target_pos[0] - pos[0], target_pos[2] - pos[2]);
-        let len = (dx * dx + dz * dz).sqrt();
-        if len > 1e-6 {
-            let vel = [
-                -dx / len * power,
-                if target_ground { 0.4 } else { 0.0 },
-                -dz / len * power,
-            ];
+        let away = [target_pos[0] - pos[0], target_pos[2] - pos[2]];
+        let yields = 1.0 - self.player_attribute(target_uuid, "minecraft:knockback_resistance");
+        if let Some(vel) = melee_push(away, yaw, extra, yields, target_ground)
+            && let Some(vel) = self.pushed(target, "ENTITY_ATTACK", uuid, vel)
+        {
             self.hub.send(
                 None,
                 play::set_entity_motion(self.ids.set_entity_motion, target, vel),
@@ -9496,7 +9791,7 @@ impl PlayPlan {
                     scale: hit.scale,
                     slot,
                     item_damage: base,
-                    sharpness: bonus,
+                    weapon: held,
                     sweeping,
                     breach: level("minecraft:breach"),
                 },
@@ -9506,6 +9801,7 @@ impl PlayPlan {
         }
         if smash {
             vitals.reset_fall(pos);
+            self.mace_wind(pos, level("minecraft:wind_burst"));
         }
         if creative {
             return None;
@@ -9515,7 +9811,7 @@ impl PlayPlan {
             .and_then(|i| i.weapon)
             .map_or(1, |w| w.item_damage_per_attack.max(1));
         for _ in 0..wear {
-            if self.wear_one(&mut worn) {
+            if self.wear_player(uuid, &mut worn, 1) {
                 inv.slots[slot] = None;
                 return Some(slot);
             }
@@ -9548,13 +9844,13 @@ impl PlayPlan {
                 chunkwake_protocol::components::stack_level(s.extra, n)
             })
         };
-        let base = 1.0 + item.map_or(0.0, |i| i.attack);
-        let sharp = level("minecraft:sharpness");
-        let bonus = if sharp > 0 {
-            0.5 * sharp as f32 + 0.5
-        } else {
-            0.0
+        let base = hit.base;
+        let kind = {
+            let sim = self.sim();
+            let mobs = sim.mobs.lock().unwrap();
+            mobs.get(&target).map(|e| e.mob.species.name())
         };
+        let bonus = self.weapon_bonus(held, kind.unwrap_or("minecraft:villager"));
         let mut damage = Self::melee_damage(base, bonus, scale, crit);
         // `MaceItem`: бонус за падение не масштабируется зарядом, но крит
         // умножает его вместе с базовым уроном.
@@ -9588,14 +9884,15 @@ impl PlayPlan {
             .map(|v| v.pos);
         if let Some(vpos) = villager_pos {
             if damage <= 0.0
-                || !self.in_attack_range(
-                    super::eye_of(pos),
-                    vpos,
-                    (0.6, 1.95),
-                    self.attack_range_for(held),
-                    creative,
-                    false,
-                )
+                || !hit.far
+                    && !self.in_attack_range(
+                        super::eye_of(pos),
+                        vpos,
+                        (0.6, 1.95),
+                        self.attack_range_for(held),
+                        creative,
+                        false,
+                    )
             {
                 return None;
             }
@@ -9612,7 +9909,7 @@ impl PlayPlan {
                     .and_then(|i| i.weapon)
                     .map_or(1, |w| w.item_damage_per_attack.max(1));
                 for _ in 0..wear {
-                    if self.wear_one(&mut worn) {
+                    if self.wear_player(uuid, &mut worn, 1) {
                         inv.slots[slot] = None;
                         return Some(slot);
                     }
@@ -9627,14 +9924,16 @@ impl PlayPlan {
             let e = mobs.get(&target)?;
             // `AttackRange.isInRange`: дальность предмета в руке (у копья —
             // 4.5, у обычного удара — 3.0), а не прежние 6 блоков.
-            if !self.in_attack_range(
-                super::eye_of(pos),
-                e.mob.pos,
-                e.mob.size(),
-                self.attack_range_for(held),
-                creative,
-                false,
-            ) {
+            if !hit.far
+                && !self.in_attack_range(
+                    super::eye_of(pos),
+                    e.mob.pos,
+                    e.mob.size(),
+                    self.attack_range_for(held),
+                    creative,
+                    false,
+                )
+            {
                 return None;
             }
             (e.mob.pos, e.mob.size())
@@ -9643,7 +9942,12 @@ impl PlayPlan {
         vitals.reset_attack();
         match self
             .plugin_event(Event::MobDamage, uuid, || {
-                format!("{target} {} {damage} {}", species.short(), u8::from(crit))
+                entity_events::damage_arg(
+                    &entity_events::mob_token(target, species),
+                    "ENTITY_ATTACK minecraft:player_attack",
+                    damage,
+                    &format!("{}\nP:{uuid}\nP:{uuid}", u8::from(crit)),
+                )
             })
             .await
             .as_deref()
@@ -9658,8 +9962,9 @@ impl PlayPlan {
         }
         // `LivingEntity.getKnockback` = (атрибут + чары) / 2; база 0.4 уже
         // применяется в `hurt`, это — добавка `causeExtraKnockback`.
-        let extra =
-            0.25 * level("minecraft:knockback") as f64 + if sprint_knock { 0.5 } else { 0.0 };
+        let extra = 0.5 * f64::from(level("minecraft:knockback"))
+            + hit.push
+            + if sprint_knock { 0.5 } else { 0.0 };
         let (result, mpos, species, baby, sound, target_ground, dealt) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let e = mobs.get_mut(&target)?;
@@ -9668,13 +9973,16 @@ impl PlayPlan {
             let r = mb::hurt(
                 &mut e.mob,
                 damage,
-                mb::Source::at(pos, Some(uuid.as_u128())),
+                mb::Source::at(pos, Some(uuid.as_u128()))
+                    .kind("minecraft:player_attack")
+                    .breach(level("minecraft:breach"))
+                    .asked(),
                 mb::KNOCKBACK,
             );
             if r.is_some() && extra > 0.0 {
-                let dx = pos[0] - e.mob.pos[0];
-                let dz = pos[2] - e.mob.pos[2];
-                mb::knockback(&mut e.mob, extra, dx, dz);
+                // `causeExtraKnockback` толкает по взгляду, а не от игрока.
+                let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
+                mb::knockback(&mut e.mob, extra, sin, -cos);
             }
             if r == Some(true) {
                 e.killer = Some((uuid, slot as i32));
@@ -9713,6 +10021,7 @@ impl PlayPlan {
         if smash {
             self.mace_smash(target, pos, fall, target_ground);
             vitals.reset_fall(pos);
+            self.mace_wind(pos, level("minecraft:wind_burst"));
         }
         self.emit_vibration_from(mpos, "minecraft:entity_damage", uuid);
         if died {
@@ -9790,7 +10099,7 @@ impl PlayPlan {
                     scale,
                     slot,
                     item_damage: base,
-                    sharpness: bonus,
+                    weapon: held,
                     sweeping,
                     breach: level("minecraft:breach"),
                 },
@@ -9816,7 +10125,7 @@ impl PlayPlan {
             .and_then(|i| i.weapon)
             .map_or(1, |w| w.item_damage_per_attack.max(1));
         for _ in 0..wear {
-            if self.wear_one(&mut s) {
+            if self.wear_player(uuid, &mut s, 1) {
                 inv.slots[slot] = None;
                 break;
             }
@@ -9835,9 +10144,12 @@ impl PlayPlan {
         effect: survival::Effect,
         instant: survival::Instant,
         strength: f64,
+        owner: Option<u128>,
     ) -> bool {
         let mut hit = None;
         let mut healed = false;
+        // Здоровье до лечения: прибавку подтверждает `EntityRegainHealthEvent`.
+        let before;
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let Some(entry) = mobs.get_mut(&id) else {
@@ -9847,9 +10159,18 @@ impl PlayPlan {
                 return false;
             }
             let undead = entry.mob.species.is_undead();
+            before = entry.mob.health;
             let amount = |base: f32| crate::potions::splash_instant_amount(base, strength);
             let hurt = |entry: &mut MobEntry, amount: f32| {
-                mb::hurt(&mut entry.mob, amount, mb::Source::default(), 0.0)
+                mb::hurt(
+                    &mut entry.mob,
+                    amount,
+                    mb::Source {
+                        attacker: owner,
+                        ..mb::Source::of("minecraft:indirect_magic")
+                    },
+                    0.0,
+                )
             };
             let mut died_now = None;
             match instant {
@@ -9882,6 +10203,7 @@ impl PlayPlan {
             }
         }
         if healed {
+            self.confirm_regain(id, before, "MAGIC");
             // `LivingEntity.setHealth` синхронизирует `DATA_HEALTH_ID`.
             self.refresh_mob(id);
         }
@@ -9917,7 +10239,13 @@ impl PlayPlan {
 
     /// `ThrownSplashPotion.onHitAsPotion` для мобов: те же эффекты и
     /// масштаб по расстоянию, но в `Mob.effects`.
-    pub(super) fn splash_mobs(&self, effects: &[survival::Effect], pos: [f64; 3]) {
+    pub(super) fn splash_mobs(
+        &self,
+        effects: &[survival::Effect],
+        pos: [f64; 3],
+        picked: Option<&entity_events::Splash>,
+        owner: Option<u128>,
+    ) {
         let instant: Vec<(survival::Effect, survival::Instant)> = effects
             .iter()
             .map(|e| {
@@ -9946,11 +10274,22 @@ impl PlayPlan {
                 if distance > 4.0 {
                     continue;
                 }
-                let strength = crate::potions::splash_strength(distance, false);
+                let mut strength = crate::potions::splash_strength(distance, false);
+                if let Some(picked) = picked {
+                    match picked.get(&entity_events::mob_token(id, entry.mob.species)) {
+                        Some(&s) => strength = s,
+                        None => continue,
+                    }
+                }
                 let undead = entry.mob.species.is_undead();
                 for (effect, instant) in &instant {
                     let hurt = |entry: &mut MobEntry, amount: f32| {
-                        mb::hurt(&mut entry.mob, amount, mb::Source::default(), 0.0)
+                        mb::hurt(
+                            &mut entry.mob,
+                            amount,
+                            mb::Source::at(pos, owner).kind("minecraft:indirect_magic"),
+                            0.0,
+                        )
                     };
                     match *instant {
                         survival::Instant::Heal(amount) => {
@@ -10037,12 +10376,15 @@ impl PlayPlan {
         exclude_mob: Option<i32>,
         exclude_player: Option<Uuid>,
     ) {
-        let amount = Self::sweep_damage(
-            sweep.item_damage,
-            sweep.sharpness,
-            sweep.sweeping,
-            sweep.scale,
-        );
+        // Бонус чар у каждой задетой цели свой (`getEnchantedDamage`).
+        let amount_for = |kind: &str| {
+            Self::sweep_damage(
+                sweep.item_damage,
+                self.weapon_bonus(sweep.weapon, kind),
+                sweep.sweeping,
+                sweep.scale,
+            )
+        };
         let slot = sweep.slot;
         let Some(name) = self
             .hub
@@ -10077,10 +10419,11 @@ impl PlayPlan {
                     continue;
                 }
                 // `LivingEntity.hurtServer` вместе с `knockback(0.4)`.
+                let amount = amount_for(e.mob.species.name());
                 let r = mb::hurt(
                     &mut e.mob,
                     amount,
-                    mb::Source::at(pos, Some(uuid.as_u128())),
+                    mb::Source::at(pos, Some(uuid.as_u128())).kind("sweep"),
                     mb::KNOCKBACK,
                 );
                 if let Some(died) = r {
@@ -10143,10 +10486,21 @@ impl PlayPlan {
                 hits.push((p.entity_id, other, at, p.on_ground));
             }
         }
+        let amount = amount_for("minecraft:player");
         for (id, other, at, on_ground) in hits {
             if !self.push_control(
                 other,
-                Control::Hurt(amount, cause, Some(pos), 0.0, sweep.breach),
+                Control::Hurt(
+                    amount,
+                    cause,
+                    Some(pos),
+                    0.0,
+                    sweep.breach,
+                    survival::Blame {
+                        sweep: true,
+                        ..survival::Blame::by(uuid.as_u128())
+                    },
+                ),
             ) {
                 continue;
             }
@@ -10392,6 +10746,9 @@ impl PlayPlan {
         let slot = Self::hand_index(inv, hand)?;
         let species = self.sim().mobs.lock().unwrap().get(&target)?.mob.species;
         let hand_name = if hand == 1 { "OFF_HAND" } else { "HAND" };
+        let Some(named) = self.name_event(uuid, target, inv.slots[slot]) else {
+            return Some(MobUse::Slots(vec![slot]));
+        };
         if self
             .cancelled(Event::InteractEntity, uuid, || {
                 format!("{target} {} {hand_name}", species.short())
@@ -10613,7 +10970,9 @@ impl PlayPlan {
             /// `IronGolem.mobInteract`: железный слиток лечит на 25 HP.
             RepairIronGolem([f64; 3]),
         }
-        let act = {
+        // Что было до действия: по разнице видно, о чём спросить плагины.
+        let before;
+        let mut act = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let camel_free = species == Species::CamelHusk
                 && mobs.get(&target)?.player_seat(&mobs, target).is_some();
@@ -10621,6 +10980,7 @@ impl PlayPlan {
             if !m.alive() {
                 return None;
             }
+            before = Some(entity_events::Before::of(m));
             // `SkeletonHorse.mobInteract`: неприрученная лошадь-ловушка не
             // реагирует на предметы (`InteractionResult.PASS`).
             if m.species == Species::SkeletonHorse && !m.tamed {
@@ -10775,11 +11135,7 @@ impl PlayPlan {
                     let _ = mb::hurt(
                         m,
                         f32::MAX,
-                        mb::Source {
-                            from: Some(m.pos),
-                            attacker: Some(uuid.as_u128()),
-                            projectile: false,
-                        },
+                        mb::Source::at(m.pos, Some(uuid.as_u128())).kind("minecraft:player_attack"),
                         0.0,
                     );
                 }
@@ -10888,13 +11244,19 @@ impl PlayPlan {
                 Act::Dye(m.pos)
             } else if name == "minecraft:name_tag" {
                 let extra = chunkwake_protocol::components::get(stack.extra);
-                let json = extra.custom_name.as_deref()?;
-                let text = tag_name(json)?;
-                m.custom_name = Some(text);
+                let json = named
+                    .as_ref()
+                    .map(|n| n.1.as_str())
+                    .or(extra.custom_name.as_deref())?;
+                let text = tag_name(json);
+                if text.is_none() && named.is_none() {
+                    return None;
+                }
+                m.custom_name = text;
                 if m.species == Species::Vindicator && m.custom_name.as_deref() == Some("Johnny") {
                     m.vindicator_johnny = true;
                 }
-                m.persistent = true;
+                m.persistent = named.as_ref().is_none_or(|n| n.0);
                 Act::Name(m.pos)
             } else if m.species == Species::SulfurCube && m.sulfur.primed() {
                 // `mobInteract`: взведённый куб не берёт предметы и не стрижётся.
@@ -10963,7 +11325,7 @@ impl PlayPlan {
                 && armor.damage > 0
             {
                 // `Wolf.mobInteract`: починка на `maxDamage * 0.125` за щиток.
-                let max = self.item_max_damage(armor.item);
+                let max = self.stack_max_damage(armor);
                 let unit = (max as f32 * 0.125) as i32;
                 armor.damage = (armor.damage - unit).max(0);
                 Act::RepairBody(m.pos)
@@ -11149,6 +11511,24 @@ impl PlayPlan {
                 return None;
             }
         };
+        if let Some(before) = before {
+            match &mut act {
+                Act::FishBucket(bucket, ..) => {
+                    if !self.bucket_entity_allowed(uuid, target, hand_name, stack, bucket) {
+                        return None;
+                    }
+                }
+                _ => match self.check_interaction(uuid, target, before) {
+                    entity_events::Interaction::Cancel => return None,
+                    entity_events::Interaction::TameFailed => {
+                        if let Act::Tame(tamed, _) | Act::OcelotTame(tamed, _) = &mut act {
+                            *tamed = false;
+                        }
+                    }
+                    entity_events::Interaction::Keep => {}
+                },
+            }
+        }
         let mut slots = vec![slot];
         let mut remove = None;
         match act {
@@ -11223,14 +11603,14 @@ impl PlayPlan {
                 self.shear_drops(target, pos, color, crate::sounds::PLAYERS);
                 if !creative {
                     let mut s = stack;
-                    inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
+                    inv.slots[slot] = (!self.wear_player(uuid, &mut s, 1)).then_some(s);
                 }
             }
             Act::ShearBogged(pos) => {
                 self.shear_bogged(target, pos, crate::sounds::PLAYERS);
                 if !creative {
                     let mut s = stack;
-                    inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
+                    inv.slots[slot] = (!self.wear_player(uuid, &mut s, 1)).then_some(s);
                 }
             }
             Act::SulfurPrime(pos, charge) => {
@@ -11264,7 +11644,7 @@ impl PlayPlan {
                             ..s
                         })
                     } else {
-                        (!self.wear_one(&mut s)).then_some(s)
+                        (!self.wear_player(uuid, &mut s, 1)).then_some(s)
                     };
                 }
                 self.refresh_mob_meta(target);
@@ -11283,7 +11663,7 @@ impl PlayPlan {
                 self.sulfur_sync_body(target);
                 if !creative {
                     let mut s = stack;
-                    inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
+                    inv.slots[slot] = (!self.wear_player(uuid, &mut s, 1)).then_some(s);
                 }
             }
             Act::SulfurSwallow(pos, old) => {
@@ -11306,9 +11686,7 @@ impl PlayPlan {
             }
             Act::SulfurBucket(pos, age, locked, body) => {
                 let bucket = "minecraft:sulfur_cube_bucket";
-                let Some(fish_stack) = self.sulfur_bucket_stack(age, locked, body) else {
-                    return None;
-                };
+                let fish_stack = self.sulfur_bucket_stack(age, locked, body)?;
                 self.play_sound(
                     None,
                     "minecraft:item.bucket.fill_sulfur_cube",
@@ -11348,7 +11726,7 @@ impl PlayPlan {
                 }
                 if !creative {
                     let mut s = stack;
-                    inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
+                    inv.slots[slot] = (!self.wear_player(uuid, &mut s, 1)).then_some(s);
                 }
                 self.emit_vibration_from(pos, "minecraft:shear", uuid);
                 self.refresh_mob_meta(target);
@@ -11383,7 +11761,7 @@ impl PlayPlan {
                             ..s
                         })
                     } else {
-                        (!self.wear_one(&mut s)).then_some(s)
+                        (!self.wear_player(uuid, &mut s, 1)).then_some(s)
                     };
                 }
             }
@@ -11569,7 +11947,7 @@ impl PlayPlan {
                 );
                 if !creative {
                     let mut s = stack;
-                    inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
+                    inv.slots[slot] = (!self.wear_player(uuid, &mut s, 1)).then_some(s);
                 }
             }
             Act::RepairBody(pos) => {
@@ -11846,7 +12224,7 @@ impl PlayPlan {
                 self.mooshroom_to_cow(target);
                 if !creative {
                     let mut s = stack;
-                    inv.slots[slot] = (!self.wear_one(&mut s)).then_some(s);
+                    inv.slots[slot] = (!self.wear_player(uuid, &mut s, 1)).then_some(s);
                 }
             }
             Act::Brush(pos) => {
@@ -11872,7 +12250,7 @@ impl PlayPlan {
                     );
                 }
                 if !creative {
-                    let max = self.item_max_damage(stack.item);
+                    let max = self.stack_max_damage(&stack);
                     let unbreaking = chunkwake_protocol::components::stack_level(
                         stack.extra,
                         "minecraft:unbreaking",
@@ -12137,12 +12515,20 @@ impl PlayPlan {
 
     /// Разослать метаданные моба заново (стрижка, рост).
     pub(super) fn refresh_mob(&self, id: i32) {
-        let data = {
+        let (data, rich) = {
             let mobs = self.sim().mobs.lock().unwrap();
-            mobs.get(&id).map(|e| self.mob_packets(id, &e.mob))
+            let e = mobs.get(&id);
+            (
+                e.map(|e| self.mob_packets(id, &e.mob)),
+                e.is_some_and(|e| e.shared.is_some()),
+            )
         };
         if let Some(d) = data.and_then(|p| p.into_iter().nth(2)) {
             self.hub.send_about(id, d);
+        }
+        // В `mob_data` имя простым текстом: оформление — следом.
+        if rich {
+            self.send_shared(id);
         }
     }
 
@@ -12202,18 +12588,38 @@ impl PlayPlan {
         pos: [f64; 3],
         owner: Option<Uuid>,
     ) {
-        let (sound, volume, baby, source, died) = {
+        let src =
+            crate::mobs::Source::at(pos, owner.map(|u| u.as_u128())).kind("minecraft:fireworks");
+        self.hurt_mob_by(id, damage, src);
+    }
+
+    /// `hurtServer` вне ИИ (команда, плагин, фейерверк): урон, звук и вибрация.
+    /// `false` — моба нет или урон не прошёл.
+    pub(super) fn hurt_mob_by(&self, id: i32, damage: f32, src: crate::mobs::Source) -> bool {
+        // Слушателя могли добавить в этом же тике: раны нужны ему уже сейчас.
+        crate::mobs::LOG_WOUNDS.store(self.wants(Event::MobDamage), Ordering::Relaxed);
+        let by_player = src
+            .attacker
+            .map(Uuid::from_u128)
+            .filter(|u| self.hub.players.lock().unwrap().contains_key(u));
+        let (pos, sound, volume, baby, source, died) = {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let Some(e) = mobs.get_mut(&id) else {
-                return;
+                return false;
             };
-            let died = crate::mobs::hurt(
-                &mut e.mob,
-                damage,
-                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128())),
-                0.0,
-            ) == Some(true);
+            // Это не удар рукой: чары после удара (`post_attack`) молчат.
+            let strikes = e.mob.strikes.len();
+            let hurt = crate::mobs::hurt(&mut e.mob, damage, src, 0.0);
+            e.mob.strikes.truncate(strikes);
+            let Some(died) = hurt else {
+                return false;
+            };
+            if died && let Some(uuid) = by_player {
+                e.killer = Some((uuid, -1));
+                e.killer_damage = (!src.kind.is_empty()).then_some(src.kind);
+            }
             (
+                e.mob.pos,
                 e.mob.sound(if died { "death" } else { "hurt" }),
                 e.mob.volume(),
                 e.mob.is_baby(),
@@ -12229,6 +12635,7 @@ impl PlayPlan {
         if died {
             self.emit_vibration(pos, "minecraft:entity_die");
         }
+        true
     }
 
     /// Поведение животных поверх ИИ: яйца куриц и взросление детёнышей.
@@ -12335,6 +12742,10 @@ impl PlayPlan {
         use mb::goals::Out;
         let mut births = Vec::new();
         for (id, out) in outs {
+            if !self.mob_out_allowed(id, &out) {
+                continue;
+            }
+            let _dropper = entity_events::Dropper::of(id, &out);
             match out {
                 // `Animal.spawnChildFromBreeding`: оба на 5 минут без любви,
                 // детёныш на месте того, у кого сработала цель.
@@ -13773,7 +14184,7 @@ const PLAINS_CREATURES: [(Species, u32, u32); 4] = [
 /// `creature_world_gen_spawn_probability` по умолчанию.
 const CREATURE_GEN_CHANCE: f32 = 0.1;
 
-fn list_f64(t: Option<&Tag>) -> Vec<f64> {
+pub(super) fn list_f64(t: Option<&Tag>) -> Vec<f64> {
     match t {
         Some(Tag::List(l)) => l
             .iter()
@@ -13906,11 +14317,7 @@ pub(super) fn equipment_from_nbt(
 fn custom_name_text(tag: &Tag) -> String {
     match tag {
         Tag::String(s) => s.clone(),
-        Tag::Compound(c) => match c.get("text") {
-            Some(Tag::String(s)) => s.clone(),
-            _ => crate::stack_nbt::tag_to_json(tag).to_string(),
-        },
-        _ => crate::stack_nbt::tag_to_json(tag).to_string(),
+        tag => signs::plain(tag),
     }
 }
 
@@ -14588,6 +14995,7 @@ pub(super) fn mob_to_nbt_with_blocks(
     if let Some(tag) = equipment_to_nbt(m, item_names) {
         c.insert("equipment".into(), tag);
     }
+    save_mob_attributes(m, &mut c);
     if let Some(tag) = drop_chances_to_nbt(m) {
         c.insert("drop_chances".into(), tag);
     }
@@ -14608,6 +15016,45 @@ pub(super) fn mob_to_nbt_with_blocks(
 }
 
 /// Обратно из NBT; чужие виды — `None`.
+/// `attributes` моба: правки поверх того, что уже записал вид (лошадь).
+fn save_mob_attributes(m: &Mob, c: &mut Compound) {
+    let Some(attrs) = m.attrs.as_ref().filter(|a| !a.states.is_empty()) else {
+        return;
+    };
+    let mut list = match c.remove("attributes") {
+        Some(Tag::List(list)) => list,
+        _ => Vec::new(),
+    };
+    list.retain(|tag| {
+        let Tag::Compound(a) = tag else { return false };
+        !matches!(a.get("id"), Some(Tag::String(id)) if attrs.state(id).is_some())
+    });
+    list.extend(crate::attributes::to_nbt(attrs.states.iter().map(
+        |(name, state)| {
+            let base = m
+                .attr_base(name)
+                .or_else(|| crate::attributes::bounds(name).map(|b| b.base));
+            (name.as_str(), base.unwrap_or(0.0), state)
+        },
+    )));
+    c.insert("attributes".into(), Tag::List(list));
+}
+
+fn load_mob_attributes(m: &mut Mob, c: &Compound) {
+    let mut states = crate::attributes::from_nbt(c, |name| {
+        m.attr_base(name)
+            .or_else(|| crate::attributes::bounds(name).map(|b| b.base))
+    });
+    for (_, state) in &mut states {
+        // Ускорение детёныша уже в базе `Mob::speed`.
+        state.modifiers.retain(|a| a.id != "minecraft:baby");
+    }
+    states.retain(|(_, s)| !s.is_empty());
+    if !states.is_empty() {
+        m.attrs.get_or_insert_default().states = states;
+    }
+}
+
 #[cfg(test)]
 pub(super) fn mob_from_nbt(
     c: &Compound,
@@ -14705,6 +15152,7 @@ pub(super) fn mob_from_nbt_with_blocks(
             m.trader_despawn_delay = int("DespawnDelay").unwrap_or(47_999);
         }
     }
+    load_mob_attributes(&mut m, c);
     if let Some(Tag::Float(h)) = c.get("Health") {
         m.health = h.clamp(0.0, m.max_health());
     } else if matches!(
@@ -14740,10 +15188,9 @@ pub(super) fn mob_from_nbt_with_blocks(
         m.phantom_anchor = anchor;
         m.set_phantom_size(int("size").unwrap_or(0));
         m.phantom_spawning_entity = match c.get("Paper.SpawningEntity") {
-            Some(Tag::IntArray(a)) if a.len() == 4 => Some(
-                a.iter()
-                    .fold(0u128, |acc, &v| acc << 32 | v as u32 as u128),
-            ),
+            Some(Tag::IntArray(a)) if a.len() == 4 => {
+                Some(a.iter().fold(0u128, |acc, &v| acc << 32 | v as u32 as u128))
+            }
             _ => None,
         };
         m.should_burn_in_day = byte("Paper.ShouldBurnInDay").unwrap_or(1) != 0;
@@ -15120,7 +15567,8 @@ pub(super) fn mob_from_nbt_with_blocks(
             }
         }
     }
-    if let Some(Tag::String(n)) = c.get("CustomName") {
+    if let Some(name) = c.get("CustomName") {
+        let n = custom_name_text(name);
         m.custom_name = Some(n.clone());
         if m.species == Species::Vindicator && n == "Johnny" {
             m.vindicator_johnny = true;
@@ -15188,10 +15636,9 @@ fn phantom_merge_nbt(m: &mut Mob, nbt: &Compound) {
     }
     if let Some(tag) = nbt.get("Paper.SpawningEntity") {
         m.phantom_spawning_entity = match tag {
-            Tag::IntArray(a) if a.len() == 4 => Some(
-                a.iter()
-                    .fold(0u128, |acc, &v| acc << 32 | v as u32 as u128),
-            ),
+            Tag::IntArray(a) if a.len() == 4 => {
+                Some(a.iter().fold(0u128, |acc, &v| acc << 32 | v as u32 as u128))
+            }
             _ => None,
         };
     }
@@ -15213,7 +15660,7 @@ fn mob_chunk(pos: [f64; 3]) -> (i32, i32) {
     ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4)
 }
 
-fn compound_uuid(c: &Compound) -> Option<u128> {
+pub(super) fn compound_uuid(c: &Compound) -> Option<u128> {
     match c.get("UUID") {
         Some(Tag::IntArray(a)) if a.len() == 4 => {
             Some(a.iter().fold(0u128, |acc, &v| acc << 32 | v as u32 as u128))
@@ -15262,7 +15709,7 @@ fn pack_living(
         sort_jockeys(mobs, ids);
     }
     let mut out = Vec::new();
-    for (&id, e) in mobs.iter().filter(|(_, e)| e.mob.alive()) {
+    for (&id, e) in mobs.iter().filter(|(_, e)| e.mob.alive() && !e.transient()) {
         if e.vehicle
             .and_then(|v| riders.get(&v))
             .is_some_and(|list| list.contains(&id))
@@ -15330,7 +15777,8 @@ impl PlayPlan {
         for (pos, root) in chunks {
             populated.insert(pos);
             // Выгрузка уже забрала мобов в NBT: они новее копии на диске.
-            if let Some(saved) = self.sim().parked_mobs.lock().unwrap().get(&pos).cloned() {
+            let parked = self.sim().parked_mobs.lock().unwrap().get(&pos).cloned();
+            if let Some(saved) = parked {
                 for c in &saved {
                     if self.queue_saved_entity(c, &mut known) {
                         written.insert(pos);
@@ -15358,11 +15806,15 @@ impl PlayPlan {
     ) -> bool {
         if self.load_boat(c)
             || self.load_minecart(c)
-            || self.load_item_frame(c)
-            || self.load_painting(c)
-            || self.load_armor_stand(c)
+            || self.load_item_frame(c).is_some()
+            || self.load_painting(c).is_some()
+            || self.load_armor_stand(c).is_some()
             || self.load_villager(c)
         {
+            self.keep_loaded_nbt(c);
+            return true;
+        }
+        if self.load_loose(c) {
             return true;
         }
         let Some(m) = mob_from_nbt_with_blocks(
@@ -15429,9 +15881,9 @@ impl PlayPlan {
     pub(super) fn spawn_structure_entity_tag(&self, nbt: &Compound) {
         if self.load_boat(nbt)
             || self.load_minecart(nbt)
-            || self.load_item_frame(nbt)
-            || self.load_painting(nbt)
-            || self.load_armor_stand(nbt)
+            || self.load_item_frame(nbt).is_some()
+            || self.load_painting(nbt).is_some()
+            || self.load_armor_stand(nbt).is_some()
             || self.load_villager(nbt)
         {
             return;
@@ -15691,7 +16143,8 @@ impl PlayPlan {
             }
         }
         drop(mobs);
-        for (pos, c) in self
+        self.prune_registry();
+        for (pos, mut c) in self
             .boats_nbt()
             .into_iter()
             .chain(self.minecarts_nbt())
@@ -15699,7 +16152,11 @@ impl PlayPlan {
             .chain(self.paintings_nbt())
             .chain(self.armor_stands_nbt())
             .chain(self.villagers_nbt())
+            .chain(self.loose_nbt())
         {
+            if !self.finish_saved(&mut c) {
+                continue;
+            }
             by_chunk.entry(pos).or_default().push(c);
         }
         for &pos in self.sim().entity_written.lock().unwrap().iter() {
@@ -15738,7 +16195,40 @@ impl PlayPlan {
         if let Some(pdc) = &e.pdc {
             nbt.insert("BukkitValues".into(), Tag::Compound(pdc.clone()));
         }
+        if let Some(reason) = &e.spawn_reason {
+            nbt.insert("Paper.SpawnReason".into(), Tag::String(reason.to_string()));
+        }
+        if let Some(shared) = &e.shared {
+            // Имя вида новее: его могли сменить биркой.
+            let own = nbt.get("CustomName").cloned();
+            shared.write(&mut nbt);
+            let text = |t: Option<&Tag>| t.map(signs::plain);
+            if text(own.as_ref()) != text(shared.name.as_ref()) {
+                match own {
+                    Some(own) => nbt.insert("CustomName".into(), own),
+                    None => nbt.remove("CustomName"),
+                };
+            }
+        }
         nbt
+    }
+
+    /// Моб, прошедший через своё сохранение (`Entity.restoreFrom`): всё, что
+    /// живёт только в памяти, — цели, путь, обиды — остаётся в старом мире.
+    pub(super) fn reborn_mob(&self, e: MobEntry) -> MobEntry {
+        let nbt = self.mob_entry_nbt(&e);
+        let Some(mob) = mob_from_nbt_with_blocks(
+            &nbt,
+            &self.survival.effects,
+            &self.survival.item_ids,
+            &self.survival.block_defaults,
+        ) else {
+            return e;
+        };
+        let mut fresh = MobEntry::saved(mob, &nbt);
+        fresh.set_vehicle(e.vehicle);
+        fresh.vehicle_seat = e.vehicle_seat;
+        fresh
     }
 
     fn pack_loaded_nbt(&self, mount: &MobEntry, riders: &[MobEntry]) -> Compound {
@@ -15805,7 +16295,9 @@ impl PlayPlan {
         }
         let dead: Vec<i32> = mobs
             .iter()
-            .filter(|(_, e)| !e.mob.alive() && chunks.contains(&mob_chunk(e.mob.pos)))
+            .filter(|(_, e)| {
+                (!e.mob.alive() || e.transient()) && chunks.contains(&mob_chunk(e.mob.pos))
+            })
             .map(|(id, _)| *id)
             .collect();
         for id in dead {
@@ -15892,14 +16384,6 @@ impl PlayPlan {
     /// Запросы плагинов к мобам:
     /// `spawn вид x y z yaw` → id; `get id` → строка состояния (пусто — моба нет);
     /// `list` → строки `id вид x y z`; `set id поле значение…` → `1`/`0`.
-    fn effective_mob_max_health(&self, uuid: u128, species_max: f32) -> f32 {
-        self.attribute_base(
-            Uuid::from_u128(uuid),
-            "minecraft:max_health",
-            f64::from(species_max),
-        ) as f32
-    }
-
     /// Путь для `Pathfinder` API: тот же A*, что у ИИ, но без целей.
     fn mob_plugin_path(
         &self,
@@ -15954,6 +16438,38 @@ impl PlayPlan {
         })
     }
 
+    /// Предмет в слот снаряжения моба (`mobs::EQUIPMENT_SLOTS`), `false` — моба нет.
+    pub(crate) fn dress_mob(&self, id: i32, index: usize, stack: Option<Stack>) -> bool {
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get_mut(&id) else {
+                return false;
+            };
+            e.mob.set_item(index, stack);
+            // Модификаторы нового снаряжения видны сразу.
+            let worn = e.mob.worn();
+            crate::attributes::MobAttrs::refresh(
+                &mut e.mob.attrs,
+                worn,
+                |item| self.survival.items.get(item as usize),
+                &self.survival.enchanting,
+            );
+        }
+        let network = mb::EQUIPMENT_SLOTS[index].1;
+        self.hub.send_about(
+            id,
+            play::set_equipment(self.ids.set_equipment, id, &[(network, stack)]),
+        );
+        true
+    }
+
+    /// Стопки из слотов снаряжения моба (`mobs::EQUIPMENT_SLOTS`).
+    pub(crate) fn mob_worn(&self, id: i32, slots: &[usize]) -> Option<Vec<Slot>> {
+        let mobs = self.sim().mobs.lock().unwrap();
+        let mob = &mobs.get(&id)?.mob;
+        Some(slots.iter().map(|&i| mob.item(i)).collect())
+    }
+
     pub(super) fn mob_request(&self, line: &str) -> String {
         let f: Vec<&str> = line.split(' ').collect();
         let num = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
@@ -15968,8 +16484,32 @@ impl PlayPlan {
                     return String::new();
                 };
                 let yaw = num(5).unwrap_or(0.0) as f32;
-                self.spawn_mob(species, [x, y, z], yaw, false, None)
-                    .map_or(String::new(), |id| id.to_string())
+                // `spawn вид x y z рыскание [причина [метка]]`: по метке Java
+                // настраивает моба до `CreatureSpawnEvent` и клиентов.
+                SPAWN_INIT.set(f.get(7).and_then(|v| v.parse().ok()).unwrap_or(0));
+                let born = self.server_tick();
+                let job = self.hooks().map_or(0, |h| h.job());
+                let id =
+                    self.spawn_mob_with(species, [x, y, z], yaw, false, f.get(6).copied(), |m| {
+                        m.born_tick = born;
+                        m.born_job = job;
+                    });
+                SPAWN_INIT.set(0);
+                id.map_or(String::new(), |id| id.to_string())
+            }
+            // `travel id мир x y z рыскание тангаж`: телепорт в любой мир.
+            Some("travel") => {
+                let (Some(id), Some(dim), Some(x), Some(y), Some(z)) = (
+                    f.get(1).and_then(|v| v.parse::<i32>().ok()),
+                    f.get(2).and_then(|k| Dimension::from_key(k)),
+                    num(3),
+                    num(4),
+                    num(5),
+                ) else {
+                    return "0".into();
+                };
+                let look = (num(6).unwrap_or(0.0) as f32, num(7).unwrap_or(0.0) as f32);
+                u8::from(self.travel_entity(id, dim, [x, y, z], look, None)).to_string()
             }
             // `list после`: мобы с ID больше `после` по возрастанию, кусок до 7 КБ.
             Some("list") => {
@@ -16087,7 +16627,7 @@ impl PlayPlan {
                     m.yaw,
                     m.pitch,
                     m.health,
-                    self.effective_mob_max_health(m.uuid, m.max_health()),
+                    m.max_health(),
                     m.age,
                     u8::from(m.sheared),
                     m.color,
@@ -16096,6 +16636,20 @@ impl PlayPlan {
                     m.cube_size,
                     m.custom_name.as_deref().unwrap_or("")
                 )
+            }
+            // `fall <id> [значение]`: `Entity.fallDistance`.
+            Some("fall") => {
+                let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
+                    return String::new();
+                };
+                let mut mobs = self.sim().mobs.lock().unwrap();
+                let Some(e) = mobs.get_mut(&id) else {
+                    return String::new();
+                };
+                if let Some(v) = num(2) {
+                    e.fall = v.max(0.0);
+                }
+                e.fall.to_string()
             }
             Some("tamed") => {
                 let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
@@ -16267,6 +16821,22 @@ impl PlayPlan {
                     _ => String::new(),
                 }
             }
+            // `rest id биты`: ванильные цели моба уступают плагину.
+            Some("rest") => {
+                let (Some(id), Some(bits)) = (
+                    f.get(1).and_then(|v| v.parse::<i32>().ok()),
+                    f.get(2).and_then(|v| v.parse::<u8>().ok()),
+                ) else {
+                    return "0".into();
+                };
+                match self.sim().mobs.lock().unwrap().get_mut(&id) {
+                    Some(e) => {
+                        e.mob.resting = bits;
+                        "1".into()
+                    }
+                    None => "0".into(),
+                }
+            }
             Some("stoppath") => {
                 let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
                     return "0".into();
@@ -16417,19 +16987,7 @@ impl PlayPlan {
                 } else {
                     crate::stack_nbt::from_line(&line, |name| self.item_id(name))
                 };
-                {
-                    let mut mobs = self.sim().mobs.lock().unwrap();
-                    let Some(e) = mobs.get_mut(&id) else {
-                        return "0".into();
-                    };
-                    e.mob.set_item(index, stack);
-                }
-                let network = mb::EQUIPMENT_SLOTS[index].1;
-                self.hub.send_about(
-                    id,
-                    play::set_equipment(self.ids.set_equipment, id, &[(network, stack)]),
-                );
-                "1".into()
+                u8::from(self.dress_mob(id, index, stack)).to_string()
             }
             Some("setdropchance") => {
                 let Some(id) = f.get(1).and_then(|v| v.parse::<i32>().ok()) else {
@@ -16473,6 +17031,22 @@ impl PlayPlan {
                     }
                     return if gone.is_some() { "1" } else { "0" }.into();
                 }
+                // `LivingEntity.damage(amount[, source])`.
+                if f.get(2) == Some(&"damage") {
+                    let (cause, blame) = crate::live::api_blame(&mut f.iter().skip(4).copied());
+                    let from = blame
+                        .by
+                        .and_then(|u| self.command_target(Uuid::from_u128(u)));
+                    let src = mb::Source {
+                        from: from.map(|t| t.pos),
+                        attacker: blame.by,
+                        ..mb::Source::default()
+                    }
+                    .kind(cause.damage_type())
+                    .via(blame.direct);
+                    return u8::from(self.hurt_mob_by(id, num(3).unwrap_or(0.0) as f32, src))
+                        .to_string();
+                }
                 let mut moved = None;
                 let mut died = false;
                 {
@@ -16484,20 +17058,12 @@ impl PlayPlan {
                     match f.get(2).copied() {
                         Some("health") => {
                             let h = num(3).unwrap_or(0.0) as f32;
-                            let max = self.effective_mob_max_health(m.uuid, m.max_health());
+                            let max = m.max_health();
                             m.health = h.clamp(0.0, max.max(0.0));
                             if m.health <= 0.0 && m.alive() {
                                 m.death_time = 1;
                                 died = true;
                             }
-                        }
-                        Some("damage") => {
-                            died = mb::hurt(
-                                m,
-                                num(3).unwrap_or(0.0) as f32,
-                                mb::Source::default(),
-                                0.0,
-                            ) == Some(true);
                         }
                         Some("pos") => {
                             if let (Some(x), Some(y), Some(z)) = (num(3), num(4), num(5)) {
@@ -16573,7 +17139,10 @@ impl PlayPlan {
                 self.refresh_mob(id);
                 "1".into()
             }
-            _ => String::new(),
+            _ => {
+                unknown_request("mob", line);
+                String::new()
+            }
         }
     }
 }
@@ -16670,6 +17239,8 @@ impl PlayPlan {
             !(0..3).any(|k| mlo[k] >= hi[k] || mhi[k] <= lo[k])
         };
         let peaceful = self.difficulty().id() == 0;
+        // Ответы плагинов — до замка: поджог и заряд крипера.
+        let (burns, uncharged) = self.lightning_replies(bolt, touches);
         let mut hits = Vec::new();
         let mut pigs = Vec::new();
         let mut conversions = Vec::new();
@@ -16711,11 +17282,17 @@ impl PlayPlan {
                 // `Turtle.thunderHit`: молния убивает черепаху без огня.
                 let turtle = e.mob.species == Species::Turtle;
                 let damage = if turtle { f32::MAX } else { 5.0 };
-                let died = mb::hurt(&mut e.mob, damage, mb::Source::default(), 0.0) == Some(true);
+                let died = mb::hurt(
+                    &mut e.mob,
+                    damage,
+                    mb::Source::of("minecraft:lightning_bolt"),
+                    0.0,
+                ) == Some(true);
                 if !turtle {
-                    e.environment.burning = e.environment.burning.max(160);
+                    let ticks = burns.get(&id).copied().unwrap_or(160);
+                    e.environment.burning = e.environment.burning.max(ticks as _);
                 }
-                if e.mob.species == Species::Creeper {
+                if e.mob.species == Species::Creeper && !uncharged.contains(&id) {
                     e.mob.powered = true;
                 }
                 hits.push((
@@ -16784,30 +17361,30 @@ impl PlayPlan {
     /// true))`: без снаряжения свиньи, своё оружие
     /// (`populateDefaultEquipmentSlots`) и `setPersistenceRequired`.
     fn lightning_pig(&self, id: i32) {
-        let Some(old) = self.sim().mobs.lock().unwrap().remove(&id) else {
+        let Some(entry) = self.sim().mobs.lock().unwrap().remove(&id) else {
             return;
         };
-        let old = old.mob;
-        self.hub.remove_tracked(&[id]);
         let mut rng = || rand::random::<f32>();
         let weapon = mb::random_equipment(Species::ZombifiedPiglin, 0, 0.0, &mut rng)
             .into_iter()
             .find_map(|(slot, name)| Some((slot, self.item_id(name)?)));
-        self.spawn_mob_final(
-            Species::ZombifiedPiglin,
-            old.pos,
-            old.yaw,
-            old.age < 0,
-            Some("LIGHTNING"),
-            false,
-            |m| {
-                copy_conversion(&old, m);
-                if let Some((slot, item)) = weapon {
-                    m.set_item(slot, Some(Stack::new(item, 1)));
-                }
-                m.persistent = true;
-            },
-        );
+        self.transform(id, entry, "LIGHTNING", |old| {
+            self.spawn_mob_final(
+                Species::ZombifiedPiglin,
+                old.pos,
+                old.yaw,
+                old.age < 0,
+                Some("LIGHTNING"),
+                false,
+                |m| {
+                    copy_conversion(old, m);
+                    if let Some((slot, item)) = weapon {
+                        m.set_item(slot, Some(Stack::new(item, 1)));
+                    }
+                    m.persistent = true;
+                },
+            )
+        });
     }
 
     /// `Villager.thunderHit` → ведьма (`single(this, false, false)`),
@@ -16933,7 +17510,12 @@ impl PlayPlan {
         {
             arrow.fire_ticks = crate::arrows::FLAME_FIRE_TICKS;
         }
-        self.launch(self.survival.arrow_entity_type, arrow);
+        let shot = self.hold_shot(arrow);
+        if self.shoot_bow_cancelled(id, species, power, weapon, shot) {
+            self.drop_shot(shot);
+            return;
+        }
+        self.release_shot(shot, self.survival.arrow_entity_type);
         self.play_sound(
             None,
             match species {
@@ -17048,7 +17630,7 @@ impl PlayPlan {
             let Some(d) = dropped.get_mut(&item_id) else {
                 return false;
             };
-            if d.pickup_delay > 0 || d.stack.item != stack.item || d.stack.count < 1 {
+            if !d.free_for_mobs() || d.stack.item != stack.item || d.stack.count < 1 {
                 return false;
             }
             let one = Stack {
@@ -17111,7 +17693,7 @@ impl PlayPlan {
             .lock()
             .unwrap()
             .get(&item_id)
-            .map(|d| (d.stack, d.pickup_delay))
+            .map(|d| (d.stack, u32::from(!d.free_for_mobs())))
         else {
             return;
         };
@@ -17132,12 +17714,15 @@ impl PlayPlan {
             if !self.vars.flag("mob_griefing") {
                 return;
             }
+            if self.mob_pickup_cancelled(id, item_id, stack.count - 1) {
+                return;
+            }
             let taken_owner = {
                 let mut dropped = self.sim().dropped.lock().unwrap();
                 let Some(d) = dropped.get_mut(&item_id) else {
                     return;
                 };
-                if d.pickup_delay > 0 {
+                if !d.free_for_mobs() {
                     return;
                 }
                 let owner = d.owner;
@@ -17226,6 +17811,9 @@ impl PlayPlan {
             .and_then(|s| self.survival.items.get(s.item as usize))
             .map(|i| (i.attack, i.armor, i.toughness));
         if !pickup_better(slot, (info.attack, info.armor, info.toughness), current) {
+            return;
+        }
+        if self.mob_pickup_cancelled(id, item_id, 0) {
             return;
         }
         if self
@@ -17864,13 +18452,21 @@ impl PlayPlan {
         for uuid in targets {
             let _ = self.push_control(
                 uuid,
-                Control::Hurt(6.0, Cause::Mob("minecraft:ravager"), Some(rav_pos), 0.0, 0),
+                Control::Hurt(
+                    6.0,
+                    Cause::Mob("minecraft:ravager"),
+                    Some(rav_pos),
+                    0.0,
+                    0,
+                    survival::Blame::by(ravager_uuid),
+                ),
             );
         }
         let mut hurt_anims = Vec::new();
         let mut refreshes = Vec::new();
         let mut sounds = Vec::new();
         let mut vibrations = Vec::new();
+        let mut impulses = Vec::new();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             for (&other, e) in mobs.iter_mut() {
@@ -17886,8 +18482,12 @@ impl PlayPlan {
                     continue;
                 }
                 if !mb::ravager_is_illager(m.species)
-                    && let Some(died) =
-                        mb::hurt(m, 6.0, mb::Source::at(rav_pos, Some(ravager_uuid)), 0.0)
+                    && let Some(died) = mb::hurt(
+                        m,
+                        6.0,
+                        mb::Source::at(rav_pos, Some(ravager_uuid)).kind("minecraft:mob_attack"),
+                        0.0,
+                    )
                 {
                     hurt_anims.push(other);
                     refreshes.push(other);
@@ -17907,10 +18507,17 @@ impl PlayPlan {
                         },
                     ));
                 }
-                let impulse = mb::ravager_strong_knockback(rav_pos, m.pos);
-                m.vel[0] += impulse[0];
-                m.vel[1] += impulse[1];
-                m.vel[2] += impulse[2];
+                impulses.push((other, mb::ravager_strong_knockback(rav_pos, m.pos)));
+            }
+        }
+        // `EntityPushedByEntityAttackEvent`: после замка, до добавки к скорости.
+        for (other, impulse) in impulses {
+            if let Some(v) = self.attack_push(other, id, impulse)
+                && let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&other)
+            {
+                for (vel, add) in e.mob.vel.iter_mut().zip(v) {
+                    *vel += add;
+                }
             }
         }
         for id in hurt_anims {
@@ -18034,16 +18641,7 @@ impl PlayPlan {
         let Some(potion) = chunkwake_protocol::components::potion_id(potion_name) else {
             return;
         };
-        let contents = crate::potions::Contents {
-            potion: Some(potion),
-            effects: Vec::new(),
-        };
-        let mut extra = (*chunkwake_protocol::components::get(0)).clone();
-        extra.raw = Some(crate::potions::contents_patch(
-            &contents,
-            self.survival.potion_component,
-        ));
-        let extra = chunkwake_protocol::components::intern(extra);
+        let extra = brewed_stack(0, potion).extra;
         let from = [eye[0], eye[1] - 0.1, eye[2]];
         let dir = [
             target_eye[0] - from[0],
@@ -18105,6 +18703,7 @@ impl PlayPlan {
                 Some(from),
                 0.0,
                 0,
+                survival::Blame::owner(self.mob_uuid(id)),
             ),
         );
     }
@@ -18362,13 +18961,13 @@ impl PlayPlan {
     }
 
     fn mob_piglin_barter(&self, id: i32) {
-        let Some((pos, eye)) = self
+        let Some((pos, eye, input)) = self
             .sim()
             .mobs
             .lock()
             .unwrap()
             .get(&id)
-            .map(|e| (e.mob.pos, e.mob.eye()))
+            .map(|e| (e.mob.pos, e.mob.eye(), e.mob.equipment[1]))
         else {
             return;
         };
@@ -18412,16 +19011,21 @@ impl PlayPlan {
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(target, _)| target)
         };
-        for drop in drops {
-            let Some(item) = self.item_id(&drop.name) else {
-                continue;
-            };
-            let Some(extra) = self.loot_extra(&drop, Some(origin)) else {
-                continue;
-            };
-            let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
-            stack.damage = drop.damage;
-            stack.extra = super::commands::loot_cmd::combine_extra(drop.extra, extra);
+        let mut stacks: Vec<Stack> = drops
+            .into_iter()
+            .filter_map(|drop| {
+                let item = self.item_id(&drop.name)?;
+                let extra = self.loot_extra(&drop, Some(origin))?;
+                let mut stack = Stack::new(item, drop.count.min(self.max_stack(item).max(1)));
+                stack.damage = drop.damage;
+                stack.extra = super::commands::loot_cmd::combine_extra(drop.extra, extra);
+                Some(stack)
+            })
+            .collect();
+        if !self.barter_event(id, input, &mut stacks) {
+            return;
+        }
+        for stack in stacks {
             let target = player.unwrap_or_else(|| {
                 [
                     pos[0] + (rand::random::<f64>() - 0.5) * 2.0,
@@ -18688,7 +19292,7 @@ impl PlayPlan {
             .lock()
             .unwrap()
             .get(&item_id)
-            .map(|d| (d.stack, d.pickup_delay))
+            .map(|d| (d.stack, u32::from(!d.free_for_mobs())))
         else {
             return;
         };
@@ -18734,7 +19338,7 @@ impl PlayPlan {
             let Some(d) = dropped.get(&item_id) else {
                 return;
             };
-            if d.pickup_delay > 0
+            if !d.free_for_mobs()
                 || d.stack.count != 1
                 || d.stack.item != stack.item
                 || d.stack.extra != stack.extra
@@ -18824,13 +19428,19 @@ impl PlayPlan {
             }
             if self.push_control(
                 target_uuid,
-                Control::Hurt(damage, cause, Some(from), 0.0, 0),
+                Control::Hurt(
+                    damage,
+                    cause,
+                    Some(from),
+                    0.0,
+                    0,
+                    survival::Blame::owner(attacker),
+                ),
             ) && let Some(l) = self.live.lock().unwrap().get_mut(&target_uuid)
+                && let Some(who) = attacker
             {
-                if let Some(who) = attacker {
-                    l.last_hurt_by = Some(who);
-                    l.last_hurt_by_at = now;
-                }
+                l.last_hurt_by = Some(who);
+                l.last_hurt_by_at = now;
             }
             return;
         }
@@ -18842,10 +19452,10 @@ impl PlayPlan {
                     if let Some(dead) = crate::mobs::hurt(
                         &mut e.mob,
                         damage,
-                        crate::mobs::Source::at(from, attacker),
+                        crate::mobs::Source::at(from, attacker).kind(cause.damage_type()),
                         0.4,
                     ) {
-                        found = Some((id, e.mob.pos, dead, e.mob.health));
+                        found = Some((id, e.mob.pos, dead, e.mob.synced_health()));
                     }
                     break;
                 }
@@ -18934,7 +19544,14 @@ impl PlayPlan {
             if damage > 0.0
                 && self.push_control(
                     victim_uuid,
-                    Control::Hurt(damage, Cause::Mob(species.name()), Some(from), 0.0, 0),
+                    Control::Hurt(
+                        damage,
+                        Cause::Mob(species.name()),
+                        Some(from),
+                        0.0,
+                        0,
+                        survival::Blame::by(attacker),
+                    ),
                 )
                 && let Some(l) = self.live.lock().unwrap().get_mut(&victim_uuid)
             {
@@ -18970,11 +19587,11 @@ impl PlayPlan {
                     && let Some(dead) = crate::mobs::hurt(
                         &mut e.mob,
                         damage,
-                        crate::mobs::Source::at(from, Some(attacker)),
+                        crate::mobs::Source::at(from, Some(attacker)).kind("minecraft:mob_attack"),
                         0.0,
                     )
                 {
-                    mob_hit = Some((id, e.mob.pos, dead, e.mob.health));
+                    mob_hit = Some((id, e.mob.pos, dead, e.mob.synced_health()));
                 }
                 if power > 0.0 {
                     mb::knockback(&mut e.mob, f64::from(power), xd, zd);
@@ -19014,7 +19631,7 @@ impl PlayPlan {
         }
     }
 
-    fn mob_strike(
+    pub(super) fn mob_strike(
         &self,
         species: Species,
         attacker: Uuid,
@@ -19052,6 +19669,8 @@ impl PlayPlan {
             );
         }
         let difficulty = self.difficulty().id();
+        // `Mob.doHurtTarget`: чары оружия (`EnchantmentHelper.modifyDamage`).
+        let attack = attack + self.mob_weapon_bonus(attacker.as_u128(), target.as_u128());
         let mut damage = survival::mob_damage_for(self.difficulty(), attack);
         if damage <= 0.0 {
             return;
@@ -19094,10 +19713,11 @@ impl PlayPlan {
                         if let Some(dead) = crate::mobs::hurt(
                             &mut e.mob,
                             damage,
-                            crate::mobs::Source::at(from, Some(attacker.as_u128())),
+                            crate::mobs::Source::at(from, Some(attacker.as_u128()))
+                                .kind("minecraft:mob_attack"),
                             0.4,
                         ) {
-                            found = Some((id, e.mob.pos, dead, e.mob.health));
+                            found = Some((id, e.mob.pos, dead, e.mob.synced_health()));
                         }
                         break;
                     }
@@ -19150,7 +19770,14 @@ impl PlayPlan {
         }
         if !self.push_control(
             target,
-            Control::Hurt(damage, Cause::Mob(species.name()), Some(from), 0.0, 0),
+            Control::Hurt(
+                damage,
+                Cause::Mob(species.name()),
+                Some(from),
+                0.0,
+                0,
+                survival::Blame::by(attacker.as_u128()),
+            ),
         ) {
             if species == Species::Ravager {
                 self.mob_strikes.lock().unwrap().remove(&target);
@@ -19224,16 +19851,64 @@ impl PlayPlan {
         let d = [from[0] - pos[0], from[2] - pos[2]];
         let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
         if len > 1e-4 {
+            let power = mb::KNOCKBACK
+                * (1.0 - self.player_attribute(target, "minecraft:knockback_resistance"));
             let vel = [
-                -d[0] / len * mb::KNOCKBACK,
-                if on_ground { mb::KNOCKBACK } else { 0.0 },
-                -d[1] / len * mb::KNOCKBACK,
+                -d[0] / len * power,
+                if on_ground { power.min(0.4) } else { 0.0 },
+                -d[1] / len * power,
             ];
             self.hub.send(
                 None,
                 play::set_entity_motion(self.ids.set_entity_motion, entity, vel),
             );
         }
+    }
+
+    /// Лимиты и периоды спавна мира: свои, затем сервера, затем ванильные.
+    /// `None` — только серверные (`Bukkit.getSpawnLimit`).
+    fn spawn_rules(&self, dim: Option<Dimension>) -> [mb::SpawnRule; mb::Category::ALL.len()] {
+        let set = self.spawn_rules.lock().unwrap();
+        let mut out = [mb::SpawnRule::vanilla(mb::Category::Monster); mb::Category::ALL.len()];
+        for cat in mb::Category::ALL {
+            let (mut limit, mut period) = (None, None);
+            for key in [dim, None] {
+                if let Some(&(l, p)) = set.get(&(key, cat as usize)) {
+                    limit = limit.or(l);
+                    period = period.or(p);
+                }
+            }
+            let vanilla = mb::SpawnRule::vanilla(cat);
+            out[cat as usize] = mb::SpawnRule {
+                limit: limit.unwrap_or(vanilla.limit),
+                period: period.unwrap_or(vanilla.period),
+            };
+        }
+        out
+    }
+
+    /// `srv spawnrule мир|* категория [limit|period значение]` → `лимит период`;
+    /// отрицательное значение снимает своё.
+    pub(super) fn spawn_rule_request(&self, f: &[&str]) -> String {
+        let (Some(&world), Some(cat)) =
+            (f.first(), f.get(1).and_then(|k| mb::Category::from_key(k)))
+        else {
+            return String::new();
+        };
+        let dim = Dimension::from_key(world);
+        if let (Some(&field), Some(value)) =
+            (f.get(2), f.get(3).and_then(|v| v.parse::<i64>().ok()))
+        {
+            let mut set = self.spawn_rules.lock().unwrap();
+            let own = set.entry((dim, cat as usize)).or_default();
+            if field == "limit" {
+                own.0 = u32::try_from(value).ok();
+            } else {
+                own.1 = (value >= 0).then_some(value);
+            }
+        }
+        let rule = self.spawn_rules(dim)[cat as usize];
+        format!("{} {}", rule.limit, rule.period)
     }
 
     /// Естественный спавн по тику (`NaturalSpawner.spawnForChunk`): чанки
@@ -19250,8 +19925,8 @@ impl PlayPlan {
         let now = self.game_time.load(Ordering::Relaxed);
         let monsters =
             self.difficulty() != Difficulty::Peaceful && self.vars.flag("spawn_monsters");
-        let creatures = now.rem_euclid(mb::CREATURE_SPAWN_PERIOD as i64) == 0;
         let dim = self.active_dim();
+        let rules = self.spawn_rules(Some(dim));
         let players: Vec<[f64; 3]> = {
             let players = self.hub.players.lock().unwrap();
             players
@@ -19339,17 +20014,14 @@ impl PlayPlan {
         let mut potential = mb::SpawnPotential::default();
         self.with_world(|w| {
             for cat in mb::Category::ALL {
-                let on = match cat {
-                    mb::Category::Monster => monsters,
-                    mb::Category::Creature => creatures,
-                    // `MobCategory.isFriendly`/`isPersistent`: амбиент и
-                    // водные категории идут каждый тик, существа — раз в 400.
-                    _ => true,
-                };
-                if !on {
+                // `NaturalSpawner.getFilteredSpawningCategories`: период и лимит
+                // категории задают `bukkit.yml` и плагины.
+                let rule = rules[slot(cat)];
+                let on = cat != mb::Category::Monster || monsters;
+                if !on || rule.limit == 0 || rule.period <= 0 || now.rem_euclid(rule.period) != 0 {
                     continue;
                 }
-                let cap = mb::mob_cap(cat, cap_chunks);
+                let cap = mb::mob_cap(rule.limit, cap_chunks);
                 for &chunk in &chunks {
                     if counts[slot(cat)] >= cap {
                         break;
@@ -19360,7 +20032,7 @@ impl PlayPlan {
                         .into_iter()
                         .map(|i| local_counts[i][slot(cat)])
                         .collect();
-                    if !mb::local_cap_allows(&near_counts, cat.max()) {
+                    if !mb::local_cap_allows(&near_counts, rule.limit) {
                         continue;
                     }
                     let found = self.spawn_in_chunk(w, cat, chunk, light, &players, &mut potential);
@@ -19473,7 +20145,9 @@ impl PlayPlan {
         let min = mb::PHANTOM_SPAWN_MIN_SECONDS;
         let max = mb::PHANTOM_SPAWN_MAX_SECONDS;
         let delay = (min + rng.gen_range(0..=(max - min).max(0))) * 20;
-        state.phantom_next_tick.store(now + delay, Ordering::Relaxed);
+        state
+            .phantom_next_tick
+            .store(now + delay, Ordering::Relaxed);
         let has_sky = self.template().has_skylight;
         let weather = self.vars.weather();
         let darken = self.sky_darken_now(dim, weather.rain, weather.thunder);
@@ -19538,7 +20212,7 @@ impl PlayPlan {
                 }
             }
             // `difficultyInstance.isHarderThan(random.nextFloat() * 3.0F)`.
-            if !(effective > rng.r#gen::<f32>() * 3.0) {
+            if effective <= rng.r#gen::<f32>() * 3.0 {
                 continue;
             }
             // `if (random.nextInt(timeSinceRest) < playerInsomniaStartTicks) continue;`
@@ -21148,6 +21822,51 @@ mod tests {
     }
 
     #[test]
+    fn mob_attributes_survive_nbt() {
+        use crate::attributes::{AttrMod, AttrState};
+        let bonus = |id: &str, transient| AttrMod {
+            id: id.into(),
+            amount: 2.0,
+            op: 0,
+            transient,
+        };
+        for species in [Species::Zombie, Species::Horse] {
+            let mut m = Mob::new(species, [0.5, 64.0, 0.5], 3);
+            let speed = m.speed();
+            m.edit_attr("minecraft:max_health", |s: &mut AttrState| {
+                s.base = Some(70.0)
+            });
+            m.edit_attr("minecraft:armor", |s| {
+                s.modifiers = vec![bonus("a:kept", false), bonus("a:lost", true)];
+            });
+            m.health = 65.0;
+            let nbt = mob_to_nbt(&m, &HashMap::new(), &[]);
+            let back = mob_from_nbt(&nbt, &HashMap::new(), &HashMap::new()).unwrap();
+            assert_eq!(
+                (back.max_health(), back.health),
+                (70.0, 65.0),
+                "{species:?}"
+            );
+            assert!((back.speed() - speed).abs() < 1e-6, "{species:?}");
+            let armor = &back.attrs.as_ref().unwrap().states;
+            let armor = &armor
+                .iter()
+                .find(|(n, _)| n == "minecraft:armor")
+                .unwrap()
+                .1;
+            assert_eq!(armor.modifiers, [bonus("a:kept", false)]);
+            // Повторная запись даёт те же атрибуты, без дублей.
+            let again = mob_to_nbt(&back, &HashMap::new(), &[]);
+            let sorted = |n: &Compound| {
+                let mut all = n.get("attributes").and_then(Tag::as_list).unwrap().to_vec();
+                all.sort_by_key(|t| format!("{t:?}"));
+                all
+            };
+            assert_eq!(sorted(&again), sorted(&nbt));
+        }
+    }
+
+    #[test]
     fn camel_husk_nbt_keeps_last_pose_and_resets_age() {
         let mut m = Mob::new(Species::CamelHusk, [0.5, 47.0, 0.5], 3);
         m.age = crate::mobs::BABY_AGE;
@@ -21437,6 +22156,31 @@ mod tests {
             done.fields(Species::Zombie, Some(converting))
                 .contains(&(18, play::Meta::Bool(false)))
         );
+    }
+
+    /// Номер каждого поля и тип его значения — как у ванили: иначе клиент
+    /// отключается с «Invalid entity data item type».
+    #[test]
+    fn every_species_uses_vanilla_field_numbers() {
+        let table: Vec<(String, Vec<u8>)> =
+            serde_json::from_str(include_str!("../../../bots/data/entity_fields.json")).unwrap();
+        let mut wrong = Vec::new();
+        for species in Species::ALL {
+            let name = species.name();
+            let Some((_, known)) = table.iter().find(|(n, _)| n == name) else {
+                wrong.push(format!("{name}: нет такого типа"));
+                continue;
+            };
+            let meta = MobMeta::of(&Mob::new(species, [0.5, 64.0, 0.5], 1));
+            for (index, value) in meta.fields(species, None) {
+                // id пакета, id сущности, индекс, сериализатор.
+                let serializer = play::entity_meta(0, 0, &[(index, value.clone())])[3];
+                if known.get(usize::from(index)) != Some(&serializer) {
+                    wrong.push(format!("{name}: поле {index} = {value:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// `Enderman.DATA_CARRY_STATE`: блок уходит в метаданные 16 как
@@ -23117,6 +23861,20 @@ mod tests {
     }
 
     #[test]
+    fn melee_push_goes_away_from_the_attacker() {
+        // Цель к югу (+Z), атакующий смотрит туда же (yaw 0).
+        let hit = melee_push([0.0, 2.0], 0.0, 0.0, 1.0, true).unwrap();
+        assert_eq!(hit, [0.0, 0.4, 0.4]);
+        let sprint = melee_push([0.0, 2.0], 0.0, 0.5, 1.0, true).unwrap();
+        assert!((sprint[2] - 0.7).abs() < 1e-9 && sprint[0].abs() < 1e-9);
+        // Полная стойкость гасит толчок целиком.
+        assert!(melee_push([0.0, 2.0], 0.0, 0.5, 0.0, true).is_none());
+        // На восток (yaw −90): взгляд и направление совпадают.
+        let east = melee_push([1.0, 0.0], -90.0, 1.0, 1.0, false).unwrap();
+        assert!((east[0] - 1.2).abs() < 1e-9 && east[1] == 0.0);
+    }
+
+    #[test]
     fn melee_damage_scales_with_charge_and_crit() {
         let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
         // Полный заряд: 6 урона железного меча без бонусов.
@@ -23485,10 +24243,7 @@ mod tests {
         m.should_burn_in_day = false;
         let empty = std::collections::HashMap::new();
         let nbt = mob_to_nbt(&m, &empty, &[]);
-        assert_eq!(
-            nbt.get("anchor_pos"),
-            Some(&Tag::IntArray(vec![1, 70, -3]))
-        );
+        assert_eq!(nbt.get("anchor_pos"), Some(&Tag::IntArray(vec![1, 70, -3])));
         assert_eq!(nbt.get("size"), Some(&Tag::Int(2)));
         assert_eq!(nbt.get("Paper.ShouldBurnInDay"), Some(&Tag::Byte(0)));
         match nbt.get("Paper.SpawningEntity") {
@@ -23526,9 +24281,7 @@ mod tests {
         assert_eq!(m.phantom_anchor, Some([1, 70, -3]));
         assert!(!m.should_burn_in_day);
         // Старый формат `anchor_pos` (long `BlockPos.asLong`) тоже читается.
-        let packed = ((1i64 & 0x3ff_ffff) << 38)
-            | ((70i64 & 0xfff) << 26)
-            | (-3i64 & 0x3ff_ffff);
+        let packed = ((1i64 & 0x3ff_ffff) << 38) | ((70i64 & 0xfff) << 26) | (-3i64 & 0x3ff_ffff);
         let mut legacy = Compound::new();
         legacy.insert("anchor_pos".into(), Tag::Long(packed));
         legacy.insert("Paper.ShouldBurnInDay".into(), Tag::Byte(1));

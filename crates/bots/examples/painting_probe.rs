@@ -103,6 +103,13 @@ async fn main() {
     }
     let entity = entity.expect("картина не появилась");
 
+    // Раз в 100 тиков картина проверяет опору: мир обязан это пережить, а
+    // картина — остаться (раньше тик вставал на собственном замке).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    while let Ok(event) = tokio::time::timeout_at(deadline, c.next_event()).await {
+        event.expect("сервер разорвал соединение");
+    }
+
     // В творческом картина исчезает без дропа, как в ванили.
     cmd(&mut c, chat, "gamemode survival").await;
     let mut w = Writer::new();

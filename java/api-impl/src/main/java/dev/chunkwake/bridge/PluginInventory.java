@@ -19,8 +19,10 @@ import org.bukkit.inventory.ItemStack;
  * {@link Inventory} из {@code Bukkit.createInventory}: слоты хранит Rust
  * (запросы {@code inv new|get|set}), окно открывает {@code Player.openInventory}.
  */
-final class PluginInventory {
-    private static final Map<Integer, PluginInventory> BY_ID = new ConcurrentHashMap<>();
+final class PluginInventory extends InventoryBase {
+    /** Слабые ссылки: меню, которое плагин забыл, освобождает и слоты в Rust. */
+    private static final Map<Integer, java.lang.ref.WeakReference<PluginInventory>> BY_ID = new ConcurrentHashMap<>();
+    private static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
 
     final Inventory api = Stub.of(Inventory.class, this);
     final int id;
@@ -37,7 +39,19 @@ final class PluginInventory {
         this.type = type;
         this.holder = holder;
         this.title = title;
+        this.mirrors = new SlotMirrors(size, new SlotMirrors.Port() {
+            @Override public String read(int slot) {
+                String[] l = lines();
+                return slot < l.length ? l[slot] : "-";
+            }
+
+            @Override public void write(int slot, String line) {
+                Bridge.world("inv set " + id + " " + slot + " " + line);
+            }
+        });
     }
+
+    private final SlotMirrors mirrors;
 
     static Inventory create(InventoryHolder holder, InventoryType type, int size, Component title) {
         String kind = switch (type) {
@@ -65,20 +79,40 @@ final class PluginInventory {
             });
         }
         PluginInventory inv = new PluginInventory(Integer.parseInt(r.trim()), size, type, holder, title);
-        BY_ID.put(inv.id, inv);
+        int id = inv.id;
+        BY_ID.put(id, new java.lang.ref.WeakReference<>(inv));
+        CLEANER.register(inv, () -> {
+            BY_ID.remove(id);
+            Bridge.world("inv free " + id);
+        });
         return inv.api;
     }
 
+    /** Окно с инвентарём игрока: пять рядов поверх его настоящих слотов. */
+    static PluginInventory of(PlayerImpl owner) {
+        int id = Integer.parseInt(Bridge.world("inv player " + owner.id).trim());
+        return new PluginInventory(id, 45, InventoryType.PLAYER, owner.api, Component.translatable("container.inventory"));
+    }
+
+    /** Сундук Края игрока: слоты общие с его сессией. */
+    static PluginInventory ender(java.util.UUID player, InventoryHolder holder) {
+        String id = Bridge.world("inv ender " + player).trim();
+        if (id.isEmpty()) {
+            return null;
+        }
+        PluginInventory inv = new PluginInventory(Integer.parseInt(id), 27, InventoryType.ENDER_CHEST, holder,
+                Component.translatable("container.enderchest"));
+        BY_ID.put(inv.id, new java.lang.ref.WeakReference<>(inv));
+        return inv;
+    }
+
     static PluginInventory get(int id) {
-        return BY_ID.get(id);
+        var ref = BY_ID.get(id);
+        return ref == null ? null : ref.get();
     }
 
     private String[] lines() {
         return Bridge.world("inv get " + id).split("\n", -1);
-    }
-
-    private static ItemStack stack(String line) {
-        return line.isEmpty() || line.equals("-") ? null : StackImpl.parse(line);
     }
 
     public int getSize() { return size; }
@@ -95,7 +129,7 @@ final class PluginInventory {
             throw new ArrayIndexOutOfBoundsException(index);
         }
         String[] l = lines();
-        return index < l.length ? stack(l[index]) : null;
+        return index < l.length ? mirrors.get(index, l[index]) : null;
     }
 
     public void setItem(int index, ItemStack item) {
@@ -103,6 +137,7 @@ final class PluginInventory {
             throw new ArrayIndexOutOfBoundsException(index);
         }
         String line = StackImpl.line(item);
+        mirrors.detach(index);
         Bridge.world("inv set " + id + " " + index + " " + (line == null ? "-" : line));
     }
 
@@ -110,7 +145,7 @@ final class PluginInventory {
         String[] l = lines();
         ItemStack[] out = new ItemStack[size];
         for (int i = 0; i < size && i < l.length; i++) {
-            out[i] = stack(l[i]);
+            out[i] = mirrors.get(i, l[i]);
         }
         return out;
     }
@@ -132,146 +167,6 @@ final class PluginInventory {
         for (int i = 0; i < size; i++) {
             setItem(i, null);
         }
-    }
-
-    public void clear(int index) { setItem(index, null); }
-
-    public boolean isEmpty() {
-        return Arrays.stream(getContents()).allMatch(s -> s == null || s.isEmpty());
-    }
-
-    public int firstEmpty() {
-        ItemStack[] c = getContents();
-        for (int i = 0; i < c.length; i++) {
-            if (c[i] == null || c[i].isEmpty()) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    public int first(Material m) {
-        ItemStack[] c = getContents();
-        for (int i = 0; i < c.length; i++) {
-            if (c[i] != null && c[i].getType() == m) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    public int first(ItemStack item) {
-        ItemStack[] c = getContents();
-        for (int i = 0; i < c.length; i++) {
-            if (c[i] != null && c[i].equals(item)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    public boolean contains(Material m) { return first(m) >= 0; }
-    public boolean contains(ItemStack item) { return item != null && first(item) >= 0; }
-
-    public boolean containsAtLeast(ItemStack item, int amount) {
-        int n = 0;
-        for (ItemStack s : getContents()) {
-            if (s != null && s.isSimilar(item)) {
-                n += s.getAmount();
-            }
-        }
-        return n >= amount;
-    }
-
-    public HashMap<Integer, ItemStack> all(Material m) {
-        HashMap<Integer, ItemStack> out = new HashMap<>();
-        ItemStack[] c = getContents();
-        for (int i = 0; i < c.length; i++) {
-            if (c[i] != null && c[i].getType() == m) {
-                out.put(i, c[i]);
-            }
-        }
-        return out;
-    }
-
-    /** Как {@code CraftInventory.addItem}: сперва досыпать похожие, потом в пустые. */
-    public HashMap<Integer, ItemStack> addItem(ItemStack... items) {
-        HashMap<Integer, ItemStack> left = new HashMap<>();
-        ItemStack[] c = getContents();
-        for (int k = 0; k < items.length; k++) {
-            ItemStack it = items[k];
-            if (it == null || it.isEmpty()) {
-                continue;
-            }
-            int rest = it.getAmount();
-            int max = Math.min(maxStack, it.getMaxStackSize());
-            for (int i = 0; i < c.length && rest > 0; i++) {
-                if (c[i] != null && c[i].isSimilar(it) && c[i].getAmount() < max) {
-                    int put = Math.min(rest, max - c[i].getAmount());
-                    c[i].setAmount(c[i].getAmount() + put);
-                    rest -= put;
-                    setItem(i, c[i]);
-                }
-            }
-            for (int i = 0; i < c.length && rest > 0; i++) {
-                if (c[i] == null || c[i].isEmpty()) {
-                    ItemStack s = it.clone();
-                    s.setAmount(Math.min(rest, max));
-                    rest -= s.getAmount();
-                    c[i] = s;
-                    setItem(i, s);
-                }
-            }
-            if (rest > 0) {
-                ItemStack s = it.clone();
-                s.setAmount(rest);
-                left.put(k, s);
-            }
-        }
-        return left;
-    }
-
-    public HashMap<Integer, ItemStack> removeItem(ItemStack... items) {
-        HashMap<Integer, ItemStack> left = new HashMap<>();
-        ItemStack[] c = getContents();
-        for (int k = 0; k < items.length; k++) {
-            ItemStack it = items[k];
-            if (it == null) {
-                continue;
-            }
-            int rest = it.getAmount();
-            for (int i = 0; i < c.length && rest > 0; i++) {
-                if (c[i] != null && c[i].isSimilar(it)) {
-                    int take = Math.min(rest, c[i].getAmount());
-                    rest -= take;
-                    c[i].setAmount(c[i].getAmount() - take);
-                    setItem(i, c[i].getAmount() > 0 ? c[i] : null);
-                }
-            }
-            if (rest > 0) {
-                ItemStack s = it.clone();
-                s.setAmount(rest);
-                left.put(k, s);
-            }
-        }
-        return left;
-    }
-
-    public void remove(Material m) {
-        ItemStack[] c = getContents();
-        for (int i = 0; i < c.length; i++) {
-            if (c[i] != null && c[i].getType() == m) {
-                setItem(i, null);
-            }
-        }
-    }
-
-    public java.util.ListIterator<ItemStack> iterator() {
-        return Arrays.asList(getContents()).listIterator();
-    }
-
-    public java.util.ListIterator<ItemStack> iterator(int index) {
-        return Arrays.asList(getContents()).listIterator(index);
     }
 
     public int close() {

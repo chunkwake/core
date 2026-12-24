@@ -6,7 +6,7 @@ import org.bukkit.boss.BarFlag;
 import org.bukkit.boss.BarStyle;
 import org.bukkit.boss.KeyedBossBar;
 
-/** Минимальная реализация {@link KeyedBossBar}. */
+/** Полоса с ключом ({@code Bukkit.getBossBar}). */
 final class KeyedBossBarImpl extends BossBarImpl implements KeyedBossBar {
     private final NamespacedKey key;
 

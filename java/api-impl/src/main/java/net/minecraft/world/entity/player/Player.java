@@ -30,8 +30,22 @@ public class Player extends LivingEntity {
         this.name = name;
     }
 
-    public String getName() {
+    @Override
+    public String getPlainTextName() {
         return this.name;
+    }
+
+    @Override
+    public String getScoreboardName() {
+        return this.name;
+    }
+
+    public com.mojang.authlib.GameProfile getGameProfile() {
+        return new com.mojang.authlib.GameProfile(this.getUUID(), this.name);
+    }
+
+    public net.minecraft.server.players.NameAndId nameAndId() {
+        return new net.minecraft.server.players.NameAndId(this.getUUID(), this.name);
     }
 
     public net.minecraft.world.entity.EntityType<?> getType() {

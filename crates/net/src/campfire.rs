@@ -78,9 +78,9 @@ impl Campfire {
         self.cursor = 0;
     }
 
-    /// Следующий слот горящего костра. Рецепт — `(предмет, число)`; нет рецепта —
+    /// Следующий слот горящего костра. Нет рецепта —
     /// результат тот же предмет (`orElse(itemStack)`).
-    pub fn next_lit(&mut self, recipe: impl Fn(i32) -> Option<(i32, i32)>) -> Action {
+    pub fn next_lit(&mut self, recipe: impl Fn(&Stack) -> Option<Stack>) -> Action {
         while (self.cursor as usize) < SLOTS {
             let i = self.cursor as usize;
             self.cursor += 1;
@@ -91,15 +91,7 @@ impl Campfire {
                 self.progress[i] += 1;
             }
             if self.progress[i] >= self.total[i] {
-                let result = match recipe(item.item) {
-                    Some((id, count)) => Stack {
-                        item: id,
-                        count,
-                        damage: 0,
-                        extra: 0,
-                    },
-                    None => item,
-                };
+                let result = recipe(&item).unwrap_or(item);
                 return Action::Ready {
                     slot: i,
                     source: item,
@@ -167,8 +159,12 @@ mod tests {
         }
     }
 
-    fn recipe(item: i32) -> Option<(i32, i32)> {
-        (item == 1).then_some((2, 1))
+    fn recipe(raw: &Stack) -> Option<Stack> {
+        (raw.item == 1).then_some(Stack {
+            item: 2,
+            count: 1,
+            ..*raw
+        })
     }
 
     #[test]

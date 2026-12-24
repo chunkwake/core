@@ -180,6 +180,14 @@ async fn main() {
     p.cmd("tick rate 10000").await;
     let hatched = p.wait_tadpole(180).await;
     p.cmd("tick rate 20").await;
+    // Правила хранятся в мире: вернуть ванильные значения.
+    for rule in [
+        "random_tick_speed 3",
+        "spawn_mobs true",
+        "spawn_monsters true",
+    ] {
+        p.cmd(&format!("gamerule {rule}")).await;
+    }
     assert!(hatched, "икра после размножения не вылупилась");
     println!("frog breeding lays frogspawn ok");
     println!("frogspawn_probe: ok");

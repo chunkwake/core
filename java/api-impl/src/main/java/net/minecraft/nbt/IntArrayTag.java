@@ -26,4 +26,14 @@ public class IntArrayTag implements Tag {
     public String toString() {
         return java.util.Arrays.toString(this.data);
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof IntArrayTag tag && java.util.Arrays.equals(this.data, tag.data);
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Arrays.hashCode(this.data);
+    }
 }

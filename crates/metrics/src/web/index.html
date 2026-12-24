@@ -520,13 +520,15 @@
   var PH_REFRESH = 0, PH_ITEMS = 1, PH_ARROWS = 2, PH_MOBS = 3, PH_ANIMALS = 4,
       PH_ORBS = 5, PH_FURNACES = 6, PH_CAMPFIRES = 7, PH_DEFERRED = 8, PH_PLATES = 9,
       PH_FLUIDS = 10, PH_PISTONS = 11, PH_HOPPERS = 12, PH_SCHEDULED = 13,
-      PH_BLOCKS = 14, PH_MOVES = 15, PH_PLUGINS = 16, PH_TIME = 17;
+      PH_BLOCKS = 14, PH_MOVES = 15, PH_PLUGINS = 16, PH_TIME = 17,
+      PH_WORLD = 18, PH_RANDOM = 19, PH_TRACKING = 20;
 
   // Подписи фаз — только для подробного режима: это внутренние имена.
   var PHASES = [
     "чанки симуляции", "предметы", "стрелы", "мобы", "животные", "сферы опыта",
     "печи", "костры", "правки плагинов", "нажимные плиты", "жидкости", "поршни",
-    "воронки", "редстоун", "отправка блоков", "отправка позиций", "плагины", "часы мира"
+    "воронки", "редстоун", "отправка блоков", "отправка позиций", "плагины", "часы мира",
+    "драконы, визгуны, вибрации", "случайные тики и осадки", "снимок сущностей"
   ];
 
   // Понятные группы: то, что видит админ. Состав совпадает с GROUPS в Rust.
@@ -539,18 +541,19 @@
     {key:"items", label:"Предметы и снаряды", hint:"дроп на земле, стрелы, опыт",
      phases:[PH_ITEMS, PH_ARROWS, PH_ORBS], color:"#8FA3B8"},
     {key:"players", label:"Отправка игрокам", hint:"пакеты о блоках и позициях",
-     phases:[PH_BLOCKS, PH_MOVES], color:"#9DB283"},
-    {key:"chunks", label:"Чанки в симуляции", hint:"пересчёт набора чанков рядом с игроками",
-     phases:[PH_REFRESH], color:"#A8B6C4"},
+     phases:[PH_BLOCKS, PH_MOVES, PH_TRACKING], color:"#9DB283"},
+    {key:"chunks", label:"Чанки в симуляции", hint:"набор чанков рядом с игроками, рост растений, осадки",
+     phases:[PH_REFRESH, PH_RANDOM], color:"#A8B6C4"},
     {key:"plugins", label:"Плагины", hint:"код плагинов в тике",
      phases:[PH_PLUGINS], color:"#C7A96B"},
     {key:"other", label:"Служебное", hint:"часы мира и прочая мелочь",
-     phases:[PH_TIME], color:"#7A7A75"}
+     phases:[PH_TIME, PH_WORLD], color:"#7A7A75"}
   ];
   var PHASE_COLORS = [
     "#8FA3B8", "#A8B6C4", "#B9A9C4", "#C2A98A", "#C7A96B", "#9DB283",
     "#A6A092", "#9AA7B2", "#8D9FAE", "#A3937A", "#B0A38E", "#8F9E87",
-    "#B8AD9A", "#9C9384", "#A7B3BD", "#C0B4A4", "#8B8B86", "#7A7A75"
+    "#B8AD9A", "#9C9384", "#A7B3BD", "#C0B4A4", "#8B8B86", "#7A7A75",
+    "#94A08A", "#B89F7E", "#8C97A6"
   ];
   var profMode = "groups";
   var profile = [];

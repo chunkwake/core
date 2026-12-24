@@ -7,7 +7,7 @@ import net.minecraft.server.level.ServerPlayer;
  * CraftBukkit-совместимый класс игрока: наследник {@link CraftHumanEntity}
  * с {@code getHandle()}, который ищут DecentHolograms, TAB и другие плагины.
  */
-public class CraftPlayer extends CraftLivingEntity {
+public class CraftPlayer extends CraftHumanEntity {
     private final ServerPlayer fallback;
 
     public CraftPlayer(Object impl) {
@@ -32,6 +32,19 @@ public class CraftPlayer extends CraftLivingEntity {
         this.fallback = entity == null ? new ServerPlayer() : entity;
     }
 
+    /** Как в CraftBukkit: игрок равен себе после перезахода и своему `OfflinePlayer`. */
+    @Override
+    public boolean equals(Object o) {
+        return o == this || o instanceof org.bukkit.OfflinePlayer other
+                && getUniqueId() != null && getUniqueId().equals(other.getUniqueId());
+    }
+
+    @Override
+    public int hashCode() {
+        java.util.UUID id = getUniqueId();
+        return id == null ? System.identityHashCode(this) : 485 + id.hashCode();
+    }
+
     public ServerPlayer getHandle() {
         return this.entity != null ? this.entity : this.fallback;
     }
@@ -46,12 +59,10 @@ public class CraftPlayer extends CraftLivingEntity {
 
     /** CraftBukkit-методы каналов, которые ищет Simple Voice Chat. */
     public void addChannel(String channel) {
-        PlayerCalls.call(getHandle(), "addChannel", new Class<?>[]{ String.class },
-                new Object[]{ channel }, void.class);
+        PlayerCalls.extra(getHandle(), "addChannel", channel);
     }
 
     public void removeChannel(String channel) {
-        PlayerCalls.call(getHandle(), "removeChannel", new Class<?>[]{ String.class },
-                new Object[]{ channel }, void.class);
+        PlayerCalls.extra(getHandle(), "removeChannel", channel);
     }
 }

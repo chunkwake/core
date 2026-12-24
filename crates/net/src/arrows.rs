@@ -116,6 +116,8 @@ pub struct Arrow {
     pub owner_block: Option<[i32; 3]>,
     /// `AbstractArrow.hasBeenShot`: `/summon` даёт `false`, выстрел — `true`.
     pub has_been_shot: bool,
+    /// Ждёт ответа плагинов о выстреле: в мире есть, но не летит и не виден.
+    pub held: bool,
     /// `ShulkerBullet.finalTarget`: игрок, за которым снаряд летит.
     pub homing: Option<uuid::Uuid>,
     /// `ShulkerBullet.targetDeltaX/Y/Z`.
@@ -128,6 +130,10 @@ pub struct Arrow {
     pub arrow_effect: Option<(i32, i32, i32)>,
     /// `Entity.remainingFireTicks`: горящая стрела поджигает цель, костёр и ТНТ.
     pub fire_ticks: u32,
+    /// `Entity.isNoGravity`.
+    pub no_gravity: bool,
+    /// Мощность и огонь взрыва, заданные плагином (`Explosive`); `None` — свои у вида.
+    pub blast: Option<(f32, bool)>,
 }
 
 impl Arrow {
@@ -207,9 +213,12 @@ impl Arrow {
             flight_steps: 0,
             move_axis: 1,
             arrow_effect: None,
+            blast: None,
             owner_block: None,
             has_been_shot: false,
+            held: false,
             fire_ticks: 0,
+            no_gravity: false,
         }
     }
 
@@ -688,7 +697,9 @@ pub fn step_frames(
         DRAG
     };
     a.vel = a.vel.map(|v| v * drag);
-    a.vel[1] -= if a.thrown { THROWN_GRAVITY } else { GRAVITY };
+    if !a.no_gravity {
+        a.vel[1] -= if a.thrown { THROWN_GRAVITY } else { GRAVITY };
+    }
     hits
 }
 

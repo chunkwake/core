@@ -2362,6 +2362,18 @@ impl PlayPlan {
         let mut rows = Vec::new();
         let mut unlocked: Vec<String> = Vec::new();
         let mut added = 0;
+        // `PlayerRecipeDiscoverEvent` — до замка книги.
+        let mut vetoed = HashSet::new();
+        if self.event_listens(crate::live::Event::PlayerRecipeDiscover) {
+            for id in ids {
+                if let Some(entry) = self.recipe_book().entries_for(id).first()
+                    && !self.recipe_known(uuid, &entry.id)
+                    && self.discover_vetoed(uuid, &entry.id, entry.notification)
+                {
+                    vetoed.insert(entry.id.clone());
+                }
+            }
+        }
         let mut all = self.recipe_books.lock().unwrap();
         let state = all.entry(uuid).or_default();
         for id in ids {
@@ -2370,7 +2382,7 @@ impl PlayPlan {
                 continue;
             }
             let canonical = list[0].id.clone();
-            if state.known.contains(&canonical) {
+            if state.known.contains(&canonical) || vetoed.contains(&canonical) {
                 continue;
             }
             for &entry in &list {
@@ -2523,8 +2535,7 @@ impl PlayPlan {
                     self.put_ingredient(inv, &mut window.slots[0], template, 1);
                     self.put_ingredient(inv, &mut window.slots[1], base, 1);
                     self.put_ingredient(inv, &mut window.slots[2], addition, 1);
-                    window.slots[3] =
-                        crate::smithing::result(&window.slots, &self.survival.smithing);
+                    window.slots[3] = self.smithing_result(&window.slots);
                     return Ok(window.slots[3].is_some());
                 }
                 Ok(false)

@@ -207,6 +207,8 @@ async fn main() {
     let by = 64;
     for line in [
         "difficulty peaceful".to_string(),
+        // Пополнение — часть работы, а она идёт с 2000 до 9000.
+        "time set 3000".to_string(),
         "gamemode survival".to_string(),
         "kill @e[type=minecraft:villager]".to_string(),
         "kill @e[type=minecraft:wandering_trader]".to_string(),
@@ -239,7 +241,7 @@ async fn main() {
 
     // 1. Фермер у компостера: сделка тратит запас.
     p.cmd(&format!(
-        "summon minecraft:villager {} {} {} {{VillagerData:{{profession:\"minecraft:farmer\",level:1}},Xp:0}}",
+        "summon minecraft:villager {} {} {} {{VillagerData:{{profession:\"minecraft:farmer\",level:1}},Xp:1,Offers:{{Recipes:[{{buy:{{id:\"minecraft:wheat\",count:20}},sell:{{id:\"minecraft:emerald\",count:1}},maxUses:16,rewardExp:1b,xp:2,priceMultiplier:0.05f}}]}}}}",
         BX as f64 + 1.2,
         by as f64,
         BZ as f64 + 0.5
@@ -250,8 +252,7 @@ async fn main() {
     p.interact(villager).await;
     let window = p.window.expect("окно торговли не открылось");
     p.trade_select(0).await;
-    p.click(window, 30).await;
-    p.click(window, 0).await;
+    // Оплату в слоты уже переложил `select_trade` (`MerchantMenu.tryMoveItems`).
     p.click(window, 2).await;
     p.click(window, 31).await;
     p.pump(300).await;
@@ -314,8 +315,7 @@ async fn main() {
     p.cmd("give boater minecraft:emerald 5").await;
     p.select(0).await;
     p.trade_select(0).await;
-    p.click(window, 30).await;
-    p.click(window, 0).await;
+    // Оплату в слоты уже переложил `select_trade` (`MerchantMenu.tryMoveItems`).
     p.click(window, 2).await;
     p.click(window, 31).await;
     p.pump(400).await;

@@ -35,9 +35,12 @@ pub const PH_BLOCKS: usize = 14;
 pub const PH_MOVES: usize = 15;
 pub const PH_PLUGINS: usize = 16;
 pub const PH_TIME: usize = 17;
+pub const PH_WORLD: usize = 18;
+pub const PH_RANDOM: usize = 19;
+pub const PH_TRACKING: usize = 20;
 
 /// Сколько фаз в профиле.
-pub const PHASE_COUNT: usize = 18;
+pub const PHASE_COUNT: usize = 21;
 
 /// Ключи фаз: стабильные имена для JSON, CLI и подписей.
 ///
@@ -62,6 +65,9 @@ pub const PHASES: [&str; PHASE_COUNT] = [
     "moves",
     "plugins",
     "time",
+    "world",
+    "random",
+    "tracking",
 ];
 
 /// Подписи фаз для человека.
@@ -88,11 +94,14 @@ pub const PHASE_LABELS: [&str; PHASE_COUNT] = [
     "отправка позиций",
     "плагины",
     "часы мира",
+    "драконы, визгуны, вибрации",
+    "случайные тики и осадки",
+    "снимок сущностей",
 ];
 
 /// Понятная группа фаз: то, что видит админ, а не внутренние имена.
 ///
-/// Разбивка на 18 фаз нужна, чтобы найти виновника, но читать её как
+/// Разбивка на 21 фазу нужна, чтобы найти виновника, но читать её как
 /// список «плиты, отложенные правки, рассылка блоков» невозможно: это
 /// устройство кода, а не то, о чём думает владелец сервера. Группы
 /// отвечают на его вопрос («мобы тормозят» или «механизмы»), а точные
@@ -145,13 +154,13 @@ pub const GROUPS: [PhaseGroup; GROUP_COUNT] = [
         key: "players",
         label: "Отправка игрокам",
         hint: "пакеты о блоках и позициях",
-        phases: &[PH_BLOCKS, PH_MOVES],
+        phases: &[PH_BLOCKS, PH_MOVES, PH_TRACKING],
     },
     PhaseGroup {
         key: "chunks",
         label: "Чанки в симуляции",
-        hint: "пересчёт набора чанков рядом с игроками",
-        phases: &[PH_REFRESH],
+        hint: "набор чанков рядом с игроками, рост растений, осадки",
+        phases: &[PH_REFRESH, PH_RANDOM],
     },
     PhaseGroup {
         key: "plugins",
@@ -163,7 +172,7 @@ pub const GROUPS: [PhaseGroup; GROUP_COUNT] = [
         key: "other",
         label: "Служебное",
         hint: "часы мира и прочая мелочь",
-        phases: &[PH_TIME],
+        phases: &[PH_TIME, PH_WORLD],
     },
 ];
 

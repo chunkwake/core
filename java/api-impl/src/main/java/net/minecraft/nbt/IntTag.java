@@ -25,4 +25,14 @@ public final class IntTag implements Tag {
     public String toString() {
         return Integer.toString(this.value);
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof IntTag tag && this.value == tag.value;
+    }
+
+    @Override
+    public int hashCode() {
+        return Integer.hashCode(this.value);
+    }
 }

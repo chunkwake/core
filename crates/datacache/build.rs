@@ -6,6 +6,7 @@ const EXTRACTORS: &[&str] = &[
     "ChunkwakeBiomes",
     "ChunkwakeWorldgen",
     "ChunkwakeShapes",
+    "ChunkwakeBlockTraits",
     "ChunkwakeInstruments",
     "ChunkwakeMapColors",
     "ChunkwakeEntities",

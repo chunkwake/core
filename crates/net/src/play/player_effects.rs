@@ -45,6 +45,21 @@ impl PlayPlan {
             }
             return Some("1".into());
         }
+        // `Player.getIdleDuration` в миллисекундах и `resetIdleDuration`.
+        if command == "idle" {
+            let clock = self.idle.lock().unwrap().get(&uuid).cloned();
+            let ms = clock.map_or(0, |c| self.idle_for(&c).as_millis());
+            return Some(ms.to_string());
+        }
+        if command == "idlereset" {
+            if let Some(clock) = self.idle.lock().unwrap().get(&uuid) {
+                clock.store(self.idle_now(), std::sync::atomic::Ordering::Relaxed);
+            }
+            return Some("1".into());
+        }
+        if command == "using" {
+            return Some(self.using_request(uuid));
+        }
         if command == "scoreboardsync" {
             let board = self.scoreboard.lock().unwrap().clone();
             let teams = self.teams.lock().unwrap().to_json();
@@ -76,6 +91,10 @@ impl PlayPlan {
                 play::level_event(self.ids.level_event, event, pos, data, false),
             );
             return Some("1".into());
+        }
+        if let Some(rest) = command.strip_prefix("mapdata ") {
+            let sent = self.send_map_data(uuid, rest).is_some();
+            return Some(if sent { "1" } else { "0" }.into());
         }
         if let Some(rest) = command.strip_prefix("sendmap ") {
             let Ok(id) = rest.trim().parse::<i32>() else {
@@ -137,65 +156,11 @@ impl PlayPlan {
             );
             return Some("1".into());
         }
-        if let Some(rest) = command.strip_prefix("hideplayer ") {
-            let Ok(target) = Uuid::parse_str(rest.trim()) else {
-                return Some("0".into());
-            };
-            let entity = self
-                .hub
-                .players
-                .lock()
-                .unwrap()
-                .values()
-                .find(|p| p.entry.uuid == target)
-                .map(|p| p.entity_id);
-            if let Some(id) = entity {
-                self.send_to(uuid, play::remove_entities(self.ids.remove_entities, &[id]));
-                return Some("1".into());
-            }
-            return Some("0".into());
-        }
-        if let Some(rest) = command.strip_prefix("showplayer ") {
-            let Ok(target) = Uuid::parse_str(rest.trim()) else {
-                return Some("0".into());
-            };
-            let player = self
-                .hub
-                .players
-                .lock()
-                .unwrap()
-                .values()
-                .find(|p| p.entry.uuid == target)
-                .map(|p| (p.entity_id, p.pos, p.yaw, p.pitch));
-            if let Some((id, pos, yaw, pitch)) = player {
-                self.send_to(
-                    uuid,
-                    play::add_entity_moving(
-                        self.ids.add_entity,
-                        id,
-                        target,
-                        self.player_type,
-                        pos,
-                        [0.0; 3],
-                        yaw,
-                        pitch,
-                        0,
-                    ),
-                );
-                return Some("1".into());
-            }
-            return Some("0".into());
-        }
-        if let Some(rest) = command.strip_prefix("hideentity ") {
-            let Ok(id) = rest.trim().parse::<i32>() else {
-                return Some("0".into());
-            };
-            self.send_to(uuid, play::remove_entities(self.ids.remove_entities, &[id]));
-            return Some("1".into());
-        }
-        if command.strip_prefix("showentity ").is_some() {
-            // Не-игровые сущности пока не восстанавливаем: нужен add_entity с типом/позой.
-            return Some("0".into());
+        if let Some(rest) = command.strip_prefix("flip ") {
+            return Some(
+                self.flip_visibility(uuid, rest)
+                    .unwrap_or_else(|| "0".into()),
+            );
         }
         if let Some(rest) = command.strip_prefix("tablist ") {
             let mut it = rest.split_whitespace();
@@ -344,7 +309,8 @@ impl PlayPlan {
             self.push_control(uuid, crate::live::Control::Inventory);
             return Some("1".into());
         }
-        Some("0".into())
+        self.player_pref_request(uuid, command)
+            .or_else(|| Some("0".into()))
     }
 
     /// Отправляет одному клиенту полный scoreboard (`setScoreboard`).
@@ -457,8 +423,19 @@ fn hex_utf8(text: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+pub(super) fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let pairs = text.as_bytes().as_chunks::<2>().0;
+    pairs
+        .iter()
+        .map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok())
+        .collect()
+}
+
 /// JSON-компонент из hex-байтов (Java присылает UTF-8 Gson JSON).
-fn hex_component(text: &str) -> Option<serde_json::Value> {
+pub(super) fn hex_component(text: &str) -> Option<serde_json::Value> {
     if !text.len().is_multiple_of(2) || text.len() > 32768 {
         return None;
     }

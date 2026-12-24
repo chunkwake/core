@@ -207,6 +207,8 @@ async fn main() {
     p.cmd("gamerule random_tick_speed 0").await;
     p.pump(500).await;
     p.row("decayed");
+    // Правило хранится в мире: вернуть ванильное значение.
+    p.cmd("gamerule random_tick_speed 3").await;
     for l in &p.log {
         println!("{l}");
     }

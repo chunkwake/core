@@ -40,8 +40,7 @@ impl Probe {
             } else if id == self.cb_entity_data {
                 let mut r = Reader::new(&body);
                 if let Ok(entity) = r.var_int() {
-                    loop {
-                        let Ok(key) = r.u8() else { break };
+                    while let Ok(key) = r.u8() {
                         if key == 0xff {
                             break;
                         }

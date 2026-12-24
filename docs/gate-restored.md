@@ -87,6 +87,31 @@ PROBE-FAIL: (пусто)
 прошли; в текущем стенде 103 jar (два старых jar из исторического набора
 отсутствуют в окружении).
 
+## Прогон 24.12.2026
+
+103 jar, debug-сборка, свой каталог сервера, вход бота и 45 секунд работы.
+Второй сервер с проверкой API шёл параллельно, поэтому время старта не показательно.
+
+```text
+plugins: 100 of 100 enabled in 69716 ms
+failed: 0   panics: 0   NoSuch/Unsupported: 1
+```
+
+Отдельный прогон того же дня без соседей занял 36,6 с. Почти половину времени
+медленного прогона (32 с) занял `ImageFrame`: он ждал ответа `api.loohpjames.com`
+в `onEnable`.
+
+Что осталось в журнале и почему:
+
+| Запись | Причина |
+|---|---|
+| CraftEngine: `AbstractArrowProxy` | нет NMS-класса стрелы; свой вид у брошенных предметов CraftEngine не появится |
+| FAWE: `BlockTypesCache` | нет NMS-адаптера FAWE для 26.3 |
+| ProtocolLib: `handle cannot be NULL` | серверный injector-API не поддержан |
+| ItemJoin: `no Vector class` | WorldEdit и FAWE стоят рядом: WorldGuard связан с одним, ItemJoin находит другой |
+| nightcore: `Invalid ItemStack tag` | старый конфиг стенда; с чистыми настройками ошибки нет |
+| `BindException`, `Read timed out`, токен DiscordSRV | окружение стенда |
+
 ## Воспроизведение
 
 ```powershell

@@ -146,7 +146,6 @@ final class Events {
 
     static String fire(PluginManager plugins, PlayerImpl p, int kind, String arg) {
         return switch (kind) {
-            case Bridge.EVENT_DAMAGE -> damage(plugins, p, arg);
             case Bridge.EVENT_DEATH -> death(plugins, p, arg);
             case Bridge.EVENT_DROP -> {
                 String[] f = arg.split(" ");
@@ -156,8 +155,14 @@ final class Events {
             }
             case Bridge.EVENT_PICKUP -> {
                 String[] f = arg.split(" ");
-                EntityPickupItemEvent e = new EntityPickupItemEvent(p.api, item(p, f[0], Integer.parseInt(f[1])),
-                        Integer.parseInt(f[2]));
+                var item = item(p, f[0], Integer.parseInt(f[1]));
+                int rest = Integer.parseInt(f[2]);
+                // `ItemEntity.playerTouch`: сначала устаревшее событие, его отмена переходит дальше.
+                @SuppressWarnings("deprecation")
+                var old = new org.bukkit.event.player.PlayerPickupItemEvent(p.api, item, rest);
+                plugins.callEvent(old);
+                EntityPickupItemEvent e = new EntityPickupItemEvent(p.api, item, rest);
+                e.setCancelled(old.isCancelled());
                 plugins.callEvent(e);
                 yield e.isCancelled() ? "c" : "";
             }
@@ -191,18 +196,6 @@ final class Events {
             case Bridge.EVENT_INVENTORY_CLICK -> inventoryClick(plugins, p, arg);
             case Bridge.EVENT_INVENTORY_OPEN -> p.inventoryOpened(arg);
             case Bridge.EVENT_INVENTORY_CLOSE -> p.inventoryClosed(arg);
-            case Bridge.EVENT_SHOOT_BOW -> {
-                // оружие снаряд сила рука тратить
-                String[] f = arg.split(" ");
-                boolean consume = f.length < 5 || f[4].equals("1");
-                var bow = new ItemStack(org.bukkit.Material.matchMaterial(f[0]));
-                var ammo = new ItemStack(org.bukkit.Material.matchMaterial(f[1]));
-                var e = new org.bukkit.event.entity.EntityShootBowEvent(p.api, bow, ammo,
-                        Stub.of(org.bukkit.entity.Arrow.class, new ArrowImpl(p.api.getEyeLocation())),
-                        org.bukkit.inventory.EquipmentSlot.valueOf(f[3]), Float.parseFloat(f[2]), consume);
-                plugins.callEvent(e);
-                yield e.isCancelled() ? "c" : e.shouldConsumeItem() != consume ? (e.shouldConsumeItem() ? "1" : "0") : "";
-            }
             case Bridge.EVENT_POTION -> potion(plugins, p, arg);
             case Bridge.EVENT_PREPARE_ENCHANT -> prepareEnchant(plugins, p, arg);
             case Bridge.EVENT_PREPARE_GRINDSTONE -> prepareGrindstone(plugins, p, arg);
@@ -266,8 +259,6 @@ final class Events {
                 yield "";
             }
             case Bridge.EVENT_TELEPORT -> teleport(plugins, p, arg);
-            case Bridge.EVENT_PROJECTILE_LAUNCH -> projectileLaunch(plugins, p, arg);
-            case Bridge.EVENT_PROJECTILE_HIT -> projectileHit(plugins, p, arg);
             case Bridge.EVENT_VEHICLE_ENTER -> vehicle(plugins, p, arg, true);
             case Bridge.EVENT_VEHICLE_EXIT -> vehicle(plugins, p, arg, false);
             case Bridge.EVENT_HANGING_PLACE -> hanging(plugins, p, arg, true);
@@ -440,30 +431,64 @@ final class Events {
      * затем {@code AsyncChatEvent} с рендером → JSON итогового сообщения или {@code c}.
      */
     private static String chat(PluginManager plugins, PlayerImpl p, String text) {
-        Component name = Component.text(p.name);
+        if (p.conversations.active()) {
+            // `handleChat`: ответ разговору — на главном потоке, в общий чат не идёт.
+            Bridge.server.scheduler().post(() -> p.conversations.accept(text));
+            return "c";
+        }
+        Component name = p.api.displayName();
         Set<Player> players = new HashSet<>(Bukkit.getOnlinePlayers());
         AsyncPlayerChatEvent legacy = new AsyncPlayerChatEvent(false, p.api, text, players);
         plugins.callEvent(legacy);
-        if (legacy.isCancelled()) {
-            return "c";
+        // `ChatProcessor`: синхронное событие получает итог асинхронного и правит его.
+        if (org.bukkit.event.player.PlayerChatEvent.getHandlerList().getRegisteredListeners().length > 0) {
+            @SuppressWarnings("deprecation")
+            var old = new org.bukkit.event.player.PlayerChatEvent(p.api, legacy.getMessage(), legacy.getFormat(),
+                    legacy.getRecipients());
+            old.setCancelled(legacy.isCancelled());
+            plugins.callEvent(old);
+            legacy.setMessage(old.getMessage());
+            legacy.setFormat(old.getFormat());
+            legacy.setCancelled(old.isCancelled());
         }
         Component message = LegacyComponentSerializer.legacySection().deserialize(legacy.getMessage());
         ChatRenderer renderer = ChatRenderer.defaultRenderer();
         if (!legacy.getFormat().equals("<%1$s> %2$s")) {
-            String formatted = String.format(legacy.getFormat(), p.name, legacy.getMessage());
+            String formatted = String.format(legacy.getFormat(), p.api.getDisplayName(), legacy.getMessage());
             Component fixed = LegacyComponentSerializer.legacySection().deserialize(formatted);
-            renderer = (source, display, msg, viewer) -> fixed;
+            renderer = ChatRenderer.viewerUnaware((source, display, msg) -> fixed);
         }
-        Set<Audience> viewers = new HashSet<>(players);
+        Set<Audience> viewers = new HashSet<>(legacy.getRecipients());
         viewers.add(Bukkit.getConsoleSender());
         AsyncChatEvent e = new AsyncChatEvent(false, p.api, viewers, renderer, message, message,
                 SignedMessage.system(text, message));
+        e.setCancelled(legacy.isCancelled());
         plugins.callEvent(e);
         if (e.isCancelled()) {
             return "c";
         }
-        return GsonComponentSerializer.gson().serialize(e.renderer().render(p.api, name, e.message(), Audience.empty()));
+        Set<Audience> everyone = new HashSet<>(Bukkit.getOnlinePlayers());
+        everyone.add(Bukkit.getConsoleSender());
+        if (e.renderer() instanceof ChatRenderer.ViewerUnaware && everyone.equals(e.viewers())) {
+            return gson(e.renderer().render(p.api, name, e.message(), Audience.empty()));
+        }
+        // Круг зрителей или вид сообщения у каждого свой (местный чат, упоминания).
+        StringBuilder each = new StringBuilder("each");
+        for (Audience viewer : e.viewers()) {
+            Component shown = e.renderer().render(p.api, name, e.message(), viewer);
+            if (viewer instanceof Player to) {
+                each.append('\n').append(to.getUniqueId()).append(' ').append(gson(shown));
+            } else if (viewer instanceof org.bukkit.command.ConsoleCommandSender) {
+                each.append("\n- ").append(gson(shown));
+            } else {
+                viewer.sendMessage(shown);
+            }
+        }
+        return each.toString();
     }
+
+    /** JSON в одну строку: переводы строк внутри текста Gson экранирует. */
+    private static String gson(Component c) { return GsonComponentSerializer.gson().serialize(c); }
 
     /** Сфера опыта для событий: величина и место. */
     static org.bukkit.entity.ExperienceOrb orb(PlayerImpl p, int value, double x, double y, double z) {
@@ -536,12 +561,23 @@ final class Events {
                 Component.translatable("container.grindstone"));
         var e = new org.bukkit.event.inventory.PrepareGrindstoneEvent(view.api, result);
         plugins.callEvent(e);
-        String now = StackImpl.line(e.getResult());
+        String now = StackImpl.line(prepared(plugins, view.api, e.getResult()));
         String before = StackImpl.line(result);
         if (now == null) {
             return before == null ? "" : "e";
         }
         return now.equals(before) ? "" : "i " + now;
+    }
+
+    /** {@code CraftEventFactory.callPrepareResultEvent}: общее событие станций после своего. */
+    static ItemStack prepared(PluginManager plugins, org.bukkit.inventory.InventoryView view, ItemStack result) {
+        if (com.destroystokyo.paper.event.inventory.PrepareResultEvent.getHandlerList()
+                .getRegisteredListeners().length == 0) {
+            return result;
+        }
+        var e = new com.destroystokyo.paper.event.inventory.PrepareResultEvent(view, result);
+        plugins.callEvent(e);
+        return e.getResult();
     }
 
     private static ItemStack grindStack(String line) {
@@ -620,7 +656,8 @@ final class Events {
         Block placed = new BlockImpl(w, x, y, z, f[3]).api;
         Block against = new BlockImpl(w, Integer.parseInt(f[4]), Integer.parseInt(f[5]), Integer.parseInt(f[6]), null).api;
         EquipmentSlot hand = EquipmentSlot.valueOf(f[7]);
-        BlockState replaced = Stub.of(BlockState.class, new StateImpl(new BlockImpl(w, x, y, z, "minecraft:air").api));
+        BlockState replaced = BlockSnapshots.of(new BlockImpl(w, x, y, z, null).api,
+                Bridge.server.createBlockData(org.bukkit.Material.AIR));
         BlockPlaceEvent e = new BlockPlaceEvent(placed, replaced, against, p.api.getInventory().getItem(hand),
                 p.api, true, hand);
         plugins.callEvent(e);
@@ -733,17 +770,6 @@ final class Events {
         return true;
     }
 
-    /** Заменённый блок (до установки — воздух). */
-    record StateImpl(Block block) {
-        public Block getBlock() { return block; }
-        public org.bukkit.Material getType() { return block.getType(); }
-        public World getWorld() { return block.getWorld(); }
-        public int getX() { return block.getX(); }
-        public int getY() { return block.getY(); }
-        public int getZ() { return block.getZ(); }
-        public Location getLocation() { return block.getLocation(); }
-    }
-
     /** {@code from(x y z yaw pitch) to(…)} → {@code c}, {@code t x y z yaw pitch} или пусто. */
     private static String move(PluginManager plugins, PlayerImpl p, String arg) {
         String[] f = arg.split(" ");
@@ -791,6 +817,12 @@ final class Events {
         }
         Block block = air ? null
                 : new BlockImpl(p.getWorld(), Integer.parseInt(f[1]), Integer.parseInt(f[2]), Integer.parseInt(f[3]), null).api;
+        if (action == Action.PHYSICAL) {
+            // `callPlayerInteractEvent(player, PHYSICAL, pos, null, null, null)`: без предмета и руки.
+            PlayerInteractEvent step = new PlayerInteractEvent(p.api, action, null, block, BlockFace.SELF, null);
+            plugins.callEvent(step);
+            return step.isCancelled() ? "c" : "";
+        }
         PlayerInteractEvent e = new PlayerInteractEvent(p.api, action, item == null || item.isEmpty() ? null : item,
                 block, BlockFace.valueOf(f[4]), hand);
         plugins.callEvent(e);
@@ -834,26 +866,6 @@ final class Events {
                 f[at + 2].equals("1"), f[at + 3].equals("1"), f[at + 4].equals("1"));
     }
 
-    /** {@code CAUSE amount} → {@code c} или {@code d <итоговый урон>}. */
-    private static String damage(PluginManager plugins, PlayerImpl p, String arg) {
-        String[] f = arg.split(" ");
-        EntityDamageEvent.DamageCause cause = EntityDamageEvent.DamageCause.valueOf(f[0]);
-        EntityDamageEvent e = new EntityDamageEvent(p.api, cause, source(typeKey(cause)), Double.parseDouble(f[1]));
-        plugins.callEvent(e);
-        return e.isCancelled() ? "c" : "d " + (float) e.getFinalDamage();
-    }
-
-    private static String typeKey(EntityDamageEvent.DamageCause cause) {
-        return switch (cause) {
-            case FALL -> "minecraft:fall";
-            case VOID -> "minecraft:out_of_world";
-            case STARVATION -> "minecraft:starve";
-            case POISON, MAGIC -> "minecraft:magic";
-            case WITHER -> "minecraft:wither";
-            default -> "minecraft:generic";
-        };
-    }
-
     /**
      * {@code type\nmessage json\nitem count…} → {@code keepInventory\nmessage json\nitem count…}
      * (как {@code CraftEventFactory.callPlayerDeathEvent}).
@@ -869,7 +881,12 @@ final class Events {
                 ? GsonComponentSerializer.gson().deserialize(lines[1]) : null;
         String[] head = lines[0].split(" ");
         int droppedExp = head.length > 1 ? Integer.parseInt(head[1]) : 0;
-        PlayerDeathEvent e = new PlayerDeathEvent(p.api, source(head[0]), drops, droppedExp, message, true);
+        // Виновник смерти — из последнего удара, если это он и убил.
+        EntityDamageEvent last = DamageEvents.last(p.api.getUniqueId());
+        DamageSource source = last != null
+                && last.getDamageSource().getDamageType().getKey().asString().equals(head[0])
+                ? last.getDamageSource() : source(head[0]);
+        PlayerDeathEvent e = new PlayerDeathEvent(p.api, source, drops, droppedExp, message, true);
         plugins.callEvent(e);
         // keepInventory keepLevel опыт-сферами newLevel newExp newTotalExp
         StringBuilder out = new StringBuilder(e.getKeepInventory() ? "1" : "0")
@@ -948,6 +965,11 @@ final class Events {
         ItemStack cursor = l.length > cursorIndex && !l[cursorIndex].equals("-")
                 ? StackImpl.parse(l[cursorIndex]) : null;
         ViewImpl view = pid > 0 ? p.viewFor(pid) : null;
+        if (view == null && pid > 0 && p.leaving(pid)) {
+            // Плагин уже закрыл или сменил это окно, а клик в пути: ваниль
+            // отбрасывает его по номеру окна.
+            return "c";
+        }
         if (view == null) {
             ViewImpl.BlockTop top = new ViewImpl.BlockTop(
                     p, type, new ItemStack[size], null, "");
@@ -1026,8 +1048,13 @@ final class Events {
                 && (type == org.bukkit.event.inventory.InventoryType.CRAFTING
                         || type == org.bukkit.event.inventory.InventoryType.WORKBENCH)) {
             // CraftBukkit: клик по результату верстака — `CraftItemEvent` (подкласс клика).
-            var recipe = new org.bukkit.inventory.ShapelessRecipe(
-                    new org.bukkit.NamespacedKey("chunkwake", "crafted"), cur.clone());
+            org.bukkit.inventory.Recipe recipe =
+                    view.api.getTopInventory() instanceof org.bukkit.inventory.CraftingInventory grid
+                            ? grid.getRecipe() : null;
+            if (recipe == null) {
+                recipe = new org.bukkit.inventory.ShapelessRecipe(
+                        new org.bukkit.NamespacedKey("chunkwake", "crafted"), cur.clone());
+            }
             e = key >= 0
                     ? new org.bukkit.event.inventory.CraftItemEvent(recipe, view.api, slotType, raw, click, action, key)
                     : new org.bukkit.event.inventory.CraftItemEvent(recipe, view.api, slotType, raw, click, action);
@@ -1036,7 +1063,12 @@ final class Events {
                     ? new org.bukkit.event.inventory.InventoryClickEvent(view.api, slotType, raw, click, action, key)
                     : new org.bukkit.event.inventory.InventoryClickEvent(view.api, slotType, raw, click, action);
         }
+        if (raw == 3 && cur != null && type == org.bukkit.event.inventory.InventoryType.SMITHING) {
+            // CraftBukkit: клик по результату кузницы — `SmithItemEvent`.
+            e = new org.bukkit.event.inventory.SmithItemEvent(view.api, slotType, raw, click, action, key);
+        }
         plugins.callEvent(e);
+        view.clickDone();
         StringBuilder out = new StringBuilder(e.isCancelled() ? "c" : "k");
         if (top != null && top.size() == size) {
             // Hotkey-сортировка и другие правки возвращаются в Rust до клика.
@@ -1073,32 +1105,6 @@ final class Events {
         return e.isCancelled() ? "c" : "k";
     }
 
-    /** Брошенный предмет для {@code ProjectileLaunchEvent}: `ТИП x y z vx vy vz\nстопка`. */
-    private static String projectileLaunch(PluginManager plugins, PlayerImpl p, String arg) {
-        String[] lines = arg.split("\n", 2);
-        String[] f = lines[0].trim().split(" ");
-        var type = org.bukkit.entity.EntityType.valueOf(f[0]);
-        Location at = new Location(p.api.getWorld(), Double.parseDouble(f[1]), Double.parseDouble(f[2]),
-                Double.parseDouble(f[3]));
-        var vel = new org.bukkit.util.Vector(Double.parseDouble(f[4]), Double.parseDouble(f[5]),
-                Double.parseDouble(f[6]));
-        ItemStack item = lines.length > 1 && !lines[1].equals("-") ? StackImpl.parse(lines[1]) : null;
-        Class<? extends org.bukkit.entity.Projectile> iface = switch (type) {
-            case SNOWBALL -> org.bukkit.entity.Snowball.class;
-            case EGG -> org.bukkit.entity.Egg.class;
-            case ENDER_PEARL -> org.bukkit.entity.EnderPearl.class;
-            case EXPERIENCE_BOTTLE -> org.bukkit.entity.ThrownExpBottle.class;
-            case ARROW -> org.bukkit.entity.Arrow.class;
-            case TRIDENT -> org.bukkit.entity.Trident.class;
-            case FIREWORK_ROCKET -> org.bukkit.entity.Firework.class;
-            default -> org.bukkit.entity.ThrownPotion.class;
-        };
-        var shot = Stub.of(iface, new ThrownImpl(at, vel, type, p.api, item));
-        var e = new org.bukkit.event.entity.ProjectileLaunchEvent(shot);
-        plugins.callEvent(e);
-        return e.isCancelled() ? "c" : "";
-    }
-
     /** {@code BedEnterAction} Paper: правила кровати и проблема ванили. */
     record BedAction(io.papermc.paper.block.bed.BedRuleResult canSleep,
             io.papermc.paper.block.bed.BedRuleResult canSetSpawn,
@@ -1112,53 +1118,6 @@ final class Events {
     }
 
     /** {@code ProjectileHitEvent}: `ТИП x y z\nцель` (`B x y z`, `P uuid`, `M id вид`, `-`). */
-    private static String projectileHit(PluginManager plugins, PlayerImpl p, String arg) {
-        return projectileHit(plugins, p.api.getWorld(), p.api, arg);
-    }
-
-    /**
-     * {@code ProjectileHitEvent} со стрелком-игроком или мобом (мировое событие
-     * {@link ChunkwakeServer#event}): {@code c} — отменено.
-     */
-    static String projectileHit(PluginManager plugins, World world,
-            org.bukkit.projectiles.ProjectileSource shooter, String arg) {
-        String[] lines = arg.split("\n", 2);
-        String[] f = lines[0].trim().split(" ");
-        org.bukkit.entity.EntityType type;
-        try {
-            type = org.bukkit.entity.EntityType.valueOf(f[0]);
-        } catch (IllegalArgumentException unknown) {
-            return "";
-        }
-        Location at = new Location(world, Double.parseDouble(f[1]), Double.parseDouble(f[2]),
-                Double.parseDouble(f[3]));
-        Class<? extends org.bukkit.entity.Projectile> iface = switch (type) {
-            case SNOWBALL -> org.bukkit.entity.Snowball.class;
-            case EGG -> org.bukkit.entity.Egg.class;
-            case ENDER_PEARL -> org.bukkit.entity.EnderPearl.class;
-            case EXPERIENCE_BOTTLE -> org.bukkit.entity.ThrownExpBottle.class;
-            case SPLASH_POTION, LINGERING_POTION -> org.bukkit.entity.ThrownPotion.class;
-            case TRIDENT -> org.bukkit.entity.Trident.class;
-            case FIREWORK_ROCKET -> org.bukkit.entity.Firework.class;
-            case SPECTRAL_ARROW -> org.bukkit.entity.SpectralArrow.class;
-            default -> org.bukkit.entity.Arrow.class;
-        };
-        var shot = Stub.of(iface, new ThrownImpl(at, new org.bukkit.util.Vector(), type, shooter, null));
-        String[] t = lines.length > 1 ? lines[1].trim().split(" ") : new String[] {"-"};
-        org.bukkit.entity.Entity entity = null;
-        org.bukkit.block.Block block = null;
-        switch (t[0]) {
-            case "B" -> block = world.getBlockAt(Integer.parseInt(t[1]), Integer.parseInt(t[2]),
-                    Integer.parseInt(t[3]));
-            case "P" -> entity = org.bukkit.Bukkit.getPlayer(UUID.fromString(t[1]));
-            case "M" -> entity = MobImpl.of(Integer.parseInt(t[1]), t[2]);
-            default -> { }
-        }
-        var e = new org.bukkit.event.entity.ProjectileHitEvent(shot, entity, block, null);
-        plugins.callEvent(e);
-        return e.isCancelled() ? "c" : "";
-    }
-
     /** {@code VehicleEnterEvent}/{@code VehicleExitEvent}: `ТИП id x y z`. */
     private static String vehicle(PluginManager plugins, PlayerImpl p, String arg, boolean enter) {
         String[] f = arg.trim().split(" ");
@@ -1265,7 +1224,7 @@ final class Events {
         public ItemStack getItemStack() { return new ItemStack(org.bukkit.Material.ARROW); }
     }
 
-    private static Item item(PlayerImpl p, String name, int count) {
+    static Item item(PlayerImpl p, String name, int count) {
         return Stub.of(Item.class, new ItemEntityImpl(p, StackImpl.of(name, count)));
     }
 

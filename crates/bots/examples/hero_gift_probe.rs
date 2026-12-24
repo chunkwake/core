@@ -338,8 +338,7 @@ async fn main() {
     p.cmd("item replace entity @s hotbar.0 with minecraft:wheat 14")
         .await;
     p.select_trade(0).await;
-    p.click(window, 30).await; // пшеница из хотбара
-    p.click(window, 0).await; // в слот покупки
+    // Оплату в слоты уже переложил `select_trade` (`MerchantMenu.tryMoveItems`).
     p.click(window, 2).await; // забрать изумруд
     p.click(window, 31).await; // изумруд в хотбар
     p.pump(300).await;

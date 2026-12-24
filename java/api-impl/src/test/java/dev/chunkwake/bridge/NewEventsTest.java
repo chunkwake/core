@@ -46,7 +46,7 @@ class NewEventsTest {
         // Снимок игрока без Rust: мир — оверворлд.
         var last = PlayerImpl.class.getDeclaredField("last");
         last.setAccessible(true);
-        last.set(player, PlayerImpl.State.parse("20 20 5 0 0 0 0.5 64 0.5 0 0"));
+        last.set(player, new PlayerImpl.Seen(0, PlayerImpl.State.parse("20 20 5 0 0 0 0.5 64 0.5 0 0")));
         player.online = false;
         plugin = Stub.of(Plugin.class, new PaperCommandsTest.FakePlugin(
                 new PluginDescriptionFile(new StringReader("name: T\nversion: 1\nmain: t.T\n")), true));
@@ -55,6 +55,7 @@ class NewEventsTest {
     @AfterEach
     void unregister() {
         HandlerList.unregisterAll(plugin);
+        Bridge.offline = null;
         if (!errors.isEmpty()) {
             throw new AssertionError("listener failed", errors.get(0));
         }
@@ -75,6 +76,17 @@ class NewEventsTest {
     private String fire(int kind, String arg) {
         return Events.fire(server.api.getPluginManager(), player, kind, arg);
     }
+
+    /** Через тот же вход, что и ядро: таблица событий, игрок в сети. */
+    private String send(int kind, String arg) {
+        Bridge.server = server;
+        server.online.put(ID, player);
+        Bridge.offline = line -> "";
+        return server.event(kind, ID, arg);
+    }
+
+    private static final String BALL = "E:7:minecraft:snowball:00000000-0000-0000-0000-000000000007|P:" + ID;
+    private static final String ARROW = "E:8:minecraft:arrow:00000000-0000-0000-0000-000000000008";
 
     @Test
     void swapHandsReplacesBothHands() {
@@ -125,7 +137,7 @@ class NewEventsTest {
                     assertSame(player.api, e.getEntity().getShooter());
                     e.setCancelled(true);
                 });
-        assertEquals("c", fire(Bridge.EVENT_PROJECTILE_LAUNCH, "SNOWBALL 1 65 2 0.1 0.2 0.3\nminecraft:snowball 1"));
+        assertEquals("c", send(Bridge.EVENT_PROJECTILE_LAUNCH, BALL));
     }
 
     @Test
@@ -142,8 +154,8 @@ class NewEventsTest {
                         e.setCancelled(true);
                     }
                 });
-        assertEquals("", fire(Bridge.EVENT_PROJECTILE_HIT, "ARROW 3.5 64.2 1.5\nB 3 64 1"));
-        assertEquals("c", fire(Bridge.EVENT_PROJECTILE_HIT, "ARROW 3.5 64.2 1.5\n-"));
+        assertEquals("", send(Bridge.EVENT_PROJECTILE_HIT, ARROW + " 3.5 64.2 1.5\nB 3 64 1"));
+        assertEquals("c", send(Bridge.EVENT_PROJECTILE_HIT, ARROW + " 3.5 64.2 1.5\n-"));
         assertEquals(1, hits[0]);
         assertEquals(1, hits[1]);
     }
@@ -167,8 +179,8 @@ class NewEventsTest {
                     assertInstanceOf(org.bukkit.entity.Skeleton.class, e.getEntity().getShooter());
                     e.setCancelled(true);
                 });
-        assertEquals("c", server.event(Bridge.EVENT_PROJECTILE_HIT, new UUID(0, 0),
-                "minecraft:overworld 9 skeleton\nARROW 1.5 64.5 1.5\n-"));
+        assertEquals("c", send(Bridge.EVENT_PROJECTILE_HIT,
+                ARROW + "|M:9:skeleton 1.5 64.5 1.5\n-"));
     }
 
     @Test
@@ -226,6 +238,7 @@ class NewEventsTest {
     @Test
     void craftItemOnResultSlot() {
         boolean[] seen = new boolean[1];
+        Bridge.offline = line -> "";
         on(org.bukkit.event.inventory.CraftItemEvent.class,
                 org.bukkit.event.inventory.CraftItemEvent.getHandlerList(), e -> {
                     assertNotNull(e.getRecipe());
@@ -352,5 +365,48 @@ class NewEventsTest {
         on(org.bukkit.event.block.LeavesDecayEvent.class,
                 org.bukkit.event.block.LeavesDecayEvent.getHandlerList(), e -> e.setCancelled(true));
         assertEquals("c", server.event(Bridge.EVENT_LEAVES_DECAY, new UUID(0, 0), "4 70 4"));
+    }
+
+    @Test
+    void cooldownAndExhaustionCanBeChanged() {
+        on(io.papermc.paper.event.player.PlayerItemCooldownEvent.class,
+                io.papermc.paper.event.player.PlayerItemCooldownEvent.getHandlerList(), e -> {
+                    assertEquals(Material.ENDER_PEARL, e.getType());
+                    e.setCooldown(e.getCooldown() * 2);
+                });
+        assertEquals("40", send(342, "minecraft:ender_pearl minecraft:ender_pearl 20"));
+        on(org.bukkit.event.entity.EntityExhaustionEvent.class,
+                org.bukkit.event.entity.EntityExhaustionEvent.getHandlerList(), e -> {
+                    assertEquals(org.bukkit.event.entity.EntityExhaustionEvent.ExhaustionReason.ATTACK,
+                            e.getExhaustionReason());
+                    e.setCancelled(true);
+                });
+        assertEquals("c", send(343, "ATTACK 0.1"));
+    }
+
+    @Test
+    void borderEventsChangeSizeAndCenter() {
+        on(io.papermc.paper.event.world.border.WorldBorderBoundsChangeEvent.class,
+                io.papermc.paper.event.world.border.WorldBorderBoundsChangeEvent.getHandlerList(), e -> {
+                    assertEquals(100.0, e.getOldSize());
+                    e.setNewSize(300);
+                });
+        assertEquals("300.0 20", send(333, "minecraft:overworld 100 200 20"));
+        on(io.papermc.paper.event.world.border.WorldBorderCenterChangeEvent.class,
+                io.papermc.paper.event.world.border.WorldBorderCenterChangeEvent.getHandlerList(),
+                e -> e.setCancelled(true));
+        assertEquals("c", send(335, "minecraft:overworld 0 0 5 5"));
+    }
+
+    @Test
+    void whitelistEventNamesPlayerAndStatus() {
+        on(io.papermc.paper.event.server.WhitelistStateUpdateEvent.class,
+                io.papermc.paper.event.server.WhitelistStateUpdateEvent.getHandlerList(), e -> {
+                    assertEquals("Guest", e.getPlayerProfile().getName());
+                    e.setCancelled(e.getStatus()
+                            == io.papermc.paper.event.server.WhitelistStateUpdateEvent.WhitelistStatus.ADDED);
+                });
+        assertEquals("c", send(336, "Guest ADDED -"));
+        assertEquals("", send(336, "Guest REMOVED -"));
     }
 }

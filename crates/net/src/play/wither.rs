@@ -105,6 +105,8 @@ impl PlayPlan {
                             progress,
                             color,
                             0,
+                            // `WitherBoss`: `setDarkenScreen(true)`.
+                            1,
                         ),
                     ));
                 }
@@ -251,8 +253,8 @@ impl PlayPlan {
             .collect();
         let mut packets: Vec<Vec<u8>> = Vec::new();
         let mut blasts: Vec<[f64; 3]> = Vec::new();
-        let mut hits: Vec<(Uuid, [f64; 3])> = Vec::new();
-        let mut mob_hits: Vec<(u128, [f64; 3], u128)> = Vec::new();
+        let mut hits: Vec<(Uuid, [f64; 3], survival::Blame)> = Vec::new();
+        let mut mob_hits: Vec<(u128, [f64; 3], u128, i32)> = Vec::new();
         for id in ids {
             let (pos, vel, owner, life) = {
                 let map = self.sim().wither_skulls.lock().unwrap();
@@ -286,10 +288,11 @@ impl PlayPlan {
                 self.sim().wither_skulls.lock().unwrap().remove(&id);
                 packets.push(play::remove_entities(self.ids.remove_entities, &[id]));
                 if let Some((uuid, _)) = player {
-                    hits.push((*uuid, next));
+                    let blame = survival::Blame::by(owner).via(id, "minecraft:wither_skull");
+                    hits.push((*uuid, next, blame));
                 }
                 if let Some((uuid, _, _)) = mob {
-                    mob_hits.push((*uuid, next, owner));
+                    mob_hits.push((*uuid, next, owner, id));
                 }
                 if solid || player.is_some() || mob.is_some() {
                     blasts.push(next);
@@ -317,8 +320,18 @@ impl PlayPlan {
         for packet in packets {
             self.hub.send(None, packet);
         }
-        for (uuid, at) in hits {
-            self.push_control(uuid, Control::Hurt(8.0, Cause::Magic, Some(at), 0.0, 0));
+        for (uuid, at, blame) in hits {
+            self.push_control(
+                uuid,
+                Control::Hurt(
+                    8.0,
+                    Cause::Typed("minecraft:wither_skull"),
+                    Some(at),
+                    0.0,
+                    0,
+                    blame,
+                ),
+            );
         }
         let mut roses: Vec<[f64; 3]> = Vec::new();
         if !mob_hits.is_empty() {
@@ -328,12 +341,14 @@ impl PlayPlan {
                 .filter(|e| e.mob.species == crate::mobs::Species::Wither)
                 .map(|e| e.mob.uuid)
                 .collect();
-            for (uuid, at, owner) in mob_hits {
+            for (uuid, at, owner, skull) in mob_hits {
                 if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == uuid) {
                     let died = crate::mobs::hurt(
                         &mut e.mob,
                         8.0,
-                        crate::mobs::Source::at(at, Some(owner)),
+                        crate::mobs::Source::at(at, Some(owner))
+                            .kind("minecraft:wither_skull")
+                            .via(Some((skull, "minecraft:wither_skull"))),
                         0.0,
                     )
                     .is_some_and(|dead| dead);

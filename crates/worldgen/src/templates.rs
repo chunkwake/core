@@ -140,7 +140,7 @@ pub fn place_template_file(
 
 /// `StructureTemplate.save`: собирает gzip-NBT шаблон из блоков и
 /// блок-сущностей; формат читают и `place_template`, и ваниль 26.3.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn save_template_file(
     file: &Path,
     size: [i32; 3],

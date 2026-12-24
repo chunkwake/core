@@ -15,4 +15,8 @@ public class LevelStorageSource$LevelStorageAccess {
             default -> root;
         };
     }
+
+    public java.nio.file.Path getLevelPath(LevelResource resource) {
+        return net.minecraft.server.MinecraftServer.getServer().getWorldPath(resource);
+    }
 }

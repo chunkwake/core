@@ -31,8 +31,12 @@ pub(super) fn setblock(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     };
     let base = call.position(ctx);
     let pos = args::block_pos(coords, base, args::Basis::from_rotation(0.0, 0.0));
-    let Some(spec) = input.word() else {
+    let Some((spec, tag)) = input.block() else {
         return usage("/setblock <x> <y> <z> <block> [destroy|keep|replace|strict]");
+    };
+    let tag = match tag.map(parse_tag).transpose() {
+        Ok(tag) => tag,
+        Err(outcome) => return outcome,
     };
     let Some(state) = ctx.plan.parse_block_state(spec) else {
         return Outcome::Feedback(translate(
@@ -59,7 +63,14 @@ pub(super) fn setblock(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     if broke {
         ctx.plan.break_drops(pos);
     }
-    let placed = ctx.plan.place_block(pos, state);
+    let mut placed = ctx.plan.place_block(pos, state);
+    // `BlockInput.place`: NBT загружается поверх и сам по себе считается правкой.
+    if let Some(tag) = &tag
+        && placed.is_some()
+        && ctx.plan.merge_block_nbt(pos, tag)
+    {
+        placed = Some(true);
+    }
     // `strict` и обычная постановка успешны, только если состояние сменилось.
     // `destroy` успешен и когда блок сломан и поставлен заново тем же состоянием.
     let ok = match mode {
@@ -101,8 +112,12 @@ pub(super) fn fill(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let basis = args::Basis::from_rotation(0.0, 0.0);
     let from = args::block_pos(from, base, basis);
     let to = args::block_pos(to, base, basis);
-    let Some(spec) = input.word() else {
+    let Some((spec, tag)) = input.block() else {
         return usage("/fill <from> <to> <block> [destroy|hollow|keep|outline|replace]");
+    };
+    let tag = match tag.map(parse_tag).transpose() {
+        Ok(tag) => tag,
+        Err(outcome) => return outcome,
     };
     let Some(state) = ctx.plan.parse_block_state(spec) else {
         return Outcome::Feedback(translate(
@@ -154,6 +169,9 @@ pub(super) fn fill(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let changed = ctx
         .plan
         .fill_region(from, to, state, mode, filter.as_deref());
+    if let Some(tag) = &tag {
+        ctx.plan.merge_region_nbt(from, to, state, tag);
+    }
     if matches!(mode, FillMode::Strict) && changed == 0 {
         return Outcome::Feedback(translate("commands.fill.failed", Vec::new()));
     }
@@ -300,6 +318,14 @@ fn biome_filter(ctx: &Context<'_>, token: &str) -> Result<std::collections::Hash
     Ok(ids)
 }
 
+/// `{nbt}` после блока: только compound.
+fn parse_tag(text: &str) -> Result<chunkwake_world::nbt::Compound, Outcome> {
+    match super::snbt::parse_value(text) {
+        Some(chunkwake_world::nbt::Tag::Compound(tag)) => Ok(tag),
+        _ => Err(failed("argument.nbt.expected.compound", Vec::new())),
+    }
+}
+
 pub(super) fn failed(key: &str, with: Vec<Value>) -> Outcome {
     let mut value = translate(key, with);
     if let Some(object) = value.as_object_mut() {
@@ -408,59 +434,26 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         }
     };
     // `/summon` в ванили принимает и не-живых: стрелу, лодку, вагонетку.
-    let spawned = if name == "minecraft:villager" {
-        ctx.plan.summon_villager(coords, nbt.as_ref())
-    } else if name == "minecraft:wandering_trader" {
-        ctx.plan.summon_wandering_trader(coords, nbt.as_ref())
-    } else if name == "minecraft:item" {
-        ctx.plan.summon_item_nbt(coords, nbt.as_ref())
-    } else if name == "minecraft:arrow" {
-        let vel = nbt
-            .as_ref()
-            .and_then(|n| n.get("Motion").and_then(Tag::as_list))
-            .map(|list| {
-                list.iter()
-                    .filter_map(super::snbt::number)
-                    .collect::<Vec<_>>()
-            })
-            .filter(|v| v.len() >= 3)
-            .map_or([0.0; 3], |v| [v[0], v[1], v[2]]);
-        ctx.plan.summon_arrow(coords, vel)
-    } else if name == "minecraft:trident" {
-        ctx.plan.summon_trident(coords, nbt.as_ref())
-    } else if name == "minecraft:ender_pearl" {
-        ctx.plan.summon_pearl(coords, nbt.as_ref())
-    } else if name == "minecraft:tnt" {
-        let fuse = nbt
-            .as_ref()
-            .and_then(|n| n.get("fuse").and_then(super::snbt::number))
-            .map_or(80, |f| f as i32);
-        ctx.plan.summon_tnt(coords, fuse)
-    } else if name == "minecraft:experience_orb" {
-        let value = nbt
-            .as_ref()
-            .and_then(|n| n.get("Value").and_then(super::snbt::number))
-            .map_or(1, |v| v as i32);
-        ctx.plan.summon_orb(coords, value)
-    } else if name == "minecraft:area_effect_cloud" {
-        ctx.plan.summon_cloud(coords, nbt.as_ref())
-    } else if name == "minecraft:eye_of_ender" {
-        let vel = nbt
-            .as_ref()
-            .and_then(|n| n.get("Motion").and_then(Tag::as_list))
-            .map(|list| {
-                list.iter()
-                    .filter_map(super::snbt::number)
-                    .collect::<Vec<_>>()
-            })
-            .filter(|v| v.len() >= 3)
-            .map_or([0.0; 3], |v| [v[0], v[1], v[2]]);
-        ctx.plan.summon_eye(coords, vel, nbt.as_ref())
-    } else {
-        ctx.plan
-            .summon_boat(&name, coords, nbt.as_ref())
-            .or_else(|| ctx.plan.summon_minecart(&name, coords, nbt.as_ref()))
+    let number = |key: &str| {
+        nbt.as_ref()
+            .and_then(|n| n.get(key).and_then(super::snbt::number))
     };
+    let spawned = match name.as_str() {
+        "minecraft:wandering_trader" => ctx.plan.summon_wandering_trader(coords, nbt.as_ref()),
+        "minecraft:tnt" => ctx
+            .plan
+            .summon_tnt(coords, number("fuse").map_or(80, |f| f as i32)),
+        "minecraft:experience_orb" => ctx
+            .plan
+            .summon_orb(coords, number("Value").map_or(1, |v| v as i32)),
+        _ => ctx.plan.summon_object(&name, coords, 0.0, nbt.as_ref()),
+    };
+    // Остальной NBT (`Tags`, `CustomName`, …) хранится как после `/data merge`.
+    if let (Some(id), Some(nbt)) = (spawned, &nbt)
+        && let Some(target) = ctx.plan.command_target(crate::play::entity_uuid(id))
+    {
+        ctx.plan.keep_summoned_nbt(&target, nbt);
+    }
     if let Some(id) = spawned {
         return Outcome::Feedback(translate(
             "commands.summon.success",
@@ -471,6 +464,10 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         ));
     }
     let Some(species) = crate::mobs::Species::from_name(&name) else {
+        // Тип известен, но здесь не ставится (рамка без опоры).
+        if ctx.plan.survival.entity_types.contains_key(&name) {
+            return Outcome::Feedback(translate("commands.summon.failed", Vec::new()));
+        }
         return Outcome::Feedback(translate(
             "argument.entity.id.invalid",
             vec![Value::String(name)],
@@ -578,6 +575,17 @@ pub(super) fn gamerule(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return Outcome::Feedback(translate(
             "argument.gamerule.invalid",
             vec![json!({"text": name}), json!({"text": token})],
+        ));
+    };
+    // `WorldGameRuleChangeEvent`: отмена или другое значение от плагина.
+    let Some(value) = ctx
+        .plan
+        .gamerule_event(name, &value.render(), call.source.uuid)
+        .and_then(|v| current.parse_like(&v))
+    else {
+        return Outcome::Feedback(translate(
+            "commands.gamerule.query",
+            vec![json!({"text": name}), json!({"text": current.render()})],
         ));
     };
     let previous = ctx.vars().set_rule(name, value.clone());
@@ -755,10 +763,14 @@ pub(super) fn worldborder(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             let Some((x, z)) = column_xz(x, z, call, ctx) else {
                 return Outcome::Feedback(translate("argument.pos2d.incomplete", Vec::new()));
             };
-            if !ctx
-                .vars()
-                .set_border_center(ctx.plan.active_dimension(), x, z, now)
-            {
+            let dim = ctx.plan.active_dimension();
+            let Some((x, z)) = ctx.plan.border_center_event(dim, x, z) else {
+                return Outcome::Feedback(translate(
+                    "commands.worldborder.center.failed",
+                    Vec::new(),
+                ));
+            };
+            if !ctx.vars().set_border_center(dim, x, z) {
                 return Outcome::Feedback(translate(
                     "commands.worldborder.center.failed",
                     Vec::new(),
@@ -796,6 +808,15 @@ fn resize_border(
     };
     let dim = ctx.plan.active_dimension();
     let before = ctx.vars().border_at(dim, now).size_at(now);
+    let (distance, ticks, adding) = {
+        let target = if adding { before + distance } else { distance };
+        match ctx.plan.border_bounds_event(dim, before, target, ticks) {
+            Some((size, ticks)) if (size - target).abs() > 1e-9 => (size, ticks, false),
+            Some((_, ticks)) => (distance, ticks, adding),
+            // Отменённую границу ваниль всё равно подтверждает: размер прежний.
+            None => (before, 0, false),
+        }
+    };
     match ctx.vars().resize_border(dim, distance, ticks, now, adding) {
         super::state::BorderResize::Immediate(size) => {
             ctx.plan.broadcast_border_size(size);
@@ -828,9 +849,6 @@ fn resize_border(
         )),
         super::state::BorderResize::TooBig => {
             Outcome::Feedback(translate("commands.worldborder.set.failed.big", Vec::new()))
-        }
-        super::state::BorderResize::TooFar => {
-            Outcome::Feedback(translate("commands.worldborder.set.failed.far", Vec::new()))
         }
     }
 }
@@ -1368,6 +1386,7 @@ fn setworldspawn(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         }
         _ => call.position(ctx),
     };
+    ctx.plan.spawn_change_event();
     ctx.vars()
         .set_world_spawn(ctx.plan.active_dimension().key(), pos);
     ctx.plan.broadcast_world_spawn();

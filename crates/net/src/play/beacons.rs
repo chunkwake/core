@@ -287,17 +287,24 @@ impl PlayPlan {
             }
             let mut e = survival::Effect::plain(primary_id, primary_amp, duration);
             e.ambient = true;
-            self.push_control(
-                uuid,
-                Control::Effect {
-                    effect: e,
-                    force: false,
-                    command: false,
-                },
-            );
+            if !self.wants(Event::BeaconEffect) || self.beacon_effect_event(pos, uuid, &e, true) {
+                self.push_control(
+                    uuid,
+                    Control::Effect {
+                        effect: e,
+                        force: false,
+                        command: false,
+                    },
+                );
+            }
             if let Some(id) = secondary {
                 let mut e = survival::Effect::plain(id, 0, duration);
                 e.ambient = true;
+                if self.wants(Event::BeaconEffect)
+                    && !self.beacon_effect_event(pos, uuid, &e, false)
+                {
+                    continue;
+                }
                 self.push_control(
                     uuid,
                     Control::Effect {
@@ -364,6 +371,9 @@ impl PlayPlan {
             );
         }
         if old == 0 && levels > 0 {
+            self.notify_event(Event::BeaconActivated, Uuid::nil(), || {
+                super::world_events::xyz(pos)
+            });
             self.play_sound(
                 None,
                 "minecraft:block.beacon.activate",
@@ -377,6 +387,9 @@ impl PlayPlan {
                 1.0,
             );
         } else if old > 0 && levels == 0 {
+            self.notify_event(Event::BeaconDeactivated, Uuid::nil(), || {
+                super::world_events::xyz(pos)
+            });
             self.play_sound(
                 None,
                 "minecraft:block.beacon.deactivate",

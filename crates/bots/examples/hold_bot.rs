@@ -1,6 +1,6 @@
 //! Держит соединение N секунд (нагрузочные пробы: чанки не выгружаются).
 //!
-//! `hold_bot <addr> <packets.json> <seconds>`
+//! `hold_bot <addr> <packets.json> <seconds> [имя]`
 use chunkwake_bots::{Client, Event, Ids};
 use chunkwake_data::packets::{Direction, PacketTable, State};
 use std::time::Duration;
@@ -12,9 +12,15 @@ async fn main() {
     let ids = Ids::load(&table).unwrap();
     let _ = table.id(State::Play, Direction::Serverbound, "chat_command");
     let seconds: u64 = a.get(3).and_then(|v| v.parse().ok()).unwrap_or(60);
-    let mut c = Client::connect(&a[1], "holder", ids, 777, "26.3")
-        .await
-        .unwrap();
+    let mut c = Client::connect(
+        &a[1],
+        a.get(4).map_or("holder", |n| n.as_str()),
+        ids,
+        777,
+        "26.3",
+    )
+    .await
+    .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
     loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());

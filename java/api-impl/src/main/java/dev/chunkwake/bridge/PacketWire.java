@@ -18,6 +18,7 @@ import net.minecraft.network.syncher.SynchedEntityData;
  */
 final class PacketWire {
     private static final int ID_ADD_ENTITY = 1;
+    private static final int ID_CUSTOM_PAYLOAD = 24;
     private static final int ID_REMOVE_ENTITIES = 78;
     private static final int ID_SET_ENTITY_DATA = 101;
     private static final int ID_SET_PASSENGERS = 109;
@@ -42,6 +43,14 @@ final class PacketWire {
         }
         if (packet instanceof net.minecraft.network.protocol.game.ClientboundSetPassengersPacket ps) {
             return passengers(ps);
+        }
+        if (packet instanceof net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket custom
+                && custom.payload() instanceof net.minecraft.network.protocol.common.custom.DiscardedPayload raw) {
+            Out out = new Out(raw.data().length + 48);
+            out.varInt(ID_CUSTOM_PAYLOAD);
+            out.string(raw.id().toString());
+            out.raw(raw.data());
+            return out.bytes();
         }
         return null;
     }
@@ -222,6 +231,10 @@ final class PacketWire {
             byte[] bytes = (value == null ? "" : value)
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8);
             varInt(bytes.length);
+            this.buf.write(bytes, 0, bytes.length);
+        }
+
+        void raw(byte[] bytes) {
             this.buf.write(bytes, 0, bytes.length);
         }
 

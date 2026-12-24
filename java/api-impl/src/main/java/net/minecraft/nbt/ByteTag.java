@@ -33,4 +33,14 @@ public final class ByteTag implements Tag {
     public String toString() {
         return Byte.toString(this.value);
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof ByteTag tag && this.value == tag.value;
+    }
+
+    @Override
+    public int hashCode() {
+        return Byte.hashCode(this.value);
+    }
 }

@@ -1,0 +1,13 @@
+diff --git a/crates/net/src/play/mobs.rs b/crates/net/src/play/mobs.rs
+index 8a1f4e1..c3e2f12 100644
+--- a/crates/net/src/play/mobs.rs
++++ b/crates/net/src/play/mobs.rs
+@@
+                     if let Some((species, pos)) = at
+                         && species != Species::Frog
+-                    {
+-                        births.push((species, pos, id, partner, cause));
+-                    }
++                    {
++                        births.push((species, pos, id, partner, cause));
++                    }

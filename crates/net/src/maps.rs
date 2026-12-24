@@ -180,6 +180,8 @@ pub struct MapData {
     pub banners: Vec<MapBanner>,
     /// Изменилась с последнего сохранения.
     pub dirty: bool,
+    /// Кадр рисуют `MapRenderer` плагинов: пакеты шлёт сторона JVM.
+    pub rendered: bool,
 }
 
 /// `MapItemSavedData.createFresh`: центр — середина сетки шагом `128·2^scale`.
@@ -212,6 +214,7 @@ impl MapData {
             frames: Vec::new(),
             banners: Vec::new(),
             dirty: true,
+            rendered: false,
         }
     }
 
@@ -469,6 +472,15 @@ impl MapData {
         self.dirty = true;
     }
 
+    /// Плагин добавил или убрал рисовальщиков. Возврат к ванильной карте —
+    /// полный кадр каждому держателю.
+    pub fn set_rendered(&mut self, on: bool) {
+        self.rendered = on;
+        for h in &mut self.holders {
+            *h = Holder::new(h.player);
+        }
+    }
+
     /// `HoldingPlayer.nextUpdatePacket`: заплатка и (раз в 5 вызовов) значки.
     pub fn next_update(&mut self, player: Uuid) -> Option<Update> {
         let (scale, locked) = (self.scale, self.locked);
@@ -715,6 +727,7 @@ impl MapData {
             frames: Vec::new(),
             banners: Vec::new(),
             dirty: false,
+            rendered: false,
         };
         // `banners` читаются раньше рамок.
         for b in banners {

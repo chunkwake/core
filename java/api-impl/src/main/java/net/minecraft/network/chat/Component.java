@@ -15,7 +15,11 @@ public interface Component extends IChatBaseComponent {
     }
 
     static MutableComponent translatable(String key) {
-        return new MutableComponent(key);
+        return MutableComponent.translatable(key, new Object[0]);
+    }
+
+    static MutableComponent translatable(String key, Object... arguments) {
+        return MutableComponent.translatable(key, arguments);
     }
 
     static MutableComponent keybind(String keybind) {

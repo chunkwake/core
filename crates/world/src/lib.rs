@@ -18,6 +18,48 @@ pub struct BlockEntity {
     pub nbt: nbt::Compound,
 }
 
+/// `BlockEntity.getUpdateTag`: что о блок-сущности знает клиент. `None` —
+/// пустой тег (сундуки, печи, командные блоки): содержимое игроку не показывают.
+pub fn update_tag(be: &BlockEntity) -> Option<nbt::Compound> {
+    let keep = |keys: &[&str]| {
+        be.nbt
+            .iter()
+            .filter(|(k, _)| keys.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
+    let drop = |key: &str| {
+        be.nbt
+            .iter()
+            .filter(|(k, _)| k.as_str() != key && k.as_str() != "PublicBukkitValues")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
+    Some(match be.id.strip_prefix("minecraft:")? {
+        // `saveCustomOnly`
+        "sign"
+        | "hanging_sign"
+        | "banner"
+        | "beacon"
+        | "conduit"
+        | "creaking_heart"
+        | "skull"
+        | "jigsaw"
+        | "structure_block"
+        | "test_block"
+        | "test_instance_block"
+        | "end_gateway" => drop(""),
+        "mob_spawner" => drop("SpawnPotentials"),
+        "campfire" => keep(&["Items"]),
+        "shelf" => keep(&["Items", "align_items_to_bottom"]),
+        "decorated_pot" => keep(&["sherds"]),
+        "brushable_block" => keep(&["item", "hit_direction"]),
+        "trial_spawner" => keep(&["spawn_data", "next_mob_spawns_at"]),
+        "vault" => keep(&["shared_data"]),
+        _ => return None,
+    })
+}
+
 /// Номера `block_entity_type` по имени (ставятся при старте): нужны пакету чанка.
 pub static BLOCK_ENTITY_TYPES: OnceLock<HashMap<String, i32>> = OnceLock::new();
 
@@ -915,7 +957,7 @@ pub mod poi_bits {
     pub const MEETING: u16 = 1 << 1;
     /// Улей (`beehive`), включая `bee_nest`.
     pub const BEEHIVE: u16 = 1 << 2;
-    /// Обе половины кровати (`home`).
+    /// Изголовье кровати (`home`).
     pub const HOME: u16 = 1 << 3;
     /// Остальные: незер-портал, лодстоун, громоотвод.
     pub const OTHER: u16 = 1 << 4;
@@ -1019,6 +1061,25 @@ impl Section {
 }
 
 impl ChunkColumn {
+    /// Копия для расчёта света: секции и слои света без блок-сущностей,
+    /// тиков и мобов. Секции и слои лежат за `Arc`, сами данные не копируются.
+    pub fn light_snapshot(&self) -> Self {
+        Self {
+            sections: self.sections.clone(),
+            sky_light: self.sky_light.clone(),
+            block_light: self.block_light.clone(),
+            global_block_bits: self.global_block_bits,
+            global_biome_bits: self.global_biome_bits,
+            has_skylight: self.has_skylight,
+            block_entities: BTreeMap::new(),
+            fluid_posts: Vec::new(),
+            block_ticks: Vec::new(),
+            saved_ticks: Vec::new(),
+            entities: Vec::new(),
+            skip_initial_mobs: self.skip_initial_mobs,
+        }
+    }
+
     /// Куча столбца для замера памяти: секции, свет, блок-сущности (грубо).
     pub fn heap_bytes(&self) -> (usize, usize, usize) {
         let sections: usize = self.sections.iter().map(Section::heap_bytes).sum();
@@ -1371,17 +1432,11 @@ impl ChunkColumn {
             w.u8(((x & 15) << 4 | (z & 15)) as u8)
                 .u16(y as i16 as u16)
                 .var_int(kind);
-            // `getUpdateTag`: костру — `Items`, табличкам — текст, знамени — узоры.
-            if matches!(
-                be.id.as_str(),
-                "minecraft:campfire"
-                    | "minecraft:sign"
-                    | "minecraft:hanging_sign"
-                    | "minecraft:banner"
-            ) {
-                w.buf.extend(nbt::write_network(&be.nbt));
-            } else {
-                w.u8(10).u8(0);
+            match update_tag(be) {
+                Some(tag) => w.buf.extend(nbt::write_network(&tag)),
+                None => {
+                    w.u8(10).u8(0);
+                }
             }
         }
 

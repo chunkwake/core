@@ -160,6 +160,11 @@ pub const AIR_ACCEL: f64 = 0.02;
 /// Прыжок (`getJumpPower`).
 pub const JUMP: f64 = 0.42;
 
+/// Ванильные цели движения и взгляда уступили целям плагина.
+pub const REST_GOALS: u8 = 1;
+/// То же с выбором цели атаки.
+pub const REST_TARGETS: u8 = 2;
+
 /// `LivingEntity.getJumpPower` без `blockJumpFactor`: `0.42` плюс
 /// `getJumpBoostPower` = `0.1 × (уровень + 1)`.
 pub fn jump_power(jump_boost: Option<u8>) -> f64 {
@@ -1250,10 +1255,32 @@ impl Category {
     }
 }
 
+/// `World.getSpawnLimit` и `getTicksPerSpawns` категории.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpawnRule {
+    pub limit: u32,
+    /// Тики между попытками; 0 — категория не появляется.
+    pub period: i64,
+}
+
+impl SpawnRule {
+    pub fn vanilla(category: Category) -> Self {
+        Self {
+            limit: category.max(),
+            // `MobCategory.isPersistent`: животные — раз в 400 тиков.
+            period: if category == Category::Creature {
+                CREATURE_SPAWN_PERIOD as i64
+            } else {
+                1
+            },
+        }
+    }
+}
+
 /// Лимит категории (`NaturalSpawner.SpawnState.canSpawnForCategoryGlobal`):
-/// `max × чанки / 289`.
-pub fn mob_cap(category: Category, spawnable_chunks: usize) -> usize {
-    category.max() as usize * spawnable_chunks / MOB_CAP_CHUNKS as usize
+/// `лимит × чанки / 289`.
+pub fn mob_cap(limit: u32, spawnable_chunks: usize) -> usize {
+    limit as usize * spawnable_chunks / MOB_CAP_CHUNKS as usize
 }
 
 /// Чанков для лимита (`DistanceManager.getNaturalSpawnChunkCount`): счётчик
@@ -2757,10 +2784,24 @@ const BUILTIN: [SpeciesInfo; 88] = [
 ];
 
 static INSTALLED: std::sync::OnceLock<Vec<SpeciesInfo>> = std::sync::OnceLock::new();
+/// Размеры всех типов сущностей из выгрузки, не только мобов.
+static TYPE_SIZES: std::sync::OnceLock<std::collections::HashMap<String, (f32, f32)>> =
+    std::sync::OnceLock::new();
+
+/// Ширина и высота типа сущности; `None` без выгрузки или для чужого типа.
+pub fn type_size(name: &str) -> Option<(f32, f32)> {
+    TYPE_SIZES.get()?.get(name).copied()
+}
 
 /// Накрыть встроенную таблицу выгрузкой `server.jar`. Вызывается один раз
 /// при старте; без выгрузки (тесты) действуют встроенные значения.
 pub fn install_species_data(types: &[chunkwake_data::world::EntityTypeInfo]) {
+    let _ = TYPE_SIZES.set(
+        types
+            .iter()
+            .map(|t| (t.name.clone(), (t.width, t.height)))
+            .collect(),
+    );
     let _ = INSTALLED.set(BUILTIN.iter().map(|b| merge(b, types)).collect());
 }
 
@@ -2972,6 +3013,42 @@ impl Species {
             )
     }
 
+    /// `Animal` и `AbstractGolem` без своего `removeWhenFarAway`: вдали от
+    /// игроков не исчезают.
+    pub fn stays_far(self) -> bool {
+        matches!(
+            self,
+            Species::Cow
+                | Species::Mooshroom
+                | Species::Pig
+                | Species::Sheep
+                | Species::Chicken
+                | Species::Wolf
+                | Species::Parrot
+                | Species::Bee
+                | Species::Horse
+                | Species::Donkey
+                | Species::Mule
+                | Species::SkeletonHorse
+                | Species::Llama
+                | Species::TraderLlama
+                | Species::Camel
+                | Species::Rabbit
+                | Species::PolarBear
+                | Species::Armadillo
+                | Species::Fox
+                | Species::Goat
+                | Species::Panda
+                | Species::Frog
+                | Species::Sniffer
+                | Species::Strider
+                | Species::Turtle
+                | Species::IronGolem
+                | Species::SnowGolem
+                | Species::CopperGolem
+        )
+    }
+
     /// `EntityTypeTags.UNDEAD`: лечение вредит, урон лечит.
     /// `AgeableMob`: детёныш и возраст синхронизируются отдельным полем.
     pub fn is_ageable(self) -> bool {
@@ -2987,13 +3064,9 @@ impl Species {
                 | Species::Wolf
                 | Species::Cat
                 | Species::Parrot
-                | Species::Cod
-                | Species::Salmon
                 | Species::GlowSquid
                 | Species::Squid
                 | Species::Dolphin
-                | Species::TropicalFish
-                | Species::Pufferfish
                 | Species::Axolotl
                 | Species::Bee
                 | Species::Hoglin
@@ -3468,6 +3541,8 @@ pub struct Mob {
     pub chicken_jockey: bool,
     /// Курица: тиков до яйца.
     pub egg_time: i32,
+    /// Правки атрибутов и модификаторы снаряжения; пусто — всё как у вида.
+    pub attrs: Option<Box<crate::attributes::MobAttrs>>,
     /// Пользовательское имя (JSON) от плагинов.
     pub custom_name: Option<String>,
     /// Цель монстра — UUID игрока (`Mob.getTarget`).
@@ -3489,6 +3564,19 @@ pub struct Mob {
     /// `Mob.isNoAi`: без целей, навигации и управления движением, но с
     /// физикой, гравитацией и получением урона.
     pub no_ai: bool,
+    /// `MobGoals`/`Mob.setAware` плагинов: [`REST_GOALS`], [`REST_TARGETS`].
+    pub resting: u8,
+    /// Тик сервера, в который моба создал плагин: до следующего он не тикает.
+    pub born_tick: u64,
+    /// Задача потока плагинов, создавшая моба ([`PluginHooks::job`]): пока она
+    /// идёт, моб не тикает, даже если тик не дождался её конца.
+    ///
+    /// [`PluginHooks::job`]: crate::play::PluginHooks::job
+    pub born_job: u64,
+    /// `Entity.isSilent`: звуков не издаёт.
+    pub silent: bool,
+    /// `Entity.isInvulnerable`: ранят только пустота и `/kill`.
+    pub immune: bool,
     /// На мобе едет игрок: ИИ не управляет движением.
     pub ridden: bool,
     /// Поводок (`Leashable`): держатель-сущность или узел на заборе.
@@ -3887,6 +3975,12 @@ pub struct Mob {
     pub sonic_target: Option<u128>,
     /// `Warden.AngerManagement`: подозреваемые (UUID) и их злость (0..150).
     pub warden_anger: Vec<(u128, u16)>,
+    /// Прибавка к скорости от отбрасываний, ещё не показанная плагинам.
+    pub knock: Option<[f64; 3]>,
+    /// Урон, о котором ещё не знают плагины.
+    pub wounds: Vec<Wound>,
+    /// Удары, после которых сработают чары (`doPostAttackEffects`): чей и рукой ли.
+    pub strikes: Vec<(u128, bool)>,
     /// `Warden.AngerManagement.highestAnger`.
     pub warden_highest_anger: u16,
     /// Синхронизируемый `Warden.CLIENT_ANGER_LEVEL` (16, INT).
@@ -4096,6 +4190,11 @@ impl Mob {
             can_pick_up_loot: matches!(species, Species::Piglin | Species::PiglinBrute),
             pickup_cooldown: 0,
             no_ai: false,
+            resting: 0,
+            born_tick: 0,
+            born_job: 0,
+            silent: false,
+            immune: false,
             ridden: false,
             leash: None,
             caravan_head: None,
@@ -4323,6 +4422,9 @@ impl Mob {
             sonic_charge: 0,
             sonic_target: None,
             warden_anger: Vec::new(),
+            knock: None,
+            wounds: Vec::new(),
+            strikes: Vec::new(),
             warden_highest_anger: 0,
             warden_client_anger: 0,
             warden_vibration_cooldown: 0,
@@ -4392,6 +4494,7 @@ impl Mob {
             conversion_time: 0,
             conversion_starter: None,
             equipment: [None; 6],
+            attrs: None,
             body_armor: None,
             sitting: false,
             chested: false,
@@ -4415,7 +4518,11 @@ impl Mob {
 
     /// Скорость с поправкой детёныша зомби (`Zombie.SPEED_MODIFIER_BABY`: +50 % базы).
     pub fn speed(&self) -> f64 {
-        let base = if self.species.is_cube() {
+        self.attr("minecraft:movement_speed", self.base_speed()) * self.effect_speed
+    }
+
+    fn base_speed(&self) -> f64 {
+        if self.species.is_cube() {
             cube::speed(self.cube_size)
         } else if self.species == Species::Horse {
             self.horse_speed
@@ -4426,8 +4533,123 @@ impl Mob {
             self.species.speed() * 1.5
         } else {
             self.species.speed()
-        };
-        base * self.effect_speed
+        }
+    }
+
+    /// Значение атрибута: база вида с правками и снаряжением.
+    #[inline]
+    pub fn attr(&self, name: &str, base: f64) -> f64 {
+        match &self.attrs {
+            None => base,
+            Some(a) => a.value(name, base),
+        }
+    }
+
+    /// База атрибута до правок; `None` — как в реестре.
+    pub fn attr_base(&self, name: &str) -> Option<f64> {
+        let info = self.species.info();
+        Some(match name {
+            "minecraft:max_health" => f64::from(self.base_max_health()),
+            "minecraft:movement_speed" => self.base_speed(),
+            "minecraft:attack_damage" => f64::from(self.base_attack_damage()),
+            "minecraft:follow_range" => self.species.follow_range(),
+            "minecraft:armor" => info.armor,
+            "minecraft:knockback_resistance" => info.knockback_resistance,
+            "minecraft:step_height" => info.step_height,
+            "minecraft:safe_fall_distance" => f64::from(self.species.safe_fall()),
+            "minecraft:jump_strength" if self.is_equine() => self.horse_jump,
+            _ => return None,
+        })
+    }
+
+    pub fn is_equine(&self) -> bool {
+        matches!(
+            self.species,
+            Species::Horse
+                | Species::Donkey
+                | Species::Mule
+                | Species::SkeletonHorse
+                | Species::Llama
+                | Species::TraderLlama
+        )
+    }
+
+    /// Правит атрибут (`/attribute`, плагины). Здоровье выше нового
+    /// максимума срезается, как в `LivingEntity.onAttributeUpdated`.
+    pub fn edit_attr(
+        &mut self,
+        name: &str,
+        change: impl FnOnce(&mut crate::attributes::AttrState),
+    ) {
+        self.attrs.get_or_insert_default().edit(name, change);
+        if name == "minecraft:max_health" {
+            self.health = self.health.min(self.max_health());
+        }
+    }
+
+    pub fn follow_range(&self) -> f64 {
+        self.attr("minecraft:follow_range", self.species.follow_range())
+    }
+
+    pub fn step_height(&self) -> f64 {
+        self.attr("minecraft:step_height", self.species.info().step_height)
+    }
+
+    pub fn safe_fall(&self) -> f32 {
+        self.attr(
+            "minecraft:safe_fall_distance",
+            f64::from(self.species.safe_fall()),
+        ) as f32
+    }
+
+    /// Атрибут `scale`: рамка, глаза и рост.
+    fn scale(&self) -> f64 {
+        self.attr("minecraft:scale", 1.0)
+    }
+
+    /// Снаряжение в порядке [`crate::attributes`]: шесть слотов и броня скакуна.
+    pub fn worn(&self) -> [Option<Stack>; 7] {
+        let e = &self.equipment;
+        [e[0], e[1], e[2], e[3], e[4], e[5], self.body_armor]
+    }
+
+    /// `LivingEntity.actuallyHurt` до поглощения: броня, Сопротивление, чары.
+    fn absorb(&self, amount: f32, src: &Source) -> f32 {
+        let mut left = amount;
+        if !crate::attributes::bypasses_armor(src.kind) {
+            let armor = self.attr("minecraft:armor", self.species.info().armor) as f32;
+            if armor > 0.0 {
+                left = crate::survival::after_armor_effective(
+                    left,
+                    armor,
+                    self.attr("minecraft:armor_toughness", 0.0) as f32,
+                    crate::survival::breach_effectiveness(src.breach),
+                );
+            }
+        }
+        let id = RESISTANCE_EFFECT.load(std::sync::atomic::Ordering::Relaxed);
+        if id >= 0
+            && !matches!(
+                src.kind,
+                "minecraft:out_of_world" | "minecraft:generic_kill" | "minecraft:starve"
+            )
+            && let Some(level) = effect_amplifier(self, id)
+        {
+            left = crate::survival::resisted(left, Some(level), false);
+        }
+        if let Some(a) = &self.attrs
+            && !matches!(src.kind, "minecraft:sonic_boom" | "minecraft:starve")
+        {
+            let kind = match src.kind {
+                "" => "minecraft:generic",
+                "poison" => "minecraft:magic",
+                "melting" => "minecraft:on_fire",
+                "sweep" => "minecraft:player_attack",
+                kind => kind,
+            };
+            left = crate::enchanting::after_protection(left, a.protection(&self.worn(), kind));
+        }
+        left
     }
 
     /// `Phantom.setPhantomSize`: `Mth.clamp(size, 0, 64)`; рамка и урон
@@ -4443,6 +4665,14 @@ impl Mob {
 
     /// Высота глаз над ногами с учётом детёныша.
     pub fn eye_height(&self) -> f64 {
+        let eye = self.unscaled_eye_height();
+        if self.attrs.is_none() {
+            return eye;
+        }
+        eye * self.scale()
+    }
+
+    fn unscaled_eye_height(&self) -> f64 {
         let eye = self.species.eye_height();
         if self.species == Species::Phantom {
             return eye * self.phantom_scale();
@@ -4731,12 +4961,27 @@ impl Mob {
         }
     }
 
+    /// `LivingEntity.DATA_HEALTH_ID`: у кристалла Края на этом месте другое
+    /// поле, и клиент от чужого типа отключился бы.
+    pub fn synced_health(&self) -> Option<f32> {
+        (self.species != Species::EndCrystal).then_some(self.health)
+    }
+
     pub fn alive(&self) -> bool {
         self.death_time == 0 && self.health > 0.0
     }
 
     /// Ширина и высота с учётом детёныша (`getScale` 0.5).
     pub fn size(&self) -> (f64, f64) {
+        let (w, h) = self.unscaled_size();
+        if self.attrs.is_none() {
+            return (w, h);
+        }
+        let k = self.scale();
+        (w * k, h * k)
+    }
+
+    fn unscaled_size(&self) -> (f64, f64) {
         let (w, h) = self.species.size();
         if self.species == Species::Phantom {
             let k = self.phantom_scale();
@@ -4784,6 +5029,14 @@ impl Mob {
     /// Атрибут `max_health`: у слизня — квадрат размера (`setSize`), у
     /// серного куба — `4 × размер`.
     pub fn max_health(&self) -> f32 {
+        let base = self.base_max_health();
+        match &self.attrs {
+            None => base,
+            Some(a) => a.value("minecraft:max_health", f64::from(base)) as f32,
+        }
+    }
+
+    fn base_max_health(&self) -> f32 {
         if self.species == Species::SulfurCube {
             (4 * self.cube_size) as f32
         } else if self.species.is_cube() {
@@ -4809,17 +5062,26 @@ impl Mob {
     /// Атрибут `attack_damage`: у слизня — размер, у серного куба — 0
     /// (`canDealDamage` false).
     pub fn attack_damage(&self) -> f32 {
-        let base = if self.species == Species::SulfurCube {
+        if self.species == Species::SulfurCube {
             return 0.0;
-        } else if self.species == Species::Phantom {
+        }
+        let base = self.base_attack_damage();
+        let value = match &self.attrs {
+            None => base,
+            Some(a) => a.value("minecraft:attack_damage", f64::from(base)) as f32,
+        };
+        (value - self.effect_weakness).max(0.0)
+    }
+
+    pub fn base_attack_damage(&self) -> f32 {
+        if self.species == Species::Phantom {
             // `Phantom.updatePhantomSizeInfo`: `ATTACK_DAMAGE = 6 + size`.
             6.0 + self.phantom_size as f32
         } else if self.species.is_cube() {
             self.cube_size as f32
         } else {
             self.species.attack_damage()
-        };
-        (base - self.effect_weakness).max(0.0)
+        }
     }
 
     /// `LivingEntity.setItemSlot` по индексу [`EQUIPMENT_SLOTS`].
@@ -4895,7 +5157,7 @@ impl Mob {
             self.effects.retain(|e| e.duration != 0);
         }
         // Атрибуты движения и урона: `add_multiplied_total` +20%/−15%,
-        // `Weakness` — `add_value` −4 за уровень.
+        // `Weakness` — `add_value` −4 за уровень, `Strength` — +3.
         let mut factor = 1.0;
         let mut weak = 0.0f32;
         for e in &self.effects {
@@ -4907,7 +5169,10 @@ impl Mob {
                 factor -= 0.15 * level;
             }
             if kinds.weakness == Some(e.id) {
-                weak = weak.max(4.0 * level as f32);
+                weak += 4.0 * level as f32;
+            }
+            if kinds.strength == Some(e.id) {
+                weak -= 3.0 * level as f32;
             }
         }
         self.effect_speed = factor.max(0.0);
@@ -4973,6 +5238,10 @@ impl Mob {
 
     /// Звук `kind` (`hurt`, `death`): у маленького слизня — `<kind>_small`.
     pub fn sound(&self, kind: &str) -> String {
+        if self.silent {
+            // Пустое имя звука не найдётся в реестре: пакета не будет.
+            return String::new();
+        }
         if self.species.is_nautilus() {
             let prefix = if self.is_baby() {
                 "minecraft:entity.baby_nautilus"
@@ -5568,10 +5837,16 @@ fn in_water(m: &Mob, w: &World) -> bool {
 /// загрузке реестра, чтобы не сравнивать имя при каждом `add_effect`.
 static POISON_EFFECT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 static SPEED_EFFECT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static RESISTANCE_EFFECT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 static SLOWNESS_EFFECT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 pub fn set_poison_effect(id: Option<i32>) {
     POISON_EFFECT.store(id.unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Id `resistance`: сопротивление мобов урону.
+pub fn set_resistance_effect(id: Option<i32>) {
+    RESISTANCE_EFFECT.store(id.unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Ids `speed`/`slowness` для `ChargeAttack.dealKnockBack`.
@@ -5720,8 +5995,14 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
         };
         // `Allay.travel` -> `LivingEntity.travelFlying`: gravity is never
         // applied, even when the allay has no active MoveTo control.
-        if !m.no_gravity && m.species != Species::Allay {
-            m.vel[1] = (m.vel[1] - GRAVITY) * AIR_DRAG;
+        if m.species != Species::Allay {
+            // `getEffectiveGravity`: без гравитации сопротивление остаётся.
+            let pull = if m.no_gravity {
+                0.0
+            } else {
+                m.attr("minecraft:gravity", GRAVITY)
+            };
+            m.vel[1] = (m.vel[1] - pull) * AIR_DRAG;
         }
         // Курица планирует (`Chicken.aiStep`).
         if m.species == Species::Chicken && !m.on_ground && m.vel[1] < 0.0 {
@@ -5802,7 +6083,7 @@ pub fn walker(m: &Mob, w: &World, difficulty: u8, in_water: bool) -> path::Walke
         height,
         on_ground: m.on_ground,
         in_water,
-        step: m.species.info().step_height as f32,
+        step: m.step_height() as f32,
         max_fall: path::max_fall_distance(m.target.is_some(), m.health, m.max_health(), difficulty),
         speed: m.move_speed as f32,
         can_float: m.species.can_float(),
@@ -6135,7 +6416,7 @@ fn blaze_attack_tick(m: &mut Mob, seen: bool, d2: f64) -> bool {
     if d2 < 4.0 {
         return false;
     }
-    let follow = m.species.follow_range();
+    let follow = m.follow_range();
     if d2 < follow * follow && seen && m.blaze_time <= 0 {
         m.blaze_step = m.blaze_step.saturating_add(1);
         if m.blaze_step == 1 {
@@ -7057,12 +7338,14 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
         // только цели с `requiresUpdateEveryTick`.
         let full = m.tick_count <= 1 || (i64::from(m.tick_count) + i64::from(s.entity_id)) % 2 == 0;
         let mut c = goals::Ctx { w, s };
-        if full {
-            targets.tick(m, &mut c);
-            goals.tick(m, &mut c);
-        } else {
-            targets.tick_running(false, m, &mut c);
-            goals.tick_running(false, m, &mut c);
+        for (list, rest) in [(&mut targets, REST_TARGETS), (&mut goals, REST_GOALS)] {
+            if m.resting & rest != 0 {
+                list.stop_all(m, &mut c);
+            } else if full {
+                list.tick(m, &mut c);
+            } else {
+                list.tick_running(false, m, &mut c);
+            }
         }
     }
     m.goals = goals;
@@ -7207,7 +7490,7 @@ fn server_ai_step(m: &mut Mob, w: &World, s: &mut Senses) {
     }
     let water = in_water(m, w);
     let walk = walker(m, w, s.difficulty, water);
-    if let Some((to, speed)) = m.nav.tick(w, &walk, m.species.follow_range()) {
+    if let Some((to, speed)) = m.nav.tick(w, &walk, m.follow_range()) {
         m.move_ctl.set_wanted(to, speed);
     }
     if m.species.is_cube() {
@@ -7273,7 +7556,7 @@ fn axolotl_tick(m: &mut Mob, w: &World) {
         // `minecraft:dry_out` (повторяется раз в 20 тиков).
         if m.axolotl_air <= -20 {
             m.axolotl_air = 0;
-            let _ = hurt(m, 2.0, Source::default(), 0.0);
+            let _ = hurt(m, 2.0, Source::of("minecraft:dry_out"), 0.0);
         }
     }
     m.axolotl_play_dead = m.axolotl_play_dead.saturating_sub(1);
@@ -7364,7 +7647,9 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
             // `EnderDragon.tickDeath`: 200 тиков частиц и опыта, без движения.
             return m.death_time >= DRAGON_DEATH_TICKS;
         }
-        let _ = travel(m, 0.0, w);
+        if !m.no_ai {
+            let _ = travel(m, 0.0, w);
+        }
         return m.death_time > DEATH_TICKS;
     }
     if m.species == Species::EnderDragon && m.dragon_phase == DRAGON_DYING {
@@ -7566,7 +7851,7 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     // `LivingEntity.aiStep` → `isSensitiveToWater`: страйдер получает 1 урон
     // за тик в воде/под дождём.
     if m.species == Species::Strider && m.alive() && in_water(m, w) {
-        let _ = hurt(m, 1.0, Source::default(), 0.0);
+        let _ = hurt(m, 1.0, Source::of("minecraft:drown"), 0.0);
     }
     if m.species == Species::Axolotl {
         axolotl_tick(m, w);
@@ -7628,7 +7913,14 @@ pub fn tick(m: &mut Mob, w: &World, s: &mut Senses) -> bool {
     } else {
         m.no_jump_delay = 0;
     }
-    let blocked = travel(m, m.zza, w);
+    // `LivingEntity.aiStep`: без `isEffectiveAi` нет и `travel` — моба не
+    // двигают ни гравитация, ни удар.
+    let blocked = if m.no_ai && !m.ridden {
+        m.vel = m.vel.map(|v| v * 0.98);
+        m.horizontal_collision
+    } else {
+        travel(m, m.zza, w)
+    };
     m.horizontal_collision = blocked;
     if m.species == Species::Strider {
         strider_float(m, w);
@@ -7891,14 +8183,105 @@ pub struct Source {
     /// Снаряд (`AbstractArrow`/`WindCharge`): визер во второй половине
     /// здоровья (`isPowered`) такой урон игнорирует.
     pub projectile: bool,
+    /// Ключ `damage_type`; пусто — `generic`. Для событий плагинов ещё
+    /// `poison`, `melting` и `sweep`: в реестре их нет, а у Bukkit это
+    /// отдельные причины.
+    pub kind: &'static str,
+    /// Сущность, которая задела моба сама (снаряд, динамит).
+    pub direct: Option<(i32, &'static str)>,
+    /// Плагины уже ответили на этот удар (`MobDamage` до расчёта).
+    pub asked: bool,
+    /// Уровень `breach`: ослабляет броню цели.
+    pub breach: i32,
 }
 
+/// Виды урона, после которых ваниль зовёт `EnchantmentHelper.doPostAttackEffects`:
+/// удары и снаряды, но не взрывы, зелья и сами шипы.
+pub fn is_strike(kind: &str) -> bool {
+    matches!(
+        kind.strip_prefix("minecraft:").unwrap_or(kind),
+        "player_attack"
+            | "sweep"
+            | "mob_attack"
+            | "mob_attack_no_aggro"
+            | "mace_smash"
+            | "spear"
+            | "sting"
+            | "spit"
+            | "arrow"
+            | "trident"
+            | "mob_projectile"
+            | "fireball"
+            | "wither_skull"
+    )
+}
+
+/// Принятый урон, о котором плагины ещё не знают: `EntityDamageEvent` уходит
+/// на следующем шаге, когда замок мобов свободен.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wound {
+    pub src: Source,
+    /// Урон события и сколько здоровья он снял.
+    pub amount: f32,
+    pub lost: f32,
+    pub knock: [f64; 3],
+    invulnerable: u8,
+    last_damage: f32,
+    last_hurt_by: Option<(u128, u32)>,
+    dragon_phase: u8,
+}
+
+impl Wound {
+    /// Отмена: отбрасывание, неуязвимость и память об обидчике — как до удара.
+    pub fn undo(&self, m: &mut Mob) {
+        for i in 0..3 {
+            m.vel[i] -= self.knock[i];
+        }
+        m.invulnerable = self.invulnerable;
+        m.last_damage = self.last_damage;
+        m.last_hurt_by = self.last_hurt_by;
+        m.dragon_phase = self.dragon_phase;
+    }
+}
+
+/// Записывать ли раны: есть слушатели `EntityDamageEvent`.
+pub static LOG_WOUNDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Source {
+    /// Чары оружия `breach`.
+    pub fn breach(mut self, level: i32) -> Self {
+        self.breach = level;
+        self
+    }
+
     pub fn at(from: [f64; 3], attacker: Option<u128>) -> Self {
         Self {
             from: Some(from),
             attacker,
-            projectile: false,
+            ..Self::default()
+        }
+    }
+
+    /// Урон среды: ключ `damage_type`.
+    pub fn of(kind: &'static str) -> Self {
+        Self {
+            kind,
+            ..Self::default()
+        }
+    }
+
+    pub fn kind(self, kind: &'static str) -> Self {
+        Self { kind, ..self }
+    }
+
+    pub fn via(self, direct: Option<(i32, &'static str)>) -> Self {
+        Self { direct, ..self }
+    }
+
+    pub fn asked(self) -> Self {
+        Self {
+            asked: true,
+            ..self
         }
     }
 
@@ -7908,6 +8291,7 @@ impl Source {
             from: Some(from),
             attacker,
             projectile: true,
+            ..Self::default()
         }
     }
 }
@@ -7933,7 +8317,12 @@ pub fn fall_damage_for(species: Species, fall: f64, safe: f32) -> f32 {
 /// `LivingEntity.knockback(power, xd, zd)`: отбрасывание по единичному
 /// направлению `(xd, zd)`; вверх — только стоя на земле.
 pub fn knockback(m: &mut Mob, power: f64, xd: f64, zd: f64) {
-    let power = power * (1.0 - m.species.info().knockback_resistance);
+    let power = power
+        * (1.0
+            - m.attr(
+                "minecraft:knockback_resistance",
+                m.species.info().knockback_resistance,
+            ));
     if power <= 0.0 {
         return;
     }
@@ -7941,11 +8330,15 @@ pub fn knockback(m: &mut Mob, power: f64, xd: f64, zd: f64) {
     if len <= 1e-4 {
         return;
     }
+    let before = m.vel;
     m.vel[0] = m.vel[0] / 2.0 - xd / len * power;
     m.vel[2] = m.vel[2] / 2.0 - zd / len * power;
     if m.on_ground {
         m.vel[1] = (m.vel[1] / 2.0 + power).min(0.4);
     }
+    // Прибавку заберёт `EntityKnockbackEvent` после замка мобов.
+    let held = m.knock.unwrap_or_default();
+    m.knock = Some(std::array::from_fn(|i| held[i] + m.vel[i] - before[i]));
 }
 
 /// `Axolotl.hurtServer`: `nextInt(3) == 0`, `nextInt(3) < damage`,
@@ -7976,6 +8369,15 @@ pub fn enderman_hit(projectile: bool, has_attacker: bool, roll: u32) -> Enderman
 
 pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> Option<bool> {
     if !m.alive() {
+        return None;
+    }
+    // `Entity.isInvulnerableToBase` (`#bypasses_invulnerability`).
+    if m.immune
+        && !matches!(
+            src.kind,
+            "minecraft:out_of_world" | "minecraft:generic_kill"
+        )
+    {
         return None;
     }
     if m.species == Species::SulfurCube {
@@ -8039,6 +8441,16 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     if m.species == Species::Creaking && m.creaking_observed {
         return None;
     }
+    let mut wound = Wound {
+        src,
+        amount: 0.0,
+        lost: 0.0,
+        knock: m.vel,
+        invulnerable: m.invulnerable,
+        last_damage: m.last_damage,
+        last_hurt_by: m.last_hurt_by,
+        dragon_phase: m.dragon_phase,
+    };
     let dealt = if m.invulnerable > INVULNERABLE / 2 {
         if amount <= m.last_damage {
             return None;
@@ -8049,7 +8461,10 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
         amount
     };
     m.last_damage = amount;
-    m.health = (m.health - dealt).max(0.0);
+    wound.amount = dealt;
+    let taken = m.absorb(dealt, &src);
+    wound.lost = m.health.min(taken);
+    m.health = (m.health - taken).max(0.0);
     if dealt > 0.0 {
         // `Mob.playHurtSound` → `resetAmbientSoundTime`: таймер ambient
         // откатывается на `-getAmbientSoundInterval()`.
@@ -8095,6 +8510,9 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     m.last_damage_source = Some((m.tick_count, src.from.is_some()));
     if let Some(a) = src.attacker {
         m.last_hurt_by = Some((a, m.tick_count));
+        if is_strike(src.kind) {
+            m.strikes.push((a, src.direct.is_none() && !src.projectile));
+        }
         // `AbstractNautilus.hurtServer` → `NautilusAi.setAngerTarget`:
         // принятый урон живым обидчиком запоминается на 400 тиков (`ANGRY_AT`).
         if m.species.is_nautilus() && dealt > 0.0 && a != m.uuid && !(m.tamed && m.owner == Some(a))
@@ -8119,6 +8537,10 @@ pub fn hurt(m: &mut Mob, mut amount: f32, src: Source, knockback_power: f64) -> 
     }
     if let Some(from) = src.from {
         knockback(m, knockback_power, from[0] - m.pos[0], from[2] - m.pos[2]);
+    }
+    if !src.asked && dealt > 0.0 && LOG_WOUNDS.load(std::sync::atomic::Ordering::Relaxed) {
+        wound.knock = std::array::from_fn(|i| m.vel[i] - wound.knock[i]);
+        m.wounds.push(wound);
     }
     if m.health <= 0.0 {
         // `EnderDragon.handleKillingBlow`: кроме `HOVERING` (`isSitting`)
@@ -8345,20 +8767,14 @@ pub fn remove_when_far_away(m: &Mob, ctx: DespawnCtx) -> bool {
         Species::ZombieVillager => m.conversion_time <= 0 && m.villager_xp == 0,
         // Переопределяют `true` поверх `Animal`.
         Species::ZombieHorse | Species::Hoglin => true,
-        // `Animal`, `AbstractGolem`, `Villager`, `Warden`: никогда.
-        // `Chicken`: только курица-жокей, а жокеев сервер не ставит.
-        Species::Cow
-        | Species::Pig
-        | Species::Sheep
-        | Species::Chicken
-        | Species::Wolf
-        | Species::Parrot
-        | Species::Bee
-        | Species::Donkey
-        | Species::IronGolem
-        | Species::SnowGolem
-        | Species::CopperGolem
-        | Species::Warden => false,
+        // `AbstractNautilus`, `CamelHusk`: тоже `true`.
+        Species::Nautilus | Species::ZombieNautilus | Species::CamelHusk => true,
+        // `Ocelot`: доверяющий, названный или на поводке остаётся.
+        Species::Ocelot => !m.ocelot_trusting && m.tick_count > 2400 && m.custom_name.is_none(),
+        // `Allay` и `Warden`: никогда.
+        Species::Allay | Species::Warden => false,
+        // `Animal` и `AbstractGolem`: никогда (курица-жокей не ставится).
+        s if s.stays_far() => false,
         // `Raider`: в рейде держится; `PatrollingMonster`: патрульный
         // уходит только дальше 128 блоков (`!patrolling || d2 > 16384`,
         // дальняя проверка идёт отдельно в `check_despawn`).
@@ -10325,7 +10741,7 @@ mod tests {
         m.goals = Selector::default();
         m.targets = Selector::default();
         let walk = walker(m, w, 2, false);
-        let found = m.nav.path_to(w, &walk, to, 1, m.species.follow_range());
+        let found = m.nav.path_to(w, &walk, to, 1, m.follow_range());
         assert!(m.nav.move_to(w, &walk, found, speed), "нет пути к {to:?}");
     }
 
@@ -11508,6 +11924,15 @@ mod tests {
         // Животные, големы и хранитель вдали не исчезают.
         let mut cow = Mob::new(Species::Cow, [0.0; 3], 1);
         assert!(!check_despawn(&mut cow, none, Some(1e9), true, 0.0));
+        for species in Species::ALL {
+            if species.stays_far() || species == Species::Allay {
+                let mut m = Mob::new(species, [0.0; 3], 1);
+                assert!(
+                    !check_despawn(&mut m, none, Some(1e9), false, 0.0),
+                    "{species:?}"
+                );
+            }
+        }
         let mut warden = Mob::new(Species::Warden, [0.0; 3], 1);
         assert!(!check_despawn(&mut warden, none, Some(1e9), false, 0.0));
         // Мирная: шалкер, пиглин и дракон остаются, иссушитель — нет.
@@ -11527,6 +11952,27 @@ mod tests {
         assert!(!check_despawn(&mut cat, none, Some(1e9), false, 0.0));
         cat.tick_count = 2401;
         assert!(check_despawn(&mut cat, none, Some(1e9), false, 0.0));
+    }
+
+    /// Период — у животных 400 тиков; нулевой лимит гасит и общий предел.
+    #[test]
+    fn spawn_rule_defaults_follow_categories() {
+        assert_eq!(
+            SpawnRule::vanilla(Category::Creature),
+            SpawnRule {
+                limit: 10,
+                period: 400
+            }
+        );
+        assert_eq!(
+            SpawnRule::vanilla(Category::Monster),
+            SpawnRule {
+                limit: 70,
+                period: 1
+            }
+        );
+        assert_eq!(mob_cap(0, 289), 0);
+        assert_eq!(mob_cap(35, 578), 70);
     }
 
     #[test]
@@ -11600,14 +12046,17 @@ mod tests {
         );
         assert!(!got.is_empty());
         assert!(got.iter().all(|(s, _, _)| *s == Species::Witch));
-        assert_eq!(mob_cap(Category::Monster, 289), 70);
-        assert_eq!(mob_cap(Category::Creature, 578), 20);
+        assert_eq!(mob_cap(Category::Monster.max(), 289), 70);
+        assert_eq!(mob_cap(Category::Creature.max(), 578), 20);
         assert_eq!(spawn_cap_chunks(&[(3, -2)]), 289);
-        assert_eq!(mob_cap(Category::Monster, spawn_cap_chunks(&[(3, -2)])), 70);
+        assert_eq!(
+            mob_cap(Category::Monster.max(), spawn_cap_chunks(&[(3, -2)])),
+            70
+        );
         // Категории из `MobCategory`, включая амбиент и воду.
-        assert_eq!(mob_cap(Category::Ambient, 289), 15);
-        assert_eq!(mob_cap(Category::WaterCreature, 289), 5);
-        assert_eq!(mob_cap(Category::WaterAmbient, 289), 20);
+        assert_eq!(mob_cap(Category::Ambient.max(), 289), 15);
+        assert_eq!(mob_cap(Category::WaterCreature.max(), 289), 5);
+        assert_eq!(mob_cap(Category::WaterAmbient.max(), 289), 20);
         assert!(Category::Ambient.despawns());
         assert!(Category::WaterCreature.despawns());
         assert!(!Category::Creature.despawns());
@@ -11709,7 +12158,7 @@ mod tests {
         assert_eq!(m.max_health(), 10.0);
         assert_eq!(m.species.eye_height(), 2.5);
         assert_eq!(m.species.category(), Category::Monster);
-        assert_eq!(m.species.follow_range(), 100.0);
+        assert_eq!(m.follow_range(), 100.0);
         assert!(m.no_gravity);
         assert!(m.species.info().fire_immune);
 
@@ -11777,7 +12226,7 @@ mod tests {
         assert_eq!(m.max_health(), 30.0);
         assert_eq!(m.species.eye_height(), 0.5);
         assert_eq!(m.species.category(), Category::Monster);
-        assert_eq!(m.species.follow_range(), 16.0);
+        assert_eq!(m.follow_range(), 16.0);
         assert!(m.no_gravity);
         assert!(m.species.info().fire_immune);
         assert_eq!(m.shulker_color, 16);
@@ -11861,7 +12310,6 @@ mod tests {
         shulker_ai_step(&mut m, &mut s);
         assert_eq!(m.target, None);
         assert!(m.out.is_empty());
-        s.difficulty = 1;
 
         // Без цели ShulkerPeekGoal с шансом 1/40 поднимает крышку на 20–60 тиков.
         m.shulker_peek = 0;
@@ -13375,14 +13823,8 @@ mod tests {
         assert_eq!(phantom_effective_difficulty(1, 1_000), 0.75);
         assert_eq!(phantom_effective_difficulty(2, 1_000), 1.5);
         assert_eq!(phantom_effective_difficulty(3, 1_000), 2.25);
-        assert_eq!(
-            phantom_effective_difficulty(2, 72_000 + 1_440_000),
-            2.0
-        );
-        assert_eq!(
-            phantom_effective_difficulty(3, 72_000 + 2_880_000),
-            3.0
-        );
+        assert_eq!(phantom_effective_difficulty(2, 72_000 + 1_440_000), 2.0);
+        assert_eq!(phantom_effective_difficulty(3, 72_000 + 2_880_000), 3.0);
         assert!(phantom_spawn_cell_ok(
             "minecraft:air",
             false,

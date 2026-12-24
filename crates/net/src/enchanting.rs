@@ -274,13 +274,91 @@ pub fn damage_protection(
     sum
 }
 
+/// `EnchantmentHelper.modifyDamage`: прибавка оружия с чарами `list` по цели
+/// вида `target` (Острота, Небесная кара, Бич членистоногих, Пронзание).
+pub fn weapon_damage(e: &Enchanting, list: &[(i32, i32)], target: &str) -> f32 {
+    let mut sum = 0.0;
+    for &(id, level) in list {
+        let Some(d) = e.defs.iter().find(|d| d.id == id) else {
+            continue;
+        };
+        if !d.slots.iter().any(|g| in_group(g, "mainhand")) {
+            continue;
+        }
+        for (kinds, value) in &d.damage {
+            if kinds.as_ref().is_none_or(|k| k.contains(target)) {
+                sum += value.calc(level);
+            }
+        }
+    }
+    sum
+}
+
+/// `EnchantmentHelper.has(stack, PREVENT_EQUIPMENT_DROP)`.
+pub fn vanishes(e: &Enchanting, list: &[(i32, i32)]) -> bool {
+    list.iter()
+        .any(|&(id, _)| e.defs.iter().any(|d| d.id == id && d.vanishes))
+}
+
+/// Удар, о котором спрашивают чары `post_attack`.
+#[derive(Clone, Copy)]
+pub struct Struck<'a> {
+    /// Чары ищем на вещах жертвы, а не бьющего.
+    pub by_victim: bool,
+    pub victim: &'a str,
+    pub direct: bool,
+}
+
+/// `EnchantmentHelper.doPostAttackEffects` для вещей одной стороны: номер
+/// вещи, достаётся ли бьющему, действие и уровень.
+pub fn post_attack<'e>(
+    e: &'e Enchanting,
+    gear: &[(&str, &[(i32, i32)])],
+    hit: Struck,
+    mut roll: impl FnMut() -> f32,
+) -> Vec<(usize, bool, &'e chunkwake_data::enchanting::PostEffect, i32)> {
+    let mut out = Vec::new();
+    for (i, &(slot, list)) in gear.iter().enumerate() {
+        for &(id, level) in list {
+            let Some(d) = e.defs.iter().find(|d| d.id == id) else {
+                continue;
+            };
+            if d.post_attack.is_empty() || !d.slots.iter().any(|g| in_group(g, slot)) {
+                continue;
+            }
+            for p in &d.post_attack {
+                if p.by_victim != hit.by_victim
+                    || p.direct && !hit.direct
+                    || p.victims.as_ref().is_some_and(|v| !v.contains(hit.victim))
+                    || p.chance.as_ref().is_some_and(|c| roll() >= c.calc(level))
+                {
+                    continue;
+                }
+                out.extend(p.effects.iter().map(|x| (i, p.to_attacker, x, level)));
+            }
+        }
+    }
+    out
+}
+
+/// `minecraft:enchantment.soul_speed`: прибавка, пока под ногами песок душ.
+pub fn soul_speed_modifier(attribute: &str, level: i32) -> Option<(String, f64, i32)> {
+    let amount = match attribute {
+        _ if level <= 0 => return None,
+        "minecraft:movement_speed" => f64::from(0.0405f32 + 0.0105f32 * (level - 1) as f32),
+        "minecraft:movement_efficiency" => 1.0,
+        _ => return None,
+    };
+    Some(("minecraft:enchantment.soul_speed/feet".into(), amount, 0))
+}
+
 /// `CombatRules.getDamageAfterMagicAbsorb`: защита до 20, по 4% за единицу.
 pub fn after_protection(amount: f32, protection: f32) -> f32 {
     amount * (1.0 - protection.clamp(0.0, 20.0) / 25.0)
 }
 
 /// Подходит ли слот снаряжения (`mainhand`, `head`…) группе из `slots` чар.
-fn in_group(group: &str, slot: &str) -> bool {
+pub(crate) fn in_group(group: &str, slot: &str) -> bool {
     match group {
         "any" => true,
         "hand" => matches!(slot, "mainhand" | "offhand"),
@@ -351,6 +429,9 @@ mod tests {
             slots: vec!["mainhand".into()],
             attributes: Vec::new(),
             protection: Vec::new(),
+            damage: Vec::new(),
+            post_attack: Vec::new(),
+            vanishes: false,
         };
         let mut e = Enchanting::default();
         e.defs.push(def(

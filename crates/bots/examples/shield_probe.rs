@@ -227,9 +227,10 @@ async fn main() {
     let back = [base[0], base[1] + 1.0, base[2] - 3.0];
     p.damage_at(6.0, "arrow", back).await;
     let h = p.health().await;
-    // Регенерация от полной сытости добавляет ~0.17 HP за тик.
+    // `FoodData.tick`: при полной сытости раз в 10 тиков лечит насыщение / 6,
+    // у свежего игрока это 5/6 HP.
     assert!(
-        (13.5..=14.5).contains(&h),
+        (13.5..=15.0).contains(&h),
         "удар в спину должен пройти: {h}"
     );
 

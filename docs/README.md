@@ -1,6 +1,6 @@
 # Документация Chunkwake
 
-Статус на 10.12.2026.
+Статус на 24.12.2026.
 
 | Документ | О чём |
 |---|---|
@@ -13,9 +13,10 @@
 | [observability.md](observability.md) | `/top`, дашборд, Prometheus и профиль тика |
 | [lab.md](lab.md) | сравнение с ванилью и нагрузочные прогоны |
 | [vanilla-parity.md](vanilla-parity.md) | автоматическая сверка 26.3, известные отличия и границы покрытия |
+| [live-checks.md](live-checks.md) | живые проверки API: плагин и боты |
 | [perf.md](perf.md) | исторические замеры CPU, памяти и диска |
 | [dynamic-worlds.md](dynamic-worlds.md) | `WorldCreator`, Multiverse и динамические миры |
-| [gate-restored.md](gate-restored.md) | plugin gate от 25.11.2026 |
+| [gate-restored.md](gate-restored.md) | plugin gate: набор, прогоны и известные записи журнала |
 | [ce-parity.md](ce-parity.md) | паритет CraftEngine |
 | [plugin-commands.md](plugin-commands.md) | консольные команды реальных плагинов |
 | [vanilla-diff.md](vanilla-diff.md) | сравнение API-наблюдений с Paper |

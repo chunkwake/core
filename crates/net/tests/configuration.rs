@@ -73,6 +73,7 @@ async fn start_with(
         session_server: String::new(),
         configuration: Some(Arc::new(plan)),
         admit: None,
+        ping: None,
     });
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(server.serve(listener, move |p, _conn| {

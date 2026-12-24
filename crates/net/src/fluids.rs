@@ -106,7 +106,18 @@ pub fn state_fluid(pl: &Placement, s: u32) -> Option<Fluid> {
     if pl.prop(s, "waterlogged") == Some("true") {
         return Some(Fluid::source(Kind::Water));
     }
-    fluid_of(pl.name(s).unwrap_or(""), pl.prop(s, "level"))
+    let name = pl.name(s).unwrap_or("");
+    // Ламинария и морская трава всегда стоят в источнике воды.
+    if matches!(
+        name,
+        "minecraft:kelp"
+            | "minecraft:kelp_plant"
+            | "minecraft:seagrass"
+            | "minecraft:tall_seagrass"
+    ) {
+        return Some(Fluid::source(Kind::Water));
+    }
+    fluid_of(name, pl.prop(s, "level"))
 }
 
 /// Что поменять в мире.

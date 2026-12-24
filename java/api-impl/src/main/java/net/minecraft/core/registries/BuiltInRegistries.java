@@ -156,17 +156,12 @@ public final class BuiltInRegistries {
         argument("vec3", net.minecraft.commands.arguments.Vec3Argument.class);
         argument("vec2", net.minecraft.commands.arguments.Vec2Argument.class);
         argument("resource_key", net.minecraft.commands.arguments.ResourceKeyArgument.class);
-        entity("minecraft:pig", 0);
-        entity("minecraft:text_display", 135);
-        entity("minecraft:item_display", 73);
-        entity("minecraft:block_display", 15);
-        entity("minecraft:armor_stand", 5);
-        entity("minecraft:item", 72);
-    }
-
-    private static void entity(String id, int protocolId) {
-        ENTITY_TYPE.register(net.minecraft.resources.Identifier.parse(id),
-                new EntityType<>(id, protocolId));
+        for (org.bukkit.entity.EntityType type : org.bukkit.entity.EntityType.values()) {
+            if (type != org.bukkit.entity.EntityType.UNKNOWN) {
+                String id = type.getKey().toString();
+                ENTITY_TYPE.register(net.minecraft.resources.Identifier.parse(id), new EntityType<>(id));
+            }
+        }
     }
 
     private BuiltInRegistries() {

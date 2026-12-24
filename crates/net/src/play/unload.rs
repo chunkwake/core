@@ -102,13 +102,19 @@ impl PlayPlan {
             let _guard = self.region_load[region_shard(region)].lock().unwrap();
             // Игрок мог подойти, пока шли предыдущие регионы.
             let keep = self.keep_test(dim);
+            with_dim(dim, || self.flush_light());
             let (writes, revs) = {
                 let world = state.edited.read().unwrap();
                 let saved = state.saved.lock().unwrap();
                 let playing = state.sim.jukeboxes.lock().unwrap();
+                let lent = state.lent.lock().unwrap();
                 let mut writes = Vec::new();
                 let mut revs = Vec::new();
                 for pos in list {
+                    // Волна света ещё не записала ему свет: снимем в другой раз.
+                    if lent.contains(&pos) {
+                        continue;
+                    }
                     let Some((column, rev)) = world.get(&pos) else {
                         continue;
                     };
@@ -134,9 +140,48 @@ impl PlayPlan {
                 continue;
             }
             drop(writes);
+            with_dim(dim, || self.entities_unload_event(&revs));
             total += self.unload_commit(state, region, &revs);
+            with_dim(dim, || {
+                self.notify_event(Event::ChunkUnload, uuid::Uuid::nil(), || {
+                    let lines: Vec<String> =
+                        revs.iter().map(|((x, z), _)| format!("{x} {z}")).collect();
+                    lines.join("\n")
+                });
+            });
         }
         total
+    }
+
+    /// `EntitiesUnloadEvent`: мобы ещё в мире, плагин может прочитать их и убрать.
+    fn entities_unload_event(&self, revs: &[((i32, i32), u64)]) {
+        if !self.wants(Event::EntitiesUnload) {
+            return;
+        }
+        let mut lines: FastMap<(i32, i32), Vec<i32>> =
+            revs.iter().map(|(pos, _)| (*pos, Vec::new())).collect();
+        for (&id, e) in self.sim().mobs.lock().unwrap().iter() {
+            let at = (
+                (e.mob.pos[0].floor() as i32) >> 4,
+                (e.mob.pos[2].floor() as i32) >> 4,
+            );
+            if e.mob.alive()
+                && let Some(list) = lines.get_mut(&at)
+            {
+                list.push(id);
+            }
+        }
+        self.sync_event(Event::EntitiesUnload, || {
+            let line = |((x, z), ids): (&(i32, i32), &Vec<i32>)| {
+                let mut out = format!("{x} {z}");
+                for &id in ids {
+                    out.push(' ');
+                    out.push_str(&self.event_entity(id));
+                }
+                out
+            };
+            lines.iter().map(line).collect::<Vec<_>>().join("\n")
+        });
     }
 
     /// Снимает записанные столбцы, если их не правили за время записи.
@@ -158,10 +203,12 @@ impl PlayPlan {
             let mut saved = state.saved.lock().unwrap();
             let mut dirty = state.dirty.lock().unwrap();
             let mut pois = state.pois.lock().unwrap();
+            let mut announced = state.announced.lock().unwrap();
+            let lent = state.lent.lock().unwrap();
             let mut skipped = FastSet::default();
             let mut n = 0;
             for &(pos, rev) in revs {
-                if world.get(&pos).is_none_or(|e| e.1 != rev) {
+                if lent.contains(&pos) || world.get(&pos).is_none_or(|e| e.1 != rev) {
                     skipped.insert(pos);
                     continue;
                 }
@@ -170,6 +217,7 @@ impl PlayPlan {
                 saved.remove(&pos);
                 dirty.remove(&pos);
                 pois.remove(&pos);
+                announced.remove(&pos);
                 n += 1;
             }
             (n, skipped)

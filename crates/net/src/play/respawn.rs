@@ -411,8 +411,10 @@ impl PlayPlan {
             self.explode_anchor(pos);
             return AnchorUse::Exploded;
         }
-        let mut points = self.spawn_points.lock().unwrap();
-        let same = points
+        let same = self
+            .spawn_points
+            .lock()
+            .unwrap()
             .get(&uuid)
             .copied()
             .flatten()
@@ -420,6 +422,13 @@ impl PlayPlan {
         if same {
             return AnchorUse::Same;
         }
+        if self
+            .set_spawn_event(uuid, "RESPAWN_ANCHOR", pos, 0.0, false, true)
+            .is_none()
+        {
+            return AnchorUse::Same;
+        }
+        let mut points = self.spawn_points.lock().unwrap();
         points.insert(
             uuid,
             Some(SpawnPoint {

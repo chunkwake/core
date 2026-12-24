@@ -222,6 +222,38 @@ fn ravager_rider(group_number: i32, ravager_index: i32) -> Option<crate::mobs::S
     }
 }
 
+impl Raid {
+    /// Строка для Bukkit `Raid`: `id x y z омен тики статус волна волн
+    /// здоровье герои разбойники`.
+    pub(super) fn line(&self) -> String {
+        fn list(ids: impl Iterator<Item = Uuid>) -> String {
+            let all: Vec<String> = ids.map(|u| u.to_string()).collect();
+            if all.is_empty() {
+                "-".into()
+            } else {
+                all.join(",")
+            }
+        }
+        let status = match (self.celebration > 0, self.loss) {
+            (false, _) => "ONGOING",
+            (true, true) => "LOSS",
+            (true, false) => "VICTORY",
+        };
+        let [x, y, z] = self.center;
+        format!(
+            "{} {x} {y} {z} {} {} {status} {} {} {} {} {}",
+            self.id,
+            self.omen_level,
+            self.ticks,
+            self.groups,
+            self.num_groups,
+            self.wave_health * self.bar_progress.clamp(0.0, 1.0),
+            list(self.heroes.iter().copied()),
+            list(self.raiders.iter().map(|&u| Uuid::from_u128(u))),
+        )
+    }
+}
+
 impl PlayPlan {
     /// `PoiManager.getInRange` по кроватям (`minecraft:home`).
     fn raid_bed_near(&self, origin: [i32; 3], radius: i32) -> bool {
@@ -351,6 +383,9 @@ impl PlayPlan {
             bar_progress: -1.0,
             bar_remaining: -1,
         };
+        if self.veto(Event::RaidTrigger, uuid, || raid.line()) {
+            return;
+        }
         self.raids.lock().unwrap().push(raid);
         // `absorbRaidOmen`: статистика только до первой волны.
         self.award_stat(uuid, "minecraft:custom", "minecraft:raid_trigger", 1);
@@ -545,6 +580,7 @@ impl PlayPlan {
                         progress,
                         0,
                         2,
+                        0,
                     ),
                 ));
             }
@@ -761,6 +797,9 @@ impl PlayPlan {
             // Мирная сложность снимает рейды вместе с их барами.
             let old: Vec<Raid> = std::mem::take(&mut *self.raids.lock().unwrap());
             for raid in old {
+                self.notify_event(Event::Raid, Uuid::nil(), || {
+                    format!("STOP PEACE\n{}", raid.line())
+                });
                 for uuid in raid.bar_players {
                     self.send_to(
                         uuid,
@@ -915,6 +954,14 @@ impl PlayPlan {
             let mut heroes = Vec::new();
             let mut packets: Vec<(Uuid, Vec<u8>)> = Vec::new();
             let mut cleared_raiders: Vec<u128> = Vec::new();
+            // События рейдов уходят после замка.
+            let mut notes: Vec<String> = Vec::new();
+            let watched = self.event_listens(Event::Raid);
+            let mut note = |what: &str, raid: &Raid| {
+                if watched {
+                    notes.push(format!("{what}\n{}", raid.line()));
+                }
+            };
             {
                 let mut raids = self.raids.lock().unwrap();
                 let mut i = 0;
@@ -922,6 +969,7 @@ impl PlayPlan {
                     let raid = &mut raids[i];
                     raid.ticks += 1;
                     if raid.ticks >= RAID_TIMEOUT_TICKS {
+                        note("STOP TIMEOUT", raid);
                         cleared_raiders.extend(raid.raiders.iter().copied());
                         for uuid in raid.bar_players.drain() {
                             packets.push((
@@ -951,6 +999,7 @@ impl PlayPlan {
                         if raid.groups > 0 {
                             raid.loss = true;
                             raid.celebration = 1;
+                            note("FINISH -", raid);
                             for uuid in &raid.bar_players {
                                 packets.push((
                                     *uuid,
@@ -974,6 +1023,7 @@ impl PlayPlan {
                             i += 1;
                             continue;
                         }
+                        note("STOP NOT_IN_VILLAGE", raid);
                         cleared_raiders.extend(raid.raiders.iter().copied());
                         for uuid in raid.bar_players.drain() {
                             packets.push((
@@ -1036,6 +1086,7 @@ impl PlayPlan {
                         // Бар «победа» ещё 600 тиков, затем снять.
                         raid.celebration += 1;
                         if raid.celebration >= MAX_CELEBRATION_TICKS {
+                            note("STOP FINISHED", raid);
                             cleared_raiders.extend(raid.raiders.iter().copied());
                             for uuid in raid.bar_players.drain() {
                                 packets.push((
@@ -1121,6 +1172,7 @@ impl PlayPlan {
                             }
                             raid.bar_progress = 0.0;
                             raid.celebration = 1;
+                            note("FINISH -", raid);
                             for uuid in &raid.bar_players {
                                 packets.push((
                                     *uuid,
@@ -1216,6 +1268,10 @@ impl PlayPlan {
                     raid.wave_health = health;
                     raid.bar_progress = 1.0;
                 }
+                if watched {
+                    let line = self.raids.lock().unwrap().get(index).map(Raid::line);
+                    notes.extend(line.map(|l| format!("WAVE -\n{l}")));
+                }
                 self.play_sound(
                     None,
                     "minecraft:event.raid.horn",
@@ -1227,6 +1283,9 @@ impl PlayPlan {
             }
             for (uuid, packet) in packets {
                 self.send_to(uuid, packet);
+            }
+            for text in notes {
+                self.notify_event(Event::Raid, Uuid::nil(), || text);
             }
             // 3) Победа: эффект, статистика и достижение героям рейда.
             for (uuid, level) in heroes {

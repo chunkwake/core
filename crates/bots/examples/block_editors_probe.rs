@@ -158,6 +158,7 @@ impl Probe {
         w
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn test_instance_packet(
         &self,
         pos: [i32; 3],

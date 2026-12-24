@@ -18,11 +18,17 @@ fn no_targets() -> Outcome {
 }
 
 /// Успех команды с одной целью или несколькими — ванильные ключи различаются.
-fn success(single: &str, many: &str, targets: &[Target], with: Vec<Value>) -> Outcome {
-    if targets.len() == 1 {
+///
+/// Единственная цель называется по имени: последним аргументом, если вызвавший
+/// ещё не подставил её сам.
+fn success(single: &str, many: &str, targets: &[Target], mut with: Vec<Value>) -> Outcome {
+    if let [target] = targets {
+        let name = json!({"text": target.name});
+        if !with.contains(&name) {
+            with.push(name);
+        }
         Outcome::Feedback(translate(single, with))
     } else {
-        let mut with = with;
         with.push(Value::from(targets.len()));
         Outcome::Feedback(translate(many, with))
     }
@@ -344,7 +350,7 @@ pub(super) fn give(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     };
     let name = item.split(['[', '{']).next().unwrap_or(item);
     let name = args::resource_name(name);
-    let extra = parsed.extra_for_potion(|p| ctx.plan.with_potion(parsed.id, parsed.extra, p));
+    let extra = parsed.extra_for_potion(|p| ctx.plan.with_potion(parsed.extra, p));
     let mut given = 0;
     for target in &targets {
         if ctx.plan.give_item(
@@ -678,6 +684,7 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let Some(first) = targets.first().cloned() else {
         return no_targets();
     };
+    let mut blame = crate::survival::Blame::NONE;
     // `[at <location> | by <entity>]`: точка источника для щита.
     let origin = match input.word() {
         Some("at") => {
@@ -701,6 +708,7 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             match ctx.select(call.source, token, true) {
                 Ok(list) => {
                     if let Some(attacker) = list.first() {
+                        blame = ctx.plan.blame_target(attacker);
                         let kind = damage_type
                             .as_deref()
                             .unwrap_or("")
@@ -726,11 +734,26 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         crate::survival::Cause::Player(name) => ctx.plan.player_uuid_by_name(name),
         _ => None,
     };
-    let hit_player = ctx
-        .plan
-        .push_control(first.uuid, Control::Hurt(amount, cause, origin, 0.0, 0));
-    let hit_villager = !hit_player && ctx.plan.hurt_villager(first.entity_id, amount, attacker);
-    if hit_player || hit_villager {
+    let hit_player = ctx.plan.push_control(
+        first.uuid,
+        Control::Hurt(amount, cause, origin, 0.0, 0, blame),
+    );
+    let hit = hit_player
+        || ctx.plan.hurt_villager(first.entity_id, amount, attacker)
+        || ctx.plan.hurt_mob_by(
+            first.entity_id,
+            amount,
+            crate::mobs::Source {
+                from: origin,
+                attacker: blame.by,
+                ..crate::mobs::Source::default()
+            }
+            .kind(crate::survival::intern_name(
+                damage_type.as_deref().unwrap_or("minecraft:generic"),
+            ))
+            .via(blame.direct),
+        );
+    if hit {
         success(
             "commands.damage.success",
             "commands.damage.success",
@@ -738,7 +761,7 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             vec![Value::from(amount), json!({"text": first.name})],
         )
     } else {
-        no_targets()
+        Outcome::Feedback(translate("commands.damage.invulnerable", Vec::new()))
     }
 }
 

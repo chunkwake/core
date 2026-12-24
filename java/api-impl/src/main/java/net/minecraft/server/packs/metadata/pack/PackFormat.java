@@ -40,4 +40,16 @@ public final class PackFormat implements Comparable<PackFormat> {
         return this.minor == 0 ? Integer.toString(this.major)
                 : this.major + "." + this.minor;
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof PackFormat that
+                && this.major == that.major
+                && this.minor == that.minor;
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.major, this.minor);
+    }
 }

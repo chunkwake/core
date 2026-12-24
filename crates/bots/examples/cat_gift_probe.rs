@@ -50,8 +50,7 @@ impl Probe {
         let Ok(entity_id) = r.var_int() else {
             return;
         };
-        loop {
-            let Ok(index) = r.u8() else { break };
+        while let Ok(index) = r.u8() {
             if index == 0xff {
                 break;
             }
@@ -113,35 +112,34 @@ impl Probe {
 
     async fn pump(&mut self, ms: u64) {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
-        loop {
-            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if left.is_zero() {
-                break;
+        // Потоки игроков читаются независимо: ждать событие от обоих сразу
+        // нельзя, второй может молчать, и первый отставал бы от сервера.
+        let other = &mut self.other;
+        let idle = async {
+            while let Ok(Ok(_)) = tokio::time::timeout_at(deadline, other.next_event()).await {}
+        };
+        let c = &mut self.c;
+        let mut seen = Vec::new();
+        let main = async {
+            while let Ok(Ok(event)) = tokio::time::timeout_at(deadline, c.next_event()).await {
+                seen.push(event);
             }
-            let c = &mut self.c;
-            let other = &mut self.other;
-            let (ra, rb) = tokio::join!(
-                tokio::time::timeout(left, c.next_event()),
-                tokio::time::timeout(left, other.next_event()),
-            );
-            match ra {
-                Ok(Ok(Event::EntitySpawned {
-                    entity_id,
-                    kind,
-                    pos,
-                })) => {
-                    if kind == self.cat_kind {
-                        self.cat_id = Some(entity_id);
-                    } else if kind == self.item_kind {
-                        self.saw_item = true;
-                        self.item_pos = Some(pos);
-                    }
+        };
+        tokio::join!(idle, main);
+        for event in seen {
+            if let Event::EntitySpawned {
+                entity_id,
+                kind,
+                pos,
+            } = event
+            {
+                if kind == self.cat_kind {
+                    self.cat_id = Some(entity_id);
+                } else if kind == self.item_kind {
+                    self.saw_item = true;
+                    self.item_pos = Some(pos);
                 }
-                Ok(Ok(_)) => {}
-                Ok(Err(_)) => break,
-                Err(_) => {}
             }
-            let _ = rb;
         }
         self.drain();
     }
@@ -224,11 +222,13 @@ async fn main() {
         "clear @s".to_string(),
         "time set midnight".to_string(),
         "kill @e[type=!minecraft:player]".to_string(),
+        // Пол толстый: перед подарком кошка телепортируется до 2 блоков вниз
+        // и сквозь тонкую площадку упала бы на землю (так и в ванили).
         format!(
             "fill {} {} {} {} {} {} minecraft:stone",
-            X - 4,
-            Y - 1,
-            Z - 4,
+            X - 8,
+            Y - 4,
+            Z - 8,
             X + 8,
             Y - 1,
             Z + 8

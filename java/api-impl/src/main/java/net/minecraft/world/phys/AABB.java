@@ -78,4 +78,20 @@ public class AABB {
         this.maxY = maxY;
         this.maxZ = maxZ;
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof AABB that
+                && Double.compare(this.minX, that.minX) == 0
+                && Double.compare(this.minY, that.minY) == 0
+                && Double.compare(this.minZ, that.minZ) == 0
+                && Double.compare(this.maxX, that.maxX) == 0
+                && Double.compare(this.maxY, that.maxY) == 0
+                && Double.compare(this.maxZ, that.maxZ) == 0;
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.minX, this.minY, this.minZ, this.maxX, this.maxY, this.maxZ);
+    }
 }

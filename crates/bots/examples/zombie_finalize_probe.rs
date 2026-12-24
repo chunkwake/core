@@ -77,10 +77,7 @@ impl Probe {
                 let Some(&ty) = self.entities.get(&entity) else {
                     continue;
                 };
-                loop {
-                    let Ok(idx) = r.u8() else {
-                        break;
-                    };
+                while let Ok(idx) = r.u8() {
                     if idx == 0xff {
                         break;
                     }

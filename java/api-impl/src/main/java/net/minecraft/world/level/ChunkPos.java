@@ -81,4 +81,21 @@ public class ChunkPos {
     public int getMinBlockZ() {
         return this.z << 4;
     }
+
+    @Override
+    public boolean equals(Object other) {
+        return this == other || other instanceof ChunkPos that
+                && this.x == that.x
+                && this.z == that.z;
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(this.x, this.z);
+    }
+
+    @Override
+    public String toString() {
+        return "[" + this.x + ", " + this.z + "]";
+    }
 }
