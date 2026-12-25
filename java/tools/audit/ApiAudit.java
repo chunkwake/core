@@ -139,7 +139,22 @@ public final class ApiAudit {
             } else if (entity.isAssignableFrom(c)) {
                 pairs.put(name, B + "NonMobImpl");
             } else if (blockData.isAssignableFrom(c)) {
-                pairs.put(name, B + "BlockDataImpl");
+                // Свойства с общими именами живут в подклассах (BlockDataTypes).
+                String data = switch (c.getSimpleName()) {
+                    case "Rail", "RedstoneRail" -> "BlockDataTypes$RailData";
+                    case "Stairs" -> "BlockDataTypes$StairsData";
+                    case "Slab" -> "BlockDataTypes$SlabData";
+                    case "Chest" -> "BlockDataTypes$ChestData";
+                    case "TechnicalPiston", "PistonHead" -> "BlockDataTypes$PistonData";
+                    case "Comparator" -> "BlockDataTypes$ComparatorData";
+                    case "StructureBlock" -> "BlockDataTypes$StructureData";
+                    case "TestBlock" -> "BlockDataTypes$TestData";
+                    case "TrialSpawner" -> "BlockDataTypes$TrialData";
+                    case "Vault" -> "BlockDataTypes$VaultData";
+                    case "RedstoneWire" -> "BlockDataTypes$WireData";
+                    default -> "BlockDataImpl";
+                };
+                pairs.put(name, B + data);
             } else if (meta.isAssignableFrom(c)) {
                 String kind = switch (c.getSimpleName()) {
                     case "ItemMeta", "BlockDataMeta", "Damageable", "Repairable" -> "ItemMetaImpl";
@@ -171,7 +186,37 @@ public final class ApiAudit {
                 };
                 pairs.put(name, B + kind);
             } else if (state.isAssignableFrom(c)) {
-                pairs.put(name, B + "ContainerStateImpl");
+                // Тот же выбор класса снимка, что и в BlockSnapshots.create.
+                String impl = switch (c.getSimpleName()) {
+                    case "CreatureSpawner" -> "TileStates$SpawnerState";
+                    case "Banner" -> "TileStates$BannerState";
+                    case "Skull" -> "TileStates$SkullState";
+                    case "BrushableBlock", "SuspiciousSand", "SuspiciousGravel" -> "TileStates$BrushableState";
+                    case "Campfire" -> "TileStates$CampfireState";
+                    case "CommandBlock" -> "TileStates$CommandState";
+                    case "Jukebox" -> "TileStates$JukeboxState";
+                    case "Shelf" -> "TileStates$ShelfState";
+                    case "Lectern" -> "TileStates$LecternState";
+                    case "Beehive", "EntityBlockStorage" -> "TileStates$BeehiveState";
+                    case "Beacon" -> "TileStates$BeaconState";
+                    case "DecoratedPot" -> "TileStates$PotState";
+                    case "EndGateway" -> "TileStates$GatewayState";
+                    case "TrialSpawner" -> "TrialStates$SpawnerState";
+                    case "Vault" -> "TrialStates$VaultState";
+                    case "Sign", "HangingSign" -> "SignImpl";
+                    case "Bed" -> "BlockStatesMore$BedState";
+                    case "Bell" -> "BlockStatesMore$BellState";
+                    case "Conduit" -> "BlockStatesMore$ConduitState";
+                    case "Structure" -> "BlockStatesMore$StructureState";
+                    case "SculkShrieker" -> "BlockStatesMore$ShriekerState";
+                    case "SculkSensor", "CalibratedSculkSensor" -> "BlockStatesMore$SensorState";
+                    case "Comparator", "CopperGolemStatue", "CreakingHeart", "DaylightDetector",
+                            "EnchantingTable", "Jigsaw", "TestBlock", "TestInstanceBlock", "SculkCatalyst",
+                            "TileState" -> "BlockSnapshots$Tile";
+                    case "BlockState" -> "BlockSnapshots$State";
+                    default -> "ContainerStateImpl";
+                };
+                pairs.put(name, B + impl);
             }
         }
         // Метод отчитывается там, где объявлен: LivingEntity.x не повторяется у каждого моба.
@@ -190,7 +235,9 @@ public final class ApiAudit {
                     continue;
                 }
                 String sig = m.getName() + params(m);
-                if (!seen.add(impl.getName() + "#" + m.getDeclaringClass().getName() + sig)) {
+                // Общие методы снимков наследуются: считаем один раз на все классы состояний.
+                boolean shared = impl.getName().contains("State") && m.getDeclaringClass().isAssignableFrom(state);
+                if (!seen.add((shared ? "state" : impl.getName()) + "#" + m.getDeclaringClass().getName() + sig)) {
                     continue;
                 }
                 total++;

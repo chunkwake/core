@@ -58,7 +58,6 @@ public abstract class PlayerMore extends PlayerSettings implements EntityExtras,
     public org.bukkit.entity.EntityCategory getCategory() { return org.bukkit.entity.EntityCategory.NONE; }
     public ItemStack getWeapon() { return player().getInventory().getItemInMainHand(); }
     public Location getOrigin() { return null; }
-    public boolean isFreezeTickingLocked() { return false; }
     public boolean isMarkedInvulnerable() { return false; }
     public float getAirDrag() { return 0.91F; }
     public float getHurtDirection() { return 0; }
@@ -77,9 +76,160 @@ public abstract class PlayerMore extends PlayerSettings implements EntityExtras,
                 .filter(p -> self.equals(p.getShooter())).toList();
     }
     /** {@code FoodData}: обычные сроки; их смена на сервере не действует. */
-    public int getSaturatedRegenRate() { return 10; }
-    public int getUnsaturatedRegenRate() { return 80; }
-    public int getStarvationRate() { return 80; }
+    private volatile int saturatedRegenRate = 10;
+    private volatile int unsaturatedRegenRate = 80;
+    private volatile int starvationRate = 80;
+    private volatile int maximumAir = 300;
+    private volatile int maximumNoDamageTicks = 20;
+    private volatile boolean freezeLocked;
+    private volatile boolean canPickupItems = true;
+    private volatile boolean visualFire;
+    private volatile boolean fixedPose;
+
+    public int getSaturatedRegenRate() { return saturatedRegenRate; }
+    public int getUnsaturatedRegenRate() { return unsaturatedRegenRate; }
+    public int getStarvationRate() { return starvationRate; }
+
+    private void change(String name, long value) { control("var " + name + " " + value); }
+
+    public void setSaturatedRegenRate(int ticks) { change("satrate", saturatedRegenRate = ticks); }
+    public void setUnsaturatedRegenRate(int ticks) { change("unsatrate", unsaturatedRegenRate = ticks); }
+    public void setStarvationRate(int ticks) { change("starverate", starvationRate = ticks); }
+
+    public int getMaximumAir() { return maximumAir; }
+    public void setMaximumAir(int ticks) { change("maxair", maximumAir = ticks); }
+    public int getMaximumNoDamageTicks() { return maximumNoDamageTicks; }
+    public void setMaximumNoDamageTicks(int ticks) { change("maxnodamage", maximumNoDamageTicks = ticks); }
+
+    public boolean isFreezeTickingLocked() { return freezeLocked; }
+    public void lockFreezeTicks(boolean locked) {
+        freezeLocked = locked;
+        change("freezelock", locked ? 1 : 0);
+    }
+
+    public boolean getCanPickupItems() { return canPickupItems; }
+    public void setCanPickupItems(boolean pickup) {
+        canPickupItems = pickup;
+        change("nopickup", pickup ? 0 : 1);
+    }
+
+    public boolean isVisualFire() { return visualFire; }
+    public TriState getVisualFire() { return visualFire ? TriState.TRUE : TriState.NOT_SET; }
+    public void setVisualFire(boolean fire) {
+        visualFire = fire;
+        change("visualfire", fire ? 1 : 0);
+    }
+    public void setVisualFire(TriState fire) {
+        setVisualFire(java.util.Objects.requireNonNull(fire, "fire cannot be null") == TriState.TRUE);
+    }
+
+    public void setSwimming(boolean swimming) { change("swimming", swimming ? 1 : 0); }
+    public void setRiptiding(boolean riptiding) { change("riptiding", riptiding ? 1 : 0); }
+
+    /** Без {@code fixed} поза пересчитывается в том же тике, как у {@code Player}. */
+    public void setPose(org.bukkit.entity.Pose pose, boolean fixed) {
+        if (pose == null) {
+            throw new IllegalArgumentException("Pose cannot be null");
+        }
+        fixedPose = fixed;
+        change("pose", fixed ? pose.ordinal() : -1);
+    }
+    public boolean hasFixedPose() { return fixedPose; }
+    public void unsetFixedPose() {
+        fixedPose = false;
+        change("pose", -1);
+    }
+
+    // --- использование предмета ---
+
+    public void clearActiveItem() { change("clearuse", 1); }
+    public void completeUsingActiveItem() {
+        if (player().hasActiveItem()) {
+            change("useremaining", 0);
+        }
+    }
+    public void setActiveItemRemainingTime(int ticks) {
+        if (ticks < 0) {
+            throw new IllegalArgumentException("ticks must be >= 0");
+        }
+        if (!player().hasActiveItem()) {
+            return;
+        }
+        if (ticks > player().getActiveItemUsedTime() + player().getActiveItemRemainingTime()) {
+            throw new IllegalArgumentException("ticks must be <= item use duration");
+        }
+        change("useremaining", ticks);
+    }
+    @SuppressWarnings("deprecation")
+    public void setItemInUseTicks(int ticks) { setActiveItemRemainingTime(ticks); }
+
+    // --- удаление, убийца ---
+
+    public io.papermc.paper.entity.RemovalReason getRemovalReason() {
+        return player().isOnline() ? null : io.papermc.paper.entity.RemovalReason.UNLOADED_WITH_PLAYER;
+    }
+    public org.bukkit.event.entity.EntityRemoveEvent.Cause getRemoveEventCause() {
+        return player().isOnline() ? null : org.bukkit.event.entity.EntityRemoveEvent.Cause.PLAYER_QUIT;
+    }
+    public void setKiller(org.bukkit.entity.Player killer) {
+        askEntity("setkiller " + (killer == null ? "-" : killer.getUniqueId().toString()));
+    }
+
+    // --- прочее Player и HumanEntity ---
+
+    public int getEnchantmentSeed() { return state().num(34, 0); }
+    public void setEnchantmentSeed(int seed) { control("enchseed " + seed); }
+
+    public boolean sleep(Location location, boolean force) {
+        if (location == null) {
+            throw new IllegalArgumentException("Location cannot be null");
+        }
+        if (location.getWorld() == null) {
+            throw new IllegalArgumentException("Location needs to be in a world");
+        }
+        if (!location.getWorld().equals(player().getWorld())) {
+            throw new IllegalArgumentException("Cannot sleep across worlds");
+        }
+        int x = location.getBlockX();
+        int y = location.getBlockY();
+        int z = location.getBlockZ();
+        if (!askEntity("sleep " + x + " " + y + " " + z + " " + (force ? 1 : 0)).equals("1")) {
+            return false;
+        }
+        Location at = player().getLocation();
+        player().teleport(new Location(location.getWorld(), x + 0.5, y + 0.5625, z + 0.5,
+                at.getYaw(), at.getPitch()));
+        return true;
+    }
+
+    public int getExpCooldown() {
+        long ready = Long.parseLong(state().more(33, "0"));
+        return (int) Math.max(0, ready - player().getWorld().getGameTime());
+    }
+    public void setExpCooldown(int ticks) { change("expcooldown", Math.max(0, ticks)); }
+
+    public boolean getAffectsSpawning() { return !askEntity("affectsspawning").equals("0"); }
+    public void setAffectsSpawning(boolean affects) { askEntity("affectsspawning " + (affects ? 1 : 0)); }
+    public boolean hasSeenWinScreen() { return askEntity("credits").equals("1"); }
+    public void setHasSeenWinScreen(boolean seen) { askEntity("credits " + (seen ? 1 : 0)); }
+    public void saveData() { control("savedata"); }
+
+    public void openVirtualSign(io.papermc.paper.math.Position block, org.bukkit.block.sign.Side side) {
+        if (block == null || side == null) {
+            throw new IllegalArgumentException("block and side cannot be null");
+        }
+        Bridge.world("player " + player().getUniqueId() + " virtualsign " + block.blockX() + " " + block.blockY()
+                + " " + block.blockZ() + " " + (side == org.bukkit.block.sign.Side.FRONT ? 1 : 0));
+    }
+
+    public java.util.concurrent.CompletableFuture<byte[]> retrieveCookie(org.bukkit.NamespacedKey key) {
+        if (key == null) {
+            throw new IllegalArgumentException("Cookie key cannot be null");
+        }
+        var future = PluginState.awaitCookie(player().getUniqueId(), key.toString());
+        control("cookiereq " + key);
+        return future;
+    }
     /** {@code Player.canCriticalAttack}. */
     public boolean canCriticalAttack(Entity target) {
         var p = player();
@@ -426,8 +576,6 @@ public abstract class PlayerMore extends PlayerSettings implements EntityExtras,
     }
 
     public void setAI(boolean ai) { /* `CraftPlayer`: у игрока ИИ нет. */ }
-
-    public boolean getCanPickupItems() { return true; }
 
     public void setRemoveWhenFarAway(boolean remove) { }
 

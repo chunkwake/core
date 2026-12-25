@@ -33,7 +33,14 @@ final class ObjectFacets {
         if (EnderSignal.class.isAssignableFrom(cls)) out.add(new SignalFacet(c));
         if (FishHook.class.isAssignableFrom(cls)) out.add(new HookFacet(c));
         if (Minecart.class.isAssignableFrom(cls)) out.add(new CartFacet(c));
+        if (org.bukkit.entity.minecart.SpawnerMinecart.class.isAssignableFrom(cls)) {
+            out.add(new LootAndSpawnerFacets.SpawnerCartFacet(c));
+        }
+        if (com.destroystokyo.paper.loottable.LootableEntityInventory.class.isAssignableFrom(cls)) {
+            out.add(new LootAndSpawnerFacets.LootFacet(c));
+        }
         if (org.bukkit.entity.minecart.CommandMinecart.class.isAssignableFrom(cls)) out.add(new CommandCartFacet(c));
+        if (org.bukkit.entity.minecart.ExplosiveMinecart.class.isAssignableFrom(cls)) out.add(new TntCartFacet(c));
         // Предметы не входят в `entity get`: жив, пока есть снимок.
         if (Item.class.isAssignableFrom(cls)) out.add(new PresenceFacet(c));
     }
@@ -63,6 +70,25 @@ final class ObjectFacets {
     /** Стойка: углы поз хранятся в градусах, замки — битами слота (и +8, +16). */
     static final class StandFacet extends Facet {
         StandFacet(Ctx c) { super(c); }
+
+        // --- Damageable: здоровье стойки всегда полное, обычный урон её не берёт ---
+
+        public double getHealth() { return 20; }
+        @SuppressWarnings("deprecation")
+        public double getMaxHealth() { return 20; }
+        public double getAbsorptionAmount() { return 0; }
+        /** {@code ArmorStand.hurtServer}: урон без особого источника не действует. */
+        public void damage(double amount) { }
+        public void heal(double amount, org.bukkit.event.entity.EntityRegainHealthEvent.RegainReason reason) { }
+        public void kill(org.bukkit.damage.DamageSource source) { c.api.get().remove(); }
+        public void setHealth(double health) {
+            if (!(health >= 0) || health > 20) {
+                throw new IllegalArgumentException("Health value (" + health + ") must be between 0 and 20");
+            }
+            if (health == 0) {
+                c.api.get().remove();
+            }
+        }
 
         private Rotations rot(int i) {
             List<?> l = nbt.list("cw.pose" + i);
@@ -434,8 +460,38 @@ final class ObjectFacets {
         public void setPushX(double v) { nbt.write("PushX", v); }
         public void setPushZ(double v) { nbt.write("PushZ", v); }
         public int getFuel() { return nbt.i("Fuel"); }
+        /** {@code CraftMinecartFurnace.setFuel}. */
+        public void setFuel(int fuel) {
+            if (fuel < 0) {
+                throw new IllegalArgumentException("ticks cannot be negative");
+            }
+            nbt.write("Fuel", fuel);
+        }
+        public void setEnabled(boolean enabled) { nbt.write("Enabled", enabled); }
+        public double getDamage() { return nbt.d("cw.damage"); }
+        public void setDamage(double damage) { nbt.write("cw.damage", (float) damage); }
+        @SuppressWarnings({"deprecation", "removal"})
+        public org.bukkit.material.MaterialData getDisplayBlock() {
+            var block = ((Minecart) c.api.get()).getDisplayBlockData();
+            return block == null ? new org.bukkit.material.MaterialData(org.bukkit.Material.AIR)
+                    : new org.bukkit.material.MaterialData(block.getMaterial());
+        }
+        @SuppressWarnings({"deprecation", "removal"})
+        public void setDisplayBlock(org.bukkit.material.MaterialData material) {
+            ((Minecart) c.api.get()).setDisplayBlockData(
+                    material == null ? null : material.getItemType().createBlockData());
+        }
         public boolean isEnabled() { return nbt.bool("Enabled"); }
         public boolean isOnGround() { return nbt.bool("cw.on_ground"); }
+    }
+
+    static final class TntCartFacet extends Facet {
+        TntCartFacet(Ctx c) { super(c); }
+        public boolean isIgnited() { return getFuseTicks() > -1; }
+        public int getFuseTicks() { return nbt.has("fuse") ? nbt.i("fuse") : -1; }
+        public void setFuseTicks(int ticks) { nbt.write("fuse", ticks); }
+        /** {@code MinecartTNT.primeFuse}: восемьдесят тиков. */
+        public void ignite() { setFuseTicks(80); }
     }
 
     static final class CommandCartFacet extends Facet {

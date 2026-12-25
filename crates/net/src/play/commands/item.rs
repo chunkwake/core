@@ -17,6 +17,7 @@ pub struct ParsedItem {
     pub potion: Option<String>,
 }
 
+#[chunkwake_units::own_unit]
 impl ParsedItem {
     /// Не затирать уже разобранное зелье сырым патчем: в нём нет цвета и эффектов.
     pub fn extra_for_potion(&self, resolve: impl FnOnce(&str) -> Option<u32>) -> u32 {

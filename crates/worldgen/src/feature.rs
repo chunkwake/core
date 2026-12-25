@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// По ID состояния блока его имя и свойства, как в реестре сервера.
-pub type States = [Option<(String, Vec<(String, String)>)>];
+pub type States = [Option<(&'static str, Vec<(&'static str, &'static str)>)>];
 
 /// Мир глазами фичи (`WorldGenLevel` региона 3×3 чанка). Координаты мировые.
 pub trait Level {
@@ -171,6 +171,63 @@ impl Survive {
     }
 }
 
+/// Множество состояний блоков, бит на состояние. Таких множеств у генератора
+/// сотни, и байт на состояние стоил бы десятков мегабайт.
+#[derive(Clone, Debug, Default)]
+pub struct StateSet {
+    words: Box<[u64]>,
+    len: usize,
+}
+
+impl StateSet {
+    fn set(&mut self, state: usize, on: bool) {
+        let bit = 1 << (state % 64);
+        if on {
+            self.words[state / 64] |= bit;
+        } else {
+            self.words[state / 64] &= !bit;
+        }
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.words.len() * 8
+    }
+
+    fn get(&self, state: usize) -> Option<&bool> {
+        (state < self.len).then(|| &self[state])
+    }
+}
+
+impl std::ops::Index<usize> for StateSet {
+    type Output = bool;
+
+    #[inline]
+    fn index(&self, state: usize) -> &bool {
+        if self.words[state / 64] >> (state % 64) & 1 != 0 {
+            &true
+        } else {
+            &false
+        }
+    }
+}
+
+impl FromIterator<bool> for StateSet {
+    fn from_iter<T: IntoIterator<Item = bool>>(states: T) -> Self {
+        let (mut words, mut len) = (Vec::new(), 0);
+        for on in states {
+            if len % 64 == 0 {
+                words.push(0u64);
+            }
+            words[len / 64] |= u64::from(on) << (len % 64);
+            len += 1;
+        }
+        Self {
+            words: words.into(),
+            len,
+        }
+    }
+}
+
 /// Состояния блоков сервера: имя блока по состоянию, состояния по свойствам
 /// и теги блоков из `data/minecraft/tags/block`.
 #[derive(Clone)]
@@ -193,25 +250,25 @@ pub struct Palette {
     /// 128, и на этом стояло распространение скалка).
     layouts: Arc<Vec<Option<StateLayout>>>,
     defaults: Arc<HashMap<String, u32>>,
-    air: Arc<Vec<bool>>,
+    air: Arc<StateSet>,
     fluid: Arc<Vec<Fluid>>,
     /// `isSolid`, `canBeReplaced`, `LiquidBlock` по состоянию.
-    solid: Arc<Vec<bool>>,
-    replaceable: Arc<Vec<bool>>,
-    liquid: Arc<Vec<bool>>,
+    solid: Arc<StateSet>,
+    replaceable: Arc<StateSet>,
+    liquid: Arc<StateSet>,
     /// Коллизия — один полный куб. Для блоков этих шаблонов это совпадает
     /// с `isCollisionShapeFullBlock && !hasDynamicShape`.
-    full_cube: Arc<Vec<bool>>,
+    full_cube: Arc<StateSet>,
     /// Биты `isFaceSturdy` по `Direction`: низ, верх, север, юг, запад, восток.
     sturdy: Arc<Vec<u8>>,
     /// `Block.canSupportCenter(..., DOWN)`: низ формы опоры закрывает
     /// квадрат 7..9 в центре (столб забора, цепь, стена).
-    center_down: Arc<Vec<bool>>,
+    center_down: Arc<StateSet>,
     survive: Arc<Vec<Survive>>,
     /// Теги карт высот: `blocks_motion_in_heightmap` и без листвы.
-    motion: Arc<Vec<bool>>,
-    motion_no_leaves: Arc<Vec<bool>>,
-    tags: HashMap<String, Arc<Vec<bool>>>,
+    motion: Arc<StateSet>,
+    motion_no_leaves: Arc<StateSet>,
+    tags: HashMap<String, Arc<StateSet>>,
     tag_dir: std::path::PathBuf,
     /// Теги, которые читает `canSurvive`.
     support: Support,
@@ -390,17 +447,17 @@ pub(crate) fn spawner_nbt(entity: Option<&str>) -> chunkwake_world::nbt::Compoun
 
 #[derive(Clone, Default)]
 struct Support {
-    vegetation: Arc<Vec<bool>>,
-    dry: Arc<Vec<bool>>,
-    cane: Arc<Vec<bool>>,
-    cane_adjacent: Arc<Vec<bool>>,
-    cactus: Arc<Vec<bool>>,
-    no_seagrass: Arc<Vec<bool>>,
-    mushroom: Arc<Vec<bool>>,
-    no_snow: Arc<Vec<bool>>,
-    snow: Arc<Vec<bool>>,
+    vegetation: Arc<StateSet>,
+    dry: Arc<StateSet>,
+    cane: Arc<StateSet>,
+    cane_adjacent: Arc<StateSet>,
+    cactus: Arc<StateSet>,
+    no_seagrass: Arc<StateSet>,
+    mushroom: Arc<StateSet>,
+    no_snow: Arc<StateSet>,
+    snow: Arc<StateSet>,
     /// Номер блока → его тег опоры (`Survive::OwnTag`).
-    own: HashMap<u32, Arc<Vec<bool>>>,
+    own: HashMap<u32, Arc<StateSet>>,
 }
 
 impl Palette {
@@ -427,13 +484,13 @@ impl Palette {
                 .map(|v| v.capacity() * 4)
                 .sum::<usize>()
             + self.defaults.keys().map(String::capacity).sum::<usize>()
-            + self.tags.values().map(|v| v.capacity()).sum::<usize>()
-            + self.air.capacity()
-            + self.solid.capacity()
-            + self.replaceable.capacity()
-            + self.liquid.capacity()
-            + self.full_cube.capacity()
-            + self.center_down.capacity()
+            + self.tags.values().map(|v| v.heap_bytes()).sum::<usize>()
+            + self.air.heap_bytes()
+            + self.solid.heap_bytes()
+            + self.replaceable.heap_bytes()
+            + self.liquid.heap_bytes()
+            + self.full_cube.heap_bytes()
+            + self.center_down.heap_bytes()
             + self.sturdy.capacity()
             + self.survive.capacity() * std::mem::size_of::<Survive>()
     }
@@ -459,7 +516,9 @@ impl Palette {
             match s {
                 Some((name, p)) => {
                     let next = blocks.len() as u32;
-                    let e = blocks.entry(name.clone()).or_insert((next, Vec::new()));
+                    let e = blocks
+                        .entry((*name).to_owned())
+                        .or_insert((next, Vec::new()));
                     e.1.push(id as u32);
                     block_of.push(e.0);
                     props.push(
@@ -480,18 +539,19 @@ impl Palette {
             .filter_map(|n| default(n).map(|s| (n.clone(), s)))
             .collect();
         let n = states.len();
+        let none: Arc<StateSet> = Arc::new((0..n).map(|_| false).collect());
         let mut p = Self {
-            air: Arc::new(vec![false; n]),
+            air: none.clone(),
             fluid: Arc::new(vec![Fluid::None; n]),
-            solid: Arc::new(vec![false; n]),
-            replaceable: Arc::new(vec![false; n]),
-            liquid: Arc::new(vec![false; n]),
-            full_cube: Arc::new(vec![false; n]),
+            solid: none.clone(),
+            replaceable: none.clone(),
+            liquid: none.clone(),
+            full_cube: none.clone(),
             sturdy: Arc::new(vec![0; n]),
-            center_down: Arc::new(vec![false; n]),
+            center_down: none.clone(),
             survive: Arc::new(vec![Survive::Always; n]),
-            motion: Arc::new(Vec::new()),
-            motion_no_leaves: Arc::new(Vec::new()),
+            motion: Arc::default(),
+            motion_no_leaves: Arc::default(),
             by_block: Arc::new({
                 let mut v = vec![Vec::new(); blocks.len()];
                 for (id, list) in blocks.values() {
@@ -526,7 +586,7 @@ impl Palette {
         );
         for name in ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"] {
             for s in p.states_of(name) {
-                Arc::make_mut(&mut p.air)[s as usize] = true;
+                Arc::make_mut(&mut p.air).set(s as usize, true);
             }
         }
         // `reports/worldgen_blocks.csv`: жидкость, isSolid, canBeReplaced, класс.
@@ -535,10 +595,10 @@ impl Palette {
         for (id, line) in rows.lines().enumerate().take(n) {
             let mut f = line.split(',');
             let fluid = f.next().unwrap_or("0");
-            Arc::make_mut(&mut p.solid)[id] = f.next() == Some("1");
-            Arc::make_mut(&mut p.replaceable)[id] = f.next() == Some("1");
+            Arc::make_mut(&mut p.solid).set(id, f.next() == Some("1"));
+            Arc::make_mut(&mut p.replaceable).set(id, f.next() == Some("1"));
             let class = f.next().unwrap_or("");
-            Arc::make_mut(&mut p.liquid)[id] = class == "LiquidBlock";
+            Arc::make_mut(&mut p.liquid).set(id, class == "LiquidBlock");
             Arc::make_mut(&mut p.survive)[id] = Survive::of_class(class);
             Arc::make_mut(&mut p.fluid)[id] = match fluid {
                 "1" => Fluid::Water,
@@ -555,7 +615,7 @@ impl Palette {
             for s in p.states_of(name) {
                 let level = p.prop(s, "level").unwrap_or("0");
                 Arc::make_mut(&mut p.fluid)[s as usize] = if level == "0" { src } else { flow };
-                Arc::make_mut(&mut p.liquid)[s as usize] = true;
+                Arc::make_mut(&mut p.liquid).set(s as usize, true);
             }
         }
         // `reports/light.csv`: шестой столбец — маска прочных граней,
@@ -579,15 +639,18 @@ impl Palette {
                 continue;
             }
             let boxes = line.splitn(4, ',').nth(3).unwrap_or("");
-            Arc::make_mut(&mut p.center_down)[id] = boxes.split('|').any(|b| {
-                let v: Vec<f64> = b.split(' ').filter_map(|x| x.parse().ok()).collect();
-                v.len() == 6
-                    && v[1] <= 0.0
-                    && v[0] <= 7.0 / 16.0
-                    && v[2] <= 7.0 / 16.0
-                    && v[3] >= 9.0 / 16.0
-                    && v[5] >= 9.0 / 16.0
-            });
+            Arc::make_mut(&mut p.center_down).set(
+                id,
+                boxes.split('|').any(|b| {
+                    let v: Vec<f64> = b.split(' ').filter_map(|x| x.parse().ok()).collect();
+                    v.len() == 6
+                        && v[1] <= 0.0
+                        && v[0] <= 7.0 / 16.0
+                        && v[2] <= 7.0 / 16.0
+                        && v[3] >= 9.0 / 16.0
+                        && v[5] >= 9.0 / 16.0
+                }),
+            );
         }
         p.motion = p
             .tag("minecraft:blocks_motion_in_heightmap")
@@ -632,7 +695,7 @@ impl Palette {
             std::fs::read_to_string(data_dir.join("reports/shapes.csv")).unwrap_or_default();
         for (id, line) in shapes.lines().enumerate().take(n) {
             let shape = line.splitn(4, ',').nth(3).unwrap_or("").trim();
-            Arc::make_mut(&mut p.full_cube)[id] = full_cube_shape(shape);
+            Arc::make_mut(&mut p.full_cube).set(id, full_cube_shape(shape));
         }
         p
     }
@@ -715,7 +778,7 @@ impl Palette {
         self.fluid.get(state as usize).copied().unwrap_or_default()
     }
 
-    fn flag(list: &[bool], state: u32) -> bool {
+    fn flag(list: &StateSet, state: u32) -> bool {
         list.get(state as usize).copied().unwrap_or(false)
     }
 
@@ -834,13 +897,13 @@ impl Palette {
     }
 
     /// Тег блоков как маска по состояниям; вложенные теги разворачиваются.
-    pub fn tag(&mut self, name: &str) -> Result<Arc<Vec<bool>>, String> {
+    pub fn tag(&mut self, name: &str) -> Result<Arc<StateSet>, String> {
         if let Some(t) = self.tags.get(name) {
             return Ok(t.clone());
         }
         let mut blocks = HashSet::new();
         self.collect_tag(name, &mut blocks, &mut HashSet::new())?;
-        let mask: Vec<bool> = self.block_of.iter().map(|b| blocks.contains(b)).collect();
+        let mask: StateSet = self.block_of.iter().map(|b| blocks.contains(b)).collect();
         let mask = Arc::new(mask);
         self.tags.insert(name.to_owned(), mask.clone());
         Ok(mask)
@@ -891,7 +954,7 @@ impl Palette {
 #[derive(Clone, Debug)]
 pub enum Rule {
     True,
-    Tag(Arc<Vec<bool>>),
+    Tag(Arc<StateSet>),
     Block(u32),
     State(u32),
     RandomBlock(u32, f32),
@@ -1089,8 +1152,8 @@ struct Mushroom {
     stem: Provider,
     radius: i32,
     on: Predicate,
-    replaceable: Arc<Vec<bool>>,
-    leaves: Arc<Vec<bool>>,
+    replaceable: Arc<StateSet>,
+    leaves: Arc<StateSet>,
 }
 
 mod tree;
@@ -1098,7 +1161,7 @@ mod tree;
 /// `VegetationPatchFeature` и его залитый водой вариант.
 #[derive(Clone, Debug)]
 struct Patch {
-    replaceable: Arc<Vec<bool>>,
+    replaceable: Arc<StateSet>,
     ground: Provider,
     vegetation: Arc<Placed>,
     /// Направление внутрь поверхности: вниз у пола, вверх у потолка.
@@ -2684,7 +2747,7 @@ fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
 }
 
 /// Список блоков или тег (`HolderSet<Block>`) как маска по состояниям.
-fn block_set(v: &Value, palette: &mut Palette) -> Result<Arc<Vec<bool>>, String> {
+fn block_set(v: &Value, palette: &mut Palette) -> Result<Arc<StateSet>, String> {
     if let Some(tag) = v.as_str().and_then(|s| s.strip_prefix('#')) {
         return palette.tag(tag);
     }
@@ -2697,20 +2760,26 @@ fn block_set(v: &Value, palette: &mut Palette) -> Result<Arc<Vec<bool>>, String>
             .filter_map(Value::as_str)
             .collect(),
     };
+    // Одинаковые списки блоков встречаются у десятков фич: таблица общая.
+    let key = names.join(",");
+    if let Some(set) = palette.tags.get(&key) {
+        return Ok(set.clone());
+    }
     let mut ids = HashSet::new();
     for n in names {
         ids.insert(palette.block(n)?);
     }
-    Ok(Arc::new(
-        palette.block_of.iter().map(|b| ids.contains(b)).collect(),
-    ))
+    let set: StateSet = palette.block_of.iter().map(|b| ids.contains(b)).collect();
+    let set = Arc::new(set);
+    palette.tags.insert(key, set.clone());
+    Ok(set)
 }
 
 /// `BlockPredicate` со сдвигом от проверяемой точки.
 #[derive(Clone, Debug)]
 enum Predicate {
     True,
-    Blocks([i32; 3], Arc<Vec<bool>>),
+    Blocks([i32; 3], Arc<StateSet>),
     Fluids([i32; 3], Vec<Fluid>),
     Survive([i32; 3], u32),
     Solid([i32; 3]),

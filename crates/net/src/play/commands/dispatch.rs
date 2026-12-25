@@ -24,6 +24,7 @@ pub struct Source {
     pub inform_admins: bool,
 }
 
+#[chunkwake_units::own_unit]
 impl Source {
     pub fn console() -> Self {
         Self {
@@ -61,6 +62,7 @@ pub enum Outcome {
     Silent,
 }
 
+#[chunkwake_units::own_unit]
 impl Outcome {
     pub fn text(text: impl Into<String>) -> Self {
         Outcome::Feedback(text_component(&text.into()))
@@ -100,6 +102,119 @@ pub fn translate(key: &str, with: Vec<Value>) -> Value {
     } else {
         serde_json::json!({"translate": key, "with": with})
     }
+}
+
+thread_local! {
+    /// Последний ответ, отданный через [`success`]/[`report`]: компонент,
+    /// результат команды (`execute store result`) и флаг `sendSuccess(…, informAdmins)`.
+    static REPLY: std::cell::RefCell<Option<(Value, i32, bool)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn reply(key: &str, with: Vec<Value>, result: i32, inform: bool) -> Outcome {
+    let value = translate(key, with);
+    REPLY.with(|slot| *slot.borrow_mut() = Some((value.clone(), result, inform)));
+    Outcome::Feedback(value)
+}
+
+/// `sendSuccess(…, true)` с результатом команды.
+pub fn success(key: &str, with: Vec<Value>, result: i32) -> Outcome {
+    reply(key, with, result, true)
+}
+
+/// `sendSuccess(…, false)`: запрос, о нём админам не сообщают.
+pub fn report(key: &str, with: Vec<Value>, result: i32) -> Outcome {
+    reply(key, with, result, false)
+}
+
+/// [`report`] с дополнительными строками под переводом (списки `/banlist`).
+pub fn report_lines(key: &str, with: Vec<Value>, result: i32, lines: Vec<Value>) -> Outcome {
+    let mut value = translate(key, with);
+    let mut extra = Vec::with_capacity(lines.len() * 2);
+    for line in lines {
+        extra.push(Value::from("\n"));
+        extra.push(line);
+    }
+    if !extra.is_empty() {
+        value["extra"] = Value::Array(extra);
+    }
+    REPLY.with(|slot| *slot.borrow_mut() = Some((value.clone(), result, false)));
+    Outcome::Feedback(value)
+}
+
+/// Забыть прошлый ответ: вызывается перед каждой командой.
+pub(crate) fn forget_reply() {
+    REPLY.with(|slot| slot.borrow_mut().take());
+}
+
+/// Результат, который команда назвала сама.
+pub(crate) fn reply_result(value: &Value) -> Option<i32> {
+    REPLY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|(known, _, _)| known == value)
+            .map(|(_, result, _)| *result)
+    })
+}
+
+/// Ответ отдан без уведомления админов.
+pub(crate) fn reply_is_quiet(value: &Value) -> bool {
+    REPLY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|(known, _, inform)| !inform && known == value)
+    })
+}
+
+/// `sendFailure`: красный перевод.
+pub fn failed(key: &str, with: Vec<Value>) -> Outcome {
+    let mut value = translate(key, with);
+    value["color"] = Value::from("red");
+    Outcome::Feedback(value)
+}
+
+/// Ошибка Brigadier, как `Commands.performCommand`: сообщение и строка с
+/// местом ошибки (`…<--[HERE]`), клик возвращает команду в чат.
+/// `cursor` — байтовое смещение в `line` (строка без `/`).
+pub fn syntax_error(line: &str, cursor: usize, key: &str, with: Vec<Value>) -> Outcome {
+    let mut cursor = cursor.min(line.len());
+    while !line.is_char_boundary(cursor) {
+        cursor -= 1;
+    }
+    let start = line[..cursor]
+        .char_indices()
+        .rev()
+        .nth(9)
+        .map_or(0, |(i, _)| i);
+    let mut context = Vec::new();
+    if start > 0 {
+        context.push(serde_json::json!({"text": "..."}));
+    }
+    context.push(serde_json::json!({"text": &line[start..cursor]}));
+    if cursor < line.len() {
+        context.push(serde_json::json!({
+            "text": &line[cursor..],
+            "color": "red",
+            "underlined": true,
+        }));
+    }
+    context.push(serde_json::json!({
+        "translate": "command.context.here",
+        "color": "red",
+        "italic": true,
+    }));
+    let mut value = translate(key, with);
+    value["color"] = Value::from("red");
+    value["extra"] = serde_json::json!([
+        {"text": "\n"},
+        {
+            "text": "",
+            "color": "gray",
+            "click_event": {"action": "suggest_command", "command": format!("/{line}")},
+            "extra": context,
+        }
+    ]);
+    Outcome::Feedback(value)
 }
 
 /// Точка для `commands.locate.*.success`: перевод ждёт один аргумент, не три числа.
@@ -167,6 +282,31 @@ impl Call<'_> {
         input
     }
 
+    /// Ошибка разбора в токене `token` (срез из [`Call::rest`]) команды `name`.
+    /// `after` — курсор за токеном (ресурс уже прочитан), иначе перед ним.
+    pub fn syntax(
+        &self,
+        name: &str,
+        token: &str,
+        after: bool,
+        key: &str,
+        with: Vec<Value>,
+    ) -> Outcome {
+        let line = if self.rest.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name} {}", self.rest)
+        };
+        let offset = (token.as_ptr() as usize)
+            .checked_sub(self.rest.as_ptr() as usize)
+            .filter(|offset| *offset <= self.rest.len());
+        let cursor = match offset {
+            Some(offset) => name.len() + 1 + offset + if after { token.len() } else { 0 },
+            None => line.len(),
+        };
+        syntax_error(&line, cursor, key, with)
+    }
+
     /// Позиция источника или центра мира, если это консоль.
     pub fn position(&self, ctx: &super::Context<'_>) -> [f64; 3] {
         if let Some((pos, _, _)) = ctx.execution_origin() {
@@ -197,6 +337,7 @@ pub struct Spec {
     pub children: Vec<Spec>,
 }
 
+#[chunkwake_units::own_unit]
 impl Spec {
     /// Промежуточный литерал (`/time`).
     pub fn group(name: &str, level: i32, children: Vec<Spec>) -> Self {
@@ -385,6 +526,7 @@ pub struct Tree {
     roots: std::collections::HashMap<String, usize>,
 }
 
+#[chunkwake_units::own_unit]
 impl Tree {
     pub fn new(specs: Vec<Spec>) -> Self {
         let roots = specs

@@ -41,6 +41,7 @@ pub enum SlotDisp {
     Composite(Vec<SlotDisp>),
 }
 
+#[chunkwake_units::own_unit]
 impl SlotDisp {
     fn items(items: &[i32]) -> Self {
         if items.is_empty() {
@@ -263,6 +264,7 @@ pub struct RecipeBookData {
     pub by_id: FastMap<String, Vec<usize>>,
 }
 
+#[chunkwake_units::own_unit]
 impl RecipeBookData {
     fn key(id: &str) -> String {
         if id.starts_with("minecraft:") {
@@ -2281,6 +2283,7 @@ pub fn knowledge_book_grants(ids: &[String], exists: impl Fn(&str) -> bool) -> b
     !ids.is_empty() && ids.iter().all(|id| exists(id))
 }
 
+#[own_unit]
 impl PlayPlan {
     fn recipe_book(&self) -> &RecipeBookData {
         &self.survival.recipe_book

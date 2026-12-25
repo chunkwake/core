@@ -57,6 +57,19 @@ final class Tags {
 
     private record PackTag(boolean replace, List<String> values) {}
 
+    /** Записи тегов из паков и {@code TAGS} для реестров ядра: вид → тег → записи. */
+    static Map<String, Map<String, List<String>>> packValues(Set<String> registries) {
+        Map<String, Map<String, List<String>>> out = new LinkedHashMap<>();
+        PACKS.forEach((kind, tags) -> {
+            if (registries.contains(kind) || kind.equals("item")) {
+                Map<String, List<String>> named = new LinkedHashMap<>();
+                tags.forEach((name, tag) -> named.put(name, tag.values()));
+                out.put(kind, named);
+            }
+        });
+        return out;
+    }
+
     /** {@code Server.getTag}: только реестры блоков и предметов, значения — {@link Material}. */
     static <T extends Keyed> Tag<T> get(String registry, NamespacedKey key, Class<T> clazz) {
         String kind = kind(registry);

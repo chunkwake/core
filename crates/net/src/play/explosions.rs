@@ -1,0 +1,1115 @@
+//! ТНТ и взрывы.
+
+use super::*;
+
+/// `1 / radius`, когда правило decay включено. Выключенное правило и нулевая
+/// мощность оставляют лут целиком (`yield` 1).
+pub(super) fn blast_drop_chance(decay: bool, power: f32) -> f32 {
+    if decay && power > 0.0 {
+        1.0 / power
+    } else {
+        1.0
+    }
+}
+
+#[own_unit]
+impl PlayPlan {
+    /// Снимает блок ТНТ и создаёт сущность с фитилём. Вызывающий пересчитывает
+    /// соседние сигналы после правки мира.
+    pub(super) fn prime_tnt(
+        &self,
+        pos: [i32; 3],
+        fuse: i32,
+        cause: &str,
+        by: Option<u128>,
+        from: Option<[i32; 3]>,
+    ) -> bool {
+        if !self.vars.flag("tnt_explodes") {
+            return false;
+        }
+        let Some(state) = self.block(pos) else {
+            return false;
+        };
+        if self.state_name(state) != "minecraft:tnt"
+            || self.tnt_prime_cancelled(pos, cause, by, from)
+        {
+            return false;
+        }
+        self.set_block(pos, AIR);
+        self.spawn_primed_tnt(
+            [pos[0] as f64 + 0.5, pos[1] as f64, pos[2] as f64 + 0.5],
+            fuse,
+            by,
+        );
+        true
+    }
+
+    /// `/summon minecraft:tnt`: подожжённый ТНТ без разброса (`SummonCommand`).
+    pub(crate) fn summon_tnt(&self, pos: [f64; 3], fuse: i32) -> Option<i32> {
+        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        let tnt = crate::tnt::Primed {
+            pos,
+            vel: [0.0; 3],
+            fuse: fuse.max(1),
+            no_gravity: false,
+            power: crate::tnt::POWER,
+            incendiary: false,
+            source: None,
+        };
+        self.sim().tnt.lock().unwrap().insert(id, tnt);
+        self.mark_work();
+        if let Some(packets) = self.tnt_spawn(id) {
+            let range = self.tracking_range(self.survival.tnt_entity_type);
+            self.hub.spawn_tracked(Tracked { id, pos, range }, packets);
+        }
+        Some(id)
+    }
+
+    pub(super) fn spawn_primed_tnt(&self, origin: [f64; 3], fuse: i32, source: Option<u128>) {
+        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        let angle = rand::random::<f64>() * std::f64::consts::TAU;
+        let mut tnt = crate::tnt::Primed::new(origin, angle, fuse);
+        tnt.source = source;
+        self.sim().tnt.lock().unwrap().insert(id, tnt);
+        self.mark_work();
+        if let Some(packets) = self.tnt_spawn(id) {
+            let range = self.tracking_range(self.survival.tnt_entity_type);
+            self.hub.spawn_tracked(
+                Tracked {
+                    id,
+                    pos: tnt.pos,
+                    range,
+                },
+                packets,
+            );
+        }
+        self.play_sound(
+            None,
+            "minecraft:entity.tnt.primed",
+            crate::sounds::BLOCKS,
+            origin,
+            1.0,
+            1.0,
+        );
+        self.emit_vibration(origin, "minecraft:prime_fuse");
+    }
+
+    pub(super) fn tick_tnt(&self) {
+        if self.sim().tnt.lock().unwrap().is_empty() {
+            return;
+        }
+        let now = self.game_time.load(Ordering::Relaxed);
+        let border = self.border_at(now);
+        let simulated = self.block_ticking_set();
+        let mut moved = Vec::new();
+        let mut due = Vec::new();
+        {
+            let mut entities = self.sim().tnt.lock().unwrap();
+            for (&id, entity) in entities.iter_mut() {
+                let chunk = (
+                    entity.pos[0].floor() as i32 >> 4,
+                    entity.pos[2].floor() as i32 >> 4,
+                );
+                if !simulated.is_empty() && !simulated.contains(&chunk) {
+                    continue;
+                }
+                let old_pos = entity.pos;
+                let expired = entity.step(|p| {
+                    self.block(p).is_some_and(|s| {
+                        chunkwake_world::has_flag(s, chunkwake_world::flags::SOLID)
+                    })
+                });
+                let clipped = border.clip_movement(now, old_pos, entity.pos, crate::tnt::WIDTH);
+                for axis in [0, 2] {
+                    if clipped[axis] != entity.pos[axis] {
+                        entity.pos[axis] = clipped[axis];
+                        entity.vel[axis] = 0.0;
+                    }
+                }
+                moved.push((id, entity.pos, entity.vel));
+                if expired {
+                    due.push((id, entity.pos));
+                }
+            }
+        }
+        let gone: FastSet<i32> = due.iter().map(|(id, _)| *id).collect();
+        self.hub.send_many_about(
+            moved
+                .into_iter()
+                .filter(|(id, _, _)| !gone.contains(id))
+                .flat_map(|(id, pos, vel)| {
+                    [
+                        (
+                            id,
+                            play::teleport_entity(
+                                self.ids.teleport_entity,
+                                id,
+                                pos,
+                                0.0,
+                                0.0,
+                                false,
+                            ),
+                        ),
+                        (
+                            id,
+                            play::set_entity_motion(self.ids.set_entity_motion, id, vel),
+                        ),
+                    ]
+                }),
+        );
+        let explodes = self.vars.flag("tnt_explodes");
+        for &(id, pos) in &due {
+            if explodes {
+                self.explode_tnt(id, pos);
+            }
+            self.sim().tnt.lock().unwrap().remove(&id);
+        }
+        let ids: Vec<i32> = due.iter().map(|(id, _)| *id).collect();
+        self.removal_cause(&ids, "EXPLODE");
+        self.hub.remove_tracked(&ids);
+    }
+
+    /// Огненный/ветряной заряд попал в сущность: урон, поджог или порыв.
+    pub(super) fn special_projectile_hit(
+        &self,
+        id: i32,
+        kind: crate::arrows::ThrownKind,
+        owner: Option<Uuid>,
+        pos: [f64; 3],
+        direct: Option<u128>,
+        blast: Option<(f32, bool)>,
+    ) {
+        use crate::arrows::ThrownKind as K;
+        let owner_name = owner.and_then(|o| {
+            self.hub
+                .players
+                .lock()
+                .unwrap()
+                .values()
+                .find(|p| p.entry.uuid == o)
+                .map(|p| crate::survival::intern_name(&p.entry.name))
+        });
+        let Some(target) = direct else {
+            return;
+        };
+        let shot = match kind {
+            K::ShulkerBullet => "minecraft:shulker_bullet",
+            K::LargeFireball => "minecraft:fireball",
+            K::SmallFireball => "minecraft:small_fireball",
+            _ => "minecraft:wind_charge",
+        };
+        let blame = survival::Blame::owner(owner.map(|o| o.as_u128())).via(id, shot);
+        let player = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .find(|p| p.entry.uuid.as_u128() == target)
+            .map(|p| p.entry.uuid);
+        match kind {
+            K::ShulkerBullet => {
+                // `ShulkerBullet.onHitEntity`: 4 урона и левитация на 200 тиков.
+                let levitation = self.survival.effects.get("minecraft:levitation").copied();
+                if let Some(uuid) = player {
+                    self.push_control(
+                        uuid,
+                        Control::Hurt(
+                            4.0,
+                            Cause::Typed("minecraft:mob_projectile"),
+                            Some(pos),
+                            0.0,
+                            0,
+                            blame,
+                        ),
+                    );
+                    if let Some(id) = levitation {
+                        self.push_control(
+                            uuid,
+                            Control::Effect {
+                                effect: crate::survival::Effect::plain(id, 0, 200),
+                                force: false,
+                                command: false,
+                            },
+                        );
+                    }
+                } else {
+                    let mut animation = None;
+                    {
+                        let mut mobs = self.sim().mobs.lock().unwrap();
+                        if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == target) {
+                            let uuid = e.mob.uuid;
+                            if crate::mobs::hurt(
+                                &mut e.mob,
+                                4.0,
+                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128()))
+                                    .kind("minecraft:mob_projectile")
+                                    .via(blame.direct),
+                                0.0,
+                            )
+                            .is_some()
+                            {
+                                if let Some(id) = levitation {
+                                    e.mob.add_effect(crate::survival::Effect::plain(id, 0, 200));
+                                }
+                                animation = Some(uuid);
+                            }
+                        }
+                    }
+                    if let Some(uuid) = animation {
+                        let id = self
+                            .sim()
+                            .mobs
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|(_, e)| e.mob.uuid == uuid)
+                            .map(|(&id, _)| id);
+                        if let Some(id) = id {
+                            self.hub
+                                .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                        }
+                    }
+                }
+            }
+            K::LargeFireball => {
+                // `LargeFireball.onHit`: 6 урона и 5 с огня цели, затем
+                // взрыв мощностью 1 (`ExplosionInteraction.MOB`, с огнём).
+                if let Some(uuid) = player {
+                    self.push_control(
+                        uuid,
+                        Control::Hurt(6.0, Cause::Fireball, Some(pos), 0.0, 0, blame),
+                    );
+                    self.push_control(uuid, Control::Ignite(100));
+                } else {
+                    let mut animation = None;
+                    {
+                        let mut mobs = self.sim().mobs.lock().unwrap();
+                        if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == target) {
+                            let uuid = e.mob.uuid;
+                            if crate::mobs::hurt(
+                                &mut e.mob,
+                                6.0,
+                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128()))
+                                    .kind("minecraft:fireball")
+                                    .via(blame.direct),
+                                0.0,
+                            )
+                            .is_some()
+                            {
+                                e.environment.burning = e.environment.burning.max(100);
+                                animation = Some(uuid);
+                            }
+                        }
+                    }
+                    if let Some(uuid) = animation {
+                        let id = self
+                            .sim()
+                            .mobs
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|(_, e)| e.mob.uuid == uuid)
+                            .map(|(&id, _)| id);
+                        if let Some(id) = id {
+                            self.hub
+                                .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                        }
+                    }
+                }
+                self.explode_fireball(pos, blast);
+            }
+            K::SmallFireball => {
+                if let Some(uuid) = player {
+                    self.push_control(
+                        uuid,
+                        Control::Hurt(5.0, Cause::Fireball, Some(pos), 0.0, 0, blame),
+                    );
+                    self.push_control(uuid, Control::Ignite(100));
+                } else {
+                    let mut animation = None;
+                    {
+                        let mut mobs = self.sim().mobs.lock().unwrap();
+                        if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == target) {
+                            let id = e.mob.uuid;
+                            let hit = crate::mobs::hurt(
+                                &mut e.mob,
+                                5.0,
+                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128()))
+                                    .kind("minecraft:fireball")
+                                    .via(blame.direct),
+                                0.0,
+                            );
+                            // `igniteForSeconds(5)`: при провалившемся ударе
+                            // ваниль возвращает прежние тики горения.
+                            if hit.is_some() {
+                                e.environment.burning = e.environment.burning.max(100);
+                                animation = Some(id);
+                            }
+                        }
+                    }
+                    if let Some(uuid) = animation {
+                        let id = self
+                            .sim()
+                            .mobs
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|(_, e)| e.mob.uuid == uuid)
+                            .map(|(&id, _)| id);
+                        if let Some(id) = id {
+                            self.hub
+                                .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                        }
+                    }
+                }
+            }
+            K::WindCharge => {
+                if let Some(uuid) = player {
+                    self.push_control(
+                        uuid,
+                        Control::Hurt(1.0, Cause::WindCharge(owner_name), Some(pos), 0.0, 0, blame),
+                    );
+                } else {
+                    let mut animation = None;
+                    {
+                        let mut mobs = self.sim().mobs.lock().unwrap();
+                        if let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == target) {
+                            let uuid = e.mob.uuid;
+                            if crate::mobs::hurt(
+                                &mut e.mob,
+                                1.0,
+                                crate::mobs::Source::at(pos, owner.map(|u| u.as_u128()))
+                                    .kind("minecraft:wind_charge")
+                                    .via(blame.direct),
+                                0.0,
+                            )
+                            .is_some()
+                            {
+                                animation = Some(uuid);
+                            }
+                        }
+                    }
+                    if let Some(uuid) = animation {
+                        let id = self
+                            .sim()
+                            .mobs
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|(_, e)| e.mob.uuid == uuid)
+                            .map(|(&id, _)| id);
+                        if let Some(id) = id {
+                            self.hub
+                                .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+                        }
+                    }
+                }
+                self.wind_burst(pos, owner);
+            }
+            _ => {}
+        }
+    }
+
+    /// `WindCharge.explode`: порыв радиусом 1.2 — урон и отбрасывание без
+    /// разрушения блоков, частицы `gust_emitter_small` и звук взрыва.
+    pub(super) fn wind_burst(&self, center: [f64; 3], owner: Option<Uuid>) {
+        let radius = 1.2f64;
+        // `BlockInteraction.TRIGGER`: рычаги, кнопки, люки, калитки и свечи.
+        self.trigger_blocks(center, radius);
+        let reach = radius * 2.0;
+        let owner_name = owner.and_then(|o| {
+            self.hub
+                .players
+                .lock()
+                .unwrap()
+                .values()
+                .find(|p| p.entry.uuid == o)
+                .map(|p| crate::survival::intern_name(&p.entry.name))
+        });
+        let cause = Cause::WindCharge(owner_name);
+        let dim = self.active_dim();
+        let players: Vec<(Uuid, [f64; 3])> = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|p| p.dimension == dim && p.collects)
+            .map(|p| (p.entry.uuid, p.pos))
+            .collect();
+        for (uuid, feet) in players {
+            let eye = [feet[0], feet[1] + EYE_HEIGHT, feet[2]];
+            let d = [eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]];
+            let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            if dist >= reach {
+                continue;
+            }
+            let exposure = self.explosion_exposure(center, eye);
+            let damage = crate::tnt::damage(dist, exposure, radius as f32);
+            if damage > 0.0 {
+                let blame = survival::Blame::owner(owner.map(|o| o.as_u128()));
+                self.push_control(
+                    uuid,
+                    Control::Hurt(damage, cause, Some(center), 0.0, 0, blame),
+                );
+            }
+            let len = dist.max(1e-4);
+            let strength = (1.0 - dist / reach) * exposure;
+            self.push_control(
+                uuid,
+                Control::Velocity([
+                    d[0] / len * strength,
+                    d[1] / len * strength + 0.1 * strength,
+                    d[2] / len * strength,
+                ]),
+            );
+        }
+        let targets: Vec<(u128, [f64; 3])> = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.values()
+                .filter(|e| e.mob.alive())
+                .map(|e| (e.mob.uuid, e.mob.pos))
+                .collect()
+        };
+        let mut hits = Vec::new();
+        for (uuid, pos) in targets {
+            let d = [pos[0] - center[0], pos[1] - center[1], pos[2] - center[2]];
+            let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            if dist >= reach {
+                continue;
+            }
+            let exposure = self.explosion_exposure(center, pos);
+            let damage = crate::tnt::damage(dist, exposure, radius as f32);
+            let len = dist.max(1e-4);
+            let strength = (1.0 - dist / reach) * exposure;
+            hits.push((
+                uuid,
+                damage,
+                [
+                    d[0] / len * strength,
+                    d[1] / len * strength + 0.1 * strength,
+                    d[2] / len * strength,
+                ],
+            ));
+        }
+        let mut animations = Vec::new();
+        {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            for (uuid, damage, vel) in hits {
+                let Some(e) = mobs.values_mut().find(|e| e.mob.uuid == uuid) else {
+                    continue;
+                };
+                if damage > 0.0
+                    && crate::mobs::hurt(
+                        &mut e.mob,
+                        damage,
+                        crate::mobs::Source::at(center, owner.map(|u| u.as_u128()))
+                            .kind("minecraft:wind_charge"),
+                        0.0,
+                    )
+                    .is_some()
+                {
+                    animations.push(e.mob.uuid);
+                }
+                e.mob.vel = [
+                    e.mob.vel[0] + vel[0],
+                    e.mob.vel[1] + vel[1],
+                    e.mob.vel[2] + vel[2],
+                ];
+            }
+        }
+        for uuid in animations {
+            if let Some(id) = self
+                .sim()
+                .mobs
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(_, e)| e.mob.uuid == uuid)
+                .map(|(&id, _)| id)
+            {
+                self.hub
+                    .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+            }
+        }
+        if let Some(&particle) = self
+            .particle_types
+            .lock()
+            .unwrap()
+            .get("minecraft:gust_emitter_small")
+        {
+            self.hub.send(
+                None,
+                play::level_particles(
+                    self.ids.level_particles,
+                    particle,
+                    false,
+                    center,
+                    [0.0; 3],
+                    0.0,
+                    1,
+                ),
+            );
+        }
+        self.play_sound(
+            None,
+            "minecraft:entity.wind_charge.burst",
+            crate::sounds::NEUTRAL,
+            center,
+            1.0,
+            1.0,
+        );
+        self.emit_vibration(center, "minecraft:explode");
+    }
+
+    pub(super) fn explode_tnt(&self, id: i32, pos: [f64; 3]) {
+        let token = self.blast_token(|| self.object_token(id, "minecraft:tnt"));
+        let (power, fire) = self
+            .sim()
+            .tnt
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map_or((crate::tnt::POWER, false), |t| (t.power, t.incendiary));
+        let Some((power, fire)) = self.prime_explosion(&token, power, fire) else {
+            return;
+        };
+        entity_events::as_exploder(token, fire, || {
+            self.explode_with([pos[0], pos[1] + 0.0625, pos[2]], power, false, fire, None);
+        });
+    }
+
+    /// `ServerLevel.explode` с взаимодействием TNT. `rails_safe` —
+    /// `MinecartTNT` с фитилём: рельсы и блок под рельсом не рушатся
+    /// (`shouldBlockExplode`) и лучи сквозь них не слабеют.
+    pub(crate) fn explode(&self, center: [f64; 3], power: f32, rails_safe: bool) {
+        self.explode_with(center, power, rails_safe, false, None);
+    }
+
+    /// Взрыв с огнём (`createFire`: треть пустых клеток над твёрдым) и
+    /// клеткой, где сопротивление — как у воды (`RespawnAnchorBlock` у воды).
+    pub(crate) fn explode_with(
+        &self,
+        center: [f64; 3],
+        power: f32,
+        rails_safe: bool,
+        fire: bool,
+        water_shield: Option<[i32; 3]>,
+    ) {
+        self.explode_full(
+            center,
+            power,
+            rails_safe,
+            fire,
+            water_shield,
+            None,
+            None,
+            true,
+            None,
+            None,
+            None,
+        );
+    }
+
+    /// Взрыв якоря/кровати не в том измерении: отдельный
+    /// `minecraft:bad_respawn_point` для урона игрокам.
+    pub(crate) fn explode_bad_respawn(
+        &self,
+        center: [f64; 3],
+        power: f32,
+        rails_safe: bool,
+        fire: bool,
+        water_shield: Option<[i32; 3]>,
+    ) {
+        self.explode_full(
+            center,
+            power,
+            rails_safe,
+            fire,
+            water_shield,
+            None,
+            None,
+            true,
+            Some(Cause::BadRespawnPoint),
+            None,
+            None,
+        );
+    }
+
+    /// Взрыв серного куба: огонь из архетипа, блоки — при `mob_griefing`.
+    /// Последний флаг — ломать ли блоки (`ExplosionInteraction.MOB`).
+    pub(crate) fn explode_at(&self, center: [f64; 3], power: f32, fire: bool, break_blocks: bool) {
+        self.explode_full(
+            center,
+            power,
+            false,
+            fire,
+            None,
+            Some("minecraft:sulfur_cube"),
+            None,
+            break_blocks,
+            None,
+            None,
+            None,
+        );
+    }
+
+    /// Взрыв моба (`ExplosionInteraction.MOB`): блоки рушатся только при
+    /// `mob_griefing`, а дроп — с шансом `1 / мощность` (`mob_explosion_drop_decay`).
+    pub(crate) fn explode_mob(&self, center: [f64; 3], power: f32, species: &'static str) {
+        self.explode_full(
+            center,
+            power,
+            false,
+            false,
+            None,
+            Some(species),
+            None,
+            true,
+            None,
+            None,
+            None,
+        );
+    }
+
+    /// `Creeper.explodeCreeper`: взрыв приписан криперу (UUID в источнике
+    /// урона); `powered` разрешает головы из `charged_creeper/*`.
+    pub(crate) fn explode_creeper(&self, center: [f64; 3], power: f32, uuid: u128, powered: bool) {
+        self.explode_full(
+            center,
+            power,
+            false,
+            false,
+            None,
+            Some("minecraft:creeper"),
+            Some((uuid, powered)),
+            true,
+            None,
+            None,
+            None,
+        );
+    }
+
+    /// `LargeFireball`: взрыв мощностью 1 с огнём; блоки — только при
+    /// `mob_griefing` (`ExplosionInteraction.MOB`).
+    pub(crate) fn explode_fireball(&self, center: [f64; 3], blast: Option<(f32, bool)>) {
+        // Снаряд уже убран из мира: у обёртки есть только вид.
+        let token = self.blast_token(|| self.object_token(0, "minecraft:fireball"));
+        let (power, fire) = blast.unwrap_or((1.0, true));
+        let Some((power, fire)) = self.prime_explosion(&token, power, fire) else {
+            return;
+        };
+        entity_events::as_exploder(token, fire, || {
+            self.explode_full(
+                center,
+                power,
+                false,
+                true,
+                None,
+                Some("minecraft:fireball"),
+                None,
+                true,
+                None,
+                None,
+                None,
+            );
+        });
+    }
+
+    /// Клетки взрыва (`ServerExplosion.calculateExplodedPositions`) без правок
+    /// мира: нужны Bukkit-событиям до применения.
+    pub(crate) fn blast_blocks(
+        &self,
+        center: [f64; 3],
+        power: f32,
+        rails_safe: bool,
+        water_shield: Option<[i32; 3]>,
+    ) -> Vec<[i32; 3]> {
+        let cache = std::cell::RefCell::new(HashMap::<[i32; 3], Option<f32>>::new());
+        let is_rail = |p: [i32; 3]| {
+            self.block(p)
+                .is_some_and(|s| self.state_name(s).ends_with("rail"))
+        };
+        let affected = crate::tnt::affected(
+            center,
+            power,
+            |p| {
+                *cache.borrow_mut().entry(p).or_insert_with(|| {
+                    let Some(state) = self.block(p) else {
+                        return Some(f32::INFINITY);
+                    };
+                    if water_shield == Some(p) {
+                        return Some(100.0);
+                    }
+                    if state == AIR {
+                        return None;
+                    }
+                    if rails_safe && (is_rail(p) || is_rail([p[0], p[1] + 1, p[2]])) {
+                        // Сопротивление 0, но блок остаётся (отсев ниже).
+                        return Some(0.0);
+                    }
+                    let name = self.state_name(state);
+                    if name == "minecraft:water"
+                        || name == "minecraft:lava"
+                        || crate::fluids::state_fluid(&self.survival.placement, state)
+                            .is_some_and(|f| f.kind == crate::fluids::Kind::Water)
+                    {
+                        return Some(f32::INFINITY);
+                    }
+                    if matches!(
+                        name,
+                        "minecraft:bedrock"
+                            | "minecraft:barrier"
+                            | "minecraft:end_portal_frame"
+                            | "minecraft:reinforced_deepslate"
+                    ) {
+                        return Some(f32::INFINITY);
+                    }
+                    let hardness = self
+                        .survival
+                        .hardness
+                        .get(state as usize)
+                        .copied()
+                        .unwrap_or(6.0);
+                    let resistance = if name.contains("obsidian") {
+                        1200.0
+                    } else if name.ends_with("stone") || name.ends_with("stone_bricks") {
+                        6.0
+                    } else {
+                        (hardness.max(0.0) * 3.0).max(0.3)
+                    };
+                    Some(resistance)
+                })
+            },
+            rand::random,
+        );
+        let mut blocks: Vec<_> = affected
+            .into_iter()
+            .filter(|&p| !(rails_safe && (is_rail(p) || is_rail([p[0], p[1] + 1, p[2]]))))
+            .collect();
+        blocks.sort_unstable();
+        blocks
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn explode_full(
+        &self,
+        center: [f64; 3],
+        power: f32,
+        rails_safe: bool,
+        fire: bool,
+        water_shield: Option<[i32; 3]>,
+        mob: Option<&'static str>,
+        // Заряженный крипер-источник: UUID для зачёта убийства и признак
+        // `powered` для голов и облака эффектов.
+        creeper: Option<(u128, bool)>,
+        break_blocks: bool,
+        cause: Option<Cause>,
+        selected: Option<&[[i32; 3]]>,
+        drop: Option<f32>,
+    ) {
+        let exploder = entity_events::take_exploder();
+        let fire = exploder.as_ref().map_or(fire, |e| e.1);
+        let keep_blocks = !break_blocks || (mob.is_some() && !self.vars.flag("mob_griefing"));
+        let cause = cause.unwrap_or_else(|| mob.map_or(Cause::Explosion, Cause::MobExplosion));
+        // `ServerExplosion`: шанс дропа `1 / мощность`, если включено правило
+        // этого вида взрыва, иначе блок роняет лут всегда. Явный `yield`
+        // (событие плагина) важнее правила.
+        let mut drop_chance = drop.unwrap_or_else(|| {
+            let rule = match &cause {
+                Cause::MobExplosion(_) => "mob_explosion_drop_decay",
+                Cause::BadRespawnPoint => "block_explosion_drop_decay",
+                _ => "tnt_explosion_drop_decay",
+            };
+            blast_drop_chance(self.vars.flag(rule), power)
+        });
+        let mut touched = Vec::new();
+        let mut chain = Vec::new();
+        let mut blocks = match selected {
+            Some(list) => list.to_vec(),
+            None => self.blast_blocks(center, power, rails_safe, water_shield),
+        };
+        if keep_blocks {
+            blocks.clear();
+        }
+        let blame = exploder.as_ref().map_or_else(
+            || survival::Blame::owner(creeper.map(|c| c.0)),
+            |e| self.blame_of(&e.0),
+        );
+        self.damage_tnt_targets(center, power, cause, creeper, blame);
+        // `ServerExplosion.interactWithBlocks`: событие только когда взрыв
+        // вообще трогает блоки; отмена не отменяет огонь.
+        let mut cancelled = false;
+        if let Some((token, _)) = &exploder
+            && !keep_blocks
+            && self.wants(Event::EntityExplode)
+        {
+            (cancelled, drop_chance, blocks) =
+                self.entity_explode(token, center, drop_chance, blocks);
+        }
+        let fire_at: Vec<[i32; 3]> = if fire { blocks.clone() } else { Vec::new() };
+        if cancelled {
+            blocks.clear();
+        }
+        for block in blocks {
+            let Some(state) = self.block(block) else {
+                continue;
+            };
+            if state == AIR {
+                continue;
+            }
+            if self.state_name(state) == "minecraft:tnt" {
+                chain.push(block);
+                continue;
+            }
+            let be = self.block_entity(block);
+            if be.is_some() {
+                self.jukebox_removed(block, state);
+                let from = [
+                    block[0] as f64 + 0.5,
+                    block[1] as f64 + 0.5,
+                    block[2] as f64 + 0.5,
+                ];
+                if self.vars.flag("block_drops") && !self.state_name(state).ends_with("shulker_box")
+                {
+                    for stack in self.container_items(block).into_iter().flatten() {
+                        self.drop_item(
+                            from,
+                            items::pop_velocity(rand::random(), rand::random()),
+                            stack,
+                            items::BLOCK_DELAY,
+                        );
+                    }
+                }
+                self.set_block_entity(block, None);
+            }
+            self.wake_bed(block);
+            self.set_block(block, AIR);
+            self.unlink_chest(block, state);
+            touched.extend(self.update_connections(block));
+            touched.extend_from_slice(&crate::redstone::around(block));
+            if rand::random::<f32>() < drop_chance {
+                let from = [
+                    block[0] as f64 + 0.5,
+                    block[1] as f64 + 0.5,
+                    block[2] as f64 + 0.5,
+                ];
+                let loot = self.dress_container_loot(
+                    be.as_ref(),
+                    self.state_name(state),
+                    self.block_loot(state, None, be.as_ref().map(|b| &b.nbt)),
+                );
+                for stack in self.dress_banner_loot(be.as_ref(), loot) {
+                    self.drop_item(
+                        from,
+                        items::pop_velocity(rand::random(), rand::random()),
+                        stack,
+                        items::BLOCK_DELAY,
+                    );
+                }
+            }
+        }
+        for block in chain {
+            if self.prime_tnt(
+                block,
+                10 + rand::random::<u8>() as i32 % 20,
+                "EXPLOSION",
+                None,
+                None,
+            ) {
+                touched.extend_from_slice(&crate::redstone::around(block));
+            }
+        }
+        // `ServerExplosion.createFire`: `nextInt(3) == 0`, пусто и под ним
+        // твёрдый блок.
+        for p in fire_at {
+            if !rand::random::<u32>().is_multiple_of(3) || self.block(p) != Some(AIR) {
+                continue;
+            }
+            let below = [p[0], p[1] - 1, p[2]];
+            if !self
+                .block(below)
+                .is_some_and(|s| chunkwake_world::has_flag(s, chunkwake_world::flags::SOLID))
+            {
+                continue;
+            }
+            // `BaseFireBlock.onPlace` в рамке портала зажигает портал.
+            self.ignite_at(p, 0);
+        }
+        touched.sort_unstable();
+        touched.dedup();
+        self.redstone_update(&touched);
+        self.emit_vibration(center, "minecraft:explode");
+        self.play_sound(
+            None,
+            "minecraft:entity.generic.explode",
+            crate::sounds::BLOCKS,
+            center,
+            4.0,
+            1.0,
+        );
+        if let Some(&particle) = self
+            .particle_types
+            .lock()
+            .unwrap()
+            .get("minecraft:explosion_emitter")
+        {
+            self.hub.send(
+                None,
+                play::level_particles(
+                    self.ids.level_particles,
+                    particle,
+                    false,
+                    center,
+                    [0.0; 3],
+                    0.0,
+                    1,
+                ),
+            );
+        }
+    }
+
+    /// Урон взрыва. Тип `explosion` и `player_explosion` масштабируется
+    /// сложностью всегда (`scaling: always`); `mob` — вид-источник.
+    pub(super) fn damage_tnt_targets(
+        &self,
+        center: [f64; 3],
+        power: f32,
+        cause: Cause,
+        creeper: Option<(u128, bool)>,
+        blame: survival::Blame,
+    ) {
+        let difficulty = self.difficulty();
+        let reach = power as f64 * 2.0;
+        let attacker = creeper.map(|(uuid, _)| uuid);
+        // Взрыв задевает только игроков своего измерения.
+        let dim = self.active_dim();
+        let players: Vec<_> = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|p| p.dimension == dim)
+            .map(|p| (p.entry.uuid, p.pos, p.collects))
+            .collect();
+        for (uuid, player, alive) in players {
+            if !alive {
+                continue;
+            }
+            let eye = [player[0], player[1] + EYE_HEIGHT, player[2]];
+            let dist = center
+                .iter()
+                .zip(eye)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            if dist >= reach {
+                continue;
+            }
+            let damage = survival::mob_damage_for(
+                difficulty,
+                crate::tnt::damage(dist, self.explosion_exposure(center, eye), power),
+            );
+            if damage > 0.0 {
+                self.push_control(
+                    uuid,
+                    Control::Hurt(damage, cause, Some(center), 0.0, 0, blame),
+                );
+            }
+        }
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        let mut damaged = Vec::new();
+        // `Creeper.droppedSkulls`: за один взрыв голова достаётся только
+        // первому убитому виду из `charged_creeper/*`.
+        let mut skull_dropped = false;
+        for (&id, entry) in mobs.iter_mut() {
+            // Взрывающийся крипер сам себя не бьёт (он ещё в мире).
+            if attacker == Some(entry.mob.uuid) {
+                continue;
+            }
+            let mpos = entry.mob.pos;
+            let dist = center
+                .iter()
+                .zip(mpos)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            if dist >= reach {
+                continue;
+            }
+            let damage = crate::tnt::damage(dist, self.explosion_exposure(center, mpos), power);
+            if damage <= 0.0 {
+                continue;
+            }
+            let hit = crate::mobs::hurt(
+                &mut entry.mob,
+                damage,
+                crate::mobs::Source {
+                    attacker: attacker.or(blame.by),
+                    ..crate::mobs::Source::at(center, attacker)
+                }
+                .kind(cause.damage_type())
+                .via(blame.direct),
+                0.4,
+            );
+            if let Some(died) = hit {
+                if died
+                    && creeper.is_some_and(|(_, powered)| powered)
+                    && !skull_dropped
+                    && crate::mobs::charged_creeper_head(entry.mob.species).is_some()
+                {
+                    entry.charged_creeper_kill = true;
+                    skull_dropped = true;
+                }
+                damaged.push(mpos);
+                self.hub
+                    .send(None, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
+            }
+        }
+        drop(mobs);
+        for pos in damaged {
+            self.emit_vibration(pos, "minecraft:entity_damage");
+        }
+        self.explode_minecarts(center, power);
+        self.explode_item_frames(center, power);
+        self.explode_paintings(center, power);
+        self.explode_armor_stands(center, power);
+    }
+
+    pub(super) fn explosion_exposure(&self, from: [f64; 3], to: [f64; 3]) -> f64 {
+        let steps = ((from
+            .iter()
+            .zip(to)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f64>()
+            .sqrt()
+            / 0.3)
+            .ceil() as usize)
+            .max(1);
+        for step in 1..steps {
+            let t = step as f64 / steps as f64;
+            let p = std::array::from_fn(|i| (from[i] + (to[i] - from[i]) * t).floor() as i32);
+            if self.block(p).is_some_and(|s| {
+                s != AIR && chunkwake_world::has_flag(s, chunkwake_world::flags::SOLID)
+            }) {
+                return 0.0;
+            }
+        }
+        1.0
+    }
+}
+
+#[cfg(test)]
+mod blast_drop_tests {
+    use super::blast_drop_chance;
+
+    #[test]
+    fn decay_uses_inverse_power_and_off_keeps_the_loot() {
+        assert!((blast_drop_chance(true, 4.0) - 0.25).abs() < 1e-6);
+        assert!((blast_drop_chance(true, 5.0) - 0.2).abs() < 1e-6);
+        assert_eq!(blast_drop_chance(false, 4.0), 1.0);
+        assert_eq!(blast_drop_chance(true, 0.0), 1.0);
+    }
+}

@@ -6,8 +6,11 @@ license.workspace = true
 
 [dependencies]
 chunkwake-data = { path = "../data" }
+chunkwake-mechanics = { path = "../mechanics" }
 chunkwake-metrics = { path = "../metrics" }
+chunkwake-mobs = { path = "../mobs" }
 chunkwake-protocol = { path = "../protocol" }
+chunkwake-units = { path = "../units" }
 chunkwake-world = { path = "../world" }
 chunkwake-worldgen = { path = "../worldgen" }
 aes = "0.8"

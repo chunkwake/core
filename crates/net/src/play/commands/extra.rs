@@ -14,6 +14,7 @@ use super::selector::Target;
 use crate::live::Control;
 use crate::play::PlayPlan;
 use chunkwake_protocol::inventory::Stack;
+use chunkwake_units::own_unit;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -37,6 +38,7 @@ pub struct Watch {
     pub started_ms: i64,
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Пакеты полосок и экранных эффектов для игрока, который только вошёл.
     pub(crate) fn joined_packets(&self, uuid: Uuid) -> Vec<Vec<u8>> {
@@ -918,8 +920,11 @@ pub(super) fn enchant(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Some(name) => name,
         None => {
             return fail(
-                "argument.resource.invalid",
-                vec![Value::String(enchantment.to_owned())],
+                "argument.resource.not_found",
+                vec![
+                    Value::String(enchantment.to_owned()),
+                    "minecraft:enchantment".into(),
+                ],
             );
         }
     };
@@ -931,7 +936,10 @@ pub(super) fn enchant(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         .iter()
         .find(|def| def.name == name)
     else {
-        return fail("argument.resource.invalid", vec![Value::String(name)]);
+        return fail(
+            "argument.resource.not_found",
+            vec![Value::String(name), "minecraft:enchantment".into()],
+        );
     };
     if level > def.max_level {
         return fail(
@@ -1514,7 +1522,7 @@ fn fail(key: &str, with: Vec<Value>) -> Outcome {
 }
 
 fn name_of(target: &Target) -> Value {
-    json!({"text": target.name})
+    target.shown()
 }
 
 /// Узлы, сверенные с `commands.json` 26.3.

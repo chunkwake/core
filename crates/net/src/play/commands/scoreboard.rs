@@ -5,7 +5,7 @@
 //! рассылаются как ванильные, иначе счёт на клиенте расходится с сервером.
 
 use super::Context;
-use super::dispatch::{Call, Outcome, translate};
+use super::dispatch::{Call, Outcome, failed, report, success, translate};
 use super::entity::usage;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +21,7 @@ pub enum Criterion {
     Other,
 }
 
+#[chunkwake_units::own_unit]
 impl Criterion {
     pub fn parse(token: &str) -> Option<Self> {
         let name = token.strip_prefix("minecraft:").unwrap_or(token);
@@ -76,6 +77,7 @@ pub struct Scoreboard {
     pub primed: BTreeSet<(String, String)>,
 }
 
+#[chunkwake_units::own_unit]
 impl Scoreboard {
     /// Состояние для `data/chunkwake_scoreboard.json`.
     pub fn to_json(&self) -> Value {
@@ -506,10 +508,13 @@ pub(super) fn objectives(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 return usage("/scoreboard objectives add <objective> <criterion> [displayName]");
             };
             let Some(parsed) = Criterion::parse(criterion) else {
-                return Outcome::Feedback(translate(
-                    "commands.scoreboard.objectives.criterion.invalid",
-                    vec![json!({"text": criterion})],
-                ));
+                return call.syntax(
+                    "scoreboard",
+                    criterion,
+                    true,
+                    "argument.criteria.invalid",
+                    vec![json!(criterion)],
+                );
             };
             let display = match input.word() {
                 Some(raw) => serde_json::from_str(raw).unwrap_or_else(|_| json!({"text": raw})),
@@ -528,54 +533,98 @@ pub(super) fn objectives(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 number_format: None,
                 display_auto_update: false,
             };
+            let shown = objective_hover(name, &objective.display_name);
             if ctx.plan.add_objective(objective) {
-                Outcome::Feedback(translate(
+                success(
                     "commands.scoreboard.objectives.add.success",
-                    vec![json!({"text": name})],
-                ))
+                    vec![shown],
+                    ctx.plan.objective_names().len() as i32,
+                )
             } else {
-                Outcome::Feedback(translate(
-                    "commands.scoreboard.objectives.add.alreadyExists",
-                    vec![json!({"text": name})],
-                ))
+                failed("commands.scoreboard.objectives.add.duplicate", Vec::new())
             }
         }
         "remove" => {
             let Some(name) = input.word() else {
                 return usage("/scoreboard objectives remove <objective>");
             };
-            if ctx.plan.remove_objective(name) {
-                Outcome::Feedback(translate(
-                    "commands.scoreboard.objectives.remove.success",
-                    vec![json!({"text": name})],
-                ))
-            } else {
-                Outcome::Feedback(translate(
-                    "commands.scoreboard.objectives.remove.none",
-                    vec![json!({"text": name})],
-                ))
-            }
+            let Some(display) = ctx.plan.objective_display_name(name) else {
+                return objective_not_found(name);
+            };
+            ctx.plan.remove_objective(name);
+            success(
+                "commands.scoreboard.objectives.remove.success",
+                vec![objective_hover(name, &display)],
+                ctx.plan.objective_names().len() as i32,
+            )
         }
         "list" => {
             let names = ctx.plan.objective_names();
-            Outcome::Feedback(translate(
+            if names.is_empty() {
+                return report("commands.scoreboard.objectives.list.empty", Vec::new(), 0);
+            }
+            let shown: Vec<Value> = names
+                .iter()
+                .map(|name| {
+                    let display = ctx
+                        .plan
+                        .objective_display_name(name)
+                        .unwrap_or_else(|| json!({"text": name}));
+                    objective_hover(name, &display)
+                })
+                .collect();
+            report(
                 "commands.scoreboard.objectives.list.success",
-                vec![json!({"text": names.join(", ")}), Value::from(names.len())],
-            ))
+                vec![Value::from(names.len()), comma_list(shown)],
+                names.len() as i32,
+            )
         }
         "setdisplay" => {
-            let (Some(slot), Some(name)) = (input.word(), input.word()) else {
+            let Some(slot) = input.word() else {
                 return usage("/scoreboard objectives setdisplay <slot> [objective]");
             };
-            match ctx.plan.set_objective_display(slot, name) {
-                true => Outcome::Feedback(translate(
-                    "commands.scoreboard.objectives.setdisplay.successful",
-                    vec![json!({"text": name}), json!({"text": slot})],
-                )),
-                false => Outcome::Feedback(translate(
-                    "commands.scoreboard.objectives.setdisplay.invalidObjective",
-                    vec![json!({"text": name})],
-                )),
+            if !is_display_slot(slot) {
+                return call.syntax(
+                    "scoreboard",
+                    slot,
+                    true,
+                    "argument.scoreboardDisplaySlot.invalid",
+                    vec![json!(slot)],
+                );
+            }
+            let shown = ctx.plan.displayed_objective(slot);
+            match input.word() {
+                None => {
+                    if !ctx.plan.clear_objective_display(slot) {
+                        return failed(
+                            "commands.scoreboard.objectives.display.alreadyEmpty",
+                            Vec::new(),
+                        );
+                    }
+                    success(
+                        "commands.scoreboard.objectives.display.cleared",
+                        vec![json!(slot)],
+                        0,
+                    )
+                }
+                Some(name) if shown.as_deref() == Some(name) => failed(
+                    "commands.scoreboard.objectives.display.alreadySet",
+                    Vec::new(),
+                ),
+                Some(name) => {
+                    if !ctx.plan.set_objective_display(slot, name) {
+                        return objective_not_found(name);
+                    }
+                    let display = ctx
+                        .plan
+                        .objective_display_name(name)
+                        .unwrap_or_else(|| json!({"text": name}));
+                    success(
+                        "commands.scoreboard.objectives.display.set",
+                        vec![json!(slot), objective_hover(name, &display)],
+                        0,
+                    )
+                }
             }
         }
         "modify" => {
@@ -623,16 +672,15 @@ pub(super) fn objectives(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                         Ok(format) => format,
                         Err(outcome) => return outcome,
                     };
+                    let key = if format.is_some() {
+                        "commands.scoreboard.objectives.modify.objectiveFormat.set"
+                    } else {
+                        "commands.scoreboard.objectives.modify.objectiveFormat.clear"
+                    };
                     if ctx.plan.set_objective_format(name, format) {
-                        return Outcome::Feedback(translate(
-                            "commands.scoreboard.objectives.modify.success",
-                            vec![json!({"text": name})],
-                        ));
+                        return success(key, vec![json!({"text": name})], 0);
                     }
-                    return Outcome::Feedback(translate(
-                        "arguments.objective.notFound",
-                        vec![json!({"text": name})],
-                    ));
+                    return objective_not_found(name);
                 }
                 "displayautoupdate" => {
                     let Some(word) = input.word() else {
@@ -678,16 +726,25 @@ pub(super) fn objectives(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                     );
                 }
             };
-            if ctx.plan.modify_objective(name, display, render) {
-                Outcome::Feedback(translate(
-                    "commands.scoreboard.objectives.modify.success",
-                    vec![json!({"text": name})],
-                ))
-            } else {
-                Outcome::Feedback(translate(
-                    "arguments.objective.notFound",
-                    vec![json!({"text": name})],
-                ))
+            let renamed = display.clone();
+            if !ctx.plan.modify_objective(name, display, render) {
+                return objective_not_found(name);
+            }
+            let shown = ctx
+                .plan
+                .objective_display_name(name)
+                .unwrap_or_else(|| json!({"text": name}));
+            match renamed {
+                Some(display) => success(
+                    "commands.scoreboard.objectives.modify.displayname",
+                    vec![json!({"text": name}), objective_hover(name, &display)],
+                    0,
+                ),
+                None => success(
+                    "commands.scoreboard.objectives.modify.rendertype",
+                    vec![objective_hover(name, &shown)],
+                    0,
+                ),
             }
         }
         _ => usage("/scoreboard objectives <add|remove|list|setdisplay>"),
@@ -723,25 +780,48 @@ pub(super) fn players(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return usage("/scoreboard players <set|add|remove|reset|list> <targets> <objective>");
     };
     let holders = ctx.plan.score_holders(holder);
-    let mut changed = 0;
     match sub {
         "set" | "add" | "remove" => {
             let Some(value) = input.word().and_then(|t| t.parse::<i32>().ok()) else {
                 return usage("/scoreboard players set <targets> <objective> <score>");
             };
+            let Some(display) = ctx.plan.objective_display_name(objective) else {
+                return objective_not_found(objective);
+            };
+            if holders.is_empty() {
+                return score_error("argument.scoreHolder.empty", Vec::new());
+            }
+            // `CommandResponseTracker`: результат — сумма новых счётов.
+            let (mut total, mut last) = (0i32, 0);
             for holder in &holders {
                 let current = ctx.plan.score(holder, objective).unwrap_or(0);
-                let next = match sub {
+                last = match sub {
                     "set" => value,
                     "add" => current.saturating_add(value),
                     _ => current.saturating_sub(value),
                 };
-                if ctx.plan.set_score(holder, objective, Some(next)) {
-                    changed += 1;
-                }
+                ctx.plan.set_score(holder, objective, Some(last));
+                total = total.wrapping_add(last);
             }
+            let shown = objective_hover(objective, &display);
+            let single = holders.len() == 1;
+            let who = if single {
+                json!({"text": &holders[0]})
+            } else {
+                Value::from(holders.len())
+            };
+            let key = format!(
+                "commands.scoreboard.players.{sub}.success.{}",
+                if single { "single" } else { "multiple" }
+            );
+            let with = match (sub, single) {
+                ("set", _) => vec![shown, who, Value::from(value)],
+                (_, true) => vec![Value::from(value), shown, who, Value::from(last)],
+                _ => vec![Value::from(value), shown, who],
+            };
+            success(&key, with, total)
         }
-        "enable" => return enable_scores(ctx, &holders, objective),
+        "enable" => enable_scores(ctx, &holders, objective),
         "get" => {
             // `ScoreboardCommand.getScore`: одна цель, значение и цель в
             // ответе; отсутствие счёта — `commands.scoreboard.players.get.null`.
@@ -757,30 +837,17 @@ pub(super) fn players(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                     vec![json!({"text": objective}), json!({"text": holder})],
                 );
             };
-            return Outcome::Feedback(translate(
+            Outcome::Feedback(translate(
                 "commands.scoreboard.players.get.success",
                 vec![json!({"text": holder}), Value::from(value), display],
-            ));
+            ))
         }
         "operation" => {
             let target_objective = objective.to_owned();
-            return players_operation(ctx, &holders, &target_objective, &mut input);
+            players_operation(ctx, &holders, &target_objective, &mut input)
         }
-        _ => return usage("/scoreboard players <set|add|remove|reset|enable|list>"),
+        _ => usage("/scoreboard players <set|add|remove|reset|enable|list>"),
     }
-    if changed == 0 {
-        return Outcome::Feedback(translate(
-            "commands.scoreboard.players.set.failed",
-            vec![json!({"text": objective})],
-        ));
-    }
-    Outcome::Feedback(translate(
-        "commands.scoreboard.players.set.success",
-        vec![
-            json!({"text": holders.join(", ")}),
-            json!({"text": objective}),
-        ],
-    ))
 }
 
 /// `/scoreboard players reset <targets> [<objective>]`: без цели снимает все
@@ -917,6 +984,7 @@ enum ScoreOp {
     Swap,
 }
 
+#[chunkwake_units::own_unit]
 impl ScoreOp {
     fn parse(token: &str) -> Option<Self> {
         Some(match token {
@@ -1157,26 +1225,32 @@ fn display_number_format(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Ok(format) => format,
         Err(outcome) => return outcome,
     };
+    if ctx.plan.objective_display_name(objective).is_none() {
+        return objective_not_found(objective);
+    }
     let holders = ctx.plan.score_holders(holder);
-    let mut changed = 0;
+    if holders.is_empty() {
+        return score_error("argument.scoreHolder.empty", Vec::new());
+    }
     for holder in &holders {
-        if ctx.plan.set_score_format(holder, objective, format.clone()) {
-            changed += 1;
-        }
+        ctx.plan.set_score_format(holder, objective, format.clone());
     }
-    if changed == 0 {
-        return Outcome::Feedback(translate(
-            "arguments.objective.notFound",
-            vec![json!({"text": objective})],
-        ));
-    }
-    Outcome::Feedback(translate(
-        "commands.scoreboard.players.display.numberFormat.success",
-        vec![
-            json!({"text": holders.join(", ")}),
-            json!({"text": objective}),
-        ],
-    ))
+    let single = holders.len() == 1;
+    let key = format!(
+        "commands.scoreboard.players.display.numberFormat.{}.success.{}",
+        if format.is_some() { "set" } else { "clear" },
+        if single { "single" } else { "multiple" }
+    );
+    let who = if single {
+        json!({"text": &holders[0]})
+    } else {
+        Value::from(holders.len())
+    };
+    success(
+        &key,
+        vec![who, json!({"text": objective})],
+        holders.len() as i32,
+    )
 }
 
 /// Голый `numberformat` сбрасывает формат. Дальше — `blank`, `fixed`, `styled`.
@@ -1226,6 +1300,44 @@ fn objective_hover(name: &str, display: &Value) -> Value {
         shown = json!({"text": "", "extra": [display], "hover_event": hover});
     }
     json!({"translate": "chat.square_brackets", "with": [shown]})
+}
+
+/// `ComponentUtils.formatList`: элементы через серую запятую.
+fn comma_list(items: Vec<Value>) -> Value {
+    let mut extra = Vec::with_capacity(items.len() * 2);
+    for (index, item) in items.into_iter().enumerate() {
+        if index > 0 {
+            extra.push(json!({"text": ", ", "color": "gray"}));
+        }
+        extra.push(item);
+    }
+    json!({"text": "", "extra": extra})
+}
+
+/// Имена `ScoreboardSlotArgument`.
+fn is_display_slot(slot: &str) -> bool {
+    matches!(slot, "list" | "sidebar" | "below_name")
+        || slot.strip_prefix("sidebar.team.").is_some_and(|color| {
+            matches!(
+                color,
+                "black"
+                    | "dark_blue"
+                    | "dark_green"
+                    | "dark_aqua"
+                    | "dark_red"
+                    | "dark_purple"
+                    | "gold"
+                    | "gray"
+                    | "dark_gray"
+                    | "blue"
+                    | "green"
+                    | "aqua"
+                    | "red"
+                    | "light_purple"
+                    | "yellow"
+                    | "white"
+            )
+        })
 }
 
 fn component_value(raw: &str) -> Value {

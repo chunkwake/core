@@ -138,7 +138,7 @@ pub(crate) struct Delta {
     rim: u32,
     size: IntP,
     rim_size: IntP,
-    cannot_replace: Arc<Vec<bool>>,
+    cannot_replace: Arc<super::StateSet>,
 }
 
 impl Delta {
@@ -219,7 +219,7 @@ pub(crate) struct ColumnCluster {
     block: Provider,
     continue_through: Predicate,
     can_replace: Predicate,
-    cannot_place_on: Arc<Vec<bool>>,
+    cannot_place_on: Arc<super::StateSet>,
     cluster_reach: IntP,
     column_count: IntP,
     column_reach: IntP,
@@ -412,7 +412,7 @@ impl ReplaceBlobs {
 #[derive(Debug)]
 pub(crate) struct NeighborSpread {
     block: Provider,
-    accepted: Arc<Vec<bool>>,
+    accepted: Arc<super::StateSet>,
     can_replace: Predicate,
     attempts: IntP,
     xz: IntP,

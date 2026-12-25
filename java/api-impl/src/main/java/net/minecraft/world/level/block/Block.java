@@ -66,8 +66,8 @@ public class Block extends net.minecraft.world.level.block.state.BlockBehaviour 
     private final String name;
     private BlockState defaultBlockState;
     protected StateDefinition<Block, BlockState> stateDefinition;
-    /** Все состояния блока по каноническому ключу свойств. */
-    private final java.util.Map<String, BlockState> statesByKey = new java.util.HashMap<>();
+    /** Состояния по каноническому ключу; строится при первом {@link #stateFor}. */
+    private volatile java.util.Map<String, BlockState> statesByKey;
     private Object builtInRegistryHolder;
     // Поля BlockBehaviour, но объявленные здесь: ProxyBinder (CraftEngine)
     // ищет их через getDeclaredField именно у Block.
@@ -109,19 +109,23 @@ public class Block extends net.minecraft.world.level.block.state.BlockBehaviour 
         if (defaultState != null) {
             this.defaultBlockState = defaultState;
         }
-        this.statesByKey.clear();
-        if (states != null) {
-            for (BlockState state : states) {
-                if (state != null) {
-                    this.statesByKey.put(stateKey(state.getValues()), state);
-                }
-            }
-        }
+        this.statesByKey = null;
     }
 
     /** Состояние по значениям свойств; {@code null}, если комбинации нет. */
     public BlockState stateFor(java.util.Map<net.minecraft.world.level.block.state.properties.Property<?>, Comparable<?>> values) {
-        return this.statesByKey.get(stateKey(values));
+        java.util.Map<String, BlockState> byKey = this.statesByKey;
+        if (byKey == null) {
+            byKey = new java.util.HashMap<>();
+            StateDefinition<Block, BlockState> all = this.stateDefinition;
+            if (all != null) {
+                for (BlockState state : all.getPossibleStates()) {
+                    byKey.put(stateKey(state.getValues()), state);
+                }
+            }
+            this.statesByKey = byKey;
+        }
+        return byKey.get(stateKey(values));
     }
 
     /** Канонический ключ: свойства сортируются по имени. */

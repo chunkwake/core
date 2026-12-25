@@ -289,23 +289,18 @@ fn read_pos(
     let Some(first) = input.peek_word() else {
         return Ok(feet(ctx, call));
     };
+    let bad = |tokens: &[&str]| {
+        let e = args::pos_error(tokens, 3, true);
+        Err(super::dispatch::failed(e.key, e.with))
+    };
     if !args::is_coord(first) {
-        return Err(Outcome::Feedback(translate(
-            "argument.pos.invalid",
-            Vec::new(),
-        )));
+        return bad(&[first, "0", "0"]);
     }
     let (Some(x), Some(y), Some(z)) = (input.word(), input.word(), input.word()) else {
-        return Err(Outcome::Feedback(translate(
-            "argument.pos.invalid",
-            Vec::new(),
-        )));
+        return bad(&[]);
     };
     let Some(coords) = args::coords3(x, y, z) else {
-        return Err(Outcome::Feedback(translate(
-            "argument.pos.invalid",
-            Vec::new(),
-        )));
+        return bad(&[x, y, z]);
     };
     let (_, yaw, pitch) = pose(ctx, call);
     let basis = Basis::from_rotation(yaw, pitch);

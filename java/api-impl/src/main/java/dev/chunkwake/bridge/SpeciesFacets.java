@@ -21,6 +21,7 @@ final class SpeciesFacets {
     private SpeciesFacets() {}
 
     static void add(Class<?> cls, Facet.Ctx c, List<Object> out) {
+        SpeciesExtras.add(cls, c, out);
         if (Villager.class.isAssignableFrom(cls)) out.add(new VillagerFacet(c));
         if (org.bukkit.entity.AbstractVillager.class.isAssignableFrom(cls)) out.add(new Trades.MerchantFacet(c));
         if (ZombieVillager.class.isAssignableFrom(cls)) out.add(new ZombieVillagerFacet(c));

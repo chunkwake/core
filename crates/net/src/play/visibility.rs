@@ -5,6 +5,7 @@
 //! нет ни сразу после `hideEntity`, ни когда игрок отошёл и вернулся.
 use super::{Hub, PlayPlan};
 use crate::live::Control;
+use chunkwake_units::own_unit;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,7 @@ struct State {
     last: u64,
 }
 
+#[chunkwake_units::own_unit]
 impl State {
     fn hides(&self, viewer: Uuid, id: i32) -> bool {
         let flipped = self
@@ -37,6 +39,7 @@ impl State {
     }
 }
 
+#[chunkwake_units::own_unit]
 impl Visibility {
     pub(super) fn hides(&self, viewer: Uuid, id: i32) -> bool {
         self.any.load(Ordering::Relaxed) && self.state.read().unwrap().hides(viewer, id)
@@ -111,12 +114,14 @@ impl Visibility {
     }
 }
 
+#[chunkwake_units::own_unit]
 impl Hub {
     pub(super) fn hides(&self, viewer: Uuid, id: i32) -> bool {
         self.visibility.hides(viewer, id)
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `flip <сущность> <0|1>` от плагина.
     pub(super) fn flip_visibility(&self, viewer: Uuid, rest: &str) -> Option<String> {

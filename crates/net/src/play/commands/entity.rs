@@ -23,7 +23,7 @@ fn no_targets() -> Outcome {
 /// ещё не подставил её сам.
 fn success(single: &str, many: &str, targets: &[Target], mut with: Vec<Value>) -> Outcome {
     if let [target] = targets {
-        let name = json!({"text": target.name});
+        let name = target.shown();
         if !with.contains(&name) {
             with.push(name);
         }
@@ -79,7 +79,7 @@ pub(super) fn teleport(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 "commands.teleport.success.entity.single",
                 "commands.teleport.success.entity.multiple",
                 &moved,
-                vec![name_of(&moved), json!({"text": dest.name})],
+                vec![name_of(&moved), dest.shown()],
             )
         }
         Dest::Location {
@@ -303,7 +303,7 @@ fn move_all(
 /// Имя одной цели или «N entities».
 fn name_of(targets: &[Target]) -> Value {
     match targets {
-        [one] => json!({"text": one.name}),
+        [one] => one.shown(),
         _ => json!({"text": format!("{} entities", targets.len())}),
     }
 }
@@ -319,6 +319,7 @@ fn entity_of(ctx: &Context<'_>, uuid: Uuid) -> Target {
         pitch: 0.0,
         game_mode: Some(0),
         tags: Vec::new(),
+        label: None,
     })
 }
 
@@ -418,7 +419,7 @@ pub(super) fn clear(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 Some(ids) => Some((ids, 0, None)),
                 None => {
                     return Outcome::Feedback(translate(
-                        "argument.item.tag.unknown",
+                        "arguments.item.tag.unknown",
                         vec![Value::String(token.to_owned())],
                     ));
                 }
@@ -464,7 +465,7 @@ fn clear_feedback(targets: &[Target], counts: &[i32], test: bool) -> Outcome {
     let total: i32 = counts.iter().sum();
     if total == 0 {
         return match targets {
-            [one] => fail("clear.failed.single", vec![json!({"text": one.name})]),
+            [one] => fail("clear.failed.single", vec![one.shown()]),
             many => fail("clear.failed.multiple", vec![Value::from(many.len())]),
         };
     }
@@ -482,10 +483,7 @@ fn clear_feedback(targets: &[Target], counts: &[i32], test: bool) -> Outcome {
         )
     };
     match hit.as_slice() {
-        [(one, n)] => Outcome::Feedback(translate(
-            single,
-            vec![Value::from(*n), json!({"text": one.name})],
-        )),
+        [(one, n)] => Outcome::Feedback(translate(single, vec![Value::from(*n), one.shown()])),
         many => Outcome::Feedback(translate(
             multiple,
             vec![Value::from(total), Value::from(many.len())],
@@ -623,7 +621,7 @@ pub(super) fn xp(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         };
         return Outcome::Feedback(translate(
             &format!("commands.experience.query.{key}"),
-            vec![json!({"text": first.name}), Value::from(n)],
+            vec![first.shown(), Value::from(n)],
         ));
     }
     let Some(amount) = input.word().and_then(|t| t.parse::<i32>().ok()) else {
@@ -655,7 +653,7 @@ pub(super) fn xp(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         vec![
             Value::from(amount),
             if targets.len() == 1 {
-                json!({"text": first.name})
+                first.shown()
             } else {
                 Value::from(targets.len())
             },
@@ -758,7 +756,7 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             "commands.damage.success",
             "commands.damage.success",
             &targets,
-            vec![Value::from(amount), json!({"text": first.name})],
+            vec![Value::from(amount), first.shown()],
         )
     } else {
         Outcome::Feedback(translate("commands.damage.invulnerable", Vec::new()))
@@ -771,7 +769,7 @@ pub(super) fn rotate(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let Some(token) = input.word() else {
         return usage("/rotate <target> <yaw> <pitch>");
     };
-    let targets = match ctx.select(call.source, token, false) {
+    let targets = match ctx.select(call.source, token, true) {
         Ok(list) => list,
         Err(e) => return Outcome::Feedback(e.component()),
     };
@@ -844,7 +842,7 @@ pub(super) fn spawnpoint(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Value::from(dim.key()),
     ];
     let key = if let [one] = targets.as_slice() {
-        args.push(json!({"text": one.name}));
+        args.push(one.shown());
         "commands.spawnpoint.success.single"
     } else {
         args.push(Value::from(targets.len()));
@@ -872,7 +870,7 @@ pub(super) fn default_gamemode(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return usage("/defaultgamemode <mode>");
     };
     let Some(mode) = args::gamemode(token) else {
-        return Outcome::Feedback(translate("argument.gamemode.invalid", Vec::new()));
+        return Outcome::Feedback(translate("argument.gamemode.invalid", vec![json!(token)]));
     };
     ctx.plan.set_default_game_mode(mode);
     Outcome::Feedback(translate(
@@ -904,7 +902,7 @@ pub(super) fn gamemode(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return usage("/gamemode <mode> [targets]");
     };
     let Some(mode) = args::gamemode(token) else {
-        return Outcome::Feedback(translate("argument.gamemode.invalid", Vec::new()));
+        return Outcome::Feedback(translate("argument.gamemode.invalid", vec![json!(token)]));
     };
     let token = input.word().unwrap_or("@s");
     let targets = match ctx.select(call.source, token, false) {
@@ -1272,6 +1270,7 @@ mod tests {
             pitch: 0.0,
             game_mode: Some(0),
             tags: Vec::new(),
+            label: None,
         }
     }
 

@@ -24,6 +24,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+Проверить правку на живом сервере быстрее профилем `edit`:
+`cargo build --profile edit -p chunkwake-server` пересобирает одну строку за 12–33 с
+против 44–105 с у `dev`. Тик в нём медленнее, для замеров он не годится.
+
 Если менялся мост плагинов (`java/` или `crates/bridge`):
 
 ```bash
@@ -70,6 +74,8 @@ git config core.hooksPath .githooks
   [feature-matrix.md](docs/feature-matrix.md), включая то, чего ещё нет.
 - **Скорость — вторая цель.** Оптимизация не должна менять поведение; цифры
   «до/после» — в [docs/perf.md](docs/perf.md).
+- **Новый блок `impl PlayPlan`** помечайте `#[own_unit]`: иначе код его методов
+  собирается вместе со всеми остальными ([docs/perf.md](docs/perf.md)).
 - Комментарии, документация и сообщения коммитов — на русском.
 
 ## Pull request'ы

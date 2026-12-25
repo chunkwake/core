@@ -113,6 +113,7 @@ enum RaiderKind {
     Ravager,
 }
 
+#[chunkwake_units::own_unit]
 impl RaiderKind {
     /// Значения из `spawnsPerWaveBeforeBonus` (индекс — номер волны).
     fn wave_counts(self) -> [i32; 8] {
@@ -222,6 +223,7 @@ fn ravager_rider(group_number: i32, ravager_index: i32) -> Option<crate::mobs::S
     }
 }
 
+#[chunkwake_units::own_unit]
 impl Raid {
     /// Строка для Bukkit `Raid`: `id x y z омен тики статус волна волн
     /// здоровье герои разбойники`.
@@ -254,6 +256,7 @@ impl Raid {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `PoiManager.getInRange` по кроватям (`minecraft:home`).
     fn raid_bed_near(&self, origin: [i32; 3], radius: i32) -> bool {
@@ -665,7 +668,7 @@ impl PlayPlan {
             return;
         };
         let at = [x, y, z];
-        if self.raid_bed_near(at, 32) && self.spawner_fits(crate::mobs::Species::Zombie, at) {
+        if self.raid_bed_near(at, 32) && self.place_fits(crate::mobs::Species::Zombie, at) {
             let _ = self.spawn_mob(
                 crate::mobs::Species::Zombie,
                 [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5],
@@ -759,7 +762,7 @@ impl PlayPlan {
     }
 
     fn spawn_patrol_member(&self, at: [i32; 3], leader: bool) -> bool {
-        if !self.spawner_fits(crate::mobs::Species::Pillager, at)
+        if !self.place_fits(crate::mobs::Species::Pillager, at)
             || !self.with_world(|w| w.block_light_at(at).unwrap_or(0) <= 8)
         {
             return false;

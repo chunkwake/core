@@ -1,0 +1,701 @@
+//! Мобы и чанки: загрузка, выгрузка, сохранение.
+
+use super::*;
+
+pub(super) struct PackedMob {
+    pub(super) chunk: (i32, i32),
+    pub(super) ids: Vec<i32>,
+    pub(super) nbt: Compound,
+}
+
+/// Живые мобы чанками: наездник лежит в `Passengers` маунта, не отдельной записью.
+pub(super) fn pack_living(
+    mobs: &FastMap<i32, MobEntry>,
+    mut save: impl FnMut(&MobEntry) -> Compound,
+) -> Vec<PackedMob> {
+    let mut riders = FastMap::<i32, Vec<i32>>::default();
+    for (&id, e) in mobs.iter() {
+        if let Some(v) = e.vehicle
+            && e.mob.alive()
+            && mobs
+                .get(&v)
+                .is_some_and(|mount| mount.mob.alive() && jockey_pair(mount.mob.species, &e.mob))
+        {
+            riders.entry(v).or_default().push(id);
+        }
+    }
+    for ids in riders.values_mut() {
+        sort_jockeys(mobs, ids);
+    }
+    let mut out = Vec::new();
+    for (&id, e) in mobs.iter().filter(|(_, e)| e.mob.alive() && !e.transient()) {
+        if e.vehicle
+            .and_then(|v| riders.get(&v))
+            .is_some_and(|list| list.contains(&id))
+        {
+            continue;
+        }
+        let mut ids = vec![id];
+        let mut nbt = save(e);
+        if let Some(passengers) = riders.get(&id) {
+            ids.extend(passengers.iter().copied());
+            nbt.insert(
+                "Passengers".into(),
+                Tag::List(
+                    passengers
+                        .iter()
+                        .map(|rid| Tag::Compound(save(&mobs[rid])))
+                        .collect(),
+                ),
+            );
+        }
+        out.push(PackedMob {
+            chunk: mob_chunk(e.mob.pos),
+            ids,
+            nbt,
+        });
+    }
+    out
+}
+
+/// Мобы, снятые с карты на время выгрузки столбца. Если столбец всё же
+/// остался (его правили, пока писали регион), записи возвращаются назад.
+pub(in crate::play) enum UnloadedMob {
+    Live {
+        chunk: (i32, i32),
+        nbt: Compound,
+        entries: Vec<(i32, MobEntry)>,
+    },
+    Dead {
+        chunk: (i32, i32),
+        id: i32,
+        entry: MobEntry,
+    },
+    Queued {
+        chunk: (i32, i32),
+        nbt: Compound,
+        loaded: LoadedMob,
+    },
+}
+
+#[own_unit]
+impl PlayPlan {
+    /// Мобы региона из `entities/*.mca`: чанки с записью уже заселены.
+    pub(in crate::play) fn load_mobs(&self, chunks: Vec<((i32, i32), Compound)>) {
+        let mut populated = self.sim().populated.lock().unwrap();
+        let mut written = self.sim().entity_written.lock().unwrap();
+        // Дедуп по UUID: старые сохранения могли оставить моба в двух чанках.
+        let mut known: std::collections::HashSet<u128> = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .values()
+            .map(|e| e.mob.uuid)
+            .collect();
+        register_queued_mobs(&mut known, &self.sim().mobs_loaded.lock().unwrap());
+        for (pos, root) in chunks {
+            populated.insert(pos);
+            // Выгрузка уже забрала мобов в NBT: они новее копии на диске.
+            let parked = self.sim().parked_mobs.lock().unwrap().get(&pos).cloned();
+            if let Some(saved) = parked {
+                for c in &saved {
+                    if self.queue_saved_entity(c, &mut known) {
+                        written.insert(pos);
+                    }
+                }
+            }
+            let Some(Tag::List(list)) = root.get("Entities") else {
+                continue;
+            };
+            for e in list {
+                let Tag::Compound(c) = e else { continue };
+                if self.queue_saved_entity(c, &mut known) {
+                    written.insert(pos);
+                }
+            }
+        }
+    }
+
+    /// Одна сущность из `Entities` или из `parked_mobs`. `false` — дубль UUID
+    /// или не разобрали.
+    pub(super) fn queue_saved_entity(
+        &self,
+        c: &Compound,
+        known: &mut std::collections::HashSet<u128>,
+    ) -> bool {
+        if self.load_boat(c)
+            || self.load_minecart(c)
+            || self.load_item_frame(c).is_some()
+            || self.load_painting(c).is_some()
+            || self.load_armor_stand(c).is_some()
+            || self.load_villager(c)
+        {
+            self.keep_loaded_nbt(c);
+            return true;
+        }
+        if self.load_loose(c) {
+            return true;
+        }
+        let Some(m) = mob_from_nbt_with_blocks(
+            c,
+            &self.survival.effects,
+            &self.survival.item_ids,
+            &self.survival.block_defaults,
+        ) else {
+            return false;
+        };
+        if !known.insert(m.uuid) {
+            return false;
+        }
+        let riders = saved_jockeys(
+            m.species,
+            c,
+            |tag| {
+                mob_from_nbt_with_blocks(
+                    tag,
+                    &self.survival.effects,
+                    &self.survival.item_ids,
+                    &self.survival.block_defaults,
+                )
+            },
+            |uuid| known.insert(uuid),
+        );
+        self.sim()
+            .mobs_loaded
+            .lock()
+            .unwrap()
+            .push((MobEntry::saved(m, c), riders));
+        true
+    }
+
+    /// Сущности генерации: сырой NBT в очередь тика и пометка чанков для
+    /// `entities/*.mca` (`entity_new`). Поток генерации не трогает `mobs`.
+    pub(crate) fn queue_structure_entities(&self, entities: Vec<Compound>) {
+        if entities.is_empty() {
+            return;
+        }
+        let mut chunks = Vec::new();
+        for nbt in &entities {
+            if let Some(chunk) = structure_entity_chunk(nbt) {
+                chunks.push(chunk);
+            }
+        }
+        self.sim()
+            .structure_entities
+            .lock()
+            .unwrap()
+            .extend(entities);
+        {
+            let mut new = self.sim().entity_new.lock().unwrap();
+            for chunk in chunks {
+                new.insert(chunk);
+            }
+        }
+        self.mark_work();
+    }
+
+    /// Одна сущность структуры (`EntitySpawnReason.STRUCTURE`): жители,
+    /// вагонетки, рамки и прочее — штатными загрузчиками; мобы — через
+    /// `spawn_mob_final_saved` с `finalizeSpawn` и NBT шаблона.
+    pub(in crate::play) fn spawn_structure_entity_tag(&self, nbt: &Compound) {
+        if self.load_boat(nbt)
+            || self.load_minecart(nbt)
+            || self.load_item_frame(nbt).is_some()
+            || self.load_painting(nbt).is_some()
+            || self.load_armor_stand(nbt).is_some()
+            || self.load_villager(nbt)
+        {
+            return;
+        }
+        let Some(id) = nbt.get("id").and_then(Tag::as_str) else {
+            return;
+        };
+        let Some(species) = Species::from_name(id) else {
+            return;
+        };
+        let Ok(pos): Result<[f64; 3], _> = list_f64(nbt.get("Pos")).try_into() else {
+            return;
+        };
+        if !pos.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let yaw = list_f64(nbt.get("Rotation"))
+            .first()
+            .copied()
+            .unwrap_or(0.0) as f32;
+        self.spawn_mob_final_saved(
+            species,
+            pos,
+            yaw,
+            false,
+            Some("STRUCTURE"),
+            true,
+            Some(nbt),
+            |m| {
+                self.apply_mob_nbt(m, nbt);
+            },
+        );
+    }
+
+    /// Регион читают снова, а файл сущностей — нет: мобы остались в `parked_mobs`.
+    pub(in crate::play) fn requeue_parked_region(&self, region: (i32, i32)) {
+        let saved: Vec<Compound> = {
+            let parked = self.sim().parked_mobs.lock().unwrap();
+            parked
+                .iter()
+                .filter(|(pos, _)| (pos.0 >> 5, pos.1 >> 5) == region)
+                .flat_map(|(_, list)| list.iter().cloned())
+                .collect()
+        };
+        if saved.is_empty() {
+            return;
+        }
+        let mut known = std::collections::HashSet::new();
+        {
+            let queued = self.sim().mobs_loaded.lock().unwrap();
+            register_queued_mobs(&mut known, &queued);
+        }
+        for e in self.sim().mobs.lock().unwrap().values() {
+            known.insert(e.mob.uuid);
+        }
+        for c in &saved {
+            self.queue_saved_entity(c, &mut known);
+        }
+    }
+
+    /// Заселяет новый чанк (`NaturalSpawner.spawnMobsForChunkGeneration`), один раз.
+    pub(in crate::play) fn populate_chunk(&self, cx: i32, cz: i32) {
+        if self.sim().populated.lock().unwrap().contains(&(cx, cz)) {
+            return;
+        }
+        // Регион с диска помечает свои чанки заселёнными. Читаем его только
+        // для отсутствующего столбца: иначе `evicted` у частично выгруженного
+        // региона перечитывал бы файл на каждое обращение к живым чанкам.
+        if !self
+            .dim_state()
+            .edited
+            .read()
+            .unwrap()
+            .contains_key(&(cx, cz))
+        {
+            self.ensure_region(cx, cz);
+        }
+        // Рельефа ещё нет: не сажать мобов на плоский шаблон (они оказывались
+        // в океане, когда настоящий чанк приходил позже).
+        let skip = {
+            let world = self.dim_state().edited.read().unwrap();
+            match world.get(&(cx, cz)) {
+                Some((column, _)) => Some(column.skip_initial_mobs),
+                None if self.terrain().is_some() => None,
+                None => Some(false),
+            }
+        };
+        let Some(skip) = skip else { return };
+        if skip {
+            // Кастомный генератор запретил начальных мобов
+            // (`ChunkGenerator.shouldGenerateMobs`): чанк считается
+            // заселённым, чтобы тик/повторная загрузка их не досыпали.
+            self.sim().populated.lock().unwrap().insert((cx, cz));
+            return;
+        }
+        if !self.sim().populated.lock().unwrap().insert((cx, cz)) {
+            return;
+        }
+        self.sim().entity_new.lock().unwrap().insert((cx, cz));
+        // Список `creature` биома в центре чанка; океан и реки — пустые.
+        // Неизвестные виды остаются в весах, их группа просто пропускается.
+        let (chance, list): (f32, Vec<SpawnEntry>) = match self
+            .chunk_biome(cx, cz)
+            .and_then(|b| self.survival.creature_spawns.get(b as usize))
+        {
+            Some(b) => (
+                b.chance,
+                b.entries
+                    .iter()
+                    .map(|(n, w, lo, hi)| (Species::from_name(n), *w, *lo, *hi))
+                    .collect(),
+            ),
+            None if self.survival.creature_spawns.is_empty() => (
+                CREATURE_GEN_CHANCE,
+                PLAINS_CREATURES
+                    .iter()
+                    .map(|&(s, w, c)| (Some(s), w, c, c))
+                    .collect(),
+            ),
+            None => return,
+        };
+        let total: u32 = list.iter().map(|c| c.1).sum();
+        if total == 0 {
+            return;
+        }
+        let mut rng = rand::thread_rng();
+        use rand::Rng;
+        while rng.r#gen::<f32>() < chance {
+            let mut pick = rng.gen_range(0..total);
+            let &(species, _, lo, hi) = list
+                .iter()
+                .find(|c| {
+                    let hit = pick < c.1;
+                    pick = pick.saturating_sub(c.1);
+                    hit
+                })
+                .unwrap_or(&list[0]);
+            let count = rng.gen_range(lo..=hi.max(lo));
+            let Some(species) = species else { continue };
+            let (mut x, mut z) = (
+                cx * 16 + rng.gen_range(0..16),
+                cz * 16 + rng.gen_range(0..16),
+            );
+            let (x0, z0) = (x, z);
+            for i in 0..count {
+                // Разброс группы ±5 блоков внутри чанка.
+                for _ in 0..4 {
+                    let Some(y) = self.top_solid(x, z) else { break };
+                    if self.is_grass([x, y, z]) {
+                        let pos = [x as f64 + 0.5, (y + 1) as f64, z as f64 + 0.5];
+                        // `AgeableMobGroupData(0.05)`: кроме первого в группе —
+                        // 5 % детёнышей.
+                        self.spawn_mob(
+                            species,
+                            pos,
+                            rng.r#gen::<f32>() * 360.0,
+                            i > 0 && rng.r#gen::<f64>() < 0.05,
+                            Some("CHUNK_GEN"),
+                        );
+                        break;
+                    }
+                    x = (x + rng.gen_range(0..5) - rng.gen_range(0..5))
+                        .clamp(cx * 16, cx * 16 + 15);
+                    z = (z + rng.gen_range(0..5) - rng.gen_range(0..5))
+                        .clamp(cz * 16, cz * 16 + 15);
+                }
+                x = (x0 + rng.gen_range(-5..=5)).clamp(cx * 16, cx * 16 + 15);
+                z = (z0 + rng.gen_range(-5..=5)).clamp(cz * 16, cz * 16 + 15);
+            }
+        }
+    }
+
+    /// Биом (сетевой ID) в центре чанка на высоте поверхности.
+    pub(super) fn chunk_biome(&self, cx: i32, cz: i32) -> Option<u32> {
+        let y = self.top_solid(cx * 16 + 8, cz * 16 + 8)?;
+        let world = self.dim_state().edited.read().unwrap();
+        let column = world.get(&(cx, cz)).map_or(self.template(), |e| &e.0);
+        let ry = ((y - self.min_y()).max(0) as usize).min(column.sections.len() * 16 - 1);
+        Some(column.sections[ry / 16].biome_at(2, (ry % 16) / 4, 2))
+    }
+
+    /// `animals_spawnable_on` / `EatBlockGoal`: блок травы (любое состояние).
+    pub(super) fn is_grass(&self, pos: [i32; 3]) -> bool {
+        self.block(pos)
+            .is_some_and(|s| chunkwake_world::has_flag(s, chunkwake_world::flags::GRASS))
+    }
+
+    /// Верхний непрозрачный для спавна блок столбца. Один проход по столбцу
+    /// под одним замком: `block()` на каждый из 384 блоков брал мьютекс и
+    /// пересчитывал ключ, а при заселении чанка это делается на каждую попытку.
+    pub(super) fn top_solid(&self, x: i32, z: i32) -> Option<i32> {
+        let world = self.dim_state().edited.read().unwrap();
+        let key = (x >> 4, z >> 4);
+        let template = self.template();
+        let column = world.get(&key).map_or(template, |e| &e.0);
+        let sky = |s: u32| {
+            !matches!(
+                self.state_name(s),
+                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air" | ""
+            )
+        };
+        let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+        let height = template.height();
+        (0..height)
+            .rev()
+            .find(|&ry| sky(column.block(lx, ry, lz)))
+            .map(|ry| ry as i32 + self.min_y())
+    }
+
+    /// Чанки `entities/*.mca` измерения `dim` к записи. Измерение задаётся явно:
+    /// поток сохранения не знает «текущего» мира, а общее активное измерение
+    /// меняется при каждом переходе игрока — сущности Ада уходили в файлы
+    /// оверворлда и затирали его списки.
+    pub fn unsaved_entities_in(&self, dim: Dimension) -> Vec<((i32, i32), Vec<Compound>)> {
+        with_dim(dim, || self.unsaved_entities())
+    }
+
+    /// После записи сущностей измерения `dim`.
+    pub fn mark_entities_saved_in(&self, dim: Dimension, saved: &[((i32, i32), Vec<Compound>)]) {
+        with_dim(dim, || self.mark_entities_saved(saved));
+    }
+
+    /// Чанки, где на прошлом сохранении были сущности.
+    pub fn entity_chunks_written_in(&self, dim: Dimension) -> Vec<(i32, i32)> {
+        with_dim(dim, || {
+            self.sim()
+                .entity_written
+                .lock()
+                .unwrap()
+                .iter()
+                .copied()
+                .collect()
+        })
+    }
+
+    /// Чанки `entities/*.mca` к записи: где есть мобы, где они были и новые заселённые.
+    pub fn unsaved_entities(&self) -> Vec<((i32, i32), Vec<Compound>)> {
+        let mut by_chunk: HashMap<(i32, i32), Vec<Compound>> = HashMap::new();
+        let mobs = self.sim().mobs.lock().unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for packed in pack_living(&mobs, |e| self.mob_entry_nbt(e)) {
+            note_uuids(&packed.nbt, &mut seen);
+            by_chunk.entry(packed.chunk).or_default().push(packed.nbt);
+        }
+        // Снятые вместе со столбцом мобы ещё не в `mobs`, но писать их надо
+        // тем же проходом: иначе следующий сейв затрёт чанк пустым списком.
+        {
+            let parked = self.sim().parked_mobs.lock().unwrap();
+            for (pos, list) in parked.iter() {
+                for c in list {
+                    if compound_uuid(c).is_some_and(|u| seen.contains(&u)) {
+                        continue;
+                    }
+                    note_uuids(c, &mut seen);
+                    by_chunk.entry(*pos).or_default().push(c.clone());
+                }
+            }
+        }
+        drop(mobs);
+        self.prune_registry();
+        for (pos, mut c) in self
+            .boats_nbt()
+            .into_iter()
+            .chain(self.minecarts_nbt())
+            .chain(self.item_frames_nbt())
+            .chain(self.paintings_nbt())
+            .chain(self.armor_stands_nbt())
+            .chain(self.villagers_nbt())
+            .chain(self.loose_nbt())
+        {
+            if !self.finish_saved(&mut c) {
+                continue;
+            }
+            by_chunk.entry(pos).or_default().push(c);
+        }
+        for &pos in self.sim().entity_written.lock().unwrap().iter() {
+            by_chunk.entry(pos).or_default();
+        }
+        for &pos in self.sim().entity_new.lock().unwrap().iter() {
+            by_chunk.entry(pos).or_default();
+        }
+        by_chunk.into_iter().collect()
+    }
+
+    /// После записи: запомнить, где теперь лежат мобы.
+    pub fn mark_entities_saved(&self, saved: &[((i32, i32), Vec<Compound>)]) {
+        let mut written = self.sim().entity_written.lock().unwrap();
+        written.clear();
+        written.extend(saved.iter().filter(|(_, l)| !l.is_empty()).map(|(p, _)| *p));
+        let mut new = self.sim().entity_new.lock().unwrap();
+        for (p, _) in saved {
+            new.remove(p);
+        }
+    }
+
+    pub(super) fn mob_entry_nbt(&self, e: &MobEntry) -> Compound {
+        let mut nbt = mob_to_nbt_with_blocks(
+            &e.mob,
+            &self.survival.effects,
+            &self.item_names,
+            &self.survival.block_names,
+        );
+        if !e.tags.is_empty() {
+            nbt.insert(
+                "Tags".into(),
+                Tag::List(e.tags.iter().cloned().map(Tag::String).collect()),
+            );
+        }
+        if let Some(pdc) = &e.pdc {
+            nbt.insert("BukkitValues".into(), Tag::Compound(pdc.clone()));
+        }
+        if let Some(reason) = &e.spawn_reason {
+            nbt.insert("Paper.SpawnReason".into(), Tag::String(reason.to_string()));
+        }
+        if let Some(shared) = &e.shared {
+            // Имя вида новее: его могли сменить биркой.
+            let own = nbt.get("CustomName").cloned();
+            shared.write(&mut nbt);
+            let text = |t: Option<&Tag>| t.map(signs::plain);
+            if text(own.as_ref()) != text(shared.name.as_ref()) {
+                match own {
+                    Some(own) => nbt.insert("CustomName".into(), own),
+                    None => nbt.remove("CustomName"),
+                };
+            }
+        }
+        nbt
+    }
+
+    /// Моб, прошедший через своё сохранение (`Entity.restoreFrom`): всё, что
+    /// живёт только в памяти, — цели, путь, обиды — остаётся в старом мире.
+    pub(in crate::play) fn reborn_mob(&self, e: MobEntry) -> MobEntry {
+        let nbt = self.mob_entry_nbt(&e);
+        let Some(mob) = mob_from_nbt_with_blocks(
+            &nbt,
+            &self.survival.effects,
+            &self.survival.item_ids,
+            &self.survival.block_defaults,
+        ) else {
+            return e;
+        };
+        let mut fresh = MobEntry::saved(mob, &nbt);
+        fresh.set_vehicle(e.vehicle);
+        fresh.vehicle_seat = e.vehicle_seat;
+        fresh
+    }
+
+    pub(super) fn pack_loaded_nbt(&self, mount: &MobEntry, riders: &[MobEntry]) -> Compound {
+        let mut nbt = self.mob_entry_nbt(mount);
+        if !riders.is_empty() {
+            nbt.insert(
+                "Passengers".into(),
+                Tag::List(
+                    riders
+                        .iter()
+                        .map(|r| Tag::Compound(self.mob_entry_nbt(r)))
+                        .collect(),
+                ),
+            );
+        }
+        nbt
+    }
+
+    /// Забирает мобов столбцов, которые выгрузка собирается снять.
+    /// В `parked_mobs` они попадают только после `finish_unloaded_mobs`.
+    pub(in crate::play) fn take_unloaded_mobs(
+        &self,
+        sim: &DimSim,
+        revs: &[((i32, i32), u64)],
+    ) -> Vec<UnloadedMob> {
+        let chunks: FastSet<(i32, i32)> = revs.iter().map(|(p, _)| *p).collect();
+        if chunks.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        {
+            let mut queued = sim.mobs_loaded.lock().unwrap();
+            let pending = std::mem::take(&mut *queued);
+            for item in pending {
+                let chunk = mob_chunk(item.0.mob.pos);
+                if chunks.contains(&chunk) {
+                    let nbt = self.pack_loaded_nbt(&item.0, &item.1);
+                    out.push(UnloadedMob::Queued {
+                        chunk,
+                        nbt,
+                        loaded: item,
+                    });
+                } else {
+                    queued.push(item);
+                }
+            }
+        }
+        let mut mobs = sim.mobs.lock().unwrap();
+        let packed = pack_living(&mobs, |e| self.mob_entry_nbt(e));
+        let mut pull = Vec::new();
+        let mut live = Vec::new();
+        for packed in packed {
+            if !chunks.contains(&packed.chunk) {
+                continue;
+            }
+            pull.extend(packed.ids.iter().copied());
+            live.push(packed);
+        }
+        let mut pulled: FastMap<i32, MobEntry> = FastMap::default();
+        for id in pull {
+            if let Some(e) = mobs.remove(&id) {
+                pulled.insert(id, e);
+            }
+        }
+        let dead: Vec<i32> = mobs
+            .iter()
+            .filter(|(_, e)| {
+                (!e.mob.alive() || e.transient()) && chunks.contains(&mob_chunk(e.mob.pos))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in dead {
+            if let Some(entry) = mobs.remove(&id) {
+                let chunk = mob_chunk(entry.mob.pos);
+                out.push(UnloadedMob::Dead { chunk, id, entry });
+            }
+        }
+        drop(mobs);
+        for packed in live {
+            let entries = packed
+                .ids
+                .into_iter()
+                .filter_map(|id| pulled.remove(&id).map(|e| (id, e)))
+                .collect();
+            out.push(UnloadedMob::Live {
+                chunk: packed.chunk,
+                nbt: packed.nbt,
+                entries,
+            });
+        }
+        out
+    }
+
+    /// Оставляет NBT снятых мобов для сейва либо возвращает их, если столбец уцелел.
+    pub(in crate::play) fn finish_unloaded_mobs(
+        &self,
+        sim: &DimSim,
+        taken: Vec<UnloadedMob>,
+        skipped: &FastSet<(i32, i32)>,
+    ) {
+        if taken.is_empty() {
+            return;
+        }
+        let mut back_queue = Vec::new();
+        let mut back_live = Vec::new();
+        let mut park: FastMap<(i32, i32), Vec<Compound>> = FastMap::default();
+        for item in taken {
+            match item {
+                UnloadedMob::Queued { chunk, nbt, loaded } => {
+                    if skipped.contains(&chunk) {
+                        back_queue.push(loaded);
+                    } else {
+                        park.entry(chunk).or_default().push(nbt);
+                    }
+                }
+                UnloadedMob::Dead { chunk, id, entry } => {
+                    if skipped.contains(&chunk) {
+                        back_live.push((id, entry));
+                    }
+                }
+                UnloadedMob::Live {
+                    chunk,
+                    nbt,
+                    entries,
+                } => {
+                    if skipped.contains(&chunk) {
+                        back_live.extend(entries);
+                    } else {
+                        park.entry(chunk).or_default().push(nbt);
+                    }
+                }
+            }
+        }
+        if !back_queue.is_empty() {
+            sim.mobs_loaded.lock().unwrap().extend(back_queue);
+        }
+        if !back_live.is_empty() {
+            let mut mobs = sim.mobs.lock().unwrap();
+            for (id, entry) in back_live {
+                mobs.insert(id, entry);
+            }
+        }
+        if !park.is_empty() {
+            let mut parked = sim.parked_mobs.lock().unwrap();
+            for (chunk, list) in park {
+                parked.insert(chunk, list);
+            }
+        }
+    }
+}

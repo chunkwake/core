@@ -10,6 +10,9 @@ pub const DEFAULT_PROPERTIES: &str = "\
 server-ip=127.0.0.1
 server-port=25565
 enable-status=true
+# Кодекс поведения: codeofconduct/<язык>.txt, клиент должен согласиться при входе.
+enable-code-of-conduct=false
+bug-report-link=
 motd=A Chunkwake Server
 max-players=20
 online-mode=true
@@ -39,6 +42,13 @@ pvp=true
 white-list=false
 allow-flight=false
 spawn-protection=16
+# Через сколько секунд пустой сервер останавливает мир; -1 — никогда (как у Paper).
+pause-when-empty-seconds=-1
+enable-rcon=false
+rcon.port=25575
+rcon.password=
+enable-query=false
+query.port=25565
 metrics-enabled=true
 metrics-bind=127.0.0.1
 metrics-port=25585
@@ -50,13 +60,15 @@ metrics-token=
 
 /// Ключи, значения которых нельзя печатать: это пароли к внешним сервисам.
 pub fn is_secret(key: &str) -> bool {
-    matches!(key, "velocity-secret" | "metrics-token")
+    matches!(key, "velocity-secret" | "metrics-token" | "rcon.password")
 }
 
 pub const KEYS: &[&str] = &[
     "server-ip",
     "server-port",
     "enable-status",
+    "enable-code-of-conduct",
+    "bug-report-link",
     "motd",
     "max-players",
     "online-mode",
@@ -82,6 +94,12 @@ pub const KEYS: &[&str] = &[
     "white-list",
     "allow-flight",
     "spawn-protection",
+    "pause-when-empty-seconds",
+    "enable-rcon",
+    "rcon.port",
+    "rcon.password",
+    "enable-query",
+    "query.port",
     "metrics-enabled",
     "metrics-bind",
     "metrics-port",
@@ -128,7 +146,13 @@ impl MemoryBudget {
         Self {
             profile,
             gen_workers,
-            tokio_workers: if low { 2 } else { cores },
+            // Сессии почти всё время ждут сеть, а тик, генерация и мобы живут на
+            // своих потоках: по потоку на ядро давало лишь простаивающие кучи.
+            tokio_workers: if low {
+                2
+            } else {
+                cores.div_ceil(4).clamp(2, 8)
+            },
             // В low-профиле блокирующих задач немного (допуск входа, выгрузка,
             // сохранение игроков), а каждый лишний поток — стек и арена mimalloc.
             blocking_threads: if low { 2 } else { 512 },
@@ -197,6 +221,8 @@ pub struct Properties {
     pub server_ip: String,
     pub server_port: u16,
     pub enable_status: bool,
+    pub enable_code_of_conduct: bool,
+    pub bug_report_link: String,
     pub motd: String,
     pub max_players: usize,
     pub online_mode: bool,
@@ -225,6 +251,8 @@ pub struct Properties {
     pub difficulty: chunkwake_net::survival::Difficulty,
     /// Радиус `spawn-protection`. 0 — защита выключена.
     pub spawn_protection: u32,
+    /// Секунд до остановки пустого сервера; ноль и меньше — никогда.
+    pub pause_when_empty: i32,
     /// `hardcore`: сердечко хардкора в пакете входа.
     pub hardcore: bool,
     /// Стартовое правило `pvp`, если мир его ещё не сохранил.
@@ -236,6 +264,12 @@ pub struct Properties {
     /// HTTP с `/metrics` и `/snapshot` (`chunkwake top`).
     pub metrics_enabled: bool,
     pub metrics_ip: String,
+    pub enable_rcon: bool,
+    pub rcon_port: u16,
+    /// Пустой — RCON не включается, как у ванили.
+    pub rcon_password: String,
+    pub enable_query: bool,
+    pub query_port: u16,
     pub metrics_port: u16,
     /// Токен доступа к дашборду. Пустой — доступ только с текущей машины.
     ///
@@ -371,6 +405,7 @@ impl Properties {
         let hardcore = flag("hardcore")?;
         let pvp = flag("pvp")?;
         let white_list = flag("white-list")?;
+        let enable_code_of_conduct = flag("enable-code-of-conduct")?;
         let allow_flight = flag("allow-flight")?;
         let spawn_protection = value("spawn-protection")
             .parse::<u32>()
@@ -380,6 +415,19 @@ impl Properties {
         if spawn_protection > i32::MAX as u32 {
             return Err("spawn-protection: enter a value up to 2147483647".into());
         }
+        let pause_when_empty = value("pause-when-empty-seconds")
+            .parse::<i32>()
+            .map_err(|_| "pause-when-empty-seconds: enter an integer".to_owned())?;
+        let toggle = |key: &str| -> Result<bool, String> {
+            let parsed = value(key).parse::<bool>();
+            parsed.map_err(|_| format!("{key}: use true or false"))
+        };
+        let port_of = |key: &str| -> Result<u16, String> {
+            let parsed = value(key).parse::<u16>().ok().filter(|&port| port != 0);
+            parsed.ok_or_else(|| format!("{key}: enter a number from 1 to 65535"))
+        };
+        let (enable_rcon, rcon_port) = (toggle("enable-rcon")?, port_of("rcon.port")?);
+        let (enable_query, query_port) = (toggle("enable-query")?, port_of("query.port")?);
         let metrics_enabled = value("metrics-enabled")
             .parse::<bool>()
             .map_err(|_| "metrics-enabled: use true or false".to_owned())?;
@@ -438,12 +486,20 @@ impl Properties {
             },
             log_level,
             spawn_protection,
+            pause_when_empty,
             hardcore,
             pvp,
             allow_flight,
             white_list,
+            enable_code_of_conduct,
+            bug_report_link: value("bug-report-link").to_owned(),
             metrics_enabled,
             metrics_ip,
+            enable_rcon,
+            rcon_port,
+            rcon_password: value("rcon.password").to_owned(),
+            enable_query,
+            query_port,
             metrics_port,
             metrics_token,
         })

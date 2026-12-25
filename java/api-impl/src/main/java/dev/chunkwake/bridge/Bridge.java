@@ -78,7 +78,9 @@ public final class Bridge {
     /** Числовые вызовы блоков (см. {@link BlockStates}). */
     static final int DOWN_BLOCK = FLAG_LISTENERS3 + EventTable.WORDS - 2;
     static final int DOWN_SET_BLOCK = DOWN_BLOCK + 1;
-    static final int SLOTS = DOWN_SET_BLOCK + 1;
+    /** {@code bootstrap} плагинов до загрузки реестров ядром. */
+    static final int UP_BOOTSTRAP = DOWN_SET_BLOCK + 1;
+    static final int SLOTS = UP_BOOTSTRAP + 1;
 
     /** События с ответом ({@code chunkwake_net::live::Event}). */
     static final int EVENT_DAMAGE = 1, EVENT_DEATH = 2, EVENT_DROP = 3, EVENT_PICKUP = 4, EVENT_GAME_MODE = 5,
@@ -188,6 +190,7 @@ public final class Bridge {
         VanillaBootstrap.start();
 
         up(linker, UP_ENABLE, "enable", FunctionDescriptor.of(JAVA_INT));
+        up(linker, UP_BOOTSTRAP, "bootstrap", FunctionDescriptor.of(JAVA_INT));
         up(linker, UP_DISABLE, "disable", FunctionDescriptor.of(JAVA_INT));
         up(linker, UP_TICK, "tick", FunctionDescriptor.ofVoid(JAVA_DOUBLE));
         up(linker, UP_JOIN, "join", FunctionDescriptor.ofVoid(JAVA_LONG, JAVA_LONG, ADDRESS, JAVA_INT));
@@ -312,12 +315,50 @@ public final class Bridge {
                     (int) table.getAtIndex(JAVA_LONG, ARG_WORLD_DIR_LEN));
             String data = string(MemorySegment.ofAddress(table.getAtIndex(JAVA_LONG, ARG_DATA_DIR)),
                     (int) table.getAtIndex(JAVA_LONG, ARG_DATA_DIR_LEN));
-            // NMS-реестр блоков из данных генератора (Orebfuscator/теги).
-            BlockBootstrap.load(data.isEmpty() ? null : java.nio.file.Path.of(data));
-            server = new ChunkwakeServer(java.nio.file.Path.of(world));
+            startServer(world, data);
             return server.loadAndEnable(new File(dir));
         } catch (Throwable t) {
             Logger.getLogger("Chunkwake").log(Level.SEVERE, "plugin startup failed", t);
+            return -1;
+        }
+    }
+
+    /** Сервер плагинов: один на оба вызова ({@code bootstrap} и {@code enable}). */
+    private static void startServer(String world, String data) {
+        if (server != null) {
+            return;
+        }
+        // NMS-реестр блоков из данных генератора (Orebfuscator/теги).
+        BlockBootstrap.load(data.isEmpty() ? null : java.nio.file.Path.of(data));
+        server = new ChunkwakeServer(java.nio.file.Path.of(world));
+    }
+
+    private static String argument(int address, int length) {
+        return string(MemorySegment.ofAddress(table.getAtIndex(JAVA_LONG, address)),
+                (int) table.getAtIndex(JAVA_LONG, length));
+    }
+
+    /**
+     * {@code bootstrap} плагинов и {@code RegistryEvents} до загрузки реестров.
+     * Новые и изменённые записи пишутся в файл в каталоге мира; 1 — файл записан,
+     * 0 — менять нечего, -1 — сбой.
+     */
+    static int bootstrap() {
+        try {
+            String world = argument(ARG_WORLD_DIR, ARG_WORLD_DIR_LEN);
+            String data = argument(ARG_DATA_DIR, ARG_DATA_DIR_LEN);
+            startServer(world, data);
+            String out = server.bootstrapRegistries(new File(argument(ARG_PLUGINS_DIR, ARG_PLUGINS_DIR_LEN)),
+                    java.nio.file.Path.of(data));
+            if (out == null) {
+                return 0;
+            }
+            java.nio.file.Path file = java.nio.file.Path.of(world, ".chunkwake-registry-entries.json");
+            java.nio.file.Files.createDirectories(file.getParent());
+            java.nio.file.Files.writeString(file, out);
+            return 1;
+        } catch (Throwable t) {
+            Logger.getLogger("Chunkwake").log(Level.SEVERE, "plugin bootstrap failed", t);
             return -1;
         }
     }

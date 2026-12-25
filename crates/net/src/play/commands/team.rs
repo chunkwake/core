@@ -4,232 +4,14 @@
 //! отправителя.
 
 use super::Context;
-use super::dispatch::{Call, Outcome, translate};
+use super::dispatch::{Call, Outcome, failed, report, success, translate};
 use super::entity::usage;
 use crate::play::PlayPlan;
+pub use crate::team::{Board, Team};
+use chunkwake_units::own_unit;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+
 use uuid::Uuid;
-
-/// Одна команда (`Team`).
-#[derive(Clone, Debug)]
-pub struct Team {
-    pub name: String,
-    pub display: Value,
-    pub color: String,
-    pub prefix: Value,
-    pub suffix: Value,
-    pub friendly_fire: bool,
-    pub see_friendly_invisibles: bool,
-    pub nametag: String,
-    pub collision: String,
-    pub death_message: String,
-    pub members: BTreeSet<String>,
-}
-
-impl Team {
-    fn new(name: &str, display: Value) -> Self {
-        Self {
-            name: name.to_owned(),
-            display,
-            color: "white".into(),
-            prefix: json!({"text": ""}),
-            suffix: json!({"text": ""}),
-            friendly_fire: true,
-            see_friendly_invisibles: true,
-            nametag: "always".into(),
-            collision: "always".into(),
-            death_message: "always".into(),
-            members: BTreeSet::new(),
-        }
-    }
-}
-
-/// Все команды мира, по имени.
-#[derive(Clone, Default, Debug)]
-pub struct Board {
-    teams: BTreeMap<String, Team>,
-}
-
-impl Board {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.teams.is_empty()
-    }
-
-    /// Команды для `data/chunkwake_scoreboard.json`.
-    pub(crate) fn to_json(&self) -> Value {
-        let teams: Vec<Value> = self
-            .teams
-            .values()
-            .map(|team| {
-                json!({
-                    "name": team.name,
-                    "display": team.display,
-                    "color": team.color,
-                    "prefix": team.prefix,
-                    "suffix": team.suffix,
-                    "friendly_fire": team.friendly_fire,
-                    "see_friendly_invisibles": team.see_friendly_invisibles,
-                    "nametag": team.nametag,
-                    "collision": team.collision,
-                    "death_message": team.death_message,
-                    "members": team.members,
-                })
-            })
-            .collect();
-        Value::Array(teams)
-    }
-
-    /// Обратное чтение; битые записи пропускаются.
-    pub(crate) fn from_json(value: Option<&Value>) -> Self {
-        let mut board = Board::default();
-        let Some(list) = value.and_then(Value::as_array) else {
-            return board;
-        };
-        for entry in list {
-            let Some(name) = entry.get("name").and_then(Value::as_str) else {
-                continue;
-            };
-            let display = entry
-                .get("display")
-                .cloned()
-                .unwrap_or_else(|| json!({"text": name}));
-            let mut team = Team::new(name, display);
-            team.color = entry
-                .get("color")
-                .and_then(Value::as_str)
-                .unwrap_or("white")
-                .to_owned();
-            team.prefix = entry
-                .get("prefix")
-                .cloned()
-                .unwrap_or_else(|| json!({"text": ""}));
-            team.suffix = entry
-                .get("suffix")
-                .cloned()
-                .unwrap_or_else(|| json!({"text": ""}));
-            team.friendly_fire = entry
-                .get("friendly_fire")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            team.see_friendly_invisibles = entry
-                .get("see_friendly_invisibles")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            team.nametag = entry
-                .get("nametag")
-                .and_then(Value::as_str)
-                .unwrap_or("always")
-                .to_owned();
-            team.collision = entry
-                .get("collision")
-                .and_then(Value::as_str)
-                .unwrap_or("always")
-                .to_owned();
-            team.death_message = entry
-                .get("death_message")
-                .and_then(Value::as_str)
-                .unwrap_or("always")
-                .to_owned();
-            if let Some(members) = entry.get("members").and_then(Value::as_array) {
-                for member in members {
-                    if let Some(member) = member.as_str() {
-                        team.members.insert(member.to_owned());
-                    }
-                }
-            }
-            board.teams.insert(name.to_owned(), team);
-        }
-        board
-    }
-
-    fn of_member(&self, name: &str) -> Option<&Team> {
-        self.teams.values().find(|team| team.members.contains(name))
-    }
-
-    /// Имя команды участника (`/spreadplayers` с `respectTeams`).
-    /// `Avatar.doTeamsAllowDamage`: союзник без friendly fire не получает удар.
-    pub(crate) fn can_harm(&self, attacker: &str, target: &str) -> bool {
-        let Some(team) = self.of_member(attacker) else {
-            return true;
-        };
-        if !team.members.contains(target) {
-            return true;
-        }
-        team.friendly_fire
-    }
-
-    /// `EntitySelector.pushableBy`: можно ли этим двоим толкать друг друга.
-    ///
-    /// Нет команды — правило `always`. `never` с любой стороны запрещает толчок.
-    /// `pushOwnTeam` не толкает союзников, `pushOtherTeams` не толкает чужих.
-    /// Две команды с `pushOwnTeam` всё равно толкают чужих: так считает ваниль.
-    pub(crate) fn can_push(&self, a: Option<&str>, b: Option<&str>) -> bool {
-        let rule = |name: Option<&str>| {
-            name.and_then(|n| self.of_member(n))
-                .map(|team| team.collision.as_str())
-                .unwrap_or("always")
-        };
-        let same = match (a, b) {
-            (Some(a), Some(b)) => self.allied(a, b),
-            _ => false,
-        };
-        let (rule_a, rule_b) = (rule(a), rule(b));
-        if rule_a == "never" || rule_b == "never" {
-            return false;
-        }
-        let own = rule_a == "pushOwnTeam" || rule_b == "pushOwnTeam";
-        let other = rule_a == "pushOtherTeams" || rule_b == "pushOtherTeams";
-        (!own || !same) && (!other || same)
-    }
-
-    /// `Team.Visibility` для чата смерти: решает правило команды погибшего.
-    ///
-    /// `always` — всем, `never` — никому, `hideForOtherTeams` — только своим,
-    /// `hideForOwnTeam` — всем, кроме своих. Без команды видно всем.
-    pub(crate) fn hears_death(&self, victim: &str, viewer: &str) -> bool {
-        let visibility = self
-            .of_member(victim)
-            .map(|team| team.death_message.as_str())
-            .unwrap_or("always");
-        let same = self.allied(victim, viewer);
-        match visibility {
-            "never" => false,
-            "hideForOtherTeams" => same,
-            "hideForOwnTeam" => !same,
-            _ => true,
-        }
-    }
-
-    /// `Entity.isAlliedTo`: одна команда (разящий удар союзников не задевает).
-    pub(crate) fn allied(&self, a: &str, b: &str) -> bool {
-        match (self.of_member(a), self.of_member(b)) {
-            (Some(x), Some(y)) => x.name == y.name,
-            _ => false,
-        }
-    }
-
-    pub(crate) fn team_of(&self, member: &str) -> Option<String> {
-        self.of_member(member).map(|team| team.name.clone())
-    }
-
-    /// `PlayerTeam.formatNameForTeam`: префикс, имя и суффикс цветом команды.
-    pub(crate) fn formatted_member(&self, member: &str) -> Option<Value> {
-        let team = self.of_member(member)?;
-        let mut name = json!({
-            "text": "",
-            "extra": [team.prefix.clone(), {"text": member}, team.suffix.clone()]
-        });
-        if team.color != "reset" {
-            name["color"] = json!(team.color);
-        }
-        Some(name)
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &Team> {
-        self.teams.values()
-    }
-}
 
 const COLORS: &[&str] = &[
     "black",
@@ -265,6 +47,7 @@ fn team_color_id(color: &str) -> i32 {
         .map_or(15, |index| index as i32)
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Снимок команд для тика толчков: лок не держится, пока толкаем сущности.
     pub(crate) fn team_board(&self) -> Board {
@@ -595,10 +378,8 @@ fn add(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
         return usage("/team add <team> [<displayName>]");
     };
     if !valid_name(name) {
-        return Outcome::Feedback(translate(
-            "commands.team.add.failed",
-            vec![json!({"text": name})],
-        ));
+        // `StringArgumentType.word` обрывается на лишнем символе.
+        return failed("command.unknown.argument", Vec::new());
     }
     let display = input
         .rest()
@@ -611,31 +392,45 @@ fn add(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
     };
     let mut board = ctx.plan.teams.lock().unwrap();
     if board.teams.contains_key(name) {
-        return Outcome::Feedback(translate(
-            "commands.team.add.duplicate",
-            vec![json!({"text": name})],
-        ));
+        return failed("commands.team.add.duplicate", Vec::new());
     }
+    let shown = team_name(name, &display);
     board
         .teams
         .insert(name.to_owned(), Team::new(name, display));
-    Outcome::Feedback(translate(
+    success(
         "commands.team.add.success",
-        vec![json!({"text": name})],
-    ))
+        vec![shown],
+        board.teams.len() as i32,
+    )
+}
+
+/// `PlayerTeam.getFormattedDisplayName`: название в скобках с id в подсказке.
+fn team_name(name: &str, display: &Value) -> Value {
+    json!({
+        "translate": "chat.square_brackets",
+        "with": [{
+            "text": "",
+            "extra": [display],
+            "insertion": name,
+            "hover_event": {"action": "show_text", "value": {"text": name}},
+        }],
+    })
 }
 
 fn remove(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
     let Some(name) = input.word() else {
         return usage("/team remove <team>");
     };
-    if ctx.plan.teams.lock().unwrap().teams.remove(name).is_none() {
+    let mut board = ctx.plan.teams.lock().unwrap();
+    let Some(team) = board.teams.remove(name) else {
         return missing(name);
-    }
-    Outcome::Feedback(translate(
+    };
+    success(
         "commands.team.remove.success",
-        vec![json!({"text": name})],
-    ))
+        vec![team_name(name, &team.display)],
+        board.teams.len() as i32,
+    )
 }
 
 fn empty(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
@@ -647,11 +442,15 @@ fn empty(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
         return missing(name);
     };
     let count = team.members.len();
+    if count == 0 {
+        return failed("commands.team.empty.unchanged", Vec::new());
+    }
     team.members.clear();
-    Outcome::Feedback(translate(
+    success(
         "commands.team.empty.success",
-        vec![Value::from(count as i32), json!({"text": name})],
-    ))
+        vec![Value::from(count as i32), team_name(name, &team.display)],
+        count as i32,
+    )
 }
 
 fn join(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) -> Outcome {
@@ -659,15 +458,15 @@ fn join(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) 
         return usage("/team join <team> [<members>]");
     };
     let Ok(members) = member_names(ctx, call, input.rest().trim()) else {
-        return Outcome::Feedback(translate("argument.entity.notfound.entity", Vec::new()));
+        return failed("argument.entity.notfound.entity", Vec::new());
     };
     if members.is_empty() {
         return usage("/team join <team> [<members>]");
     }
     let mut board = ctx.plan.teams.lock().unwrap();
-    if !board.teams.contains_key(name) {
+    let Some(display) = board.teams.get(name).map(|team| team.display.clone()) else {
         return missing(name);
-    }
+    };
     for member in &members {
         for team in board.teams.values_mut() {
             team.members.remove(member);
@@ -676,50 +475,52 @@ fn join(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) 
             team.members.insert(member.clone());
         }
     }
-    let key = if members.len() == 1 {
-        "commands.team.join.success.single"
+    let single = members.len() == 1;
+    let (key, who) = if single {
+        (
+            "commands.team.join.success.single",
+            json!({"text": &members[0]}),
+        )
     } else {
-        "commands.team.join.success.multiple"
+        (
+            "commands.team.join.success.multiple",
+            Value::from(members.len()),
+        )
     };
-    Outcome::Feedback(translate(
+    success(
         key,
-        vec![json!({"text": members.join(", ")}), json!({"text": name})],
-    ))
+        vec![who, team_name(name, &display)],
+        members.len() as i32,
+    )
 }
 
 fn leave(ctx: &Context<'_>, call: &Call<'_>, input: &mut super::args::Input<'_>) -> Outcome {
     let Ok(members) = member_names(ctx, call, input.rest().trim()) else {
-        return Outcome::Feedback(translate("argument.entity.notfound.entity", Vec::new()));
+        return failed("argument.entity.notfound.entity", Vec::new());
     };
     if members.is_empty() {
         return usage("/team leave [<members>]");
     }
     let mut board = ctx.plan.teams.lock().unwrap();
-    let mut left = Vec::new();
     for member in &members {
-        let was = board
-            .teams
-            .values()
-            .any(|team| team.members.contains(member));
         for team in board.teams.values_mut() {
             team.members.remove(member);
         }
-        if was {
-            left.push(member.clone());
-        }
     }
-    if left.is_empty() {
-        return Outcome::Feedback(translate(
-            "commands.team.leave.failed",
-            vec![json!({"text": members.join(", ")})],
-        ));
-    }
-    let key = if left.len() == 1 {
-        "commands.team.leave.success.single"
+    // `TeamCommand.leaveTeam`: успех и для тех, кто не был ни в какой команде.
+    let single = members.len() == 1;
+    let (key, who) = if single {
+        (
+            "commands.team.leave.success.single",
+            json!({"text": &members[0]}),
+        )
     } else {
-        "commands.team.leave.success.multiple"
+        (
+            "commands.team.leave.success.multiple",
+            Value::from(members.len()),
+        )
     };
-    Outcome::Feedback(translate(key, vec![json!({"text": left.join(", ")})]))
+    success(key, vec![who], members.len() as i32)
 }
 
 fn list(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
@@ -729,23 +530,35 @@ fn list(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
             return missing(name);
         };
         let names: Vec<&str> = team.members.iter().map(String::as_str).collect();
-        return Outcome::Feedback(translate(
+        if names.is_empty() {
+            return report(
+                "commands.team.list.members.empty",
+                vec![json!({"text": name})],
+                0,
+            );
+        }
+        return report(
             "commands.team.list.members.success",
             vec![
                 json!({"text": name}),
                 Value::from(names.len() as i32),
                 json!({"text": names.join(", ")}),
             ],
-        ));
+            names.len() as i32,
+        );
     }
     let names: Vec<&str> = board.teams.keys().map(String::as_str).collect();
-    Outcome::Feedback(translate(
+    if names.is_empty() {
+        return report("commands.team.list.teams.empty", Vec::new(), 0);
+    }
+    report(
         "commands.team.list.teams.success",
         vec![
             Value::from(names.len() as i32),
             json!({"text": names.join(", ")}),
         ],
-    ))
+        names.len() as i32,
+    )
 }
 
 fn modify(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
@@ -760,57 +573,74 @@ fn modify(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
     let Some(team) = board.teams.get_mut(name) else {
         return missing(name);
     };
-    let label = json!({"text": name});
+    let label = team_name(name, &team.display);
+    let changed = |key: &str, with: Vec<Value>| success(key, with, 0);
+    let same = |key: &str| failed(key, Vec::new());
     match option {
         "color" => {
             let color = value.trim();
             if !COLORS.contains(&color) {
                 return usage("/team modify <team> color <color>");
             }
+            if team.color == color {
+                return same("commands.team.option.color.unchanged");
+            }
             team.color = color.to_owned();
-            Outcome::Feedback(translate(
-                "commands.team.option.color.success",
-                vec![label, json!({"text": color})],
-            ))
+            if color == "reset" {
+                changed("commands.team.option.color.clear.success", vec![label])
+            } else {
+                changed(
+                    "commands.team.option.color.success",
+                    vec![label, json!({"text": color})],
+                )
+            }
         }
         "displayName" => {
             let Some(text) = component(value) else {
-                return Outcome::Feedback(translate("argument.component.invalid", Vec::new()));
+                return failed("argument.component.invalid", Vec::new());
             };
+            if team.display == text {
+                return same("commands.team.option.name.unchanged");
+            }
             team.display = text;
-            Outcome::Feedback(translate(
-                "commands.team.option.displayName.success",
-                vec![label],
-            ))
+            let label = team_name(name, &team.display);
+            changed("commands.team.option.name.success", vec![label])
         }
         "prefix" | "suffix" => {
             let Some(text) = component(value) else {
-                return Outcome::Feedback(translate("argument.component.invalid", Vec::new()));
+                return failed("argument.component.invalid", Vec::new());
             };
+            let shown = text.clone();
             if option == "prefix" {
                 team.prefix = text;
+                changed("commands.team.option.prefix.success", vec![shown])
             } else {
                 team.suffix = text;
+                changed("commands.team.option.suffix.success", vec![shown])
             }
-            Outcome::Feedback(translate(
-                &format!("commands.team.option.{option}.success"),
-                vec![label],
-            ))
         }
         "friendlyFire" | "seeFriendlyInvisibles" => {
             let Some(flag) = parse_bool(value.trim()) else {
                 return usage("/team modify <team> <option> <true|false>");
             };
-            if option == "friendlyFire" {
-                team.friendly_fire = flag;
+            let current = if option == "friendlyFire" {
+                &mut team.friendly_fire
             } else {
-                team.see_friendly_invisibles = flag;
+                &mut team.see_friendly_invisibles
+            };
+            if *current == flag {
+                return same(&format!(
+                    "commands.team.option.{option}.{}",
+                    if flag {
+                        "alreadyEnabled"
+                    } else {
+                        "alreadyDisabled"
+                    }
+                ));
             }
+            *current = flag;
             let key = if flag { "enabled" } else { "disabled" };
-            Outcome::Feedback(translate(
-                &format!("commands.team.option.{option}.{key}"),
-                vec![label],
-            ))
+            changed(&format!("commands.team.option.{option}.{key}"), vec![label])
         }
         "nametagVisibility" | "deathMessageVisibility" => {
             let value = value.trim();
@@ -819,15 +649,22 @@ fn modify(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
                     "/team modify <team> <visibility> <always|never|hideForOtherTeams|hideForOwnTeam>",
                 );
             }
-            if option == "nametagVisibility" {
-                team.nametag = value.to_owned();
+            let current = if option == "nametagVisibility" {
+                &mut team.nametag
             } else {
-                team.death_message = value.to_owned();
+                &mut team.death_message
+            };
+            if current.as_str() == value {
+                return same(&format!("commands.team.option.{option}.unchanged"));
             }
-            Outcome::Feedback(translate(
+            *current = value.to_owned();
+            changed(
                 &format!("commands.team.option.{option}.success"),
-                vec![label, json!({"text": value})],
-            ))
+                vec![
+                    label,
+                    json!({"translate": format!("team.visibility.{value}")}),
+                ],
+            )
         }
         "collisionRule" => {
             let value = value.trim();
@@ -836,11 +673,17 @@ fn modify(ctx: &Context<'_>, input: &mut super::args::Input<'_>) -> Outcome {
                     "/team modify <team> collisionRule <always|never|pushOtherTeams|pushOwnTeam>",
                 );
             }
+            if team.collision == value {
+                return same("commands.team.option.collisionRule.unchanged");
+            }
             team.collision = value.to_owned();
-            Outcome::Feedback(translate(
+            changed(
                 "commands.team.option.collisionRule.success",
-                vec![label, json!({"text": value})],
-            ))
+                vec![
+                    label,
+                    json!({"translate": format!("team.collision.{value}")}),
+                ],
+            )
         }
         _ => usage("/team modify <team> <option> <value>"),
     }
@@ -857,15 +700,15 @@ fn member_names(ctx: &Context<'_>, call: &Call<'_>, token: &str) -> Result<Vec<S
     }
     if token.starts_with('@') {
         return ctx
-            .select(call.source, token, false)
-            .map(|list| list.into_iter().map(|target| target.name).collect())
+            .select(call.source, token, true)
+            .map(|list| list.iter().map(|t| ctx.plan.holder_of(t)).collect())
             .map_err(|_| ());
     }
     Ok(token.split_whitespace().map(str::to_owned).collect())
 }
 
 fn missing(name: &str) -> Outcome {
-    Outcome::Feedback(translate("team.notFound", vec![json!({"text": name})]))
+    failed("team.notFound", vec![json!({"text": name})])
 }
 
 fn valid_name(name: &str) -> bool {

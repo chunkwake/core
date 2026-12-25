@@ -2,9 +2,9 @@
 
 use super::Context;
 use super::args;
-use super::dispatch::{Call, Outcome, Spec, translate};
+use super::dispatch::{Call, Outcome, Spec, failed, success, syntax_error};
 use super::registry::{GAMEMASTERS, ent, greedy};
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// Мини-дерево для `only/from/through/until` (обработчик один).
 fn branch(mode: &str) -> Spec {
@@ -45,32 +45,35 @@ pub(super) fn advancement(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let action = call.path.first().map(String::as_str).unwrap_or("");
     let grant = action == "grant";
     if !grant && action != "revoke" {
-        return usage();
+        return usage(call);
     }
     let mut input = call.t();
     let Some(token) = input.word() else {
-        return usage();
+        return usage(call);
     };
     let targets = match ctx.select(call.source, token, true) {
         Ok(list) => list,
         Err(error) => return Outcome::Feedback(error.component()),
     };
     let Some(mode) = input.word() else {
-        return usage();
+        return usage(call);
     };
     let (ids, criterion) = match mode {
         "everything" => (ctx.plan.advancement_all(), None),
         "only" | "from" | "through" | "until" => {
             let Some(raw) = input.word() else {
-                return usage();
+                return usage(call);
             };
             let name = args::resource_name(raw);
             let name = name.trim_start_matches("minecraft:").to_owned();
             if ctx.plan.advancement_index(&name).is_none() {
-                return Outcome::Feedback(translate(
-                    "argument.resource.invalid",
-                    vec![Value::String(name)],
-                ));
+                return call.syntax(
+                    "advancement",
+                    raw,
+                    true,
+                    "advancement.advancementNotFound",
+                    vec![json!(format!("minecraft:{name}"))],
+                );
             }
             let ids = match mode {
                 "only" => vec![name.clone()],
@@ -85,44 +88,62 @@ pub(super) fn advancement(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             };
             (ids, criterion)
         }
-        _ => return usage(),
+        _ => return usage(call),
     };
-    if ids.is_empty() {
-        return Outcome::Feedback(translate(
-            "commands.advancement.grant.only.failed",
-            Vec::new(),
-        ));
+    if let (Some(name), Some(id)) = (criterion.as_deref(), ids.first())
+        && !ctx.plan.advancement_has_criterion(id, name)
+    {
+        return failed(
+            "commands.advancement.criterionNotFound",
+            vec![ctx.plan.advancement_name(id), json!({"text": name})],
+        );
     }
+    // Число успешных выдач: пара «игрок, достижение».
+    let mut changed = 0;
     for target in &targets {
         for id in &ids {
-            if grant {
+            let done = if grant {
                 ctx.plan
-                    .advancement_grant(target.uuid, id, criterion.as_deref());
+                    .advancement_grant(target.uuid, id, criterion.as_deref())
             } else {
                 ctx.plan
-                    .advancement_revoke(target.uuid, id, criterion.as_deref());
-            }
+                    .advancement_revoke(target.uuid, id, criterion.as_deref())
+            };
+            changed += i32::from(done);
         }
     }
-    let key = if grant {
-        "commands.advancement.grant.everything.success.single"
-    } else {
-        "commands.advancement.revoke.everything.success.single"
+    let one_player = targets.len() == 1;
+    let who = match targets.first() {
+        Some(target) if one_player => target.shown(),
+        _ => json!(targets.len()),
     };
-    let who = targets.first().map(|t| t.name.clone()).unwrap_or_default();
-    Outcome::Feedback(json!({
-        "translate": key,
-        "with": [{"text": who}, {"text": format!("{} advancement(s)", ids.len())}],
-    }))
+    let (shape, with) = match (criterion.as_deref(), ids.as_slice()) {
+        (Some(name), [id]) => (
+            "criterion",
+            vec![json!({"text": name}), ctx.plan.advancement_name(id), who],
+        ),
+        (_, [id]) => ("one", vec![ctx.plan.advancement_name(id), who]),
+        _ => ("many", vec![json!(ids.len()), who]),
+    };
+    let key = format!(
+        "commands.advancement.{action}.{shape}.to.{}.{}",
+        if one_player { "one" } else { "many" },
+        if changed == 0 { "failure" } else { "success" },
+    );
+    if changed == 0 {
+        return failed(&key, with);
+    }
+    success(&key, with, changed)
 }
 
-fn usage() -> Outcome {
-    Outcome::Feedback(translate(
-        "commands.advancement.usage",
-        vec![Value::String(
-            "/advancement <grant|revoke> <targets> <everything|only|from|through|until> ...".into(),
-        )],
-    ))
+fn usage(call: &Call<'_>) -> Outcome {
+    let line = format!("advancement {}", call.rest);
+    syntax_error(
+        line.trim(),
+        line.trim().len(),
+        "command.unknown.command",
+        Vec::new(),
+    )
 }
 
 pub(super) fn specs() -> Vec<Spec> {

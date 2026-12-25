@@ -42,10 +42,12 @@ pub mod ret;
 pub mod schedule;
 pub mod scoreboard;
 pub mod selector;
-pub mod snbt;
+mod selector_facts;
+pub use crate::snbt;
 pub mod state;
 pub mod team;
 pub mod test_cmd;
+mod time_cmd;
 pub mod waypoint;
 pub mod world;
 
@@ -150,8 +152,9 @@ impl<'a> Context<'a> {
         allow_entities: bool,
     ) -> Result<Vec<Target>, args::ArgError> {
         let mut selector = Selector::parse(token)?;
-        if selector.entities && !allow_entities && selector.kind != selector::Kind::AllEntities {
-            return Err(args::ArgError::new("argument.entity.invalid"));
+        selector.check_types(|kind| self.plan.survival.entity_types.contains_key(kind))?;
+        if selector.entities && !allow_entities && selector.kind != selector::Kind::Self_ {
+            return Err(args::ArgError::new("argument.player.entities"));
         }
         let mut targets = self.targets();
         // Цели снимка помечены номером, а в команде — настоящий UUID сущности;
@@ -181,10 +184,85 @@ impl<'a> Context<'a> {
                         pitch,
                         game_mode: Some(0),
                         tags: Vec::new(),
+                        label: None,
                     })
                 })
         });
-        selector.apply(me.as_ref(), &targets, |t| t.tags.clone())
+        let facts = selector_facts::WorldFacts { ctx: self };
+        let mut out = selector.apply(
+            me.as_ref(),
+            self.origin.map(|(pos, _, _)| pos),
+            &targets,
+            &facts,
+        );
+        // `findPlayers`: `@s` моба игроком не считается.
+        out.retain(|t| allow_entities || t.game_mode.is_some());
+        // Подпись нужна и после смерти цели: «Killed Cow» печатается, когда
+        // коровы уже нет. Длинные списки пишут только число.
+        if out.len() == 1 {
+            self.label(&mut out[0]);
+        }
+        Ok(out)
+    }
+
+    /// [`Self::select`] от точки цепочки `/execute`: расстояния, рамка и порядок
+    /// считаются от неё, а не от игрока.
+    pub fn select_from(
+        &self,
+        pos: [f64; 3],
+        source: &Source,
+        token: &str,
+        allow_entities: bool,
+    ) -> Result<Vec<Target>, args::ArgError> {
+        Context::at(self.plan, pos, 0.0, 0.0).select(source, token, allow_entities)
+    }
+
+    /// Имя цели без оформления: имя игрока, бирка или название вида.
+    pub fn plain_name(&self, target: &Target) -> String {
+        selector::Facts::plain_name(&selector_facts::WorldFacts { ctx: self }, target)
+    }
+
+    fn label(&self, target: &mut Target) {
+        if target.game_mode.is_none() {
+            target.label = Some(self.plan.target_component(target));
+        }
+    }
+
+    /// `MessageArgument`: селекторы внутри сообщения — имена целей через запятую.
+    ///
+    /// Работает только у тех, кому разрешены селекторы; `@` без известного вида
+    /// остаётся текстом, а ошибка в скобках — ошибка команды.
+    pub fn expand_message(&self, source: &Source, text: &str) -> Result<String, args::ArgError> {
+        if source.level < 2 || !text.contains('@') {
+            return Ok(text.to_owned());
+        }
+        let facts = selector_facts::WorldFacts { ctx: self };
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.find('@') {
+            out.push_str(&rest[..at]);
+            rest = &rest[at..];
+            let known = rest[1..].starts_with(['a', 'e', 'n', 'p', 'r', 's']);
+            if !known {
+                out.push('@');
+                rest = &rest[1..];
+                continue;
+            }
+            let end = if rest[2..].starts_with('[') {
+                2 + args::bracket_end(&rest[2..])
+            } else {
+                2
+            };
+            let list = self.select_any(source, &rest[..end], true)?;
+            let names: Vec<String> = list
+                .iter()
+                .map(|t| selector::Facts::plain_name(&facts, t))
+                .collect();
+            out.push_str(&names.join(", "));
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        Ok(out)
     }
 
     /// Первая цель по селектору или `None`.
@@ -198,34 +276,19 @@ impl<'a> Context<'a> {
         allow_entities: bool,
     ) -> Option<Target> {
         let selector = Selector::parse(token).ok()?;
-        if !selector.wants_one() {
+        if !selector.is_plain() {
             return None;
         }
-        if selector.entities && !allow_entities && selector.kind != selector::Kind::AllEntities {
-            return None;
+        match selector.kind() {
+            selector::Kind::Self_ => self
+                .plan
+                .command_target(source.uuid?)
+                .filter(|t| allow_entities || t.game_mode.is_some()),
+            selector::Kind::Named if selector.uuid.is_none() => {
+                self.command_target_by_name(&selector.name)
+            }
+            _ => None,
         }
-        if selector.kind() == selector::Kind::Self_ {
-            return self.plan.command_target(source.uuid?);
-        }
-        // Игроки идут первыми в снимке, поэтому `@p` находит ближайшего,
-        // но `sort=nearest` среди мобов без полного снимка не считается.
-        if selector.kind() == selector::Kind::Nearest && selector.sort == selector::Sort::Nearest {
-            let targets = self.targets();
-            let me = source
-                .uuid
-                .and_then(|uuid| targets.iter().find(|t| t.uuid == uuid).cloned());
-            return selector
-                .apply(me.as_ref(), &targets, |t| t.tags.clone())
-                .ok()
-                .and_then(|list| list.into_iter().next());
-        }
-        let target = self.command_target_by_name(&selector.name)?;
-        selector
-            .apply(Some(&target), std::slice::from_ref(&target), |t| {
-                t.tags.clone()
-            })
-            .ok()
-            .and_then(|list| list.into_iter().next())
     }
 
     /// Цель по имени без полного снимка мира.
@@ -288,6 +351,7 @@ pub enum PluginAccess {
     Nobody,
 }
 
+#[chunkwake_units::own_unit]
 impl PluginCommand {
     /// Строка моста: `имя` или `имя\tdefault` (`true`, `op`, `notop`, `false`).
     pub fn parse(line: &str) -> Option<Self> {
@@ -349,9 +413,13 @@ pub fn execute_with(
         // Ванила прячет такие команды и отвечает как на неизвестную.
         return None;
     }
+    dispatch::forget_reply();
     let Some(handler) = resolved.spec.handler else {
-        return Some(Outcome::error(
-            "Incorrect argument for command at position 0: <--[HERE]",
+        return Some(dispatch::syntax_error(
+            line.trim(),
+            line.trim().len(),
+            "command.unknown.command",
+            Vec::new(),
         ));
     };
     // Бюджет читается один раз. `/execute` платит за каждую стадию, `/function`
@@ -371,7 +439,28 @@ pub fn execute_with(
         path: &resolved.path,
         rest: &resolved.args,
     };
-    Some(handler(&ctx, &call))
+    Some(match handler(&ctx, &call) {
+        // Обработчик не разобрал аргументы: Brigadier отвечает ошибкой с
+        // указателем на конец строки, а не подсказкой.
+        Outcome::Feedback(value) if is_usage(&value) => dispatch::syntax_error(
+            line.trim(),
+            line.trim().len(),
+            "command.unknown.command",
+            Vec::new(),
+        ),
+        outcome => outcome,
+    })
+}
+
+/// Строка использования от обработчика: голый текст с `/` в начале.
+fn is_usage(value: &serde_json::Value) -> bool {
+    value.as_object().is_some_and(|map| {
+        map.keys().all(|k| k == "text" || k == "color")
+            && map
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|text| text.starts_with('/'))
+    })
 }
 
 /// Пакет `commands` для уровня прав: встроенные и команды плагинов.
@@ -478,6 +567,16 @@ mod plugin_tests {
             .iter()
             .filter_map(|l| PluginCommand::parse(l))
             .collect()
+    }
+
+    #[test]
+    fn usage_lines_are_told_from_other_answers() {
+        use serde_json::json;
+        assert!(is_usage(&json!({"text": "/give <targets> <item>"})));
+        assert!(is_usage(&json!({"text": "/execute …", "color": "red"})));
+        assert!(!is_usage(&json!({"text": "Alice"})));
+        assert!(!is_usage(&json!({"text": "/give", "click_event": {}})));
+        assert!(!is_usage(&json!({"translate": "commands.help.failed"})));
     }
 
     /// Как в Paper: `/version` плагина заменяет ванильную, `minecraft:` её возвращает.

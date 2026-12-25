@@ -22,10 +22,15 @@ pub(crate) struct PaintingVariant {
     pub asset: String,
 }
 
-/// Загружает варианты из `data/minecraft/painting_variant/*.json`.
+/// Загружает варианты из `data/<ns>/painting_variant/*.json`.
 pub(crate) fn load_variants(data_dir: &std::path::Path) -> Vec<PaintingVariant> {
     let mut out = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(data_dir.join("data/minecraft/painting_variant")) {
+    let namespaces = std::fs::read_dir(data_dir.join("data"));
+    for space in namespaces.into_iter().flatten().flatten() {
+        let ns = space.file_name().to_string_lossy().into_owned();
+        let Ok(entries) = std::fs::read_dir(space.path().join("painting_variant")) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -40,25 +45,21 @@ pub(crate) fn load_variants(data_dir: &std::path::Path) -> Vec<PaintingVariant> 
             let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
                 continue;
             };
-            let width = json
-                .get("width")
-                .and_then(serde_json::Value::as_i64)
-                .unwrap_or(1)
-                .clamp(1, 16) as i32;
-            let height = json
-                .get("height")
-                .and_then(serde_json::Value::as_i64)
-                .unwrap_or(1)
-                .clamp(1, 16) as i32;
+            let size = |key| {
+                json.get(key)
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(1)
+                    .clamp(1, 16) as i32
+            };
             let asset = json
                 .get("asset_id")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned)
-                .unwrap_or_else(|| format!("minecraft:{stem}"));
+                .unwrap_or_else(|| format!("{ns}:{stem}"));
             out.push(PaintingVariant {
-                name: format!("minecraft:{stem}"),
-                width,
-                height,
+                name: format!("{ns}:{stem}"),
+                width: size("width"),
+                height: size("height"),
                 asset,
             });
         }
@@ -87,6 +88,7 @@ pub(crate) struct Painting {
     since_check: i32,
 }
 
+#[chunkwake_units::own_unit]
 impl Painting {
     fn new(uuid: Uuid, pos: [i32; 3], facing: usize, variant: PaintingVariant) -> Self {
         Self {
@@ -199,6 +201,7 @@ fn blocks_in(b: [[f64; 3]; 2]) -> Vec<[i32; 3]> {
     out
 }
 
+#[own_unit]
 impl PlayPlan {
     fn add_painting(&self, p: Painting) -> i32 {
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);

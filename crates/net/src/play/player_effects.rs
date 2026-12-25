@@ -5,8 +5,10 @@
 use super::PlayPlan;
 use super::world_effects::parse_particle;
 use chunkwake_protocol::play;
+use chunkwake_units::own_unit;
 use uuid::Uuid;
 
+#[own_unit]
 impl PlayPlan {
     /// `None` — строка не про эффекты игрока; `Some(ответ)` — обработана.
     pub(super) fn player_effect_request(&self, line: &str) -> Option<String> {
@@ -303,6 +305,16 @@ impl PlayPlan {
                 uuid,
                 play::block_update(self.ids.block_update, [x, y, z], state as i32),
             );
+            return Some("1".into());
+        }
+        // `virtualsign x y z front`: `Player.openVirtualSign` без таблички на сервере.
+        if let Some(rest) = command.strip_prefix("virtualsign ") {
+            let f: Vec<i32> = rest.split(' ').filter_map(|v| v.parse().ok()).collect();
+            let [x, y, z, front] = f[..] else {
+                return Some("0".into());
+            };
+            let packet = play::open_sign_editor(self.ids.open_sign_editor, [x, y, z], front != 0);
+            self.send_to(uuid, packet);
             return Some("1".into());
         }
         if command == "inventory" {

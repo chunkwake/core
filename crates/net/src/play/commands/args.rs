@@ -6,6 +6,7 @@
 //! и та же команда работает и из чата, и из консоли, а неоднозначности
 //! (`/tp a b c` — цель или координаты) решает обработчик, как в ваниле.
 
+pub use crate::tags::resource_name;
 use chunkwake_protocol::text::Parser;
 
 /// Ошибка разбора аргумента: ванильный ключ перевода и аргументы.
@@ -15,6 +16,7 @@ pub struct ArgError {
     pub with: Vec<serde_json::Value>,
 }
 
+#[chunkwake_units::own_unit]
 impl ArgError {
     pub fn new(key: &'static str) -> Self {
         Self {
@@ -131,6 +133,10 @@ impl<'a> Input<'a> {
         if self.rest.is_empty() {
             return None;
         }
+        // Селектор с пробелами в скобках — одно слово.
+        if self.rest.starts_with('@') {
+            return self.balanced();
+        }
         if let Some(body) = self.rest.strip_prefix('"') {
             // Строка в кавычках: ищем закрывающую, учитывая `\"`.
             if let Some(end) = closing_quote(body) {
@@ -232,6 +238,35 @@ impl<'a> Input<'a> {
     }
 }
 
+/// Длина `[…]` в начале строки вместе со скобкой; незакрытая — весь остаток.
+pub(super) fn bracket_end(text: &str) -> usize {
+    let (mut depth, mut quote, mut escaped) = (0i32, None, false);
+    for (i, c) in text.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '[' | '{' => depth += 1,
+            ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    text.len()
+}
+
 /// Позиция закрывающей кавычки в `body` (без начальной), учитывая `\"`.
 fn closing_quote(body: &str) -> Option<usize> {
     let bytes = body.as_bytes();
@@ -257,6 +292,7 @@ pub enum Coord {
     Local(f64),
 }
 
+#[chunkwake_units::own_unit]
 impl Coord {
     pub fn parse(token: &str) -> Option<Self> {
         if let Some(rest) = token.strip_prefix('~') {
@@ -293,6 +329,7 @@ pub struct Basis {
     forward: [f64; 3],
 }
 
+#[chunkwake_units::own_unit]
 impl Basis {
     pub fn from_rotation(yaw: f32, pitch: f32) -> Self {
         let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
@@ -330,6 +367,36 @@ impl Basis {
             }
         }
         out
+    }
+}
+
+/// Почему набор из `dims` координат не разобрался, как `Vec3Argument` и
+/// `BlockPosArgument`: `block` — целочисленная позиция.
+pub fn pos_error(tokens: &[&str], dims: usize, block: bool) -> ArgError {
+    let incomplete = if dims == 2 {
+        "argument.pos2d.incomplete"
+    } else {
+        "argument.pos3d.incomplete"
+    };
+    if tokens.len() < dims {
+        return ArgError::new(incomplete);
+    }
+    let tokens = &tokens[..dims];
+    let local = tokens.iter().filter(|t| t.starts_with('^')).count();
+    if local != 0 && local != dims {
+        return ArgError::new("argument.pos.mixed");
+    }
+    match tokens.iter().find(|t| Coord::parse(t).is_none()) {
+        Some(bad) => {
+            let number = bad.trim_start_matches(['~', '^']);
+            let key = if block && !bad.starts_with(['~', '^']) {
+                "parsing.int.invalid"
+            } else {
+                "parsing.double.invalid"
+            };
+            ArgError::with(key, vec![number.into()])
+        }
+        None => ArgError::new(incomplete),
     }
 }
 
@@ -385,6 +452,49 @@ pub fn int(token: &str, min: i32, max: i32) -> Option<i32> {
         .filter(|v| (min..=max).contains(v))
 }
 
+/// Ошибка `IntegerArgumentType`: не число, меньше минимума или больше максимума.
+pub fn int_error(token: &str, min: i32, max: i32) -> ArgError {
+    match token.parse::<i64>() {
+        Ok(value) if value < i64::from(min) => {
+            ArgError::with("argument.integer.low", vec![min.into(), value.into()])
+        }
+        Ok(value) if value > i64::from(max) => {
+            ArgError::with("argument.integer.big", vec![max.into(), value.into()])
+        }
+        _ => ArgError::with("parsing.int.invalid", vec![token.into()]),
+    }
+}
+
+/// `TimeArgument`: число с единицей `d`, `s`, `t` (без неё — тики),
+/// округление `Math.round` и нижняя граница.
+pub fn time_argument(token: &str, min: i32) -> Result<i32, ArgError> {
+    let split = token
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+        .unwrap_or(token.len());
+    let (number, unit) = token.split_at(split);
+    if number.is_empty() {
+        return Err(ArgError::new("parsing.float.expected"));
+    }
+    let Ok(value) = number.parse::<f32>() else {
+        return Err(ArgError::with("parsing.float.invalid", vec![number.into()]));
+    };
+    let factor = match unit {
+        "d" => 24_000.0,
+        "s" => 20.0,
+        "t" | "" => 1.0,
+        _ => return Err(ArgError::new("argument.time.invalid_unit")),
+    };
+    // `Math.round(float)`: половина уходит вверх; `as` насыщает как Java.
+    let ticks = (f64::from(value * factor) + 0.5).floor() as i32;
+    if ticks < min {
+        return Err(ArgError::with(
+            "argument.time.tick_count_too_low",
+            vec![min.into(), ticks.into()],
+        ));
+    }
+    Ok(ticks)
+}
+
 /// Время: число, число с `d`/`s`/`t` (дни, секунды, тики).
 pub fn time_ticks(token: &str) -> Option<i64> {
     let (number, unit) = match token.strip_suffix(['d', 's', 't']) {
@@ -432,15 +542,6 @@ pub fn gamemode(token: &str) -> Option<u8> {
         "spectator" | "sp" | "3" => 3,
         _ => return None,
     })
-}
-
-/// Имя записи ресурса: без пространства имён — `minecraft:`.
-pub fn resource_name(token: &str) -> String {
-    if token.contains(':') {
-        token.to_owned()
-    } else {
-        format!("minecraft:{token}")
-    }
 }
 
 /// Проверенный `namespace:path` для путей к данным ресурсов: только строчные
@@ -529,6 +630,28 @@ pub fn accepts(parser: &Parser, token: &str) -> bool {
                 && b.is_none_or(|b| Coord::parse(b).is_some() || b.parse::<f32>().is_ok())
         }
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod pos_tests {
+    use super::pos_error;
+
+    #[test]
+    fn position_errors_follow_vanilla_keys() {
+        assert_eq!(pos_error(&["1"], 3, true).key, "argument.pos3d.incomplete");
+        assert_eq!(
+            pos_error(&["^1", "2", "^"], 3, false).key,
+            "argument.pos.mixed"
+        );
+        assert_eq!(
+            pos_error(&["1", "a", "3"], 3, true).key,
+            "parsing.int.invalid"
+        );
+        assert_eq!(
+            pos_error(&["1", "b"], 2, false).key,
+            "parsing.double.invalid"
+        );
     }
 }
 
@@ -632,5 +755,27 @@ mod tests {
     fn messages_drop_quotes_and_escapes() {
         assert_eq!(message(r#"  hello world  "#), "hello world");
         assert_eq!(message(r#""say \"hi\"""#), r#"say "hi""#);
+    }
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::time_argument;
+
+    #[test]
+    fn time_argument_units_rounding_and_minimum() {
+        assert_eq!(time_argument("2d", 0).unwrap(), 48_000);
+        assert_eq!(time_argument("1.5s", 0).unwrap(), 30);
+        assert_eq!(time_argument("10t", 0).unwrap(), 10);
+        assert_eq!(time_argument("0.5", 0).unwrap(), 1);
+        assert_eq!(time_argument("-20", i32::MIN).unwrap(), -20);
+        assert_eq!(
+            time_argument("-1", 0).unwrap_err().key,
+            "argument.time.tick_count_too_low"
+        );
+        assert_eq!(
+            time_argument("3h", 0).unwrap_err().key,
+            "argument.time.invalid_unit"
+        );
     }
 }

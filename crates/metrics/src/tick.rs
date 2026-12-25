@@ -182,6 +182,11 @@ impl TickStats {
         self.steps_left
     }
 
+    /// Отменяет заказанные шаги (`/tick step stop`).
+    pub fn stop_steps(&mut self) -> bool {
+        std::mem::take(&mut self.steps_left) > 0
+    }
+
     pub fn start_sprint(&mut self, ticks: u64) {
         self.sprint_left = ticks;
     }

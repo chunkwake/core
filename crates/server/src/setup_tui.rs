@@ -56,7 +56,7 @@ struct Field {
     section: Section,
 }
 
-const FIELDS: [Field; 26] = [
+const FIELDS: [Field; 27] = [
     Field {
         key: "server-ip",
         icon: "🌐",
@@ -239,6 +239,17 @@ const FIELDS: [Field; 26] = [
         kind: FieldKind::Number {
             min: 0,
             max: u32::MAX as i64,
+        },
+        section: Section::Gameplay,
+    },
+    Field {
+        key: "pause-when-empty-seconds",
+        icon: "⏸",
+        label: "Pause when empty",
+        help: "Seconds without players before the world stops ticking. -1 never pauses.",
+        kind: FieldKind::Number {
+            min: -1,
+            max: i32::MAX as i64,
         },
         section: Section::Gameplay,
     },

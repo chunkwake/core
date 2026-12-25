@@ -62,6 +62,7 @@ pub struct DisplayEntity {
     glow: i32,
 }
 
+#[chunkwake_units::own_unit]
 impl DisplayEntity {
     fn new(kind: &'static str, pos: [f64; 3], yaw: f32, air: i32) -> Self {
         Self {
@@ -172,6 +173,7 @@ fn float_line(values: &[f32]) -> String {
         .join(" ")
 }
 
+#[own_unit]
 impl PlayPlan {
     pub(super) fn summon_display(
         &self,
@@ -614,6 +616,7 @@ fn perpendicular(axes: &[[f64; 3]]) -> [f64; 3] {
     best.0
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `Display.addAdditionalSaveData` и `Interaction.addAdditionalSaveData`.
     pub(super) fn display_nbt(&self, id: i32, d: &DisplayEntity) -> Compound {

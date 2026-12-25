@@ -140,6 +140,152 @@ final class TileStates {
         public void setRequiredPlayerRange(int v) { put("RequiredPlayerRange", (short) v); }
         public int getSpawnRange() { return number(nbt(), "SpawnRange", 4); }
         public void setSpawnRange(int v) { put("SpawnRange", (short) v); }
+
+        // --- что появляется ---
+
+        private static EntityType typeOf(Object entity) {
+            Object id = entity instanceof Map<?, ?> m ? m.get("id") : null;
+            NamespacedKey key = id instanceof String s ? NamespacedKey.fromString(s) : null;
+            for (EntityType type : EntityType.values()) {
+                if (type != EntityType.UNKNOWN && type.getKey().equals(key)) {
+                    return type;
+                }
+            }
+            return null;
+        }
+
+        @SuppressWarnings("unchecked")
+        private static org.bukkit.entity.EntitySnapshot snapshot(Object entity) {
+            EntityType type = typeOf(entity);
+            return type == null ? null : new SnapshotImpl(type, (Map<String, Object>) PdcImpl.copy(entity)).api;
+        }
+
+        private static Map<String, Object> entity(org.bukkit.entity.EntitySnapshot snapshot) {
+            if (!(Stub.impl(snapshot) instanceof SnapshotImpl made)) {
+                throw new IllegalArgumentException("Not a CraftEntitySnapshot");
+            }
+            Map<String, Object> out = BlockSnapshots.Tile.copyMap(made.tags());
+            out.put("id", made.getEntityType().getKey().toString());
+            return out;
+        }
+
+        static Map<String, Object> spawnData(org.bukkit.entity.EntitySnapshot snapshot,
+                org.bukkit.block.spawner.SpawnRule rule) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("entity", entity(snapshot));
+            if (rule != null) {
+                Map<String, Object> rules = new LinkedHashMap<>();
+                rules.put("block_light_limit", new int[] {rule.getMinBlockLight(), rule.getMaxBlockLight()});
+                rules.put("sky_light_limit", new int[] {rule.getMinSkyLight(), rule.getMaxSkyLight()});
+                out.put("custom_spawn_rules", rules);
+            }
+            return out;
+        }
+
+        private static org.bukkit.block.spawner.SpawnRule rule(Object value) {
+            if (!(value instanceof Map<?, ?> m)) {
+                return null;
+            }
+            int[] block = limit(m.get("block_light_limit"));
+            int[] sky = limit(m.get("sky_light_limit"));
+            return new org.bukkit.block.spawner.SpawnRule(block[0], block[1], sky[0], sky[1]);
+        }
+
+        /** {@code InclusiveRange}: число, пара или {@code min_inclusive/max_inclusive}; нет — 0..15. */
+        private static int[] limit(Object value) {
+            if (value instanceof Number n) {
+                return new int[] {n.intValue(), n.intValue()};
+            }
+            if (value instanceof Map<?, ?> m) {
+                return new int[] {number(cast(m), "min_inclusive", 0), number(cast(m), "max_inclusive", 15)};
+            }
+            return value == null ? new int[] {0, 15} : intArray(value, 2);
+        }
+
+        @SuppressWarnings("unchecked")
+        private static Map<String, Object> cast(Map<?, ?> map) { return (Map<String, Object>) map; }
+
+        public org.bukkit.entity.EntitySnapshot getSpawnedEntity() {
+            return snapshot(compound(nbt().get("SpawnData")).get("entity"));
+        }
+
+        public void setSpawnedEntity(org.bukkit.entity.EntitySnapshot snapshot) {
+            Map<String, Object> data = snapshot == null ? new LinkedHashMap<>() : spawnData(snapshot, null);
+            if (snapshot == null) {
+                data.put("entity", new LinkedHashMap<>());
+            }
+            put("SpawnPotentials", new ArrayList<>());
+            put("SpawnData", data);
+        }
+
+        public void setSpawnedEntity(org.bukkit.block.spawner.SpawnerEntry entry) {
+            com.google.common.base.Preconditions.checkArgument(entry != null, "Entry cannot be null");
+            put("SpawnPotentials", new ArrayList<>());
+            put("SpawnData", spawnData(entry.getSnapshot(), entry.getSpawnRule()));
+        }
+
+        public void setSpawnedItem(org.bukkit.inventory.ItemStack stack) {
+            Map<String, Object> item = TileNbt.item(stack);
+            com.google.common.base.Preconditions.checkArgument(item != null, "spawners cannot spawn air");
+            Map<String, Object> entity = new LinkedHashMap<>();
+            entity.put("id", "minecraft:item");
+            entity.put("Item", item);
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("entity", entity);
+            put("SpawnPotentials", new ArrayList<>());
+            put("SpawnData", data);
+        }
+
+        public List<org.bukkit.block.spawner.SpawnerEntry> getPotentialSpawns() {
+            List<org.bukkit.block.spawner.SpawnerEntry> out = new ArrayList<>();
+            if (nbt().get("SpawnPotentials") instanceof List<?> list) {
+                for (Object o : list) {
+                    if (o instanceof Map<?, ?> m && m.get("data") instanceof Map<?, ?> data) {
+                        var snapshot = snapshot(data.get("entity"));
+                        if (snapshot != null) {
+                            out.add(new org.bukkit.block.spawner.SpawnerEntry(snapshot,
+                                    Math.max(1, number(cast(m), "weight", 1)), rule(data.get("custom_spawn_rules"))));
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+
+        public void setPotentialSpawns(java.util.Collection<org.bukkit.block.spawner.SpawnerEntry> entries) {
+            com.google.common.base.Preconditions.checkArgument(entries != null, "Entries cannot be null");
+            List<Object> out = new ArrayList<>();
+            for (var entry : entries) {
+                Map<String, Object> one = new LinkedHashMap<>();
+                one.put("weight", entry.getSpawnWeight());
+                one.put("data", spawnData(entry.getSnapshot(), entry.getSpawnRule()));
+                out.add(one);
+            }
+            put("SpawnPotentials", out);
+        }
+
+        public void addPotentialSpawn(org.bukkit.block.spawner.SpawnerEntry entry) {
+            com.google.common.base.Preconditions.checkArgument(entry != null, "Entry cannot be null");
+            var all = getPotentialSpawns();
+            all.add(entry);
+            setPotentialSpawns(all);
+        }
+
+        public void addPotentialSpawn(org.bukkit.entity.EntitySnapshot snapshot, int weight,
+                org.bukkit.block.spawner.SpawnRule rule) {
+            addPotentialSpawn(new org.bukkit.block.spawner.SpawnerEntry(snapshot, weight, rule));
+        }
+
+        /** {@code BaseSpawner.isNearPlayer}: есть ли игрок в радиусе. */
+        public boolean isActivated() {
+            return BlockStatesMore.ask(this, "spawneractive", String.valueOf(getRequiredPlayerRange())).equals("1");
+        }
+
+        public void resetTimer() {
+            int min = getMinSpawnDelay();
+            int max = getMaxSpawnDelay();
+            setDelay(max <= min ? min : java.util.concurrent.ThreadLocalRandom.current().nextInt(min, max));
+        }
     }
 
     // ----- голова
@@ -272,6 +418,19 @@ final class TileStates {
             put("note_block_sound", key == null ? null : key.toString());
         }
 
+        public io.papermc.paper.datacomponent.item.ResolvableProfile getProfile() {
+            var profile = getPlayerProfile();
+            return profile == null ? null : Components.resolvableProfile(profile);
+        }
+
+        public void setProfile(io.papermc.paper.datacomponent.item.ResolvableProfile profile) {
+            if (profile == null) {
+                put("profile", null);
+            } else {
+                owner(profile.uuid(), profile.name(), profile.properties());
+            }
+        }
+
         public BlockFace getRotation() {
             return data instanceof Rotatable r ? r.getRotation() : ((Directional) data).getFacing();
         }
@@ -310,6 +469,15 @@ final class TileStates {
         @Override
         BlockSnapshots.State blank() { return new JukeboxState(); }
 
+        public org.bukkit.inventory.JukeboxInventory getSnapshotInventory() {
+            return (org.bukkit.inventory.JukeboxInventory) NbtInventory.of(this, org.bukkit.event.inventory.InventoryType.JUKEBOX, org.bukkit.inventory.JukeboxInventory.class, "RecordItem");
+        }
+
+        public org.bukkit.inventory.JukeboxInventory getInventory() {
+            return (org.bukkit.inventory.JukeboxInventory) NbtInventory.live(this, new JukeboxState(),
+                    org.bukkit.event.inventory.InventoryType.JUKEBOX, org.bukkit.inventory.JukeboxInventory.class, "RecordItem");
+        }
+
         public ItemStack getRecord() { return TileNbt.item(nbt().get("RecordItem")); }
 
         public void setRecord(ItemStack record) {
@@ -331,6 +499,39 @@ final class TileStates {
             return data instanceof org.bukkit.block.data.type.Jukebox j && j.hasRecord()
                     && nbt().get("RecordItem") != null;
         }
+
+        public boolean isPlaying() { return BlockStatesMore.ask(this, "jukebox", "").equals("1"); }
+        public boolean startPlaying() { return BlockStatesMore.ask(this, "jukebox", "start").equals("1"); }
+        public void stopPlaying() { BlockStatesMore.ask(this, "jukebox", "stop"); }
+
+        /** Пластинка настоящего блока вылетает; снимок узнаёт о пустом проигрывателе. */
+        public boolean eject() {
+            boolean done = BlockStatesMore.ask(this, "jukebox", "eject").equals("1");
+            if (done) {
+                nbt().remove("RecordItem");
+                if (data instanceof org.bukkit.block.data.type.Jukebox jukebox) {
+                    jukebox.setHasRecord(false);
+                }
+            }
+            return done;
+        }
+    }
+
+    static final class ShelfState extends BlockSnapshots.Tile {
+        ShelfState() { super(org.bukkit.block.Shelf.class); }
+
+        @Override
+        BlockSnapshots.State blank() { return new ShelfState(); }
+
+        public org.bukkit.inventory.ShelfInventory getSnapshotInventory() {
+            return (org.bukkit.inventory.ShelfInventory) NbtInventory.of(this, org.bukkit.event.inventory.InventoryType.SHELF, org.bukkit.inventory.ShelfInventory.class, null);
+        }
+
+        public org.bukkit.inventory.ShelfInventory getInventory() {
+            return (org.bukkit.inventory.ShelfInventory) NbtInventory.live(this, new ShelfState(),
+                    org.bukkit.event.inventory.InventoryType.SHELF, org.bukkit.inventory.ShelfInventory.class, null);
+        }
+
     }
 
     static final class LecternState extends BlockSnapshots.Tile {
@@ -338,6 +539,15 @@ final class TileStates {
 
         @Override
         BlockSnapshots.State blank() { return new LecternState(); }
+
+        public org.bukkit.inventory.LecternInventory getSnapshotInventory() {
+            return (org.bukkit.inventory.LecternInventory) NbtInventory.of(this, org.bukkit.event.inventory.InventoryType.LECTERN, org.bukkit.inventory.LecternInventory.class, "Book");
+        }
+
+        public org.bukkit.inventory.LecternInventory getInventory() {
+            return (org.bukkit.inventory.LecternInventory) NbtInventory.live(this, new LecternState(),
+                    org.bukkit.event.inventory.InventoryType.LECTERN, org.bukkit.inventory.LecternInventory.class, "Book");
+        }
 
         public int getPage() { return number(nbt(), "Page", 0); }
 
@@ -392,6 +602,50 @@ final class TileStates {
 
         public boolean isFull() { return getEntityCount() >= getMaxEntities(); }
         public void clearEntities() { put("bees", new ArrayList<>()); }
+
+        /** Горящий костёр под ульем (`CampfireBlock.isSmokeyPos`). */
+        public boolean isSedated() { return BlockStatesMore.ask(this, "sedated", "").equals("1"); }
+
+        /** Выпускает всех; ответ — пчёлы, появившиеся у улья. */
+        public List<org.bukkit.entity.Bee> releaseEntities() {
+            org.bukkit.block.Block at = placed();
+            Location centre = at.getLocation().add(0.5, 0.5, 0.5);
+            var before = at.getWorld().getNearbyEntitiesByType(org.bukkit.entity.Bee.class, centre, 1.5);
+            java.util.Set<java.util.UUID> old = new java.util.HashSet<>();
+            before.forEach(bee -> old.add(bee.getUniqueId()));
+            BlockStatesMore.ask(this, "releasebees", "");
+            List<org.bukkit.entity.Bee> out = new ArrayList<>(
+                    at.getWorld().getNearbyEntitiesByType(org.bukkit.entity.Bee.class, centre, 1.5));
+            out.removeIf(bee -> old.contains(bee.getUniqueId()));
+            nbt = null;
+            return out;
+        }
+
+        /** {@code BeehiveBlockEntity.addOccupant}: NBT пчелы уходит в {@code bees}; в полный не входит. */
+        public void addEntity(org.bukkit.entity.Entity bee) {
+            com.google.common.base.Preconditions.checkArgument(bee != null, "Entity must not be null");
+            if (!(bee instanceof org.bukkit.entity.Bee) || isFull()
+                    || !(Stub.impl(bee.createSnapshot()) instanceof SnapshotImpl made)) {
+                return;
+            }
+            Map<String, Object> data = BlockSnapshots.Tile.copyMap(made.tags());
+            data.put("id", "minecraft:bee");
+            Map<String, Object> occupant = new LinkedHashMap<>();
+            occupant.put("entity_data", data);
+            occupant.put("ticks_in_hive", 0);
+            occupant.put("min_ticks_in_hive", 600);
+            List<Object> bees = new ArrayList<>();
+            if (nbt().get("bees") instanceof List<?> list) {
+                bees.addAll(list);
+            }
+            bees.add(occupant);
+            put("bees", bees);
+            if (!live) {
+                WorldImpl.request(getWorld(), "data block " + getX() + " " + getY() + " " + getZ() + " "
+                        + PdcImpl.Nbt.encode(Map.of("bees", bees)));
+            }
+            bee.remove();
+        }
     }
 
     static final class CampfireState extends BlockSnapshots.Tile {
@@ -565,6 +819,22 @@ final class TileStates {
 
         public void setEffectRange(double range) { put("Paper.Range", range); }
         public void resetEffectRange() { put("Paper.Range", -1.0); }
+
+        /** {@code BeaconBlockEntity.getHumansInRange}: коробка радиуса, вверх — на высоту мира. */
+        public java.util.Collection<org.bukkit.entity.LivingEntity> getEntitiesInRange() {
+            var at = placed();
+            double range = getEffectRange();
+            var box = new org.bukkit.util.BoundingBox(at.getX() - range, at.getY() - range, at.getZ() - range,
+                    at.getX() + 1 + range, at.getY() + 1 + range + at.getWorld().getMaxHeight()
+                    - at.getWorld().getMinHeight(), at.getZ() + 1 + range);
+            List<org.bukkit.entity.LivingEntity> out = new ArrayList<>();
+            for (var player : at.getWorld().getPlayers()) {
+                if (player.getGameMode() != org.bukkit.GameMode.SPECTATOR && box.overlaps(player.getBoundingBox())) {
+                    out.add(player);
+                }
+            }
+            return out;
+        }
     }
 
     // ----- расписной горшок, подозрительные блоки
@@ -574,6 +844,15 @@ final class TileStates {
 
         @Override
         BlockSnapshots.State blank() { return new PotState(); }
+
+        public org.bukkit.inventory.DecoratedPotInventory getSnapshotInventory() {
+            return (org.bukkit.inventory.DecoratedPotInventory) NbtInventory.of(this, org.bukkit.event.inventory.InventoryType.DECORATED_POT, org.bukkit.inventory.DecoratedPotInventory.class, "item");
+        }
+
+        public org.bukkit.inventory.DecoratedPotInventory getInventory() {
+            return (org.bukkit.inventory.DecoratedPotInventory) NbtInventory.live(this, new PotState(),
+                    org.bukkit.event.inventory.InventoryType.DECORATED_POT, org.bukkit.inventory.DecoratedPotInventory.class, "item");
+        }
 
         private static String sideKey(org.bukkit.block.DecoratedPot.Side side) {
             if (side == null) {

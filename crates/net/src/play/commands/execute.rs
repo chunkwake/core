@@ -46,6 +46,7 @@ pub struct Exec {
     pub eyes: bool,
 }
 
+#[chunkwake_units::own_unit]
 impl Exec {
     fn of(call: &Call<'_>, ctx: &Context<'_>) -> Self {
         let (pos, yaw, pitch) = call.source.uuid.and_then(|uuid| ctx.pose(uuid)).unwrap_or((
@@ -103,6 +104,7 @@ thread_local! {
 /// Снимает бюджет, который открыла самая внешняя команда.
 pub(super) struct LimitsGuard;
 
+#[chunkwake_units::own_unit]
 impl LimitsGuard {
     /// `None`, если бюджет уже открыт: вложенный запуск его не заменяет.
     pub(super) fn open(plan: &crate::play::PlayPlan) -> Option<Self> {
@@ -194,6 +196,7 @@ fn set_wave(wave: usize) {
 /// Восстанавливает размер волны, даже если стадия вышла ошибкой.
 struct WaveGuard(usize);
 
+#[chunkwake_units::own_unit]
 impl WaveGuard {
     fn set(next: usize) -> Self {
         let old = wave();
@@ -242,6 +245,7 @@ thread_local! {
 
 struct ExecuteDepth;
 
+#[chunkwake_units::own_unit]
 impl ExecuteDepth {
     fn enter() -> Option<Self> {
         EXECUTE_DEPTH.with(|depth| {
@@ -773,10 +777,12 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
                     exec.pitch,
                 ) {
                     Some(outcome) => outcome,
-                    None => Outcome::Feedback(translate(
+                    None => super::dispatch::syntax_error(
+                        line,
+                        0,
                         "command.unknown.command",
-                        vec![json!({"text": line})],
-                    )),
+                        Vec::new(),
+                    ),
                 };
             }
             "as" | "at" => {
@@ -784,7 +790,7 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
                 if token.is_empty() {
                     return Outcome::Feedback(error_component("/execute as|at <targets> …"));
                 }
-                let targets = match ctx.select(&exec.source, token, true) {
+                let targets = match ctx.select_from(exec.pos, &exec.source, token, true) {
                     Ok(list) => list,
                     Err(e) => return Outcome::Feedback(e.component()),
                 };
@@ -800,7 +806,7 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
                     let mut branch = exec.clone();
                     if word == "as" {
                         branch.source =
-                            Source::player(target.uuid, target.name.clone(), exec.source.level);
+                            Source::player(target.uuid, ctx.plain_name(&target), exec.source.level);
                         (branch.yaw, branch.pitch) = (target.yaw, target.pitch);
                     } else {
                         // `execute at`: позиция, поворот и измерение цели.
@@ -843,7 +849,7 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
                 if head == "as" {
                     let (token, next) = split(tail2);
                     let Some(target) = ctx
-                        .select(&exec.source, token, true)
+                        .select_from(exec.pos, &exec.source, token, true)
                         .ok()
                         .and_then(|list| list.first().cloned())
                     else {
@@ -921,7 +927,7 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
                 let (point, next) = if head == "entity" {
                     let (token, rest2) = split(tail2);
                     let Some(target) = ctx
-                        .select(&exec.source, token, true)
+                        .select_from(exec.pos, &exec.source, token, true)
                         .ok()
                         .and_then(|list| list.first().cloned())
                     else {
@@ -970,7 +976,9 @@ fn run_chain(ctx: &Context<'_>, exec: &Exec, rest: &str) -> Outcome {
                                 "/execute if|unless entity <targets> …",
                             ));
                         }
-                        let count = match ctx.select_any(&exec.source, token, true) {
+                        let count = match Context::at(ctx.plan, exec.pos, exec.yaw, exec.pitch)
+                            .select_any(&exec.source, token, true)
+                        {
                             Ok(list) => list.len(),
                             Err(error) => return Outcome::Feedback(error.component()),
                         };
@@ -1124,8 +1132,8 @@ fn summon_then(ctx: &Context<'_>, exec: &Exec, tail: &str) -> Outcome {
     let species = crate::mobs::Species::from_name(&name);
     if species.is_none() && !ctx.plan.survival.entity_types.contains_key(&name) {
         return Outcome::Feedback(translate(
-            "argument.entity.id.invalid",
-            vec![serde_json::json!(name)],
+            "argument.resource.not_found",
+            vec![serde_json::json!(name), "minecraft:entity_type".into()],
         ));
     }
     let _wave = match begin_fork(1) {
@@ -1145,7 +1153,7 @@ fn summon_then(ctx: &Context<'_>, exec: &Exec, tail: &str) -> Outcome {
         return Outcome::Feedback(translate("commands.summon.failed", Vec::new()));
     };
     let mut branch = exec.clone();
-    branch.source = Source::player(target.uuid, target.name.clone(), exec.source.level);
+    branch.source = Source::player(target.uuid, ctx.plain_name(&target), exec.source.level);
     branch.pos = target.pos;
     (branch.yaw, branch.pitch) = (target.yaw, target.pitch);
     branch.eyes = false;
@@ -1177,7 +1185,7 @@ fn follow_relation(ctx: &Context<'_>, exec: &Exec, relation: &str, next: &str) -
     let mut outcomes = Vec::new();
     for target in &found {
         let mut branch = exec.clone();
-        branch.source = Source::player(target.uuid, target.name.clone(), exec.source.level);
+        branch.source = Source::player(target.uuid, ctx.plain_name(target), exec.source.level);
         branch.pos = target.pos;
         (branch.yaw, branch.pitch) = (target.yaw, target.pitch);
         let outcome = run_chain(ctx, &branch, next);
@@ -1273,7 +1281,7 @@ fn store_entity(ctx: &Context<'_>, exec: &Exec, mode: &str, tail: &str) -> Outco
     let (path, tail) = split(tail);
     let (kind, tail) = split(tail);
     let (scale, next) = split(tail);
-    let Ok(targets) = ctx.select(&exec.source, token, true) else {
+    let Ok(targets) = ctx.select_from(exec.pos, &exec.source, token, true) else {
         return Outcome::Feedback(translate("argument.entity.notfound.entity", Vec::new()));
     };
     if targets.is_empty() {
@@ -1335,14 +1343,17 @@ fn succeeded_with_zero(outcome: &Outcome) -> bool {
         Outcome::Feedback(value) | Outcome::Broadcast(value) => value,
         Outcome::Silent => return false,
     };
+    // Ответ с явным числом — успех при любом его значении.
+    if !is_failure(value) && super::dispatch::reply_result(value).is_some() {
+        return true;
+    }
     let key = value
         .get("translate")
         .and_then(|key| key.as_str())
         .unwrap_or("");
     matches!(
         key,
-        "commands.function.success"
-            | "commands.execute.conditional.pass"
+        "commands.execute.conditional.pass"
             | "commands.execute.conditional.pass_count"
             | "commands.scoreboard.objectives.modify.displayAutoUpdate.enable"
             | "commands.scoreboard.objectives.modify.displayAutoUpdate.disable"
@@ -1376,6 +1387,9 @@ pub(super) fn command_result(outcome: &Outcome) -> i32 {
     };
     if is_failure(value) {
         return 0;
+    }
+    if let Some(result) = super::dispatch::reply_result(value) {
+        return result;
     }
     let key = value
         .get("translate")
@@ -1436,9 +1450,6 @@ pub(super) fn command_result(outcome: &Outcome) -> i32 {
             .and_then(|items| items.get(1))
             .and_then(|count| count.as_i64())
             .unwrap_or(0) as i32;
-    }
-    if key == "commands.function.success" {
-        return super::function::published_result();
     }
     if compute_success(key) {
         return last_stored_number(value);
@@ -1747,7 +1758,7 @@ fn data_test<'a>(
         "entity" => {
             let (token, text) = split(text);
             let (path, text) = split(text);
-            let Ok(list) = ctx.select(&exec.source, token, true) else {
+            let Ok(list) = ctx.select_from(exec.pos, &exec.source, token, true) else {
                 return Ok((false, text));
             };
             if list.len() != 1 {
@@ -1819,7 +1830,7 @@ fn items_test<'a>(
         "entity" => {
             let (token, text) = split(text);
             let (slot, text) = split(text);
-            let list = ctx
+            let list = Context::at(ctx.plan, exec.pos, exec.yaw, exec.pitch)
                 .select_any(&exec.source, token, true)
                 .unwrap_or_default();
             let Some(groups) = list
@@ -1899,7 +1910,9 @@ fn slots_test<'a>(
                     "/execute if slots entity <targets> <slot_source>",
                 )));
             }
-            let list = ctx.select(&exec.source, token, false).unwrap_or_default();
+            let list = ctx
+                .select_from(exec.pos, &exec.source, token, false)
+                .unwrap_or_default();
             if list.is_empty() {
                 return Ok((false, text));
             }
@@ -2049,6 +2062,11 @@ fn combine(outcomes: Vec<Outcome>) -> Outcome {
 /// Делит строку на первое слово и остаток.
 fn split(text: &str) -> (&str, &str) {
     let text = text.trim_start();
+    // Селектор с пробелами в скобках — одно слово.
+    if text.starts_with('@') {
+        let mut input = args::Input::new(text);
+        return (input.balanced().unwrap_or(""), input.rest());
+    }
     match text.split_once(char::is_whitespace) {
         Some((head, tail)) => (head, tail.trim_start()),
         None => (text, ""),

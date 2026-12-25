@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 /// Имена состояний блоков и биомов ↔ их ID (сетевые/внутренние).
 pub trait Names {
-    fn block_name(&self, id: u32) -> Option<(&str, &[(String, String)])>;
+    fn block_name(&self, id: u32) -> Option<(&str, &[(&str, &str)])>;
     fn block_id(&self, name: &str, props: &[(String, String)]) -> Option<u32>;
     /// Состояние по умолчанию: нужно, когда в файле нет свойств блока.
     fn block_default(&self, name: &str) -> Option<u32>;
@@ -85,7 +85,7 @@ pub fn chunk_to_nbt(
                 e.insert("id".into(), string(name));
                 let p = props
                     .iter()
-                    .map(|(k, v)| (k.clone(), string(v)))
+                    .map(|&(k, v)| (k.to_owned(), string(v)))
                     .collect::<BTreeMap<_, _>>();
                 e.insert("properties".into(), Tag::Compound(p));
                 Ok(Tag::Compound(e))
@@ -322,6 +322,8 @@ pub fn chunk_from_nbt(
         saved_ticks: Vec::new(),
         entities: Vec::new(),
         skip_initial_mobs: false,
+        marks: Default::default(),
+        surface: Default::default(),
     };
     // Свет из файла только у чанков, сохранённых со светом (`isLightOn`).
     let mut lit = root.get("isLightOn").and_then(Tag::as_i64) == Some(1);
@@ -1025,25 +1027,18 @@ mod tests {
     /// 0 = air, 1 = stone, 2/3 = grass_block snowy=false/true; биом 0 = plains.
     struct Test;
     impl Names for Test {
-        fn block_name(&self, id: u32) -> Option<(&str, &[(String, String)])> {
-            static SNOWY: std::sync::OnceLock<[Vec<(String, String)>; 2]> =
-                std::sync::OnceLock::new();
-            let p = SNOWY.get_or_init(|| {
-                [
-                    vec![("snowy".into(), "false".into())],
-                    vec![("snowy".into(), "true".into())],
-                ]
-            });
+        fn block_name(&self, id: u32) -> Option<(&str, &[(&str, &str)])> {
             Some(match id {
                 0 => ("minecraft:air", &[][..]),
                 1 => ("minecraft:stone", &[][..]),
-                2 => ("minecraft:grass_block", &p[0][..]),
-                3 => ("minecraft:grass_block", &p[1][..]),
+                2 => ("minecraft:grass_block", &[("snowy", "false")][..]),
+                3 => ("minecraft:grass_block", &[("snowy", "true")][..]),
                 _ => return None,
             })
         }
         fn block_id(&self, name: &str, props: &[(String, String)]) -> Option<u32> {
-            (0..4).find(|&id| self.block_name(id) == Some((name, props)))
+            let props: Vec<(&str, &str)> = props.iter().map(|(k, v)| (&**k, &**v)).collect();
+            (0..4).find(|&id| self.block_name(id) == Some((name, &props[..])))
         }
         fn block_default(&self, name: &str) -> Option<u32> {
             self.block_id(name, &[])

@@ -18,6 +18,7 @@ pub struct Knot {
     pub uuid: Uuid,
 }
 
+#[own_unit]
 impl PlayPlan {
     fn knot_type(&self) -> Option<i32> {
         self.survival
@@ -376,7 +377,7 @@ impl PlayPlan {
         matches!(holder, LeashHolder::Entity(u) if self.hub.players.lock().unwrap().contains_key(&u))
     }
 
-    fn sneaking(&self, player: Uuid) -> bool {
+    pub(super) fn sneaking(&self, player: Uuid) -> bool {
         self.live
             .lock()
             .unwrap()

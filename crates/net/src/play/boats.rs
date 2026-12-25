@@ -81,6 +81,7 @@ pub(super) enum Status {
     OnLand,
 }
 
+#[chunkwake_units::own_unit]
 impl Boat {
     /// ID пассажиров по местам.
     pub(super) fn rider_ids(&self) -> Vec<i32> {
@@ -182,6 +183,7 @@ pub(super) enum BoatUse {
     Open(usize, serde_json::Value),
 }
 
+#[own_unit]
 impl PlayPlan {
     pub(super) fn boat_type(&self, kind: &str) -> Option<i32> {
         self.survival.entity_types.get(kind).copied()
@@ -1867,6 +1869,7 @@ const GRAVITY: f64 = 0.04;
 /// Допуск `Shapes.collide`.
 const COLLIDE_EPS: f64 = 1e-7;
 
+#[chunkwake_units::own_unit]
 impl Boat {
     fn bounds(&self) -> ([f64; 3], [f64; 3]) {
         let half = WIDTH / 2.0;

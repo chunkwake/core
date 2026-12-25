@@ -10,6 +10,7 @@ use super::{PlayPlan, recipe_book};
 use crate::furnace::Cook;
 use chunkwake_data::recipes::{Ingredient, Recipe, Smithing, SmithingKind};
 use chunkwake_protocol::inventory::{Slot, Stack};
+use chunkwake_units::own_unit;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +28,7 @@ struct Choice {
     exact: Vec<Stack>,
 }
 
+#[chunkwake_units::own_unit]
 impl Choice {
     fn test(&self, s: &Stack) -> bool {
         if self.exact.is_empty() {
@@ -82,6 +84,7 @@ struct Set {
     all_removed: bool,
 }
 
+#[chunkwake_units::own_unit]
 impl Set {
     fn customs(&self) -> impl Iterator<Item = &Arc<Custom>> {
         self.list.iter().flatten()
@@ -105,6 +108,7 @@ pub struct Registry {
     touched: AtomicBool,
 }
 
+#[chunkwake_units::own_unit]
 impl Registry {
     fn get(&self) -> Option<Arc<Set>> {
         self.touched
@@ -201,6 +205,7 @@ struct Cooked {
     index: u32,
 }
 
+#[own_unit]
 impl PlayPlan {
     fn read_choice(&self, v: &Value) -> Option<Choice> {
         let text = |v: &Value| v.as_str().map(str::to_owned);

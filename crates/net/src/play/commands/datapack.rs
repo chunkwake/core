@@ -94,24 +94,40 @@ pub(super) fn list_enabled(ctx: &Context<'_>, _call: &Call<'_>) -> Outcome {
     Outcome::Feedback(json!({"text": list_text(ctx, false)}))
 }
 
+/// `DatapackManager` плагинов: строки `имя включён`, ваниль всегда включена.
+pub(in crate::play) fn api_list(dir: Option<PathBuf>) -> String {
+    let mut out = "vanilla 1".to_owned();
+    if let Some(dir) = dir {
+        let all = packs(&dir);
+        let enabled = read_enabled(&dir, &all);
+        for (name, _) in &all {
+            let on = u8::from(enabled.contains(name));
+            out.push_str(&format!("\nfile/{name} {on}"));
+        }
+    }
+    out
+}
+
+/// `Datapack.setEnabled`: тот же файл, что и у `/datapack enable|disable`.
+pub(in crate::play) fn api_set(dir: &Path, name: &str, enable: bool) -> Result<(), String> {
+    let all = packs(dir);
+    let mut enabled = read_enabled(dir, &all);
+    if !all.iter().any(|(n, _)| n == name) {
+        return Err(format!("unknown data pack {name}"));
+    }
+    if !enable {
+        enabled.retain(|n| n != name);
+    } else if !enabled.iter().any(|n| n == name) {
+        enabled.push(name.to_owned());
+    }
+    write_enabled(dir, &enabled).map_err(|e| e.to_string())
+}
+
 fn edit_enabled(ctx: &Context<'_>, name: &str, enable: bool) -> Result<(), String> {
     let Some(dir) = datapacks_dir(ctx) else {
         return Err("world directory is unavailable".into());
     };
-    let all = packs(&dir);
-    let mut enabled = read_enabled(&dir, &all);
-    let known = all.iter().any(|(n, _)| n == name);
-    if !known {
-        return Err(format!("unknown data pack {name}"));
-    }
-    if enable {
-        if !enabled.iter().any(|n| n == name) {
-            enabled.push(name.to_owned());
-        }
-    } else {
-        enabled.retain(|n| n != name);
-    }
-    write_enabled(&dir, &enabled).map_err(|e| e.to_string())
+    api_set(&dir, name, enable)
 }
 
 pub(super) fn enable(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {

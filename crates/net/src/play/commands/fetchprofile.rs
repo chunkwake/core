@@ -54,10 +54,7 @@ fn by_entity(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return failed("argument.entity.toomany", Vec::new());
     }
     let Some(profile) = player_profile(ctx.plan, target) else {
-        return failed(
-            "commands.fetchprofile.no_profile",
-            vec![json!({"text": target.name})],
-        );
+        return failed("commands.fetchprofile.no_profile", vec![target.shown()]);
     };
     report(
         "commands.fetchprofile.entity.success",

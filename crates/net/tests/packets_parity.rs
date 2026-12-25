@@ -1,7 +1,7 @@
 //! Какие serverbound play-пакеты 26.3 сервер обрабатывает.
 //!
 //! Оракул — `reports/packets.json` из кэша данных; наша сторона — таблица
-//! `sb("…")` в `play.rs`. Необработанные пакеты перечислены явно в
+//! `sb("…")` в `play/plan.rs`. Необработанные пакеты перечислены явно в
 //! [`UNHANDLED`]: тест падает, если пакет обработали и не вычеркнули, или если
 //! в ванили появился пакет, которого нет ни там, ни там. Без кэша тест
 //! пропускается, как `commands_parity`.
@@ -36,9 +36,9 @@ fn packets_json() -> Option<String> {
         .and_then(|p| std::fs::read_to_string(p).ok())
 }
 
-/// Имена из `sb("…")` в исходнике `play.rs`.
+/// Имена из `sb("…")` в исходнике `play/plan.rs`.
 fn handled() -> BTreeSet<String> {
-    let src = include_str!("../src/play.rs");
+    let src = include_str!("../src/play/plan.rs");
     src.split("sb(\"")
         .skip(1)
         .filter_map(|rest| rest.split_once("\")").map(|(name, _)| name.to_owned()))

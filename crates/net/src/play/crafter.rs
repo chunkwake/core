@@ -20,6 +20,7 @@ pub(super) fn crafter_front(orientation: &str) -> Option<usize> {
     crate::redstone::DIRS.iter().position(|d| *d == front)
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Маска выключенных слотов (`disabled_slots`): бит `i` — слот `i`.
     pub(super) fn crafter_disabled(&self, pos: [i32; 3]) -> u16 {

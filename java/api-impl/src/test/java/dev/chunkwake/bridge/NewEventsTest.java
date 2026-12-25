@@ -101,6 +101,43 @@ class NewEventsTest {
     }
 
     @Test
+    void rconCommandAnswersToItsSender() {
+        on(org.bukkit.event.server.RemoteServerCommandEvent.class,
+                org.bukkit.event.server.RemoteServerCommandEvent.getHandlerList(), e -> {
+                    var remote = (org.bukkit.command.RemoteConsoleCommandSender) e.getSender();
+                    assertEquals("/127.0.0.1:4000", remote.getAddress().toString());
+                    e.setCommand("echo hi");
+                });
+        assertEquals("m echo hi", send(440, "127.0.0.1 4000\nsay hi"));
+        server.commandMap().register("test", new org.bukkit.command.Command("echo") {
+            @Override
+            public boolean execute(org.bukkit.command.CommandSender sender, String label, String[] args) {
+                sender.sendMessage("got " + args[0]);
+                sender.sendMessage(net.kyori.adventure.text.Component.text("by " + sender.getName()));
+                return true;
+            }
+        });
+        assertEquals("1got hi\nby Rcon\n", send(441, "127.0.0.1 4000\necho hi"));
+        assertEquals("0", send(441, "127.0.0.1 4000\nnosuchcommand"));
+    }
+
+    @Test
+    void queryEventEditsTheAnswer() {
+        on(com.destroystokyo.paper.event.server.GS4QueryEvent.class,
+                com.destroystokyo.paper.event.server.GS4QueryEvent.getHandlerList(), e -> {
+                    assertEquals(com.destroystokyo.paper.event.server.GS4QueryEvent.QueryType.FULL, e.getQueryType());
+                    assertEquals("127.0.0.1", e.getQuerierAddress().getHostAddress());
+                    assertEquals(java.util.List.of("Ann", "Bob"), java.util.List.copyOf(e.getResponse().getPlayers()));
+                    e.setResponse(e.getResponse().toBuilder().motd("New").maxPlayers(5).build());
+                });
+        String[] reply = send(442, "FULL 127.0.0.1 2 20 25565\nOld\n26.3\nworld\n1.2.3.4\nAnn Bob\n").split("\n");
+        assertEquals("2 5 25565", reply[0]);
+        assertEquals("New", reply[1]);
+        assertEquals("Ann Bob", reply[5]);
+        assertTrue(reply[6].startsWith("Chunkwake on 26.3"), reply[6]);
+    }
+
+    @Test
     void swapHandsCancel() {
         on(org.bukkit.event.player.PlayerSwapHandItemsEvent.class,
                 org.bukkit.event.player.PlayerSwapHandItemsEvent.getHandlerList(), e -> e.setCancelled(true));
@@ -408,5 +445,169 @@ class NewEventsTest {
                 });
         assertEquals("c", send(336, "Guest ADDED -"));
         assertEquals("", send(336, "Guest REMOVED -"));
+    }
+
+    @Test
+    void suggestionsAndCommandsCanBeFiltered() {
+        on(com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent.class,
+                com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent.getHandlerList(), e -> {
+                    assertEquals("/t a", e.getBuffer());
+                    var range = e.getSuggestions().getRange();
+                    e.setSuggestions(new com.mojang.brigadier.suggestion.Suggestions(range,
+                            java.util.List.of(new com.mojang.brigadier.suggestion.Suggestion(range, "only"))));
+                });
+        assertEquals("3 1\nonly", send(420, "3 1\n/t a\nab\nac"));
+        on(com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent.class,
+                com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent.getHandlerList(), e -> {
+                    if (e.isAsynchronous() || e.hasFiredAsync()) {
+                        e.getCommandNode().getChildren().removeIf(
+                                n -> ((com.mojang.brigadier.tree.CommandNode<?>) n).getName().equals("secret"));
+                    }
+                });
+        var names = new java.util.LinkedHashSet<>(java.util.List.of("open", "secret"));
+        ConnectionEvents.sendCommands(player.api, names);
+        assertEquals(java.util.Set.of("open"), names);
+    }
+
+    @Test
+    void chatDecorateReplacesText() {
+        on(io.papermc.paper.event.player.AsyncChatDecorateEvent.class,
+                io.papermc.paper.event.player.AsyncChatDecorateEvent.getHandlerList(),
+                e -> e.result(net.kyori.adventure.text.Component.text("chat")));
+        on(io.papermc.paper.event.player.AsyncChatCommandDecorateEvent.class,
+                io.papermc.paper.event.player.AsyncChatCommandDecorateEvent.getHandlerList(),
+                e -> e.result(net.kyori.adventure.text.Component.text("command")));
+        var hi = net.kyori.adventure.text.Component.text("hi");
+        assertEquals(net.kyori.adventure.text.Component.text("chat"),
+                ConnectionEvents.decorate(player.api, false, hi));
+        assertTrue(send(422, "hi").contains("command"));
+    }
+
+    @Test
+    void movementAttackAndUnknownEntity() {
+        on(io.papermc.paper.event.player.PlayerFailMoveEvent.class,
+                io.papermc.paper.event.player.PlayerFailMoveEvent.getHandlerList(), e -> {
+                    assertEquals(9.0, e.getTo().getX());
+                    e.setAllowed(true);
+                    e.setLogWarning(false);
+                });
+        assertEquals("1 0", send(425, "1 64 1 0 0 9 64 1 90 0"));
+        var seen = new java.util.ArrayList<Integer>();
+        on(com.destroystokyo.paper.event.player.PlayerUseUnknownEntityEvent.class,
+                com.destroystokyo.paper.event.player.PlayerUseUnknownEntityEvent.getHandlerList(), e -> {
+                    assertTrue(e.isAttack());
+                    seen.add(e.getEntityId());
+                });
+        send(426, "77 1 HAND -");
+        assertEquals(java.util.List.of(77), seen);
+        var ticks = new java.util.ArrayList<Player>();
+        on(io.papermc.paper.event.packet.ClientTickEndEvent.class,
+                io.papermc.paper.event.packet.ClientTickEndEvent.getHandlerList(), e -> ticks.add(e.getPlayer()));
+        send(424, "");
+        assertEquals(1, ticks.size());
+    }
+
+    @Test
+    void inventoryEventsFromPlayerActions() {
+        on(io.papermc.paper.event.inventory.ItemCraftedEvent.class,
+                io.papermc.paper.event.inventory.ItemCraftedEvent.getHandlerList(),
+                e -> assertEquals(Material.STICK, e.getCraftedItem().getType()));
+        assertEquals("", send(423, "\nminecraft:stick 4"));
+        on(io.papermc.paper.event.player.PlayerMapFilledEvent.class,
+                io.papermc.paper.event.player.PlayerMapFilledEvent.getHandlerList(),
+                e -> e.setCreatedMap(new ItemStack(Material.PAPER, 2)));
+        assertEquals("minecraft:paper 2", send(429, "\nminecraft:map 1\nminecraft:filled_map 1"));
+        on(io.papermc.paper.event.player.PlayerSwapWithEquipmentSlotEvent.class,
+                io.papermc.paper.event.player.PlayerSwapWithEquipmentSlotEvent.getHandlerList(), e -> {
+                    assertEquals(org.bukkit.inventory.EquipmentSlot.HEAD, e.getSlot());
+                    e.setCancelled(true);
+                });
+        assertEquals("c", send(430, "HEAD\nminecraft:iron_helmet 1\n-"));
+        on(com.destroystokyo.paper.event.player.PlayerReadyArrowEvent.class,
+                com.destroystokyo.paper.event.player.PlayerReadyArrowEvent.getHandlerList(), e -> {
+                    assertEquals(Material.BOW, e.getBow().getType());
+                    e.setCancelled(true);
+                });
+        assertEquals("c", send(431, "\nminecraft:bow 1\nminecraft:arrow 5"));
+    }
+
+    @Test
+    void bedAndBeacon() {
+        on(io.papermc.paper.event.player.PlayerBedFailEnterEvent.class,
+                io.papermc.paper.event.player.PlayerBedFailEnterEvent.getHandlerList(), e -> {
+                    assertEquals(io.papermc.paper.event.player.PlayerBedFailEnterEvent.FailReason.NOT_SAFE,
+                            e.getFailReason());
+                    e.setWillExplode(true);
+                    e.setMessage(null);
+                });
+        assertEquals("1\n-", send(427, "NOT_SAFE 1 64 1 0\n-"));
+        on(io.papermc.paper.event.player.PlayerChangeBeaconEffectEvent.class,
+                io.papermc.paper.event.player.PlayerChangeBeaconEffectEvent.getHandlerList(), e -> {
+                    assertEquals(org.bukkit.potion.PotionEffectType.SPEED, e.getPrimary());
+                    e.setSecondary(org.bukkit.potion.PotionEffectType.REGENERATION);
+                    e.setConsumeItem(false);
+                });
+        assertEquals("minecraft:speed minecraft:regeneration 0", send(428, "1 64 1 minecraft:speed -"));
+    }
+
+    @Test
+    void handshakeCanRewriteOrRefuse() {
+        var type = com.destroystokyo.paper.event.player.PlayerHandshakeEvent.class;
+        var list = com.destroystokyo.paper.event.player.PlayerHandshakeEvent.getHandlerList();
+        on(type, list, e -> {
+            if (e.getOriginalHandshake().equals("proxy")) {
+                e.setCancelled(false);
+                e.setServerHostname("play.example");
+                e.setSocketAddressHostname("10.0.0.7");
+                e.setUniqueId(ID);
+                e.setPropertiesJson("[{\"name\":\"textures\",\"value\":\"v\",\"signature\":\"s\"}]");
+            } else if (e.getOriginalHandshake().equals("bad")) {
+                e.setCancelled(false);
+                e.setFailed(true);
+            }
+        });
+        assertEquals("s 10.0.0.7 " + ID + "\ntextures v s", send(438, "1.2.3.4\nproxy"));
+        assertTrue(send(438, "1.2.3.4\nbad").startsWith("f "));
+        assertEquals("", send(438, "1.2.3.4\nplain"));
+    }
+
+    @Test
+    void profileEventsAvoidTheRequest() {
+        var seen = new java.util.ArrayList<String>();
+        on(com.destroystokyo.paper.event.profile.PreLookupProfileEvent.class,
+                com.destroystokyo.paper.event.profile.PreLookupProfileEvent.getHandlerList(), e -> {
+                    seen.add(e.getName());
+                    e.setUUID(ID);
+                });
+        on(com.destroystokyo.paper.event.profile.PreFillProfileEvent.class,
+                com.destroystokyo.paper.event.profile.PreFillProfileEvent.getHandlerList(),
+                e -> e.getPlayerProfile().setProperty(
+                        new com.destroystokyo.paper.profile.ProfileProperty("textures", "v")));
+        var result = ProfileSession.fetchByName("Alex");
+        assertEquals(ID, result.id());
+        assertEquals("textures", result.properties().get(0).getName());
+        assertEquals(java.util.List.of("Alex"), seen);
+    }
+
+    @Test
+    void reloadAndServiceEvents() {
+        var causes = new java.util.ArrayList<Object>();
+        on(io.papermc.paper.event.server.ServerResourcesReloadedEvent.class,
+                io.papermc.paper.event.server.ServerResourcesReloadedEvent.getHandlerList(),
+                e -> causes.add(e.getCause()));
+        send(437, "COMMAND");
+        assertEquals(java.util.List.of(
+                io.papermc.paper.event.server.ServerResourcesReloadedEvent.Cause.COMMAND), causes);
+        // Службы шлёт сам `SimpleServicesManager` из paper-api.
+        var services = new java.util.ArrayList<String>();
+        on(org.bukkit.event.server.ServiceRegisterEvent.class,
+                org.bukkit.event.server.ServiceRegisterEvent.getHandlerList(), e -> services.add("+"));
+        on(org.bukkit.event.server.ServiceUnregisterEvent.class,
+                org.bukkit.event.server.ServiceUnregisterEvent.getHandlerList(), e -> services.add("-"));
+        Runnable service = () -> {};
+        server.api.getServicesManager().register(Runnable.class, service, plugin,
+                org.bukkit.plugin.ServicePriority.Normal);
+        server.api.getServicesManager().unregister(service);
+        assertEquals(java.util.List.of("+", "-"), services);
     }
 }

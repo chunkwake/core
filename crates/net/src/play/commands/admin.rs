@@ -4,9 +4,10 @@
 
 use super::Context;
 use super::args;
-use super::dispatch::{Call, Outcome, translate};
+use super::dispatch::{Call, Outcome, failed, report, report_lines, success, translate};
 use super::entity::usage;
 use super::state::{AccessList, canonical_ip};
+use crate::live::Event;
 use serde_json::{Value, json};
 
 /// `/op <targets>`.
@@ -109,38 +110,57 @@ pub(super) fn whitelist(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 return usage("/whitelist <add|remove> <player>");
             };
             let added = sub == "add";
-            let changed = ctx.plan.set_whitelisted(name, added);
-            let key = match (added, changed) {
-                (true, true) => "commands.whitelist.add.success",
-                (false, true) => "commands.whitelist.remove.success",
-                (true, false) => "commands.whitelist.add.failed",
-                (false, false) => "commands.whitelist.remove.failed",
+            if !ctx.plan.set_whitelisted(name, added) {
+                let key = if added {
+                    "commands.whitelist.add.failed"
+                } else {
+                    "commands.whitelist.remove.failed"
+                };
+                return failed(key, Vec::new());
+            }
+            let key = if added {
+                "commands.whitelist.add.success"
+            } else {
+                "commands.whitelist.remove.success"
             };
-            Outcome::Feedback(translate(key, vec![json!({"text": name})]))
+            success(key, vec![json!({"text": name})], 1)
         }
         "list" => {
             let access = ctx.vars().access();
-            if access.whitelist.is_empty() {
-                return Outcome::Feedback(translate("commands.whitelist.list", Vec::new()));
+            let count = access.whitelist.len();
+            if count == 0 {
+                return report("commands.whitelist.none", Vec::new(), 0);
             }
-            Outcome::Feedback(translate(
+            report(
                 "commands.whitelist.list",
                 vec![
+                    Value::from(count),
                     json!({"text": access.whitelist.join(", ")}),
-                    Value::from(access.whitelist.len()),
                 ],
-            ))
+                count as i32,
+            )
         }
         "reload" => {
             ctx.plan.reload_whitelist();
-            Outcome::Feedback(translate("commands.whitelist.reloaded", Vec::new()))
+            success("commands.whitelist.reloaded", Vec::new(), 1)
         }
         "on" | "off" => {
-            ctx.plan.set_whitelist_enabled(sub == "on");
-            Outcome::Feedback(translate(
-                &format!("commands.whitelist.{}", sub),
-                Vec::new(),
-            ))
+            let on = sub == "on";
+            if ctx.plan.whitelist_enabled() == on {
+                let key = if on {
+                    "commands.whitelist.alreadyOn"
+                } else {
+                    "commands.whitelist.alreadyOff"
+                };
+                return failed(key, Vec::new());
+            }
+            ctx.plan.set_whitelist_enabled(on);
+            let key = if on {
+                "commands.whitelist.enabled"
+            } else {
+                "commands.whitelist.disabled"
+            };
+            success(key, Vec::new(), 1)
         }
         _ => usage("/whitelist <add|remove|list|reload|on|off>"),
     }
@@ -169,10 +189,10 @@ fn ban_common(ctx: &Context<'_>, call: &Call<'_>, list: AccessList) -> Outcome {
         if name.parse::<std::net::IpAddr>().is_err()
             && ctx.plan.command_targets_named(name).is_none()
         {
-            return Outcome::Feedback(translate("commands.banip.failed", Vec::new()));
+            return failed("commands.banip.invalid", Vec::new());
         }
         let Some(ip) = resolve_ip(ctx.vars(), name) else {
-            return Outcome::Feedback(translate("commands.banip.failed", Vec::new()));
+            return failed("commands.banip.invalid", Vec::new());
         };
         ip
     } else {
@@ -190,7 +210,7 @@ fn ban_common(ctx: &Context<'_>, call: &Call<'_>, list: AccessList) -> Outcome {
         } else {
             "commands.ban.failed"
         };
-        return Outcome::Feedback(translate(key, Vec::new()));
+        return failed(key, Vec::new());
     }
     // Кикаем забаненного игрока, как ванила: `multiplayer.disconnect.banned`
     // (`ip_banned` для `/ban-ip`), причина бана в сообщение не идёт.
@@ -213,20 +233,41 @@ fn ban_common(ctx: &Context<'_>, call: &Call<'_>, list: AccessList) -> Outcome {
         }
     }
     let mut kicked = std::collections::HashSet::new();
+    let mut names = Vec::new();
     for target in &targets {
         if kicked.insert(target.uuid) {
+            names.push(target.name.clone());
             ctx.plan.kick(target.uuid, &message, cause);
         }
     }
-    let key = if list == AccessList::BannedIps {
-        "commands.banip.success"
+    // `BanPlayerCommands`/`BanIpCommands`: причина — своя или стандартная.
+    let why = if reason.is_empty() {
+        json!({"translate": "multiplayer.disconnect.banned.reason.default"})
     } else {
-        "commands.ban.success"
+        json!({"text": reason})
     };
-    Outcome::Feedback(translate(
-        key,
-        vec![json!({"text": target}), json!({"text": reason})],
-    ))
+    if list != AccessList::BannedIps {
+        return success(
+            "commands.ban.success",
+            vec![json!({"text": target}), why],
+            1,
+        );
+    }
+    let shown = success(
+        "commands.banip.success",
+        vec![json!({"text": target}), why],
+        names.len() as i32,
+    );
+    if !names.is_empty()
+        && let Some(viewer) = call.source.uuid
+    {
+        let info = translate(
+            "commands.banip.info",
+            vec![json!(names.len()), json!({"text": names.join(", ")})],
+        );
+        ctx.plan.send_json(viewer, &info.to_string());
+    }
+    shown
 }
 
 /// `/ban-ip <игрок|адрес>`: ник превращается в последний известный адрес,
@@ -242,22 +283,47 @@ fn resolve_ip(vars: &super::state::ServerVars, name: &str) -> Option<String> {
 /// [`Call::path`].
 pub(super) fn banlist(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let mut input = call.t();
-    let ips = call.path.first().map(String::as_str) == Some("ips") || input.word() == Some("ips");
+    let only = call
+        .path
+        .first()
+        .map(String::as_str)
+        .or_else(|| input.word());
     let access = ctx.vars().access();
-    let list = if ips {
-        access.banned_ips
-    } else {
-        access.banned_players
-    };
-    let key = if ips {
-        "commands.banlist.ips"
-    } else {
-        "commands.banlist.players"
-    };
-    Outcome::Feedback(translate(
-        key,
-        vec![json!({"text": list.join(", ")}), Value::from(list.len())],
-    ))
+    // Без уточнения — и игроки, и адреса.
+    let mut entries: Vec<(bool, &String)> = Vec::new();
+    if only != Some("ips") {
+        entries.extend(access.banned_players.iter().map(|name| (false, name)));
+    }
+    if only != Some("players") {
+        entries.extend(access.banned_ips.iter().map(|ip| (true, ip)));
+    }
+    if entries.is_empty() {
+        return report("commands.banlist.none", Vec::new(), 0);
+    }
+    let count = entries.len();
+    let lines = entries
+        .into_iter()
+        .map(|(ips, name)| {
+            let (source, reason) = ctx
+                .vars()
+                .ban_details(ips, name)
+                .unwrap_or_else(|| ("Server".into(), "Banned by an operator.".into()));
+            translate(
+                "commands.banlist.entry",
+                vec![
+                    json!({"text": name}),
+                    json!({"text": source}),
+                    json!({"text": reason}),
+                ],
+            )
+        })
+        .collect();
+    report_lines(
+        "commands.banlist.list",
+        vec![Value::from(count)],
+        count as i32,
+        lines,
+    )
 }
 
 /// `/pardon`, `/pardon-ip`.
@@ -277,20 +343,23 @@ fn pardon_common(ctx: &Context<'_>, call: &Call<'_>, list: AccessList) -> Outcom
     };
     let target = if list == AccessList::BannedIps {
         // `/pardon-ip` в ванили принимает только адрес, не ник.
-        name.parse::<std::net::IpAddr>()
-            .ok()
-            .map_or_else(|| name.to_owned(), |ip| canonical_ip(ip).to_string())
+        let Ok(ip) = name.parse::<std::net::IpAddr>() else {
+            return failed("commands.pardonip.invalid", Vec::new());
+        };
+        canonical_ip(ip).to_string()
     } else {
         name.to_owned()
     };
     let changed = ctx.vars().update_access(list, &target, Some(false));
-    let key = match (list, changed) {
-        (AccessList::BannedIps, true) => "commands.unbanip.success",
-        (AccessList::BannedIps, false) => "commands.unbanip.failed",
-        (_, true) => "commands.unban.success",
-        (_, false) => "commands.unban.failed",
+    let (done, not) = if list == AccessList::BannedIps {
+        ("commands.pardonip.success", "commands.pardonip.failed")
+    } else {
+        ("commands.pardon.success", "commands.pardon.failed")
     };
-    Outcome::Feedback(translate(key, vec![json!({"text": target})]))
+    if !changed {
+        return failed(not, Vec::new());
+    }
+    success(done, vec![json!({"text": target})], 1)
 }
 
 /// `/save-all [flush]`.
@@ -322,17 +391,23 @@ pub(super) fn publish(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         .word()
         .and_then(|t| args::int(t, 1, 65_535))
         .unwrap_or(25565);
+    if let Some(current) = ctx.vars().published() {
+        return failed(
+            "commands.publish.alreadyPublished",
+            vec![Value::from(current)],
+        );
+    }
     ctx.vars().set_published(Some(port as u16));
-    Outcome::Feedback(translate(
-        "commands.publish.started",
-        vec![Value::from(port)],
-    ))
+    success("commands.publish.started", vec![Value::from(port)], port)
 }
 
 /// `/unpublish`.
 pub(super) fn unpublish(ctx: &Context<'_>, _call: &Call<'_>) -> Outcome {
+    if ctx.vars().published().is_none() {
+        return failed("commands.unpublish.notPublished", Vec::new());
+    }
     ctx.vars().set_published(None);
-    Outcome::Feedback(translate("commands.publish.stopped", Vec::new()))
+    success("commands.unpublish.success", Vec::new(), 1)
 }
 
 /// `/transfer <host> [<port>] [<players>]`.
@@ -350,22 +425,38 @@ pub(super) fn transfer(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Ok(list) => list,
         Err(e) => return Outcome::Feedback(e.component()),
     };
+    if targets.is_empty() {
+        return failed("commands.transfer.error.no_players", Vec::new());
+    }
     for target in &targets {
         ctx.plan.transfer(target.uuid, host, port as u16);
     }
-    Outcome::Feedback(translate(
-        "commands.transfer.success",
-        vec![
-            json!({"text": host}),
-            Value::from(port),
+    let single = targets.len() == 1;
+    let (key, who) = if single {
+        (
+            "commands.transfer.success.single",
+            json!({"text": targets[0].name}),
+        )
+    } else {
+        (
+            "commands.transfer.success.multiple",
             Value::from(targets.len()),
-        ],
-    ))
+        )
+    };
+    success(
+        key,
+        vec![who, json!({"text": host}), Value::from(port)],
+        targets.len() as i32,
+    )
 }
 
 /// `/reload`: перечитать `ops.json`, белый список и правила с диска.
 pub(super) fn reload(ctx: &Context<'_>, _call: &Call<'_>) -> Outcome {
     ctx.plan.reload_configuration();
+    ctx.plan
+        .notify_event(Event::ResourcesReloaded, uuid::Uuid::nil(), || {
+            "COMMAND".into()
+        });
     Outcome::Feedback(translate("commands.reload.success", Vec::new()))
 }
 

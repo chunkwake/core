@@ -322,7 +322,7 @@ fn compare(regions: &Path, data: &Path, seed: i64, radius: i32) -> Result<(), St
                         names
                             .block_name(want.block(x, y, z))
                             .is_some_and(|(_, props)| {
-                                props.iter().any(|(k, v)| k == "level" && v != "0")
+                                props.iter().any(|(k, v)| *k == "level" && *v != "0")
                             });
                     if a != b && flowing && a == "air" {
                         flows += 1;
@@ -443,7 +443,7 @@ struct FileNames<'a> {
 }
 
 impl Names for FileNames<'_> {
-    fn block_name(&self, id: u32) -> Option<(&str, &[(String, String)])> {
+    fn block_name(&self, id: u32) -> Option<(&str, &[(&str, &str)])> {
         self.blocks.state(id)
     }
     fn block_id(&self, name: &str, props: &[(String, String)]) -> Option<u32> {

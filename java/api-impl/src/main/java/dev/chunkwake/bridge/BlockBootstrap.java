@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.stream.JsonReader;
 import java.io.Reader;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -58,7 +59,8 @@ final class BlockBootstrap {
         int blockCount = 0;
         int stateCount = 0;
         try (Reader reader = Files.newBufferedReader(reports)) {
-            JsonObject root = JsonParser.parseReader(reader).getAsJsonObject();
+            // Потоком, а не деревом: дерево 7 МБ текста занимает в куче сотню.
+            JsonReader json = new JsonReader(reader);
             // Сначала инициализируем Blocks (его <clinit> заводит заглушки
             // в реестре), затем очищаем реестр и наполняем реальными id.
             // Поля Blocks не final: linkBlocksFields подменит их ниже.
@@ -71,35 +73,9 @@ final class BlockBootstrap {
             // начинаются с нуля, поэтому реестр нужно очистить, иначе
             // состояние с id 0 останется заглушкой air.
             Block.BLOCK_STATE_REGISTRY.clear();
-            for (Map.Entry<String, JsonElement> entry : root.entrySet()) {
-                String name = entry.getKey();
-                JsonObject definition = entry.getValue().getAsJsonObject();
-                JsonArray stateArray = definition.getAsJsonArray("states");
-                if (stateArray == null) {
-                    continue;
-                }
-                Map<String, Property<?>> properties = parseProperties(name,
-                        definition.getAsJsonObject("properties"));
-                Block block = createBlock(name);
-                boolean blockEntity = isBlockEntityBlock(name);
-                List<BlockState> list = new ArrayList<>(stateArray.size());
-                BlockState defaultState = null;
-                for (JsonElement element : stateArray) {
-                    JsonObject stateJson = element.getAsJsonObject();
-                    int id = stateJson.get("id").getAsInt();
-                    Map<Property<?>, Comparable<?>> values = parseValues(stateJson, properties);
-                    boolean air = isAir(name);
-                    BlockState state = new BlockState(block, id, air, !air, blockEntity,
-                            fluidOf(name), values);
-                    Block.BLOCK_STATE_REGISTRY.addMapping(state, id);
-                    list.add(state);
-                    stateCount++;
-                    if (defaultState == null || stateJson.has("default")) {
-                        defaultState = state;
-                    }
-                }
-                block.defineStates(list, defaultState, properties.values());
-                BuiltInRegistries.BLOCK.register(Identifier.parse(name), block);
+            json.beginObject();
+            while (json.hasNext()) {
+                stateCount += readBlock(json, json.nextName());
                 blockCount++;
             }
             linkBlocksFields();
@@ -108,6 +84,82 @@ final class BlockBootstrap {
                     + tags + " tags");
         } catch (Throwable broken) {
             Bridge.log(1, "blocks: bootstrap failed: " + broken);
+        }
+    }
+
+    /**
+     * Один блок отчёта; возвращает число состояний. Генератор ванили сортирует
+     * ключи, поэтому {@code properties} всегда идут раньше {@code states}.
+     */
+    private static int readBlock(JsonReader json, String name) throws java.io.IOException {
+        Map<String, Property<?>> properties = Map.of();
+        Property<?>[] keys = new Property<?>[0];
+        Block block = createBlock(name);
+        boolean blockEntity = isBlockEntityBlock(name);
+        boolean air = isAir(name);
+        List<BlockState> list = new ArrayList<>();
+        BlockState defaultState = null;
+        json.beginObject();
+        while (json.hasNext()) {
+            switch (json.nextName()) {
+                case "properties" -> {
+                    properties = parseProperties(name, JsonParser.parseReader(json).getAsJsonObject());
+                    keys = properties.values().toArray(keys);
+                }
+                case "states" -> {
+                    json.beginArray();
+                    while (json.hasNext()) {
+                        int id = -1;
+                        boolean isDefault = false;
+                        Comparable<?>[] values = new Comparable<?>[keys.length];
+                        json.beginObject();
+                        while (json.hasNext()) {
+                            switch (json.nextName()) {
+                                case "id" -> id = json.nextInt();
+                                case "default" -> isDefault = json.nextBoolean();
+                                case "properties" -> readValues(json, keys, values);
+                                default -> json.skipValue();
+                            }
+                        }
+                        json.endObject();
+                        BlockState state = new BlockState(block, id, air, !air, blockEntity,
+                                fluidOf(name), keys, values);
+                        Block.BLOCK_STATE_REGISTRY.addMapping(state, id);
+                        list.add(state);
+                        if (defaultState == null || isDefault) {
+                            defaultState = state;
+                        }
+                    }
+                    json.endArray();
+                }
+                default -> json.skipValue();
+            }
+        }
+        json.endObject();
+        block.defineStates(list, defaultState, properties.values());
+        BuiltInRegistries.BLOCK.register(Identifier.parse(name), block);
+        return list.size();
+    }
+
+    /** Значения состояния — на места их свойств в {@code keys}. */
+    private static void readValues(JsonReader json, Property<?>[] keys, Comparable<?>[] out)
+            throws java.io.IOException {
+        json.beginObject();
+        while (json.hasNext()) {
+            String name = json.nextName();
+            String text = json.nextString();
+            for (int i = 0; i < keys.length; i++) {
+                if (keys[i].getName().equals(name)) {
+                    out[i] = parseValue(keys[i], text);
+                    break;
+                }
+            }
+        }
+        json.endObject();
+        for (int i = 0; i < out.length; i++) {
+            if (out[i] == null) {
+                throw new java.io.IOException("нет значения свойства " + keys[i].getName());
+            }
         }
     }
 
@@ -188,26 +240,6 @@ final class BlockBootstrap {
             }
         }
         return out;
-    }
-
-    private static Map<Property<?>, Comparable<?>> parseValues(JsonObject stateJson,
-            Map<String, Property<?>> properties) {
-        Map<Property<?>, Comparable<?>> values = new LinkedHashMap<>();
-        JsonObject stateProperties = stateJson.getAsJsonObject("properties");
-        if (stateProperties == null) {
-            return values;
-        }
-        for (Map.Entry<String, JsonElement> entry : stateProperties.entrySet()) {
-            Property<?> property = properties.get(entry.getKey());
-            if (property == null) {
-                continue;
-            }
-            Comparable<?> parsed = parseValue(property, entry.getValue().getAsString());
-            if (parsed != null) {
-                values.put(property, parsed);
-            }
-        }
-        return values;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

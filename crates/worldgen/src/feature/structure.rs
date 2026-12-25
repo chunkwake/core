@@ -1123,6 +1123,41 @@ impl Structures {
             .map(|(name, _, _)| name.clone())
             .collect()
     }
+    /// `StructureManager.startsForStructure`: старты, чья рамка задевает чанк.
+    /// Строка на старт: `ключ;x0,y0,z0,x1,y1,z1;…` — рамки кусков (Bukkit API).
+    pub(crate) fn referenced(&self, columns: &dyn Columns, cx: i32, cz: i32) -> String {
+        let (lo, hi) = ([cx * 16, cz * 16], [cx * 16 + 15, cz * 16 + 15]);
+        let mut out = String::new();
+        for (si, sx, sz, layout) in self.nearby(cx, cz, REACH, columns) {
+            let Some((min, max)) = union_bounds(layout.pieces.iter().map(|p| (p.min, p.max)))
+            else {
+                continue;
+            };
+            if max[0] < lo[0] || min[0] > hi[0] || max[2] < lo[1] || min[2] > hi[1] {
+                continue;
+            }
+            // Вид старта: тот, чью пробу принимает его чанк.
+            let Some(kind) = self.sets[si].kinds.iter().find(|k| {
+                let wanted = HashSet::from([k.name.clone()]);
+                self.sets[si].kinds.len() == 1 || self.probe(si, sx, sz, columns, &wanted).is_some()
+            }) else {
+                continue;
+            };
+            out.push_str(&kind.name);
+            for p in &layout.pieces {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut out,
+                    format_args!(
+                        ";{},{},{},{},{},{}",
+                        p.min[0], p.min[1], p.min[2], p.max[0], p.max[1], p.max[2]
+                    ),
+                );
+            }
+            out.push('\n');
+        }
+        out
+    }
+
     /// Ближайший старт структуры или тега `#…` в 100 кольцах клетки `spacing`.
     ///
     /// Выбор вида и проверка биома — как у сборки, но дочерние куски jigsaw
@@ -5159,7 +5194,7 @@ mod tests {
                             .is_some_and(|(n, _)| {
                                 n.ends_with("_planks")
                                     || n.contains("sandstone")
-                                    || n == "minecraft:cobblestone"
+                                    || *n == "minecraft:cobblestone"
                             })
                     })
                     .count();

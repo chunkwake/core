@@ -37,6 +37,7 @@ fn turned(vel: [f64; 3], turn: f32) -> [f64; 3] {
     ]
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `(вид портала, это портал)` состояния.
     fn is_portal_state(&self, s: u32) -> bool {
@@ -68,9 +69,10 @@ impl PlayPlan {
         let simulated = self.block_ticking_set();
         let world = self.dim_state().edited.read().unwrap();
         for pos in simulated.iter() {
+            let portal = chunkwake_world::Mark::Portal;
             if world
                 .get(pos)
-                .is_some_and(|(c, _)| c.sections.iter().any(|s| s.any_state(is)))
+                .is_some_and(|(c, _)| c.sections_with(portal, is).next().is_some())
             {
                 known.chunks.insert(*pos);
             }
@@ -198,7 +200,10 @@ impl PlayPlan {
         };
         let exit = match name {
             "minecraft:end_gateway" => {
-                let to = self.gateway_exit(at);
+                let Some(to) = self.gateway_allowed(&token, at, e.pos, self.gateway_exit(at))
+                else {
+                    return;
+                };
                 self.entity_portal_event(&token, "END_GATEWAY", (to, yaw, pitch, from), 0)
                     .map(|x| (x.pos, x.dim, x.look, vel))
             }

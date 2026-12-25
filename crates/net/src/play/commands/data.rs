@@ -3,7 +3,7 @@
 //! Путь `Foo.Bar[0]`, `merge` корня и `modify set|merge|append|prepend|insert`.
 
 use super::Context;
-use super::dispatch::{Call, Outcome, translate};
+use super::dispatch::{Call, Outcome, failed, translate};
 use super::entity::usage;
 use super::snbt::{self, EditError, Modify};
 use chunkwake_world::nbt::{Compound, Tag};
@@ -455,14 +455,18 @@ fn apply_modify(
         }
     };
     let Some(value) = source_value(ctx, call, input) else {
-        return Err(malformed());
+        return Err(failed("argument.nbt.expected.value", Vec::new()));
     };
     match snbt::modify(root, &steps, mode, value) {
         Ok(()) => Ok(()),
-        Err(EditError::Type) => Err(Outcome::Feedback(translate(
-            "commands.data.modify.invalid",
-            vec![json!({"text": path})],
-        ))),
+        Err(EditError::Type) => {
+            let key = if mode_word == "merge" {
+                "commands.data.modify.expected_object"
+            } else {
+                "commands.data.modify.expected_list"
+            };
+            Err(failed(key, vec![json!({"text": path})]))
+        }
         Err(EditError::Missing) | Err(EditError::Path) => Err(missing_path(path)),
     }
 }
@@ -569,21 +573,19 @@ fn modified_entity(name: &str) -> Outcome {
 }
 
 fn missing_path(path: &str) -> Outcome {
-    Outcome::Feedback(translate(
-        "commands.data.get.invalid",
+    failed(
+        "arguments.nbtpath.nothing_found",
         vec![json!({"text": path})],
-    ))
+    )
 }
 
-fn bad_path(path: &str) -> Outcome {
-    Outcome::Feedback(translate(
-        "argument.nbt.path.invalid",
-        vec![json!({"text": path})],
-    ))
+fn bad_path(_path: &str) -> Outcome {
+    failed("arguments.nbtpath.node.invalid", Vec::new())
 }
 
+/// Составной тег не разобрался.
 fn malformed() -> Outcome {
-    Outcome::Feedback(translate("argument.nbt.malformed", Vec::new()))
+    failed("argument.nbt.expected.compound", Vec::new())
 }
 
 fn block_label(pos: [i32; 3]) -> String {

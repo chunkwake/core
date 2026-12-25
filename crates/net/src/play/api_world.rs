@@ -4,9 +4,11 @@ use super::{PlayPlan, unknown_request};
 use crate::survival;
 use chunkwake_protocol::inventory::{self as inv, Stack};
 use chunkwake_protocol::play;
+use chunkwake_units::own_unit;
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
+#[own_unit]
 impl PlayPlan {
     /// `коробки коллизии\nсвойства\nзвуки`; пусто — нет такого состояния.
     /// Коробки — `x0 y0 z0 x1 y1 z1` через `|`, свойства — строка
@@ -35,6 +37,7 @@ impl PlayPlan {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `ent <uuid> <операция>`: то о сущности, чего нет в снимке игрока.
     pub(super) fn api_entity_request(&self, line: &str) -> String {
@@ -83,6 +86,56 @@ impl PlayPlan {
                     now - at <= 100 && self.hub.players.lock().unwrap().contains_key(&by)
                 })
                 .map_or_else(String::new, |(by, _)| by.to_string())
+            }
+            "waypoint" => self.plugin_waypoint(uuid, arg),
+            // `sleep x y z force`: `HumanEntity.sleep`; без `force` — проверки кровати.
+            "sleep" => {
+                let f: Vec<i32> = arg.split(' ').filter_map(|v| v.parse().ok()).collect();
+                let [x, y, z, force] = f[..] else {
+                    return "0".into();
+                };
+                let Some((head, foot)) = self.bed_pair([x, y, z]) else {
+                    return "0".into();
+                };
+                let day = self.day_time.load(Ordering::Relaxed).rem_euclid(24_000);
+                let weather = self.vars.weather();
+                let night = (12_541..23_458).contains(&day) || (weather.rain && weather.thunder);
+                let near = self.player_at(uuid).is_some_and(|(feet, _, _)| {
+                    super::sleep::bed_in_range(feet, head) || super::sleep::bed_in_range(feet, foot)
+                });
+                let allowed =
+                    force != 0 || (near && night && !self.monster_prevents_rest(uuid, head));
+                u8::from(allowed && self.sleep_player(uuid, head)).to_string()
+            }
+            // `LivingEntity.setKiller`: удар игрока «сейчас»; `-` — забыть.
+            "setkiller" => {
+                let by = Uuid::parse_str(arg).ok().map(|u| self.core_uuid(u));
+                if let Some(l) = self.live.lock().unwrap().get_mut(&uuid) {
+                    l.last_hurt_by = by.map(|u| u.as_u128());
+                    l.last_hurt_by_at = self.game_time.load(Ordering::Relaxed);
+                }
+                String::new()
+            }
+            // `affectsspawning [0|1]`: `Player.getAffectsSpawning`.
+            "affectsspawning" => {
+                if !arg.is_empty() {
+                    self.edit_prefs(uuid, |p| p.no_spawn = arg == "0");
+                }
+                u8::from(!self.prefs(uuid).no_spawn).to_string()
+            }
+            // `credits [0|1]`: `Player.hasSeenWinScreen`.
+            "credits" => {
+                let mut seen = self.seen_credits.lock().unwrap();
+                match arg {
+                    "1" => {
+                        seen.insert(uuid);
+                    }
+                    "0" => {
+                        seen.remove(&uuid);
+                    }
+                    _ => {}
+                }
+                u8::from(seen.contains(&uuid)).to_string()
             }
             // Транспорт (первая строка) и пассажиры (остальные) токенами событий.
             "links" => {
@@ -394,6 +447,7 @@ impl PlayPlan {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `blk <операция> x y z …`: запросы `Block`, которым нужна симуляция.
     pub(super) fn api_block_request(&self, line: &str) -> String {
@@ -516,10 +570,13 @@ impl PlayPlan {
                     .map_or(1.0, |t| t.speed(self.state_name(state)));
                 format!("{speed} {}", u8::from(self.drops_with(state, stack)))
             }
-            _ => {
-                unknown_request("blk", line);
-                String::new()
-            }
+            _ => match self.api_block_state(op, pos, arg) {
+                Some(reply) => reply,
+                None => {
+                    unknown_request("blk", line);
+                    String::new()
+                }
+            },
         }
     }
 
@@ -562,6 +619,7 @@ impl PlayPlan {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `World.isChunkLoaded`: колонка в памяти (`edited`), в наборе
     /// симуляции или уже закодирована в кадр.
@@ -703,7 +761,7 @@ impl PlayPlan {
                 };
                 found.map_or_else(String::new, |[x, y, z]| format!("{x} {y} {z}"))
             }
-            _ => String::new(),
+            _ => self.api_world_more(line),
         }
     }
 
@@ -724,6 +782,7 @@ impl PlayPlan {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Сетевой id игрока в сети.
     fn api_entity_id(&self, uuid: Uuid) -> Option<i32> {
@@ -736,6 +795,7 @@ impl PlayPlan {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `<uuid полосы> add <доля> <цвет> <деление> <флаги> <имя>` и правки по одной.
     fn boss_packet(&self, line: &str) -> Option<Vec<u8>> {

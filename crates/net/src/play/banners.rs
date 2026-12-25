@@ -86,6 +86,7 @@ pub(super) fn banner_color(block: &str) -> Option<u8> {
         .map(|i| i as u8)
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `BannerBlockEntity` с компонентами предмета (`applyImplicitComponents`):
     /// `patterns` и `CustomName`; клиентам — `block_entity_data`

@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -77,6 +78,9 @@ final class BlockSnapshots {
         if (ContainerStateImpl.interfaceFor(key) != null) {
             return new ContainerStateImpl(key);
         }
+        if (key.endsWith("_bed")) {
+            return new BlockStatesMore.BedState();
+        }
         if (key.endsWith("_banner")) {
             return new TileStates.BannerState();
         }
@@ -96,7 +100,7 @@ final class BlockSnapshots {
             return new Tile(org.bukkit.block.CopperGolemStatue.class);
         }
         if (key.endsWith("_shelf")) {
-            return new Tile(org.bukkit.block.Shelf.class);
+            return new TileStates.ShelfState();
         }
         return switch (key) {
             case "spawner" -> new TileStates.SpawnerState();
@@ -107,24 +111,25 @@ final class BlockSnapshots {
             case "decorated_pot" -> new TileStates.PotState();
             case "end_gateway" -> new TileStates.GatewayState();
             case "enchanting_table" -> new Tile(org.bukkit.block.EnchantingTable.class);
-            case "bell" -> new Tile(org.bukkit.block.Bell.class);
-            case "conduit" -> new Tile(org.bukkit.block.Conduit.class);
+            case "bell" -> new BlockStatesMore.BellState();
+            case "conduit" -> new BlockStatesMore.ConduitState();
             case "comparator" -> new Tile(org.bukkit.block.Comparator.class);
             case "daylight_detector" -> new Tile(org.bukkit.block.DaylightDetector.class);
             case "end_portal" -> new Tile(org.bukkit.block.TileState.class);
             case "jigsaw" -> new Tile(org.bukkit.block.Jigsaw.class);
-            case "structure_block" -> new Tile(org.bukkit.block.Structure.class);
+            case "structure_block" -> new BlockStatesMore.StructureState();
             case "test_block" -> new Tile(org.bukkit.block.TestBlock.class);
             case "test_instance_block" -> new Tile(org.bukkit.block.TestInstanceBlock.class);
             case "moving_piston" -> new Tile(org.bukkit.block.TileState.class);
             case "creaking_heart" -> new Tile(org.bukkit.block.CreakingHeart.class);
             case "potent_sulfur" -> new Tile(org.bukkit.block.TileState.class);
             case "sculk_catalyst" -> new Tile(org.bukkit.block.SculkCatalyst.class);
-            case "sculk_sensor" -> new Tile(org.bukkit.block.SculkSensor.class);
-            case "calibrated_sculk_sensor" -> new Tile(org.bukkit.block.CalibratedSculkSensor.class);
-            case "sculk_shrieker" -> new Tile(org.bukkit.block.SculkShrieker.class);
-            case "trial_spawner" -> new Tile(org.bukkit.block.TrialSpawner.class);
-            case "vault" -> new Tile(org.bukkit.block.Vault.class);
+            case "sculk_sensor" -> new BlockStatesMore.SensorState(org.bukkit.block.SculkSensor.class);
+            case "calibrated_sculk_sensor" ->
+                    new BlockStatesMore.SensorState(org.bukkit.block.CalibratedSculkSensor.class);
+            case "sculk_shrieker" -> new BlockStatesMore.ShriekerState();
+            case "trial_spawner" -> new TrialStates.SpawnerState();
+            case "vault" -> new TrialStates.VaultState();
             default -> new State(BlockState.class);
         };
     }
@@ -222,6 +227,23 @@ final class BlockSnapshots {
         }
 
         public byte getLightLevel() { return block == null ? 0 : block.getLightLevel(); }
+
+        public boolean isSuffocating() {
+            return ((BlockDataImpl) Stub.impl(data())).suffocating();
+        }
+
+        public java.util.Collection<org.bukkit.inventory.ItemStack> getDrops(org.bukkit.inventory.ItemStack tool,
+                org.bukkit.entity.Entity entity) {
+            return placed().getDrops(tool, entity);
+        }
+
+        /** Число данных до 1.13 — по той же таблице, что у снимка чанка. */
+        public byte getRawData() { return (byte) ChunkSnapshotImpl.legacyData(data()); }
+
+        @SuppressWarnings("deprecation")
+        public void setData(org.bukkit.material.MaterialData legacy) {
+            data = Bukkit.getUnsafe().fromLegacy(legacy.getItemType(), legacy.getData());
+        }
 
         public boolean isCollidable() {
             return !((BlockDataImpl) Stub.impl(data())).boxes().isEmpty();
@@ -458,6 +480,21 @@ final class BlockSnapshots {
             Map<String, Object> components = new LinkedHashMap<>();
             components.put("minecraft:custom_name", TileNbt.nbt(TileNbt.LEGACY.deserialize(key)));
             put("lock", new LinkedHashMap<>(Map.of("components", components)));
+        }
+
+        /** `CraftLockable.setLockItem`: тип и компоненты предмета-ключа. */
+        public void setLockItem(org.bukkit.inventory.ItemStack key) {
+            Map<String, Object> item = TileNbt.item(key);
+            if (item == null) {
+                put("lock", null);
+                return;
+            }
+            Map<String, Object> lock = new LinkedHashMap<>();
+            lock.put("items", item.get("id"));
+            if (item.get("components") != null) {
+                lock.put("components", item.get("components"));
+            }
+            put("lock", lock);
         }
 
         // ----- лут (Lootable)

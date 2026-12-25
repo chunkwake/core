@@ -22,7 +22,9 @@ public class BlockState extends BlockBehaviour.BlockStateBase {
     private final boolean solidRender;
     private final boolean blockEntity;
     private final FluidState fluid;
-    private final Map<Property<?>, Comparable<?>> values;
+    /** Свойства состояния; массив общий у всех состояний блока. */
+    private final Property<?>[] keys;
+    private final Comparable<?>[] values;
 
     public BlockState(Block block) {
         this(block, -1, isAirName(block == null ? null : block.name()),
@@ -35,7 +37,7 @@ public class BlockState extends BlockBehaviour.BlockStateBase {
     }
 
     public BlockState(Block block, Property<?>[] keys, Comparable<?>[] values) {
-        this(block, -1, false, true, false, FluidState.EMPTY, zip(keys, values));
+        this(block, -1, false, true, false, FluidState.EMPTY, StateValues.of(keys, values));
     }
 
     public BlockState(Block block, int id, boolean air, boolean solidRender,
@@ -51,21 +53,22 @@ public class BlockState extends BlockBehaviour.BlockStateBase {
         this.solidRender = solidRender;
         this.blockEntity = blockEntity;
         this.fluid = fluid == null ? FluidState.EMPTY : fluid;
-        this.values = values == null || values.isEmpty()
-                ? Map.of() : java.util.Collections.unmodifiableMap(new LinkedHashMap<>(values));
+        StateValues own = StateValues.copyOf(values);
+        this.keys = own.keys;
+        this.values = own.values;
     }
 
-    private static Map<Property<?>, Comparable<?>> zip(Property<?>[] keys, Comparable<?>[] values) {
-        if (keys == null || values == null || keys.length == 0) {
-            return Map.of();
-        }
-        Map<Property<?>, Comparable<?>> map = new LinkedHashMap<>();
-        for (int i = 0; i < keys.length; i++) {
-            if (keys[i] != null && i < values.length && values[i] != null) {
-                map.put(keys[i], values[i]);
-            }
-        }
-        return map;
+    /** Без копий: {@code keys} один на все состояния блока, их 36 тысяч. */
+    public BlockState(Block block, int id, boolean air, boolean solidRender,
+            boolean blockEntity, FluidState fluid, Property<?>[] keys, Comparable<?>[] values) {
+        this.block = block;
+        this.id = id;
+        this.air = air;
+        this.solidRender = solidRender;
+        this.blockEntity = blockEntity;
+        this.fluid = fluid == null ? FluidState.EMPTY : fluid;
+        this.keys = keys;
+        this.values = values;
     }
 
     public Block getBlock() {
@@ -110,22 +113,33 @@ public class BlockState extends BlockBehaviour.BlockStateBase {
 
     /** Значения всех свойств этого состояния (для парсера и отладки). */
     public Map<Property<?>, Comparable<?>> getValues() {
-        return this.values;
+        return this.keys.length == 0 ? Map.of() : new StateValues(this.keys, this.values);
+    }
+
+    /**
+     * Место свойства в {@link #keys}, -1 — нет. Свойство могло быть пересоздано
+     * (например, после /reload), поэтому второй проход — по имени.
+     */
+    private int indexOf(Property<?> property) {
+        for (int i = 0; i < this.keys.length; i++) {
+            if (this.keys[i] == property) {
+                return i;
+            }
+        }
+        for (int i = 0; i < this.keys.length; i++) {
+            if (this.keys[i].getName().equals(property.getName())) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     @Override
     @SuppressWarnings("unchecked")
     public <T extends Comparable<T>> T getValue(Property<T> property) {
-        Comparable<?> value = this.values.get(property);
-        if (value != null) {
-            return (T) value;
-        }
-        // Свойство могло быть пересоздано (например, после /reload):
-        // ищем по имени, как это делает StateHolder.
-        for (Map.Entry<Property<?>, Comparable<?>> entry : this.values.entrySet()) {
-            if (entry.getKey().getName().equals(property.getName())) {
-                return (T) entry.getValue();
-            }
+        int at = this.indexOf(property);
+        if (at >= 0) {
+            return (T) this.values[at];
         }
         List<T> possible = List.copyOf(property.getPossibleValues());
         return possible.isEmpty() ? null : possible.get(0);
@@ -134,7 +148,7 @@ public class BlockState extends BlockBehaviour.BlockStateBase {
     @Override
     @SuppressWarnings("unchecked")
     public <T extends Comparable<T>, V extends T> BlockState setValue(Property<T> property, V value) {
-        Map<Property<?>, Comparable<?>> next = new LinkedHashMap<>(this.values);
+        Map<Property<?>, Comparable<?>> next = new LinkedHashMap<>(this.getValues());
         next.put(property, value);
         BlockState state = this.block.stateFor(next);
         return state == null ? this : state;
@@ -160,18 +174,7 @@ public class BlockState extends BlockBehaviour.BlockStateBase {
 
     @Override
     public boolean hasProperty(Property<?> property) {
-        if (property == null) {
-            return false;
-        }
-        if (this.values.containsKey(property)) {
-            return true;
-        }
-        for (Property<?> candidate : this.values.keySet()) {
-            if (candidate.getName().equals(property.getName())) {
-                return true;
-            }
-        }
-        return false;
+        return property != null && this.indexOf(property) >= 0;
     }
 
     public net.minecraft.world.level.material.MapColor getMapColor(
@@ -189,18 +192,16 @@ public class BlockState extends BlockBehaviour.BlockStateBase {
 
     @Override
     public String toString() {
-        if (this.values.isEmpty()) {
+        if (this.keys.length == 0) {
             return this.block.id();
         }
         StringBuilder out = new StringBuilder(this.block.id()).append('[');
-        boolean first = true;
-        for (Map.Entry<Property<?>, Comparable<?>> entry : this.values.entrySet()) {
-            if (!first) {
+        for (int i = 0; i < this.keys.length; i++) {
+            if (i > 0) {
                 out.append(',');
             }
-            out.append(entry.getKey().getName()).append('=')
-                    .append(entry.getValue().toString().toLowerCase(java.util.Locale.ROOT));
-            first = false;
+            out.append(this.keys[i].getName()).append('=')
+                    .append(this.values[i].toString().toLowerCase(java.util.Locale.ROOT));
         }
         return out.append(']').toString();
     }

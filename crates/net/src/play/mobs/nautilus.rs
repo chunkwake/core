@@ -59,6 +59,7 @@ pub(super) fn tick_dash(m: &mut Mob) -> bool {
     ready
 }
 
+#[own_unit]
 impl PlayPlan {
     pub(in crate::play) fn nautilus_input(&self, uuid: Uuid, id: i32, input: u8) {
         if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id)
@@ -232,6 +233,7 @@ fn use_food(
     None
 }
 
+#[own_unit]
 impl PlayPlan {
     pub(super) fn feed_nautilus(
         &self,

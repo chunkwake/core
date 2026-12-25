@@ -232,7 +232,8 @@ async fn main() {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
             while tokio::time::Instant::now() < deadline {
                 if i == 0 {
-                    bot.command("tick query").await;
+                    // `tps` отдаёт строку с `MSPT:`; `tick query` теперь переведён как в ванили.
+                    bot.command("tps").await;
                     bot.pump(1500).await;
                     let text = std::mem::take(&mut bot.chat);
                     for line in text.lines() {

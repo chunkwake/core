@@ -1,0 +1,464 @@
+//! Воронки.
+
+use super::*;
+
+#[own_unit]
+impl PlayPlan {
+    /// Содержимое контейнера в `p` для воронок и выбрасывателей.
+    pub(super) fn cont_get(&self, p: [i32; 3]) -> Option<Cont> {
+        // `HopperBlockEntity.getContainerAt`: блок-контейнер, иначе
+        // вагонетка с инвентарём в этой клетке.
+        self.block_cont(p)
+            .or_else(|| self.minecart_cont_at(p))
+            .or_else(|| self.boat_cont_at(p))
+    }
+
+    pub(super) fn block_cont(&self, p: [i32; 3]) -> Option<Cont> {
+        if cart_of(p).is_some() {
+            return None;
+        }
+        let name = self.state_name(self.block(p)?).to_owned();
+        // Проигрыватель — контейнер на один слот (`JukeboxBlockEntity`).
+        if name == jukebox::JUKEBOX {
+            return Some(Cont {
+                parts: vec![p],
+                slots: vec![self.jukebox_record(p)],
+                furnace: false,
+                name,
+            });
+        }
+        if furnace_kind(&name).is_some() {
+            let slots = self.with_furnace(p, |e| e.f.slots)?;
+            return Some(Cont {
+                parts: vec![p],
+                slots: slots.to_vec(),
+                furnace: true,
+                name,
+            });
+        }
+        container_entity(&name)?;
+        let mut parts = vec![p];
+        // Двойной сундук: правая половина первой (`CompoundContainer`).
+        if let Some((other, right)) = self.chest_partner(p) {
+            if right {
+                parts.push(other)
+            } else {
+                parts.insert(0, other)
+            }
+        }
+        let slots = parts
+            .iter()
+            .flat_map(|&q| self.container_items(q))
+            .collect();
+        Some(Cont {
+            parts,
+            slots,
+            furnace: false,
+            name,
+        })
+    }
+
+    /// Записать контейнер и показать изменения тем, у кого он открыт.
+    pub(super) fn cont_put(&self, c: &Cont) {
+        if c.name == jukebox::JUKEBOX {
+            let item = c.slots[0];
+            if item != self.jukebox_record(c.parts[0]) {
+                self.jukebox_set_item(c.parts[0], item);
+            }
+            return;
+        }
+        if c.furnace {
+            if let [a, b, r] = c.slots[..] {
+                self.set_furnace_slots(c.parts[0], [a, b, r], Uuid::nil());
+            }
+            return;
+        }
+        let n = c.slots.len() / c.parts.len();
+        for (i, &p) in c.parts.iter().enumerate() {
+            self.save_container(p, &c.slots[i * n..(i + 1) * n]);
+        }
+        let controls = self.controls.lock().unwrap();
+        for tx in controls.values() {
+            for &p in &c.parts {
+                let _ = tx.send(Control::ContainerChanged(p));
+            }
+        }
+    }
+
+    /// `InventoryMoveItemEvent`: `None` — отменено, иначе предмет (плагин может заменить).
+    pub(super) fn move_event(
+        &self,
+        from: &Cont,
+        to: &Cont,
+        source_first: bool,
+        item: Stack,
+    ) -> Option<Stack> {
+        let reply = self.sync_event(Event::MoveItem, || {
+            let (a, b) = (from.parts[0], to.parts[0]);
+            format!(
+                "{} {} {} {} {} {} {} {} {} {}",
+                a[0],
+                a[1],
+                a[2],
+                from.name,
+                b[0],
+                b[1],
+                b[2],
+                to.name,
+                u8::from(source_first),
+                crate::stack_nbt::to_line(item, self.item_name(item.item))
+            )
+        });
+        match reply.as_deref().map(str::trim) {
+            Some("c") => None,
+            Some(r) if r.starts_with("i ") => {
+                crate::stack_nbt::from_line(&r[2..], |n| self.item_id(n))
+                    .map(|s| Stack { count: 1, ..s })
+                    .or(Some(item))
+            }
+            _ => Some(item),
+        }
+    }
+
+    /// Контейнер рядом с воронкой и `HopperInventorySearchEvent`: плагин
+    /// может отменить поиск или указать другой блок.
+    fn hopper_search(&self, hopper: [i32; 3], at: [i32; 3], kind: &str) -> Option<Cont> {
+        let found = self.cont_get(at);
+        if !self.wants(Event::HopperInventorySearch) {
+            return found;
+        }
+        let reply = self.sync_event(Event::HopperInventorySearch, || {
+            format!(
+                "{} {} {kind} {}",
+                world_events::xyz(hopper),
+                world_events::xyz(at),
+                found.as_ref().map_or("-", |c| c.name.as_str())
+            )
+        });
+        match reply.as_deref() {
+            Some("-") => None,
+            Some(r) if !r.is_empty() => {
+                let mut f = r.split(' ').filter_map(|v| v.parse::<i32>().ok());
+                match (f.next(), f.next(), f.next()) {
+                    (Some(x), Some(y), Some(z)) => self.cont_get([x, y, z]),
+                    _ => found,
+                }
+            }
+            _ => found,
+        }
+    }
+
+    /// `PrepareHopperTransferEvent`: биты запрещённых слотов чужого
+    /// контейнера (приёмника при отдаче, источника при заборе).
+    fn hopper_prepare(&self, from: &Cont, to: &Cont, push: bool) -> u64 {
+        if !self.wants(Event::HopperPrepare) || from.slots.iter().all(Option::is_none) {
+            return 0;
+        }
+        self.sync_event(Event::HopperPrepare, || {
+            format!(
+                "{} {} {} {} {}",
+                world_events::xyz(from.parts[0]),
+                from.name,
+                world_events::xyz(to.parts[0]),
+                to.name,
+                u8::from(push)
+            )
+        })
+        .and_then(|r| r.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+    }
+
+    /// Тик воронок: срабатывают только те, чей срок пришёл (`TickQueue`).
+    ///
+    /// Раньше здесь был полный проход по карте воронок ради декремента
+    /// счётчика: O(всех воронок) каждый тик, хотя перенос идёт 1 раз в 8
+    /// тиков. Карта не чистилась при выгрузке чанков, поэтому счётчик рос
+    /// вместе с исследованным миром.
+    pub(super) fn tick_hoppers(&self) {
+        let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
+        if self.sim().hopper_ticks.lock().unwrap().is_empty() {
+            return;
+        }
+        // Воронка вне симуляции не переносит: срок остаётся на месте.
+        let ready = self.take_ticking(&self.sim().hopper_ticks, now);
+        for p in ready {
+            match self.hopper_step(p) {
+                Some(moved) => {
+                    let enabled = self.block(p).is_some_and(|s| {
+                        self.survival.placement.prop(s, "enabled") != Some("false")
+                    });
+                    // Включённая воронка ждёт 8 тиков и после неудачной попытки.
+                    if moved || enabled {
+                        self.sim().hopper_ticks.lock().unwrap().schedule(
+                            p,
+                            now + u64::from(crate::hoppers::COOLDOWN),
+                            true,
+                        );
+                        self.mark_work();
+                    }
+                }
+                None => {
+                    // Воронки здесь больше нет: срок не возвращаем.
+                }
+            }
+        }
+    }
+
+    /// Куда в контейнер `t` с грани `face` можно положить `st`
+    /// (`canPlaceItemThroughFace`/`canPlaceItem`) и сколько в слоте предела.
+    pub(super) fn insert_target(&self, t: &Cont, st: Stack, face: usize) -> (Vec<usize>, i32) {
+        use crate::hoppers as hp;
+        let max = self.max_stack(st.item);
+        if t.name == jukebox::JUKEBOX {
+            // `canPlaceItem`: пластинка и только в пустой.
+            let ok = t.slots[0].is_none() && self.is_jukebox_disc(Some(st));
+            return (if ok { vec![0] } else { Vec::new() }, 1);
+        }
+        if t.name == crafter::CRAFTER {
+            return (self.crafter_allowed(t.parts[0], &t.slots, st), max);
+        }
+        if t.name == "minecraft:chiseled_bookshelf" {
+            // `ChiseledBookShelfBlockEntity.acceptsItemType`:
+            // только `#minecraft:bookshelf_books`, по одному в слот.
+            let book = self
+                .survival
+                .item_tags
+                .get("minecraft:bookshelf_books")
+                .is_some_and(|tag| tag.contains(self.item_name(st.item)));
+            return (if book { (0..6).collect() } else { Vec::new() }, 1);
+        }
+        if t.name == "minecraft:brewing_stand" {
+            let item = self.item_name(st.item);
+            let bottle = matches!(
+                item,
+                "minecraft:potion"
+                    | "minecraft:splash_potion"
+                    | "minecraft:lingering_potion"
+                    | "minecraft:glass_bottle"
+            );
+            let slots = if face == 1 {
+                if self
+                    .survival
+                    .brewing
+                    .recipes
+                    .keys()
+                    .any(|key| key.2 == st.item)
+                {
+                    vec![3]
+                } else {
+                    Vec::new()
+                }
+            } else if face == 0 {
+                Vec::new()
+            } else if item == "minecraft:blaze_powder" {
+                vec![4]
+            } else if bottle {
+                (0..3).collect()
+            } else {
+                Vec::new()
+            };
+            return (slots, if bottle { 1 } else { max });
+        }
+        (
+            hp::insert_slots(t.furnace, t.slots.len(), face, self.is_fuel(st.item)),
+            max,
+        )
+    }
+
+    /// `HopperBlockEntity.tryMoveItems`: отдать один предмет вперёд, взять один
+    /// сверху (из контейнера или с земли). `None` — воронки здесь больше нет.
+    pub(super) fn hopper_step(&self, p: [i32; 3]) -> Option<bool> {
+        use crate::hoppers as hp;
+        let s = self.block(p)?;
+        if !chunkwake_world::has_extra(s, chunkwake_world::extra::HOPPER) {
+            return None;
+        }
+        let pl = &self.survival.placement;
+        if pl.prop(s, "enabled") == Some("false") {
+            return Some(false);
+        }
+        let mut me = self.cont_get(p)?;
+        let mut moved = false;
+        let f = pl
+            .prop(s, "facing")
+            .and_then(|v| crate::redstone::DIRS.iter().position(|d| *d == v))
+            .unwrap_or(0);
+        // Отдать: первый непустой слот, что влезает в цель.
+        if me.slots.iter().any(Option::is_some)
+            && let Some(mut t) = self.hopper_search(p, crate::redstone::step(p, f), "DESTINATION")
+        {
+            let denied = self.hopper_prepare(&me, &t, true);
+            for i in 0..me.slots.len() {
+                let Some(st) = me.slots[i] else { continue };
+                let (mut allowed, cap) = self.insert_target(&t, st, f ^ 1);
+                allowed.retain(|&slot| !slot_denied(denied, slot));
+                let slot_max = |_: i32| cap;
+                let mut trial = t.slots.clone();
+                if !hp::insert_one(&mut trial, &allowed, st, slot_max) {
+                    continue;
+                }
+                let one = Stack { count: 1, ..st };
+                let Some(item) = self.move_event(&me, &t, true, one) else {
+                    break;
+                };
+                if item == one {
+                    t.slots = trial;
+                } else if !hp::insert_one(&mut t.slots, &allowed, item, slot_max) {
+                    break;
+                }
+                hp::take_one(&mut me.slots, i);
+                if t.name == "minecraft:hopper" && t.slots.iter().flatten().count() == 1 {
+                    let now = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed);
+                    self.sim().hopper_ticks.lock().unwrap().schedule(
+                        t.parts[0],
+                        now + u64::from(hp::COOLDOWN),
+                        true,
+                    );
+                    self.mark_work();
+                }
+                self.cont_put(&t);
+                moved = true;
+                break;
+            }
+        }
+        // Взять сверху.
+        let full = me
+            .slots
+            .iter()
+            .all(|s| s.is_some_and(|s| s.count >= self.max_stack(s.item)));
+        let above = crate::redstone::step(p, 1);
+        if !full {
+            if let Some(mut a) = self.hopper_search(p, above, "SOURCE") {
+                moved |= self.hopper_pull(&mut a, &mut me);
+            } else if !self
+                .block(above)
+                .is_some_and(|b| (0..6).all(|d| pl.sturdy(b, d)))
+            {
+                moved |= self.hopper_suck(p, &mut me, |d| crate::hoppers::in_suck_area(p, d));
+            }
+        }
+        if moved {
+            self.cont_put(&me);
+        }
+        Some(moved)
+    }
+
+    /// Взять один предмет из контейнера `a` в воронку `me`
+    /// (`HopperBlockEntity.suckInItems`, ветка с контейнером сверху).
+    pub(super) fn hopper_pull(&self, a: &mut Cont, me: &mut Cont) -> bool {
+        use crate::hoppers as hp;
+        let max = |item: i32| self.max_stack(item);
+        let all: Vec<usize> = (0..me.slots.len()).collect();
+        // `JukeboxBlockEntity.canTakeItem`: только если у воронки есть пустой слот.
+        if a.name == jukebox::JUKEBOX && me.slots.iter().all(Option::is_some) {
+            return false;
+        }
+        let source_slots = if a.name == "minecraft:brewing_stand" {
+            vec![0, 1, 2, 3]
+        } else {
+            hp::extract_slots(a.furnace, a.slots.len())
+        };
+        let denied = self.hopper_prepare(a, me, false);
+        for i in source_slots {
+            if slot_denied(denied, i) {
+                continue;
+            }
+            let Some(st) = a.slots[i] else { continue };
+            // `ShulkerBoxBlockEntity.canPlaceItemThroughFace`: шалкер
+            // нельзя положить в шалкер.
+            if me.name.ends_with("shulker_box") && self.item_name(st.item).ends_with("shulker_box")
+            {
+                continue;
+            }
+            if a.name == "minecraft:brewing_stand"
+                && i == 3
+                && self.item_name(st.item) != "minecraft:glass_bottle"
+            {
+                continue;
+            }
+            if a.furnace && i == 1 && self.item_name(st.item) != "minecraft:bucket" {
+                continue;
+            }
+            let mut trial = me.slots.clone();
+            if !hp::insert_one(&mut trial, &all, st, max) {
+                continue;
+            }
+            if self
+                .move_event(a, me, false, Stack { count: 1, ..st })
+                .is_none()
+            {
+                break;
+            }
+            me.slots = trial;
+            hp::take_one(&mut a.slots, i);
+            self.cont_put(a);
+            return true;
+        }
+        false
+    }
+
+    /// Воронка втягивает предметы с земли над собой (`addItem(container, ItemEntity)`);
+    /// `p` — клетка для событий плагинов, `inside` — попадает ли предмет в зону.
+    pub(super) fn hopper_suck(
+        &self,
+        p: [i32; 3],
+        me: &mut Cont,
+        inside: impl Fn([f64; 3]) -> bool,
+    ) -> bool {
+        // Область всасывания — чуть больше блока, то есть 1–2 чанка.
+        let center = [p[0] as f64 + 0.5, p[1] as f64, p[2] as f64 + 0.5];
+        let found: Vec<(i32, Stack)> = self
+            .drops_near(center, 1)
+            .into_iter()
+            .filter(|(_, d)| inside(d.pos))
+            .map(|(id, d)| (id, d.stack))
+            .collect();
+        let mut any = false;
+        for (id, st) in found {
+            if self
+                .sync_event(Event::HopperPickup, || {
+                    format!(
+                        "{} {} {} {id} {}",
+                        p[0],
+                        p[1],
+                        p[2],
+                        crate::stack_nbt::to_line(st, self.item_name(st.item))
+                    )
+                })
+                .is_some_and(|r| r.trim() == "c")
+            {
+                continue;
+            }
+            let left = crate::hoppers::insert_all(&mut me.slots, st, |i| self.max_stack(i));
+            if left == st.count {
+                continue;
+            }
+            any = true;
+            let mut dropped = self.sim().dropped.lock().unwrap();
+            if left == 0 {
+                dropped.remove(&id);
+                drop(dropped);
+                self.mark_drops_dirty();
+                self.hub.remove_tracked(&[id]);
+            } else if let Some(d) = dropped.get_mut(&id) {
+                d.stack.count = left;
+                let stack = d.stack;
+                drop(dropped);
+                self.hub.send_about(
+                    id,
+                    chunkwake_protocol::inventory::set_entity_item(
+                        self.ids.set_entity_data,
+                        id,
+                        Some(stack),
+                    ),
+                );
+            }
+        }
+        any
+    }
+}
+
+/// Бит слота в маске `PrepareHopperTransferEvent`.
+fn slot_denied(mask: u64, slot: usize) -> bool {
+    slot < 64 && mask >> slot & 1 != 0
+}

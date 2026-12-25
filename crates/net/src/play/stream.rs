@@ -44,6 +44,7 @@ impl Default for ChunkSender {
     }
 }
 
+#[chunkwake_units::own_unit]
 impl ChunkSender {
     /// `sendNextChunks` без самой отправки: чанки пачки этого тика, ближние
     /// к `center` первыми (`ChunkPos.distanceSquared`).
@@ -113,6 +114,7 @@ pub(super) struct ChunkStream {
     pub(super) viewer: Uuid,
 }
 
+#[chunkwake_units::own_unit]
 impl ChunkStream {
     pub(super) fn new(center: (i32, i32), radius: i32) -> Self {
         let (tx, ready) = tokio::sync::mpsc::unbounded_channel();
@@ -183,6 +185,7 @@ impl ChunkStream {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Игрок перешёл в чанк `new`: выгрузить ушедшие, отдать готовые из кэша,
     /// остальное — в очередь потока.

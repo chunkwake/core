@@ -124,10 +124,10 @@ fn floor_d(v: f64) -> i32 {
 /// Теги и блоки, которые читают деревья.
 #[derive(Debug)]
 pub(super) struct Tags {
-    logs: Arc<Vec<bool>>,
-    leaves: Arc<Vec<bool>>,
-    replaceable: Arc<Vec<bool>>,
-    no_decay: Arc<Vec<bool>>,
+    logs: Arc<super::StateSet>,
+    leaves: Arc<super::StateSet>,
+    replaceable: Arc<super::StateSet>,
+    no_decay: Arc<super::StateSet>,
     vine: u32,
     bee_nest: u32,
     cocoa: u32,
@@ -224,7 +224,7 @@ enum TrunkKind {
         steps: IntP,
         chance: f32,
         length: IntP,
-        through: Arc<Vec<bool>>,
+        through: Arc<super::StateSet>,
     },
     Cherry {
         count: IntP,
@@ -303,8 +303,8 @@ struct Roots {
     offset_y: IntP,
     provider: Provider,
     above: Option<(Provider, f32)>,
-    through: Arc<Vec<bool>>,
-    muddy_in: Arc<Vec<bool>>,
+    through: Arc<super::StateSet>,
+    muddy_in: Arc<super::StateSet>,
     muddy: Provider,
     max_width: i32,
     max_length: i32,
@@ -596,7 +596,7 @@ impl Ctx<'_> {
         self.pal.is_air(self.get(p))
     }
 
-    fn has(&self, mask: &[bool], p: Pos) -> bool {
+    fn has(&self, mask: &super::StateSet, p: Pos) -> bool {
         Palette::flag(mask, self.get(p))
     }
 

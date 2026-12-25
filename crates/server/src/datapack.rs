@@ -50,6 +50,55 @@ pub fn merged_data_dir(generated: &Path, world: &Path) -> Result<PathBuf, String
     Ok(target)
 }
 
+/// Записи реестров и теги из `RegistryEvents` плагинов поверх `data` (тот же
+/// вид, что у датапака). Возвращает каталог данных и признак «изменена запись
+/// `minecraft`»: тогда клиенту нужны сами данные, а не ссылка на его пак.
+pub fn plugin_entries(data: &Path, world: &Path, entries: &str) -> Result<(PathBuf, bool), String> {
+    let value: Value =
+        serde_json::from_str(entries).map_err(|e| format!("plugin registry entries: {e}"))?;
+    let empty = Map::new();
+    let files = value["files"].as_object().unwrap_or(&empty);
+    let tags = value["tags"].as_object().unwrap_or(&empty);
+    if files.is_empty() && tags.is_empty() {
+        return Ok((data.to_path_buf(), false));
+    }
+    let target = world.join(MERGED_DIR);
+    if data != target {
+        if target.exists() {
+            fs::remove_dir_all(&target)
+                .map_err(|e| format!("datapacks: remove {}: {e}", target.display()))?;
+        }
+        fs::create_dir_all(&target)
+            .map_err(|e| format!("datapacks: create {}: {e}", target.display()))?;
+        copy_tree(data, &target)?;
+    }
+    let place = |name: &str| -> Result<PathBuf, String> {
+        let path = safe_zip_path(name)
+            .filter(|p| p.starts_with("data"))
+            .ok_or_else(|| format!("plugin registry entries: bad path {name}"))?;
+        let to = target.join(path);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("datapacks: create {}: {e}", parent.display()))?;
+        }
+        Ok(to)
+    };
+    let mut changed = false;
+    for (name, json) in files {
+        let to = place(name)?;
+        changed |= to.exists() && name.starts_with("data/minecraft/");
+        fs::write(&to, json.to_string())
+            .map_err(|e| format!("datapacks: write {}: {e}", to.display()))?;
+    }
+    for (name, values) in tags {
+        merge_tag_text(
+            &serde_json::json!({ "values": values }).to_string(),
+            &place(name)?,
+        )?;
+    }
+    Ok((target, changed))
+}
+
 /// Паки в порядке применения: имена по возрастанию, как в `DatapackRepository`.
 fn pack_paths(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let entries = match fs::read_dir(dir) {

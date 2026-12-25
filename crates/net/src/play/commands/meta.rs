@@ -3,8 +3,8 @@
 
 use super::Context;
 use super::args;
-use super::dispatch::{Call, Outcome, translate};
-use serde_json::Value;
+use super::dispatch::{Call, Outcome, failed, report, report_lines, success, translate};
+use serde_json::{Value, json};
 
 /// `/help [команда]`: список доступных команд или её использование.
 ///
@@ -205,29 +205,32 @@ fn smart_usage(
 pub(super) fn list(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let players = ctx.plan.online_players();
     let uuids = call.path.iter().any(|p| p == "uuids");
-    if players.is_empty() {
-        return Outcome::text(format!(
-            "There are 0 of a max of {} players online:",
-            ctx.plan.max_players()
-        ));
+    let mut players: Vec<(String, uuid::Uuid)> =
+        players.iter().map(|p| (p.name.clone(), p.uuid)).collect();
+    players.sort();
+    let mut names = Vec::with_capacity(players.len() * 2);
+    for (index, (name, uuid)) in players.iter().enumerate() {
+        if index > 0 {
+            names.push(Value::from(", "));
+        }
+        names.push(if uuids {
+            translate(
+                "commands.list.nameAndId",
+                vec![json!({"text": name}), json!({"text": uuid.to_string()})],
+            )
+        } else {
+            json!({"text": name})
+        });
     }
-    let mut names: Vec<String> = players
-        .iter()
-        .map(|p| {
-            if uuids {
-                format!("{} ({})", p.name, p.uuid)
-            } else {
-                p.name.clone()
-            }
-        })
-        .collect();
-    names.sort();
-    let max = ctx.plan.max_players();
-    Outcome::text(format!(
-        "There are {} of a max of {max} players online: {}",
-        names.len(),
-        names.join(", ")
-    ))
+    report(
+        "commands.list.players",
+        vec![
+            Value::from(players.len()),
+            Value::from(ctx.plan.max_players()),
+            json!({"text": "", "extra": names}),
+        ],
+        players.len() as i32,
+    )
 }
 
 /// `/seed`: зерно мира.
@@ -238,59 +241,6 @@ pub(super) fn seed(ctx: &Context<'_>, _call: &Call<'_>) -> Outcome {
     ))
 }
 
-/// `/time set|add|query`.
-///
-/// Подкоманда — литерал дерева ([`Call::path`]), значение — в аргументах.
-pub(super) fn time(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
-    let mut input = call.t();
-    let Some(sub) = call.path.first().map(String::as_str) else {
-        return usage("/time <set|add|query> <value>");
-    };
-    match sub {
-        "set" => {
-            let Some(token) = input.word() else {
-                return usage("/time set <time>");
-            };
-            let Some(ticks) = args::daytime(token) else {
-                return usage("/time set <time>");
-            };
-            if let Some(to) = ctx.plan.time_skip("COMMAND", ticks.rem_euclid(24_000)) {
-                ctx.plan.set_day_time(to);
-            }
-            Outcome::Feedback(translate("commands.time.set", vec![Value::from(ticks)]))
-        }
-        "add" => {
-            let Some(token) = input.word() else {
-                return usage("/time add <time>");
-            };
-            let Some(delta) = args::time_ticks(token) else {
-                return usage("/time add <time>");
-            };
-            let now = ctx.plan.set_day_time_relative(delta);
-            Outcome::Feedback(translate("commands.time.set", vec![Value::from(now)]))
-        }
-        "query" => {
-            // Единица — литерал дерева (`/time query daytime`).
-            let unit = call
-                .path
-                .get(1)
-                .map(String::as_str)
-                .or_else(|| input.word())
-                .unwrap_or("daytime");
-            let (key, value) = match unit {
-                // `time query time` — ванильное имя 26.3; `daytime` оставлено
-                // алиасом для старых скриптов лаборатории.
-                "time" | "daytime" => ("commands.time.query.daytime", ctx.plan.day_time()),
-                "gametime" => ("commands.time.query.gametime", ctx.plan.game_time()),
-                "day" => ("commands.time.query.day", ctx.plan.game_time() / 24_000),
-                _ => return usage("/time query <gametime|time>"),
-            };
-            Outcome::Feedback(translate(key, vec![Value::from(value)]))
-        }
-        _ => usage("/time <set|add|query> <value>"),
-    }
-}
-
 fn usage(text: &str) -> Outcome {
     Outcome::Feedback(super::dispatch::error_component(text))
 }
@@ -299,97 +249,122 @@ fn usage(text: &str) -> Outcome {
 /// дерева, поэтому берётся из [`Call::path`].
 pub(super) fn tick(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let mut input = call.t();
-    let sub = call.path.first().map(String::as_str);
-    let sub = match sub {
-        Some(sub) => sub,
-        None => {
-            // `/tick` без подкоманды — ванильный `query`.
-            return Outcome::Feedback(serde_json::json!({
-                "text": ctx.plan.tick_query_line(),
-            }));
-        }
-    };
+    // `/tick` без подкоманды — `query`.
+    let sub = call.path.first().map(String::as_str).unwrap_or("query");
     match sub {
-        "query" => Outcome::Feedback(serde_json::json!({"text": ctx.plan.tick_query_line()})),
+        "query" => tick_query(ctx),
         "rate" => {
             let Some(token) = input.word() else {
                 return usage("/tick rate <rate>");
             };
-            let Some(rate) = params_rate(token) else {
-                return Outcome::Feedback(super::dispatch::error_component(
-                    "Rate must be a number between 1 and 10000",
-                ));
+            let Ok(rate) = token.parse::<f32>() else {
+                return failed("parsing.float.invalid", vec![json!(token)]);
             };
-            ctx.plan.set_tick_rate(rate);
-            Outcome::Feedback(translate(
+            if rate < 1.0 {
+                return failed("argument.float.low", vec![json!("1.0"), json!(token)]);
+            }
+            if rate > 10_000.0 {
+                return failed("argument.float.big", vec![json!("10000.0"), json!(token)]);
+            }
+            let rounded = rate.round() as i32;
+            ctx.plan.set_tick_rate(rounded);
+            success(
                 "commands.tick.rate.success",
-                vec![Value::from(rate)],
-            ))
+                vec![json!(format!("{:.1}", rounded as f32))],
+                rounded,
+            )
         }
         "freeze" => {
             ctx.plan.set_tick_frozen(true);
-            Outcome::Feedback(translate("commands.tick.freeze.success", Vec::new()))
+            success("commands.tick.status.frozen", Vec::new(), 1)
         }
         "unfreeze" => {
             ctx.plan.set_tick_frozen(false);
-            Outcome::Feedback(translate("commands.tick.unfreeze.success", Vec::new()))
+            success("commands.tick.status.running", Vec::new(), 0)
         }
         "step" => {
             // `step stop` — литерал дерева; `step <time>` — аргумент.
             if call.path.get(1).map(String::as_str) == Some("stop") {
-                let Some(ran) = ctx.plan.stop_sprint() else {
-                    return Outcome::text("No tick steps are pending");
-                };
-                return Outcome::Feedback(translate(
-                    "commands.tick.step.stop.success",
-                    vec![Value::from(ran)],
-                ));
+                if !ctx.plan.stop_steps() {
+                    return failed("commands.tick.step.stop.fail", Vec::new());
+                }
+                return success("commands.tick.step.stop.success", Vec::new(), 1);
             }
-            let Some(token) = input.word() else {
-                return usage("/tick step <time|stop>");
+            let ticks = match input.word() {
+                None => 1,
+                Some(token) => match args::time_argument(token, 1) {
+                    Ok(ticks) => ticks,
+                    Err(e) => return failed(e.key, e.with),
+                },
             };
-            let Some(ticks) = args::time_ticks(token).filter(|t| *t > 0) else {
-                return usage("/tick step <time|stop>");
-            };
+            if !ctx.plan.tick_frozen() {
+                return failed("commands.tick.step.fail", Vec::new());
+            }
             ctx.plan.request_steps(ticks as u64);
-            Outcome::Feedback(translate(
-                "commands.tick.step.success",
-                vec![Value::from(ticks)],
-            ))
+            success("commands.tick.step.success", vec![json!(ticks)], 1)
         }
         "sprint" => {
             // `sprint stop` — литерал дерева.
             if call.path.get(1).map(String::as_str) == Some("stop") {
-                let Some(ran) = ctx.plan.stop_sprint() else {
-                    return Outcome::text("The server is not sprinting");
-                };
-                return Outcome::Feedback(translate(
-                    "commands.tick.sprint.stop.success",
-                    vec![Value::from(ran)],
-                ));
+                if ctx.plan.stop_sprint().is_none() {
+                    return failed("commands.tick.sprint.stop.fail", Vec::new());
+                }
+                return success("commands.tick.sprint.stop.success", Vec::new(), 1);
             }
             let Some(token) = input.word() else {
                 return usage("/tick sprint <time|stop>");
             };
-            let Some(ticks) = args::time_ticks(token).filter(|t| *t > 0) else {
-                return usage("/tick sprint <time|stop>");
+            let ticks = match args::time_argument(token, 1) {
+                Ok(ticks) => ticks,
+                Err(e) => return failed(e.key, e.with),
             };
             ctx.plan.start_sprint(ticks as u64);
-            Outcome::Feedback(translate(
-                "commands.tick.sprint.start",
-                vec![Value::from(ticks)],
-            ))
+            success("commands.tick.status.sprinting", Vec::new(), 1)
         }
         _ => usage("/tick <query|rate|freeze|unfreeze|step|sprint> <value>"),
     }
 }
 
-fn params_rate(token: &str) -> Option<i32> {
-    token
-        .parse::<f64>()
-        .ok()
-        .filter(|r| (1.0..=10_000.0).contains(r))
-        .map(|r| r.round() as i32)
+/// `TickCommand.tickQuery`: состояние, скорость и перцентили одним ответом.
+fn tick_query(ctx: &Context<'_>) -> Outcome {
+    let tick = ctx.plan.load_snapshot().tick;
+    let target = 1000.0 / tick.rate;
+    let status = if tick.frozen {
+        "commands.tick.status.frozen"
+    } else if tick.sprint {
+        "commands.tick.status.sprinting"
+    } else if tick.mspt_1m > target {
+        "commands.tick.status.lagging"
+    } else {
+        "commands.tick.status.running"
+    };
+    let one = |value: f64| json!(format!("{value:.1}"));
+    let rate = if tick.sprint {
+        translate(
+            "commands.tick.query.rate.sprinting",
+            vec![one(tick.rate), one(tick.mspt_1m)],
+        )
+    } else {
+        translate(
+            "commands.tick.query.rate.running",
+            vec![one(tick.rate), one(tick.mspt_1m), one(target)],
+        )
+    };
+    let percentiles = translate(
+        "commands.tick.query.percentiles",
+        vec![
+            one(tick.mspt_p50),
+            one(tick.mspt_p95),
+            one(tick.mspt_p99),
+            json!(ctx.plan.tick_samples()),
+        ],
+    );
+    report_lines(
+        status,
+        Vec::new(),
+        tick.rate as i32,
+        vec![rate, percentiles],
+    )
 }
 
 /// `/tps` — короткий алиас `tick query` в прежнем формате для лаборатории.
@@ -429,13 +404,14 @@ pub(super) fn difficulty(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                     crate::survival::Difficulty::Normal => "normal",
                     crate::survival::Difficulty::Hard => "hard",
                 };
-                return Outcome::Feedback(translate(
+                return report(
                     "commands.difficulty.query",
-                    vec![
-                        translate("options.difficulty", Vec::new()),
-                        Value::String(current.into()),
-                    ],
-                ));
+                    vec![translate(
+                        &format!("options.difficulty.{current}"),
+                        Vec::new(),
+                    )],
+                    i32::from(difficulty_of(current).unwrap_or(0)),
+                );
             };
             match difficulty_of(token) {
                 Some(level) => level,
@@ -443,24 +419,24 @@ pub(super) fn difficulty(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             }
         }
     };
-    ctx.plan.set_difficulty(level);
-    // Запрос показывает состояние после установки: `/difficulty` без значения.
-    let current = match ctx.plan.difficulty() {
-        crate::survival::Difficulty::Peaceful => "peaceful",
-        crate::survival::Difficulty::Easy => "easy",
-        crate::survival::Difficulty::Normal => "normal",
-        crate::survival::Difficulty::Hard => "hard",
+    let now = match ctx.plan.difficulty() {
+        crate::survival::Difficulty::Peaceful => 0,
+        crate::survival::Difficulty::Easy => 1,
+        crate::survival::Difficulty::Normal => 2,
+        crate::survival::Difficulty::Hard => 3,
     };
-    Outcome::Feedback(translate(
+    if now == level {
+        return failed("commands.difficulty.failure", vec![json!(name_of(level))]);
+    }
+    ctx.plan.set_difficulty(level);
+    success(
         "commands.difficulty.success",
-        vec![
-            translate(
-                &format!("options.difficulty.{}", name_of(level)),
-                Vec::new(),
-            ),
-            Value::String(current.into()),
-        ],
-    ))
+        vec![translate(
+            &format!("options.difficulty.{}", name_of(level)),
+            Vec::new(),
+        )],
+        0,
+    )
 }
 
 fn difficulty_of(token: &str) -> Option<u8> {
@@ -597,44 +573,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
             top,
             vec![arg("section", GAMEMASTERS, word(), top)],
         ),
-        // `/time` — группа без `executable` (ванила не считает её законченной),
-        // но с обработчиком: `query` ветвится на литералы, и глубокий узел
-        // выполняет корень, разбирая хвост сам.
-        Spec::group(
-            "time",
-            GAMEMASTERS,
-            vec![
-                Spec::group(
-                    "set",
-                    GAMEMASTERS,
-                    vec![Spec::arg_leaf(
-                        "time",
-                        GAMEMASTERS,
-                        super::registry::time(0),
-                        time,
-                    )],
-                ),
-                Spec::group(
-                    "add",
-                    GAMEMASTERS,
-                    vec![Spec::arg_leaf(
-                        "time",
-                        GAMEMASTERS,
-                        super::registry::time(i32::MIN),
-                        time,
-                    )],
-                ),
-                Spec::group(
-                    "query",
-                    GAMEMASTERS,
-                    vec![
-                        Spec::literal_leaf("gametime", GAMEMASTERS, time),
-                        Spec::literal_leaf("time", GAMEMASTERS, time),
-                    ],
-                ),
-            ],
-        )
-        .with_handler(time),
+        super::time_cmd::spec(),
         Spec::exec(
             "difficulty",
             GAMEMASTERS,

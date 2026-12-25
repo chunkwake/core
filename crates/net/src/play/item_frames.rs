@@ -53,6 +53,7 @@ struct FrameLoot {
     chance: f32,
 }
 
+#[chunkwake_units::own_unit]
 impl ItemFrame {
     /// `dropItem`: снять предмет; закреплённая ничего не отдаёт.
     fn take_loot(&mut self) -> Option<FrameLoot> {
@@ -208,6 +209,7 @@ fn intersects(a: [[f64; 3]; 2], b: [[f64; 3]; 2]) -> bool {
     (0..3).all(|i| a[0][i] < b[1][i] && a[1][i] > b[0][i])
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Предмет в рамке или сама пустая рамка, с её коробкой для проверки дальности.
     pub(super) fn pick_item_frame(&self, id: i32) -> Option<(Stack, [[f64; 3]; 2])> {

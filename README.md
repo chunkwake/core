@@ -14,9 +14,9 @@
 ![Paper API](https://img.shields.io/badge/Paper%20API-26.3-8FA3B8?style=flat-square&labelColor=202020)
 ![Folia schedulers](https://img.shields.io/badge/Folia-schedulers-A6A092?style=flat-square&labelColor=202020)
 
-![готово](https://img.shields.io/badge/%D0%BC%D0%B5%D1%85%D0%B0%D0%BD%D0%B8%D0%BA%D0%B8-136%20%D0%B3%D0%BE%D1%82%D0%BE%D0%B2%D0%BE-9DB283?style=flat-square&labelColor=202020)
-![частично](https://img.shields.io/badge/%D0%BC%D0%B5%D1%85%D0%B0%D0%BD%D0%B8%D0%BA%D0%B8-5%20%D1%87%D0%B0%D1%81%D1%82%D0%B8%D1%87%D0%BD%D0%BE-C7A96B?style=flat-square&labelColor=202020)
-![не начато](https://img.shields.io/badge/%D0%BC%D0%B5%D1%85%D0%B0%D0%BD%D0%B8%D0%BA%D0%B8-1%20%D0%BD%D0%B5%20%D0%BD%D0%B0%D1%87%D0%B0%D1%82%D0%BE-7A7A75?style=flat-square&labelColor=202020)
+![готово](https://img.shields.io/badge/%D0%BC%D0%B5%D1%85%D0%B0%D0%BD%D0%B8%D0%BA%D0%B8-143%20%D0%B3%D0%BE%D1%82%D0%BE%D0%B2%D0%BE-9DB283?style=flat-square&labelColor=202020)
+![частично](https://img.shields.io/badge/%D0%BC%D0%B5%D1%85%D0%B0%D0%BD%D0%B8%D0%BA%D0%B8-12%20%D1%87%D0%B0%D1%81%D1%82%D0%B8%D1%87%D0%BD%D0%BE-C7A96B?style=flat-square&labelColor=202020)
+![не начато](https://img.shields.io/badge/%D0%BC%D0%B5%D1%85%D0%B0%D0%BD%D0%B8%D0%BA%D0%B8-0%20%D0%BD%D0%B5%20%D0%BD%D0%B0%D1%87%D0%B0%D1%82%D0%BE-7A7A75?style=flat-square&labelColor=202020)
 
 [Быстрый старт](#быстрый-старт) ·
 [Что уже работает](#что-уже-работает) ·
@@ -65,8 +65,8 @@ Chunkwake снимает это ограничение. Движок, сеть, 
 
 ## Что уже работает
 
-По [фич-матрице](docs/feature-matrix.md): **136** семейств механик готово,
-**5** частично, **1** не начато. Протокол, чанки, Anvil, инвентарь, крафт,
+По [фич-матрице](docs/feature-matrix.md): **143** семейств механик готово,
+**12** частично, **0** не начато. Протокол, чанки, Anvil, инвентарь, крафт,
 печи, чары и жидкости описаны отдельно в [этапах](docs/milestones.md).
 
 <table>
@@ -184,7 +184,7 @@ flowchart LR
     subgraph S [процесс chunkwake]
         direction LR
         N[Сеть и игроки<br/>Rust, tokio] --- W[Мир, генерация,<br/>редстоун, мобы<br/>Rust]
-        N <-->|события, запросы| B[Мост JNI]
+        N <-->|события, запросы| B[Мост Panama FFM]
         B <--> J[JVM<br/>paper-api.jar + api-impl]
         J --- P[(plugins/*.jar)]
     end
@@ -204,7 +204,8 @@ flowchart LR
     class P plugins
 ```
 
-- **JVM внутри процесса.** Сервер поднимает её через JNI. Плагины получают
+- **JVM внутри процесса.** Сервер поднимает её сам, а вызовы между Rust и Java
+  идут через Panama FFM: JNI нужен один раз, при запуске. Плагины получают
   `Bukkit.getServer()`, `JavaPlugin`, события и планировщики, как в Paper.
 - **API не переписан.** В classpath лежит официальный `paper-api.jar`. Реализуется
   только поведение, поэтому сигнатуры всегда совпадают с Paper.
@@ -240,12 +241,15 @@ flowchart LR
 ```text
 crates/
 ├── protocol    пакеты 26.3, VarInt, NBT, текстовые компоненты, компоненты предметов
-├── net         соединения, игра, команды, механики, плагинные события
+├── net         соединения, игровой цикл, команды, плагинные события
+├── mobs        мобы без сервера: цели, поиск пути, физика, спавн
+├── mechanics   блоки, предметы, контейнеры, редстоун, выживание
+├── units       макрос, делящий код методов по модулям (ускоряет сборку)
 ├── worldgen    ванильный генератор: шум, биомы, поверхности, карверы, структуры
 ├── world       чанки, палитры, Anvil, свет
 ├── data        встроенные данные игры
 ├── datacache   сборка кэша данных из server.jar
-├── bridge      JVM через JNI, встроенный API плагинов
+├── bridge      JVM и мост Panama FFM, встроенный API плагинов
 ├── server      бинарник chunkwake: CLI, мастер настройки, консоль, бэкапы
 ├── metrics     метрики и дашборд
 ├── lab         сравнение с ванилью и нагрузочные тесты
@@ -263,7 +267,8 @@ java/
 - **STM-тик**: обычные плагины видят один главный поток, а исполняются параллельно.
 - **Динамические острова** вместо фиксированных регионов Folia.
 - **Мир как журнал событий**: откат и повтор изменений.
-- **Мост на Panama FFM** с общей памятью вместо JNI.
+- **Общая память для данных плагинов**: состояние игроков и секции чанков
+  читаются из Java без вызова ядра (сам мост уже на Panama FFM).
 
 ## Документация
 
@@ -286,7 +291,7 @@ Pull request'ы и issue принимаются — подробности в [C
 Лучшее место для начала — строки «частично» и «нет» в [фич-матрице](docs/feature-matrix.md).
 
 ```bash
-cargo test -p chunkwake-world -p chunkwake-net -p chunkwake-server -p chunkwake-protocol
+cargo test -p chunkwake-world -p chunkwake-mechanics -p chunkwake-mobs -p chunkwake-net -p chunkwake-server -p chunkwake-protocol
 cd java && ./gradlew dist :api-impl:test
 ```
 
@@ -324,8 +329,8 @@ Folia plugins**: a real JVM is embedded in the server process with the official
 `paper-api.jar`, and the Rust core fires Bukkit/Paper events in Paper's order.
 
 - **Status:** early. Survival with vanilla world generation, redstone, mobs and
-  plugins works; see the [feature matrix](docs/feature-matrix.md) (136 done,
-  5 partial, 1 not started).
+  plugins works; see the [feature matrix](docs/feature-matrix.md) (143 done,
+  12 partial, 0 not started).
 - **Verified against vanilla:** mechanics are implemented from `server.jar` and
   Paper bytecode, then checked with parity tests and bots that compare packets
   with a real vanilla server.

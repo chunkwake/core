@@ -8,6 +8,7 @@
 
 use super::PlayPlan;
 use crate::live::Event;
+use chunkwake_units::own_unit;
 
 /// Огонь и огонь душ.
 pub(super) const FIRE: u16 = 1;
@@ -38,6 +39,7 @@ pub(crate) struct MobCell {
     pub full_fluid: bool,
 }
 
+#[own_unit]
 impl PlayPlan {
     /// [`MobCell`] всех состояний.
     pub(super) fn mob_cells(&self) -> &[MobCell] {

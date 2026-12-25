@@ -15,6 +15,7 @@ const KEEP_MARGIN: i32 = 3;
 /// Столбец к записи перед выгрузкой.
 pub type UnloadWrite = ((i32, i32), ChunkColumn);
 
+#[own_unit]
 impl PlayPlan {
     /// Столько кадров может понадобиться игрокам измерения с запасом для края обзора.
     pub(super) fn chunk_frame_limit(&self, dim: Dimension) -> usize {

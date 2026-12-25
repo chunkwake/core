@@ -73,6 +73,7 @@ pub(crate) struct ArmorStand {
     last_hit: i64,
 }
 
+#[chunkwake_units::own_unit]
 impl ArmorStand {
     fn new(uuid: Uuid, pos: [f64; 3], yaw: f32) -> Self {
         Self {
@@ -213,6 +214,7 @@ fn blocks_in(b: [[f64; 3]; 2]) -> Vec<[i32; 3]> {
     out
 }
 
+#[own_unit]
 impl PlayPlan {
     /// ID слота `set_equipment` для предмета (`getEquipmentSlotForItem`).
     fn equip_slot(&self, item: i32, extra: u32) -> Option<usize> {

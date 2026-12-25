@@ -126,10 +126,8 @@ fn block_at(
         return Err(Outcome::error(USAGE));
     };
     let Some(coords) = args::coords3(x, y, z) else {
-        return Err(Outcome::Feedback(translate(
-            "argument.pos.invalid",
-            Vec::new(),
-        )));
+        let e = args::pos_error(&[x, y, z], 3, true);
+        return Err(super::dispatch::failed(e.key, e.with));
     };
     let pos = args::block_pos(
         coords,

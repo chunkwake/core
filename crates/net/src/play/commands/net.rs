@@ -14,6 +14,7 @@ pub struct NetStats {
     pub packets_out: AtomicU64,
 }
 
+#[chunkwake_units::own_unit]
 impl NetStats {
     pub fn add_in(&self, bytes: u64) {
         self.bytes_in.fetch_add(bytes, Ordering::Relaxed);

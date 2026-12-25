@@ -12,6 +12,7 @@ pub struct ServerKey {
     public_der: Vec<u8>,
 }
 
+#[chunkwake_units::own_unit]
 impl ServerKey {
     pub fn generate() -> Self {
         let private = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).expect("RSA keygen");
@@ -41,6 +42,7 @@ pub struct StreamCipher {
     dec: cfb8::Decryptor<Aes128>,
 }
 
+#[chunkwake_units::own_unit]
 impl StreamCipher {
     pub fn new(secret: &[u8; 16]) -> Self {
         Self {

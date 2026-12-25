@@ -16,10 +16,12 @@ use crate::play::PlayPlan;
 use crate::survival::{self, OFFHAND};
 use chunkwake_protocol::inventory::Slot;
 use chunkwake_protocol::inventory::update_attribute;
+use chunkwake_units::own_unit;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
+#[own_unit]
 impl PlayPlan {
     /// Дальность взаимодействия с сущностью для `isWithinEntityInteractionRange`.
     pub(crate) fn entity_interaction_range(&self, uuid: Uuid) -> f64 {
@@ -284,8 +286,9 @@ pub(super) fn attribute(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let Some(attribute_name) = input.word() else {
         return usage("/attribute <target> <attribute> <get|base|modifier>");
     };
-    let Ok(selector) = super::selector::Selector::parse(who) else {
-        return failed("argument.entity.invalid", Vec::new());
+    let selector = match super::selector::Selector::parse(who) {
+        Ok(selector) => selector,
+        Err(error) => return Outcome::Feedback(error.component()),
     };
     let single = selector.expects_single() || selector.kind == Kind::Self_;
     if !single {
@@ -919,7 +922,7 @@ fn location(token: &str) -> Option<String> {
 }
 
 fn entity_name(target: &Target) -> Value {
-    json!({"text": target.name})
+    target.shown()
 }
 
 fn invalid_resource(name: &str) -> Outcome {
@@ -1013,6 +1016,7 @@ pub(super) fn specs() -> Vec<super::dispatch::Spec> {
     ]
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `AttributeInstance` плагинов: `<uuid> <атрибут> <действие>…`, та же
     /// база, модификаторы и пакет `update_attributes`, что у `/attribute`.

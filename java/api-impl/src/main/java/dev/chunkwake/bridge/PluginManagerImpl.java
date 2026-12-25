@@ -260,6 +260,7 @@ final class PluginManagerImpl {
         if (has(io.papermc.paper.event.player.AsyncChatEvent.getHandlerList())
                 || has(org.bukkit.event.player.AsyncPlayerChatEvent.getHandlerList())
                 || has(org.bukkit.event.player.PlayerChatEvent.getHandlerList())
+                || has(io.papermc.paper.event.player.AsyncChatDecorateEvent.getHandlerList())
                 || Conversations.any()) {
             mask |= Bridge.listenBit(Bridge.EVENT_CHAT);
         }
@@ -393,7 +394,8 @@ final class PluginManagerImpl {
             mask2 |= Bridge.listenBit2(Bridge.EVENT_HANGING_PLACE);
         }
         if (has(org.bukkit.event.hanging.HangingBreakEvent.getHandlerList())
-                || has(org.bukkit.event.hanging.HangingBreakByEntityEvent.getHandlerList())) {
+                || has(org.bukkit.event.hanging.HangingBreakByEntityEvent.getHandlerList())
+                || has(io.papermc.paper.event.entity.EntityBreakEvent.getHandlerList())) {
             mask2 |= Bridge.listenBit2(Bridge.EVENT_HANGING_BREAK);
         }
         if (has(org.bukkit.event.vehicle.VehicleEnterEvent.getHandlerList())) {

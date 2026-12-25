@@ -48,12 +48,24 @@ sourceSets.named("main") {
     java.srcDir(gameSources)
 }
 
+val gameClasses = fileTree(gameSources) { include("**/*.java") }.files.flatMap {
+    val name = it.relativeTo(gameSources).invariantSeparatorsPath.removeSuffix(".java")
+    listOf("$name.class", "$name\$*.class")
+}
+
 tasks.named<Jar>("jar") {
     archiveFileName.set("chunkwake-api.jar")
-    exclude(fileTree(gameSources).files.flatMap {
-        val name = it.relativeTo(gameSources).invariantSeparatorsPath.removeSuffix(".java")
-        listOf("$name.class", "$name\$*.class")
-    })
+    exclude(gameClasses)
+}
+
+// Те же описания отдельным jar. Он лежит в `libs/`, а это в classpath позже
+// `game-classes.jar`: есть ванильный jar — работают настоящие классы, нет его —
+// мост всё равно запускается (без них падал весь слой плагинов).
+val gameStubs by tasks.registering(Jar::class) {
+    archiveFileName.set("game-stubs.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("game-stubs"))
+    from(sourceSets.named("main").map { it.output })
+    include(gameClasses)
 }
 
 // --- Генерация провайдеров ServiceLoader -----------------------------------
@@ -154,6 +166,9 @@ tasks.named<ProcessResources>("processResources") {
 tasks.register<Sync>("dist") {
     from(tasks.named("jar"))
     from(configurations.named("runtimeClasspath")) {
+        into("libs")
+    }
+    from(gameStubs) {
         into("libs")
     }
     into(rootProject.layout.projectDirectory.dir("dist"))

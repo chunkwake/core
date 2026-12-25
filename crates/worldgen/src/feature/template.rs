@@ -49,6 +49,135 @@ struct Piece {
     marker: Option<String>,
 }
 
+/// Блок шаблона, каким его видит постановка.
+#[derive(Clone, Copy)]
+struct Block<'t> {
+    pos: [i32; 3],
+    state: u32,
+    nbt: Option<&'t PackedNbt>,
+    marker: Option<&'t str>,
+}
+
+/// NBT блока шаблона байтами файла: деревом он занимает раз в десять больше, а
+/// нужен только в момент постановки.
+#[derive(Clone, Debug)]
+pub(crate) struct PackedNbt(Box<[u8]>);
+
+impl PackedNbt {
+    fn pack(nbt: &Compound) -> Self {
+        Self(chunkwake_world::nbt::write_root(nbt).into())
+    }
+
+    fn unpack(&self) -> Compound {
+        chunkwake_world::nbt::read_root(&self.0).unwrap_or_default()
+    }
+}
+
+/// Клетки палитры: позиция и номер состояния.
+///
+/// Шаблоны лежат в памяти всё время работы, и блоков в них миллионы, поэтому
+/// обычный шаблон (до 256 блоков по стороне, до 256 состояний) — 4 байта на
+/// блок. Остальные бывают только в датапаках.
+#[derive(Clone, Debug)]
+enum Cells {
+    Small(Box<[[u8; 4]]>),
+    Wide(Box<[([i16; 3], u16)]>),
+}
+
+/// NBT блока и его маркер.
+type Extra = (Option<PackedNbt>, Option<Box<str>>);
+
+/// Блоки одной палитры в порядке `buildInfoList`. NBT сортируется в конец,
+/// поэтому лежит отдельным хвостом.
+#[derive(Clone, Debug)]
+struct Blocks {
+    /// Состояния блоков; в `cells` — их номера.
+    states: Box<[u32]>,
+    cells: Cells,
+    /// NBT и маркер последних `tail.len()` блоков.
+    tail: Box<[Extra]>,
+}
+
+impl Default for Blocks {
+    fn default() -> Self {
+        Self::pack(Vec::new())
+    }
+}
+
+impl Blocks {
+    /// `pieces` уже по порядку: сначала без NBT и маркера, затем остальные.
+    fn pack(pieces: Vec<Piece>) -> Self {
+        let plain = pieces
+            .iter()
+            .position(|p| p.nbt.is_some() || p.marker.is_some())
+            .unwrap_or(pieces.len());
+        let mut slots: HashMap<u32, u16> = HashMap::new();
+        let mut states = Vec::new();
+        let mut cells = Vec::with_capacity(pieces.len());
+        let mut tail = Vec::with_capacity(pieces.len() - plain);
+        for (i, piece) in pieces.into_iter().enumerate() {
+            let slot = *slots.entry(piece.state).or_insert_with(|| {
+                states.push(piece.state);
+                (states.len() - 1) as u16
+            });
+            cells.push((piece.pos.map(|v| v as i16), slot));
+            if i >= plain {
+                tail.push((
+                    piece.nbt.as_ref().map(PackedNbt::pack),
+                    piece.marker.map(Into::into),
+                ));
+            }
+        }
+        let small: Option<Box<[[u8; 4]]>> = cells
+            .iter()
+            .map(|&([x, y, z], slot)| {
+                Some([
+                    u8::try_from(x).ok()?,
+                    u8::try_from(y).ok()?,
+                    u8::try_from(z).ok()?,
+                    u8::try_from(slot).ok()?,
+                ])
+            })
+            .collect();
+        Self {
+            states: states.into(),
+            cells: small.map_or_else(|| Cells::Wide(cells.into()), Cells::Small),
+            tail: tail.into(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match &self.cells {
+            Cells::Small(cells) => cells.len(),
+            Cells::Wide(cells) => cells.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn iter(&self) -> impl Iterator<Item = Block<'_>> {
+        let plain = self.len() - self.tail.len();
+        (0..self.len()).map(move |i| {
+            let (pos, slot) = match &self.cells {
+                Cells::Small(cells) => {
+                    let [x, y, z, slot] = cells[i];
+                    ([x, y, z].map(i32::from), usize::from(slot))
+                }
+                Cells::Wide(cells) => (cells[i].0.map(i32::from), usize::from(cells[i].1)),
+            };
+            let extra = i.checked_sub(plain).map(|i| &self.tail[i]);
+            Block {
+                pos,
+                state: self.states[slot],
+                nbt: extra.and_then(|e| e.0.as_ref()),
+                marker: extra.and_then(|e| e.1.as_deref()),
+            }
+        })
+    }
+}
+
 /// Jigsaw в порядке блоков файла, до сортировки постановки.
 #[derive(Clone, Debug)]
 pub(crate) struct StoredJig {
@@ -84,7 +213,7 @@ pub(crate) struct JigInfo {
 #[derive(Clone, Debug)]
 pub(crate) struct Template {
     pub(crate) size: [i32; 3],
-    palettes: Vec<Vec<Piece>>,
+    palettes: Vec<Blocks>,
     pub(crate) jigsaws: Vec<Vec<StoredJig>>,
     /// Список `entities` шаблона: `StructureEntityInfo`.
     pub(crate) entities: Vec<TemplateEntity>,
@@ -103,7 +232,7 @@ impl Template {
     pub(crate) fn empty() -> Self {
         Self {
             size: [0; 3],
-            palettes: vec![vec![]],
+            palettes: vec![Blocks::default()],
             jigsaws: vec![vec![]],
             entities: Vec::new(),
         }
@@ -140,10 +269,10 @@ pub(crate) enum Processor {
     /// `block_rot`: `nextFloat() > integrity` оставляет блок мира.
     Rot {
         integrity: f32,
-        rottable: Option<Arc<Vec<bool>>>,
+        rottable: Option<Arc<super::StateSet>>,
     },
     /// `protected_blocks`: не заменять блоки из набора.
-    Protected(Arc<Vec<bool>>),
+    Protected(Arc<super::StateSet>),
     /// `rule`: первое совпадение заменяет состояние. `append_loot` состояние не меняет.
     Rule(Vec<ProcRule>),
     /// `block_age`: разрушение камня, ступеней, плит, стен и обсидиана.
@@ -168,7 +297,7 @@ pub(crate) enum RuleInput {
     Always,
     Block(u32),
     State(u32),
-    Tag(Arc<Vec<bool>>),
+    Tag(Arc<super::StateSet>),
     /// `random_block_match`: `nextFloat` только если блок совпал.
     Random {
         block: u32,
@@ -544,7 +673,7 @@ pub(crate) fn load_template(
     let Some(root) = nbt::read_gzip_file(&file)? else {
         return Ok(Template {
             size: [0; 3],
-            palettes: vec![Vec::new()],
+            palettes: vec![Blocks::default()],
             jigsaws: vec![Vec::new()],
             entities: Vec::new(),
         });
@@ -598,6 +727,7 @@ fn parse_template(root: &Compound, palette: &Palette, id: &str) -> Result<Templa
         for block in blocks {
             let block = block.as_compound().ok_or_else(|| format!("{id}: block"))?;
             let pos = int3(block.get("pos").ok_or_else(|| format!("{id}: pos"))?)
+                .filter(|p| p.iter().all(|&v| i16::try_from(v).is_ok()))
                 .ok_or_else(|| format!("{id}: pos"))?;
             let index = block
                 .get("state")
@@ -872,7 +1002,7 @@ pub(crate) fn place_public(
     let mut out = Vec::new();
     // `break` в конце и раньше: цикл по палитрам по сути однократный.
     if let Some(pieces) = template.palettes.first() {
-        for piece in pieces {
+        for piece in pieces.iter() {
             let [x, y, z] = piece.pos;
             // `StructureTemplate.transform`: зеркало, затем поворот вокруг нуля.
             let (x, z) = match mirror {
@@ -935,7 +1065,7 @@ pub(crate) fn place_into(
     let y0 = level.min_y();
     let y1 = y0 + level.height();
     if let Some(pieces) = template.palettes.first() {
-        for piece in pieces {
+        for piece in pieces.iter() {
             let [x, y, z] = piece.pos;
             let (x, z) = match mirror {
                 Mirror::None => (x, z),
@@ -966,7 +1096,7 @@ pub(crate) fn place_into(
             }
             let state = mirror_state(pal, piece.state, mirror, rot);
             level.set(world[0], world[1], world[2], state);
-            if let Some(nbt) = &piece.nbt {
+            if let Some(nbt) = piece.nbt {
                 place_template_nbt(pal, level, world, state, nbt, &mut rng);
             }
             placed += 1;
@@ -1182,7 +1312,7 @@ fn state_of(palette: &Palette, entry: &Compound) -> Result<u32, String> {
 /// Внутри группы порядок y, x, z. Полный куб коллизии — прокси
 /// `isCollisionShapeFullBlock && !hasDynamicShape`: у блоков этих шаблонов
 /// динамическая форма как раз не занимает куб.
-fn sort_pieces(palette: &Palette, raw: Vec<Piece>) -> Vec<Piece> {
+fn sort_pieces(palette: &Palette, raw: Vec<Piece>) -> Blocks {
     let mut full = Vec::new();
     let mut other = Vec::new();
     let mut with_nbt = Vec::new();
@@ -1206,7 +1336,7 @@ fn sort_pieces(palette: &Palette, raw: Vec<Piece>) -> Vec<Piece> {
     with_nbt.sort_by(cmp);
     full.append(&mut other);
     full.append(&mut with_nbt);
-    full
+    Blocks::pack(full)
 }
 
 fn int3(tag: &Tag) -> Option<[i32; 3]> {
@@ -1338,15 +1468,15 @@ pub(crate) fn place_anchored(
     let mut placed = Vec::new();
     let mut to_fill = Vec::new();
     let mut locked = HashSet::new();
-    for piece in blocks {
+    for piece in blocks.iter() {
         let shifted = transform_pivot(rot, piece.pos[0], piece.pos[1], piece.pos[2], pivot);
         let world = [
             origin[0] + shifted[0],
             origin[1] + shifted[1],
             origin[2] + shifted[2],
         ];
-        if let Some(meta) = &piece.marker {
-            markers.push((meta.clone(), world));
+        if let Some(meta) = piece.marker {
+            markers.push((meta.to_owned(), world));
         }
         if !window.contains(world) || !level.can_write(world[0], world[2]) {
             continue;
@@ -1389,7 +1519,7 @@ pub(crate) fn place_anchored(
         // `placeInWorld`: NBT шаблона. У иглу и корабля сундук-мишень лова
         // помечен `structure_block`, а NBT-сундук здесь — обычный контейнер
         // с готовыми `Items`; `nextLong` при этом всё равно бросается.
-        if let Some(nbt) = &piece.nbt {
+        if let Some(nbt) = piece.nbt {
             place_template_nbt(pal, level, world, state, nbt, r);
         }
     }
@@ -1530,7 +1660,7 @@ pub(crate) fn place_ruin(
     let mut markers: Vec<([i32; 3], String)> = Vec::new();
     let mut kept: Vec<Candidate> = Vec::new();
     let mut placed = Vec::new();
-    for piece in blocks {
+    for piece in blocks.iter() {
         let shifted = transform(rot, piece.pos[0], piece.pos[1], piece.pos[2]);
         let world = [
             origin[0] + shifted[0],
@@ -1539,8 +1669,8 @@ pub(crate) fn place_ruin(
         ];
         let block = pal.block_index(piece.state);
         if structure_block.is_some_and(|id| block == Some(id)) {
-            if let Some(meta) = &piece.marker {
-                markers.push((world, meta.clone()));
+            if let Some(meta) = piece.marker {
+                markers.push((world, meta.to_owned()));
             }
             continue;
         }
@@ -1659,7 +1789,7 @@ pub(crate) fn place_with(
         return;
     };
     let mut placed = Vec::new();
-    for piece in blocks {
+    for piece in blocks.iter() {
         let shifted =
             transform_mirror(mirror, rot, piece.pos[0], piece.pos[1], piece.pos[2], pivot);
         let world = [
@@ -1692,7 +1822,7 @@ pub(crate) fn place_with(
         placed.push(world);
         // `placeInWorld`: NBT шаблона. У руин портала таблица приходит из
         // шаблона, а семя — общий `random.nextLong()` фичи.
-        if let Some(nbt) = &piece.nbt {
+        if let Some(nbt) = piece.nbt {
             place_template_nbt(pal, level, world, state, nbt, r);
         }
     }
@@ -1750,7 +1880,7 @@ pub(crate) fn place_mirrored(
     let structure_block = pal.blocks.get("minecraft:structure_block").map(|b| b.0);
     let air = pal.blocks.get("minecraft:air").map(|b| b.0);
     let mut placed = Vec::new();
-    for piece in blocks {
+    for piece in blocks.iter() {
         let shifted = transform_mirror(
             mirror,
             rot,
@@ -1766,8 +1896,8 @@ pub(crate) fn place_mirrored(
         ];
         let block = pal.block_index(piece.state);
         if structure_block.is_some_and(|id| block == Some(id)) {
-            if let Some(meta) = &piece.marker {
-                out.push((world, Some(meta.clone())));
+            if let Some(meta) = piece.marker {
+                out.push((world, Some(meta.to_owned())));
             }
             continue;
         }
@@ -1784,7 +1914,7 @@ pub(crate) fn place_mirrored(
         let state = mirror_state(pal, piece.state, mirror, rot);
         level.set(world[0], world[1], world[2], state);
         placed.push(world);
-        if let Some(nbt) = &piece.nbt
+        if let Some(nbt) = piece.nbt
             && place_template_nbt(pal, level, world, state, nbt, r)
         {
             // Сундук-маркер `Chest*` уже поставлен; блок-сущность пишется сюда.
@@ -2150,12 +2280,11 @@ pub(crate) fn set_template_nbt(
     level: &mut dyn Level,
     world: [i32; 3],
     state: u32,
-    nbt: &chunkwake_world::nbt::Compound,
+    mut nbt: chunkwake_world::nbt::Compound,
     seed: Option<i64>,
     id: &str,
 ) {
     let _ = state;
-    let mut nbt = nbt.clone();
     // `id` и координаты Anvil дописывает сам, они повторяются.
     nbt.remove("id");
     // `RandomizableContainerBlockEntity.trySaveLootTable`: семя пишется
@@ -2181,7 +2310,7 @@ pub(crate) fn place_template_nbt(
     level: &mut dyn Level,
     world: [i32; 3],
     state: u32,
-    nbt: &chunkwake_world::nbt::Compound,
+    nbt: &PackedNbt,
     r: &mut Worldgen,
 ) -> bool {
     let Some(name) = pal.block_name(state) else {
@@ -2192,7 +2321,7 @@ pub(crate) fn place_template_nbt(
     };
     // `placeInWorld`: `nextLong` бросается только у `RandomizableContainer`.
     let seed = randomizable(name).map(|_| r.next_long());
-    set_template_nbt(level, world, state, nbt, seed, id);
+    set_template_nbt(level, world, state, nbt.unpack(), seed, id);
     seed.is_some()
 }
 
@@ -2345,7 +2474,7 @@ fn place_in_world(
     if blocks.is_empty() {
         return false;
     }
-    for piece in blocks {
+    for piece in blocks.iter() {
         let shifted = transform(rot, piece.pos[0], piece.pos[1], piece.pos[2]);
         let world = [
             place[0] + shifted[0],
@@ -2372,7 +2501,7 @@ fn place_in_world(
             waterlog(pal, level, world, state),
         );
         // `placeInWorld`: свой NBT шаблона плюс `LootTableSeed`.
-        if let Some(nbt) = &piece.nbt {
+        if let Some(nbt) = piece.nbt {
             place_template_nbt(pal, level, world, state, nbt, r);
         }
     }
@@ -2728,11 +2857,11 @@ pub(crate) fn place_pool(
     struct Info<'t> {
         world: [i32; 3],
         state: u32,
-        piece: &'t Piece,
+        piece: Block<'t>,
         loot: Option<(String, i64)>,
     }
     let mut infos: Vec<Info<'_>> = Vec::new();
-    for piece in blocks {
+    for piece in blocks.iter() {
         let shifted = transform(rot, piece.pos[0], piece.pos[1], piece.pos[2]);
         let mut world = [
             place[0] + shifted[0],
@@ -2853,7 +2982,7 @@ pub(crate) fn place_pool(
             continue;
         }
         // `placeInWorld`: свой NBT шаблона плюс `LootTableSeed`.
-        if let Some(nbt) = &info.piece.nbt {
+        if let Some(nbt) = info.piece.nbt {
             place_template_nbt(pal, level, world, state, nbt, r);
         }
     }
@@ -3102,10 +3231,10 @@ fn predicate_kind(v: &Value) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bits, Bounds, Heightmap, Level, Piece, Processor, ROTS, Rot, Template, TemplateFeature,
-        Weighted, Worldgen, load_template, mirror_state, place_anchored, place_in_world,
-        place_pool, rotate_entity_yaw, rotate_state, sort_pieces, transform, transform_pivot,
-        transform_vec,
+        Bits, Blocks, Bounds, Cells, Compound, Heightmap, Level, PackedNbt, Piece, Processor, ROTS,
+        Rot, Tag, Template, TemplateFeature, Weighted, Worldgen, load_template, mirror_state,
+        place_anchored, place_in_world, place_pool, rotate_entity_yaw, rotate_state, sort_pieces,
+        transform, transform_pivot, transform_vec,
     };
     use crate::feature::Palette;
     use crate::templates::Mirror;
@@ -3351,7 +3480,7 @@ mod tests {
         let mut sim = Worldgen::new(SEED);
         assert_eq!(sim.next_int_bound(1), 0);
         let mut expect = 0;
-        for _ in &well.palettes[0] {
+        for _ in well.palettes[0].iter() {
             if sim.next_float() <= 0.9 {
                 expect += 1;
             }
@@ -3437,6 +3566,47 @@ mod tests {
         }
     }
 
+    /// Клетки шаблона возвращаются теми же: и в 4 байтах, и когда шаблон в них
+    /// не влезает.
+    #[test]
+    fn packed_blocks_keep_every_field() {
+        for far in [255, 256] {
+            let nbt = Compound::from([("id".to_owned(), Tag::String("minecraft:chest".into()))]);
+            let piece = |pos, state| Piece {
+                pos,
+                state,
+                nbt: None,
+                marker: None,
+            };
+            let blocks = Blocks::pack(vec![
+                piece([0, 1, far], 900),
+                piece([3, 0, 0], 70_000),
+                Piece {
+                    nbt: Some(nbt.clone()),
+                    ..piece([1, 2, 3], 900)
+                },
+                Piece {
+                    marker: Some("Chest".into()),
+                    ..piece([4, 5, 6], 1)
+                },
+            ]);
+            assert_eq!(matches!(blocks.cells, Cells::Small(_)), far == 255);
+            let seen: Vec<_> = blocks
+                .iter()
+                .map(|b| (b.pos, b.state, b.nbt.map(PackedNbt::unpack), b.marker))
+                .collect();
+            assert_eq!(
+                seen,
+                [
+                    ([0, 1, far], 900, None, None),
+                    ([3, 0, 0], 70_000, None, None),
+                    ([1, 2, 3], 900, Some(nbt), None),
+                    ([4, 5, 6], 1, None, Some("Chest")),
+                ]
+            );
+        }
+    }
+
     /// Готовые `Items` контейнеров из шаблона не теряются при постановке
     /// структуры (в отличие от `LootTable`, которую заполняет игра).
     #[test]
@@ -3450,9 +3620,9 @@ mod tests {
         let with_items = template.palettes[0]
             .iter()
             .filter(|p| {
-                p.nbt
+                let items = p.nbt.and_then(|n| n.unpack().remove("Items"));
+                items
                     .as_ref()
-                    .and_then(|n| n.get("Items"))
                     .and_then(chunkwake_world::nbt::Tag::as_list)
                     .is_some_and(|list| !list.is_empty())
             })

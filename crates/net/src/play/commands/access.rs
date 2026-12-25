@@ -9,6 +9,7 @@
 use super::selector::Target;
 use crate::live::Control;
 use crate::play::PlayPlan;
+use chunkwake_units::own_unit;
 use chunkwake_world::BlockEntity;
 use chunkwake_world::nbt::{Compound, Tag};
 use serde_json::json;
@@ -102,6 +103,7 @@ fn sequence_salt(world: i64, name: &str, salt: i64, include_world: bool, include
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
+#[own_unit]
 impl PlayPlan {
     /// Координаты для телепорта командой (/tp).
     pub(crate) fn teleport_to(&self, uuid: Uuid, pos: [f64; 3], yaw: f32, pitch: f32) -> bool {
@@ -126,8 +128,26 @@ impl PlayPlan {
         origin: [i32; 3],
         excluded: &HashSet<[i32; 3]>,
     ) -> Option<[i32; 3]> {
-        self.locate_structure_fn()
-            .and_then(|f| f(name, origin, excluded))
+        let locate = self.locate_structure_fn()?;
+        if !self.wants(crate::live::Event::StructuresLocate) {
+            return locate(name, origin, excluded);
+        }
+        // `StructuresLocateEvent`: отмена, свой результат или другой список.
+        let reply = self.sync_event(crate::live::Event::StructuresLocate, || {
+            format!("{} {} {} {name}", origin[0], origin[1], origin[2])
+        });
+        match locate_reply(reply.as_deref().unwrap_or("")) {
+            LocateReply::Keep => locate(name, origin, excluded),
+            LocateReply::Cancel => None,
+            LocateReply::Found(pos) => Some(pos),
+            LocateReply::Search(names) => names
+                .split(',')
+                .filter_map(|n| locate(n, origin, excluded))
+                .min_by_key(|p| {
+                    let d = |i: usize| i64::from(p[i]) - i64::from(origin[i]);
+                    d(0) * d(0) + d(2) * d(2)
+                }),
+        }
     }
 
     /// `StructureManager.getStructureAt` из генератора мира.
@@ -164,6 +184,7 @@ impl PlayPlan {
             pitch: p.pitch,
             game_mode: Some(0),
             tags: Vec::new(),
+            label: None,
         }));
         // Режим игры берём из зеркала: в записи таб-листа его нет.
         {
@@ -299,6 +320,7 @@ impl PlayPlan {
                 pitch: player.pitch,
                 game_mode,
                 tags,
+                label: None,
             });
         }
         let mob = {
@@ -497,33 +519,18 @@ impl PlayPlan {
         self.game_time.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// `/time set`: ставит время суток и рассылает всем.
+    /// Возраст мира (`World.setGameTime`).
     pub(crate) fn set_game_time(&self, ticks: i64) {
         self.game_time
             .store(ticks.max(0), std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Полное время часов верхнего мира (`World.setFullTime`).
     pub(crate) fn set_day_time(&self, ticks: i64) {
-        self.day_time.store(
-            ticks.rem_euclid(24_000),
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        self.broadcast_world_time();
-    }
-
-    /// `/time add`: сдвигает время суток, возвращает новое.
-    pub(crate) fn set_day_time_relative(&self, delta: i64) -> i64 {
-        let now = self
-            .day_time
-            .try_update(
-                std::sync::atomic::Ordering::Relaxed,
-                std::sync::atomic::Ordering::Relaxed,
-                |d| Some((d + delta).rem_euclid(24_000)),
-            )
-            .map(|old| (old + delta).rem_euclid(24_000))
-            .unwrap_or(0);
-        self.broadcast_world_time();
-        now
+        let _ = self.modify_clock(super::super::clocks::OVERWORLD, |state| {
+            state.set_total(ticks.max(0));
+            Ok::<(), ()>(())
+        });
     }
 
     /// Убирает и раскладывает предметы (`/give`), вместе с компонентами.
@@ -884,6 +891,7 @@ impl PlayPlan {
         self.world_dir = Some(world_dir.to_owned());
         self.load_scoreboard(world_dir);
         self.load_dragon_fight(world_dir);
+        self.load_clocks(world_dir);
         // Миры `WorldCreator` из прошлого запуска должны быть видны плагинам
         // уже в `onEnable`, как миры из `bukkit.yml` у CraftBukkit.
         self.restore_dynamic_worlds(world_dir);
@@ -999,6 +1007,31 @@ impl PlayPlan {
     /// `/tick sprint stop`: сколько успело пройти.
     pub(crate) fn stop_sprint(&self) -> Option<u64> {
         self.ticks.lock().unwrap().stop_sprint()
+    }
+
+    /// `/tick step stop`: отменить заказанные шаги; `false` — их не было.
+    pub(crate) fn stop_steps(&self) -> bool {
+        self.ticks.lock().unwrap().stop_steps()
+    }
+
+    pub(crate) fn tick_frozen(&self) -> bool {
+        self.ticks.lock().unwrap().frozen()
+    }
+
+    /// Сколько замеров тика в окне `/tick query`.
+    pub(crate) fn tick_samples(&self) -> usize {
+        self.ticks
+            .lock()
+            .unwrap()
+            .window(100)
+            .map_or(0, |window| window.samples)
+    }
+
+    /// Чанки `/forceload` по порядку.
+    pub(crate) fn forced_chunk_list(&self) -> Vec<(i32, i32)> {
+        let mut chunks: Vec<_> = self.sim().forced.lock().unwrap().iter().copied().collect();
+        chunks.sort_unstable();
+        chunks
     }
 
     /// `/gamerule`: чтение всех имён и значений.
@@ -1403,9 +1436,10 @@ impl PlayPlan {
     pub(crate) fn command_targets_named(&self, token: &str) -> Option<Vec<Target>> {
         if token.starts_with('@') {
             let selector = super::selector::Selector::parse(token).ok()?;
-            return selector
-                .apply(None, &self.command_targets(), |t| t.tags.clone())
-                .ok();
+            let ctx = super::Context::new(self);
+            let facts = super::selector_facts::WorldFacts { ctx: &ctx };
+            let list = selector.apply(None, None, &self.command_targets(), &facts);
+            return Some(list.into_iter().filter(|t| t.game_mode.is_some()).collect());
         }
         let players: Vec<Target> = self
             .command_targets()
@@ -1618,6 +1652,12 @@ impl PlayPlan {
                 "Tags".into(),
                 Tag::List(target.tags.iter().cloned().map(Tag::String).collect()),
             );
+        }
+        // Версия нужна файлам мира, а в `ItemStack` её нет.
+        for key in ["Item", "item"] {
+            if let Some(Tag::Compound(item)) = base.get_mut(key) {
+                item.remove("DataVersion");
+            }
         }
         base
     }
@@ -2111,7 +2151,7 @@ impl PlayPlan {
                     live.yaw,
                     live.pitch,
                     live.health,
-                    Some(live.slots),
+                    Some((live.slots, live.selected, live.game_mode)),
                 )
             });
             let (pos, yaw, pitch, health, slots) = pose.unwrap_or_else(|| {
@@ -2121,7 +2161,12 @@ impl PlayPlan {
                 (pos, yaw, pitch, 20.0, None)
             });
             insert_pose(&mut root, pos, yaw, pitch, health);
-            if let Some(slots) = slots {
+            if let Some((slots, selected, mode)) = slots {
+                root.insert(
+                    "SelectedItemSlot".into(),
+                    Tag::Int(i32::try_from(selected).unwrap_or(0)),
+                );
+                root.insert("playerGameType".into(), Tag::Int(i32::from(mode)));
                 root.insert(
                     "Inventory".into(),
                     Tag::List(inventory_list(&slots, |id| self.item_name(id).to_owned())),
@@ -3471,11 +3516,6 @@ impl PlayPlan {
         self.ids.system_chat
     }
 
-    /// Рассылает время мира (`/time set`).
-    pub(crate) fn broadcast_world_time(&self) {
-        self.broadcast_time();
-    }
-
     /// Рассылает точку возрождения мира (`/setworldspawn`).
     ///
     /// Карта Xaero и точка возрождения на клиенте берут её из
@@ -3757,6 +3797,11 @@ impl PlayPlan {
             ),
         );
         true
+    }
+
+    /// Цель, показанная в слоте.
+    pub(crate) fn displayed_objective(&self, slot: &str) -> Option<String> {
+        self.scoreboard.lock().unwrap().display.get(slot).cloned()
     }
 
     /// Снимает цель со слота (`Scoreboard.clearSlot`); клиенту уходит пустое имя.
@@ -4053,6 +4098,7 @@ pub(crate) fn entity_ref(entity_id: i32, pos: [f64; 3], name: &str) -> Target {
         pitch: 0.0,
         game_mode: None,
         tags: Vec::new(),
+        label: None,
     }
 }
 
@@ -4078,6 +4124,8 @@ fn is_live_key(key: &str) -> bool {
             | "Rotation"
             | "Health"
             | "Inventory"
+            | "SelectedItemSlot"
+            | "playerGameType"
             | "id"
             | "UUID"
             | "NoAI"
@@ -4390,5 +4438,43 @@ mod dedup_tests {
         let cw = super::sequence_salt(42, "minecraft:cw", 0, true, true);
         let mut rng = chunkwake_worldgen::random::Xoroshiro::from_seed(cw);
         assert_eq!(rng.next_int_bound(100), 23);
+    }
+}
+
+/// Ответ на `StructuresLocateEvent`.
+#[derive(Debug, PartialEq)]
+enum LocateReply<'a> {
+    Keep,
+    Cancel,
+    Found([i32; 3]),
+    Search(&'a str),
+}
+
+fn locate_reply(reply: &str) -> LocateReply<'_> {
+    let reply = reply.trim();
+    if reply == "c" {
+        return LocateReply::Cancel;
+    }
+    if let Some(at) = reply.strip_prefix("f ") {
+        let v: Vec<i32> = at.split(' ').filter_map(|v| v.parse().ok()).collect();
+        if let Ok(pos) = <[i32; 3]>::try_from(v) {
+            return LocateReply::Found(pos);
+        }
+    }
+    reply
+        .strip_prefix("s ")
+        .map_or(LocateReply::Keep, LocateReply::Search)
+}
+
+#[cfg(test)]
+mod locate_tests {
+    use super::*;
+
+    #[test]
+    fn locate_event_replies() {
+        assert_eq!(locate_reply(""), LocateReply::Keep);
+        assert_eq!(locate_reply("c"), LocateReply::Cancel);
+        assert_eq!(locate_reply("f 1 -2 3"), LocateReply::Found([1, -2, 3]));
+        assert_eq!(locate_reply("s a:b,c:d"), LocateReply::Search("a:b,c:d"));
     }
 }

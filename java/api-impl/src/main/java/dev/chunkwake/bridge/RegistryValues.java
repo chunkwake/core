@@ -45,7 +45,12 @@ final class RegistryValues {
             if (v == null) {
                 synchronized (this) {
                     if (value == null) {
-                        value = init.get();
+                        T made = init.get();
+                        // Пустой ответ в `bootstrap` (ядра ещё нет) не запоминается.
+                        if (made instanceof Map<?, ?> m && m.isEmpty()) {
+                            return made;
+                        }
+                        value = made;
                         init = null;
                     }
                     v = value;

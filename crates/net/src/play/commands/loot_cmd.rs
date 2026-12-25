@@ -10,16 +10,16 @@
 
 use super::Context;
 use super::args::{self, Basis};
-use super::dispatch::{Call, Outcome, Source, translate};
+use super::dispatch::{Call, Outcome, Source, failed, report};
 use super::entity::usage;
 use super::item::parse_item;
 use super::loot_eval::Scene;
 use crate::live::Control;
 use crate::loot::Ctx;
 use crate::play::PlayPlan;
-use crate::survival::OFFHAND;
 use chunkwake_protocol::components;
 use chunkwake_protocol::inventory::{Slot, Stack};
+use chunkwake_units::own_unit;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -43,6 +43,7 @@ const SHEEP_COLORS: [&str; 16] = [
     "black",
 ];
 
+#[own_unit]
 impl PlayPlan {
     /// Максимум в стопке для предмета (`item_stack` компонента).
     pub(crate) fn stack_limit(&self, item: i32) -> i32 {
@@ -66,14 +67,41 @@ pub(super) fn loot(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     }
 }
 
-/// Куда положить лут из `/loot insert` и `/loot replace block`.
-fn container_source(
-    ctx: &Context<'_>,
-    source: &Source,
-    input: &mut args::Input<'_>,
-    usage_text: &str,
-) -> Result<Vec<Stack>, Outcome> {
-    read_source(ctx, source, input, usage_text).map(|rolled| rolled.stacks)
+/// Ответ `/loot` (`CommandResponseTracker`): один сброшенный стак называется
+/// по имени, несколько — общим числом предметов. Админам не сообщается,
+/// результат команды — число предметов.
+fn dropped(ctx: &Context<'_>, tracked: &[Stack], table: Option<&str>) -> Outcome {
+    let total: i32 = tracked.iter().map(|stack| stack.count).sum();
+    let (mut key, mut with) = match tracked {
+        [one] => (
+            "commands.drop.success.single",
+            vec![json!(one.count), ctx.plan.item_description(one.item)],
+        ),
+        _ => ("commands.drop.success.multiple", vec![json!(total)]),
+    };
+    if let Some(table) = table {
+        key = if tracked.len() == 1 {
+            "commands.drop.success.single_with_table"
+        } else {
+            "commands.drop.success.multiple_with_table"
+        };
+        with.push(json!({"text": table}));
+    }
+    report(key, with, total)
+}
+
+fn not_container(pos: [i32; 3]) -> Outcome {
+    failed(
+        "commands.item.target.not_a_container",
+        vec![json!(pos[0]), json!(pos[1]), json!(pos[2])],
+    )
+}
+
+fn no_such_slot(slot: &str) -> Outcome {
+    failed(
+        "commands.item.target.no_such_slot",
+        vec![json!({"text": slot})],
+    )
 }
 
 /// `/loot insert <pos> loot <table>`: положить лут в контейнер.
@@ -82,32 +110,20 @@ fn insert(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_>) -> Ou
     let Some(pos) = read_block_pos(ctx, source, input, USAGE) else {
         return usage(USAGE);
     };
-    let rolled = match container_source(ctx, source, input, USAGE) {
-        Ok(list) => list,
+    let rolled = match read_source(ctx, source, input, USAGE) {
+        Ok(rolled) => rolled,
         Err(outcome) => return outcome,
     };
     if ctx.plan.container_slots(pos).is_none() {
-        return failed(
-            "commands.loot.replace.block.notAContainer",
-            vec![json!(pos[0]), json!(pos[1]), json!(pos[2])],
-        );
+        return not_container(pos);
     }
-    if rolled.is_empty() {
-        return failed("commands.loot.failed", Vec::new());
-    }
-    let mut placed = 0;
-    for stack in rolled {
-        if ctx.plan.container_add(pos, stack) {
-            placed += 1;
+    let mut tracked = Vec::new();
+    for stack in &rolled.stacks {
+        if ctx.plan.container_add(pos, *stack) {
+            tracked.push(*stack);
         }
     }
-    if placed == 0 {
-        return failed("commands.loot.failed", Vec::new());
-    }
-    Outcome::Feedback(translate(
-        "commands.loot.insert.success",
-        vec![json!(placed), json!(pos[0]), json!(pos[1]), json!(pos[2])],
-    ))
+    dropped(ctx, &tracked, rolled.table.as_deref())
 }
 
 /// `/loot replace entity <targets> <slot> [count] loot <table>`.
@@ -127,166 +143,70 @@ fn replace_entity(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_
     let Some(slot_token) = input.balanced() else {
         return usage(USAGE);
     };
-    if let Err(error) = player_span(0, slot_token) {
-        return slot_error(slot_token, error);
-    }
+    let Some(first) = single_slot(slot_token) else {
+        return super::item_cmd::unknown_slot(slot_token);
+    };
     let count = match input.peek_word() {
-        Some(word) if word.parse::<i32>().is_ok() => {
+        Some(word) if word.parse::<i64>().is_ok() => {
             input.word();
             match word.parse::<i32>() {
                 Ok(count) if count >= 0 => Some(count),
-                _ => {
-                    return failed(
-                        "argument.integer.range",
-                        vec![json!(0), json!(i32::MAX), json!({"text": word})],
-                    );
-                }
+                _ => return int_error(word, 0, i32::MAX),
             }
         }
         _ => None,
     };
-    let rolled = match container_source(ctx, source, input, USAGE) {
-        Ok(list) => list,
+    let rolled = match read_source(ctx, source, input, USAGE) {
+        Ok(rolled) => rolled,
         Err(outcome) => return outcome,
     };
-    if rolled.is_empty() && count != Some(0) {
-        return failed("commands.loot.failed", Vec::new());
-    }
-    let mut changed_targets = 0i32;
-    let mut changed_slots = 0i32;
-    let mut last_name = String::new();
-    let mut last_error = None;
+    let mut tracked = Vec::new();
     for target in &targets {
         if target.game_mode.is_none() {
-            last_error = Some(no_such_entity_slot(slot_token));
             continue;
         }
-        let windows = match player_span(selected_slot(ctx, target.uuid), slot_token) {
-            Ok(windows) => windows,
-            Err(error) => return slot_error(slot_token, error),
-        };
-        let writes = match planned_writes(&windows, &rolled, count) {
-            Ok(writes) => writes,
-            Err(()) => {
-                last_error = Some(no_such_entity_slot(slot_token));
-                continue;
-            }
-        };
-        for (window, stack) in &writes {
+        let windows = player_span(selected_slot(ctx, target.uuid), first);
+        for (window, stack) in planned_writes(windows, &rolled.stacks, count) {
             ctx.plan
-                .push_control(target.uuid, Control::Slot(*window, *stack));
+                .push_control(target.uuid, Control::Slot(window, stack));
+            tracked.extend(stack);
         }
-        changed_slots = writes.len() as i32;
-        changed_targets += 1;
-        last_name.clone_from(&target.name);
     }
-    if changed_targets == 0 {
-        return last_error.unwrap_or_else(|| no_such_entity_slot(slot_token));
-    }
-    if targets.len() == 1 {
-        Outcome::Feedback(translate(
-            "commands.loot.replace.entity.success.single",
-            vec![json!(changed_slots), json!({"text": last_name})],
-        ))
-    } else {
-        Outcome::Feedback(translate(
-            "commands.loot.replace.entity.success.multiple",
-            vec![json!(changed_targets)],
-        ))
-    }
+    dropped(ctx, &tracked, rolled.table.as_deref())
 }
 
-/// Запись в подряд идущие слоты. `Err` — `count` не помещается в хвост группы.
+fn int_error(token: &str, min: i32, max: i32) -> Outcome {
+    let error = super::args::int_error(token, min, max);
+    Outcome::Feedback(error.component())
+}
+
+/// Запись в подряд идущие слоты: `count` слотов (без него — по числу стопок),
+/// нехватка стопок оставляет пустоту, слоты, которых у цели нет, пропускаются
+/// вместе со своей стопкой.
 fn planned_writes(
-    windows: &[usize],
+    windows: impl Iterator<Item = Option<usize>>,
     rolled: &[Stack],
     count: Option<i32>,
-) -> Result<Vec<(usize, Slot)>, ()> {
-    match count {
-        Some(count) => {
-            let count = count as usize;
-            if count > windows.len() {
-                return Err(());
-            }
-            Ok((0..count)
-                .map(|index| (windows[index], rolled.get(index).copied()))
-                .collect())
-        }
-        None => {
-            let count = windows.len().min(rolled.len());
-            Ok(windows
-                .iter()
-                .take(count)
-                .zip(rolled)
-                .map(|(&window, stack)| (window, Some(*stack)))
-                .collect())
-        }
+) -> Vec<(usize, Slot)> {
+    let count = count.map_or(rolled.len(), |count| count as usize);
+    windows
+        .take(count)
+        .enumerate()
+        .filter_map(|(index, window)| Some((window?, rolled.get(index).copied())))
+        .collect()
+}
+
+/// Номер слота по имени одиночного диапазона (`SlotArgument`).
+fn single_slot(token: &str) -> Option<i32> {
+    match super::item_cmd::slot_ids(token)?.as_slice() {
+        [id] => Some(*id),
+        _ => None,
     }
 }
 
-fn no_such_entity_slot(slot: &str) -> Outcome {
-    failed(
-        "commands.loot.replace.entity.noSuchSlot",
-        vec![json!({"text": slot})],
-    )
-}
-
-fn slot_error(slot: &str, error: SpanError) -> Outcome {
-    match error {
-        SpanError::Missing => no_such_entity_slot(slot),
-        SpanError::Unknown(message) => Outcome::Feedback(json!({"text": message, "color": "red"})),
-    }
-}
-
-enum SpanError {
-    Unknown(String),
-    Missing,
-}
-
-/// Слоты игрока от названного и дальше в той же группе.
-///
-/// `hotbar.0` продолжается до `hotbar.8`, `weapon.mainhand` — от выбранной
-/// ячейки хотбара. Броня идёт как в инвентаре игрока: ступни, ноги, грудь, голова.
-fn player_span(selected: usize, token: &str) -> Result<Vec<usize>, SpanError> {
-    let slot = token.strip_prefix("minecraft:").unwrap_or(token);
-    let selected = selected.min(8);
-    match slot {
-        "weapon" | "weapon.mainhand" => Ok(((36 + selected)..45).collect()),
-        "weapon.offhand" => Ok(vec![OFFHAND]),
-        "armor.feet" => Ok(vec![8, 7, 6, 5]),
-        "armor.legs" => Ok(vec![7, 6, 5]),
-        "armor.chest" => Ok(vec![6, 5]),
-        "armor.head" => Ok(vec![5]),
-        _ => numbered_span(slot),
-    }
-}
-
-fn numbered_span(slot: &str) -> Result<Vec<usize>, SpanError> {
-    let unknown = || SpanError::Unknown(format!("unknown slot \"{slot}\""));
-    let Some((name, index)) = slot.split_once('.') else {
-        return Err(unknown());
-    };
-    let Ok(index) = index.parse::<usize>() else {
-        return Err(unknown());
-    };
-    match name {
-        "hotbar" if index < 9 => Ok(((36 + index)..45).collect()),
-        "inventory" if index < 27 => Ok(((9 + index)..36).collect()),
-        "container" if index <= 40 => Ok((index..=40).map(container_window).collect()),
-        "hotbar" | "inventory" | "container" => Err(SpanError::Missing),
-        _ => Err(unknown()),
-    }
-}
-
-/// Окно `container.N`, то же соответствие, что у `/item replace`.
-fn container_window(index: usize) -> usize {
-    match index {
-        0..=8 => 36 + index,
-        9..=35 => index,
-        36..=39 => 39 - index,
-        40 => OFFHAND,
-        _ => 36,
-    }
+/// Слоты игрока подряд от номера `first`, как их перебирает `setSlots`.
+fn player_span(selected: usize, first: i32) -> impl Iterator<Item = Option<usize>> {
+    (first..=106).map(move |id| super::item_cmd::player_window(selected, id))
 }
 
 fn selected_slot(ctx: &Context<'_>, uuid: Uuid) -> usize {
@@ -308,10 +228,7 @@ fn replace_block(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_>
         return usage(USAGE);
     };
     let Ok(slot) = slot_token.parse::<usize>() else {
-        return Outcome::Feedback(json!({
-            "text": format!("slot must be a number from 0, got \"{slot_token}\""),
-            "color": "red",
-        }));
+        return super::item_cmd::unknown_slot(slot_token);
     };
     let count = match input.peek_word() {
         Some(word) if word.parse::<usize>().is_ok() => {
@@ -320,41 +237,25 @@ fn replace_block(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_>
         }
         _ => None,
     };
-    let rolled = match container_source(ctx, source, input, USAGE) {
-        Ok(list) => list,
+    let rolled = match read_source(ctx, source, input, USAGE) {
+        Ok(rolled) => rolled,
         Err(outcome) => return outcome,
     };
-    let mut rolled = rolled;
     let Some(mut slots) = ctx.plan.container_slots(pos) else {
-        return failed(
-            "commands.loot.replace.block.notAContainer",
-            vec![json!(pos[0]), json!(pos[1]), json!(pos[2])],
-        );
+        return not_container(pos);
     };
     if slot >= slots.len() {
-        return failed("commands.loot.replace.block.noSuchSlot", vec![json!(slot)]);
+        return no_such_slot(slot_token);
     }
-    if rolled.is_empty() {
-        return failed("commands.loot.failed", Vec::new());
-    }
-    let limit = count.unwrap_or(1);
-    let mut written = 0;
-    for stack in rolled.drain(..).take(limit) {
-        let index = slot + written;
-        if index >= slots.len() {
-            break;
-        }
-        slots[index] = Some(stack);
-        written += 1;
-    }
-    if written == 0 {
-        return failed("commands.loot.failed", Vec::new());
+    let limit = count.unwrap_or(rolled.stacks.len());
+    let mut tracked = Vec::new();
+    for offset in 0..limit.min(slots.len() - slot) {
+        let stack = rolled.stacks.get(offset).copied();
+        slots[slot + offset] = stack;
+        tracked.extend(stack);
     }
     ctx.plan.set_container_slots(pos, &slots);
-    Outcome::Feedback(translate(
-        "commands.loot.replace.success",
-        vec![json!(written), json!(pos[0]), json!(pos[1]), json!(pos[2])],
-    ))
+    dropped(ctx, &tracked, rolled.table.as_deref())
 }
 
 /// Позиция блока из трёх слов (`~` считается от исполнителя).
@@ -396,15 +297,12 @@ fn give(ctx: &Context<'_>, source: &Source, path: &[&str], input: &mut args::Inp
         input,
         "/loot give <targets> <loot|kill|mine|fish>",
     ) {
-        Ok(rolled) => rolled.stacks,
+        Ok(rolled) => rolled,
         Err(outcome) => return outcome,
     };
-    if rolled.is_empty() {
-        return failed("commands.loot.failed", Vec::new());
-    }
-    let mut items = 0i32;
+    let mut tracked = Vec::new();
     for target in &targets {
-        for stack in &rolled {
+        for stack in &rolled.stacks {
             if ctx.plan.give_item(
                 target.uuid,
                 stack.item,
@@ -412,21 +310,11 @@ fn give(ctx: &Context<'_>, source: &Source, path: &[&str], input: &mut args::Inp
                 stack.extra,
                 stack.damage,
             ) {
-                items += 1;
+                tracked.push(*stack);
             }
         }
     }
-    if targets.len() == 1 {
-        Outcome::Feedback(translate(
-            "commands.loot.give.single",
-            vec![json!(items), json!({"text": targets[0].name})],
-        ))
-    } else {
-        Outcome::Feedback(translate(
-            "commands.loot.give.multiple",
-            vec![json!(items), json!(targets.len() as i32)],
-        ))
-    }
+    dropped(ctx, &tracked, rolled.table.as_deref())
 }
 
 fn spawn(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_>) -> Outcome {
@@ -455,30 +343,16 @@ fn spawn(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_>) -> Out
         Ok(rolled) => rolled,
         Err(outcome) => return outcome,
     };
-    if rolled.stacks.is_empty() {
-        return failed("commands.loot.failed", Vec::new());
+    for stack in &rolled.stacks {
+        ctx.plan.drop_in_world(at, *stack);
     }
-    for stack in rolled.stacks {
-        ctx.plan.drop_in_world(at, stack);
-    }
-    Outcome::Feedback(translate(
-        "commands.loot.spawn",
-        vec![
-            json!({"text": rolled.label}),
-            json!({"text": format!(
-                "{} {} {}",
-                at[0].floor() as i32,
-                at[1].floor() as i32,
-                at[2].floor() as i32
-            )}),
-        ],
-    ))
+    dropped(ctx, &rolled.stacks, rolled.table.as_deref())
 }
 
-/// Стопки одного ролла и подпись для сообщения (`commands.loot.spawn`).
+/// Стопки одного ролла и таблица, которую называет ответ (`kill` и `mine`).
 struct Rolled {
     stacks: Vec<Stack>,
-    label: String,
+    table: Option<String>,
 }
 
 /// Инструмент `mine` и `fish`. Пустой — чар нет, даже если в руке исполнителя что-то лежит.
@@ -621,7 +495,7 @@ fn roll_kill(ctx: &Context<'_>, source: &Source, token: &str) -> Result<Rolled, 
     if target.game_mode.is_some() {
         return Ok(Rolled {
             stacks: Vec::new(),
-            label: "minecraft:player".into(),
+            table: Some("minecraft:entities/player".into()),
         });
     }
     let bits = mob_bits(ctx.plan, target.entity_id);
@@ -635,10 +509,7 @@ fn roll_kill(ctx: &Context<'_>, source: &Source, token: &str) -> Result<Rolled, 
         format!("minecraft:entities/{path}")
     };
     if ctx.plan.survival.loot.table(&table).is_none() {
-        return Ok(Rolled {
-            stacks: Vec::new(),
-            label: table,
-        });
+        return Err(failed("commands.drop.no_loot_table", vec![target.shown()]));
     }
     let origin = target.pos.map(|v| v.floor() as i32);
     roll(
@@ -653,6 +524,10 @@ fn roll_kill(ctx: &Context<'_>, source: &Source, token: &str) -> Result<Rolled, 
         true,
         None,
     )
+    .map(|rolled| Rolled {
+        table: Some(table.clone()),
+        ..rolled
+    })
 }
 
 fn mob_bits(plan: &PlayPlan, entity_id: i32) -> Option<MobBits> {
@@ -680,10 +555,10 @@ fn roll_mine(
     let path = block.strip_prefix("minecraft:").unwrap_or(block.as_str());
     let table = format!("minecraft:blocks/{path}");
     if ctx.plan.survival.loot.table(&table).is_none() {
-        return Ok(Rolled {
-            stacks: Vec::new(),
-            label: table,
-        });
+        return Err(failed(
+            "commands.drop.no_loot_table.block",
+            vec![json!({"translate": format!("block.minecraft.{path}")})],
+        ));
     }
     let state = ctx.plan.block_state_at(pos);
     roll(
@@ -698,6 +573,10 @@ fn roll_mine(
         false,
         Some((pos, state)),
     )
+    .map(|rolled| Rolled {
+        table: Some(table.clone()),
+        ..rolled
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -713,7 +592,6 @@ fn roll(
     smelt_drops: bool,
     dress: Option<([i32; 3], Option<u32>)>,
 ) -> Result<Rolled, Outcome> {
-    let label = table.to_owned();
     let tables = &*ctx.plan.survival.loot;
     let mut scene = Scene::command(ctx, source);
     if let Some((pos, state)) = dress {
@@ -777,7 +655,7 @@ fn roll(
         let nbt = dress.and_then(|(pos, _)| ctx.plan.block_entity(pos).map(|be| be.nbt));
         return Ok(Rolled {
             stacks: ctx.plan.pot_sherd_drops(nbt.as_ref()),
-            label,
+            table: None,
         });
     }
     let mut rng = rand::thread_rng();
@@ -796,7 +674,10 @@ fn roll(
         stacks = ctx.plan.dress_container_loot(be.as_ref(), &name, stacks);
         stacks = ctx.plan.dress_banner_loot(be.as_ref(), stacks);
     }
-    Ok(Rolled { stacks, label })
+    Ok(Rolled {
+        stacks,
+        table: None,
+    })
 }
 
 /// Слом блока: та же неизвестная функция, что у `/loot mine`, но контекст — сам блок.
@@ -937,14 +818,6 @@ fn pose(ctx: &Context<'_>, source: &Source) -> ([f64; 3], f32, f32) {
         return pose;
     }
     (ctx.spawn(), 0.0, 0.0)
-}
-
-fn failed(key: &str, with: Vec<Value>) -> Outcome {
-    let mut value = translate(key, with);
-    if let Some(object) = value.as_object_mut() {
-        object.insert("color".into(), json!("red"));
-    }
-    Outcome::Feedback(value)
 }
 
 fn tool_tail() -> Vec<super::dispatch::Spec> {

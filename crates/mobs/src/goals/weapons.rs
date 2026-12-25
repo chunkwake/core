@@ -1,0 +1,351 @@
+//! Ближний бой, лук, арбалет, выламывание дверей.
+
+use super::*;
+
+/// Состояние `BreakDoorGoal`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BreakDoor {
+    /// Верхняя половина двери (ванильный `DoorInteractGoal.doorPos`).
+    pub door: Option<[i32; 3]>,
+    pub break_time: i32,
+    pub last_progress: i32,
+}
+
+#[chunkwake_units::own_unit]
+impl BreakDoor {
+    pub fn new() -> Self {
+        Self {
+            door: None,
+            break_time: 0,
+            last_progress: -1,
+        }
+    }
+}
+
+impl Default for BreakDoor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Состояние `MeleeAttackGoal`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Melee {
+    pub speed: f64,
+    pub zombie: bool,
+    pub path: Option<path::Path>,
+    pub pathed: [f64; 3],
+    pub recalc: i32,
+    pub next_attack: i32,
+    pub last_can_use: i64,
+    pub raise_arm: i32,
+    /// `followingTargetEvenIfNotSeen`.
+    pub follow: bool,
+    /// `SpiderAttackGoal`: на свету бросает цель.
+    pub spider: bool,
+}
+
+#[chunkwake_units::own_unit]
+impl Melee {
+    pub fn new(speed: f64, zombie: bool) -> Self {
+        Self {
+            speed,
+            zombie,
+            path: None,
+            pathed: [0.0; 3],
+            recalc: 0,
+            next_attack: 0,
+            // Первая проверка `canUse` проходит сразу.
+            last_can_use: i64::MIN / 2,
+            raise_arm: 0,
+            follow: false,
+            spider: false,
+        }
+    }
+}
+
+/// Состояние `RangedBowAttackGoal`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RangedBow {
+    pub speed: f64,
+    /// `attackIntervalMin`; `None` — ванильный `bow_interval(difficulty)`.
+    pub fixed_interval: Option<i32>,
+    pub attack_time: i32,
+    pub see_time: i32,
+    pub strafing_time: i32,
+    pub clockwise: bool,
+    pub backwards: bool,
+}
+
+#[chunkwake_units::own_unit]
+impl RangedBow {
+    pub fn new(speed: f64) -> Self {
+        Self {
+            speed,
+            fixed_interval: None,
+            attack_time: -1,
+            see_time: 0,
+            strafing_time: -1,
+            clockwise: false,
+            backwards: false,
+        }
+    }
+
+    /// `RangedBowAttackGoal(mob, speed, attackIntervalMin, attackRadius)`.
+    pub fn with_interval(speed: f64, interval: i32) -> Self {
+        Self {
+            fixed_interval: Some(interval),
+            ..Self::new(speed)
+        }
+    }
+}
+
+/// Состояние `RangedCrossbowAttackGoal` (`CrossbowState`: 0 не заряжен,
+/// 1 заряжается, 2 заряжен, 3 готов стрелять).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RangedCrossbow {
+    pub speed: f64,
+    pub state: u8,
+    pub see_time: i32,
+    pub attack_delay: i32,
+    pub update_path_delay: i32,
+}
+
+#[chunkwake_units::own_unit]
+impl RangedCrossbow {
+    pub fn new(speed: f64) -> Self {
+        Self {
+            speed,
+            state: 0,
+            see_time: 0,
+            attack_delay: 0,
+            update_path_delay: 0,
+        }
+    }
+}
+
+/// `attackRadius` 8 у разбойника, в квадрате.
+pub(super) const CROSSBOW_RADIUS_SQR: f64 = 8.0 * 8.0;
+
+/// `CrossbowItem.getChargeDuration` без «быстрой перезарядки».
+pub(super) const CROSSBOW_CHARGE: i32 = 25;
+
+/// `attackRadius` 15 у скелета, в квадрате.
+pub(super) const BOW_RADIUS_SQR: f32 = 15.0 * 15.0;
+
+/// `BowItem.getPowerForTime`.
+pub fn bow_power(ticks: i32) -> f32 {
+    let f = ticks as f32 / 20.0;
+    ((f * f + f * 2.0) / 3.0).min(1.0)
+}
+
+/// `AbstractSkeleton.reassessWeaponGoal`: пауза между выстрелами.
+pub fn bow_interval(difficulty: u8) -> i32 {
+    if difficulty == 3 { 20 } else { 40 }
+}
+
+/// `Mob.lookAt(entity, yMax, xMax)`: поворот тела сразу, без `LookControl`.
+pub(super) fn look_at(m: &mut Mob, p: &Prey, y_max: f32, x_max: f32) {
+    let dx = p.pos[0] - m.pos[0];
+    let dz = p.pos[2] - m.pos[2];
+    let dy = p.eye()[1] - m.eye()[1];
+    let d = (dx * dx + dz * dz).sqrt();
+    let yaw = (path::atan2(dz, dx) * 57.2957763671875) as f32 - 90.0;
+    let pitch = -(path::atan2(dy, d) * 57.2957763671875) as f32;
+    m.pitch += degrees_difference(m.pitch, pitch).clamp(-x_max, x_max);
+    m.yaw += degrees_difference(m.yaw, yaw).clamp(-y_max, y_max);
+}
+
+/// `RangedBowAttackGoal.tick`.
+pub(super) fn llama_spit_tick(attack_time: &mut i32, see_time: &mut i32, m: &mut Mob, c: &mut Ctx) {
+    let Some(t) = m.target else {
+        return;
+    };
+    let Some(p) = c.prey(t).or_else(|| c.player(t)) else {
+        return;
+    };
+    let d2 = dist2(m.pos, p.pos);
+    let see = c.sees(m, &p);
+    if see {
+        *see_time += 1;
+    } else {
+        *see_time = 0;
+    }
+    if d2 > 400.0 || *see_time < 5 {
+        move_to(m, c, p.pos, 1, 1.25);
+    } else {
+        m.nav.stop();
+    }
+    m.look_ctl.set(p.eye(), 30.0, MAX_HEAD_X);
+    *attack_time -= 1;
+    if *attack_time == 0 {
+        if see {
+            m.out.push(Out::LlamaSpit { target: t });
+            *attack_time = 40;
+        }
+    } else if *attack_time < 0 {
+        *attack_time = 40;
+    }
+}
+
+pub(super) fn bow_tick(g: &mut RangedBow, m: &mut Mob, c: &mut Ctx) {
+    let Some(p) = m.target.and_then(|t| c.prey(t).or_else(|| c.player(t))) else {
+        return;
+    };
+    let d2 = dist2(m.pos, p.pos);
+    let see = c.sees(m, &p);
+    if see != (g.see_time > 0) {
+        g.see_time = 0;
+    }
+    if see {
+        g.see_time += 1;
+    } else {
+        g.see_time -= 1;
+    }
+    if d2 <= f64::from(BOW_RADIUS_SQR) && g.see_time >= 20 {
+        m.nav.stop();
+        g.strafing_time += 1;
+    } else {
+        move_to(m, c, p.pos, 0, g.speed);
+        g.strafing_time = -1;
+    }
+    if g.strafing_time >= 20 {
+        if c.next_float() < 0.3 {
+            g.clockwise = !g.clockwise;
+        }
+        if c.next_float() < 0.3 {
+            g.backwards = !g.backwards;
+        }
+        g.strafing_time = 0;
+    }
+    if g.strafing_time > -1 {
+        if d2 > f64::from(BOW_RADIUS_SQR * 0.75) {
+            g.backwards = false;
+        } else if d2 < f64::from(BOW_RADIUS_SQR * 0.25) {
+            g.backwards = true;
+        }
+        m.move_ctl.strafe(
+            if g.backwards { -0.5 } else { 0.5 },
+            if g.clockwise { 0.5 } else { -0.5 },
+        );
+        look_at(m, &p, 30.0, 30.0);
+    } else {
+        m.look_ctl.set(p.eye(), 30.0, 30.0);
+    }
+    if let Some(ticks) = m.using_item {
+        if !see && g.see_time < -60 {
+            m.using_item = None;
+        } else if see && ticks >= 20 {
+            m.using_item = None;
+            m.out.push(Out::Shoot {
+                target: p.uuid,
+                power: bow_power(ticks),
+            });
+            g.attack_time = g
+                .fixed_interval
+                .unwrap_or_else(|| bow_interval(c.s.difficulty));
+        }
+    } else {
+        g.attack_time -= 1;
+        if g.attack_time <= 0 && g.see_time >= -60 {
+            m.using_item = Some(0);
+        }
+    }
+}
+
+/// `RangedCrossbowAttackGoal.tick`: подойти, зарядить 25 тиков, выждать
+/// `20 + nextInt(20)` и выстрелить, если цель видна.
+pub(super) fn crossbow_tick(g: &mut RangedCrossbow, m: &mut Mob, c: &mut Ctx) {
+    let Some(p) = m.target.and_then(|t| c.prey(t).or_else(|| c.player(t))) else {
+        return;
+    };
+    let see = c.sees(m, &p);
+    if see != (g.see_time > 0) {
+        g.see_time = 0;
+    }
+    if see {
+        g.see_time += 1;
+    } else {
+        g.see_time -= 1;
+    }
+    let d2 = dist2(m.pos, p.pos);
+    let approach = (d2 > CROSSBOW_RADIUS_SQR || g.see_time < 5) && g.attack_delay == 0;
+    if approach {
+        g.update_path_delay -= 1;
+        if g.update_path_delay <= 0 {
+            // `canRun`: бегом, только пока арбалет не заряжается.
+            let speed = if g.state == 0 { g.speed } else { g.speed * 0.5 };
+            move_to(m, c, p.pos, 0, speed);
+            // `PATHFINDING_DELAY_RANGE`: 1–2 секунды.
+            g.update_path_delay = 20 + c.next_int(21);
+        }
+    } else {
+        g.update_path_delay = 0;
+        m.nav.stop();
+    }
+    m.look_ctl.set(p.eye(), 30.0, 30.0);
+    match g.state {
+        0 => {
+            if !approach {
+                m.using_item = Some(0);
+                g.state = 1;
+            }
+        }
+        1 => match m.using_item {
+            None => g.state = 0,
+            Some(t) if t >= CROSSBOW_CHARGE => {
+                m.using_item = None;
+                g.state = 2;
+                g.attack_delay = 20 + c.next_int(20);
+            }
+            Some(_) => {}
+        },
+        2 => {
+            g.attack_delay -= 1;
+            if g.attack_delay == 0 {
+                g.state = 3;
+            }
+        }
+        _ => {
+            if see {
+                m.out.push(Out::ShootCrossbow { target: p.uuid });
+                g.state = 0;
+            }
+        }
+    }
+}
+
+/// `MeleeAttackGoal.tick` (+ `ZombieAttackGoal.tick`).
+pub(super) fn melee_tick(g: &mut Melee, m: &mut Mob, c: &mut Ctx) {
+    if let Some(p) = m.target.and_then(|t| target_prey(m, c, t)) {
+        m.look_ctl.set(p.eye(), 30.0, 30.0);
+        g.recalc = (g.recalc - 1).max(0);
+        if (g.follow || c.sees(m, &p))
+            && g.recalc <= 0
+            && (g.pathed == [0.0; 3] || dist2(p.pos, g.pathed) >= 1.0 || c.next_float() < 0.05)
+        {
+            g.pathed = p.pos;
+            g.recalc = 4 + c.next_int(7);
+            let d = dist2(m.pos, p.pos);
+            if d > 1024.0 {
+                g.recalc += 10;
+            } else if d > 256.0 {
+                g.recalc += 5;
+            }
+            if !move_to(m, c, p.pos, 0, g.speed) {
+                g.recalc += 15;
+            }
+            // `adjustedTickDelay` у цели каждого тика — без изменений.
+        }
+        g.next_attack = (g.next_attack - 1).max(0);
+        // `checkAndPerformAttack`.
+        if g.next_attack <= 0 && crate::in_reach(m, &p) && c.sees(m, &p) {
+            g.next_attack = 20;
+            m.strike = Some(p.uuid);
+        }
+    }
+    if g.zombie {
+        g.raise_arm += 1;
+        m.aggressive = g.raise_arm >= 5 && g.next_attack < 10;
+    }
+}

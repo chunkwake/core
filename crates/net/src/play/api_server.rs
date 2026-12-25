@@ -40,6 +40,7 @@ fn fill_loot(slots: &mut [Slot], items: Vec<Stack>, rng: &mut impl rand::Rng) {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Добыча контейнера с `LootTable`: `LootGenerateEvent` и раскладка.
     /// `at` — центр блока или вагонетка (`токен`).
@@ -87,6 +88,38 @@ impl PlayPlan {
     }
 
     /// `srv <что> …` из Java.
+    /// `srv <операция>` сверх общих: файлы структур, датапаки, карты.
+    pub(super) fn api_server_more(&self, f: &[&str], line: &str) -> Option<String> {
+        let dir = || self.world_dir.as_ref();
+        Some(match f.first().copied()? {
+            "structurefile" => self
+                .structure_file(f.get(1)?)
+                .map_or_else(String::new, |p| p.display().to_string()),
+            "structuredir" => {
+                dir().map_or_else(String::new, |d| d.join("generated").display().to_string())
+            }
+            "datapacks" => commands::datapack::api_list(dir().map(|d| d.join("datapacks"))),
+            // `datapack <0|1> <имя>` (имя с пробелами — остаток строки).
+            "datapack" => {
+                let name = line.splitn(4, ' ').nth(3)?;
+                let name = name.strip_prefix("file/").unwrap_or(name);
+                let dir = dir()?.join("datapacks");
+                commands::datapack::api_set(&dir, name, *f.get(1)? == "1")
+                    .is_ok()
+                    .to_string()
+            }
+            // `explorer <x> <z> <значок>`: новая карта к точке; ответ — номер.
+            "explorer" => {
+                let (x, z) = (f.get(1)?.parse().ok()?, f.get(2)?.parse().ok()?);
+                let icon = *self.survival.map_decorations.get(*f.get(3)?)?;
+                let map = self.create_map(x, z, 2, true, true);
+                self.add_map_target(map, icon, x, z, "+");
+                map.to_string()
+            }
+            _ => return None,
+        })
+    }
+
     pub(super) fn api_server_request(&self, line: &str) -> String {
         let f: Vec<&str> = line.split_whitespace().collect();
         let num = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
@@ -120,6 +153,17 @@ impl PlayPlan {
                     ),
                 );
                 "1".into()
+            }
+            // `pause [сколько секунд] [сколько плагинов против]`: стоит ли сервер.
+            "pause" => {
+                use std::sync::atomic::Ordering::Relaxed;
+                if let Some(seconds) = num(1) {
+                    self.set_pause_when_empty(seconds as i32);
+                }
+                if let Some(holds) = num(2) {
+                    self.empty_pause.holds.store(holds as u32, Relaxed);
+                }
+                yes(self.empty_pause.paused())
             }
             // `tick`: частота, заморозка, оставшиеся шаги и спринт.
             "tick" => {
@@ -298,10 +342,18 @@ impl PlayPlan {
                     return String::new();
                 };
                 let all: Vec<usize> = (0..e.defs.len()).collect();
-                let source = if f.get(3) == Some(&"1") {
-                    &all
-                } else {
-                    &e.table
+                let only: Vec<usize> = match f.get(3).and_then(|a| a.strip_prefix('=')) {
+                    Some(names) => all
+                        .iter()
+                        .copied()
+                        .filter(|&id| names.split(',').any(|n| n == self.enchant_name(id as i32)))
+                        .collect(),
+                    None => Vec::new(),
+                };
+                let source = match f.get(3) {
+                    Some(&"1") => &all,
+                    Some(a) if a.starts_with('=') => &only,
+                    _ => &e.table,
                 };
                 let mut rng = crate::enchanting::JavaRandom::new(rand::random());
                 let picked = crate::enchanting::enchant_from_source(
@@ -351,10 +403,13 @@ impl PlayPlan {
                     Err(_) => "!".into(),
                 }
             }
-            _ => {
-                unknown_request("srv", line);
-                String::new()
-            }
+            _ => match self.api_server_more(&f, line) {
+                Some(reply) => reply,
+                None => {
+                    unknown_request("srv", line);
+                    String::new()
+                }
+            },
         }
     }
 

@@ -3,6 +3,11 @@
 //! Все исходящие пакеты собираются один раз при старте ([`ConfigurationPlan::build`]),
 //! на каждого игрока отправляются готовые байты.
 
+mod phase;
+
+pub(crate) use phase::links;
+pub use phase::{ClientState, ConfigUser, ConfigurationHooks};
+
 use crate::{Connection, NetError};
 use chunkwake_data::DataError;
 use chunkwake_data::packets::{Direction, PacketTable, State};
@@ -20,6 +25,12 @@ struct Ids {
     sb_pong: i32,
     sb_cookie_response: i32,
     registry_data: i32,
+    sb_custom_click_action: i32,
+    sb_accept_code_of_conduct: i32,
+    keep_alive: Option<i32>,
+    show_dialog: Option<i32>,
+    server_links: Option<i32>,
+    code_of_conduct: Option<i32>,
 }
 
 #[derive(Debug)]
@@ -36,6 +47,14 @@ pub struct ConfigurationPlan {
     data_dir: Option<std::path::PathBuf>,
     /// registry_data с данными записей — собирается при первом таком клиенте.
     full: std::sync::OnceLock<Result<Vec<Vec<u8>>, String>>,
+    /// Плагины изменили записи `minecraft`: пак клиента для них не годится.
+    changed_entries: bool,
+    /// Пакеты configuration, которые плагины шлют сами.
+    plugin_ids: Vec<(&'static str, i32)>,
+    /// `codeofconduct/<язык>.txt`: язык → текст; пусто — кодекса нет.
+    codes: std::collections::BTreeMap<String, String>,
+    /// Ссылки сервера без плагинов (`bug-report-link`).
+    links: String,
 }
 
 pub enum Outcome {
@@ -48,6 +67,7 @@ pub enum Outcome {
     Rejected,
 }
 
+#[chunkwake_units::own_unit]
 impl ConfigurationPlan {
     pub fn build(
         packets: &PacketTable,
@@ -94,13 +114,26 @@ impl ConfigurationPlan {
                 sb_pong: sb("pong").unwrap_or(-1),
                 sb_cookie_response: sb("cookie_response").unwrap_or(-1),
                 registry_data: registry_id,
+                sb_custom_click_action: sb("custom_click_action").unwrap_or(-1),
+                sb_accept_code_of_conduct: sb("accept_code_of_conduct").unwrap_or(-1),
+                keep_alive: cb("keep_alive").ok(),
+                show_dialog: cb("show_dialog").ok(),
+                server_links: cb("server_links").ok(),
+                code_of_conduct: cb("code_of_conduct").ok(),
             },
+            plugin_ids: phase::PLUGIN_PACKETS
+                .iter()
+                .filter_map(|&name| Some((name, cb(name).ok()?)))
+                .collect(),
+            codes: Default::default(),
+            links: String::new(),
             pack,
             greeting,
             sync,
             registries: registries.synchronized.clone(),
             data_dir: None,
             full: std::sync::OnceLock::new(),
+            changed_entries: false,
         })
     }
 
@@ -109,6 +142,28 @@ impl ConfigurationPlan {
     /// получает реестры с данными записей, а не отказ.
     pub fn with_data_dir(mut self, dir: &std::path::Path) -> Self {
         self.data_dir = Some(dir.to_path_buf());
+        self
+    }
+
+    /// Всегда слать данные записей: `RegistryEvents` изменили ванильные.
+    pub fn with_changed_entries(mut self, changed: bool) -> Self {
+        self.changed_entries = changed;
+        self
+    }
+
+    /// Кодекс поведения (`enable-code-of-conduct`).
+    pub fn with_code_of_conduct(
+        mut self,
+        codes: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        self.codes = codes;
+        self
+    }
+
+    /// Ссылки сервера для режима без плагинов (строки, как у
+    /// [`ConfigurationHooks::server_links`]).
+    pub fn with_server_links(mut self, lines: String) -> Self {
+        self.links = lines;
         self
     }
 
@@ -157,121 +212,108 @@ impl ConfigurationPlan {
     }
 
     pub async fn run(&self, conn: &mut Connection) -> Result<Outcome, NetError> {
+        self.run_with(conn, None).await
+    }
+
+    /// Фаза целиком; с плагинами — их события и соединение для них.
+    pub async fn run_with(
+        &self,
+        conn: &mut Connection,
+        plugins: Option<(&dyn ConfigurationHooks, &ConfigUser)>,
+    ) -> Result<Outcome, NetError> {
+        let mut phase = phase::Phase::new(self, conn, plugins, ClientState::default());
+        if !phase.start().await? {
+            return Ok(Outcome::Rejected);
+        }
         for p in &self.greeting {
-            conn.send(p).await?;
+            phase.conn.send(p).await?;
         }
-        let mut synced = false;
-        let mut client = cfg::ClientInfo::DEFAULT;
-        let mut channels = Vec::new();
-        let (mut locale, mut brand) = (String::from("en_us"), String::new());
+        // Реестры и теги (без `finish_configuration`, он идёт после задач).
         loop {
-            let packet = match conn.read_packet().await {
-                Ok(packet) => packet,
-                Err(NetError::Via(reason)) => {
-                    let _ = conn
-                        .send(&cfg::disconnect(self.ids.disconnect, &reason))
-                        .await;
-                    let _ = conn.flush().await;
-                    return Err(NetError::Via(reason));
-                }
-                Err(error) => return Err(error),
+            let (id, body) = match phase.next(None).await? {
+                phase::Step::Packet(id, body) => (id, body),
+                phase::Step::Closed => return Ok(Outcome::Rejected),
+                _ => continue,
             };
-            let mut r = Reader::new(&packet);
-            let id = r.var_int()?;
-            if id == self.ids.sb_select_known_packs && !synced {
-                let packs = cfg::read_known_packs(&mut r)?;
-                // Клиент без нашего пака (ViaVersion, моды) или реестр с
-                // записями из датапака: нужны NBT-данные записей, иначе клиент
-                // не знает новых биомов и других кастомных элементов.
-                let has_custom = self.registries.iter().any(|r| {
-                    r.entries
-                        .iter()
-                        .any(|entry| !entry.starts_with("minecraft:"))
-                });
-                let need_full = !packs.contains(&self.pack) || has_custom;
-                let full = if need_full {
-                    match self.full_sync() {
-                        Ok(full) => Some(full),
-                        Err(error) => {
-                            tracing::warn!("registry data with entry payloads: {error}");
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                if need_full && full.is_none() {
-                    let msg = if packs.contains(&self.pack) {
-                        "Server could not send datapack registry data".to_owned()
-                    } else {
-                        format!(
-                            "Your client does not have the vanilla data pack {}:{}:{}",
-                            self.pack.namespace, self.pack.id, self.pack.version
-                        )
-                    };
-                    conn.send(&cfg::disconnect(self.ids.disconnect, &msg))
-                        .await?;
-                    return Ok(Outcome::Rejected);
-                }
-                if let Some(full) = full {
-                    for p in full {
-                        conn.send(p).await?;
-                    }
-                    synced = true;
-                    continue;
-                }
-                if !packs.contains(&self.pack) {
-                    // Без общего пака пришлось бы слать полные NBT-данные всех записей.
-                    let msg = format!(
-                        "Your client does not have the vanilla data pack {}:{}:{}",
-                        self.pack.namespace, self.pack.id, self.pack.version
-                    );
-                    conn.send(&cfg::disconnect(self.ids.disconnect, &msg))
-                        .await?;
-                    return Ok(Outcome::Rejected);
-                }
-                for p in &self.sync {
-                    conn.send(p).await?;
-                }
-                synced = true;
-            } else if id == self.ids.sb_finish && synced {
-                return Ok(Outcome::Finished(client, channels, locale, brand));
-            } else if id == self.ids.sb_client_information {
-                if let Ok(language) = Reader::new(r.remaining()).string(16) {
-                    locale = language.to_owned();
-                }
-                client = cfg::read_client_information(&mut r)?;
-            } else if id == self.ids.sb_pong {
-                let _ = r.i32()?;
-            } else if id == self.ids.sb_cookie_response {
-                chunkwake_protocol::play::read_cookie_response(&mut r)?;
-                conn.send(&chunkwake_protocol::text::disconnect_json(
-                    self.ids.disconnect,
-                    r#"{"translate":"multiplayer.disconnect.unexpected_query_response"}"#,
-                ))
-                .await?;
-                conn.flush().await?;
-                return Ok(Outcome::Rejected);
-            } else if id == self.ids.sb_custom_payload {
-                // Моды объявляют каналы ещё до входа в мир; плагины узнают о них
-                // после `PlayerJoinEvent`, как в Paper.
-                let channel = r.string(32767)?;
-                if channel == "minecraft:brand" {
-                    if let Ok(name) = Reader::new(r.remaining()).string(256) {
-                        brand = name.to_owned();
-                    }
-                } else if channel == "minecraft:register" {
-                    // Предел на клиента, а не на пакет: пакеты можно слать подряд.
-                    let room = crate::payload::MAX_CHANNELS.saturating_sub(channels.len());
-                    channels.extend(
-                        crate::payload::register_names(r.remaining())
-                            .into_iter()
-                            .take(room),
-                    );
-                }
+            if id != self.ids.sb_select_known_packs {
+                continue;
             }
-            // keep_alive и т.п. пока игнорируются.
+            let packs = cfg::read_known_packs(&mut Reader::new(&body))?;
+            // Клиент без нашего пака (ViaVersion, моды) или реестр с
+            // записями из датапака: нужны NBT-данные записей, иначе клиент
+            // не знает новых биомов и других кастомных элементов.
+            let has_custom = self.registries.iter().any(|r| {
+                r.entries
+                    .iter()
+                    .any(|entry| !entry.starts_with("minecraft:"))
+            });
+            let need_full = !packs.contains(&self.pack) || has_custom || self.changed_entries;
+            let sync = if need_full {
+                match self.full_sync() {
+                    Ok(full) => full,
+                    Err(error) => {
+                        tracing::warn!("registry data with entry payloads: {error}");
+                        let msg = if packs.contains(&self.pack) {
+                            "Server could not send datapack registry data".to_owned()
+                        } else {
+                            format!(
+                                "Your client does not have the vanilla data pack {}:{}:{}",
+                                self.pack.namespace, self.pack.id, self.pack.version
+                            )
+                        };
+                        phase
+                            .conn
+                            .send(&cfg::disconnect(self.ids.disconnect, &msg))
+                            .await?;
+                        return Ok(Outcome::Rejected);
+                    }
+                }
+            } else {
+                &self.sync
+            };
+            for p in &sync[..sync.len() - 1] {
+                phase.conn.send(p).await?;
+            }
+            break;
         }
+        if !phase.tasks().await? || !phase.finish().await? {
+            return Ok(Outcome::Rejected);
+        }
+        let ClientState {
+            client,
+            channels,
+            locale,
+            brand,
+        } = std::mem::take(&mut phase.state);
+        Ok(Outcome::Finished(client, channels, locale, brand))
+    }
+
+    /// Повторная configuration (`reenterConfiguration`), клиент уже в ней:
+    /// ждём `completeReconfiguration()` плагина и подтверждения клиента.
+    /// `None` — соединение закрыто.
+    pub async fn reconfigure(
+        &self,
+        conn: &mut Connection,
+        plugins: (&dyn ConfigurationHooks, &ConfigUser),
+        state: ClientState,
+    ) -> Result<Option<ClientState>, NetError> {
+        let mut phase = phase::Phase::new(self, conn, Some(plugins), state);
+        if phase
+            .event(crate::live::Event::Reconfigure, false, "")
+            .await?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        while !phase.completed {
+            if let phase::Step::Closed = phase.next(None).await? {
+                return Ok(None);
+            }
+        }
+        if !phase.finish().await? {
+            return Ok(None);
+        }
+        Ok(Some(std::mem::take(&mut phase.state)))
     }
 }
 

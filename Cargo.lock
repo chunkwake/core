@@ -337,6 +337,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "chunkwake-mechanics"
+version = "0.1.0"
+dependencies = [
+ "chunkwake-data",
+ "chunkwake-protocol",
+ "chunkwake-units",
+ "chunkwake-world",
+ "chunkwake-worldgen",
+ "rand 0.8.8",
+ "rayon",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "chunkwake-metrics"
 version = "0.1.0"
 dependencies = [
@@ -350,6 +367,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "chunkwake-mobs"
+version = "0.1.0"
+dependencies = [
+ "chunkwake-data",
+ "chunkwake-mechanics",
+ "chunkwake-protocol",
+ "chunkwake-units",
+ "chunkwake-world",
+ "chunkwake-worldgen",
+ "rand 0.8.8",
+ "rustc-hash",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "chunkwake-net"
 version = "0.1.0"
 dependencies = [
@@ -357,8 +390,11 @@ dependencies = [
  "bytes",
  "cfb8",
  "chunkwake-data",
+ "chunkwake-mechanics",
  "chunkwake-metrics",
+ "chunkwake-mobs",
  "chunkwake-protocol",
+ "chunkwake-units",
  "chunkwake-world",
  "chunkwake-worldgen",
  "crossbeam-channel",
@@ -421,6 +457,10 @@ dependencies = [
  "tracing-subscriber",
  "zip",
 ]
+
+[[package]]
+name = "chunkwake-units"
+version = "0.1.0"
 
 [[package]]
 name = "chunkwake-world"

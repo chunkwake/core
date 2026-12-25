@@ -36,11 +36,38 @@ final class ProfileSession {
     /** Разобранный ответ: UUID, имя и свойства (включая подписанные textures). */
     record Result(UUID id, String name, List<ProfileProperty> properties, boolean full) {}
 
-    /** Профиль по UUID: {@code GET /session/minecraft/profile/<id>?unsigned=false}. */
-    static Result fetch(UUID id) {
+    /**
+     * Свойства профиля по UUID, как {@code PaperMinecraftSessionService}:
+     * {@code PreFillProfileEvent} (дал textures — запроса нет), запрос,
+     * {@code FillProfileEvent}.
+     */
+    static Result fetch(UUID id, String name) {
         if (id == null) {
             return null;
         }
+        if (com.destroystokyo.paper.event.profile.PreFillProfileEvent.getHandlerList()
+                .getRegisteredListeners().length > 0) {
+            ProfileImpl asked = new ProfileImpl(id, name);
+            new com.destroystokyo.paper.event.profile.PreFillProfileEvent(asked).callEvent();
+            if (asked.hasProperty("textures")) {
+                return new Result(id, asked.getName(), List.copyOf(asked.getProperties()), true);
+            }
+        }
+        Result got = request(id);
+        if (got == null || com.destroystokyo.paper.event.profile.FillProfileEvent.getHandlerList()
+                .getRegisteredListeners().length == 0) {
+            return got;
+        }
+        ProfileImpl filled = new ProfileImpl(got.id(), got.name());
+        got.properties().forEach(filled::setProperty);
+        var e = new com.destroystokyo.paper.event.profile.FillProfileEvent(filled);
+        e.callEvent();
+        var now = e.getPlayerProfile();
+        return new Result(now.getId(), now.getName(), List.copyOf(now.getProperties()), true);
+    }
+
+    /** Профиль по UUID: {@code GET /session/minecraft/profile/<id>?unsigned=false}. */
+    private static Result request(UUID id) {
         String path = id.toString().replace("-", "");
         String body = get(trimSlash(sessionServer) + "/session/minecraft/profile/" + path
                 + "?unsigned=false");
@@ -89,6 +116,16 @@ final class ProfileSession {
         if (name == null || name.isBlank()) {
             return null;
         }
+        // `PaperGameProfileRepository`: плагин может назвать UUID сам, без запроса.
+        if (com.destroystokyo.paper.event.profile.PreLookupProfileEvent.getHandlerList()
+                .getRegisteredListeners().length > 0) {
+            var e = new com.destroystokyo.paper.event.profile.PreLookupProfileEvent(name);
+            e.callEvent();
+            if (e.getUUID() != null) {
+                Result full = fetch(e.getUUID(), name);
+                return full != null ? full : new Result(e.getUUID(), name, List.of(), false);
+            }
+        }
         String encoded = java.net.URLEncoder.encode(name, StandardCharsets.UTF_8);
         String body = get(trimSlash(nameApi) + "/users/profiles/minecraft/" + encoded);
         if (body == null) {
@@ -110,7 +147,11 @@ final class ProfileSession {
         if (id == null) {
             return null;
         }
-        Result full = fetch(id);
+        if (com.destroystokyo.paper.event.profile.LookupProfileEvent.getHandlerList()
+                .getRegisteredListeners().length > 0) {
+            new com.destroystokyo.paper.event.profile.LookupProfileEvent(new ProfileImpl(id, gotName)).callEvent();
+        }
+        Result full = fetch(id, gotName);
         if (full != null) {
             String finalName = full.name() != null ? full.name() : gotName;
             return new Result(full.id(), finalName, full.properties(), true);

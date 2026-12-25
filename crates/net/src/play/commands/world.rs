@@ -3,7 +3,7 @@
 
 use super::Context;
 use super::args;
-use super::dispatch::{Call, Outcome, coordinates_with, translate};
+use super::dispatch::{Call, Outcome, coordinates_with, report, success, syntax_error, translate};
 use super::entity::usage;
 use chunkwake_world::nbt::Tag;
 use serde_json::{Value, json};
@@ -20,6 +20,16 @@ enum SetMode {
     Strict,
 }
 
+/// Ошибка разбора позиции вместо общего «неверные координаты».
+fn bad_pos(tokens: &[&str], dims: usize, block: bool) -> Outcome {
+    let e = args::pos_error(tokens, dims, block);
+    failed(e.key, e.with)
+}
+
+fn words(rest: &str) -> Vec<&str> {
+    rest.split_whitespace().take(3).collect()
+}
+
 /// `/setblock <pos> <block> [destroy|keep|replace|strict]`.
 pub(super) fn setblock(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let mut input = call.t();
@@ -27,7 +37,7 @@ pub(super) fn setblock(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return usage("/setblock <x> <y> <z> <block> [destroy|keep|replace|strict]");
     };
     let Some(coords) = args::coords3(x, y, z) else {
-        return Outcome::Feedback(translate("argument.pos.invalid", Vec::new()));
+        return bad_pos(&[x, y, z], 3, true);
     };
     let base = call.position(ctx);
     let pos = args::block_pos(coords, base, args::Basis::from_rotation(0.0, 0.0));
@@ -106,7 +116,12 @@ pub(super) fn fill(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return usage("/fill <from> <to> <block> [destroy|hollow|keep|outline|replace]");
     };
     let (Some(from), Some(to)) = (args::coords3(x1, y1, z1), args::coords3(x2, y2, z2)) else {
-        return Outcome::Feedback(translate("argument.pos.invalid", Vec::new()));
+        let bad = if args::coords3(x1, y1, z1).is_none() {
+            [x1, y1, z1]
+        } else {
+            [x2, y2, z2]
+        };
+        return bad_pos(&bad, 3, true);
     };
     let base = call.position(ctx);
     let basis = args::Basis::from_rotation(0.0, 0.0);
@@ -196,7 +211,12 @@ pub(super) fn fillbiome(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return usage("/fillbiome <from> <to> <biome> [replace <filter>]");
     };
     let (Some(from_c), Some(to_c)) = (args::coords3(x1, y1, z1), args::coords3(x2, y2, z2)) else {
-        return failed("argument.pos.invalid", Vec::new());
+        let bad = if args::coords3(x1, y1, z1).is_none() {
+            [x1, y1, z1]
+        } else {
+            [x2, y2, z2]
+        };
+        return bad_pos(&bad, 3, true);
     };
     let base = call.position(ctx);
     let basis = args::Basis::from_rotation(0.0, 0.0);
@@ -399,7 +419,7 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let coords = match (input.word(), input.word(), input.word()) {
         (Some(x), Some(y), Some(z)) => {
             let Some(c) = args::coords3(x, y, z) else {
-                return Outcome::Feedback(translate("argument.pos.invalid", Vec::new()));
+                return bad_pos(&[x, y, z], 3, false);
             };
             args::Basis::from_rotation(0.0, 0.0).resolve(c, call.position(ctx))
         }
@@ -430,7 +450,7 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     } else {
         match super::snbt::parse_value(input.rest()) {
             Some(Tag::Compound(c)) => Some(c),
-            _ => return Outcome::Feedback(translate("argument.nbt.malformed", Vec::new())),
+            _ => return failed("argument.nbt.expected.compound", Vec::new()),
         }
     };
     // `/summon` в ванили принимает и не-живых: стрелу, лодку, вагонетку.
@@ -469,8 +489,8 @@ pub(super) fn summon(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             return Outcome::Feedback(translate("commands.summon.failed", Vec::new()));
         }
         return Outcome::Feedback(translate(
-            "argument.entity.id.invalid",
-            vec![Value::String(name)],
+            "argument.resource.not_found",
+            vec![Value::String(name), "minecraft:entity_type".into()],
         ));
     };
     // NBT уже разобран выше.
@@ -551,6 +571,7 @@ pub(super) fn gamerule(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         .map(String::as_str)
         .or_else(|| input.word())
     else {
+        // Голый `/gamerule` в ванили не исполняется: перечень — наше удобство.
         let mut rules = ctx.plan.gamerules();
         rules.sort_by(|a, b| a.0.cmp(&b.0));
         let lines: Vec<String> = rules
@@ -560,42 +581,56 @@ pub(super) fn gamerule(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         return Outcome::text(lines.join("\n"));
     };
     let Some(current) = ctx.vars().rule(name) else {
-        return Outcome::Feedback(translate(
-            "argument.gamerule.invalid",
-            vec![Value::String(name.to_owned())],
-        ));
+        let line = format!("gamerule {name}");
+        return syntax_error(&line, 9, "command.unknown.argument", Vec::new());
+    };
+    let number = |value: &str| match value {
+        "true" => 1,
+        "false" => 0,
+        other => other.parse().unwrap_or(0),
+    };
+    let query = |shown: String| {
+        let result = number(&shown);
+        report(
+            "commands.gamerule.query",
+            vec![json!({"text": name}), json!({"text": shown})],
+            result,
+        )
     };
     let Some(token) = input.word() else {
-        return Outcome::Feedback(translate(
-            "commands.gamerule.query",
-            vec![json!({"text": name}), json!({"text": current.render()})],
-        ));
+        return query(current.render());
     };
     let Some(value) = current.parse_like(token) else {
-        return Outcome::Feedback(translate(
-            "argument.gamerule.invalid",
-            vec![json!({"text": name}), json!({"text": token})],
-        ));
+        let key = if matches!(current.render().as_str(), "true" | "false") {
+            "parsing.bool.invalid"
+        } else {
+            "parsing.int.invalid"
+        };
+        return failed(key, vec![json!(token)]);
     };
+    if value == current {
+        return failed(
+            "commands.gamerule.not_set",
+            vec![json!(name), json!(value.render())],
+        );
+    }
     // `WorldGameRuleChangeEvent`: отмена или другое значение от плагина.
     let Some(value) = ctx
         .plan
         .gamerule_event(name, &value.render(), call.source.uuid)
         .and_then(|v| current.parse_like(&v))
     else {
-        return Outcome::Feedback(translate(
-            "commands.gamerule.query",
-            vec![json!({"text": name}), json!({"text": current.render()})],
-        ));
+        return query(current.render());
     };
     let previous = ctx.vars().set_rule(name, value.clone());
     if previous.as_ref() != Some(&value) {
         ctx.plan.on_gamerule_changed(name);
     }
-    Outcome::Feedback(translate(
+    success(
         "commands.gamerule.set",
         vec![json!({"text": name}), json!({"text": value.render()})],
-    ))
+        number(&value.render()),
+    )
 }
 
 /// `/clone [from <dimension>] <begin> <end> [to <dimension>] <destination> …`.
@@ -617,15 +652,17 @@ pub(super) fn clone(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             vec![Value::String(args::resource_name(dim))],
         ));
     }
+    let at_begin = input.rest();
     let Some(begin) = read_block(&mut input, call, ctx) else {
         return if input.rest().is_empty() {
             usage("/clone [from <dimension>] <begin> <end> [to <dimension>] <destination>")
         } else {
-            Outcome::Feedback(translate("argument.pos.invalid", Vec::new()))
+            bad_pos(&words(at_begin), 3, true)
         };
     };
+    let at_end = input.rest();
     let Some(end) = read_block(&mut input, call, ctx) else {
-        return Outcome::Feedback(translate("argument.pos.invalid", Vec::new()));
+        return bad_pos(&words(at_end), 3, true);
     };
     let dest_dim = if input.rest().split_whitespace().next() == Some("to") {
         input.word();
@@ -641,8 +678,9 @@ pub(super) fn clone(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             vec![Value::String(args::resource_name(dim))],
         ));
     }
+    let at_dest = input.rest();
     let Some(dest) = read_block(&mut input, call, ctx) else {
-        return Outcome::Feedback(translate("argument.pos.invalid", Vec::new()));
+        return bad_pos(&words(at_dest), 3, true);
     };
     let mut strict = false;
     let mut masked = false;
@@ -1433,10 +1471,10 @@ fn locate(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         _ => return usage("/locate <biome|poi|structure> <id>"),
     };
     let Some(found) = found else {
-        return Outcome::Feedback(translate(
-            "commands.locate.failed",
+        return failed(
+            &format!("commands.locate.{kind}.not_found"),
             vec![json!({"text": name})],
-        ));
+        );
     };
     // `showLocateResult`: высота только у биома; расстояние — `Mth.floor` от
     // `float`-корня, по горизонтали без высоты.
@@ -1579,16 +1617,25 @@ fn forceload_rect(
 fn forceload_query(ctx: &Context<'_>, call: &Call<'_>, input: &mut args::Input<'_>) -> Outcome {
     let dim = Value::from(ctx.plan.active_dimension().key());
     if input.peek_word().is_none() {
-        let count = ctx.plan.forced_chunks();
+        let chunks = ctx.plan.forced_chunk_list();
+        let count = chunks.len();
         if count == 0 {
-            return failed("commands.forceload.list.failure", Vec::new());
+            return failed("commands.forceload.added.none", vec![dim]);
         }
-        let key = if count == 1 {
-            "commands.forceload.list.single"
+        let shown = chunks
+            .iter()
+            .map(|chunk| format!("[{}, {}]", chunk.0, chunk.1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (key, with) = if count == 1 {
+            ("commands.forceload.list.single", vec![dim, json!(shown)])
         } else {
-            "commands.forceload.list.multiple"
+            (
+                "commands.forceload.list.multiple",
+                vec![Value::from(count), dim, json!(shown)],
+            )
         };
-        return Outcome::Feedback(translate(key, vec![Value::from(count as i32), dim]));
+        return report(key, with, count as i32);
     }
     let pos = match forceload_area(call, ctx, input) {
         Ok(Some((pos, _))) => pos,
@@ -1624,10 +1671,7 @@ fn forceload_area(
         return Ok(None);
     };
     let Some((x, z)) = column_xz(x, z, call, ctx) else {
-        return Err(Outcome::Feedback(translate(
-            "argument.pos2d.invalid",
-            Vec::new(),
-        )));
+        return Err(bad_pos(&[x, z], 2, false));
     };
     let from = (x.floor() as i32 >> 4, z.floor() as i32 >> 4);
     if input.peek_word().is_none() {
@@ -1637,10 +1681,7 @@ fn forceload_area(
         return Err(usage("/forceload <from> [<to>]"));
     };
     let Some((x2, z2)) = column_xz(x2, z2, call, ctx) else {
-        return Err(Outcome::Feedback(translate(
-            "argument.pos2d.invalid",
-            Vec::new(),
-        )));
+        return Err(bad_pos(&[x2, z2], 2, false));
     };
     let to = (x2.floor() as i32 >> 4, z2.floor() as i32 >> 4);
     Ok(Some((from, to)))

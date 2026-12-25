@@ -128,7 +128,9 @@ const LISTENER_WORDS: usize = 8;
 /// Числовые вызовы блоков: чтение и запись id состояния без строк.
 const DOWN_BLOCK: usize = Slot::FlagListeners3 as usize + LISTENER_WORDS - 2;
 const DOWN_SET_BLOCK: usize = DOWN_BLOCK + 1;
-const SLOTS: usize = DOWN_SET_BLOCK + 1;
+/// `Bridge.bootstrap`: плагины до загрузки реестров.
+const UP_BOOTSTRAP: usize = DOWN_SET_BLOCK + 1;
+const SLOTS: usize = UP_BOOTSTRAP + 1;
 
 /// Буфер ответа на событие (смерть с полным инвентарём укладывается с запасом).
 const EVENT_REPLY_CAP: usize = 64 << 10;
@@ -211,18 +213,34 @@ impl Bridge {
         self.tx.send(Call::Disable(tx)).map_err(|e| e.to_string())?;
         Ok(rx)
     }
-    /// Поднимает JVM, загружает и включает плагины из `plugins_dir`.
-    /// Блокирует до конца `onEnable` всех плагинов; возвращает мост и число плагинов.
-    pub fn start(
+}
+
+/// JVM поднята, плагины ещё не включены: поток плагинов ждёт мир.
+pub struct Booted {
+    tx: mpsc::Sender<Call>,
+    table: &'static Table,
+    tick_queued: Arc<AtomicBool>,
+    busy: Arc<Busy>,
+    enable: std::sync::mpsc::Sender<()>,
+    enabled: std::sync::mpsc::Receiver<Result<i32, String>>,
+    /// Записи реестров и теги, заведённые плагинами в `bootstrap` (JSON).
+    pub registry_entries: Option<String>,
+}
+
+impl Booted {
+    /// Поднять JVM. С `bootstrap` сразу выполнить `bootstrap` плагинов и
+    /// `RegistryEvents` — это нужно до загрузки реестров ядром; `data_dir`
+    /// тогда задаёт каталог, записи которого они правят.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
         java: &Path,
         api_dir: &Path,
         plugins_dir: &Path,
         world_dir: &Path,
         data_dir: &Path,
         game_jar: Option<&Path>,
-        plan: &Arc<PlayPlan>,
-    ) -> Result<(Arc<Self>, i32), String> {
-        let _ = HOST.set(Arc::downgrade(plan));
+        bootstrap: bool,
+    ) -> Result<Self, String> {
         let jvm_lib = jvm::find_library(java)?;
         // `net.minecraft.*` из вложенного jar игры: без них падают плагины,
         // которые зовут NMS напрямую (JourneyMap).
@@ -290,16 +308,15 @@ impl Bridge {
             Box::leak(data_dir.to_string_lossy().into_owned().into_boxed_str());
         set(table, Slot::ArgDataDir, data.as_ptr() as u64);
         set(table, Slot::ArgDataDirLen, data.len() as u64);
-        let items: &'static str = Box::leak(plan.item_list().into_boxed_str());
-        set(table, Slot::ArgItems, items.as_ptr() as u64);
-        set(table, Slot::ArgItemsLen, items.len() as u64);
-
         let (tx, rx) = mpsc::unbounded::<Call>();
+        let (booted_tx, booted_rx) = std::sync::mpsc::channel::<Result<Option<String>, String>>();
+        let (enable_tx, enable_rx) = std::sync::mpsc::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<i32, String>>();
         let tick_queued = Arc::new(AtomicBool::new(false));
         let queued = tick_queued.clone();
         let busy = Arc::new(Busy::default());
         let working = busy.clone();
+        let entries_file = format!("{world}/.chunkwake-registry-entries.json");
         std::thread::Builder::new()
             .name("plugins".into())
             .stack_size(16 << 20)
@@ -309,29 +326,73 @@ impl Bridge {
                         if get(table, Slot::UpDisable) == 0 {
                             return Err("plugin API is outdated: rebuild java/dist so plugin shutdown is supported".into());
                         }
-                        let n = unsafe { up::<extern "C" fn() -> i32>(table, Slot::UpEnable)() };
-                        if n < 0 {
-                            Err("plugin startup failed".into())
-                        } else {
-                            Ok(n)
+                        if !bootstrap {
+                            return Ok(None);
                         }
+                        let stub = table[UP_BOOTSTRAP].load(Ordering::Acquire) as usize;
+                        if stub == 0 {
+                            return Err("plugin API is outdated: rebuild java/dist".into());
+                        }
+                        // SAFETY: `Bridge.boot` кладёт сюда стаб `int bootstrap()`.
+                        let call: extern "C" fn() -> i32 = unsafe { std::mem::transmute(stub) };
+                        // Ошибку Java уже записала в лог; записей тогда нет.
+                        if call() != 1 {
+                            return Ok(None);
+                        }
+                        let text = std::fs::read_to_string(&entries_file)
+                            .map_err(|e| format!("{entries_file}: {e}"))?;
+                        let _ = std::fs::remove_file(&entries_file);
+                        Ok(Some(text))
                     });
                 let ok = booted.is_ok();
-                let _ = ready_tx.send(booted);
-                if ok {
+                let _ = booted_tx.send(booted);
+                if !ok || enable_rx.recv().is_err() {
+                    return;
+                }
+                let n = unsafe { up::<extern "C" fn() -> i32>(table, Slot::UpEnable)() };
+                let _ = ready_tx.send(if n < 0 {
+                    Err("plugin startup failed".into())
+                } else {
+                    Ok(n)
+                });
+                if n >= 0 {
                     run(table, rx, &queued, &working);
                 }
             })
             .map_err(|e| e.to_string())?;
-        let n = ready_rx
+        let registry_entries = booted_rx
+            .recv()
+            .map_err(|_| "plugin thread died".to_owned())??;
+        Ok(Self {
+            tx,
+            table,
+            tick_queued,
+            busy,
+            enable: enable_tx,
+            enabled: ready_rx,
+            registry_entries,
+        })
+    }
+
+    /// Мир готов: загрузить и включить плагины.
+    pub fn enable(self, plan: &Arc<PlayPlan>) -> Result<(Arc<Bridge>, i32), String> {
+        let _ = HOST.set(Arc::downgrade(plan));
+        let items: &'static str = Box::leak(plan.item_list().into_boxed_str());
+        set(self.table, Slot::ArgItems, items.as_ptr() as u64);
+        set(self.table, Slot::ArgItemsLen, items.len() as u64);
+        self.enable
+            .send(())
+            .map_err(|_| "plugin thread died".to_owned())?;
+        let n = self
+            .enabled
             .recv()
             .map_err(|_| "plugin thread died".to_owned())??;
         Ok((
-            Arc::new(Self {
-                tx,
-                table,
-                tick_queued,
-                busy,
+            Arc::new(Bridge {
+                tx: self.tx,
+                table: self.table,
+                tick_queued: self.tick_queued,
+                busy: self.busy,
             }),
             n,
         ))

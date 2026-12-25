@@ -14,6 +14,7 @@ use super::entity::usage;
 use super::world::failed;
 use crate::play::PlayPlan;
 use chunkwake_protocol::text::Parser;
+use chunkwake_units::own_unit;
 use chunkwake_world::BlockEntity;
 use chunkwake_world::nbt::{Compound, Tag};
 use chunkwake_worldgen::feature::{Heightmap, Level};
@@ -616,6 +617,7 @@ fn block_markers(plan: &PlayPlan, origin: [i32; 3]) -> Step {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Площадка без `accept`/`fail` доживёт до тика мира.
     pub(crate) fn enqueue_game_test(&self, origin: [i32; 3], max_ticks: i32, setup_ticks: i32) {

@@ -2,27 +2,27 @@
 
 use super::Context;
 use super::args;
-use super::dispatch::{Call, Outcome, Spec, translate};
+use super::dispatch::{Call, Outcome, Spec, failed, success, syntax_error};
 use super::registry::{GAMEMASTERS, ent};
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn recipe(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let action = call.path.first().map(String::as_str).unwrap_or("");
     let give = match action {
         "give" => true,
         "take" => false,
-        _ => return usage(),
+        _ => return usage(call),
     };
     let mut input = call.t();
     let Some(token) = input.word() else {
-        return usage();
+        return usage(call);
     };
     let targets = match ctx.select(call.source, token, true) {
         Ok(list) => list,
         Err(error) => return Outcome::Feedback(error.component()),
     };
     let Some(what) = input.word() else {
-        return usage();
+        return usage(call);
     };
     let ids = if what == "*" {
         ctx.plan.recipe_book_ids()
@@ -30,10 +30,13 @@ fn recipe(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         let name = args::resource_name(what);
         let name = name.trim_start_matches("minecraft:").to_owned();
         if ctx.plan.recipe_book_entry(&name).is_none() {
-            return Outcome::Feedback(translate(
-                "argument.resource.invalid",
-                vec![Value::String(name)],
-            ));
+            return call.syntax(
+                "recipe",
+                what,
+                true,
+                "recipe.notFound",
+                vec![json!(format!("minecraft:{name}"))],
+            );
         }
         vec![name]
     };
@@ -57,23 +60,24 @@ fn recipe(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         _ => with.push(json!(targets.len())),
     }
     if total == 0 {
-        let failed = if give {
+        let key = if give {
             "commands.recipe.give.failed"
         } else {
             "commands.recipe.take.failed"
         };
-        return Outcome::Feedback(translate(failed, Vec::new()));
+        return failed(key, Vec::new());
     }
-    Outcome::Feedback(json!({ "translate": key, "with": with }))
+    success(key, with, total as i32)
 }
 
-fn usage() -> Outcome {
-    Outcome::Feedback(translate(
-        "commands.recipe.usage",
-        vec![Value::String(
-            "/recipe <give|take> <targets> <recipe|*>".into(),
-        )],
-    ))
+fn usage(call: &Call<'_>) -> Outcome {
+    let line = format!("recipe {}", call.rest);
+    syntax_error(
+        line.trim(),
+        line.trim().len(),
+        "command.unknown.command",
+        Vec::new(),
+    )
 }
 
 pub(super) fn specs() -> Vec<Spec> {

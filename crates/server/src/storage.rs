@@ -100,7 +100,7 @@ struct StateNames {
 }
 
 impl Names for StateNames {
-    fn block_name(&self, id: u32) -> Option<(&str, &[(String, String)])> {
+    fn block_name(&self, id: u32) -> Option<(&str, &[(&str, &str)])> {
         self.blocks.state(id)
     }
     fn block_id(&self, name: &str, props: &[(String, String)]) -> Option<u32> {
@@ -310,6 +310,9 @@ impl WorldStorage {
         );
         if let Err(e) = plan.save_maps(self.format.data_version) {
             errors.push(format!("save maps: {e}"));
+        }
+        if let Err(e) = plan.save_clocks(self.format.data_version) {
+            errors.push(format!("save world clocks: {e}"));
         }
         let mut saved = 0;
         for (dim, _, _) in plan.dimension_layouts() {

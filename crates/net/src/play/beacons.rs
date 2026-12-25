@@ -57,6 +57,7 @@ pub(crate) fn valid_effects(primary: Option<&str>, secondary: Option<&str>, leve
     secondary_level == 0 || secondary_level >= 4 || primary == secondary
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `#minecraft:beacon_base_blocks`.
     fn beacon_base(&self, state: u32) -> bool {
@@ -192,17 +193,19 @@ impl PlayPlan {
     }
 
     /// `BeaconMenu.updateEffects`: проверить и записать выбранные эффекты.
+    /// `Some(тратить оплату)` — эффекты выбраны; `None` — отказ или отмена.
     pub(super) fn set_beacon_effects(
         &self,
+        uuid: Uuid,
         pos: [i32; 3],
         primary: Option<i32>,
         secondary: Option<i32>,
-    ) -> bool {
+    ) -> Option<bool> {
         if !self
             .block(pos)
             .is_some_and(|s| self.state_name(s) == "minecraft:beacon")
         {
-            return false;
+            return None;
         }
         let name = |id: Option<i32>| -> Option<Option<String>> {
             match id {
@@ -210,21 +213,40 @@ impl PlayPlan {
                 Some(id) => self.effect_name(id).map(|n| Some(n.to_owned())),
             }
         };
-        let (Some(primary), Some(secondary)) = (name(primary), name(secondary)) else {
-            return false;
+        let (Some(mut primary), Some(mut secondary)) = (name(primary), name(secondary)) else {
+            return None;
         };
         let levels = self.beacon_levels(pos);
         if !valid_effects(primary.as_deref(), secondary.as_deref(), levels) {
-            return false;
+            return None;
         }
-        let Some(b) = self.with_beacon(pos, |b| {
+        // `PlayerChangeBeaconEffectEvent`: отмена, замена эффектов, оплата.
+        let mut consume = true;
+        if let Some(reply) = self.sync_player_event(Event::BeaconChange, uuid, || {
+            format!(
+                "{} {} {}",
+                world_events::xyz(pos),
+                primary.as_deref().unwrap_or("-"),
+                secondary.as_deref().unwrap_or("-")
+            )
+        }) {
+            if reply == "c" {
+                return None;
+            }
+            let mut f = reply.split(' ');
+            let effect = |v: Option<&str>| v.filter(|v| *v != "-").map(str::to_owned);
+            if let (Some(a), Some(b), Some(c)) = (f.next(), f.next(), f.next()) {
+                primary = effect(Some(a));
+                secondary = effect(Some(b));
+                consume = c == "1";
+            }
+        }
+        let b = self.with_beacon(pos, |b| {
             b.levels = levels;
             b.primary = primary.clone();
             b.secondary = secondary.clone();
             b.clone()
-        }) else {
-            return false;
-        };
+        })?;
         self.save_beacon(pos, &b, true);
         if levels > 0 {
             self.play_sound(
@@ -240,7 +262,7 @@ impl PlayPlan {
                 1.0,
             );
         }
-        true
+        Some(consume)
     }
 
     /// `BeaconBlockEntity.applyEffects`: выдать эффекты игрокам в радиусе.

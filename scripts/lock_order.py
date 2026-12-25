@@ -1,4 +1,5 @@
-"""Поиск встречных пар замков в `crates/net/src/play*`.
+"""Поиск встречных пар замков в `chunkwake-net`, `chunkwake-mechanics` и
+`chunkwake-mobs`.
 
 Замок «держится», пока жива переменная-охранник или временное значение
 текущего оператора. Если в одном месте `a` берётся под `b`, а в другом `b`
@@ -15,12 +16,20 @@ import os
 import re
 import sys
 
-ROOT = os.path.join(os.path.dirname(__file__), "..", "crates", "net", "src")
-LOADERS = ["ensure_region"]
+ROOT = os.path.join(os.path.dirname(__file__), "..", "crates")
+# Код без `PlayPlan` вынесен из `chunkwake-net` в отдельные крейты: новый крейт
+# с замками надо дописать сюда, иначе его замки никто не проверит.
+SOURCES = [
+    "net/src/play.rs",
+    "net/src/play/**/*.rs",
+    "mechanics/src/**/*.rs",
+    "mobs/src/**/*.rs",
+]
+LOADERS = ["net:ensure_region"]
 # Голема собирает только поставленная тыква; под замком сущностей меняют двери,
 # кровати и прочее, поэтому повторный захват через него невозможен.
-PLACED_ONLY = ["try_spawn_golem"]
-FN = re.compile(r"\n    (?:pub(?:\([^)]*\))? )?(?:async )?fn (\w+)")
+PLACED_ONLY = ["net:try_spawn_golem"]
+FN = re.compile(r"\n(    |)(?:pub(?:\([^)]*\))? )?(?:async )?fn (\w+)")
 TOKEN = re.compile(
     r"[{};]|=>|(?<![(,=])\s(?:\|\||&&)\s|\.(\w+)\s*\.(lock|read|write)\(\)"
     r"|\bdrop\((\w+)\)|\bself\s*\.(\w+)\("
@@ -28,9 +37,16 @@ TOKEN = re.compile(
 
 
 def functions():
-    files = [os.path.join(ROOT, "play.rs")]
-    files += glob.glob(os.path.join(ROOT, "play", "**", "*.rs"), recursive=True)
+    files = []
+    for pattern in SOURCES:
+        found = glob.glob(os.path.join(ROOT, *pattern.split("/")), recursive=True)
+        if not found:
+            sys.exit(f"{pattern}: файлов нет, поправьте SOURCES")
+        files += found
     for path in files:
+        # Модули тестов лежат отдельными файлами, замков сервера в них нет.
+        if os.path.basename(path) == "tests.rs":
+            continue
         text = open(path, encoding="utf8").read()
         text = text.split("\n#[cfg(test)]\nmod tests")[0]
         text = re.sub(r"//[^\n]*", lambda m: " " * len(m[0]), text)
@@ -38,9 +54,13 @@ def functions():
         name = os.path.relpath(path, ROOT).replace("\\", "/")
         for m in FN.finditer(text):
             start = text.find("{", m.end())
-            end = text.find("\n    }\n", start)
+            end = text.find(f"\n{m[1]}}}\n", start)
             if 0 <= start < end:
-                yield name, m[1], text[start:end], text.count("\n", 0, start) + 1
+                # `self.имя()` не зовёт ни свободную функцию, ни метод чужого
+                # крейта: без этого одноимённые мешали бы друг другу.
+                crate = name.split("/")[0]
+                method = f"{crate}:{m[2]}" if m[1] else f"{name}::{m[2]}"
+                yield name, method, text[start:end], text.count("\n", 0, start) + 1
 
 
 def scan(body):
@@ -106,7 +126,10 @@ def main():
     twice = {}
     for file, name, body, line in functions():
         twice[name] = twice.get(name, 0) + 1
+        crate = file.split("/")[0]
         for kind, what, under, at in scan(body):
+            if kind == "call":
+                what = f"{crate}:{what}"
             events.append((file, name, kind, what, under, line + body.count("\n", 0, at)))
             if kind == "lock":
                 takes.setdefault(name, set()).add(what)

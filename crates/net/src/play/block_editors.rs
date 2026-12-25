@@ -175,6 +175,7 @@ impl Default for JigsawData {
     }
 }
 
+#[chunkwake_units::own_unit]
 impl JigsawData {
     fn load(nbt: &Compound, default_joint: &'static str) -> Self {
         Self {
@@ -228,6 +229,7 @@ struct StructureData {
     seed: i64,
 }
 
+#[chunkwake_units::own_unit]
 impl StructureData {
     fn new(mode: &'static str) -> Self {
         Self {
@@ -320,6 +322,7 @@ struct TestBlockData {
     powered: bool,
 }
 
+#[chunkwake_units::own_unit]
 impl TestBlockData {
     fn new(mode: &'static str) -> Self {
         Self {
@@ -418,6 +421,7 @@ pub(super) fn default_generated_entity(name: &str) -> Option<BlockEntity> {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     fn jigsaw_entity(&self, pos: [i32; 3], state: u32) -> BlockEntity {
         if let Some(be) = self.block_entity(pos).filter(|be| be.id == JIGSAW_ENTITY) {
@@ -904,8 +908,9 @@ impl PlayPlan {
                     if templates::template_skips(&name) {
                         continue;
                     }
+                    let props = self.survival.placement.props(state).iter();
                     let props: Vec<(String, String)> =
-                        self.survival.placement.props(state).to_vec();
+                        props.map(|&(k, v)| (k.to_owned(), v.to_owned())).collect();
                     let be = self.block_entity(at).map(|mut be| {
                         if !be.nbt.contains_key("id") {
                             be.nbt.insert("id".into(), Tag::String(be.id.clone()));
@@ -1135,6 +1140,7 @@ impl PlayPlan {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     fn test_instance_entity(&self, pos: [i32; 3], state: u32) -> BlockEntity {
         if let Some(be) = self
@@ -1192,6 +1198,7 @@ impl Default for TestInstanceDef {
     }
 }
 
+#[chunkwake_units::own_unit]
 impl TestInstanceDef {
     fn from_json(v: &serde_json::Value) -> Self {
         let mut out = Self::default();
@@ -1234,6 +1241,7 @@ struct TestInstanceMeta {
     size: [i32; 3],
     rotation: &'static str,
 }
+#[own_unit]
 impl PlayPlan {
     pub(super) fn apply_set_test_block(&self, u: &play::SetTestBlock) -> bool {
         let Some(state) = self.block(u.pos) else {
@@ -1270,7 +1278,7 @@ impl PlayPlan {
 
     /// `StructureTemplateManager.get`: `generated` мира, затем датапаки и
     /// ресурсы игры.
-    fn structure_file(&self, id: &str) -> Option<std::path::PathBuf> {
+    pub(super) fn structure_file(&self, id: &str) -> Option<std::path::PathBuf> {
         let (ns, path) = id.split_once(':')?;
         let file = format!("{path}.nbt");
         if let Some(dir) = &self.world_dir {
@@ -1339,8 +1347,9 @@ impl PlayPlan {
                     if templates::template_skips(&name) {
                         continue;
                     }
+                    let props = self.survival.placement.props(state).iter();
                     let props: Vec<(String, String)> =
-                        self.survival.placement.props(state).to_vec();
+                        props.map(|&(k, v)| (k.to_owned(), v.to_owned())).collect();
                     let be = self.block_entity(at).map(|mut be| {
                         if !be.nbt.contains_key("id") {
                             be.nbt.insert("id".into(), Tag::String(be.id.clone()));

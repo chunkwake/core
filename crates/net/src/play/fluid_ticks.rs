@@ -1,0 +1,428 @@
+//! Жидкости и вёдра.
+
+use super::*;
+
+#[own_unit]
+impl PlayPlan {
+    /// Жидкости в `p` и вокруг: лава у воды застывает, остальные — тик через задержку.
+    pub(super) fn wake_fluids(&self, p: [i32; 3]) {
+        use crate::fluids as fl;
+        for d in 0..7 {
+            let n = if d == 6 {
+                p
+            } else {
+                crate::redstone::step(p, d)
+            };
+            let Some(s) = self.block(n) else { continue };
+            let pl = &self.survival.placement;
+            let Some(f) = fl::state_fluid(pl, s) else {
+                continue;
+            };
+            if f.kind == fl::Kind::Lava {
+                let at = |q: [i32; 3]| self.block(q).unwrap_or(AIR);
+                let c = fl::Ctx {
+                    pl,
+                    at: &at,
+                    water_sources: self.vars.flag("water_source_conversion"),
+                    lava_sources: self.lava_sources_form(),
+                };
+                if let Some(b) = c.lava_meets(n) {
+                    if let Some(&id) = self.survival.block_defaults.get(b) {
+                        self.set_block(n, id);
+                        self.fizz(n);
+                    }
+                    continue;
+                }
+            }
+            let at = self.server_ticks.load(std::sync::atomic::Ordering::Relaxed) + f.kind.delay();
+            self.sim()
+                .fluid_ticks
+                .lock()
+                .unwrap()
+                .schedule(n, at, false);
+            self.mark_work();
+        }
+    }
+
+    /// Ведро в руке (`BucketItem.use`): пустое черпает источник под взглядом,
+    /// полное выливает перед блоком. `false` — в руке не ведро или некуда.
+    pub(super) async fn use_bucket(
+        &self,
+        conn: &mut Connection,
+        uuid: Uuid,
+        inv: &mut Inventory,
+        hand: i32,
+        survival: bool,
+    ) -> Result<bool, NetError> {
+        use crate::fluids as fl;
+        let slot = if hand == 0 {
+            inv.held_slot()
+        } else {
+            survival::OFFHAND
+        };
+        let Some(held) = inv.slots[slot] else {
+            return Ok(false);
+        };
+        let bucket = self.item_name(held.item).to_owned();
+        // `MobBucketItem`: вода плюс моб внутри (`checkExtraContent`) и свой
+        // звук опустошения. Ведро серного куба воду не ставит.
+        let dry = bucket == "minecraft:sulfur_cube_bucket";
+        let mob = block_items::mob_bucket(&bucket)
+            .filter(|&(_, _, water)| water)
+            .and_then(|(name, sound, _)| Some((crate::mobs::Species::from_name(name)?, sound)));
+        let pour = match bucket.as_str() {
+            "minecraft:bucket" => None,
+            "minecraft:water_bucket" => Some(fl::Kind::Water),
+            "minecraft:lava_bucket" => Some(fl::Kind::Lava),
+            _ if mob.is_some() || dry => Some(fl::Kind::Water),
+            _ => return Ok(false),
+        };
+        let Some((feet, yaw, pitch)) = self.player_at(uuid) else {
+            return Ok(false);
+        };
+        let (y, p) = (yaw.to_radians() as f64, pitch.to_radians() as f64);
+        let dir = [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()];
+        let eye = [feet[0], feet[1] + EYE_HEIGHT, feet[2]];
+        let pl = &self.survival.placement;
+        let fluid = |q: [i32; 3]| fl::state_fluid(pl, self.block(q).unwrap_or(AIR));
+        let solid = |q: [i32; 3]| {
+            let n = self.state_name(self.block(q).unwrap_or(AIR));
+            !matches!(
+                n,
+                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air" | ""
+            ) && fl::fluid_of(n, None).is_none()
+        };
+        // Пустое ведро видит источники, полное — только блоки.
+        let hit = fl::trace(eye, dir, 4.5, |q| {
+            solid(q) || (pour.is_none() && fluid(q).is_some_and(|f| f.source))
+        });
+        let Some((at, face)) = hit else {
+            return Ok(false);
+        };
+        let hand_name = if hand == 0 { "HAND" } else { "OFF_HAND" };
+        let face_name = FACES.get(face).copied().unwrap_or("UP");
+        let (target, result, sound) = match pour {
+            None => {
+                let Some(f) = fluid(at).filter(|f| f.source) else {
+                    return Ok(false);
+                };
+                let (filled, sound) = match f.kind {
+                    fl::Kind::Water => ("minecraft:water_bucket", "minecraft:item.bucket.fill"),
+                    fl::Kind::Lava => ("minecraft:lava_bucket", "minecraft:item.bucket.fill_lava"),
+                };
+                (at, filled, sound)
+            }
+            Some(kind) => {
+                // Заводняемый блок (ступени, плиты, забор…) — вода внутрь;
+                // заменяемый (трава) — льём в него, иначе перед ним.
+                let soak = !dry && kind == fl::Kind::Water && self.waterloggable(at);
+                let target = if soak {
+                    at
+                } else if solid(at) && !self.fluid_replaceable(at) {
+                    crate::redstone::step(at, face)
+                } else {
+                    at
+                };
+                if solid(target)
+                    && !self.fluid_replaceable(target)
+                    && !(!dry && kind == fl::Kind::Water && self.waterloggable(target))
+                {
+                    return Ok(false);
+                }
+                let sound = if kind == fl::Kind::Water {
+                    "minecraft:item.bucket.empty"
+                } else {
+                    "minecraft:item.bucket.empty_lava"
+                };
+                (target, "minecraft:bucket", sound)
+            }
+        };
+        let action = if pour.is_some() { "EMPTY" } else { "FILL" };
+        if self
+            .cancelled(Event::Bucket, uuid, || {
+                format!(
+                    "{action} {} {} {} {face_name} {bucket} {hand_name}",
+                    target[0], target[1], target[2]
+                )
+            })
+            .await
+        {
+            // Вернуть клиенту то, что он уже предсказал.
+            let s = self.block(target).unwrap_or(AIR);
+            conn.send(&play::block_update(self.ids.block_update, target, s as i32))
+                .await?;
+            self.send_slots(conn, inv, &[slot]).await?;
+            return Ok(true);
+        }
+        match pour {
+            None => self.drain(target),
+            Some(kind) if !dry => self.pour(target, kind),
+            Some(_) => {}
+        }
+        let at = [
+            target[0] as f64 + 0.5,
+            target[1] as f64,
+            target[2] as f64 + 0.5,
+        ];
+        let sound = if dry {
+            self.spawn_sulfur_from_bucket(at, held.extra);
+            self.emit_vibration(target.map(|v| v as f64 + 0.5), "minecraft:entity_place");
+            "minecraft:item.bucket.empty_sulfur_cube"
+        } else {
+            match mob {
+                Some((species, empty)) => {
+                    self.spawn_mob(species, at, 0.0, false, Some("BUCKET"));
+                    self.emit_vibration(target.map(|v| v as f64 + 0.5), "minecraft:entity_place");
+                    empty
+                }
+                None => sound,
+            }
+        };
+        self.block_sound(None, sound, target, 1.0, 1.0);
+        if survival {
+            let Some(item) = self.item_id(result) else {
+                return Ok(true);
+            };
+            if held.count == 1 {
+                inv.slots[slot] = Some(Stack {
+                    item,
+                    count: 1,
+                    damage: 0,
+                    extra: 0,
+                });
+                self.send_slots(conn, inv, &[slot]).await?;
+            } else {
+                inv.slots[slot] = Some(Stack {
+                    count: held.count - 1,
+                    ..held
+                });
+                let (mut changed, left) = inv.add(item, 1, 16);
+                changed.push(slot);
+                self.send_slots(conn, inv, &changed).await?;
+                if left > 0 {
+                    let one = Stack {
+                        item,
+                        count: 1,
+                        damage: 0,
+                        extra: 0,
+                    };
+                    self.drop_item(
+                        eye,
+                        [dir[0] * 0.3, 0.1, dir[2] * 0.3],
+                        one,
+                        items::THROW_DELAY,
+                    );
+                }
+            }
+        } else if pour.is_none()
+            && !inv
+                .slots
+                .iter()
+                .any(|s| s.is_some_and(|s| self.item_name(s.item) == result))
+        {
+            // Креатив: полное ведро добавляется, пустое остаётся.
+            if let Some(item) = self.item_id(result) {
+                let (changed, _) = inv.add(item, 1, 1);
+                self.send_slots(conn, inv, &changed).await?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Блок со свойством `waterlogged=false`: вода из ведра заходит внутрь.
+    pub(super) fn waterloggable(&self, p: [i32; 3]) -> bool {
+        self.block(p)
+            .is_some_and(|s| self.survival.placement.prop(s, "waterlogged") == Some("false"))
+    }
+
+    /// Вылить источник в `p`: заводнить блок, смыть растение или занять пустоту.
+    pub(super) fn pour(&self, p: [i32; 3], kind: crate::fluids::Kind) {
+        let Some(s) = self.block(p) else { return };
+        let pl = &self.survival.placement;
+        if kind == crate::fluids::Kind::Water && self.douse_campfire(None, p, true) {
+            return;
+        }
+        if kind == crate::fluids::Kind::Water
+            && let Some(w) = pl
+                .prop(s, "waterlogged")
+                .filter(|v| *v == "false")
+                .and_then(|_| pl.with_prop(s, "waterlogged", "true"))
+        {
+            self.set_block(p, w);
+            return;
+        }
+        let n = self.state_name(s);
+        let empty = matches!(
+            n,
+            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+        );
+        if !empty && crate::fluids::fluid_of(n, None).is_none() {
+            self.pop_block(p, s);
+        }
+        self.set_block(
+            p,
+            self.fluid_state(Some(crate::fluids::Fluid::source(kind))),
+        );
+    }
+
+    /// Зачерпнуть источник в `p`: снять заводнение или оставить воздух.
+    pub(super) fn drain(&self, p: [i32; 3]) {
+        let Some(s) = self.block(p) else { return };
+        let pl = &self.survival.placement;
+        if pl.prop(s, "waterlogged") == Some("true") {
+            if let Some(d) = pl.with_prop(s, "waterlogged", "false") {
+                self.set_block(p, d);
+            }
+            return;
+        }
+        self.set_block(p, AIR);
+    }
+
+    /// Блок, который жидкость смывает (`canBeReplaced` для жидкостей):
+    /// растения, факелы, снег слоем, редстоун-пыль и подобное без коллизии.
+    pub(super) fn fluid_replaceable(&self, p: [i32; 3]) -> bool {
+        let Some(s) = self.block(p) else { return false };
+        self.fluid_replaceable_of(s)
+    }
+
+    /// То же по состоянию блока: свет и стрелы уже держат состояние в руках.
+    pub(super) fn fluid_replaceable_of(&self, s: u32) -> bool {
+        chunkwake_world::has_flag(s, chunkwake_world::flags::REPLACEABLE)
+    }
+
+    /// Имя пути состояния без пространства имён: `torch` у `minecraft:torch`.
+    #[allow(dead_code)]
+    pub(super) fn state_path(&self, s: u32) -> &str {
+        let n = self.state_name(s);
+        n.strip_prefix("minecraft:").unwrap_or(n)
+    }
+
+    /// `minecraft:piston[extended=false,facing=north]` (`BlockData.getAsString`).
+    pub(super) fn state_string(&self, s: u32) -> String {
+        let pl = &self.survival.placement;
+        let props = pl.props(s);
+        let name = self.state_name(s);
+        if props.is_empty() {
+            return name.to_owned();
+        }
+        let list: Vec<String> = props.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        format!("{name}[{}]", list.join(","))
+    }
+
+    /// Обратное к `state_string`: имя (можно без `minecraft:`) и свойства.
+    pub(super) fn parse_state(&self, spec: &str) -> Option<u32> {
+        let (name, props) = match spec.split_once('[') {
+            Some((n, p)) => (n, p.trim_end_matches(']')),
+            None => (spec, ""),
+        };
+        let name = if name.contains(':') {
+            name.to_owned()
+        } else {
+            format!("minecraft:{name}")
+        };
+        let mut s = *self.survival.block_defaults.get(&name)?;
+        for kv in props.split(',').filter(|kv| !kv.is_empty()) {
+            let (k, v) = kv.split_once('=')?;
+            s = self.survival.placement.with_prop(s, k.trim(), v.trim())?;
+        }
+        Some(s)
+    }
+
+    /// Шипение лавы (`LevelEvent.LAVA_FIZZ`).
+    pub(super) fn fizz(&self, p: [i32; 3]) {
+        self.hub.send(
+            None,
+            play::level_event(self.ids.level_event, crate::fluids::FIZZ, p, 0, false),
+        );
+    }
+
+    /// Состояние блока жидкости (`None` — воздух).
+    pub(super) fn fluid_state(&self, f: Option<crate::fluids::Fluid>) -> u32 {
+        let Some(f) = f else { return AIR };
+        let Some(&d) = self.survival.block_defaults.get(f.kind.block()) else {
+            return AIR;
+        };
+        self.survival
+            .placement
+            .with_prop(d, "level", &f.level().to_string())
+            .unwrap_or(d)
+    }
+
+    /// Наступившие тики жидкостей: растекание, высыхание, смыв, застывание.
+    /// Лава собирается в источник только в ультратёплом измерении и при правиле.
+    pub(super) fn lava_sources_form(&self) -> bool {
+        self.vars.flag("lava_source_conversion")
+            && self.active_dimension().environment() == DynamicEnvironment::Nether
+    }
+
+    pub(super) fn tick_fluids(&self, now: u64) {
+        // Очередь жидкостей своя у каждого измерения; тикаем все, а не только
+        // то, в котором стоит игрок (`ServerLevel` тикает независимо).
+        let mut dims: Vec<Dimension> = self.dims.keys().copied().collect();
+        dims.sort();
+        for dim in dims {
+            with_dim(dim, || self.tick_fluids_in(now));
+        }
+    }
+
+    pub(super) fn tick_fluids_in(&self, now: u64) {
+        use crate::fluids as fl;
+        if self.sim().fluid_ticks.lock().unwrap().is_empty() {
+            return;
+        }
+        // Вне тикающих чанков тик откладывается, а не теряется.
+        let due = self.take_ticking(&self.sim().fluid_ticks, now);
+        self.run_block_regions(due, move |p| {
+            let changes = {
+                let at = |q: [i32; 3]| self.block(q).unwrap_or(AIR);
+                fl::Ctx {
+                    pl: &self.survival.placement,
+                    at: &at,
+                    water_sources: self.vars.flag("water_source_conversion"),
+                    lava_sources: self.lava_sources_form(),
+                }
+                .tick(p)
+            };
+            for c in changes {
+                match c {
+                    fl::Change::Set { pos, fluid, wash } => {
+                        // `FlowingFluid.spread`: растекание — `BlockFromToEvent`,
+                        // смена уровня своей клетки — `FluidLevelChangeEvent`.
+                        let mut replaced = None;
+                        if pos != p
+                            && fluid.is_some()
+                            && self.world_cancelled(Event::BlockFromTo, || {
+                                format!("{} {}", world_events::xyz(p), world_events::xyz(pos))
+                            })
+                        {
+                            continue;
+                        }
+                        if pos == p && self.wants(Event::FluidLevel) {
+                            let new = self.fluid_state(fluid);
+                            match self.state_event(Event::FluidLevel, pos, new, String::new) {
+                                Some(s) => replaced = (s != new).then_some(s),
+                                None => continue,
+                            }
+                        }
+                        if wash && let Some(s) = self.block(pos) {
+                            // Лава сжигает без дропа, вода смывает с дропом.
+                            if fluid.is_some_and(|f| f.kind == fl::Kind::Lava) {
+                                self.fizz(pos);
+                            } else {
+                                self.pop_block_by(pos, s, Some(p));
+                            }
+                        }
+                        self.set_block(pos, replaced.unwrap_or_else(|| self.fluid_state(fluid)));
+                    }
+                    fl::Change::Solidify { pos, block } => {
+                        if let Some(&id) = self.survival.block_defaults.get(block)
+                            && self.form_block(pos, id)
+                        {
+                            self.fizz(pos);
+                        }
+                    }
+                }
+            }
+        });
+    }
+}

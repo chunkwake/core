@@ -1224,16 +1224,17 @@ pub fn read_set_test_block(r: &mut Reader) -> Result<SetTestBlock> {
 
 /// `ServerboundCookieResponsePacket`: идентификатор и необязательное значение
 /// (не длиннее 5120 байт, как `ClientboundStoreCookiePacket`).
-pub fn read_cookie_response(r: &mut Reader) -> Result<()> {
-    let _key = r.string(32767)?;
+pub fn read_cookie_response(r: &mut Reader) -> Result<(String, Option<Vec<u8>>)> {
+    let key = r.string(32767)?.to_owned();
+    let mut value = None;
     if r.bool()? {
         let len = r.var_int()?;
         if !(0..=5120).contains(&len) {
             return Err(crate::ProtocolError::BadLength(len));
         }
-        r.bytes(len as usize)?;
+        value = Some(r.bytes(len as usize)?.to_vec());
     }
-    Ok(())
+    Ok((key, value))
 }
 
 #[cfg(test)]
@@ -2140,18 +2141,15 @@ pub fn set_display_objective(id: i32, slot: &str, objective: &str) -> Vec<u8> {
     w.buf
 }
 
-/// `set_time` 26.3: возраст мира и одна запись часов верхнего мира.
-/// Часы — `minecraft:overworld` (сетевой id 0, записи реестра отсортированы).
-/// Состояние часов: VarLong тиков, доля тика, скорость (`0` — солнце стоит между пакетами).
-pub fn set_time(id: i32, game_time: i64, day_time: i64, ticking: bool) -> Vec<u8> {
+/// `ClientboundSetTimePacket` 26.3: возраст мира и карта изменившихся часов
+/// `(сетевой id, всего тиков, доля тика, скорость)`; пустая карта — только
+/// сверка игрового времени.
+pub fn set_time(id: i32, game_time: i64, clocks: &[(i32, i64, f32, f32)]) -> Vec<u8> {
     let mut w = Writer::new();
-    w.var_int(id)
-        .i64(game_time)
-        .var_int(1)
-        .var_int(0)
-        .var_long(day_time)
-        .f32(0.0)
-        .f32(if ticking { 1.0 } else { 0.0 });
+    w.var_int(id).i64(game_time).var_int(clocks.len() as i32);
+    for &(clock, total, partial, rate) in clocks {
+        w.var_int(clock).var_long(total).f32(partial).f32(rate);
+    }
     w.buf
 }
 
@@ -2384,7 +2382,7 @@ mod block_tests {
         assert_eq!(r.u8().unwrap(), 3);
         assert_eq!(r.var_int().unwrap(), 42);
 
-        let time = set_time(9, 10, 1000, true);
+        let time = set_time(9, 10, &[(0, 1000, 0.0, 1.0)]);
         let mut r = crate::Reader::new(&time);
         assert_eq!(r.var_int().unwrap(), 9);
         assert_eq!(r.i64().unwrap(), 10);
@@ -2402,7 +2400,7 @@ mod block_tests {
         assert_eq!(r.var_int().unwrap(), 20);
         assert!(r.remaining().is_empty());
 
-        let paused = set_time(9, 10, 1000, false);
+        let paused = set_time(9, 10, &[(0, 1000, 0.0, 0.0)]);
         let mut r = crate::Reader::new(&paused);
         assert_eq!(r.var_int().unwrap(), 9);
         assert_eq!(r.i64().unwrap(), 10);

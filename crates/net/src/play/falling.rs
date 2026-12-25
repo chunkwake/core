@@ -33,6 +33,7 @@ pub struct FallingBlock {
     pub auto_expire: bool,
 }
 
+#[chunkwake_units::own_unit]
 impl FallingBlock {
     pub fn new(pos: [f64; 3], state: u32) -> Self {
         Self {
@@ -102,6 +103,7 @@ fn state_text_nbt(text: &str) -> Compound {
     out
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `BlockState.CODEC`: `{Name, Properties}`.
     pub(super) fn state_from_nbt(&self, b: &Compound) -> Option<u32> {

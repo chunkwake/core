@@ -36,6 +36,42 @@ const LIB: &[&str] = &["lib/server/libjvm.dylib"];
 #[cfg(all(unix, not(target_os = "macos")))]
 const LIB: &[&str] = &["lib/server/libjvm.so", "jre/lib/server/libjvm.so"];
 
+/// Память JVM по умолчанию: куча растёт от 16 МБ по мере надобности и
+/// возвращает системе то, что освободилось после запуска плагинов.
+///
+/// Без этих флагов JVM берёт 1/64 памяти машины сразу и держит до 70 %
+/// пустой кучи. Замеры — в `docs/perf.md`.
+fn memory_options(max_heap: Option<&str>, threads: usize) -> Vec<String> {
+    let mut out: Vec<String> = [
+        // Заголовок объекта 8 байт вместо 12; старая JVM флаг пропустит.
+        "-XX:+IgnoreUnrecognizedVMOptions",
+        "-XX:+UseCompactObjectHeaders",
+        "-Xms16m",
+        "-XX:MinHeapFreeRatio=10",
+        "-XX:MaxHeapFreeRatio=30",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    if let Some(option) = max_heap {
+        // Мало памяти: Serial держит меньше служебных данных, а полная сборка
+        // кучи в 256 МБ ещё укладывается в пару тиков.
+        out.push(option.to_owned());
+        out.push("-XX:+UseSerialGC".to_owned());
+        return out;
+    }
+    // G1: паузы до 8 мс, а Serial на полной сборке останавливает плагины на
+    // 90 мс и больше. Раз в 15 с простоя G1 возвращает свободную память.
+    let workers = (threads / 4).clamp(1, 8);
+    out.extend([
+        "-XX:+UseG1GC".to_owned(),
+        "-XX:G1HeapRegionSize=2m".to_owned(),
+        "-XX:G1PeriodicGCInterval=15000".to_owned(),
+        format!("-XX:ParallelGCThreads={workers}"),
+        format!("-XX:ConcGCThreads={}", workers.div_ceil(4)),
+    ]);
+    out
+}
+
 /// `jvm.dll`/`libjvm.so` по пути к `java` (или по `PATH`, если путь без каталога).
 pub fn find_library(java: &Path) -> Result<PathBuf, String> {
     let exe = if java.components().count() == 1 {
@@ -140,12 +176,8 @@ pub fn boot(lib: &Path, class_path: &str, table: i64) -> Result<(), String> {
     if let Ok(extra) = std::env::var("CHUNKWAKE_JVM_ARGS") {
         opts.extend(extra.split_whitespace().map(str::to_owned));
     } else {
-        // Без этого JVM сразу занимает 1/64 памяти машины (1 ГБ из 64), хотя
-        // плагинам нужно вчетверо меньше. Куча растёт по мере надобности.
-        opts.push("-Xms128m".to_owned());
-        if let Some(option) = MAX_HEAP.get().copied().flatten() {
-            opts.push(option.to_owned());
-        }
+        let threads = std::thread::available_parallelism().map_or(2, usize::from);
+        opts.extend(memory_options(MAX_HEAP.get().copied().flatten(), threads));
     }
     let strings: Vec<CString> = opts
         .into_iter()
@@ -224,4 +256,23 @@ fn load(lib: &Path) -> Result<libloading::Library, String> {
 #[cfg(not(windows))]
 fn load(lib: &Path) -> Result<libloading::Library, String> {
     unsafe { libloading::Library::new(lib) }.map_err(|e| format!("{}: {e}", lib.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::memory_options;
+
+    #[test]
+    fn one_collector_and_the_given_heap_limit() {
+        for (limit, threads) in [(None, 1), (None, 64), (Some("-Xmx256m"), 8)] {
+            let options = memory_options(limit, threads);
+            let collectors = options.iter().filter(|o| o.ends_with("GC")).count();
+            assert_eq!(collectors, 1, "{options:?}");
+            assert_eq!(
+                options.iter().any(|o| Some(o.as_str()) == limit),
+                limit.is_some()
+            );
+            assert!(!options.iter().any(|o| o.ends_with("Threads=0")));
+        }
+    }
 }

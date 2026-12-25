@@ -9,6 +9,7 @@ use chunkwake_protocol::Writer;
 
 use super::*;
 
+#[own_unit]
 impl PlayPlan {
     /// `(stat_type, значение)` → id реестров.
     pub(super) fn stat_id(&self, kind: &str, value: &str) -> Option<(i32, i32)> {

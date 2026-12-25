@@ -1,0 +1,419 @@
+//! `Goal.start`.
+
+use super::*;
+
+pub(super) fn start(g: &mut Goal, m: &mut Mob, c: &mut Ctx) {
+    match g {
+        Goal::Spellcast => m.nav.stop(),
+        Goal::Panic { speed, to } => {
+            let (speed, to) = (*speed, *to);
+            move_to(m, c, to, 1, speed);
+        }
+        // `LlamaFollowCaravanGoal.joinCaravan` уже случился в `canUse`.
+        Goal::LlamaCaravan { dist_check, .. } => *dist_check = 0,
+        Goal::FollowParent { recalc, .. } => *recalc = 0,
+        Goal::FollowOwner {
+            recalc,
+            teleport_cooldown,
+            ..
+        } => {
+            *recalc = 0;
+            *teleport_cooldown = 0;
+        }
+        Goal::Stroll { speed, to, .. } => {
+            let (speed, to) = (*speed, *to);
+            move_to(m, c, to, 1, speed);
+        }
+        Goal::SilverfishMerge { pos, to } => {
+            if let Some(pos) = *pos {
+                m.discard = true;
+                m.nav.stop();
+                m.out.push(Out::SilverfishMerge { pos });
+            } else {
+                let to = *to;
+                move_to(m, c, to, 1, 1.0);
+            }
+        }
+        Goal::LookAtPlayer { time, .. } => {
+            let t = 40 + c.next_int(40);
+            *time = reduced(t);
+        }
+        Goal::LookAround { rel, time } => {
+            let d = std::f64::consts::TAU * c.next_double();
+            *rel = [d.cos(), d.sin()];
+            *time = 20 + c.next_int(20);
+        }
+        Goal::EatBlock { tick } => {
+            *tick = reduced(40);
+            // `AbstractHorse` держит анимацию еды в `DATA_ID_FLAGS` (бит 16),
+            // а не в entity event 10, как овца.
+            if matches!(
+                m.species,
+                Species::Horse
+                    | Species::Mule
+                    | Species::Donkey
+                    | Species::Llama
+                    | Species::TraderLlama
+            ) {
+                m.horse_eating = true;
+            } else {
+                m.out.push(Out::EatStart);
+            }
+            m.nav.stop();
+        }
+        Goal::RandomStand { .. } => {
+            m.horse_standing = true;
+            m.out.push(Out::HorseStand);
+            m.nav.stop();
+        }
+        // `Fox.FoxEatBerriesGoal.start`: встать и пойти к блоку.
+        Goal::FoxEatBerries {
+            target,
+            wait,
+            try_ticks,
+            max_stay,
+            ..
+        } => {
+            *wait = 0;
+            *try_ticks = 0;
+            *max_stay = 1200 + c.next_int(1200) + c.next_int(1200);
+            m.set_fox_flag(crate::FOX_SITTING, false);
+            if let Some(p) = *target {
+                move_to(
+                    m,
+                    c,
+                    [
+                        f64::from(p[0]) + 0.5,
+                        f64::from(p[1]) + 1.0,
+                        f64::from(p[2]) + 0.5,
+                    ],
+                    0,
+                    1.2,
+                );
+            }
+        }
+        // `Fox.FoxSearchForItemsGoal.start`: идти к предмету (1.2).
+        Goal::FoxSearchForItems { target } => {
+            if let Some(pos) = target.and_then(|id| c.s.items.iter().find(|i| i.id == id)) {
+                let to = pos.pos;
+                move_to(m, c, to, 1, 1.2);
+            }
+        }
+        // `Rabbit.RaidGardenGoal.start`: идти к грядке (0.7).
+        Goal::RabbitRaidGarden {
+            target,
+            try_ticks,
+            max_stay,
+            ..
+        } => {
+            *try_ticks = 0;
+            *max_stay = 1200 + c.next_int(1200) + c.next_int(1200);
+            if let Some(p) = *target {
+                move_to(
+                    m,
+                    c,
+                    [
+                        f64::from(p[0]) + 0.5,
+                        f64::from(p[1]),
+                        f64::from(p[2]) + 0.5,
+                    ],
+                    0,
+                    0.7,
+                );
+            }
+        }
+        Goal::Melee(g) => {
+            let path = g.path.take();
+            let water = crate::in_water(m, c.w);
+            let walk = crate::walker(m, c.w, c.s.difficulty, water);
+            m.nav.move_to(c.w, &walk, path, g.speed);
+            m.aggressive = true;
+            g.recalc = 0;
+            g.next_attack = 0;
+            g.raise_arm = 0;
+        }
+        Goal::NearestPlayer { found, tg, .. } => {
+            m.target = *found;
+            tg.unseen = 0;
+        }
+        Goal::NearestPrey { tg, .. } => {
+            m.target = tg.target_mob;
+            tg.unseen = 0;
+        }
+        Goal::NearestOfKind { tg, .. } => {
+            m.target = tg.target_mob;
+            tg.unseen = 0;
+        }
+        Goal::HuntHoglin { tg } => {
+            m.target = tg.target_mob;
+            tg.unseen = 0;
+            m.piglin_hunted_recently = 600 + c.next_int(1801) as u32;
+            if let Some(target) = tg.target_mob {
+                m.out.push(Out::PiglinHunt { target });
+            }
+        }
+        // `Fox.DefendTrustedTargetGoal.start`: рычит, встаёт и защищает.
+        Goal::DefendTrusted { target, tg, .. } => {
+            m.target = *target;
+            tg.unseen = 0;
+            if m.species == Species::Fox {
+                m.set_fox_flag(crate::FOX_DEFENDING, true);
+                m.set_fox_flag(crate::FOX_SLEEPING, false);
+                m.out.push(Out::FoxAggro);
+            }
+        }
+        Goal::TraderDefend { target, tg, .. } => {
+            m.target = *target;
+            tg.unseen = 0;
+        }
+        Goal::AvoidPlayer { walk, to, .. } => {
+            let (walk, to) = (*walk, *to);
+            move_to(m, c, to, 0, walk);
+        }
+        Goal::AvoidKin { walk, to, .. } => {
+            let (walk, to) = (*walk, *to);
+            move_to(m, c, to, 0, walk);
+        }
+        Goal::OcelotAttack { target, .. } => {
+            *target = m.target;
+        }
+        Goal::SulfurTempt { .. } => {}
+        Goal::SulfurSearch { target } => *target = None,
+        Goal::FrogTongue { time, .. } => *time = 0,
+        Goal::SnifferDig { target, .. } => {
+            m.sniffer_state = crate::SNIFFER_SCENTING;
+            if let Some(p) = *target {
+                let to = [
+                    f64::from(p[0]) + 0.5,
+                    f64::from(p[1]) + 1.0,
+                    f64::from(p[2]) + 0.5,
+                ];
+                move_to(m, c, to, 1, 1.0);
+            }
+        }
+        Goal::TurtleLayEgg { time, .. } => *time = 0,
+        Goal::TurtleGoWater { target } => {
+            if let Some(p) = *target {
+                let to = [
+                    f64::from(p[0]) + 0.5,
+                    f64::from(p[1]),
+                    f64::from(p[2]) + 0.5,
+                ];
+                move_to(m, c, to, 1, 1.0);
+            }
+        }
+        Goal::TurtleGoHome { target, tries } => {
+            *tries = 0;
+            if let Some(p) = *target {
+                let to = [
+                    f64::from(p[0]) + 0.5,
+                    f64::from(p[1]),
+                    f64::from(p[2]) + 0.5,
+                ];
+                move_to(m, c, to, 1, 1.0);
+            }
+        }
+        Goal::TurtleTravel { target, tries } => {
+            *tries = 0;
+            if let Some(p) = *target {
+                let to = [
+                    f64::from(p[0]) + 0.5,
+                    f64::from(p[1]),
+                    f64::from(p[2]) + 0.5,
+                ];
+                move_to(m, c, to, 1, 1.0);
+            }
+        }
+        Goal::PandaIdle { action, .. } => {
+            m.nav.stop();
+            match *action {
+                1 => m.set_panda_flag(crate::PANDA_SITTING, true),
+                2 => m.set_panda_flag(crate::PANDA_ON_BACK, true),
+                _ => m.set_panda_flag(crate::PANDA_ROLLING, true),
+            }
+        }
+        // `Panda.sneeze(true)`: флаг и сброс счётчика.
+        Goal::PandaSneeze => {
+            m.set_panda_flag(crate::PANDA_SNEEZING, true);
+            m.panda_sneeze = 0;
+        }
+        Goal::GoatRam { .. } => {
+            m.nav.stop();
+            m.out.push(Out::GoatSound(if m.goat_screaming {
+                "minecraft:entity.goat.screaming.prepare_ram"
+            } else {
+                "minecraft:entity.goat.prepare_ram"
+            }));
+        }
+        // `LongJumpToRandomPos`: прыжок в случайную точку в 1..=5 блоках.
+        Goal::GoatLongJump { .. } => {
+            m.nav.stop();
+            let angle = c.next_double() * std::f64::consts::TAU;
+            let dist = 1.0 + c.next_double() * 4.0;
+            m.vel = [angle.cos() * dist * 0.25, 0.5, angle.sin() * dist * 0.25];
+            m.pose = crate::POSE_LONG_JUMPING;
+            m.out.push(Out::GoatSound(if m.goat_screaming {
+                "minecraft:entity.goat.screaming.long_jump"
+            } else {
+                "minecraft:entity.goat.long_jump"
+            }));
+        }
+        Goal::StriderLava { target } => {
+            if let Some(p) = *target {
+                let to = [
+                    f64::from(p[0]) + 0.5,
+                    f64::from(p[1]),
+                    f64::from(p[2]) + 0.5,
+                ];
+                move_to(m, c, to, 1, 1.0);
+            }
+        }
+        Goal::AllayPickup { to, .. } => {
+            let to = *to;
+            move_to(m, c, to, 1, 1.0);
+        }
+        Goal::HurtBy {
+            alert,
+            timestamp,
+            tg,
+        } => {
+            let (attacker, stamp) = m.last_hurt_by.expect("canUse проверил");
+            m.target = Some(attacker);
+            tg.target_mob = Some(attacker);
+            *timestamp = stamp;
+            tg.unseen_memory = 300;
+            if *alert {
+                m.out.push(Out::Alert(attacker));
+            }
+            tg.unseen = 0;
+        }
+        Goal::Swell { target } => {
+            m.nav.stop();
+            *target = m.target;
+        }
+        Goal::RangedBow(_) | Goal::RangedCrossbow(_) => m.aggressive = true,
+        Goal::LlamaSpit {
+            attack_time,
+            see_time,
+        } => {
+            *attack_time = -1;
+            *see_time = 0;
+            m.aggressive = true;
+        }
+        Goal::RestrictSun => m.nav.avoid_sun = true,
+        Goal::FleeSun { speed, to } => {
+            let (speed, to) = (*speed, *to);
+            move_to(m, c, to, 1, speed);
+        }
+        Goal::Leap { y, target } => {
+            let Some(p) = target.and_then(|t| c.prey(t).or_else(|| c.player(t))) else {
+                return;
+            };
+            let d = [p.pos[0] - m.pos[0], 0.0, p.pos[2] - m.pos[2]];
+            let l2 = d[0] * d[0] + d[2] * d[2];
+            let mut v = d;
+            if l2 > 1.0e-7 {
+                let l = l2.sqrt();
+                v = [
+                    d[0] / l * 0.4 + m.vel[0] * 0.2,
+                    0.0,
+                    d[2] / l * 0.4 + m.vel[2] * 0.2,
+                ];
+            }
+            m.vel = [v[0], *y, v[2]];
+        }
+        Goal::CubeAttack { tired } => *tired = reduced(300),
+        Goal::BreakDoor(g) => {
+            g.break_time = 0;
+            g.last_progress = -1;
+        }
+        Goal::Float
+        | Goal::Breed { .. }
+        | Goal::CubeFloat
+        | Goal::CubeRandomDir { .. }
+        | Goal::CubeKeepJumping
+        | Goal::AllayDeliver { .. }
+        | Goal::AllayFollow { .. }
+        | Goal::Patrol { .. }
+        | Goal::RaidPathfind { .. } => {}
+        // `HoldGroundAttackGoal.start`: `setNoActionTime(0)`, стоп
+        // навигации и крик союзникам в 8 блоках.
+        Goal::HoldGround { .. } => {
+            m.no_action = 0;
+            m.nav.stop();
+            if let Some(target) = m.target {
+                m.out.push(Out::RaiderShout {
+                    target,
+                    attacking: false,
+                });
+            }
+        }
+        // `CatRelaxOnOwnerGoal.start`: кошка перестаёт сидеть и идёт к цели.
+        Goal::CatRelax => {
+            m.sitting = false;
+            if let Some(target) = m.cat_relax_target {
+                let goal = [
+                    f64::from(target[0]) + 0.5,
+                    f64::from(target[1]),
+                    f64::from(target[2]) + 0.5,
+                ];
+                move_to(m, c, goal, 0, 1.1);
+            }
+        }
+        Goal::CatSitOnBlock => {
+            m.sitting = false;
+            if let Some(target) = m.cat_sit_target {
+                cat_move_to_block(m, c, target, 0.8);
+            }
+        }
+        Goal::CatLieOnBlock => {
+            m.sitting = false;
+            if let Some(target) = m.cat_lie_target {
+                cat_move_to_block(m, c, target, 1.1);
+            }
+        }
+        // `ObtainRaidLeaderBannerGoal.start`: идти к знамени со скоростью 1.15.
+        Goal::ObtainBanner { item } => {
+            if let Some(pos) = item.and_then(|id| c.s.items.iter().find(|i| i.id == id)) {
+                let to = pos.pos;
+                move_to(m, c, to, 1, 1.15);
+            }
+        }
+        Goal::RaidMoveVillage {
+            speed, poi, stuck, ..
+        } => {
+            *stuck = false;
+            m.no_action = 0;
+            if let Some(p) = *poi {
+                move_to(
+                    m,
+                    c,
+                    [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])],
+                    1,
+                    *speed,
+                );
+            }
+        }
+        Goal::RaidCelebration => m.raider_celebrating = true,
+        Goal::Tempt { player, anchor, .. } => *anchor = *player,
+        Goal::PhantomTarget { found, .. } => m.target = *found,
+        Goal::PhantomAttackStrategy { next_sweep } => {
+            *next_sweep = reduced(10);
+            m.phantom_phase = crate::PHANTOM_CIRCLE;
+            phantom_set_anchor_above_target(m, c);
+        }
+        Goal::PhantomSweepAttack { .. } => {}
+        Goal::PhantomCircleAroundAnchor {
+            angle,
+            distance,
+            height,
+            clockwise,
+        } => {
+            *distance = 5.0 + c.next_float() * 10.0;
+            *height = -4.0 + c.next_float() * 9.0;
+            *clockwise = if c.next_float() < 0.5 { 1.0 } else { -1.0 };
+            let (d, h, cw) = (*distance, *height, *clockwise);
+            phantom_circle_select_next(m, angle, d, h, cw);
+        }
+    }
+}

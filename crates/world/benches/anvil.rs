@@ -18,7 +18,7 @@ const GRASS: u32 = 2;
 const DIRT: u32 = 3;
 
 impl Names for Test {
-    fn block_name(&self, id: u32) -> Option<(&str, &[(String, String)])> {
+    fn block_name(&self, id: u32) -> Option<(&str, &[(&str, &str)])> {
         Some(match id {
             0 => ("minecraft:air", &[][..]),
             STONE => ("minecraft:stone", &[][..]),

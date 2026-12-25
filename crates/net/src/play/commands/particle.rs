@@ -12,6 +12,7 @@ use super::selector::Target;
 use crate::play::PlayPlan;
 use chunkwake_protocol::Writer;
 use chunkwake_protocol::inventory::{self, Stack};
+use chunkwake_units::own_unit;
 use chunkwake_world::nbt::{Compound, Tag};
 use serde_json::{Value, json};
 
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 const NEAR: f64 = 32.0 * 32.0;
 const FAR: f64 = 512.0 * 512.0;
 
+#[own_unit]
 impl PlayPlan {
     pub(crate) fn particle_id(&self, name: &str) -> Option<i32> {
         self.particle_types.lock().unwrap().get(name).copied()

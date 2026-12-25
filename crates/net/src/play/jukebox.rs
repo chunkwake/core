@@ -36,12 +36,14 @@ pub(crate) struct Playing {
     ticks: i64,
 }
 
+#[chunkwake_units::own_unit]
 impl Playing {
     fn finished(&self) -> bool {
         self.ticks >= self.song.ticks + TAIL
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     fn song_of(&self, item: Slot) -> Option<JukeboxSong> {
         item.and_then(|s| self.survival.jukebox_songs.get(&s.item).copied())
@@ -143,9 +145,28 @@ impl PlayPlan {
         self.mark_work();
     }
 
+    /// `Jukebox.startPlaying`: есть пластинка с песней и она не играет.
+    pub(super) fn jukebox_start(&self, pos: [i32; 3]) -> bool {
+        if self.jukebox_playing(pos) {
+            return false;
+        }
+        let Some(song) = self.song_of(self.jukebox_record(pos)) else {
+            return false;
+        };
+        self.jukebox_play(pos, song);
+        true
+    }
+
+    /// `Jukebox.eject`: пластинка вылетает.
+    pub(super) fn jukebox_eject(&self, pos: [i32; 3]) -> bool {
+        let had = self.jukebox_record(pos).is_some();
+        self.jukebox_pop(pos);
+        had
+    }
+
     /// `JukeboxSongPlayer.stop`: только если песня шла; событие 1011 и
     /// `GameEvent.JUKEBOX_STOP_PLAY`.
-    fn jukebox_stop(&self, pos: [i32; 3]) {
+    pub(super) fn jukebox_stop(&self, pos: [i32; 3]) {
         if self.sim().jukeboxes.lock().unwrap().remove(&pos).is_none() {
             return;
         }

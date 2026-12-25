@@ -16,6 +16,7 @@ struct Stuck {
     time: i32,
 }
 
+#[chunkwake_units::own_unit]
 impl Stuck {
     /// `LivingEntity.tick`: `removeArrowTime = 20 * (30 - count)`; `true` — пора убавить.
     fn tick(&mut self) -> bool {
@@ -40,6 +41,7 @@ pub(super) struct Bodies {
     any_ghost: AtomicBool,
 }
 
+#[chunkwake_units::own_unit]
 impl Bodies {
     pub(super) fn passes_through(&self, id: i32) -> bool {
         self.any_ghost.load(Ordering::Relaxed) && self.ghosts.lock().unwrap().contains(&id)
@@ -69,6 +71,7 @@ impl Bodies {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Стрелы и жала для нового зрителя; `None` — тело чистое.
     pub(super) fn body_spawn(&self, id: i32) -> Option<Vec<u8>> {

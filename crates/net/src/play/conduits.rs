@@ -50,6 +50,7 @@ fn frame_positions([x, y, z]: [i32; 3]) -> Vec<[i32; 3]> {
     out
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `#minecraft:conduit_effect_block`.
     fn conduit_frame_block(&self, state: u32) -> bool {
@@ -180,6 +181,26 @@ impl PlayPlan {
                 1.0,
             );
         }
+    }
+
+    /// `активен охотится радиус` и блоки рамки для `Conduit` из API.
+    pub(super) fn conduit_report(&self, pos: [i32; 3]) -> String {
+        let (size, active) = self.conduit_shape(pos);
+        let range = if active { size / 7 * 16 } else { 0 };
+        let mut out = format!(
+            "{} {} {range}",
+            u8::from(active),
+            u8::from(size >= MIN_KILL_SIZE)
+        );
+        for [x, y, z] in frame_positions(pos) {
+            if self
+                .block([x, y, z])
+                .is_some_and(|s| self.conduit_frame_block(s))
+            {
+                out.push_str(&format!("\n{x} {y} {z}"));
+            }
+        }
+        out
     }
 
     /// Тик проводников: раз в 40 тиков пересчитать рамку, выдать эффект и урон.

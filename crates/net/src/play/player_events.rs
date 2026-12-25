@@ -50,6 +50,7 @@ const PREPARE_CRAFT: u8 = 0;
 const PREPARE_ANVIL: u8 = 1;
 const PREPARE_SMITHING: u8 = 2;
 
+#[own_unit]
 impl PlayPlan {
     /// Есть ли слушатели события.
     pub(super) fn event_listens(&self, kind: Event) -> bool {
@@ -207,6 +208,16 @@ impl PlayPlan {
         at.iter().all(|v| v.is_finite()).then_some((to, at))
     }
 
+    /// `PlayerHandshakeEvent`: ответ плагинов для `lib.rs`, `None` — без слушателей.
+    pub fn handshake_event(&self, addr: std::net::SocketAddr, host: &str) -> Option<String> {
+        let kind = Event::Handshake;
+        let hooks = self.hooks().filter(|h| h.listens(kind))?;
+        hooks
+            .event(kind, Uuid::nil(), format!("{}\n{host}", addr.ip()))
+            .and_then(|rx| block_on_reply(rx, PLUGIN_TIMEOUT))
+            .filter(|r| !r.is_empty())
+    }
+
     /// `ServerListPingEvent`/`PaperServerListPingEvent` поверх ответа по
     /// умолчанию; `None` — плагин отменил, не отвечать.
     pub fn server_list_ping(
@@ -327,7 +338,7 @@ impl PlayPlan {
         }
     }
 
-    fn parse_line(&self, line: &str) -> Option<Slot> {
+    pub(super) fn parse_line(&self, line: &str) -> Option<Slot> {
         if line == "-" {
             return Some(None);
         }

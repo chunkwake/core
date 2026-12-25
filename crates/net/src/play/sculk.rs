@@ -27,6 +27,7 @@ pub(crate) struct Shrieker {
 /// Ограничение расползания от точки смерти.
 const SPREAD_RADIUS: i32 = 8;
 
+#[own_unit]
 impl PlayPlan {
     /// `SculkShriekerBlockEntity.tryShriek`: крик и предупреждение.
     pub(super) fn sculk_shrieker_hear(&self, pos: [i32; 3], _origin: [f64; 3]) {
@@ -84,6 +85,21 @@ impl PlayPlan {
                     .push((center, now + WARDEN_DELAY));
             }
         }
+    }
+
+    /// `SculkShrieker.getWarningLevel`.
+    pub(super) fn shrieker_warning(&self, pos: [i32; 3]) -> i32 {
+        let map = self.sim().shriekers.lock().unwrap();
+        map.get(&pos).map_or(0, |s| s.warning)
+    }
+
+    /// `SculkShrieker.setWarningLevel`.
+    pub(super) fn set_shrieker_warning(&self, pos: [i32; 3], level: i32) {
+        let now = self.game_time.load(Ordering::Relaxed);
+        let mut map = self.sim().shriekers.lock().unwrap();
+        let entry = map.entry(pos).or_default();
+        entry.warning = level.clamp(0, 4);
+        entry.warn_until = now + WARNING_TICKS;
     }
 
     /// Тик визгунов: снять `shrieking`, сбросить предупреждения, выпустить стражей.

@@ -187,9 +187,14 @@ pub struct Enchanting {
     pub mob_spawn: Vec<usize>,
 }
 
+/// Файл чар `ns:путь` — своего пространства имён, не только `minecraft`.
+fn entry_file(root: &Path, name: &str) -> std::path::PathBuf {
+    let (space, path) = name.split_once(':').unwrap_or(("minecraft", name));
+    root.join(format!("data/{space}/enchantment/{path}.json"))
+}
+
 /// Чары в сетевом порядке `names`.
 pub fn load(root: &Path, names: &[String]) -> Result<Enchanting, DataError> {
-    let base = root.join("data/minecraft");
     let mut tags = Tags {
         root,
         memo: HashMap::new(),
@@ -198,8 +203,7 @@ pub fn load(root: &Path, names: &[String]) -> Result<Enchanting, DataError> {
     let curses = tags.values("enchantment", "#minecraft:curse");
     let mut out = Enchanting::default();
     for (id, name) in names.iter().enumerate() {
-        let path = name.strip_prefix("minecraft:").unwrap_or(name);
-        let file = base.join(format!("enchantment/{path}.json"));
+        let file = entry_file(root, name);
         let Ok(v) = crate::world::read_json(&file) else {
             continue;
         };
@@ -406,8 +410,7 @@ pub fn plugin_lines(root: &Path, names: &[String]) -> Vec<String> {
     names
         .iter()
         .map(|name| {
-            let path = name.strip_prefix("minecraft:").unwrap_or(name);
-            let v = read(base.join(format!("enchantment/{path}.json"))).unwrap_or_default();
+            let v = read(entry_file(root, name)).unwrap_or_default();
             let n = |k: &str| v.get(k).and_then(|x| x.as_i64()).unwrap_or(1);
             let cost = |k: &str, f: &str| {
                 v.get(k)

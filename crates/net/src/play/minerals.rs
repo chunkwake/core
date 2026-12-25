@@ -3,6 +3,7 @@
 //! (`RedStoneOreBlock.interact`), гаснущей на случайном тике.
 
 use super::PlayPlan;
+use chunkwake_units::own_unit;
 
 const FACING: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
 
@@ -23,6 +24,7 @@ pub(super) fn is_redstone_ore(name: &str) -> bool {
     )
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Случайный тик аметиста и руды; `false` — блок не отсюда.
     pub(super) fn tick_mineral(&self, pos: [i32; 3], state: u32) -> bool {

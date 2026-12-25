@@ -68,6 +68,7 @@ pub(super) struct Cloud {
     pub particle: Option<i32>,
 }
 
+#[chunkwake_units::own_unit]
 impl Cloud {
     /// Облако оседающего зелья (`ThrownLingeringPotion.onHitAsPotion`).
     fn lingering(pos: [f64; 3], effects: Vec<survival::Effect>) -> Self {
@@ -132,6 +133,21 @@ impl Cloud {
         }
     }
 
+    /// `DragonFireball.onHit`: радиус 3 → 7 за 600 тиков, урон II.
+    fn fireball(pos: [f64; 3], effect: Option<i32>, particle: Option<i32>) -> Self {
+        Self {
+            effects: effect
+                .map(|id| survival::Effect::plain(id, 1, 1))
+                .into_iter()
+                .collect(),
+            radius: 3.0,
+            radius_per_tick: (7.0 - 3.0) / 600.0,
+            duration: 600,
+            wait: 20,
+            ..Self::dragon_breath(pos, effect, particle)
+        }
+    }
+
     /// `Creeper.spawnLingeringCloud`: облако из активных эффектов крипера.
     fn creeper(pos: [f64; 3], effects: Vec<survival::Effect>) -> Self {
         Self {
@@ -187,6 +203,7 @@ fn scaled_duration(duration: i32, scale: f32) -> i32 {
     ((duration as f32 * scale).floor() as i32).max(1)
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `ThrownLingeringPotion.onHitAsPotion`: облако в точке попадания.
     pub(super) fn spawn_lingering(&self, extra: u32, pos: [f64; 3], owner: Option<Uuid>) {
@@ -217,7 +234,7 @@ impl PlayPlan {
     }
 
     /// `DragonSittingFlamingPhase`: облако дыхания дракона на земле.
-    pub(super) fn spawn_dragon_breath_cloud(&self, pos: [f64; 3]) {
+    pub(super) fn spawn_dragon_breath_cloud(&self, pos: [f64; 3]) -> i32 {
         let x = pos[0].floor() as i32;
         let z = pos[2].floor() as i32;
         let mut y = pos[1].floor() as i32;
@@ -248,6 +265,31 @@ impl PlayPlan {
             .copied();
         let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
         self.spawn_cloud(id, Cloud::dragon_breath(at, effect, particle));
+        id
+    }
+
+    /// `DragonFireball.onHit`: радиус 3 → 7 за 600 тиков, урон II.
+    pub(super) fn spawn_fireball_cloud(&self, pos: [f64; 3]) -> i32 {
+        let effect = self
+            .survival
+            .effects
+            .get("minecraft:instant_damage")
+            .copied();
+        let particle = self
+            .particle_types
+            .lock()
+            .unwrap()
+            .get("minecraft:dragon_breath")
+            .copied();
+        let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        self.spawn_cloud(id, Cloud::fireball(pos, effect, particle));
+        id
+    }
+
+    /// Убрать облако (отменённое плагином).
+    pub(super) fn drop_cloud(&self, id: i32) {
+        self.sim().clouds.lock().unwrap().remove(&id);
+        self.hub.remove_tracked(&[id]);
     }
 
     /// `BottleItem.use`: флакон забирает дыхание дракона (`owner` — дракон).

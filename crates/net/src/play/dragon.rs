@@ -13,6 +13,7 @@ const HEAL_RANGE: f64 = 32.0;
 const HEAL_TICKS: i64 = 10;
 const HEAL_AMOUNT: f32 = 1.0;
 
+#[own_unit]
 impl PlayPlan {
     /// Дыхание дракона в точке цели (`DragonSittingFlamingPhase`).
     pub(super) fn spawn_dragon_breath(&self, target: Uuid) {
@@ -44,14 +45,14 @@ impl PlayPlan {
         if now.rem_euclid(HEAL_TICKS) != 0 {
             return;
         }
-        let crystals: Vec<(i32, [f64; 3])> = self
+        let crystals: Vec<(i32, [f64; 3], Option<[i32; 3]>)> = self
             .sim()
             .mobs
             .lock()
             .unwrap()
             .iter()
             .filter(|(_, e)| e.mob.species == crate::mobs::Species::EndCrystal && e.mob.alive())
-            .map(|(&id, e)| (id, e.mob.pos))
+            .map(|(&id, e)| (id, e.mob.pos, e.mob.crystal_beam))
             .collect();
         let dragons: Vec<(u128, [f64; 3], f32)> = self
             .sim()
@@ -64,7 +65,7 @@ impl PlayPlan {
             .collect();
         let mut packets = Vec::new();
         let mut heals = Vec::new();
-        for (id, cpos) in &crystals {
+        for (id, cpos, own_beam) in &crystals {
             let target = dragons
                 .iter()
                 .filter(|d| dist2(d.1, *cpos) <= HEAL_RANGE * HEAL_RANGE)
@@ -86,7 +87,11 @@ impl PlayPlan {
                 play::entity_meta(
                     self.ids.set_entity_data,
                     *id,
-                    &[(8, chunkwake_protocol::play::Meta::OptBlockPos(beam))],
+                    // Луч, заданный плагином, дракон не перебивает.
+                    &[(
+                        8,
+                        chunkwake_protocol::play::Meta::OptBlockPos(own_beam.or(beam)),
+                    )],
                 ),
             ));
         }
@@ -124,13 +129,21 @@ impl PlayPlan {
         let pos = self.exit_portal_pos();
         self.end_podium(pos, true);
         if first {
-            self.named_block([pos[0], pos[1] + 4, pos[2]], "minecraft:dragon_egg");
+            let at = [pos[0], pos[1] + 4, pos[2]];
+            // `DragonEggFormEvent`: отмена оставляет подиум без яйца.
+            if !self.wants(Event::DragonEggForm)
+                || !self.entity_cancelled(Event::DragonEggForm, || {
+                    format!("{} {} {}", at[0], at[1], at[2])
+                })
+            {
+                self.named_block(at, "minecraft:dragon_egg");
+            }
         }
     }
 
     /// `EnderDragonFight.spawnExitPortal`: подиум на высоте (0, 0),
     /// над бедроком не выше 63 и не ниже дна мира.
-    fn exit_portal_pos(&self) -> [i32; 3] {
+    pub(super) fn exit_portal_pos(&self) -> [i32; 3] {
         let mut y = self.motion_blocking_top(0, 0).unwrap_or(self.min_y() + 1) - 1;
         while y > 63
             && self
@@ -144,7 +157,7 @@ impl PlayPlan {
 
     /// `EndPodiumFeature.place`: сфера из бедрока/эндер-камня с колонной,
     /// активный центр — `end_portal`, по бокам настенные факелы.
-    fn end_podium(&self, [x, y, z]: [i32; 3], active: bool) {
+    pub(super) fn end_podium(&self, [x, y, z]: [i32; 3], active: bool) {
         for dy in -1..=32 {
             for dx in -4..=4 {
                 for dz in -4..=4 {

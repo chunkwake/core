@@ -54,6 +54,7 @@ fn is_lit_campfire(name: &str, lit: Option<&str>) -> bool {
     matches!(name, "minecraft:campfire" | "minecraft:soul_campfire") && lit != Some("false")
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Полный улей или гнездо (`BlockTags.BEEHIVES`, `honey_level` 5).
     pub(super) fn full_hive(&self, pos: [i32; 3]) -> Option<u32> {
@@ -89,7 +90,7 @@ impl PlayPlan {
     }
 
     /// `CampfireBlock.isSmokeyPos`: горящий костёр на 1..=5 блоков ниже.
-    fn smoked_hive(&self, pos: [i32; 3]) -> bool {
+    pub(super) fn smoked_hive(&self, pos: [i32; 3]) -> bool {
         (1..=5).any(|i| {
             let p = [pos[0], pos[1] - i, pos[2]];
             let Some(s) = self.block(p) else {

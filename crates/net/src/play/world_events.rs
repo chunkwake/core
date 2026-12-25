@@ -30,6 +30,7 @@ pub(super) fn state_reply(reply: Option<&str>) -> StateReply<'_> {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     pub(super) fn wants(&self, kind: Event) -> bool {
         self.hooks().is_some_and(|h| h.listens(kind))
@@ -321,6 +322,7 @@ pub(super) fn instrument_prop(bukkit: &str) -> String {
         .map_or_else(|| bukkit.to_ascii_lowercase(), |(p, _)| (*p).to_owned())
 }
 
+#[own_unit]
 impl PlayPlan {
     pub(super) fn stack_lines(&self, head: String, stacks: &[Stack]) -> String {
         let mut arg = head;
@@ -558,6 +560,7 @@ impl crate::furnace::Hooks for FurnaceEvents<'_> {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Есть слушатели событий печи: тогда печи тикают вне общего замка.
     pub(super) fn furnace_listeners(&self) -> bool {
@@ -700,6 +703,7 @@ type Seen = FastMap<i32, ([f64; 3], f32)>;
 
 static VEHICLES: std::sync::LazyLock<Mutex<Seen>> = std::sync::LazyLock::new(Default::default);
 
+#[own_unit]
 impl PlayPlan {
     /// `VehicleCreateEvent` только что появившейся лодки или вагонетки;
     /// `false` — плагин отменил, сущность убрана.
@@ -816,11 +820,11 @@ impl PlayPlan {
         !self.world_cancelled(Event::HangingPhysics, || format!("{token} {cause}"))
     }
 
-    /// `TimeSkipEvent` при переводе часов на `to`: `None` — отменено, иначе
-    /// новое время суток.
+    /// `TimeSkipEvent` при переводе часов на полное время `to`: `None` —
+    /// отменено, иначе новое полное время.
     pub(crate) fn time_skip(&self, reason: &str, to: i64) -> Option<i64> {
         let now = self.day_time.load(Ordering::Relaxed);
-        let skip = (to - now).rem_euclid(24_000);
+        let skip = to.saturating_sub(now);
         match self
             .sync_event(Event::TimeSkip, || format!("{reason} {skip}"))
             .as_deref()
@@ -828,7 +832,7 @@ impl PlayPlan {
             Some("c") => None,
             Some(r) => Some(
                 r.parse::<i64>()
-                    .map_or(to, |v| (now + v).rem_euclid(24_000)),
+                    .map_or(to, |v| now.saturating_add(v).max(0)),
             ),
             None => Some(to),
         }
@@ -850,6 +854,7 @@ impl PlayPlan {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `SpawnChangeEvent`: прежняя точка; событие уходит без ожидания, плагин
     /// читает новую из мира уже после записи.

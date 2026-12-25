@@ -220,6 +220,7 @@ fn set_damage(damage: f32, max: i32) -> i32 {
     (remaining * max as f32).floor() as i32
 }
 
+#[own_unit]
 impl PlayPlan {
     fn bobber_type(&self) -> Option<i32> {
         self.survival
@@ -1135,6 +1136,7 @@ impl PlayPlan {
     }
 }
 
+#[chunkwake_units::own_unit]
 impl Bobber {
     /// `resetTimeUntilLured`: чары не сокращают ожидание до нуля.
     pub fn reset_wait(&mut self) {

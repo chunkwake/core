@@ -82,6 +82,47 @@ pub fn registry_data_full(id: i32, registry: &str, entries: &[(String, Vec<u8>)]
     w.buf
 }
 
+/// Подпись ссылки сервера: известный вид (`ServerLinks.KnownLinkType`) или компонент.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkLabel {
+    Known(i32),
+    Custom(serde_json::Value),
+}
+
+/// `server_links` (configuration и play устроены одинаково).
+pub fn server_links(id: i32, links: &[(LinkLabel, String)]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).var_int(links.len() as i32);
+    for (label, url) in links {
+        match label {
+            LinkLabel::Known(kind) => {
+                w.bool(true).var_int(*kind);
+            }
+            LinkLabel::Custom(component) => {
+                w.bool(false);
+                crate::text::write_component(&mut w, component);
+            }
+        }
+        w.string(url);
+    }
+    w.buf
+}
+
+/// `code_of_conduct`: текст, с которым клиент должен согласиться.
+pub fn code_of_conduct(id: i32, text: &str) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id).string(text);
+    w.buf
+}
+
+/// `show_dialog` фазы configuration: диалог целиком, сетевым NBT.
+pub fn show_dialog(id: i32, nbt: &[u8]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.var_int(id);
+    w.buf.extend_from_slice(nbt);
+    w.buf
+}
+
 /// `update_tags`: реестр → (тег → сетевые ID записей).
 pub fn update_tags<'a>(
     id: i32,

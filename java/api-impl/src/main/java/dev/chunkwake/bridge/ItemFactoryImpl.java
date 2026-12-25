@@ -97,6 +97,33 @@ final class ItemFactoryImpl {
         return ItemBridge.asCraftStack(stack).clone();
     }
 
+    public net.md_5.bungee.api.chat.hover.content.Content hoverContentOf(ItemStack stack) {
+        return new net.md_5.bungee.api.chat.hover.content.Item(stack.getType().getKey().toString(),
+                stack.getAmount(), null);
+    }
+
+    public net.md_5.bungee.api.chat.hover.content.Content hoverContentOf(org.bukkit.entity.Entity entity) {
+        return hoverContentOf(entity, entity.customName() == null ? null : entity.getCustomName());
+    }
+
+    public net.md_5.bungee.api.chat.hover.content.Content hoverContentOf(org.bukkit.entity.Entity entity,
+            String customName) {
+        return hoverContentOf(entity, customName == null ? null
+                : new net.md_5.bungee.api.chat.TextComponent(customName));
+    }
+
+    public net.md_5.bungee.api.chat.hover.content.Content hoverContentOf(org.bukkit.entity.Entity entity,
+            net.md_5.bungee.api.chat.BaseComponent customName) {
+        return new net.md_5.bungee.api.chat.hover.content.Entity(entity.getType().getKey().toString(),
+                entity.getUniqueId().toString(), customName);
+    }
+
+    public net.md_5.bungee.api.chat.hover.content.Content hoverContentOf(org.bukkit.entity.Entity entity,
+            net.md_5.bungee.api.chat.BaseComponent[] customName) {
+        return hoverContentOf(entity, customName == null ? null
+                : new net.md_5.bungee.api.chat.TextComponent(customName));
+    }
+
     public net.kyori.adventure.text.event.HoverEvent<net.kyori.adventure.text.event.HoverEvent.ShowItem> asHoverEvent(
             ItemStack stack, java.util.function.UnaryOperator<net.kyori.adventure.text.event.HoverEvent.ShowItem> op) {
         return net.kyori.adventure.text.event.HoverEvent.showItem(op.apply(
@@ -108,6 +135,19 @@ final class ItemFactoryImpl {
             throw new IllegalArgumentException("levels must be in range [1, 30]");
         }
         return enchant(stack, levels, treasure);
+    }
+
+    /** То же, но только из переданного набора чар. */
+    public ItemStack enchantWithLevels(ItemStack stack, int levels,
+            io.papermc.paper.registry.set.RegistryKeySet<org.bukkit.enchantments.Enchantment> keys,
+            java.util.Random random) {
+        if (levels < 1 || levels > 30) {
+            throw new IllegalArgumentException("levels must be in range [1, 30]");
+        }
+        java.util.Objects.requireNonNull(keys, "keySet");
+        String names = keys.values().stream().map(k -> k.key().asString())
+                .collect(java.util.stream.Collectors.joining(","));
+        return enchant(stack, levels, "=" + names);
     }
 
     public ItemStack enchantItem(org.bukkit.entity.Entity entity, ItemStack stack, int level, boolean treasure) {
@@ -124,13 +164,18 @@ final class ItemFactoryImpl {
 
     /** {@code EnchantmentHelper.enchantItem}: книга становится зачарованной. */
     private static ItemStack enchant(ItemStack stack, int levels, boolean treasure) {
+        return enchant(stack, levels, treasure ? "1" : "0");
+    }
+
+    /** `source`: 0 — стол, 1 — с сокровищами, `=ключи` — только они. */
+    private static ItemStack enchant(ItemStack stack, int levels, String source) {
         if (stack == null || stack.isEmpty()) {
             throw new IllegalArgumentException("ItemStack must not be empty");
         }
         boolean book = stack.getType() == Material.BOOK;
         ItemStack out = book ? new ItemStack(Material.ENCHANTED_BOOK) : stack.clone();
         String picked = Bridge.world("srv enchant " + stack.getType().getKey() + " " + levels
-                + (treasure ? " 1" : " 0")).trim();
+                + " " + source).trim();
         if (picked.isEmpty()) {
             return stack.clone();
         }

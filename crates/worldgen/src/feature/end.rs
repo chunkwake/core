@@ -32,7 +32,7 @@ pub(crate) struct Blocks {
     gateway: u32,
     plant: u32,
     flower: u32,
-    supports_chorus: Arc<Vec<bool>>,
+    supports_chorus: Arc<super::StateSet>,
 }
 
 impl Blocks {

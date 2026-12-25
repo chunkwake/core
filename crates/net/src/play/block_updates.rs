@@ -25,6 +25,7 @@ fn tilt_delay(tilt: &str) -> Option<u64> {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Что остаётся на месте блока: вода у заводнённого и водорослей.
     pub(super) fn remains(&self, s: u32) -> u32 {

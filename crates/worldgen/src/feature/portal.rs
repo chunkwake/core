@@ -509,7 +509,7 @@ fn replaceable_as_netherrack(
 
 /// `#minecraft:features_cannot_replace`.
 fn protected_state(pal: &Palette, state: u32) -> bool {
-    static MASK: std::sync::OnceLock<Arc<Vec<bool>>> = std::sync::OnceLock::new();
+    static MASK: std::sync::OnceLock<Arc<super::StateSet>> = std::sync::OnceLock::new();
     let _ = MASK;
     let _ = state;
     PROTECTED.with(|mask| {
@@ -523,11 +523,11 @@ fn protected_state(pal: &Palette, state: u32) -> bool {
 }
 
 thread_local! {
-    static PROTECTED: std::cell::RefCell<Option<Arc<Vec<bool>>>> =
+    static PROTECTED: std::cell::RefCell<Option<Arc<super::StateSet>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-fn build_protected(pal: &Palette) -> Arc<Vec<bool>> {
+fn build_protected(pal: &Palette) -> Arc<super::StateSet> {
     let mut set = std::collections::HashSet::new();
     for name in [
         "minecraft:bedrock",

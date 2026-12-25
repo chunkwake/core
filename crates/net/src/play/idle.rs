@@ -3,6 +3,7 @@
 
 use super::*;
 
+#[chunkwake_units::own_unit]
 impl Ids {
     /// Пакеты, на которых ванила зовёт `resetLastActionTime`
     /// (`ServerGamePacketListenerImpl`). Служебные пакеты клиента (конец тика,
@@ -51,6 +52,7 @@ pub(super) fn moved_from(packet: &[u8], pos: [f64; 3]) -> bool {
     })
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Часы простоя новой сессии: отсчёт с момента входа.
     pub(super) fn idle_clock(&self, uuid: Uuid) -> Arc<AtomicU64> {

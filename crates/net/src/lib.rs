@@ -1,46 +1,22 @@
 //! chunkwake-net — приём соединений и состояния handshake/status/login.
 
-pub mod anvil;
-pub mod arrows;
-pub mod attributes;
 pub mod auth;
-pub mod campfire;
 pub mod chunkgen;
-pub mod click;
 pub mod configuration;
 pub mod crypto;
-pub mod enchanting;
-pub mod fluids;
-pub mod furnace;
-pub mod grindstone;
-pub mod hoppers;
-pub mod items;
-pub mod leash;
-pub mod live;
-pub mod loot;
-pub mod maps;
-pub mod minecart;
-pub mod mobs;
+#[cfg(test)]
+mod lang_keys_tests;
 pub mod ops;
-pub mod orbs;
-pub mod par;
-pub mod payload;
-pub mod pistons;
-pub mod placement;
-mod plants;
 pub mod play;
-pub mod potions;
-pub mod redstone;
-pub mod smithing;
-mod soil;
-pub mod sounds;
-pub mod stack_nbt;
-pub mod support;
-pub mod survival;
-pub mod swing;
-pub mod ticks;
-pub mod weather;
-pub mod xp;
+
+pub use chunkwake_mechanics::{
+    abilities, anvil, arrows, attributes, border, brewing, campfire, cause, click, dimension,
+    enchanting, environment, fire, fluids, furnace, grindstone, hoppers, items, leash, live, loot,
+    maps, minecart, orbs, par, payload, pistons, placement, potions, redstone, smithing, snbt,
+    sounds, stack_nbt, support, survival, swing, tags, team, ticks, tnt, transform, weather, xp,
+};
+use chunkwake_mechanics::{plants, soil};
+pub use chunkwake_mobs as mobs;
 
 use bytes::BytesMut;
 use chunkwake_protocol::ProtocolError;
@@ -100,6 +76,50 @@ pub struct Ping(pub PingFn);
 impl std::fmt::Debug for Ping {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Ping(..)")
+    }
+}
+
+/// Ответ на `PlayerHandshakeEvent`: `f <json>` (отказ) или `s <ip|-> <uuid|->`
+/// и строки свойств `имя значение [подпись]`; `None` — без изменений.
+pub type HandshakeFn = Arc<dyn Fn(SocketAddr, &str) -> Option<String> + Send + Sync>;
+
+/// Подмены из `PlayerHandshakeEvent`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Spoof {
+    ip: Option<std::net::IpAddr>,
+    uuid: Option<Uuid>,
+    properties: Option<Vec<ProfileProperty>>,
+}
+
+#[chunkwake_units::own_unit]
+impl Spoof {
+    /// `Err` — причина отказа (JSON).
+    fn parse(reply: &str) -> Result<Self, String> {
+        if let Some(json) = reply.strip_prefix("f ") {
+            return Err(json.to_owned());
+        }
+        let mut lines = reply.lines();
+        let Some(head) = lines.next().and_then(|l| l.strip_prefix("s ")) else {
+            return Ok(Self::default());
+        };
+        let mut head = head.split(' ');
+        let ip = head.next().and_then(|v| v.parse().ok());
+        let uuid = head.next().and_then(|v| v.parse().ok());
+        let properties: Vec<ProfileProperty> = lines
+            .filter_map(|line| {
+                let mut f = line.splitn(3, ' ');
+                Some(ProfileProperty {
+                    name: f.next()?.to_owned(),
+                    value: f.next()?.to_owned(),
+                    signature: f.next().map(str::to_owned),
+                })
+            })
+            .collect();
+        Ok(Self {
+            ip,
+            uuid,
+            properties: (!properties.is_empty()).then_some(properties),
+        })
     }
 }
 
@@ -168,6 +188,9 @@ pub struct Server {
     /// Перевод протокола для клиентов других версий (ставит мост с ViaVersion).
     translator: std::sync::OnceLock<Arc<dyn translate::Translator>>,
     tap: std::sync::OnceLock<Arc<dyn translate::Translator>>,
+    /// `PlayerHandshakeEvent`: адрес и хост входа → ответ плагинов.
+    configuration_hooks: std::sync::OnceLock<Arc<dyn configuration::ConfigurationHooks>>,
+    handshake: std::sync::OnceLock<HandshakeFn>,
     /// Незавершённые входы по адресу: один IP не должен занимать весь
     /// глобальный `MAX_PENDING_LOGINS`.
     pending_by_ip: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>,
@@ -187,6 +210,7 @@ const MAX_PENDING_PER_IP: usize = 8;
 /// Первая версия протокола со сжатием (1.8).
 const COMPRESSION_SINCE: i32 = 47;
 
+#[chunkwake_units::own_unit]
 impl Server {
     pub fn new(config: NetConfig) -> Arc<Self> {
         Arc::new(Self {
@@ -201,12 +225,26 @@ impl Server {
             session_id: uuid::Builder::from_random_bytes(rand::random()).into_uuid(),
             translator: std::sync::OnceLock::new(),
             tap: std::sync::OnceLock::new(),
+            handshake: std::sync::OnceLock::new(),
             pending_by_ip: std::sync::Mutex::new(std::collections::HashMap::new()),
+            configuration_hooks: std::sync::OnceLock::new(),
         })
     }
 
     /// Ставит канал плагинов: соединения пойдут через него, если в конвейер
     /// сервера кто-то встроился (решает сам канал на каждом соединении).
+    pub fn set_handshake(&self, hook: HandshakeFn) -> bool {
+        self.handshake.set(hook).is_ok()
+    }
+
+    /// Плагины в фазе configuration (события Paper).
+    pub fn set_configuration_hooks(
+        &self,
+        hooks: Arc<dyn configuration::ConfigurationHooks>,
+    ) -> bool {
+        self.configuration_hooks.set(hooks).is_ok()
+    }
+
     pub fn set_tap(&self, tap: Arc<dyn translate::Translator>) -> bool {
         self.tap.set(tap).is_ok()
     }
@@ -365,7 +403,29 @@ impl Server {
                         .await?;
                     return Ok(None);
                 }
-                self.login(conn, addr).await
+                // `ServerHandshakePacketListenerImpl`: отказ или подмена адреса и профиля.
+                let mut spoof = Spoof::default();
+                if let Some(hook) = self.handshake.get() {
+                    let (hook, host) = (hook.clone(), hs.server_address.to_owned());
+                    if let Ok(Some(reply)) =
+                        tokio::task::spawn_blocking(move || hook(addr, &host)).await
+                    {
+                        match Spoof::parse(&reply) {
+                            Ok(set) => spoof = set,
+                            Err(json) => {
+                                conn.send(&packets::login_disconnect(&json)).await?;
+                                return Ok(None);
+                            }
+                        }
+                    }
+                }
+                let addr = spoof.ip.map_or(addr, |ip| SocketAddr::new(ip, addr.port()));
+                let virtual_host = (
+                    hs.server_address.to_owned(),
+                    hs.server_port,
+                    matches!(hs.next_state, NextState::Transfer),
+                );
+                self.login(conn, addr, spoof, virtual_host).await
             }
         }
     }
@@ -426,6 +486,8 @@ impl Server {
         self: &Arc<Self>,
         mut conn: Connection,
         addr: SocketAddr,
+        spoof: Spoof,
+        (host, port, transferred): (String, u16, bool),
     ) -> Result<Option<(LoggedIn, Connection)>, NetError> {
         let packet = conn.read_packet().await?;
         let LoginC2S::Start { name, .. } = LoginC2S::decode(&packet)? else {
@@ -462,6 +524,9 @@ impl Server {
                 }
             }
         };
+        // `PlayerHandshakeEvent`: UUID и свойства, названные плагином.
+        let uuid = spoof.uuid.unwrap_or(uuid);
+        let properties = spoof.properties.unwrap_or(properties);
         // Как `PlayerList.canPlayerLogin`: бан, белый список, места; решение
         // могут сменить плагины (`AsyncPlayerPreLoginEvent`, `PlayerLoginEvent`).
         // Бронируем место атомарно до асинхронной проверки плагинов: два
@@ -529,7 +594,20 @@ impl Server {
         let mut channels = Vec::new();
         let (mut locale, mut brand) = (String::from("en_us"), String::new());
         if let Some(plan) = &self.config.configuration {
-            match plan.run(&mut conn).await? {
+            let user = configuration::ConfigUser {
+                uuid,
+                name: name.clone(),
+                addr,
+                host,
+                port,
+                transferred,
+                properties: properties.clone(),
+            };
+            let plugins = self
+                .configuration_hooks
+                .get()
+                .map(|hooks| (hooks.as_ref(), &user));
+            match plan.run_with(&mut conn, plugins).await? {
                 configuration::Outcome::Finished(info, registered, language, name_) => {
                     (locale, brand) = (language, name_);
                     tracing::info!(%name, "configuration finished");
@@ -716,6 +794,7 @@ struct OnlineGuard {
     active: bool,
 }
 
+#[chunkwake_units::own_unit]
 impl OnlineGuard {
     fn reserve(server: Arc<Server>) -> Option<Self> {
         server
@@ -789,6 +868,7 @@ const OUT_KEEP: usize = 256 * 1024;
 /// входе (96 × ~4.7 КиБ) в новый порог влезает и остаётся на месте.
 const OUT_MAX_KEEP: usize = 256 * 1024;
 
+#[chunkwake_units::own_unit]
 impl Connection {
     pub fn new(stream: TcpStream) -> Self {
         Self {
@@ -1093,11 +1173,6 @@ impl Connection {
         Ok(())
     }
 }
-pub mod brewing;
-pub mod environment;
-pub mod fire;
-pub mod tnt;
-pub mod transform;
 pub mod translate;
 pub mod velocity;
 
@@ -1256,5 +1331,20 @@ mod connection_tests {
             &payload[half..],
             "повторный flush не должен дублировать записанные байты"
         );
+    }
+}
+
+#[cfg(test)]
+mod spoof_tests {
+    use super::*;
+
+    #[test]
+    fn handshake_reply_is_parsed() {
+        assert_eq!(Spoof::parse("f {}"), Err("{}".to_owned()));
+        assert_eq!(Spoof::parse(""), Ok(Spoof::default()));
+        let got = Spoof::parse("s 10.0.0.7 -\ntextures v s").unwrap();
+        assert_eq!(got.ip, "10.0.0.7".parse().ok());
+        assert_eq!(got.uuid, None);
+        assert_eq!(got.properties.unwrap()[0].signature.as_deref(), Some("s"));
     }
 }

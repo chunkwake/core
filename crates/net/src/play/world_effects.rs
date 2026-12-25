@@ -34,6 +34,7 @@ pub(super) struct ParticleRequest {
     body: Option<Vec<u8>>,
 }
 
+#[own_unit]
 impl PlayPlan {
     pub(super) fn world_effect_request(&self, line: &str) -> String {
         let f: Vec<&str> = line.split(' ').collect();

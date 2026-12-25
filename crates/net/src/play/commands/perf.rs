@@ -7,6 +7,7 @@
 use crate::play::PlayPlan;
 use chunkwake_metrics::render::Section;
 use chunkwake_metrics::{Snapshot, WorldCounters};
+use chunkwake_units::own_unit;
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -23,6 +24,7 @@ pub fn render_snapshot(plan: &PlayPlan) -> Value {
     chunkwake_metrics::render::chat::render(&plan.load_snapshot(), Section::All)
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Снимок нагрузки: тик, процесс, мир, сеть.
     ///
@@ -86,11 +88,6 @@ impl PlayPlan {
     /// Строка `/tps` и `/tick query` (формат разбирает `chunkwake-lab`).
     pub fn tick_meter_line(&self) -> String {
         self.ticks.lock().unwrap().line()
-    }
-
-    /// `/tick query`: TPS и p50/p95/p99 времени тика.
-    pub fn tick_query_line(&self) -> String {
-        self.ticks.lock().unwrap().query_line()
     }
 
     /// `None` — профилировщик уже запущен.

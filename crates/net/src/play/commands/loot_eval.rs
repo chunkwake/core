@@ -17,6 +17,31 @@ use chunkwake_protocol::inventory::Stack;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+mod entity;
+#[cfg(test)]
+mod tests_entity;
+mod world;
+
+/// `DyeColor` по номеру.
+const DYES: [&str; 16] = [
+    "white",
+    "orange",
+    "magenta",
+    "light_blue",
+    "yellow",
+    "lime",
+    "pink",
+    "gray",
+    "light_gray",
+    "cyan",
+    "purple",
+    "blue",
+    "brown",
+    "green",
+    "red",
+    "black",
+];
+
 const MAX_DEPTH: u32 = 8;
 
 /// Почему предикат или провайдер не посчитан.
@@ -47,6 +72,8 @@ pub(super) struct Scene<'a> {
     pub block_state_param: bool,
     /// Состояние блока в этом параметре.
     pub block_state: Option<u32>,
+    /// Сущность `this`; `None` — в контексте её нет.
+    pub this: Option<uuid::Uuid>,
 }
 
 #[cfg(test)]
@@ -64,6 +91,7 @@ impl Scene<'static> {
             block_nbt: None,
             block_state_param: false,
             block_state: None,
+            this: None,
         }
     }
 }
@@ -115,6 +143,7 @@ impl<'a> Scene<'a> {
             block_nbt: None,
             block_state_param: false,
             block_state: None,
+            this: source.uuid,
         }
     }
 
@@ -136,6 +165,7 @@ impl<'a> Scene<'a> {
             block_nbt: nbt,
             block_state_param: true,
             block_state: state,
+            this: None,
         }
     }
 }
@@ -305,6 +335,13 @@ fn eval_object(
             "state",
             "entity",
             "scores",
+            "unenchanted_chance",
+            "enchanted_chance",
+            "enchantment",
+            "chances",
+            "active",
+            "attribute",
+            "test",
         ],
     )?;
     match bare(kind(value)) {
@@ -381,6 +418,34 @@ fn eval_object(
             Some(tool) => item_ok(scene, tool, field(value, "predicate")?),
             None => Ok(false),
         },
+        // Нападавшего в контексте команды нет: уровень чар 0.
+        "random_chance_with_enchanted_bonus" => {
+            let chance = roll(scene, field(value, "unenchanted_chance")?, depth + 1)?;
+            Ok(f64::from(scene.rng.next_float()) < chance)
+        }
+        "table_bonus" => {
+            let chances = field(value, "chances")?
+                .as_array()
+                .ok_or(EvalError::Syntax)?;
+            let name = field(value, "enchantment")?
+                .as_str()
+                .ok_or(EvalError::Syntax)?;
+            let level = tool_level(scene, name)?.max(0) as usize;
+            let chance = chances
+                .get(level.min(chances.len().saturating_sub(1)))
+                .and_then(Value::as_f64)
+                .ok_or(EvalError::Syntax)?;
+            Ok(f64::from(scene.rng.next_float()) < chance)
+        }
+        // Параметр `enchantment_active` есть только у эффектов чар.
+        "enchantment_active_check" => Ok(false),
+        "int_value_check" | "float_value_check" => {
+            let mut got = roll(scene, field(value, "value")?, depth + 1)?;
+            if bare(kind(value)) == "int_value_check" {
+                got = got.round();
+            }
+            range_holds(got, field(value, "test")?)
+        }
         "entity_scores" => scores_ok(scene, value),
         "entity_properties" => entity_ok(scene, value),
         "killed_by_player" | "damage_source_properties" => Ok(false),
@@ -429,6 +494,13 @@ fn inspect_object(value: &Value, roots: &[PathBuf], depth: u32) -> Result<(), Ev
             "state",
             "entity",
             "scores",
+            "unenchanted_chance",
+            "enchanted_chance",
+            "enchantment",
+            "chances",
+            "active",
+            "attribute",
+            "test",
         ],
     )?;
     match bare(kind(value)) {
@@ -470,6 +542,27 @@ fn inspect_object(value: &Value, roots: &[PathBuf], depth: u32) -> Result<(), Ev
             Ok(())
         }
         "match_tool" => inspect_item(field(value, "predicate")?),
+        "random_chance_with_enchanted_bonus" => {
+            inspect_number(field(value, "unenchanted_chance")?, depth + 1)?;
+            field(value, "enchanted_chance")?;
+            field(value, "enchantment")?;
+            Ok(())
+        }
+        "table_bonus" => {
+            field(value, "enchantment")?;
+            field(value, "chances")?
+                .as_array()
+                .ok_or(EvalError::Syntax)?;
+            Ok(())
+        }
+        "enchantment_active_check" => {
+            bool_field(value, "active")?;
+            Ok(())
+        }
+        "int_value_check" | "float_value_check" => {
+            inspect_number(field(value, "value")?, depth + 1)?;
+            range_shape(field(value, "test")?)
+        }
         "entity_scores" => {
             entity_param(value)?;
             field(value, "scores")?
@@ -491,7 +584,10 @@ fn location_ok(scene: &Scene<'_>, value: &Value) -> Result<bool, EvalError> {
         return Ok(false);
     };
     let at = moved(scene.pos, offsets(value)?);
-    let predicate = field(value, "predicate")?;
+    location_at(plan, at, field(value, "predicate")?)
+}
+
+fn location_at(plan: &PlayPlan, at: [i32; 3], predicate: &Value) -> Result<bool, EvalError> {
     inspect_location(predicate)?;
     let map = predicate.as_object().ok_or(EvalError::Syntax)?;
     if let Some(biomes) = map.get("biomes") {
@@ -513,6 +609,13 @@ fn location_ok(scene: &Scene<'_>, value: &Value) -> Result<bool, EvalError> {
     {
         return Ok(false);
     }
+    for key in ["smokey", "can_see_sky", "light", "structures", "fluid"] {
+        if let Some(part) = map.get(key)
+            && !world::location_extra(plan, at, key, part)?
+        {
+            return Ok(false);
+        }
+    }
     if let Some(position) = map.get("position") {
         let position = position.as_object().ok_or(EvalError::Syntax)?;
         for (index, axis) in ["x", "y", "z"].into_iter().enumerate() {
@@ -529,7 +632,18 @@ fn location_ok(scene: &Scene<'_>, value: &Value) -> Result<bool, EvalError> {
 fn inspect_location(predicate: &Value) -> Result<(), EvalError> {
     let map = predicate.as_object().ok_or(EvalError::Syntax)?;
     for key in map.keys() {
-        if !matches!(key.as_str(), "biomes" | "dimension" | "block" | "position") {
+        if !matches!(
+            key.as_str(),
+            "biomes"
+                | "dimension"
+                | "block"
+                | "position"
+                | "smokey"
+                | "can_see_sky"
+                | "light"
+                | "structures"
+                | "fluid"
+        ) {
             return Err(EvalError::Message(format!(
                 "unsupported location check {key}"
             )));
@@ -610,14 +724,19 @@ fn scores_ok(scene: &Scene<'_>, value: &Value) -> Result<bool, EvalError> {
     let Some(plan) = scene.plan else {
         return Ok(false);
     };
-    let Some(name) = scene.name.as_deref() else {
+    // Владелец счёта: имя игрока, у остальных — UUID.
+    let Some(name) = scene
+        .name
+        .clone()
+        .or_else(|| scene.this.map(|u| u.to_string()))
+    else {
         return Ok(false);
     };
     let scores = field(value, "scores")?
         .as_object()
         .ok_or(EvalError::Syntax)?;
     for (objective, range) in scores {
-        let Some(score) = plan.score(name, objective) else {
+        let Some(score) = plan.score(&name, objective) else {
             return Ok(false);
         };
         if !range_holds(f64::from(score), range)? {
@@ -628,111 +747,22 @@ fn scores_ok(scene: &Scene<'_>, value: &Value) -> Result<bool, EvalError> {
 }
 
 fn entity_ok(scene: &Scene<'_>, value: &Value) -> Result<bool, EvalError> {
+    let predicate = field(value, "predicate")?;
+    entity::check(predicate)?;
     if !is_this(value)? {
         return Ok(false);
     }
-    let predicate = field(value, "predicate")?;
-    inspect_entity(predicate)?;
-    let map = predicate.as_object().ok_or(EvalError::Syntax)?;
-    let player = scene.name.is_some();
-    if let Some(kind) = map.get("type")
-        && !type_ok(kind, player)?
-    {
+    let Some(plan) = scene.plan else {
         return Ok(false);
-    }
-    if let Some(equipment) = map.get("equipment") {
-        let equipment = equipment.as_object().ok_or(EvalError::Syntax)?;
-        for (slot, spec) in equipment {
-            if !slot_ok(scene, slot, spec)? {
-                return Ok(false);
-            }
-        }
-    }
-    if let Some(slots) = map.get("slots") {
-        let slots = slots.as_object().ok_or(EvalError::Syntax)?;
-        for (slot, spec) in slots {
-            if !slot_ok(scene, slot, spec)? {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
+    };
+    let Some(view) = scene.this.and_then(|uuid| plan.predicate_view(uuid)) else {
+        return Ok(false);
+    };
+    entity::matches(&world::Server { scene, plan }, &view, scene.pos, predicate)
 }
 
 fn inspect_entity(predicate: &Value) -> Result<(), EvalError> {
-    let map = predicate.as_object().ok_or(EvalError::Syntax)?;
-    for key in map.keys() {
-        if !matches!(key.as_str(), "type" | "equipment" | "slots") {
-            return Err(EvalError::Message(format!(
-                "unsupported entity property {key}"
-            )));
-        }
-    }
-    if let Some(equipment) = map.get("equipment") {
-        inspect_slots(equipment)?;
-    }
-    if let Some(slots) = map.get("slots") {
-        inspect_slots(slots)?;
-    }
-    Ok(())
-}
-
-fn inspect_slots(value: &Value) -> Result<(), EvalError> {
-    let map = value.as_object().ok_or(EvalError::Syntax)?;
-    for (slot, spec) in map {
-        hand_slot(slot)?;
-        if !spec.is_null() {
-            inspect_item(spec)?;
-        }
-    }
-    Ok(())
-}
-
-fn slot_ok(scene: &Scene<'_>, slot: &str, spec: &Value) -> Result<bool, EvalError> {
-    let stack = match hand_slot(slot)? {
-        Hand::Main => scene.tool,
-        Hand::Off => scene.offhand,
-    };
-    match spec {
-        Value::Null => Ok(stack.is_none()),
-        _ => match stack {
-            Some(stack) => item_ok(scene, stack, spec),
-            None => Ok(false),
-        },
-    }
-}
-
-enum Hand {
-    Main,
-    Off,
-}
-
-fn hand_slot(slot: &str) -> Result<Hand, EvalError> {
-    match bare(slot) {
-        "mainhand" | "weapon.mainhand" => Ok(Hand::Main),
-        "offhand" | "weapon.offhand" => Ok(Hand::Off),
-        other => Err(EvalError::Message(format!(
-            "unsupported entity slot {other}"
-        ))),
-    }
-}
-
-fn type_ok(spec: &Value, player: bool) -> Result<bool, EvalError> {
-    match spec {
-        Value::String(token) if token.starts_with('#') => {
-            Err(EvalError::Message("unsupported entity type tag".into()))
-        }
-        Value::String(token) => Ok(player && args::resource_name(token) == "minecraft:player"),
-        Value::Array(items) => {
-            for item in items {
-                if type_ok(item, player)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        _ => Err(EvalError::Syntax),
-    }
+    entity::check(predicate)
 }
 
 fn is_this(value: &Value) -> Result<bool, EvalError> {
@@ -1293,12 +1323,12 @@ mod tests {
         let mut scene = Scene::bare();
         let killed = json!({"type": "minecraft:killed_by_player"});
         assert!(!test(&mut scene, &killed, &[]).unwrap());
-        let error = test(&mut scene, &json!({"type": "minecraft:table_bonus"}), &[])
+        let error = test(&mut scene, &json!({"type": "minecraft:no_such"}), &[])
             .expect_err("неизвестное условие");
         let EvalError::Message(text) = error else {
             panic!("{error:?}");
         };
-        assert!(text.contains("table_bonus"), "{text}");
+        assert!(text.contains("no_such"), "{text}");
     }
 
     #[test]

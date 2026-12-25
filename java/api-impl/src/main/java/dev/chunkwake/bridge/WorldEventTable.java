@@ -299,7 +299,9 @@ final class WorldEventTable {
             return e.getInstrument() == instrument && e.getNote().getId() == note.getId()
                     ? "" : e.getInstrument().name() + " " + e.getNote().getId();
         }, NotePlayEvent.getHandlerList());
-        EventTable.on(259, c -> c.cancel(new BellRingEvent(c.block(0), c.face(3), c.entity(4))),
+        // Подкласс Paper: слушатели обоих `BellRingEvent`.
+        EventTable.on(259, c -> c.cancel(new io.papermc.paper.event.block.BellRingEvent(
+                c.block(0), c.face(3), c.entity(4))),
                 BellRingEvent.getHandlerList());
         // 261: `x y z FACE сила снаряд` → `c`, пусто или новая сила.
         EventTable.on(261, c -> {
@@ -431,6 +433,51 @@ final class WorldEventTable {
             }
             return e.getBurnTime() + " " + (e.isBurning() ? "1" : "0");
         }, FurnaceBurnEvent.getHandlerList());
+        // 501: `сущность x y z` → `c` или пусто.
+        EventTable.on(501, c -> {
+            var entity = c.entity(0);
+            return entity == null ? ""
+                    : c.cancel(new io.papermc.paper.event.entity.EntityInsideBlockEvent(entity, c.block(1)));
+        }, io.papermc.paper.event.entity.EntityInsideBlockEvent.getHandlerList());
+        // 502: `x y z структура` → пусто, `c`, `f x y z` или `s имена`.
+        EventTable.on(502, c -> {
+            List<org.bukkit.generator.structure.Structure> asked = structures(c.f(3));
+            var e = new io.papermc.paper.event.world.StructuresLocateEvent(c.world(), c.at(0),
+                    new java.util.ArrayList<>(asked), 100, false);
+            if (c.call(e)) {
+                return "c";
+            }
+            var result = e.getResult();
+            if (result != null) {
+                Location at = result.position();
+                return "f " + at.getBlockX() + " " + at.getBlockY() + " " + at.getBlockZ();
+            }
+            if (e.getStructures().equals(asked)) {
+                return "";
+            }
+            return "s " + e.getStructures().stream()
+                    .map(s -> org.bukkit.Registry.STRUCTURE.getKeyOrThrow(s).toString())
+                    .collect(java.util.stream.Collectors.joining(","));
+        }, io.papermc.paper.event.world.StructuresLocateEvent.getHandlerList());
+        // 503: `x y z имя` источника и приёмника, начала ли отдача → маска запрещённых слотов.
+        EventTable.on(503, c -> {
+            var from = c.block(0).getState();
+            var to = c.block(4).getState();
+            if (!(from instanceof org.bukkit.inventory.InventoryHolder source)
+                    || !(to instanceof org.bukkit.inventory.InventoryHolder destination)) {
+                return "";
+            }
+            var e = new io.papermc.paper.event.inventory.PrepareHopperTransferEvent(
+                    source.getInventory(), destination.getInventory(), c.b(8));
+            c.call(e);
+            long mask = 0;
+            for (int slot = 0; slot < 64; slot++) {
+                if (!e.isSlotAllowed(slot)) {
+                    mask |= 1L << slot;
+                }
+            }
+            return mask == 0 ? "" : Long.toUnsignedString(mask);
+        }, io.papermc.paper.event.inventory.PrepareHopperTransferEvent.getHandlerList());
         // 271: `x y z`, сырьё, результат → `c`, пусто или `r <стопка>`.
         EventTable.on(271, c -> {
             var e = new FurnaceSmeltEvent(c.block(0), c.stackOrAir(1), c.stackOrAir(2));
@@ -572,9 +619,18 @@ final class WorldEventTable {
         // 292: `рамка|картина ПРИЧИНА` → `c` или пусто (не от удара игрока).
         EventTable.on(292, c -> {
             Hanging h = as(Hanging.class, c.entity(0));
-            return h == null ? "" : c.cancel(new org.bukkit.event.hanging.HangingBreakEvent(h,
-                    c.of(org.bukkit.event.hanging.HangingBreakEvent.RemoveCause.class, 1)));
-        }, org.bukkit.event.hanging.HangingBreakEvent.getHandlerList());
+            if (h == null) {
+                return "";
+            }
+            var old = new org.bukkit.event.hanging.HangingBreakEvent(h,
+                    c.of(org.bukkit.event.hanging.HangingBreakEvent.RemoveCause.class, 1));
+            boolean cancelled = c.call(old);
+            var broke = new io.papermc.paper.event.entity.EntityBreakEvent(h,
+                    c.of(io.papermc.paper.event.entity.EntityBreakEvent.RemoveCause.class, 1));
+            broke.setCancelled(cancelled);
+            return c.cancel(broke);
+        }, org.bukkit.event.hanging.HangingBreakEvent.getHandlerList(),
+                io.papermc.paper.event.entity.EntityBreakEvent.getHandlerList());
     }
 
     private static Location location(EventTable.Ctx c, String[] f, int i) {
@@ -796,4 +852,17 @@ final class WorldEventTable {
         }, io.papermc.paper.event.world.WorldGameRuleChangeEvent.getHandlerList());
     }
 
+    /** Имя из запроса; тег раскрывается, если реестр его знает. */
+    private static List<org.bukkit.generator.structure.Structure> structures(String name) {
+        boolean tag = name.startsWith("#");
+        var key = org.bukkit.NamespacedKey.fromString(tag ? name.substring(1) : name);
+        if (key == null) {
+            return List.of();
+        }
+        if (!tag) {
+            var one = org.bukkit.Registry.STRUCTURE.get(key);
+            return one == null ? List.of() : List.of(one);
+        }
+        return List.of();
+    }
 }

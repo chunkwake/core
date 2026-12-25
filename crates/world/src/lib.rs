@@ -194,6 +194,19 @@ fn write_block_container(w: &mut Writer, section: &Section, global_bits: u32) {
     );
 }
 
+/// Подсказка процессору, что адрес скоро прочтут. На память не влияет.
+#[inline]
+fn prefetch<T>(at: *const T) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: `prefetch` не читает память программы и не падает на любом адресе.
+    unsafe {
+        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        _mm_prefetch::<_MM_HINT_T0>(at.cast());
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = at;
+}
+
 /// Индексы палитры: полбайта до 16 записей, байт до 256, иначе u16.
 #[derive(Clone, Debug)]
 enum Indices {
@@ -576,6 +589,31 @@ impl Section {
                 .iter()
                 .zip(&p.counts)
                 .any(|(&s, &c)| c > 0 && f(s)),
+        }
+    }
+
+    /// Заранее подтянуть в кэш палитру секции: первый шаг перед
+    /// [`Self::prefetch_cells`]. Случайные клетки тысяч секций почти всегда
+    /// лежат вне кэша, и ждать их по одной — основная цена случайных тиков.
+    pub fn prefetch(&self) {
+        if let Storage::Paletted(p) = &self.storage {
+            prefetch(Arc::as_ptr(p));
+        }
+    }
+
+    /// Подтянуть в кэш клетки, которые сейчас прочтёт [`Self::sample`].
+    pub fn prefetch_cells(&self, cells: &[u16]) {
+        let Storage::Paletted(p) = &self.storage else {
+            return;
+        };
+        prefetch(p.palette.as_ptr());
+        for &i in cells {
+            let i = usize::from(i) & 4095;
+            match &p.idx {
+                Indices::Nibble(a) => prefetch(&raw const a[i >> 1]),
+                Indices::Narrow(a) => prefetch(&raw const a[i]),
+                Indices::Wide(a) => prefetch(&raw const a[i]),
+            }
         }
     }
 
@@ -1034,6 +1072,53 @@ pub struct ChunkColumn {
     /// Не заселять чанк начальными мобами при генерации: кастомный
     /// `ChunkGenerator.shouldGenerateMobs` вернул false.
     pub skip_initial_mobs: bool,
+    /// Запомненные ответы [`ChunkColumn::sections_with`].
+    pub marks: SectionMarks,
+    /// Запомненные высоты [`ChunkColumn::top_surface`].
+    pub surface: Surface,
+}
+
+/// Карта высот `WORLD_SURFACE`, которая заполняется по мере вопросов: ноль —
+/// не считали, 1 — столбец пуст, иначе высота + 2.
+#[derive(Debug, Default)]
+pub struct Surface(std::sync::OnceLock<Box<[std::sync::atomic::AtomicU16; 256]>>);
+
+impl Clone for Surface {
+    /// Копия столбца считает свои высоты заново, если они ей понадобятся.
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// Постоянные признаки состояний, по которым столбец запоминает свои секции.
+#[derive(Clone, Copy, Debug)]
+pub enum Mark {
+    /// Есть блок со случайным тиком (`LevelChunkSection.isRandomlyTicking`).
+    RandomTick,
+    /// Есть блок портала.
+    Portal,
+}
+
+/// Маски секций по [`Mark`]; ноль — ещё не посчитано или блок сменился.
+#[derive(Debug, Default)]
+pub struct SectionMarks([std::sync::atomic::AtomicU64; 2]);
+
+impl SectionMarks {
+    /// Маска посчитана. Секций в столбце с маской не больше 63.
+    const KNOWN: u64 = 1 << 63;
+
+    fn forget(&mut self) {
+        for mark in &mut self.0 {
+            *mark.get_mut() = 0;
+        }
+    }
+}
+
+impl Clone for SectionMarks {
+    fn clone(&self) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        Self(self.0.each_ref().map(|m| AtomicU64::new(m.load(Relaxed))))
+    }
 }
 
 const AIR: u32 = 0;
@@ -1077,6 +1162,8 @@ impl ChunkColumn {
             saved_ticks: Vec::new(),
             entities: Vec::new(),
             skip_initial_mobs: self.skip_initial_mobs,
+            marks: self.marks.clone(),
+            surface: Surface::default(),
         }
     }
 
@@ -1133,6 +1220,8 @@ impl ChunkColumn {
             saved_ticks: Vec::new(),
             entities: Vec::new(),
             skip_initial_mobs: false,
+            marks: SectionMarks::default(),
+            surface: Surface::default(),
         }
     }
 
@@ -1200,6 +1289,8 @@ impl ChunkColumn {
             saved_ticks: Vec::new(),
             entities: Vec::new(),
             skip_initial_mobs: false,
+            marks: SectionMarks::default(),
+            surface: Surface::default(),
         }
     }
 
@@ -1210,7 +1301,47 @@ impl ChunkColumn {
 
     /// Ставит блок, возвращает прежнее состояние.
     pub fn set_block(&mut self, x: usize, y: usize, z: usize, state: u32) -> u32 {
-        self.sections[y / 16].set(((y % 16) * 16 + z) * 16 + x, state)
+        let old = self.sections[y / 16].set(((y % 16) * 16 + z) * 16 + x, state);
+        if old != state {
+            self.marks.forget();
+            if let Some(cells) = self.surface.0.get_mut() {
+                *cells[z * 16 + x].get_mut() = 0;
+            }
+        }
+        old
+    }
+
+    /// Номера секций, где есть состояние с признаком `mark`.
+    ///
+    /// Ответ запоминается до первой смены блока: тик спрашивает его у сотен
+    /// столбцов, а обход палитр всех секций — это тысячи промахов кэша.
+    /// `is` обязан быть одним и тем же для данного `mark` всё время работы.
+    pub fn sections_with(
+        &self,
+        mark: Mark,
+        is: impl Fn(u32) -> bool,
+    ) -> impl Iterator<Item = usize> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let slot = &self.marks.0[mark as usize];
+        let mut mask = slot.load(Relaxed);
+        let mut rest = Vec::new();
+        if mask & SectionMarks::KNOWN == 0 {
+            let found = (0..self.sections.len()).filter(|&i| self.sections[i].any_state(&is));
+            if self.sections.len() < 64 {
+                mask = found.fold(SectionMarks::KNOWN, |m, i| m | 1 << i);
+                slot.store(mask, Relaxed);
+            } else {
+                // Мир выше 1008 блоков: маска не помещается, считаем каждый раз.
+                rest = found.collect();
+            }
+        }
+        mask &= !SectionMarks::KNOWN;
+        std::iter::from_fn(move || {
+            let i = (mask != 0).then(|| mask.trailing_zeros() as usize)?;
+            mask &= mask - 1;
+            Some(i)
+        })
+        .chain(rest)
     }
 
     /// Биом клетки 4×4×4. `x`/`z` — 0..16, `y` — от низа мира. Возвращает прежний id.
@@ -1240,9 +1371,28 @@ impl ChunkColumn {
         self.sections.len() * 16
     }
 
-    /// Верхний не-воздушный блок столбца `(x, z)` (0..16), как `WORLD_SURFACE`:
-    /// однородные секции пропускаются, у палитровых ищется только этот столбец.
+    /// Верхний не-воздушный блок столбца `(x, z)` (0..16), как `WORLD_SURFACE`.
+    /// Ответ запоминается до смены блока в этом же столбце.
     pub fn top_surface(&self, x: usize, z: usize) -> Option<usize> {
+        use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
+        let cells = self
+            .surface
+            .0
+            .get_or_init(|| Box::new([const { AtomicU16::new(0) }; 256]));
+        let cell = &cells[z * 16 + x];
+        match cell.load(Relaxed) {
+            0 => {
+                let top = self.find_surface(x, z);
+                cell.store(top.map_or(1, |y| y as u16 + 2), Relaxed);
+                top
+            }
+            1 => None,
+            y => Some(usize::from(y) - 2),
+        }
+    }
+
+    /// Однородные секции пропускаются, у палитровых ищется только этот столбец.
+    fn find_surface(&self, x: usize, z: usize) -> Option<usize> {
         for (si, section) in self.sections.iter().enumerate().rev() {
             match &section.storage {
                 Storage::Single(state) => {
@@ -1888,6 +2038,38 @@ mod tests {
         assert_eq!(no_leaves[0], 8);
         assert_eq!(ocean[0], 4, "дно находит камень под водой");
         assert_eq!(surface[1], 4);
+    }
+
+    /// Запомненные ответы столбца не переживают смену блока и копию.
+    #[test]
+    fn column_answers_follow_block_changes() {
+        let mut c = ChunkColumn::from_blocks(&[0; 24 * 4096], 0, 15, 7, true);
+        let marked = |c: &ChunkColumn| {
+            let is = |s| s == 7;
+            c.sections_with(Mark::RandomTick, is).collect::<Vec<_>>()
+        };
+        assert_eq!((marked(&c), c.top_surface(3, 5)), (vec![], None));
+        c.set_block(3, 100, 5, 7);
+        c.set_block(4, 200, 5, 7);
+        assert_eq!((marked(&c), c.top_surface(3, 5)), (vec![6, 12], Some(100)));
+        assert_eq!(
+            (c.top_surface(4, 5), c.top_surface(5, 3)),
+            (Some(200), None)
+        );
+        let copy = c.clone();
+        c.set_block(3, 100, 5, 0);
+        assert_eq!((marked(&c), c.top_surface(3, 5)), (vec![12], None));
+        assert_eq!(
+            (marked(&copy), copy.top_surface(3, 5)),
+            (vec![6, 12], Some(100))
+        );
+        // Мир выше 63 секций отвечает так же, просто без запоминания.
+        let mut tall = ChunkColumn::from_blocks(&vec![0; 254 * 4096], 0, 15, 7, true);
+        tall.set_block(0, 4063, 0, 7);
+        assert_eq!(
+            (marked(&tall), tall.top_surface(0, 0)),
+            (vec![253], Some(4063))
+        );
     }
 
     #[test]

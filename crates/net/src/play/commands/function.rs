@@ -10,7 +10,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::dispatch::{Call, Outcome, Source, Spec, translate};
+use super::dispatch::{Call, Outcome, Source, Spec, failed, success, syntax_error, translate};
 use super::execute::command_result;
 use super::registry::GAMEMASTERS;
 use crate::play::PlayPlan;
@@ -21,8 +21,6 @@ thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
     /// Кадры от внешней функции к внутренней. `Some` — `/return` уже остановил кадр.
     static FRAMES: RefCell<Vec<Option<Stop>>> = const { RefCell::new(Vec::new()) };
-    /// Результат последней успешной `/function` для [`super::execute::command_result`].
-    static PUBLISHED: Cell<i32> = const { Cell::new(0) };
 }
 
 /// Остановка кадра: число и провал раздельно, чтобы `/return 0` оставался успехом.
@@ -37,6 +35,8 @@ pub(super) struct Ran {
     pub(super) lines: usize,
     pub(super) value: i32,
     pub(super) failed: bool,
+    /// Кадр остановил `/return`: ваниль тогда называет результат.
+    pub(super) returned: bool,
 }
 
 /// Сейчас выполняется `.mcfunction` (внешний `/return` ещё не внутри кадра).
@@ -61,18 +61,10 @@ fn pending_return() -> Option<Stop> {
     FRAMES.with(|frames| frames.borrow().last().copied().flatten())
 }
 
-/// Число, которое успешная `/function` отдаёт в `execute store result`.
-pub(super) fn published_result() -> i32 {
-    PUBLISHED.with(Cell::get)
-}
-
-fn publish_result(value: i32) {
-    PUBLISHED.with(|cell| cell.set(value));
-}
-
 /// Вход в кадр. Снимается при выходе из [`run`], в том числе по ошибке.
 struct DepthGuard;
 
+#[chunkwake_units::own_unit]
 impl DepthGuard {
     fn enter() -> Result<Self, String> {
         let stack = DEPTH.with(Cell::get);
@@ -101,43 +93,82 @@ fn resource(name: &str) -> Option<String> {
     super::args::safe_resource(name.trim())
 }
 
-fn usage() -> Outcome {
-    Outcome::Feedback(translate(
-        "commands.function.usage",
-        vec![Value::String("/function <name>".into())],
-    ))
+fn usage(call: &Call<'_>) -> Outcome {
+    let line = format!("function {}", call.rest);
+    syntax_error(
+        line.trim(),
+        line.trim().len(),
+        "command.unknown.command",
+        Vec::new(),
+    )
 }
 
 fn function(ctx: &super::Context<'_>, call: &Call<'_>) -> Outcome {
     let mut input = call.t();
     let Some(name) = input.word() else {
-        return usage();
+        return usage(call);
     };
     let args = match macro_args(ctx, call, &mut input) {
         Ok(args) => args,
         Err(outcome) => return outcome,
     };
+    if let Some(missing) = unknown_function(ctx.plan, name) {
+        return call.syntax("function", name, true, missing.0, vec![json!(missing.1)]);
+    }
     match run_with(ctx.plan, call.source, name, args.as_ref()) {
         Ok(_) if super::execute::take_refused() => Outcome::Silent,
-        Ok(done) if done.failed => failed_function(name),
         Ok(done) => {
-            // Сначала число, потом ответ: `command_result` читает ячейку по ключу.
-            publish_result(done.value);
-            Outcome::Feedback(translate(
-                "commands.function.success",
-                vec![json!(done.lines), json!({ "text": name })],
-            ))
+            let shown = json!({"text": name.strip_prefix('#').map_or_else(
+                || super::args::resource_name(name),
+                super::args::resource_name,
+            )});
+            if done.failed {
+                // `/return fail`: то же сообщение с нулём, но это провал.
+                return failed("commands.function.result", vec![shown, json!(0)]);
+            }
+            if done.returned {
+                success(
+                    "commands.function.result",
+                    vec![shown, json!(done.value)],
+                    done.value,
+                )
+            } else {
+                success(
+                    "commands.function.scheduled.single",
+                    vec![shown],
+                    done.value,
+                )
+            }
         }
         Err(error) => Outcome::Feedback(json!({"text": error, "color": "red"})),
     }
 }
 
-fn failed_function(name: &str) -> Outcome {
-    let mut value = translate("commands.function.failed", vec![json!({ "text": name })]);
-    if let Some(object) = value.as_object_mut() {
-        object.insert("color".into(), json!("red"));
-    }
-    Outcome::Feedback(value)
+/// Ключ и имя, если функции или тега нет в датапаках.
+fn unknown_function(plan: &PlayPlan, name: &str) -> Option<(&'static str, String)> {
+    let (tag, id) = match name.strip_prefix('#') {
+        Some(id) => (true, id),
+        None => (false, name),
+    };
+    let key = if tag {
+        "arguments.function.tag.unknown"
+    } else {
+        "arguments.function.unknown"
+    };
+    let Some(canonical) = resource(id) else {
+        return Some((key, id.to_owned()));
+    };
+    let root = data_root(plan).ok()?;
+    let (namespace, path) = canonical.split_once(':')?;
+    let base = root.join("data").join(namespace);
+    let file = if tag {
+        base.join("tags")
+            .join("function")
+            .join(format!("{path}.json"))
+    } else {
+        base.join("function").join(format!("{path}.mcfunction"))
+    };
+    (!file.is_file()).then_some((key, canonical))
 }
 
 /// Выполнить функцию или тег функций без аргументов макроса.
@@ -159,6 +190,7 @@ fn run_with(
             lines: 0,
             value: 0,
             failed: false,
+            returned: false,
         });
     }
     let _guard = DepthGuard::enter()?;
@@ -221,6 +253,7 @@ fn run_file(
                 lines,
                 value: stop.value,
                 failed: stop.failed,
+                returned: true,
             });
         }
         last = match outcome {
@@ -232,6 +265,7 @@ fn run_file(
         lines,
         value: last,
         failed: false,
+        returned: false,
     })
 }
 
@@ -256,6 +290,7 @@ fn run_tag(plan: &PlayPlan, source: &Source, name: &str) -> Result<Ran, String> 
             lines: 0,
             value: 0,
             failed: false,
+            returned: false,
         });
     };
     let mut lines = 0;
@@ -281,6 +316,7 @@ fn run_tag(plan: &PlayPlan, source: &Source, name: &str) -> Result<Ran, String> 
                     lines: lines + ran.lines,
                     value: 0,
                     failed: true,
+                    returned: false,
                 });
             }
             Ok(ran) if ran.failed => {}
@@ -296,6 +332,7 @@ fn run_tag(plan: &PlayPlan, source: &Source, name: &str) -> Result<Ran, String> 
         lines,
         value: value_sum,
         failed: false,
+        returned: false,
     })
 }
 

@@ -9,6 +9,7 @@ use super::dispatch::{Call, Outcome, Source, translate};
 use super::entity::usage;
 use super::selector::{Kind, Target};
 use crate::play::PlayPlan;
+use chunkwake_units::own_unit;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -54,6 +55,7 @@ const TEAM_COLORS: &[(&str, i32)] = &[
     ("white", 0xFFFFFF),
 ];
 
+#[own_unit]
 impl PlayPlan {
     /// Точки, которые видит игрок, только что вошедший в мир.
     ///
@@ -196,14 +198,14 @@ impl PlayPlan {
         self.hub.send_dim_except(dim, Some(skip), packet);
     }
 
-    fn paint(&self, target: &Target, edit: impl FnOnce(&mut WaypointIcon)) {
+    fn paint(&self, uuid: Uuid, edit: impl FnOnce(&mut WaypointIcon)) {
         let enabled = self.vars.flag("locator_bar");
-        let Some((dim, pos)) = self.locator_place(target.uuid) else {
+        let Some((dim, pos)) = self.locator_place(uuid) else {
             return;
         };
         let (icon, operation) = {
             let mut map = self.waypoints.lock().unwrap();
-            let icon = map.entry(target.uuid).or_default();
+            let icon = map.entry(uuid).or_default();
             edit(icon);
             icon.block = Some(pos);
             if !enabled {
@@ -219,7 +221,34 @@ impl PlayPlan {
                 (icon.clone(), operation)
             }
         };
-        self.emit_locator(dim, target.uuid, operation, target.uuid, &icon, pos);
+        self.emit_locator(dim, uuid, operation, uuid, &icon, pos);
+    }
+
+    /// `Entity.get/setWaypointColor|Style`: `color <rgb|->` или `style <id|->`;
+    /// ответ — цвет (или `-`) и стиль.
+    pub(crate) fn plugin_waypoint(&self, uuid: Uuid, arg: &str) -> String {
+        let edit = arg.split_once(' ').map(|(what, value)| {
+            let value = (value != "-").then(|| value.to_owned());
+            (what == "color", value)
+        });
+        if let Some((color, value)) = edit {
+            let change = |icon: &mut WaypointIcon| {
+                if color {
+                    icon.color = value.as_deref().and_then(|v| v.parse().ok());
+                } else {
+                    icon.style = value.clone().unwrap_or_else(|| DEFAULT_STYLE.into());
+                }
+            };
+            if self.locator_place(uuid).is_some() {
+                self.paint(uuid, change);
+            } else {
+                change(self.waypoints.lock().unwrap().entry(uuid).or_default());
+            }
+        }
+        let icon = self.waypoints.lock().unwrap().get(&uuid).cloned();
+        let icon = icon.unwrap_or_default();
+        let color = icon.color.map_or_else(|| "-".into(), |c| c.to_string());
+        format!("{color}\n{}", icon.style)
     }
 
     /// `locator_bar`: включить — `TRACK` каждого игрока, выключить — `UNTRACK`.
@@ -307,7 +336,7 @@ fn modify(ctx: &Context<'_>, source: &Source, input: &mut args::Input<'_>) -> Ou
 fn color(ctx: &Context<'_>, target: &Target, input: &mut args::Input<'_>) -> Outcome {
     match input.word() {
         Some("reset") => {
-            ctx.plan.paint(target, |icon| icon.color = None);
+            ctx.plan.paint(target.uuid, |icon| icon.color = None);
             Outcome::Feedback(translate(
                 "commands.waypoint.modify.color.reset",
                 Vec::new(),
@@ -320,7 +349,7 @@ fn color(ctx: &Context<'_>, target: &Target, input: &mut args::Input<'_>) -> Out
             let Some(rgb) = parse_hex(token) else {
                 return failed("argument.hexcolor.invalid", vec![json!({"text": token})]);
             };
-            ctx.plan.paint(target, |icon| icon.color = Some(rgb));
+            ctx.plan.paint(target.uuid, |icon| icon.color = Some(rgb));
             Outcome::Feedback(translate(
                 "commands.waypoint.modify.color",
                 vec![colored(&format!("{rgb:06X}"), rgb)],
@@ -331,7 +360,7 @@ fn color(ctx: &Context<'_>, target: &Target, input: &mut args::Input<'_>) -> Out
                 return failed("argument.enum.invalid", vec![json!({"text": name})]);
             };
             let label = name.to_owned();
-            ctx.plan.paint(target, |icon| icon.color = Some(rgb));
+            ctx.plan.paint(target.uuid, |icon| icon.color = Some(rgb));
             Outcome::Feedback(translate(
                 "commands.waypoint.modify.color",
                 vec![colored(&label, rgb)],
@@ -345,7 +374,7 @@ fn style(ctx: &Context<'_>, target: &Target, input: &mut args::Input<'_>) -> Out
     match input.word() {
         Some("reset") => {
             ctx.plan
-                .paint(target, |icon| icon.style = DEFAULT_STYLE.into());
+                .paint(target.uuid, |icon| icon.style = DEFAULT_STYLE.into());
             Outcome::Feedback(translate("commands.waypoint.modify.style", Vec::new()))
         }
         Some("set") => {
@@ -355,7 +384,7 @@ fn style(ctx: &Context<'_>, target: &Target, input: &mut args::Input<'_>) -> Out
             let Some(name) = location(token) else {
                 return failed("argument.id.invalid", vec![json!({"text": token})]);
             };
-            ctx.plan.paint(target, |icon| icon.style = name);
+            ctx.plan.paint(target.uuid, |icon| icon.style = name);
             Outcome::Feedback(translate("commands.waypoint.modify.style", Vec::new()))
         }
         _ => usage("/waypoint modify <entity> style <set|reset>"),
@@ -363,8 +392,9 @@ fn style(ctx: &Context<'_>, target: &Target, input: &mut args::Input<'_>) -> Out
 }
 
 fn one_entity(ctx: &Context<'_>, source: &Source, who: &str) -> Result<Target, Outcome> {
-    let Ok(selector) = super::selector::Selector::parse(who) else {
-        return Err(failed("argument.entity.invalid", Vec::new()));
+    let selector = match super::selector::Selector::parse(who) {
+        Ok(selector) => selector,
+        Err(error) => return Err(Outcome::Feedback(error.component())),
     };
     if !selector.wants_one() && selector.kind != Kind::Self_ {
         return Err(failed("argument.entity.toomany", Vec::new()));

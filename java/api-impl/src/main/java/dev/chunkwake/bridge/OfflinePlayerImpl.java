@@ -184,6 +184,32 @@ final class OfflinePlayerImpl {
         return this.server.bukkitProfile(this.id, getName());
     }
 
+    // --- бан (`CraftOfflinePlayer.ban`): только запись в список ---
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private org.bukkit.BanEntry<com.destroystokyo.paper.profile.PlayerProfile> banned(String reason,
+            java.util.Date until, String source) {
+        return ((org.bukkit.BanList) server.getBanList(org.bukkit.BanList.Type.NAME))
+                .addBan(getName() == null ? id.toString() : getName(), reason, until, source);
+    }
+
+    public org.bukkit.BanEntry<com.destroystokyo.paper.profile.PlayerProfile> ban(String reason,
+            java.util.Date until, String source) {
+        return banned(reason, until, source);
+    }
+
+    public org.bukkit.BanEntry<com.destroystokyo.paper.profile.PlayerProfile> ban(String reason,
+            java.time.Instant until, String source) {
+        return banned(reason, until == null ? null : java.util.Date.from(until), source);
+    }
+
+    public org.bukkit.BanEntry<com.destroystokyo.paper.profile.PlayerProfile> ban(String reason,
+            java.time.Duration time, String source) {
+        return banned(reason, time == null ? null : java.util.Date.from(java.time.Instant.now().plus(time)), source);
+    }
+
+    public java.util.Map<String, Object> serialize() { return java.util.Map.of("UUID", id.toString()); }
+
     // --- сохранённое на диске: статистика, место, точка возрождения ---
 
     private java.nio.file.Path saved(String dir, String ext) {

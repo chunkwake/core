@@ -28,7 +28,7 @@ import org.bukkit.entity.Player;
  * {@code data/paper/metadata.dat} и {@code data/paper/persistent_data_container.dat}
  * каталога измерения: мир с Paper переносится вместе с ними.
  */
-public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implements WorldHandle, WorldMore {
+public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implements WorldHandle, WorldMore, WorldSearch {
     public World world() { return api; }
 
     static final String OVERWORLD = "minecraft:overworld";
@@ -1465,10 +1465,10 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
 
     public boolean getAllowMonsters() {
         return Boolean.TRUE.equals(getGameRuleValue(org.bukkit.GameRules.SPAWN_MONSTERS))
-                && getDifficulty() != org.bukkit.Difficulty.PEACEFUL;
+                && getDifficulty() != org.bukkit.Difficulty.PEACEFUL && "1".equals(request("wq monsters").trim());
     }
 
-    public boolean getAllowAnimals() { return true; }
+    public boolean getAllowAnimals() { return "1".equals(request("wq animals").trim()); }
     public boolean canGenerateStructures() { return server.getGenerateStructures(); }
 
     /** Лимиты категорий: свои мира, затем {@code bukkit.yml}. */
@@ -1487,9 +1487,6 @@ public final class WorldImpl extends org.bukkit.craftbukkit.CraftWorld implement
 
     // ----- урон пустоты (`WorldInfo`, ванильные значения)
 
-    public boolean isVoidDamageEnabled() { return true; }
-    public float getVoidDamageAmount() { return 4.0F; }
-    public double getVoidDamageMinBuildHeightOffset() { return -64.0; }
 
     @SafeVarargs
     public final Collection<Entity> getEntitiesByClass(Class<? extends Entity>... types) {

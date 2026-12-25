@@ -223,6 +223,17 @@ fn nbt_matches(expected: &Tag, actual: &Tag) -> bool {
     }
 }
 
+/// То же для компаунда из команды.
+pub(crate) fn compare_nbt(expected: &Compound, actual: &Tag) -> bool {
+    let Tag::Compound(held) = actual else {
+        return false;
+    };
+    expected.len() <= held.len()
+        && expected
+            .iter()
+            .all(|(k, v)| held.get(k).is_some_and(|h| nbt_matches(v, h)))
+}
+
 /// `StatePropertiesPredicate`: свойство -> список значений. Числовые
 /// диапазоны (`min`/`max`) не поддержаны (`None`).
 fn parse_block_states(v: &serde_json::Value) -> Option<Vec<(String, Vec<String>)>> {
@@ -1295,6 +1306,7 @@ pub struct Advancements {
     ids: std::sync::OnceLock<FastMap<String, usize>>,
 }
 
+#[chunkwake_units::own_unit]
 impl Advancements {
     pub fn new(data_dir: &Path) -> Self {
         Self {
@@ -1346,6 +1358,12 @@ pub fn load_advancements(data_dir: &Path) -> Vec<AdvancementDef> {
         .iter()
         .filter_map(|(id, json)| parse_advancement(id, json))
         .collect();
+    // Критерий — сотни байт, а `Vec` растёт сразу на четыре: на полутора
+    // тысячах достижений рецептов запас занимал бы мегабайты.
+    for def in &mut out {
+        def.criteria.shrink_to_fit();
+        def.requirements.shrink_to_fit();
+    }
     // Раскладка дерева: корни в (0,0), дети справа со сдвигом по вертикали.
     let children: FastMap<String, Vec<String>> = {
         let mut map: FastMap<String, Vec<String>> = FastMap::default();
@@ -1390,14 +1408,53 @@ pub fn load_advancements(data_dir: &Path) -> Vec<AdvancementDef> {
     out
 }
 
+#[own_unit]
 impl PlayPlan {
     fn adv(&self, id: &str) -> Option<&AdvancementDef> {
         let i = self.survival.advancements.index(id)?;
         self.survival.advancements.get(i)
     }
 
+    /// `Advancement.name`: название в скобках цветом рамки, без показа — id.
+    pub(crate) fn advancement_name(&self, id: &str) -> serde_json::Value {
+        match self.adv(id).and_then(|def| def.display.as_ref()) {
+            Some(display) => serde_json::json!({
+                "translate": "chat.square_brackets",
+                "with": [display.title.clone()],
+                "color": if display.frame == 1 { "dark_purple" } else { "green" },
+                "hover_event": {"action": "show_text", "value": display.description.clone()},
+            }),
+            None => serde_json::json!({"text": format!("minecraft:{id}")}),
+        }
+    }
+
+    pub(crate) fn advancement_has_criterion(&self, id: &str, name: &str) -> bool {
+        self.adv(id)
+            .is_some_and(|def| def.criteria.iter().any(|c| c.name == name))
+    }
+
     pub(crate) fn advancement_index(&self, id: &str) -> Option<usize> {
         self.survival.advancements.index(id)
+    }
+
+    /// Получено ли достижение или его критерий; `None` — такого нет.
+    pub(crate) fn advancement_state(
+        &self,
+        uuid: Uuid,
+        id: &str,
+        criterion: Option<&str>,
+    ) -> Option<bool> {
+        let id = short(id);
+        let def = self.adv(id)?;
+        let all = self.advancement_progress.lock().unwrap();
+        let held = all.get(&uuid).and_then(|p| p.get(id));
+        Some(match criterion {
+            Some(name) => {
+                def.criteria.iter().find(|c| c.name == name)?;
+                held.and_then(|p| p.get(name)).is_some_and(|&at| at > 0)
+            }
+            None => held.is_some_and(|p| Self::adv_done(p, def)),
+        })
     }
 
     fn adv_done(progress: &FastMap<String, i64>, def: &AdvancementDef) -> bool {
@@ -2592,9 +2649,9 @@ impl PlayPlan {
     }
 
     /// Выдать критерии достижения (`criterion = None` — все).
-    pub(crate) fn advancement_grant(&self, uuid: Uuid, id: &str, criterion: Option<&str>) {
+    pub(crate) fn advancement_grant(&self, uuid: Uuid, id: &str, criterion: Option<&str>) -> bool {
         let Some(def) = self.adv(id) else {
-            return;
+            return false;
         };
         let was = {
             let all = self.advancement_progress.lock().unwrap();
@@ -2625,6 +2682,7 @@ impl PlayPlan {
             }
             names.retain(|n| !self.criterion_vetoed(uuid, id, n));
         }
+        let mut granted = false;
         {
             let mut all = self.advancement_progress.lock().unwrap();
             let entry = all
@@ -2633,7 +2691,10 @@ impl PlayPlan {
                 .entry(id.to_owned())
                 .or_default();
             for name in names {
-                entry.entry(name).or_insert(now);
+                entry.entry(name).or_insert_with(|| {
+                    granted = true;
+                    now
+                });
             }
         }
         // Родительские достижения тоже нужны для видимости.
@@ -2651,24 +2712,26 @@ impl PlayPlan {
         if !was && done {
             self.announce_advancement(uuid, id);
         }
+        granted
     }
 
-    pub(crate) fn advancement_revoke(&self, uuid: Uuid, id: &str, criterion: Option<&str>) {
+    pub(crate) fn advancement_revoke(&self, uuid: Uuid, id: &str, criterion: Option<&str>) -> bool {
         let mut changed = vec![id.to_owned()];
+        let mut revoked = false;
         {
             let mut all = self.advancement_progress.lock().unwrap();
             let progress = all.entry(uuid).or_default();
             match criterion {
                 Some(name) => {
                     if let Some(entry) = progress.get_mut(id) {
-                        entry.remove(name);
+                        revoked = entry.remove(name).is_some();
                         if entry.is_empty() {
                             progress.remove(id);
                         }
                     }
                 }
                 None => {
-                    progress.remove(id);
+                    revoked = progress.remove(id).is_some_and(|entry| !entry.is_empty());
                 }
             }
         }
@@ -2676,6 +2739,7 @@ impl PlayPlan {
             changed.push(p);
         }
         self.send_advancement_progress(uuid, &changed);
+        revoked
     }
 
     /// `everything`: id всех достижений.

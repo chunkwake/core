@@ -74,6 +74,47 @@ interface EntityExtras {
         });
     }
 
+    default void removeAdditionalAlliedRule(net.kyori.adventure.key.Namespaced key) {
+        if (key instanceof Key k) {
+            removeAdditionalAlliedRule(k);
+        }
+    }
+
+    // --- компоненты данных ---
+
+    @SuppressWarnings("unchecked")
+    default <T> T getData(io.papermc.paper.datacomponent.DataComponentType.Valued<T> type) {
+        return (T) EntityComponents.get(me(), type);
+    }
+
+    default <T> T getDataOrDefault(
+            io.papermc.paper.datacomponent.DataComponentType.Valued<? extends T> type, T fallback) {
+        T value = getData(type);
+        return value == null ? fallback : value;
+    }
+
+    default boolean hasData(io.papermc.paper.datacomponent.DataComponentType type) {
+        return EntityComponents.get(me(), type) != null;
+    }
+
+    // --- удаление из мира ---
+
+    /** Причина из {@code EntityRemoveEvent}; {@code null} — не удалена или событие никто не слушал. */
+    default org.bukkit.event.entity.EntityRemoveEvent.Cause getRemoveEventCause() {
+        return me().isValid() ? null : PluginState.removeCause(me().getUniqueId());
+    }
+
+    default io.papermc.paper.entity.RemovalReason getRemovalReason() {
+        if (me().isValid()) {
+            return null;
+        }
+        var cause = PluginState.removeCause(me().getUniqueId());
+        if (cause == null && me() instanceof org.bukkit.entity.LivingEntity l && l.getHealth() <= 0) {
+            return io.papermc.paper.entity.RemovalReason.KILLED;
+        }
+        return PluginState.reason(cause);
+    }
+
     /** {@code Entity.getPickResult}: у мобов — яйцо, у прочих — свой предмет. */
     default ItemStack getPickItemStack() {
         String name = me().getType().name();

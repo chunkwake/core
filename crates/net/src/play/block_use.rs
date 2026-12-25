@@ -72,6 +72,7 @@ pub(super) fn can_light(pl: &crate::placement::Placement, s: u32) -> bool {
         && pl.prop(s, "waterlogged") != Some("true")
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `true` — клик обработан, дальше предмет не действует.
     pub(super) async fn use_block(
@@ -154,7 +155,7 @@ impl PlayPlan {
                 if !bare || !hit {
                     return Ok(false);
                 }
-                self.ring_bell(click.uuid, pos, click.at.face as u8, s);
+                self.ring_bell(Some(click.uuid), pos, click.at.face as u8);
                 Ok(true)
             }
             "minecraft:dragon_egg" => {

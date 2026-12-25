@@ -1,0 +1,345 @@
+//! Верховая езда и инвентарь скакунов.
+
+use super::*;
+
+#[own_unit]
+impl PlayPlan {
+    /// Вид и «детёныш ли» моб: для триггеров взаимодействия.
+    pub(in crate::play) fn mob_interact_info(
+        &self,
+        id: i32,
+    ) -> Option<(&'static str, bool, MobEquipment)> {
+        let mobs = self.sim().mobs.lock().unwrap();
+        let e = mobs.get(&id)?;
+        let mut equipment = Vec::new();
+        for (i, (slot, _)) in mb::EQUIPMENT_SLOTS.iter().enumerate() {
+            if let Some(stack) = e.mob.item(i) {
+                equipment.push((*slot, self.item_name(stack.item).to_owned(), stack.damage));
+            }
+        }
+        if let Some(armor) = e.mob.body_armor {
+            equipment.push(("body", self.item_name(armor.item).to_owned(), armor.damage));
+        }
+        Some((e.mob.species.name(), e.mob.is_baby(), equipment))
+    }
+
+    /// `AbstractChestedHorse.getInventoryColumns`: 5 у осла с сундуком.
+    pub(in crate::play) fn mob_mount_columns(&self, id: i32) -> usize {
+        let mobs = self.sim().mobs.lock().unwrap();
+        mobs.get(&id).filter(|e| e.mob.chested).map_or(0, |e| {
+            if matches!(e.mob.species, Species::Llama | Species::TraderLlama) {
+                usize::from(e.mob.llama_strength.clamp(1, 5))
+            } else {
+                5
+            }
+        })
+    }
+
+    /// `AbstractHorse.inventory`: слоты седла (0) и брони (1).
+    pub(in crate::play) fn mob_mount_equipment(&self, id: i32) -> [Option<Stack>; 2] {
+        let saddle = self.item_id("minecraft:saddle");
+        let mobs = self.sim().mobs.lock().unwrap();
+        let Some(e) = mobs.get(&id) else {
+            return [None, None];
+        };
+        let saddle = if e.mob.horse_saddle {
+            saddle.map(|item| Stack::new(item, 1))
+        } else {
+            None
+        };
+        // `HorseInventoryMenu$2.isActive`: слот брони активен только у
+        // `#minecraft:can_wear_horse_armor` и у лам (ковёр).
+        let body = if crate::mobs::mount_supports_body_armor(e.mob.species) {
+            e.mob.body_armor
+        } else {
+            None
+        };
+        [saddle, body]
+    }
+
+    /// Синхронизация слотов 0..2 из `HorseInventoryMenu` в моба.
+    pub(in crate::play) fn set_mob_mount_equipment(&self, id: i32, slots: &[Option<Stack>]) {
+        let (old_saddle, old_armor, species) = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get(&id) else {
+                return;
+            };
+            (e.mob.horse_saddle, e.mob.body_armor, e.mob.species)
+        };
+        let saddle = slots.first().copied().flatten();
+        let armor_supported = crate::mobs::mount_supports_body_armor(species);
+        let armor = slots.get(1).copied().flatten().filter(|_| armor_supported);
+        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+            e.mob.horse_saddle = saddle.is_some();
+            if armor_supported {
+                e.mob.body_armor = armor;
+            }
+        }
+        let mut worn = Vec::new();
+        if saddle.is_some() != old_saddle {
+            worn.push((7, saddle.map(|s| Stack { count: 1, ..s })));
+        }
+        if armor != old_armor {
+            worn.push((6, armor.map(|s| Stack { count: 1, ..s })));
+        }
+        if !worn.is_empty() {
+            self.hub
+                .send_about(id, play::set_equipment(self.ids.set_equipment, id, &worn));
+        }
+    }
+
+    /// `Entity.getDisplayName` для заголовка `InventoryOpenEvent`.
+    pub(in crate::play) fn mob_mount_title(&self, id: i32) -> serde_json::Value {
+        let mobs = self.sim().mobs.lock().unwrap();
+        let Some(e) = mobs.get(&id) else {
+            return serde_json::json!({"translate": "entity.minecraft.donkey"});
+        };
+        e.mob.custom_name.as_ref().map_or_else(
+            || {
+                let key = format!(
+                    "entity.minecraft.{}",
+                    e.mob
+                        .species
+                        .name()
+                        .strip_prefix("minecraft:")
+                        .unwrap_or(e.mob.species.name())
+                );
+                serde_json::json!({"translate": key})
+            },
+            |n| serde_json::json!({"text": n}),
+        )
+    }
+
+    /// `AbstractHorse.inventory`: содержимое сундука (15 слотов).
+    pub(in crate::play) fn mob_mount_slots(&self, id: i32) -> Vec<Option<Stack>> {
+        let mobs = self.sim().mobs.lock().unwrap();
+        mobs.get(&id).map_or_else(
+            || vec![None; 15],
+            |e| {
+                if e.mob.chested {
+                    e.mob.chest_items.to_vec()
+                } else {
+                    Vec::new()
+                }
+            },
+        )
+    }
+
+    /// Записать содержимое сундука обратно в `AbstractHorse.inventory`.
+    pub(in crate::play) fn set_mob_mount_slots(&self, id: i32, slots: &[Option<Stack>]) {
+        if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
+            for (dst, src) in e.mob.chest_items.iter_mut().zip(slots) {
+                *dst = *src;
+            }
+        }
+    }
+
+    /// `AbstractHorse.doPlayerRide`: посадить игрока верхом и разослать
+    /// `set_passengers`. Приручённой нужна взрослость и седло, дикую
+    /// взрослую лошадь так же сажают для приручения (`RunAroundLikeCrazy`).
+    pub(in crate::play) fn mount_horse(&self, uuid: Uuid, entity_id: i32, horse: i32) -> bool {
+        if !self.mount_allowed(uuid, horse) {
+            return false;
+        }
+        let desc = self
+            .sim()
+            .mobs
+            .lock()
+            .unwrap()
+            .get(&horse)
+            .map(|e| (e.mob.species.name(), e.mob.pos));
+        if let Some((kind, pos)) = desc
+            && self.vehicle_cancelled(Event::VehicleEnter, uuid, kind, horse, pos)
+        {
+            return false;
+        }
+        let (pos, horse_uuid, passengers) = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some(seat) = mobs.get(&horse).and_then(|e| e.player_seat(&mobs, horse)) else {
+                return false;
+            };
+            let Some(e) = mobs.get_mut(&horse) else {
+                return false;
+            };
+            if !e.mob.alive() {
+                return false;
+            }
+            let baby = e.mob.is_baby();
+            if !crate::mobs::horse_can_mount(e.mob.species, e.mob.tamed, e.mob.horse_saddle, baby) {
+                return false;
+            }
+            if !e.mob.tamed && e.mob.horse_tame_threshold < 0 {
+                // `AbstractHorse.mobInteract`: порог приручения выбирается
+                // при первом заходе верхом на дикую лошадь.
+                let max = crate::mobs::horse_max_temper(e.mob.species);
+                e.mob.horse_tame_threshold = crate::mobs::horse_tame_threshold(rand::random(), max);
+            }
+            if seat == 0 {
+                e.rider = Some((uuid, entity_id));
+            } else {
+                e.rear_rider = Some((uuid, entity_id));
+            }
+            e.mob.ridden = true;
+            if e.mob.species.is_nautilus() {
+                e.mob.nav.stop();
+                e.mob.nautilus_input = 0;
+            }
+            e.mob.target = None;
+            e.mob.horse_tame_check = 0;
+            (e.mob.pos, e.mob.uuid, reseat(&mut mobs, horse))
+        };
+        self.link_rider(uuid, Uuid::from_u128(horse_uuid));
+        self.send_passengers(horse, &passengers);
+        self.emit_vibration_from(pos, "minecraft:entity_mount", uuid);
+        true
+    }
+
+    /// `Entity.stopRiding`: снять игрока и вернуть точку высадки.
+    /// У верблюда задний пассажир после схода переднего становится управляющим.
+    pub(in crate::play) fn leave_horse(&self, uuid: Uuid, yaw: f32) -> Option<[f64; 3]> {
+        let (id, pos, passengers) = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let (&id, e) = mobs.iter_mut().find(|(_, e)| {
+                e.rider.is_some_and(|r| r.0 == uuid) || e.rear_rider.is_some_and(|r| r.0 == uuid)
+            })?;
+            if e.rider.is_some_and(|r| r.0 == uuid) {
+                e.rider = e.rear_rider.take();
+            } else {
+                e.rear_rider = None;
+            }
+            e.mob.ridden = e.rider.is_some() || e.rear_rider.is_some();
+            if e.mob.species.is_nautilus() {
+                nautilus::clear_input(&mut e.mob);
+            }
+            (id, e.mob.pos, reseat(&mut mobs, id))
+        };
+        self.unlink_rider(uuid);
+        self.send_passengers(id, &passengers);
+        self.emit_vibration_from(pos, "minecraft:entity_dismount", uuid);
+        Some(self.dismount_spot(pos, yaw))
+    }
+
+    /// `ServerGamePacketListenerImpl.handleMoveVehicle` для лошади.
+    pub(in crate::play) fn drive_horse(
+        &self,
+        uuid: Uuid,
+        pos: [f64; 3],
+        yaw: f32,
+    ) -> Option<[f64; 3]> {
+        if !pos.iter().all(|v| v.is_finite()) || !yaw.is_finite() {
+            return None;
+        }
+        let now = self.game_time.load(Ordering::Relaxed);
+        let border = self.border_at(now);
+        let (id, pos, corrected, pitch) = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let (&id, e) = mobs
+                .iter_mut()
+                .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))?;
+            if (e.mob.species.is_nautilus() || e.mob.species == Species::CamelHusk)
+                && !e.mob.horse_saddle
+            {
+                return None;
+            }
+            let clipped = border.clip_movement(now, e.mob.pos, pos, e.mob.size().0);
+            let corrected = clipped != pos;
+            e.mob.pos = clipped;
+            e.mob.yaw = yaw;
+            e.mob.head_yaw = yaw;
+            (id, clipped, corrected, e.mob.pitch)
+        };
+        self.hub.send_about_except(
+            if corrected { None } else { Some(uuid) },
+            id,
+            play::teleport_entity(self.ids.teleport_entity, id, pos, yaw, pitch, false),
+        );
+        Some(pos)
+    }
+
+    /// `AbstractHorse.handleStartJump`: сам прыжок считает клиент всадника и
+    /// шлёт `move_vehicle`; серверу остаются событие и звук.
+    pub(in crate::play) fn horse_jump(&self, uuid: Uuid, charge: i32) {
+        let found = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.iter()
+                .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))
+                .filter(|(_, e)| e.mob.is_equine() && e.mob.horse_saddle && charge > 0)
+                .map(|(&id, e)| (id, e.mob.species, e.mob.pos))
+        };
+        let Some((id, species, pos)) = found else {
+            return;
+        };
+        // `onPlayerJump`: с 90 % заряда прыжок полный.
+        let power = if charge >= 90 {
+            1.0
+        } else {
+            0.4 + 0.4 * f64::from(charge) / 90.0
+        };
+        if self.entity_cancelled(Event::HorseJump, || {
+            format!("{} {power}", entity_events::mob_token(id, species))
+        }) {
+            return;
+        }
+        self.play_sound(
+            None,
+            "minecraft:entity.horse.jump",
+            crate::sounds::NEUTRAL,
+            pos,
+            0.4,
+            1.0,
+        );
+    }
+
+    /// `Strider.boost`/`ItemBasedSteering.boost`: взбадривает страйдера
+    /// грибом на палке. Возвращает `false`, если буст уже идёт.
+    pub(in crate::play) fn strider_boost(&self, uuid: Uuid) -> bool {
+        let id = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some((&id, e)) = mobs
+                .iter_mut()
+                .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))
+            else {
+                return false;
+            };
+            if e.mob.species != Species::Strider
+                || !e.mob.horse_saddle
+                || e.mob.is_baby()
+                || e.mob.strider_boosting
+            {
+                return false;
+            }
+            e.mob.strider_boosting = true;
+            e.mob.strider_boost_time = 0;
+            e.mob.strider_boost = mb::strider_boost_total(rand::random());
+            id
+        };
+        self.refresh_mob_meta(id);
+        true
+    }
+
+    /// `Camel.stopJumping`: отпускание прыжка верхом запускает DASH.
+    pub(in crate::play) fn camel_stop_jump(&self, uuid: Uuid) {
+        let (id, pos, sound) = {
+            let mut mobs = self.sim().mobs.lock().unwrap();
+            let Some((&id, e)) = mobs
+                .iter_mut()
+                .find(|(_, e)| e.rider.is_some_and(|r| r.0 == uuid))
+            else {
+                return;
+            };
+            if !e.mob.species.is_camel() || !e.mob.horse_saddle {
+                return;
+            }
+            let sitting = e.mob.camel_last_pose_tick < 0;
+            if !crate::mobs::camel_dash_ready(sitting, e.mob.camel_dash_cooldown) {
+                return;
+            }
+            e.mob.camel_dash = true;
+            e.mob.camel_dash_ticks = crate::mobs::CAMEL_DASH_TICKS;
+            e.mob.camel_dash_cooldown = crate::mobs::CAMEL_DASH_COOLDOWN;
+            (id, e.mob.pos, e.mob.sound("dash"))
+        };
+        self.play_sound(None, &sound, crate::sounds::NEUTRAL, pos, 1.0, 1.0);
+        self.refresh_mob_meta(id);
+    }
+}

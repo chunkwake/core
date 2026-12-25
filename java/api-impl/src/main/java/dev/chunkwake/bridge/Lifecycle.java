@@ -287,7 +287,9 @@ public final class Lifecycle {
     public void registerEventHandler(LifecycleEventHandlerConfiguration<? super O> configuration) {
         Bridge.log(3, "lifecycle[" + owner.get() + "]: registered " + configuration);
         Lifecycle.registered = true;
-        Lifecycle.dispatch(this, configuration);
+        if (!RegistryEdit.register(configuration)) {
+            Lifecycle.dispatch(this, configuration);
+        }
     }
 
         @Override

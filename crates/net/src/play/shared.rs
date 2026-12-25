@@ -33,6 +33,8 @@ pub(crate) struct Shared {
     pub invisible: bool,
     /// `Bukkit.persist` снят: сущность не пишется в сохранение.
     pub transient: bool,
+    /// Присед (0x02), плавание (0x10) и планирование (0x80) от плагина; не сохраняется.
+    pub posture: u8,
 }
 
 type FlagSlot = fn(&mut Shared) -> &mut bool;
@@ -53,6 +55,7 @@ fn truthy(tag: &Tag) -> bool {
     tag.as_i64().is_some_and(|v| v != 0)
 }
 
+#[chunkwake_units::own_unit]
 impl Shared {
     pub fn from_nbt(c: &Compound) -> Self {
         let mut out = Self {
@@ -88,6 +91,7 @@ impl Shared {
         (u8::from(self.visual_fire) * ON_FIRE)
             | (u8::from(self.invisible) * INVISIBLE)
             | (u8::from(self.glowing) * GLOWING)
+            | self.posture
     }
 
     /// Ключ собирается из этих полей: в хвосте `/data` ему не место.
@@ -204,6 +208,7 @@ fn known_key(key: &str) -> bool {
         )
 }
 
+#[own_unit]
 impl PlayPlan {
     // --- собственные UUID ---
 

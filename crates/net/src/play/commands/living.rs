@@ -143,8 +143,11 @@ pub(super) fn swing(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             Some(kind) => kind,
             None => {
                 return Outcome::Feedback(translate(
-                    "argument.resource.invalid",
-                    vec![Value::String(token.to_owned())],
+                    "argument.resource.not_found",
+                    vec![
+                        Value::String(token.to_owned()),
+                        "minecraft:swing_animation".into(),
+                    ],
                 ));
             }
         },
@@ -513,7 +516,7 @@ fn self_target(ctx: &Context<'_>, call: &Call<'_>) -> Option<Target> {
 }
 
 fn name_of(target: &Target) -> Value {
-    json!({"text": target.name})
+    target.shown()
 }
 
 /// Узлы, сверенные с `commands.json` 26.3.

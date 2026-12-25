@@ -597,6 +597,17 @@ impl Overworld {
         structures.at_full(&columns, pos)
     }
 
+    /// Структуры, задевающие чанк (`World.getStructures`).
+    pub fn structures_referenced(&self, cx: i32, cz: i32) -> String {
+        let Some(structures) = self.features.as_ref().and_then(|f| f.structures()) else {
+            return String::new();
+        };
+        let Some(columns) = self.columns() else {
+            return String::new();
+        };
+        structures.referenced(&columns, cx, cz)
+    }
+
     fn columns(&self) -> Option<Cols<'_>> {
         let features = self.features.as_ref()?;
         Some(Cols {

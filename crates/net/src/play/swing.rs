@@ -14,6 +14,7 @@ use crate::swing::{SwingState, modified_duration};
 /// Длина тика сервера: сессия идёт не в такт тику мира, тики взмаха считаются по часам.
 const TICK: Duration = Duration::from_millis(50);
 
+#[own_unit]
 impl PlayPlan {
     fn start_swing(
         &self,

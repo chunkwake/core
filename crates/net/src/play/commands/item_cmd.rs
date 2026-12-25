@@ -41,59 +41,72 @@ fn filled(stack: Stack) -> Option<Stack> {
     (stack.item != 0 && stack.count > 0).then_some(stack)
 }
 
-/// Слоты окна игрока для имени из `slot_source`.
-///
-/// `Err` — понятная причина, почему имя не подходит.
-fn window_slots(selected: usize, slot: &str) -> Result<Vec<usize>, String> {
-    let hotbar = selected.min(8);
-    let one = |index: usize| Ok(vec![index]);
-    match slot {
-        "weapon" | "weapon.mainhand" => one(36 + hotbar),
-        "weapon.offhand" => one(OFFHAND),
-        "weapon.*" => Ok(vec![36 + hotbar, OFFHAND]),
-        "armor.head" => one(5),
-        "armor.chest" => one(6),
-        "armor.legs" => one(7),
-        "armor.feet" => one(8),
-        "armor.*" => Ok(vec![5, 6, 7, 8]),
-        "contents" => Err("slot \"contents\" covers the whole inventory and is not supported yet; name one slot such as hotbar.0".into()),
-        _ => {
-            let Some((name, index)) = slot.split_once('.') else {
-                return Err(format!(
-                    "unknown slot \"{slot}\"; use weapon, weapon.mainhand, weapon.offhand, armor.head, armor.chest, armor.legs, armor.feet, hotbar.N, inventory.N or container.N"
-                ));
-            };
-            // `container.*`, `hotbar.*`, `inventory.*`.
-            if index == "*" {
-                return match name {
-                    "hotbar" => Ok((36..45).collect()),
-                    "inventory" => Ok((9..36).collect()),
-                    "container" => Ok((36..45).chain(9..36).collect()),
-                    _ => Err(format!("unknown slot \"{slot}\"")),
-                };
-            }
-            let Ok(index) = index.parse::<usize>() else {
-                return Err(format!("unknown slot \"{slot}\": {index} is not a number"));
-            };
-            match name {
-                "hotbar" if index < 9 => one(36 + index),
-                "inventory" if index < 27 => one(9 + index),
-                "container" if index < 36 => one(container_slot(index)),
-                "hotbar" => Err(format!(
-                    "slot \"{slot}\" is outside the hotbar: use hotbar.0 .. hotbar.8"
-                )),
-                "inventory" => Err(format!(
-                    "slot \"{slot}\" is outside the main inventory: use inventory.0 .. inventory.26"
-                )),
-                "container" => Err(format!(
-                    "slot \"{slot}\" is outside the player inventory: use container.0 .. container.35"
-                )),
-                _ => Err(format!(
-                    "unknown slot \"{slot}\"; this server stores the player inventory only"
-                )),
-            }
-        }
+/// Номера слотов по имени (`SlotRanges.SLOTS`); `None` — имени в ваниле нет.
+pub(super) fn slot_ids(name: &str) -> Option<Vec<i32>> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    let one = |id| Some(vec![id]);
+    match name {
+        "contents" => return one(0),
+        "weapon" | "weapon.mainhand" => return one(98),
+        "weapon.offhand" => return one(99),
+        "weapon.*" => return Some(vec![98, 99]),
+        "armor.feet" => return one(100),
+        "armor.legs" => return one(101),
+        "armor.chest" => return one(102),
+        "armor.head" => return one(103),
+        "armor.body" => return one(105),
+        "armor.*" => return Some(vec![103, 102, 101, 100, 105]),
+        "saddle" => return one(106),
+        "horse.chest" | "player.cursor" => return one(499),
+        _ => {}
     }
+    let (group, index) = name.rsplit_once('.')?;
+    let (first, size) = match group {
+        "container" => (0, 54),
+        "hotbar" => (0, 9),
+        "inventory" => (9, 27),
+        "enderchest" => (200, 27),
+        "mob.inventory" => (300, 8),
+        "horse" => (500, 15),
+        "player.crafting" => (500, 4),
+        _ => return None,
+    };
+    if index == "*" {
+        return Some((first..first + size).collect());
+    }
+    let index = index
+        .parse::<i32>()
+        .ok()
+        .filter(|i| (0..size).contains(i))?;
+    one(first + index)
+}
+
+/// Слот окна игрока по номеру ванили. `None` — такого слота у игрока нет или
+/// сервер его через окно не пишет (эндер-сундук, курсор, сетка крафта).
+pub(super) fn player_window(selected: usize, id: i32) -> Option<usize> {
+    match id {
+        0..=35 => Some(container_slot(id as usize)),
+        98 => Some(36 + selected.min(8)),
+        99 => Some(OFFHAND),
+        // Ступни, ноги, грудь, голова.
+        100..=103 => Some(108 - id as usize),
+        _ => None,
+    }
+}
+
+/// Слоты окна игрока для имени. `None` — имени в ваниле нет; пустой список —
+/// имя есть, но у игрока такого слота нет.
+fn window_slots(selected: usize, slot: &str) -> Option<Vec<usize>> {
+    Some(
+        slot_ids(slot)?
+            .into_iter()
+            .filter_map(|id| player_window(selected, id))
+            .collect(),
+    )
+}
+
+pub(super) fn unknown_slot(slot: &str) -> Outcome {
+    failed("slot.unknown", vec![json!({"text": slot})])
 }
 
 /// Слоты снаряжения моба (`Mob.getSlot` → `EquipmentSlot`) в порядке
@@ -198,10 +211,8 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
         Some(token) => match token.parse::<i32>() {
             Ok(count) if (1..=99).contains(&count) => count,
             _ => {
-                return failed(
-                    "argument.integer.range",
-                    vec![json!(1), json!(99), json!({"text": token})],
-                );
+                let e = super::args::int_error(token, 1, 99);
+                return failed(e.key, e.with);
             }
         },
         None => 1,
@@ -241,15 +252,15 @@ fn replace(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome {
             .get(&target.uuid)
             .map_or(0, |live| live.selected);
         let slots = match window_slots(selected, slot_token) {
-            Ok(slots) => slots,
-            Err(message) => return Outcome::Feedback(json!({"text": message, "color": "red"})),
+            Some(slots) => slots,
+            None => return unknown_slot(slot_token),
         };
         for window in &slots {
             ctx.plan
                 .push_control(target.uuid, Control::Slot(*window, filled(stack)));
             changed_slots += 1;
         }
-        changed_targets += 1;
+        changed_targets += i32::from(!slots.is_empty());
     }
     if changed_targets == 0 {
         return last_error.unwrap_or_else(|| {
@@ -320,10 +331,8 @@ fn replace_block(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome 
         Some(token) => match token.parse::<i32>() {
             Ok(count) if (1..=99).contains(&count) => count,
             _ => {
-                return failed(
-                    "argument.integer.range",
-                    vec![json!(1), json!(99), json!({"text": token})],
-                );
+                let e = super::args::int_error(token, 1, 99);
+                return failed(e.key, e.with);
             }
         },
         None => 1,
@@ -337,8 +346,8 @@ fn replace_block(ctx: &Context<'_>, call: &Call<'_>, spread: Spread) -> Outcome 
     };
     let Some(mut slots) = ctx.plan.container_slots(pos) else {
         return failed(
-            "commands.item.block.no_such_container",
-            vec![json!({"text": format!("{} {} {}", pos[0], pos[1], pos[2])})],
+            "commands.item.target.not_a_container",
+            vec![json!(pos[0]), json!(pos[1]), json!(pos[2])],
         );
     };
     if index >= slots.len() {
@@ -389,8 +398,8 @@ fn replace_entity_from(
             continue;
         }
         let windows = match player_range(selected_slot(ctx, target.uuid), slot_token) {
-            Ok(windows) => windows,
-            Err(message) => return red(message),
+            Some(windows) => windows,
+            None => return unknown_slot(slot_token),
         };
         let writes = paired(&windows, &sources, spread);
         if writes.is_empty() {
@@ -485,8 +494,8 @@ fn spread_with_entity(
             continue;
         }
         let windows = match player_range(selected_slot(ctx, target.uuid), slot_token) {
-            Ok(windows) => windows,
-            Err(message) => return red(message),
+            Some(windows) => windows,
+            None => return unknown_slot(slot_token),
         };
         let writes = paired(&windows, &sources, spread);
         if writes.is_empty() {
@@ -584,10 +593,8 @@ fn read_stack(
         Some(token) => match token.parse::<i32>() {
             Ok(count) if (1..=99).contains(&count) => count,
             _ => {
-                return Err(failed(
-                    "argument.integer.range",
-                    vec![json!(1), json!(99), json!({"text": token})],
-                ));
+                let e = super::args::int_error(token, 1, 99);
+                return Err(failed(e.key, e.with));
             }
         },
         None => 1,
@@ -689,8 +696,8 @@ fn source_entity(
             continue;
         }
         let indexes = match player_range(selected_slot(ctx, target.uuid), slot_token) {
-            Ok(indexes) => indexes,
-            Err(message) => return Err(red(message)),
+            Some(indexes) => indexes,
+            None => return Err(unknown_slot(slot_token)),
         };
         out.extend(player_stacks(ctx, target.uuid, &indexes));
     }
@@ -749,7 +756,8 @@ fn read_block_pos(
         return Err(usage(usage_text));
     };
     let Some(coords) = super::args::coords3(x, y, z) else {
-        return Err(failed("argument.pos.invalid", Vec::new()));
+        let e = super::args::pos_error(&[x, y, z], 3, true);
+        return Err(failed(e.key, e.with));
     };
     Ok(super::args::block_pos(
         coords,
@@ -782,18 +790,16 @@ fn slot_name(token: &str) -> Result<String, String> {
     Ok(slots.to_owned())
 }
 
-fn player_range(selected: usize, token: &str) -> Result<Vec<usize>, String> {
-    let name = slot_name(token)?;
-    let bare = name.strip_prefix("minecraft:").unwrap_or(&name).to_owned();
-    match bare.as_str() {
-        "contents" => Ok((9..36)
-            .chain(36..45)
-            .chain(5..9)
-            .chain(std::iter::once(OFFHAND))
-            .collect()),
-        "hotbar.*" => Ok((0..9).map(|index| 36 + index).collect()),
-        "inventory.*" => Ok((0..27).map(|index| 9 + index).collect()),
-        "container.*" => Ok((0..=40).map(container_slot).collect()),
+fn player_range(selected: usize, token: &str) -> Option<Vec<usize>> {
+    let name = slot_name(token).ok()?;
+    match name.strip_prefix("minecraft:").unwrap_or(&name) {
+        "contents" => Some(
+            (9..36)
+                .chain(36..45)
+                .chain(5..9)
+                .chain(std::iter::once(OFFHAND))
+                .collect(),
+        ),
         other => window_slots(selected, other),
     }
 }
@@ -988,8 +994,8 @@ fn modify_entity(
             continue;
         }
         let windows = match player_range(selected_slot(ctx, target.uuid), slot_token) {
-            Ok(windows) => windows,
-            Err(message) => return red(message),
+            Some(windows) => windows,
+            None => return unknown_slot(slot_token),
         };
         if windows.is_empty() {
             last_error = Some(no_slot("commands.item.target.no_such_slot", slot_token));

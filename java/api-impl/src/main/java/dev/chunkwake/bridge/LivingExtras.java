@@ -73,6 +73,47 @@ interface LivingExtras {
         body("stingtime " + ticks);
     }
 
+    // --- память и значок на полосе локатора ---
+
+    /** {@code getMemory}: у жителя свои ключи берутся из мозга, остальные помнит мост. */
+    @SuppressWarnings("unchecked")
+    default <T> T getMemory(org.bukkit.entity.memory.MemoryKey<T> key) {
+        if (key == null) {
+            throw new IllegalArgumentException("memoryKey cannot be null");
+        }
+        return (T) PluginState.memory(living().getUniqueId(), key);
+    }
+
+    default <T> void setMemory(org.bukkit.entity.memory.MemoryKey<T> key, T value) {
+        if (key == null) {
+            throw new IllegalArgumentException("memoryKey cannot be null");
+        }
+        PluginState.memory(living().getUniqueId(), key, value);
+    }
+
+    private String[] waypoint(String op) {
+        return Bridge.world("ent " + living().getUniqueId() + " waypoint" + op).split("\n", 2);
+    }
+
+    default org.bukkit.Color getWaypointColor() {
+        String color = waypoint("")[0].trim();
+        return color.isEmpty() || color.equals("-") ? null
+                : org.bukkit.Color.fromRGB(Integer.parseInt(color) & 0xFFFFFF);
+    }
+
+    default void setWaypointColor(org.bukkit.Color color) {
+        waypoint(" color " + (color == null ? "-" : Integer.toString(color.asRGB())));
+    }
+
+    default net.kyori.adventure.key.Key getWaypointStyle() {
+        String[] icon = waypoint("");
+        return net.kyori.adventure.key.Key.key(icon.length > 1 ? icon[1].trim() : "minecraft:default");
+    }
+
+    default void setWaypointStyle(net.kyori.adventure.key.Key style) {
+        waypoint(" style " + (style == null ? "-" : style.asString()));
+    }
+
     // --- столкновения ---
 
     default boolean isCollidable() { return !body("collides").equals("0"); }

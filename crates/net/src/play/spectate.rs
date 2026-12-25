@@ -8,6 +8,7 @@
 
 use super::*;
 
+#[own_unit]
 impl PlayPlan {
     /// Позиция и AABB подходящей для слежения сущности по сетевому ID.
     pub(super) fn spectator_entity_target(

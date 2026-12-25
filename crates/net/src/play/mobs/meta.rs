@@ -1,0 +1,324 @@
+//! Пакеты, метаданные и слежение за мобами.
+
+use super::*;
+
+#[own_unit]
+impl PlayPlan {
+    pub(super) fn mob_type(&self, s: Species) -> i32 {
+        // Собран при старте по `Species::ALL`; без него (тесты) — по имени.
+        self.survival
+            .mob_entity_types
+            .get(s as usize)
+            .or_else(|| self.survival.entity_types.get(s.name()))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(in crate::play) fn mob_packets(&self, id: i32, m: &Mob) -> Vec<Vec<u8>> {
+        let name = m
+            .custom_name
+            .as_ref()
+            .map(|n| serde_json::json!({ "text": n }));
+        // Флаг детёныша (индекс 16) — у `AgeableMob` и зомби; у крипера и
+        // паука на 16 свои поля.
+        let ageable = m.species.is_ageable() || m.species.is_zombie_like();
+        let mut out = vec![
+            play::add_entity_moving(
+                self.ids.add_entity,
+                id,
+                Uuid::from_u128(m.uuid),
+                self.mob_type(m.species),
+                m.pos,
+                m.vel,
+                m.yaw,
+                m.pitch,
+                0,
+            ),
+            play::rotate_head(self.ids.rotate_head, id, m.head_yaw),
+            play::mob_data(
+                self.ids.set_entity_data,
+                id,
+                m.synced_health(),
+                ageable.then_some(m.is_baby()),
+                (m.species == Species::Sheep).then_some(m.color | u8::from(m.sheared) << 4),
+                name.as_ref(),
+            ),
+        ];
+        let meta = MobMeta::of(m).fields(
+            m.species,
+            Some(MobMeta {
+                swell_dir: -1,
+                ..MobMeta::default()
+            }),
+        );
+        if !meta.is_empty() {
+            out.push(play::entity_meta(self.ids.set_entity_data, id, &meta));
+        }
+        // `ClientboundUpdateMobEffectPacket` для активных эффектов моба.
+        for fx in &m.effects {
+            out.push(chunkwake_protocol::inventory::update_mob_effect(
+                self.ids.update_mob_effect,
+                id,
+                fx.id,
+                fx.amplifier as i32,
+                fx.duration,
+                fx.flags(),
+            ));
+        }
+        out.extend(self.mob_attribute_packets(id, m));
+        // `DATA_EFFECT_PARTICLES`/`DATA_EFFECT_AMBIENCE_ID`: клиент рисует
+        // частицы эффектов сам по метаданным.
+        let (colors, ambient) = self.effect_particles(&m.effects);
+        if !colors.is_empty()
+            && let Some(&particle) = self
+                .particle_types
+                .lock()
+                .unwrap()
+                .get("minecraft:entity_effect")
+        {
+            out.push(play::entity_meta(
+                self.ids.set_entity_data,
+                id,
+                &[
+                    (10, play::Meta::Particles { particle, colors }),
+                    (11, play::Meta::Bool(ambient)),
+                ],
+            ));
+        }
+        // `EntityEquipment`: все надетые предметы (`set_equipment`).
+        let mut worn: Vec<(u8, Slot)> = mb::EQUIPMENT_SLOTS
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, id))| m.item(i).map(|s| (*id, Some(s))))
+            .collect();
+        if let Some(armor) = m.body_armor {
+            worn.push((6, Some(armor)));
+        }
+        // `CopperGolem.EQUIPMENT_SLOT_ANTENNA` (`EquipmentSlot.SADDLE`).
+        if let Some(antenna) = m.antenna {
+            worn.push((7, Some(antenna)));
+        }
+        if m.horse_saddle
+            && let Some(saddle) = self.item_id("minecraft:saddle")
+        {
+            worn.push((7, Some(Stack::new(saddle, 1))));
+        }
+        if !worn.is_empty() {
+            out.push(play::set_equipment(self.ids.set_equipment, id, &worn));
+        }
+        out
+    }
+
+    pub(in crate::play) fn removed_mob_passengers(
+        &self,
+        id: i32,
+        entry: &MobEntry,
+    ) -> Option<Vec<i32>> {
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        if entry.mob.species == Species::CamelHusk {
+            detach_riders(&mut mobs, id);
+        }
+        let v = entry.vehicle?;
+        mobs.contains_key(&v).then(|| reseat(&mut mobs, v))
+    }
+
+    /// Слежение за мобами: ID, позиция и дальность вида.
+    pub(in crate::play) fn track_mobs(
+        &self,
+        out: &mut Vec<Tracked>,
+        jockeys: &mut Vec<super::tracking::Jockey>,
+    ) {
+        use super::tracking::Jockey;
+        let mobs = self.sim().mobs.lock().unwrap();
+        for (&id, e) in mobs.iter() {
+            if let Some(vehicle) = e.vehicle
+                && mobs.contains_key(&vehicle)
+            {
+                jockeys.push(Jockey {
+                    vehicle,
+                    rider: id,
+                    seat: e.vehicle_seat,
+                    player: false,
+                });
+            }
+            if e.mob.species == Species::CamelHusk {
+                for (seat, rider) in [e.rider, e.rear_rider].into_iter().enumerate() {
+                    if let Some((_, player)) = rider {
+                        jockeys.push(Jockey {
+                            vehicle: id,
+                            rider: player,
+                            seat: seat as u8,
+                            player: true,
+                        });
+                    }
+                }
+            }
+            out.push(Tracked {
+                id,
+                pos: e.mob.pos,
+                range: self.tracking_range(self.mob_type(e.mob.species)),
+            });
+        }
+        jockeys.sort_unstable_by_key(|j| (j.vehicle, j.order()));
+    }
+
+    /// Пакеты спавна моба для нового зрителя (`ServerEntity.sendPairingData`).
+    pub(in crate::play) fn mob_spawn(&self, id: i32) -> Option<Vec<Vec<u8>>> {
+        let mobs = self.sim().mobs.lock().unwrap();
+        let e = mobs.get(&id)?;
+        let mut out = self.mob_packets(id, &e.mob);
+        let flags = (u8::from(e.aggressive) * 4) | u8::from(e.mob.no_ai);
+        if flags != 0 {
+            out.push(play::mob_flags(self.ids.set_entity_data, id, flags));
+        }
+        Some(out)
+    }
+
+    pub(in crate::play) fn mob_tracked(&self, id: i32, m: &Mob) -> Tracked {
+        Tracked {
+            id,
+            pos: m.pos,
+            range: self.tracking_range(self.mob_type(m.species)),
+        }
+    }
+
+    /// Тик мобов: ИИ, физика, рассылка движений, звуки, исчезновение мёртвых.
+    /// `EntityTargetEvent`/`EntityTargetLivingEntityEvent` пачкой после
+    /// ИИ мобов: строка на смену цели `id вид ЦЕЛЬ` (`P uuid`, `M id вид`,
+    /// `-` — забыл цель). Ответ — строка на каждую: `c` возвращает прежнюю
+    /// цель. Цель меняется внутри шага ИИ, поэтому отмена действует со
+    /// следующего тика (у Paper — до смены).
+    pub(super) fn target_events(&self, changes: Vec<(i32, Species, Option<u128>, Option<u128>)>) {
+        let players: std::collections::HashSet<u128> = self
+            .hub
+            .players
+            .lock()
+            .unwrap()
+            .values()
+            .map(|p| p.entry.uuid.as_u128())
+            .collect();
+        let mob_of: HashMap<u128, (i32, Species)> = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            changes
+                .iter()
+                .filter_map(|c| c.3)
+                .filter(|t| !players.contains(t))
+                .filter_map(|t| {
+                    mobs.iter()
+                        .find(|(_, e)| e.mob.uuid == t)
+                        .map(|(&id, e)| (t, (id, e.mob.species)))
+                })
+                .collect()
+        };
+        let mut arg = String::new();
+        for (id, species, _, new) in &changes {
+            if !arg.is_empty() {
+                arg.push('\n');
+            }
+            let target = match new {
+                None => "-".to_owned(),
+                Some(t) if players.contains(t) => format!("P {}", Uuid::from_u128(*t)),
+                Some(t) => match mob_of.get(t) {
+                    Some((tid, ts)) => format!("M {tid} {}", ts.short()),
+                    None => "-".to_owned(),
+                },
+            };
+            arg.push_str(&format!("{id} {} {target}", species.short()));
+        }
+        let Some(reply) = self.sync_event(Event::EntityTarget, || arg) else {
+            return;
+        };
+        let mut mobs = self.sim().mobs.lock().unwrap();
+        for ((id, _, old, _), line) in changes.iter().zip(reply.split('\n')) {
+            if line.trim() == "c"
+                && let Some(e) = mobs.get_mut(id)
+            {
+                e.mob.target = *old;
+            }
+        }
+    }
+}
+
+/// Категория звуков моба (`Mob.getSoundSource`): монстры — `HOSTILE`.
+pub(super) fn sound_source(species: Species) -> i32 {
+    if species.is_monster() {
+        crate::sounds::HOSTILE
+    } else {
+        crate::sounds::NEUTRAL
+    }
+}
+
+/// Звук моба: детёныш выше на 0.5 (`LivingEntity.getVoicePitch`).
+pub(super) fn mob_pitch(baby: bool) -> f32 {
+    let r = (rand::random::<f32>() - rand::random::<f32>()) * 0.2;
+    if baby { r + 1.5 } else { r + 1.0 }
+}
+
+#[own_unit]
+impl PlayPlan {
+    /// Разослать метаданные моба заново (стрижка, рост).
+    pub(in crate::play) fn refresh_mob(&self, id: i32) {
+        let (data, rich) = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let e = mobs.get(&id);
+            (
+                e.map(|e| self.mob_packets(id, &e.mob)),
+                e.is_some_and(|e| e.shared.is_some()),
+            )
+        };
+        if let Some(d) = data.and_then(|p| p.into_iter().nth(2)) {
+            self.hub.send_about(id, d);
+        }
+        // В `mob_data` имя простым текстом: оформление — следом.
+        if rich {
+            self.send_shared(id);
+        }
+    }
+
+    /// Синхронизируемые поля вида (`MobMeta`) после приручения/посадки.
+    pub(in crate::play) fn refresh_mob_meta(&self, id: i32) {
+        let fields = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.get(&id)
+                .map(|e| MobMeta::of(&e.mob).fields(e.mob.species, None))
+        };
+        if let Some(fields) = fields
+            && !fields.is_empty()
+        {
+            self.hub
+                .send_about(id, play::entity_meta(self.ids.set_entity_data, id, &fields));
+        }
+        self.refresh_mob(id);
+    }
+
+    /// `DATA_EFFECT_PARTICLES`/`DATA_EFFECT_AMBIENCE_ID` после правки эффектов.
+    pub(in crate::play) fn refresh_mob_effects(&self, id: i32) {
+        let effects = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let Some(e) = mobs.get(&id) else {
+                return;
+            };
+            e.mob.effects.clone()
+        };
+        let (colors, ambient) = self.effect_particles(&effects);
+        if let Some(&particle) = self
+            .particle_types
+            .lock()
+            .unwrap()
+            .get("minecraft:entity_effect")
+        {
+            self.hub.send_about(
+                id,
+                play::entity_meta(
+                    self.ids.set_entity_data,
+                    id,
+                    &[
+                        (10, play::Meta::Particles { particle, colors }),
+                        (11, play::Meta::Bool(ambient)),
+                    ],
+                ),
+            );
+        }
+        self.refresh_mob(id);
+    }
+}

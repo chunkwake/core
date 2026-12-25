@@ -15,19 +15,23 @@ from __future__ import annotations
 
 import argparse
 import collections
+import glob
 import os
 import re
 import sys
 
-FILES = [
-    "crates/net/src/play.rs",
-    "crates/net/src/play/mobs.rs",
-    "crates/net/src/play/tracking.rs",
-    "crates/net/src/play/stream.rs",
-    "crates/net/src/play/state.rs",
-    "crates/net/src/play/redstone.rs",
-    "crates/net/src/mobs/mod.rs",
-]
+# Новый крейт с замками дописать сюда и в `SOURCES` у `lock_order.py`.
+FILES = sorted(
+    path.replace("\\", "/")
+    for pattern in (
+        "crates/net/src/play.rs",
+        "crates/net/src/play/**/*.rs",
+        "crates/mechanics/src/**/*.rs",
+        "crates/mobs/src/**/*.rs",
+    )
+    for path in glob.glob(pattern, recursive=True)
+    if os.path.basename(path) != "tests.rs"
+)
 
 LOCK_RE = re.compile(r"\.(lock|read|write)\(\)")
 DROP_RE = re.compile(r"\bdrop\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")

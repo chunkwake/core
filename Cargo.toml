@@ -15,6 +15,14 @@ panic = "abort"
 # собирают с `[profile.release] debug` отдельно.
 strip = "symbols"
 
+# Быстрая проверка правок: `cargo build --profile edit`. При `opt-level > 0`
+# rustc склеивает единицы одного крейта через thin-LTO, и правка одной строки
+# заново прогоняет большинство объектников `net`. Здесь это выключено: сборка в
+# разы короче, а тик медленнее, потому замеры снимают с `dev` и `release`.
+[profile.edit]
+inherits = "dev"
+lto = "off"
+
 # Шум и свет — горячий путь генерации: в debug они медленнее на порядок,
 # а отлаживают их всё равно тестами, не пошагово.
 [profile.dev.package.chunkwake-worldgen]
@@ -27,4 +35,14 @@ opt-level = 3
 # Без этого `target/debug/chunkwake` был в разы медленнее релиза, а стенд
 # A/B (docs/ab-p99.md) снимался именно с debug-бинарника.
 [profile.dev.package.chunkwake-net]
+opt-level = 3
+
+[profile.dev.package.chunkwake-mechanics]
+opt-level = 3
+
+[profile.dev.package.chunkwake-mobs]
+opt-level = 3
+
+# Макрос проходит весь `net` при каждой сборке.
+[profile.dev.package.chunkwake-units]
 opt-level = 3

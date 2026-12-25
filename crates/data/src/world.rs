@@ -1126,7 +1126,27 @@ pub fn read_json(path: &Path) -> Result<serde_json::Value, DataError> {
 }
 
 /// Свойства состояния блока: пары `(ключ, значение)`, отсортированные по ключу.
-pub type Properties = Vec<(String, String)>;
+pub type Properties = Vec<(&'static str, &'static str)>;
+/// Имя блока и свойства состояния.
+pub type BlockState = (&'static str, Properties);
+
+/// Общая строка на всё время работы.
+///
+/// Имена блоков и свойства — словарь в пару тысяч слов, а состояний 35 тысяч:
+/// своя копия у каждого стоила бы сотен тысяч мелких выделений. Строки не
+/// освобождаются, поэтому сюда идут только слова из данных игры.
+pub fn intern(text: &str) -> &'static str {
+    static WORDS: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> =
+        std::sync::Mutex::new(None);
+    let mut words = WORDS.lock().unwrap_or_else(|e| e.into_inner());
+    let words = words.get_or_insert_default();
+    if let Some(known) = words.get(text) {
+        return known;
+    }
+    let word: &'static str = Box::leak(text.into());
+    words.insert(word);
+    word
+}
 
 /// Множество записей тега: строки общие на все теги одного реестра.
 pub type TagSet = std::collections::HashSet<std::sync::Arc<str>>;
@@ -1139,9 +1159,10 @@ pub struct Blocks {
     defaults: HashMap<String, i32>,
     max_id: i64,
     /// ID состояния → имя блока и свойства (отсортированы по ключу).
-    states: Arc<Vec<Option<(String, Properties)>>>,
-    /// Обратный индекс: `name[k=v,...]` → ID. Строится при первом запросе.
-    by_key: std::sync::OnceLock<HashMap<String, u32>>,
+    states: Arc<Vec<Option<BlockState>>>,
+    /// Обратный индекс: хеш имени и свойств → ID, по возрастанию хеша. Строится
+    /// при первом запросе.
+    by_key: std::sync::OnceLock<Box<[(u64, u32)]>>,
 }
 
 /// Обратный индекс — производное значение, поэтому сравнивается только содержимое.
@@ -1173,17 +1194,17 @@ impl Blocks {
                     .as_i64()
                     .ok_or_else(|| format!("{name}: state without id"))?;
                 max_id = max_id.max(id);
-                let mut props: Vec<(String, String)> = s["properties"]
+                let mut props: Properties = s["properties"]
                     .as_object()
                     .into_iter()
                     .flatten()
-                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
+                    .map(|(k, v)| (intern(k), intern(v.as_str().unwrap_or_default())))
                     .collect();
-                props.sort();
+                props.sort_unstable();
                 if states.len() <= id as usize {
                     states.resize(id as usize + 1, None);
                 }
-                states[id as usize] = Some((name.clone(), props));
+                states[id as usize] = Some((intern(name), props));
             }
             let state = block["states"]
                 .as_array()
@@ -1208,44 +1229,51 @@ impl Blocks {
     }
 
     /// Имя блока и его свойства для ID состояния.
-    pub fn state(&self, id: u32) -> Option<(&str, &[(String, String)])> {
+    pub fn state(&self, id: u32) -> Option<(&'static str, &[(&'static str, &'static str)])> {
         self.states
             .get(id as usize)?
             .as_ref()
-            .map(|(n, p)| (n.as_str(), p.as_slice()))
+            .map(|(n, p)| (*n, p.as_slice()))
     }
 
     /// ID состояния по имени и свойствам (порядок свойств не важен).
     /// Недостающие свойства не подставляются: нужен полный набор.
     pub fn state_id(&self, name: &str, props: &[(String, String)]) -> Option<u32> {
-        let mut props = props.to_vec();
-        props.sort();
-        self.by_key()?.get(&state_key(name, &props)).copied()
+        let mut props: Vec<(&str, &str)> = props.iter().map(|(k, v)| (&**k, &**v)).collect();
+        props.sort_unstable();
+        let index = self.by_key();
+        let hash = state_hash(name, &props);
+        let from = index.partition_point(|&(h, _)| h < hash);
+        index[from..]
+            .iter()
+            .take_while(|&&(h, _)| h == hash)
+            .find(|&&(_, id)| self.state(id).is_some_and(|(n, p)| n == name && p == props))
+            .map(|&(_, id)| id)
     }
 
     /// Обратный индекс строится при первом обращении: серверу он нужен
     /// для сохранённых чанков, а не для запуска.
-    fn by_key(&self) -> Option<&HashMap<String, u32>> {
-        if let Some(map) = self.by_key.get() {
-            return Some(map);
-        }
-        let mut map = HashMap::with_capacity(self.states.len());
-        for (id, s) in self.states.iter().enumerate() {
-            if let Some((name, props)) = s {
-                map.insert(state_key(name, props), id as u32);
-            }
-        }
-        Some(self.by_key.get_or_init(|| map))
+    fn by_key(&self) -> &[(u64, u32)] {
+        self.by_key.get_or_init(|| {
+            let known = self.states.iter().enumerate();
+            let mut index: Vec<_> = known
+                .filter_map(|(id, s)| {
+                    let (name, props) = s.as_ref()?;
+                    Some((state_hash(name, props), id as u32))
+                })
+                .collect();
+            index.sort_unstable();
+            index.into()
+        })
     }
 
     /// Устойчивый взгляд на содержимое для образа запуска.
-    #[allow(clippy::type_complexity)]
-    pub fn parts(&self) -> (&HashMap<String, i32>, i64, &[Option<(String, Properties)>]) {
+    pub fn parts(&self) -> (&HashMap<String, i32>, i64, &[Option<BlockState>]) {
         (&self.defaults, self.max_id, &self.states)
     }
 
     /// Общий список состояний: `Placement` берёт его без копии.
-    pub fn states(&self) -> Arc<Vec<Option<(String, Properties)>>> {
+    pub fn states(&self) -> Arc<Vec<Option<BlockState>>> {
         self.states.clone()
     }
 
@@ -1253,7 +1281,7 @@ impl Blocks {
     pub fn from_parts(
         defaults: HashMap<String, i32>,
         max_id: i64,
-        states: Vec<Option<(String, Properties)>>,
+        states: Vec<Option<BlockState>>,
     ) -> Self {
         Self {
             defaults,
@@ -1279,19 +1307,12 @@ impl Blocks {
     }
 }
 
-fn state_key(name: &str, props: &[(String, String)]) -> String {
-    let mut key = name.to_owned();
-    key.push('[');
-    for (i, (k, v)) in props.iter().enumerate() {
-        if i > 0 {
-            key.push(',');
-        }
-        key.push_str(k);
-        key.push('=');
-        key.push_str(v);
-    }
-    key.push(']');
-    key
+/// `props` отсортированы по ключу.
+fn state_hash(name: &str, props: &[(&str, &str)]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (name, props).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Параметры измерения, нужные для кодирования чанков.
@@ -1393,6 +1414,10 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), DataError> {
 pub struct BlockLoot {
     pub tables: HashMap<String, serde_json::Value>,
     pub predicates: HashMap<String, serde_json::Value>,
+    /// Реестр `trial_spawner` (`trial_chamber/breeze/normal` и т. п.): лежит
+    /// здесь, потому что грузится и кешируется вместе с лутом.
+    #[serde(default)]
+    pub trial_spawners: HashMap<String, serde_json::Value>,
 }
 
 impl BlockLoot {
@@ -1414,7 +1439,7 @@ impl BlockLoot {
 /// Лут через сводку `loot.json`.
 pub fn load_block_loot_cached(root: &Path) -> Result<BlockLoot, DataError> {
     // v3: ключом стала полная дорожка таблицы, а не одно имя файла.
-    let path = derived(root, "loot.v3.json");
+    let path = derived(root, "loot.v4.json");
     if let Ok(text) = std::fs::read_to_string(&path)
         && let Ok(loot) = serde_json::from_str(&text)
     {
@@ -1442,6 +1467,16 @@ pub fn load_block_loot_cached(root: &Path) -> Result<BlockLoot, DataError> {
         if let Ok(rel) = p.with_extension("").strip_prefix(&pred) {
             let id = rel.to_string_lossy().replace('\\', "/");
             loot.predicates
+                .insert(format!("minecraft:{id}"), read_json(&p)?);
+        }
+    }
+    let trials = base.join("trial_spawner");
+    let mut files = Vec::new();
+    collect_json(&trials, &mut files);
+    for p in files {
+        if let Ok(rel) = p.with_extension("").strip_prefix(&trials) {
+            let id = rel.to_string_lossy().replace('\\', "/");
+            loot.trial_spawners
                 .insert(format!("minecraft:{id}"), read_json(&p)?);
         }
     }
@@ -2187,10 +2222,7 @@ mod tests {
         assert_eq!(b.default_state("minecraft:grass_block").unwrap(), 9);
         assert_eq!(
             b.state(8),
-            Some((
-                "minecraft:grass_block",
-                &[("snowy".to_owned(), "true".to_owned())][..]
-            ))
+            Some(("minecraft:grass_block", &[("snowy", "true")][..]))
         );
         assert_eq!(
             b.state_id("minecraft:grass_block", &[("snowy".into(), "false".into())]),
@@ -2631,9 +2663,10 @@ pub fn load_map_colors(root: &Path, blocks: &Blocks) -> Result<Vec<u8>, DataErro
         .iter()
         .map(|s| {
             s.as_ref().map_or(0, |(name, props)| {
+                let list: Vec<_> = props.iter().map(|(k, v)| format!("{k}={v}")).collect();
                 by_key
-                    .get(state_key(name, props).as_str())
-                    .or_else(|| by_key.get(name.as_str()))
+                    .get(format!("{name}[{}]", list.join(",")).as_str())
+                    .or_else(|| by_key.get(name))
                     .copied()
                     .unwrap_or(0)
             })

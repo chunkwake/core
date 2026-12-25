@@ -10,6 +10,7 @@
 use super::*;
 use chunkwake_protocol::configuration::ClientInfo;
 
+#[own_unit]
 impl PlayPlan {
     /// Сохраняет настройки в записи игрока и рассылает изменения модели.
     pub(super) fn client_information(&self, uuid: Uuid, entity_id: i32, info: &ClientInfo) {

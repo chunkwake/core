@@ -17,7 +17,7 @@ struct N<'a> {
 }
 
 impl Names for N<'_> {
-    fn block_name(&self, id: u32) -> Option<(&str, &[(String, String)])> {
+    fn block_name(&self, id: u32) -> Option<(&str, &[(&str, &str)])> {
         self.blocks.state(id)
     }
     fn block_id(&self, name: &str, props: &[(String, String)]) -> Option<u32> {

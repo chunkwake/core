@@ -3,6 +3,7 @@
 
 use super::{AIR, Dimension, DynamicEnvironment, PlayPlan, SpawnPoint, with_dim};
 use crate::Uuid;
+use chunkwake_units::own_unit;
 use std::sync::atomic::Ordering;
 
 /// Смещение внутри `respawnRadius`, урезанное расстоянием до границы.
@@ -83,6 +84,7 @@ pub(super) enum AnchorUse {
     Exploded,
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Коробки коллизии; без `shapes.csv` твёрдое — полный куб.
     pub(super) fn collision_boxes(&self, state: u32) -> Vec<[f64; 6]> {

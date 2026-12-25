@@ -82,6 +82,14 @@ public final class PlayerImpl extends PlayerMore {
     /** Мир игрока — измерение из снимка Rust. */
     public World getWorld() { return server.world(state().dim()).api; }
     public boolean isOnline() { return online; }
+
+    public io.papermc.paper.connection.PlayerGameConnection getConnection() {
+        return ConfigurationEvents.game(server, this);
+    }
+
+    public void sendLinks(org.bukkit.ServerLinks links) {
+        Bridge.world("config " + id + " links " + Links.lines(links.getLinks()));
+    }
     public boolean isConnected() { return online; }
 
     /** Активный счётчик: по умолчанию главный (состояние Rust). */
@@ -1412,6 +1420,8 @@ public final class PlayerImpl extends PlayerMore {
     }
 
     /** Как {@code CraftPlayer.getAddress}: без соединения — loopback:0. */
+    public java.net.InetSocketAddress getVirtualHost() { return ConfigurationEvents.virtualHost(id); }
+
     public java.net.InetSocketAddress getAddress() {
         java.net.InetSocketAddress a = address;
         return a != null ? a : new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0);
@@ -2323,7 +2333,6 @@ public final class PlayerImpl extends PlayerMore {
     public int getMaxFireTicks() { return 20; }
     public int getRemainingAir() { return state().num(18, 300); }
     public void setRemainingAir(int ticks) { var("air", ticks); }
-    public int getMaximumAir() { return 300; }
     public int getFreezeTicks() { return state().num(19, 0); }
     public void setFreezeTicks(int ticks) {
         if (ticks < 0) {
@@ -2344,7 +2353,6 @@ public final class PlayerImpl extends PlayerMore {
     }
     public int getNoDamageTicks() { return state().num(22, 0); }
     public void setNoDamageTicks(int ticks) { var("nodamage", ticks); }
-    public int getMaximumNoDamageTicks() { return 20; }
     public double getLastDamage() { return state().real(23); }
     public void setLastDamage(double damage) { var("lastdamage", (float) damage); }
     public boolean isGliding() { return state().num(24, 0) == 1; }
@@ -2379,7 +2387,7 @@ public final class PlayerImpl extends PlayerMore {
     public boolean isInWorld() { return true; }
 
     public boolean isSwimming() {
-        return getPose() == org.bukkit.entity.Pose.SWIMMING;
+        return (flags() & 0x10) != 0 || getPose() == org.bukkit.entity.Pose.SWIMMING;
     }
 
     public org.bukkit.entity.Pose getPose() {
@@ -2811,6 +2819,33 @@ public final class PlayerImpl extends PlayerMore {
         ent("setcd " + group + " " + ticks);
     }
 
+    // `ServerItemCooldowns`: событие предмета или группы; отмена — не ставить.
+    private void itemCooldown(org.bukkit.Material type, String group, int ticks) {
+        if (ticks >= 0 && io.papermc.paper.event.player.PlayerItemCooldownEvent.getHandlerList()
+                .getRegisteredListeners().length > 0) {
+            var e = new io.papermc.paper.event.player.PlayerItemCooldownEvent(api, type,
+                    org.bukkit.NamespacedKey.fromString(group), ticks);
+            if (!e.callEvent()) {
+                return;
+            }
+            ticks = e.getCooldown();
+        }
+        setCooldown(group, ticks);
+    }
+
+    private void groupCooldown(String group, int ticks) {
+        if (ticks >= 0 && io.papermc.paper.event.player.PlayerItemGroupCooldownEvent.getHandlerList()
+                .getRegisteredListeners().length > 0) {
+            var e = new io.papermc.paper.event.player.PlayerItemGroupCooldownEvent(api,
+                    org.bukkit.NamespacedKey.fromString(group), ticks);
+            if (!e.callEvent()) {
+                return;
+            }
+            ticks = e.getCooldown();
+        }
+        setCooldown(group, ticks);
+    }
+
     private static String group(org.bukkit.Material material) {
         if (material == null || !material.isItem()) {
             throw new IllegalArgumentException("Material " + material + " is not an item");
@@ -2820,12 +2855,12 @@ public final class PlayerImpl extends PlayerMore {
 
     public int getCooldown(org.bukkit.Material material) { return cooldown(group(material)); }
     public boolean hasCooldown(org.bukkit.Material material) { return getCooldown(material) > 0; }
-    public void setCooldown(org.bukkit.Material material, int ticks) { setCooldown(group(material), ticks); }
+    public void setCooldown(org.bukkit.Material material, int ticks) { itemCooldown(material, group(material), ticks); }
     public int getCooldown(org.bukkit.inventory.ItemStack item) { return getCooldown(item.getType()); }
     public boolean hasCooldown(org.bukkit.inventory.ItemStack item) { return getCooldown(item) > 0; }
     public void setCooldown(org.bukkit.inventory.ItemStack item, int ticks) { setCooldown(item.getType(), ticks); }
     public int getCooldown(net.kyori.adventure.key.Key key) { return cooldown(key.asString()); }
-    public void setCooldown(net.kyori.adventure.key.Key key, int ticks) { setCooldown(key.asString(), ticks); }
+    public void setCooldown(net.kyori.adventure.key.Key key, int ticks) { groupCooldown(key.asString(), ticks); }
 
     // --- Картинка только у этого игрока ---
 

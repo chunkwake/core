@@ -12,7 +12,7 @@ import org.bukkit.inventory.Inventory;
  * {@code getInventory()} читает живой block entity; {@code update()} не нужен,
  * потому что записи применяются сразу.
  */
-final class ContainerStateImpl extends BlockSnapshots.Tile {
+final class ContainerStateImpl extends BlockSnapshots.Tile implements LootAndSpawnerFacets.NeverRefilled {
     /** Лениво: {@code InventoryType} тянет реестры, а снимку он нужен только для инвентаря. */
     private InventoryType type;
     private ContainerInventory inventory;
@@ -360,6 +360,36 @@ final class ContainerStateImpl extends BlockSnapshots.Tile {
         } catch (NumberFormatException e) {
             return -1;
         }
+    }
+
+    // --- Dispenser, Dropper, Hopper, ShulkerBox ---
+
+    /** {@code Dispenser.dispense}: один предмет по правилам раздатчика. */
+    public boolean dispense() {
+        return block != null && BlockStatesMore.ask(this, "dispense", "").equals("1");
+    }
+
+    public void drop() { dispense(); }
+
+    public int getTransferCooldown() {
+        if (block == null) {
+            return 0;
+        }
+        return Integer.parseInt("0" + BlockStatesMore.ask(this, "hopper", ""));
+    }
+
+    public void setTransferCooldown(int ticks) {
+        com.google.common.base.Preconditions.checkArgument(ticks >= 0, "Cooldown cannot be negative: %s", ticks);
+        if (block != null) {
+            BlockStatesMore.ask(this, "hopper", Integer.toString(ticks));
+        }
+    }
+
+    /** Цвет шалкера по блоку; у некрашеного — {@code null}. */
+    public org.bukkit.DyeColor getColor() {
+        String key = getType().getKey().getKey();
+        return key.equals("shulker_box") ? null : org.bukkit.DyeColor.valueOf(
+                key.replace("_shulker_box", "").toUpperCase(java.util.Locale.ROOT));
     }
 
     // --- EnderChest ---

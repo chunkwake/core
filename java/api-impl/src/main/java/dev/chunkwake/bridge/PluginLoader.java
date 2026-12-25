@@ -124,9 +124,10 @@ final class PluginLoader extends io.papermc.paper.plugin.entrypoint.classloader.
      * `NoClassDefFoundError: de/miraculixx/kpaper/main/KPaper`.
      */
     void runPaperLoader(Logger log) throws ReflectiveOperationException {
-        if (paperLoader == null) {
+        if (paperLoader == null || librariesLoaded) {
             return;
         }
+        librariesLoaded = true;
         var loader = (io.papermc.paper.plugin.loader.PluginLoader)
                 Class.forName(paperLoader, true, this).getDeclaredConstructor().newInstance();
         List<io.papermc.paper.plugin.loader.library.ClassPathLibrary> libraries = new ArrayList<>();
@@ -165,9 +166,28 @@ final class PluginLoader extends io.papermc.paper.plugin.entrypoint.classloader.
      * `createPlugin` создаёт главный класс.
      */
     void runBootstrapper() throws ReflectiveOperationException {
-        if (bootstrapper == null) {
+        if (bootstrapError != null) {
+            throw bootstrapError;
+        }
+        if (bootstrapper == null || bootstrap != null) {
             return;
         }
+        try {
+            startBootstrapper();
+        } catch (ReflectiveOperationException e) {
+            bootstrapError = e;
+            throw e;
+        } catch (RuntimeException | LinkageError e) {
+            bootstrapError = new java.lang.reflect.InvocationTargetException(e);
+            throw bootstrapError;
+        }
+    }
+
+    /** Ошибка {@code bootstrap}: повторный запуск не нужен, плагин не создаётся. */
+    private ReflectiveOperationException bootstrapError;
+    private boolean librariesLoaded;
+
+    private void startBootstrapper() throws ReflectiveOperationException {
         bootstrap = (io.papermc.paper.plugin.bootstrap.PluginBootstrap)
                 Class.forName(bootstrapper, true, this).getDeclaredConstructor().newInstance();
         bootstrap.bootstrap(context());

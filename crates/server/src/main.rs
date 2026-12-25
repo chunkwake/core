@@ -2,8 +2,11 @@
 
 mod backup;
 mod cli;
+mod conduct;
 mod config;
 mod players;
+mod plugins;
+mod remote;
 mod setup_tui;
 mod storage;
 mod world_setup;
@@ -253,6 +256,22 @@ async fn serve(dir: &Path) -> Result<(), String> {
             data_dir.clone()
         }
     };
+    // Paper: `bootstrap` плагинов и `RegistryEvents` — до загрузки реестров.
+    // Без плагинов с `bootstrapper` JVM, как раньше, поднимается после мира.
+    let mut early_plugins = None;
+    let mut changed_vanilla = false;
+    let mut gen_data_dir = gen_data_dir;
+    if plugins::has_bootstrapper(&dir.join("plugins"))
+        && let Some(booted) = boot_plugins(dir, &props, &gen_data_dir, true).await
+    {
+        if let Some(entries) = &booted.registry_entries {
+            match chunkwake_server::datapack::plugin_entries(&gen_data_dir, &world_dir, entries) {
+                Ok((path, changed)) => (gen_data_dir, changed_vanilla) = (path, changed),
+                Err(error) => tracing::warn!("registry events: {error}"),
+            }
+        }
+        early_plugins = Some(booted);
+    }
     let boot = {
         let started = std::time::Instant::now();
         let boot = chunkwake_data::boot::load_or_build(&gen_data_dir).map_err(|e| e.to_string())?;
@@ -272,7 +291,10 @@ async fn serve(dir: &Path) -> Result<(), String> {
     let plan =
         chunkwake_net::configuration::ConfigurationPlan::build(packets, registries, &version.name)
             .map_err(|e| e.to_string())?
-            .with_data_dir(&gen_data_dir);
+            .with_data_dir(&gen_data_dir)
+            .with_changed_entries(changed_vanilla)
+            .with_code_of_conduct(conduct::read(dir, &props)?)
+            .with_server_links(conduct::server_links(&props));
     tracing::info!(
         "prepared {} synchronized registries and tags for {} registries ({} KiB)",
         registries.synchronized.len(),
@@ -309,6 +331,7 @@ async fn serve(dir: &Path) -> Result<(), String> {
     play.set_gen_pool(chunkwake_net::chunkgen::GenPool::new(budget.gen_workers));
     play.set_ops(chunkwake_net::ops::OpList::load(dir.join("ops.json"))?);
     play.set_spawn_protection(props.spawn_protection as i32);
+    play.set_pause_when_empty(props.pause_when_empty);
     tracing::info!(
         "world: {} (world in {} ms, up in {} ms)",
         props.level_name,
@@ -350,6 +373,11 @@ async fn serve(dir: &Path) -> Result<(), String> {
                     chunkwake_server::alloc_count::trace_report()
                 );
                 if std::env::var_os("CHUNKWAKE_MEMSTATS_MI").is_some() {
+                    #[cfg(feature = "alloc-count")]
+                    tracing::info!(
+                        "memstats pages:{}",
+                        chunkwake_server::alloc_count::pages_report()
+                    );
                     // SAFETY: функции mimalloc без аргументов-указателей кроме null.
                     unsafe {
                         libmimalloc_sys::mi_collect(true);
@@ -359,10 +387,17 @@ async fn serve(dir: &Path) -> Result<(), String> {
             }
         });
     }
-    let bridge = start_plugins(dir, &props, data_dir.clone(), &play).await;
+    let booted = match early_plugins {
+        Some(booted) => Some(booted),
+        None => boot_plugins(dir, &props, &data_dir, false).await,
+    };
+    let bridge = enable_plugins(booted, &play).await;
 
     let mut net = props.net_config(version);
-    net.configuration = Some(std::sync::Arc::new(plan));
+    let plan = std::sync::Arc::new(plan);
+    play.set_configuration(plan.clone());
+    play.set_server_links(conduct::server_links(&props));
+    net.configuration = Some(plan);
     let gate = play.clone();
     net.admit = Some(chunkwake_net::Admit(std::sync::Arc::new(
         move |name, uuid, addr, properties, full| {
@@ -376,6 +411,11 @@ async fn serve(dir: &Path) -> Result<(), String> {
         },
     )));
     let server = Server::new(net);
+    server.set_configuration_hooks(play.clone());
+    let gate = play.clone();
+    server.set_handshake(std::sync::Arc::new(move |addr, host| {
+        gate.handshake_event(addr, host)
+    }));
     if let Some(translator) = bridge.as_ref().and_then(|b| b.translator()) {
         server.set_translator(translator);
         tracing::info!("ViaVersion: clients of other versions are translated");
@@ -389,6 +429,7 @@ async fn serve(dir: &Path) -> Result<(), String> {
     let serving = server.serve_until(listener, shutdown_rx, move |player, conn| {
         let _ = session_tx.send((player, conn));
     });
+    remote::start(&props, ip, &play).await;
     let mut sessions = tokio::task::JoinSet::new();
     // Консоль: строки stdin — команды сервера (`op`, `deop`, `list`, `stop`, плагины).
     let (console_tx, mut console) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -479,7 +520,7 @@ async fn serve(dir: &Path) -> Result<(), String> {
         sessions.abort_all();
         while sessions.join_next().await.is_some() {}
     }
-    tick_task.abort();
+    play.stop_tick();
     autosave_task.abort();
     unload_task.abort();
     let _ = tick_task.await;
@@ -688,14 +729,14 @@ fn log_player_exit(name: &str, result: Result<(), chunkwake_net::NetError>) {
     }
 }
 
-/// Paper-плагины из `plugins/`: без API (`java/dist`, `api/`) или Java сервер
-/// работает без них.
-async fn start_plugins(
+/// Поднять JVM для плагинов из `plugins/`: без API (`java/dist`, `api/`) или
+/// Java сервер работает без них. С `bootstrap` — сразу `bootstrap` плагинов.
+async fn boot_plugins(
     dir: &Path,
     props: &config::Properties,
-    data_dir: std::path::PathBuf,
-    play: &std::sync::Arc<chunkwake_net::play::PlayPlan>,
-) -> Option<std::sync::Arc<chunkwake_bridge::Bridge>> {
+    data_dir: &Path,
+    bootstrap: bool,
+) -> Option<chunkwake_bridge::Booted> {
     let plugins = dir.join("plugins");
     let has_plugins = match std::fs::read_dir(&plugins) {
         Ok(entries) => entries.filter_map(Result::ok).any(|entry| {
@@ -722,7 +763,7 @@ async fn start_plugins(
     let java = std::env::var_os("CHUNKWAKE_JAVA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| props.java_command(dir));
-    let plan = play.clone();
+    let data_dir = data_dir.to_path_buf();
     let world_dir = std::path::absolute(dir.join(&props.level_name))
         .unwrap_or_else(|_| dir.join(&props.level_name));
     // Jar игры для classpath JVM: плагины под Paper зовут `net.minecraft.*`,
@@ -745,18 +786,42 @@ async fn start_plugins(
     );
     let waiting = std::time::Instant::now();
     let started = tokio::task::spawn_blocking(move || {
-        chunkwake_bridge::Bridge::start(
+        chunkwake_bridge::Booted::new(
             &java,
             &api,
             &plugins,
             &world_dir,
             &data_dir,
             game_jar.as_deref(),
-            &plan,
+            bootstrap,
         )
     })
     .await;
     match started {
+        Ok(Ok(booted)) => {
+            tracing::debug!("plugins: JVM up in {} ms", waiting.elapsed().as_millis());
+            Some(booted)
+        }
+        Ok(Err(e)) => {
+            tracing::error!("plugins disabled: {e}");
+            None
+        }
+        Err(e) => {
+            tracing::error!("plugins disabled: {e}");
+            None
+        }
+    }
+}
+
+/// Мир готов: загрузить и включить плагины.
+async fn enable_plugins(
+    booted: Option<chunkwake_bridge::Booted>,
+    play: &std::sync::Arc<chunkwake_net::play::PlayPlan>,
+) -> Option<std::sync::Arc<chunkwake_bridge::Bridge>> {
+    let booted = booted?;
+    let waiting = std::time::Instant::now();
+    let plan = play.clone();
+    match tokio::task::spawn_blocking(move || booted.enable(&plan)).await {
         Ok(Ok((bridge, n))) => {
             play.set_hooks(bridge.clone());
             tracing::info!(

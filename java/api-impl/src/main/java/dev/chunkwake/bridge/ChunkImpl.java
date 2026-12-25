@@ -31,6 +31,19 @@ final class ChunkImpl {
 
     @Override
     public int hashCode() { return (31 * world.hashCode() + x) * 31 + z; }
+    public java.util.Collection<org.bukkit.generator.structure.GeneratedStructure> getStructures() {
+        return world.getStructures(x, z);
+    }
+
+    public java.util.Collection<org.bukkit.generator.structure.GeneratedStructure> getStructures(
+            org.bukkit.generator.structure.Structure structure) {
+        return world.getStructures(x, z, structure);
+    }
+
+    public java.util.Collection<org.bukkit.entity.Player> getPlayersSeeingChunk() {
+        return world.getPlayersSeeingChunk(x, z);
+    }
+
 
     static void forTickets(WorldImpl world,
             java.util.function.BiConsumer<Chunk, java.util.Set<Plugin>> each) {

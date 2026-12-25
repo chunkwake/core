@@ -115,6 +115,7 @@ fn shoves(bodies: &[Body], near: &[Vec<u32>]) -> Vec<(usize, usize)> {
     out
 }
 
+#[own_unit]
 impl PlayPlan {
     pub(super) fn tick_crowds(&self) {
         // Без игроков и симуляции сущности спят.

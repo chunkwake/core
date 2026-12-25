@@ -808,6 +808,8 @@ public class BlockDataImpl {
         throw new IllegalArgumentException("face must be a cartesian direction: " + face);
     }
 
+    boolean suffocating() { return BlockInfo.of(getAsString()).is(BlockInfo.SUFFOCATING); }
+
     /** Коробки коллизии в координатах блока (без позиционного сдвига бамбука и капельника). */
     List<org.bukkit.util.BoundingBox> boxes() {
         float[] b = row().boxes;
@@ -816,6 +818,19 @@ public class BlockDataImpl {
             out.add(new org.bukkit.util.BoundingBox(b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5]));
         }
         return out;
+    }
+
+    /** {@code BlockState.canSurvive}: держится ли блок на этом месте. */
+    public boolean isSupported(org.bukkit.block.Block block) {
+        com.google.common.base.Preconditions.checkArgument(block != null, "Block cannot be null");
+        return "1".equals(WorldImpl.request(block.getWorld(), "blk canplace " + block.getX() + " " + block.getY()
+                + " " + block.getZ() + " " + getAsString()).trim());
+    }
+
+    public boolean isSupported(Location location) {
+        com.google.common.base.Preconditions.checkArgument(location != null && location.getWorld() != null,
+                "Location and its world cannot be null");
+        return isSupported(location.getBlock());
     }
 
     public org.bukkit.util.VoxelShape getCollisionShape(Location location) {

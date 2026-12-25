@@ -3,46 +3,11 @@
 //! `player <uuid> flyspeed|walkspeed|time|weather|tabname|taborder|listed …`.
 
 use super::{FastMap, Online, PlayPlan};
+pub use crate::abilities::Abilities;
 use chunkwake_protocol::play;
+use chunkwake_units::own_unit;
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
-
-/// `Abilities.walkingSpeed` и `flyingSpeed` ванилы.
-pub const WALK_SPEED: f32 = 0.1;
-pub const FLY_SPEED: f32 = 0.05;
-
-/// `Abilities`: то, что переживает выход (`abilities` в файле игрока).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Abilities {
-    pub walk: f32,
-    pub fly: f32,
-    pub may_fly: bool,
-    pub flying: bool,
-}
-
-impl Default for Abilities {
-    fn default() -> Self {
-        Self {
-            walk: WALK_SPEED,
-            fly: FLY_SPEED,
-            may_fly: false,
-            flying: false,
-        }
-    }
-}
-
-impl Abilities {
-    /// `GameType.updatePlayerAbilities`: креатив разрешает полёт и не
-    /// прерывает его, наблюдатель летает всегда, остальные — нет.
-    pub fn set_mode(&mut self, mode: u8) {
-        self.may_fly = matches!(mode, 1 | 3);
-        self.flying = match mode {
-            1 => self.flying,
-            3 => true,
-            _ => false,
-        };
-    }
-}
 
 /// Настройки, живущие до выхода игрока, и его способности.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -56,10 +21,12 @@ pub(super) struct Prefs {
     previous_mode: Option<u8>,
     /// Клавиши из `ServerboundPlayerInputPacket`.
     input: u8,
+    /// `Player.setAffectsSpawning(false)`: мобы вокруг не появляются.
+    pub(super) no_spawn: bool,
 }
 
 /// `ServerPlayer.getPlayerTime`.
-fn player_time(day_time: i64, own: Option<(i64, bool)>) -> i64 {
+pub(super) fn player_time(day_time: i64, own: Option<(i64, bool)>) -> i64 {
     match own {
         None => day_time,
         Some((offset, true)) => day_time + offset,
@@ -68,15 +35,17 @@ fn player_time(day_time: i64, own: Option<(i64, bool)>) -> i64 {
 }
 
 /// Пакеты, тело которых собирает Java: имена проверяются по этому списку.
-pub(super) const RAW_PACKETS: [&str; 6] = [
+pub(super) const RAW_PACKETS: [&str; 7] = [
     "block_destruction",
     "custom_chat_completions",
     "store_cookie",
     "player_look_at",
     "player_rotation",
     "server_links",
+    "cookie_request",
 ];
 
+#[own_unit]
 impl PlayPlan {
     pub(super) fn prefs(&self, uuid: Uuid) -> Prefs {
         self.prefs
@@ -87,7 +56,7 @@ impl PlayPlan {
             .unwrap_or_default()
     }
 
-    fn edit_prefs<T>(&self, uuid: Uuid, f: impl FnOnce(&mut Prefs) -> T) -> T {
+    pub(super) fn edit_prefs<T>(&self, uuid: Uuid, f: impl FnOnce(&mut Prefs) -> T) -> T {
         f(self.prefs.lock().unwrap().entry(uuid).or_default())
     }
 
@@ -154,13 +123,9 @@ impl PlayPlan {
 
     /// `ClientboundSetTimePacket` с личным временем игрока. Остановленное
     /// время (`setPlayerTime(…, false)`) клиент не докручивает сам.
+    /// Все часы: вход, смена измерения, своё время игрока.
     pub(super) fn time_packet(&self, own: Option<(i64, bool)>) -> Vec<u8> {
-        play::set_time(
-            self.ids.set_time,
-            self.game_time.load(Ordering::Relaxed),
-            player_time(self.day_time.load(Ordering::Relaxed), own),
-            self.vars.flag("advance_time") && own.is_none_or(|(_, relative)| relative),
-        )
+        self.clock_packet(&[super::clocks::OVERWORLD, super::clocks::THE_END], own)
     }
 
     pub(super) fn time_packet_for(&self, uuid: Uuid) -> Vec<u8> {
@@ -494,13 +459,6 @@ impl PlayPlan {
             }
             _ => None,
         }
-    }
-}
-
-impl Abilities {
-    pub(super) fn flight_bits(&self) -> u8 {
-        (u8::from(self.may_fly) * crate::live::MAY_FLY_FLAG)
-            | (u8::from(self.flying) * crate::live::FLYING_FLAG)
     }
 }
 

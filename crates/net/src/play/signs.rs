@@ -360,6 +360,7 @@ pub(super) enum SignUse {
     Pass,
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Новая табличка. `block_entity_data` грузится первым, затем
     /// `sign_text_front` и `sign_text_back` перекрывают стороны.
@@ -626,6 +627,17 @@ impl PlayPlan {
                     for action in &actions {
                         match action {
                             ClickAction::Command(command) => {
+                                // `PlayerSignCommandPreprocessEvent`: отмена или замена.
+                                let reply =
+                                    self.sync_player_event(Event::SignCommand, uuid, || {
+                                        let side = if front { "FRONT" } else { "BACK" };
+                                        format!("{} {side}\n{command}", world_events::xyz(pos))
+                                    });
+                                let command = match reply.as_deref() {
+                                    Some("c") => continue,
+                                    Some(r) => r.strip_prefix("m ").unwrap_or(command),
+                                    None => command,
+                                };
                                 let line = command.strip_prefix('/').unwrap_or(command);
                                 let _ = self.run_command(&source, line);
                             }

@@ -1,7 +1,7 @@
 # Мобы
 
-Состояние на 18.12.2026. Источник — `crates/net/src/mobs`, `crates/net/src/play/mobs.rs`,
-`crates/net/src/play/villagers.rs` и [фич-матрица](feature-matrix.md). Это не
+Состояние на 18.12.2026. Источник — `crates/mobs/src`, `crates/net/src/play/mobs`,
+`crates/net/src/play/villagers` и [фич-матрица](feature-matrix.md). Это не
 описание ванили по вики: ниже только то, что есть в коде.
 
 ## Кратко
@@ -13,7 +13,7 @@
   отдельные виды, варианты и цели ещё не доведены; мирные, нейтральные и
   водные виды строки 90 реализованы.
 - Жители и странствующий торговец — отдельная подсистема в
-  `play/villagers.rs`, их нет в `Species::ALL`.
+  `play/villagers`, их нет в `Species::ALL`.
 - Общие системы — спавн, исчезновение, pathfinding, экипировка, размножение,
   NBT и плагинный API — работают для видов, у которых есть поведение; `Giant`
   в 26.3, как и в ванили, без целей ИИ — у него есть данные и спавн.
@@ -22,11 +22,11 @@
 
 | Файл | Что внутри |
 |---|---|
-| `crates/net/src/mobs/mod.rs` | `Species`, атрибуты, размеры, звуки, лут, NBT, спавн, исчезновение |
-| `crates/net/src/mobs/goals.rs` | цели и селекторы: ходьба, атака, паника, взгляд, двери, сон |
-| `crates/net/src/mobs/path.rs` | A*, `WalkNodeEvaluator`, вода, полёт, амфибии |
-| `crates/net/src/play/mobs.rs` | спавн в мире, урон, смерть, лут, экипировка, события плагинов |
-| `crates/net/src/play/villagers.rs` | жители, профессии, торговля, слухи, рейды, мозг |
+| `crates/mobs/src` | `Species`, атрибуты, размеры, звуки, физика, урон, спавн, исчезновение — по модулю на тему |
+| `crates/mobs/src/goals` | цели и селекторы: ходьба, атака, паника, взгляд, двери, сон |
+| `crates/mobs/src/path.rs` | A*, `WalkNodeEvaluator`, вода, полёт, амфибии |
+| `crates/net/src/play/mobs` | спавн в мире, урон, смерть, лут, экипировка, события плагинов |
+| `crates/net/src/play/villagers` | жители, профессии, торговля, слухи, рейды, мозг |
 | `java/api-impl/.../MobImpl.java` | Bukkit-обёртки мобов и `Tameable` |
 
 ## Состав `Species::ALL`
@@ -40,7 +40,6 @@
 | Мирные, нейтральные и водные | `Wolf`, `Cod`, `IronGolem`, `SnowGolem`, `CopperGolem`, `Parrot`, `Cat`, `Bat`, `Salmon`, `GlowSquid`, `Bee`, `Squid`, `Dolphin`, `TropicalFish`, `Pufferfish`, `Axolotl`, `Donkey`, `Mooshroom`, `Rabbit`, `PolarBear`, `Armadillo`, `Ocelot`, `Fox`, `Goat`, `Panda`, `Frog`, `Sniffer`, `Strider`, `Turtle`, `Allay`, `Tadpole`, `Camel`, `Horse`, `Mule`, `SkeletonHorse`, `Llama`, `TraderLlama` | готово |
 | Неживое | `EndCrystal` | сущность, не моб |
 | Отдельно | `Villager`, `WanderingTrader` | частично, вне `Species::ALL` |
-| Нет в реестре | `Illusioner` | нет |
 
 ## Что уже работает
 
@@ -188,6 +187,17 @@
   живых (`Johnny` в NBT); урон моба другому мобу обновляет
   его здоровье в метаданных; эффекты мобов синхронизируются клиентам.
 - Страж, древний страж, шалкер, гаст, всполох, магмовый куб.
+- Летучая мышь: ванильный `customServerAiStep` (сон вниз головой, пробуждение
+  от игрока в 4 блоках, случайный полёт, `BatFlags`), `BatToggleSleepEvent`.
+- Копия шалкера от чужого снаряда шалкера (`ShulkerDuplicateEvent`).
+- Водяное зелье: урон эндерменам, ифритам, страйдерам и снежным големам,
+  тушение, увлажнение аксолотлей (`WaterBottleSplashEvent`).
+- Колокол: резонанс и подсветка рейдеров (`BellResonateEvent`,
+  `BellRevealRaiderEvent`). Звонит от игрока и жителя, но не от редстоуна.
+- Дракон: огненный шар в фазе захода и облако 3→7 блоков на 600 тиков.
+  Положение пасти приближённое.
+- Размножение: черепаха получает яйцо, нюхач роняет `sniffer_egg`; опыт
+  подчиняется правилу `mob_drops`.
 - Шалкер: `ShulkerNearestAttackGoal` и `ShulkerDefenseAttackGoal` ищут цель
   в вытянутой по оси крепления области (±4 поперёк оси), `ShulkerDefenseAttackGoal`
   с приоритетом 3 атакует чужих `Enemy` только при наличии команды у шалкера
@@ -280,7 +290,7 @@
   `adv_copper_golem_weather_probe`, `copper_golem_statue_probe`,
   `adv_copper_chest_probe`, `lightning_mobs_probe`
 
-Юнит-тесты лежат в `mobs/mod.rs`, `mobs/goals.rs` и `mobs/path.rs`.
+Юнит-тесты лежат в `crates/mobs/src/tests.rs`, `goals/tests.rs` и `path.rs`.
 
 ## Связанные документы
 

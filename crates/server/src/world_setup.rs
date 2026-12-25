@@ -242,6 +242,7 @@ fn dynamic_flat_generator(
         structures_at: None,
         structures_full_at: None,
         structure_start_at: None,
+        structure_list: None,
     })
 }
 
@@ -317,6 +318,7 @@ fn dynamic_debug_generator(
         structures_at: None,
         structures_full_at: None,
         structure_start_at: None,
+        structure_list: None,
     })
 }
 
@@ -729,6 +731,7 @@ fn dynamic_world_factory(
                     structures_at: dim.structures_at,
                     structures_full_at: dim.structures_full_at,
                     structure_start_at: dim.structure_start_at,
+                    structure_list: dim.structure_list,
                 },
                 Some(overlay_world),
             ));
@@ -789,6 +792,9 @@ fn dynamic_world_factory(
                 locate_struct_world.locate_structure(name, origin, excluded)
             });
         let structures_full_world = world.clone();
+        let list_world = world.clone();
+        let structure_list: chunkwake_net::play::StructureListFn =
+            std::sync::Arc::new(move |x, z| list_world.structures_referenced(x, z));
         let structure_start_world = world.clone();
         let structures_world = world;
         let structures_at: chunkwake_net::play::StructuresAtFn =
@@ -809,6 +815,7 @@ fn dynamic_world_factory(
                 structures_at: Some(structures_at),
                 structures_full_at: Some(structures_full_at),
                 structure_start_at: Some(structure_start_at),
+                structure_list: Some(structure_list),
             },
             Some(overlay_world),
         ))
@@ -1029,7 +1036,9 @@ pub fn build_play_plan(
                     // Ванильный `FlatLevelGeneratorSettings.seaLevel` — на 1
                     // выше нижней секции (для 1.18+ это -63, не 63).
                     let sea = dim.min_y + 1;
-                    (None, None, None, None, None, None, None, None, sea, true)
+                    (
+                        None, None, None, None, None, None, None, None, None, sea, true,
+                    )
                 }
                 level::Kind::Noise(noise) => {
                     let state = |name: &str| blocks.default_state(name).ok().map(|s| s as u32);
@@ -1101,6 +1110,9 @@ pub fn build_play_plan(
                     let structures_full_at: StructuresAtFn = std::sync::Arc::new(move |pos| {
                         structures_full_world.structures_full_at(pos)
                     });
+                    let list_world = overworld.clone();
+                    let structure_list: chunkwake_net::play::StructureListFn =
+                        std::sync::Arc::new(move |x, z| list_world.structures_referenced(x, z));
                     let structure_start_world = overworld.clone();
                     let structure_start_at: chunkwake_net::play::StructureStartAtFn =
                         std::sync::Arc::new(move |name, pos| {
@@ -1123,6 +1135,7 @@ pub fn build_play_plan(
                         Some(structures_at),
                         Some(structures_full_at),
                         Some(structure_start_at),
+                        Some(structure_list),
                         Some(stand),
                         sea,
                         false,
@@ -1148,6 +1161,7 @@ pub fn build_play_plan(
         structures_at,
         structures_full_at,
         structure_start_at,
+        structure_list,
         spawn_noise,
         sea_level,
         is_flat,
@@ -1313,6 +1327,7 @@ pub fn build_play_plan(
                 structures_at,
                 structures_full_at,
                 structure_start_at,
+                structure_list,
                 void_platform: void_blocks,
                 min_y: dim.min_y,
                 seed: level.seed,
@@ -1429,6 +1444,7 @@ pub fn build_play_plan(
                             structures_at: None,
                             structures_full_at: None,
                             structure_start_at: None,
+                            structure_list: None,
                             void_platform: None,
                             min_y: dimension_info.min_y,
                             seed: level.seed,
@@ -1585,7 +1601,7 @@ fn chest_states(
                 "minecraft:waxed_oxidized_copper_chest" => (false, 8),
                 _ => return None,
             };
-            let get = |k: &str| props.iter().find(|(p, _)| p == k).map(|(_, v)| v.as_str());
+            let get = |k: &str| props.iter().find(|(p, _)| *p == k).map(|&(_, v)| v);
             let facing = ["north", "east", "south", "west"]
                 .iter()
                 .position(|f| Some(*f) == get("facing"))? as u8;
@@ -1608,30 +1624,30 @@ fn chest_states(
 
 /// Состояние печи → то же с другим `lit`.
 fn furnace_states(blocks: &Blocks) -> std::collections::HashMap<u32, u32> {
-    let mut by_props: std::collections::HashMap<(String, Vec<(String, String)>), u32> =
-        Default::default();
+    type Key = chunkwake_data::world::BlockState;
+    let mut by_props: std::collections::HashMap<Key, u32> = Default::default();
     for id in 0..blocks.state_count() as u32 {
         if let Some((name, props)) = blocks.state(id)
             && chunkwake_data::world::FURNACES.contains(&name)
         {
-            by_props.insert((name.to_owned(), props.to_vec()), id);
+            by_props.insert((name, props.to_vec()), id);
         }
     }
     by_props
         .iter()
         .filter_map(|((name, props), &id)| {
-            let flipped: Vec<(String, String)> = props
+            let flipped: chunkwake_data::world::Properties = props
                 .iter()
-                .map(|(k, v)| {
+                .map(|&(k, v)| {
                     let v = if k == "lit" {
                         if v == "true" { "false" } else { "true" }
                     } else {
                         v
                     };
-                    (k.clone(), v.to_owned())
+                    (k, v)
                 })
                 .collect();
-            Some((id, *by_props.get(&(name.clone(), flipped))?))
+            Some((id, *by_props.get(&(*name, flipped))?))
         })
         .collect()
 }
@@ -2563,7 +2579,7 @@ fn block_name_for_item(item: &str) -> &str {
 /// Листва не поднимает карты движения — иначе миникарта считает игрока в пещере.
 fn height_classes(
     data_dir: &Path,
-    states: &[Option<(String, chunkwake_data::world::Properties)>],
+    states: &[Option<chunkwake_data::world::BlockState>],
 ) -> Result<Vec<u8>, String> {
     let motion = block_tag(data_dir, "#minecraft:blocks_motion_in_heightmap")?;
     let bare = block_tag(data_dir, "#minecraft:blocks_motion_in_heightmap_no_leaves")?;
@@ -2583,26 +2599,28 @@ fn height_classes(
             let Some((name, props)) = s else {
                 return 0;
             };
-            let fluid = ALWAYS.contains(&name.as_str())
-                || props.iter().any(|(k, v)| k == "waterlogged" && v == "true");
+            let fluid = ALWAYS.contains(name)
+                || props
+                    .iter()
+                    .any(|&(k, v)| k == "waterlogged" && v == "true");
             let mut bits = 0u8;
             let air = matches!(
-                name.as_str(),
+                *name,
                 "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
             );
             if !air {
                 bits |= 1;
             }
-            if motion.contains(name) || fluid {
+            if motion.contains(*name) || fluid {
                 bits |= 2;
             }
-            if bare.contains(name) || fluid {
+            if bare.contains(*name) || fluid {
                 bits |= 4;
             }
             // `OCEAN_FLOOR`: всё, что не вода и не листва. Листва берётся из
             // тега `#minecraft:leaves`, потому что таблицу классов собирают
             // здесь же, а `props` про листву ничего не знает.
-            if !air && !fluid && !leaves.contains(name) {
+            if !air && !fluid && !leaves.contains(*name) {
                 bits |= chunkwake_world::OCEAN_FLOOR;
             }
             bits
@@ -2662,7 +2680,7 @@ fn ns(name: &str) -> String {
 }
 
 /// Состояния с жидкостью: вода, лава, пузырьки, водоросли и всё затопленное.
-fn fluid_states(states: &[Option<(String, chunkwake_data::world::Properties)>]) -> Vec<bool> {
+fn fluid_states(states: &[Option<chunkwake_data::world::BlockState>]) -> Vec<bool> {
     const ALWAYS: &[&str] = &[
         "minecraft:water",
         "minecraft:lava",
@@ -2676,8 +2694,10 @@ fn fluid_states(states: &[Option<(String, chunkwake_data::world::Properties)>]) 
         .iter()
         .map(|s| {
             s.as_ref().is_some_and(|(name, props)| {
-                ALWAYS.contains(&name.as_str())
-                    || props.iter().any(|(k, v)| k == "waterlogged" && v == "true")
+                ALWAYS.contains(name)
+                    || props
+                        .iter()
+                        .any(|&(k, v)| k == "waterlogged" && v == "true")
             })
         })
         .collect()
@@ -2687,7 +2707,7 @@ fn fluid_states(states: &[Option<(String, chunkwake_data::world::Properties)>]) 
 ///
 /// Отдельно от [`state_flags`], потому что первый байт читается в коллизиях
 /// мобов и свете, и расширять его ради редких проверок не нужно.
-fn extra_flags(states: &[Option<(String, chunkwake_data::world::Properties)>]) -> Vec<u8> {
+fn extra_flags(states: &[Option<chunkwake_data::world::BlockState>]) -> Vec<u8> {
     use chunkwake_world::extra as xf;
     states
         .iter()
@@ -2715,7 +2735,7 @@ fn extra_flags(states: &[Option<(String, chunkwake_data::world::Properties)>]) -
 }
 
 /// Третий байт флагов: то, чего не влезло во второй.
-fn rare_flags(states: &[Option<(String, chunkwake_data::world::Properties)>]) -> Vec<u8> {
+fn rare_flags(states: &[Option<chunkwake_data::world::BlockState>]) -> Vec<u8> {
     use chunkwake_world::rare as rf;
     states
         .iter()
@@ -2741,7 +2761,7 @@ fn rare_flags(states: &[Option<(String, chunkwake_data::world::Properties)>]) ->
 ///
 /// Те же имена, что в `poi::of_block`, но считается один раз за старт:
 /// скан нового чанка иначе сравнивал бы строки на каждом из 98 тыс. блоков.
-fn poi_bits(states: &[Option<(String, chunkwake_data::world::Properties)>]) -> Vec<u16> {
+fn poi_bits(states: &[Option<chunkwake_data::world::BlockState>]) -> Vec<u16> {
     use chunkwake_net::play::poi_group;
     states
         .iter()
@@ -2750,7 +2770,7 @@ fn poi_bits(states: &[Option<(String, chunkwake_data::world::Properties)>]) -> V
                 // `PoiTypes.HOME` — только изголовья.
                 if props
                     .iter()
-                    .any(|(key, value)| key == "part" && value == "foot")
+                    .any(|&(key, value)| key == "part" && value == "foot")
                 {
                     return 0;
                 }
@@ -2766,7 +2786,7 @@ fn poi_bits(states: &[Option<(String, chunkwake_data::world::Properties)>]) -> V
 /// Считается один раз при сборке мира. Всё это тик спрашивает у блоков
 /// миллионы раз за сессию (коллизии мобов, свет, наблюдатели, жидкости), и
 /// сравнение имён там стоило дороже самого поиска блока.
-fn state_flags(states: &[Option<(String, chunkwake_data::world::Properties)>]) -> Vec<u8> {
+fn state_flags(states: &[Option<chunkwake_data::world::BlockState>]) -> Vec<u8> {
     use chunkwake_world::flags as f;
     states
         .iter()
@@ -3062,6 +3082,9 @@ fn build_dimension_with_state(
         std::sync::Arc::new(move |pos| structures_world.structures_at(pos));
     let structures_full_at: StructuresAtFn =
         std::sync::Arc::new(move |pos| structures_full_world.structures_full_at(pos));
+    let list_world = built.clone();
+    let structure_list: chunkwake_net::play::StructureListFn =
+        std::sync::Arc::new(move |x, z| list_world.structures_referenced(x, z));
     let structure_start_world = built.clone();
     let structure_start_at: chunkwake_net::play::StructureStartAtFn =
         std::sync::Arc::new(move |name, pos| structure_start_world.structure_start_at(name, pos));
@@ -3086,6 +3109,7 @@ fn build_dimension_with_state(
             structures_at: Some(structures_at),
             structures_full_at: Some(structures_full_at),
             structure_start_at: Some(structure_start_at),
+            structure_list: Some(structure_list),
             void_platform: None,
             min_y,
             seed,

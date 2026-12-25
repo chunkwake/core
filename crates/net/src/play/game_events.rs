@@ -73,6 +73,7 @@ fn center(pos: [i32; 3]) -> [f64; 3] {
     ]
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Сенсоры секции: `GameEventListenerRegistry` строится один раз и
     /// сбрасывается при изменении блоков (`after_block_change`).

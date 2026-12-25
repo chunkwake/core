@@ -122,7 +122,7 @@ final class BlockEvents {
     }
 
     /** Инвентарь блока из полей {@code x y z имя}, начиная с {@code at}. */
-    private static Inventory inventory(World world, String[] f, int at) {
+    static Inventory inventory(World world, String[] f, int at) {
         Location loc = new Location(world, Integer.parseInt(f[at]), Integer.parseInt(f[at + 1]), Integer.parseInt(f[at + 2]));
         String name = f[at + 3].substring(f[at + 3].indexOf(':') + 1);
         InventoryType type = switch (name) {

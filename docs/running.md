@@ -56,6 +56,21 @@ CHUNKWAKE_HOME=/var/lib/chunkwake chunkwake run --dir /srv/chunkwake
 
 `CHUNKWAKE_HOME` переносит `generated/` и `api/`; мир, `server.properties` и `logs/` остаются в `--dir`.
 
+## Удалённая консоль и Query
+
+Ключи `server.properties` те же, что у ванили; по умолчанию всё выключено:
+
+| Ключ | По умолчанию | Что делает |
+|---|---|---|
+| `enable-rcon` | `false` | включает RCON; без `rcon.password` он не запустится |
+| `rcon.port` | `25575` | порт TCP |
+| `rcon.password` | пусто | пароль; RCON передаёт его открытым текстом, не выставляйте порт в интернет |
+| `enable-query` | `false` | включает ответы GameSpy 4 |
+| `query.port` | `25565` | порт UDP |
+| `enable-code-of-conduct` | `false` | показывает при входе текст из `codeofconduct/<язык>.txt` |
+| `pause-when-empty-seconds` | `-1` | через сколько секунд без игроков мир останавливается; `-1` — никогда, как у Paper |
+| `bug-report-link` | пусто | ссылка в меню паузы клиента |
+
 ## Запуск как служба
 
 Linux: готовый юнит — `contrib/systemd/chunkwake.service`. Скопируйте его в `/etc/systemd/system/`, поправьте пути и пользователя, затем `systemctl enable --now chunkwake`. Юнит запускает сервер отдельным пользователем, держит состояние в `/var/lib/chunkwake` и перезапускает процесс при падении.

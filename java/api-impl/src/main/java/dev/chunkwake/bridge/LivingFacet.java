@@ -54,7 +54,13 @@ final class LivingFacet extends Facet implements LivingExtras {
 
     public int getNoDamageTicks() { return nbt.i("cw.invulnerable"); }
     public void setNoDamageTicks(int ticks) { nbt.write("cw.invulnerable", Math.clamp(ticks, 0, 255)); }
-    public int getMaximumNoDamageTicks() { return 20; }
+    public int getMaximumNoDamageTicks() {
+        return (int) EntityNbt.num(nbt.read(), "cw.invulnerable_duration", 20);
+    }
+    public double getAbsorptionAmount() { return nbt.d("cw.absorption"); }
+    public void setHurtDirection(float direction) {
+        throw new UnsupportedOperationException("Cannot set the hurt direction on a non player");
+    }
     public double getLastDamage() { return nbt.d("cw.last_damage"); }
     public void setLastDamage(double damage) { nbt.write("cw.last_damage", (float) damage); }
     public int getNoActionTicks() { return nbt.i("cw.no_action"); }
@@ -66,7 +72,14 @@ final class LivingFacet extends Facet implements LivingExtras {
     }
     public int getRemainingAir() { return nbt.i("Air"); }
     public void setRemainingAir(int air) { nbt.write("Air", air); }
-    public int getMaximumAir() { return 300; }
+    public int getMaximumAir() { return (int) EntityNbt.num(nbt.read(), "cw.max_air", 300); }
+    public boolean isFreezeTickingLocked() { return nbt.bool("cw.freeze_locked"); }
+    public boolean hasNoPhysics() { return nbt.bool("cw.no_physics"); }
+    public boolean isGliding() { return (posture("") & 0x80) != 0; }
+
+    private int posture(String change) {
+        return EntityExtras.number(c.world().request("entity posture " + c.id + change).trim());
+    }
 
     public boolean hasAI() { return !nbt.bool("cw.no_ai"); }
     public void setAI(boolean ai) { nbt.write("cw.no_ai", !ai); }
@@ -76,7 +89,9 @@ final class LivingFacet extends Facet implements LivingExtras {
     public void setRemoveWhenFarAway(boolean remove) { nbt.write("cw.persistent", !remove); }
     public boolean isClimbing() { return nbt.bool("cw.climbing"); }
     public boolean isSleeping() { return living().getPose() == Pose.SLEEPING; }
-    public boolean isSwimming() { return living().getPose() == Pose.SWIMMING; }
+    public boolean isSwimming() {
+        return (posture("") & 0x10) != 0 || living().getPose() == Pose.SWIMMING;
+    }
     public float getBodyYaw() { return (float) nbt.d("cw.yaw"); }
     public void setBodyYaw(float yaw) { nbt.write("cw.yaw", yaw); }
     public double getEyeHeight(boolean ignorePose) { return living().getEyeHeight(); }
@@ -208,6 +223,37 @@ final class LivingFacet extends Facet implements LivingExtras {
     static final class MobFacet extends Facet {
         MobFacet(Ctx c) {
             super(c);
+        }
+
+        public void setMaximumNoDamageTicks(int ticks) {
+            nbt.write("cw.invulnerable_duration", Math.clamp(ticks, 0, 255));
+        }
+        /** Как Paper: не выше атрибута {@code max_absorption}. */
+        public void setAbsorptionAmount(double amount) {
+            if (!(amount >= 0) || Double.isInfinite(amount)) {
+                throw new IllegalArgumentException("amount < 0 or non-finite");
+            }
+            var max = ((LivingEntity) c.api.get()).getAttribute(Attribute.MAX_ABSORPTION);
+            nbt.write("cw.absorption", (float) Math.min(amount, max == null ? 0 : max.getValue()));
+        }
+        public void setKiller(Player killer) {
+            nbt.write("cw.killer", killer == null ? "" : killer.getUniqueId().toString());
+        }
+        public void setMaximumAir(int ticks) { nbt.write("cw.max_air", ticks); }
+        public void lockFreezeTicks(boolean locked) { nbt.write("cw.freeze_locked", locked); }
+        public void setNoPhysics(boolean noPhysics) { nbt.write("cw.no_physics", noPhysics); }
+        public void setGliding(boolean gliding) {
+            c.world().request("entity posture " + c.id + " 128 " + (gliding ? 1 : 0));
+        }
+        public void setSwimming(boolean swimming) {
+            c.world().request("entity posture " + c.id + " 16 " + (swimming ? 1 : 0));
+        }
+
+        public void setPose(Pose pose, boolean fixed) {
+            if (pose == null) {
+                throw new IllegalArgumentException("Pose cannot be null");
+            }
+            nbt.write("cw.pose", pose.ordinal());
         }
 
         public LivingEntity getTarget() {

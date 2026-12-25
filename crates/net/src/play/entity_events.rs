@@ -6,6 +6,7 @@
 
 use super::mobs::MobEntry;
 use super::*;
+pub(crate) use crate::cause::bukkit_cause;
 use crate::live::Event;
 use crate::mobs::goals::Out;
 use crate::mobs::{self as mb, Mob, Species};
@@ -37,48 +38,6 @@ pub(super) fn damage_arg(token: &str, cause: &str, amount: f32, rest: &str) -> S
     format!("{token}\n{cause} {amount} 0 0 0 0 0 0 {rest}")
 }
 
-/// `CraftEventFactory.handleEntityDamageEvent`: причина Bukkit по типу урона.
-pub(crate) fn bukkit_cause(kind: &str, blamed: bool) -> &'static str {
-    match kind.trim_start_matches("minecraft:") {
-        "arrow" | "trident" | "mob_projectile" | "fireball" | "wind_charge" | "wither_skull"
-        | "thrown" | "spit" => "PROJECTILE",
-        "explosion" | "player_explosion" if blamed => "ENTITY_EXPLOSION",
-        "fireworks" => "ENTITY_EXPLOSION",
-        "explosion" | "player_explosion" | "bad_respawn_point" => "BLOCK_EXPLOSION",
-        "sweep" => "ENTITY_SWEEP_ATTACK",
-        "mob_attack" | "player_attack" | "mob_attack_no_aggro" | "sting" | "mace_smash" => {
-            "ENTITY_ATTACK"
-        }
-        "fall" | "ender_pearl" | "stalagmite" => "FALL",
-        "in_fire" => "FIRE",
-        "on_fire" => "FIRE_TICK",
-        "melting" => "MELTING",
-        "lava" => "LAVA",
-        "hot_floor" => "HOT_FLOOR",
-        "campfire" => "CAMPFIRE",
-        "cactus" | "sweet_berry_bush" => "CONTACT",
-        "drown" => "DROWNING",
-        "dry_out" => "DRYOUT",
-        "freeze" => "FREEZE",
-        "cramming" => "CRAMMING",
-        "lightning_bolt" => "LIGHTNING",
-        "in_wall" => "SUFFOCATION",
-        "fly_into_wall" => "FLY_INTO_WALL",
-        "falling_block" | "falling_anvil" | "falling_stalactite" => "FALLING_BLOCK",
-        "poison" => "POISON",
-        "magic" | "indirect_magic" => "MAGIC",
-        "wither" => "WITHER",
-        "thorns" => "THORNS",
-        "sonic_boom" => "SONIC_BOOM",
-        "starve" => "STARVATION",
-        "out_of_world" => "VOID",
-        "outside_border" => "WORLD_BORDER",
-        "generic_kill" => "KILL",
-        "dragon_breath" => "DRAGON_BREATH",
-        _ => "CUSTOM",
-    }
-}
-
 /// Ключ `damage_type` для причин, у которых в реестре нет своей записи.
 fn registry_kind(kind: &str) -> &str {
     match kind {
@@ -91,6 +50,7 @@ fn registry_kind(kind: &str) -> &str {
 }
 
 /// Токен немобовой сущности (`Ctx.entity`).
+#[own_unit]
 impl PlayPlan {
     /// `PlayerLaunchProjectileEvent` придержанному снаряду: `None` — отменён
     /// и убран, иначе — тратить ли предмет.
@@ -134,6 +94,7 @@ pub(super) struct Lifecycle {
     causes: Mutex<FxHashMap<i32, &'static str>>,
 }
 
+#[chunkwake_units::own_unit]
 impl Lifecycle {
     /// Токен сущности, которой, может быть, уже нет.
     fn token(&self, id: i32) -> Option<String> {
@@ -232,8 +193,10 @@ struct Seen {
     vehicle: Option<i32>,
     equipment: [Option<Stack>; 6],
     warden: Vec<(u128, u16)>,
+    habits: super::mob_events::Habits,
 }
 
+#[chunkwake_units::own_unit]
 impl Seen {
     fn of(e: &MobEntry) -> Self {
         let m = &e.mob;
@@ -256,6 +219,7 @@ impl Seen {
             vehicle: e.vehicle,
             equipment: m.equipment,
             warden: m.warden_anger.clone(),
+            habits: super::mob_events::Habits::of(m),
         }
     }
 }
@@ -263,6 +227,8 @@ impl Seen {
 /// Снимок мобов тика; пуст, если следить не за чем.
 pub(super) struct Watch {
     seen: FxHashMap<i32, Seen>,
+    /// Слизни с запретом целей на этот тик (`cube_vetoes`).
+    vetoed: Vec<i32>,
 }
 
 const WATCHED: [Event; 15] = [
@@ -308,6 +274,7 @@ const PHASES: [&str; 11] = [
 
 const SLOT_NAMES: [&str; 6] = ["HAND", "OFF_HAND", "FEET", "LEGS", "CHEST", "HEAD"];
 
+#[own_unit]
 impl PlayPlan {
     /// Событие с одной лишь отменой.
     pub(super) fn entity_cancelled(&self, kind: Event, arg: impl FnOnce() -> String) -> bool {
@@ -610,6 +577,7 @@ impl PlayPlan {
         };
         for (id, e) in dead {
             let Some(health) = self.mob_loot(id, &e) else {
+                self.pet_death_message(id, &e.mob);
                 continue;
             };
             let shown = {
@@ -847,12 +815,23 @@ impl PlayPlan {
 
     /// Снимок мобов перед тиком ИИ.
     pub(super) fn watch_mobs(&self) -> Option<Watch> {
-        if !WATCHED.iter().any(|&k| self.wants(k)) {
+        self.veto_mob_effects();
+        let tick = &super::mob_events::TICK_EVENTS;
+        let small = &super::small_mechanics::TICK_EVENTS;
+        if !WATCHED
+            .iter()
+            .chain(tick)
+            .chain(small)
+            .any(|&k| self.wants(k))
+        {
             return None;
         }
+        let vetoed = self.cube_vetoes();
+        self.veto_enderman_escapes();
         let mobs = self.sim().mobs.lock().unwrap();
         Some(Watch {
             seen: mobs.iter().map(|(&id, e)| (id, Seen::of(e))).collect(),
+            vetoed,
         })
     }
 
@@ -866,6 +845,7 @@ impl PlayPlan {
         summons: &mut Vec<[f64; 3]>,
         blocks: &mut Vec<([i32; 3], u32)>,
     ) -> Vec<i32> {
+        self.lift_vetoes(&watch.vetoed);
         let changed: Vec<(i32, Seen, Seen, u128)> = {
             let mobs = self.sim().mobs.lock().unwrap();
             watch
@@ -889,6 +869,12 @@ impl PlayPlan {
         for (id, old, new, target) in &changed {
             let (id, target) = (*id, *target);
             let token = mob_token(id, old.species);
+            if self.habit_events(id, &old.habits) {
+                resync.insert(id);
+            }
+            if self.small_mob_checks(id, old.habits.bat_resting, outs) {
+                resync.insert(id);
+            }
             // Телепорт ИИ (эндермен, шалкер, питомец) — скачок за один тик.
             let d2: f64 = (0..3).map(|i| (new.pos[i] - old.pos[i]).powi(2)).sum();
             let jumper = matches!(old.species, Species::Enderman | Species::Shulker)
@@ -1424,6 +1410,7 @@ fn intensities(s: &str) -> Splash {
         .collect()
 }
 
+#[own_unit]
 impl PlayPlan {
     fn item_line(&self, name: &str, extra: u32) -> String {
         self.item_id(name).map_or_else(
@@ -1545,6 +1532,7 @@ pub(super) struct Before {
     color: u8,
 }
 
+#[chunkwake_units::own_unit]
 impl Before {
     pub(super) fn of(m: &Mob) -> Self {
         Before {
@@ -1587,6 +1575,7 @@ const DYES: [&str; 16] = [
     "BLACK",
 ];
 
+#[own_unit]
 impl PlayPlan {
     fn edit_mob(&self, id: i32, f: impl FnOnce(&mut Mob)) {
         if let Some(e) = self.sim().mobs.lock().unwrap().get_mut(&id) {
@@ -1874,6 +1863,7 @@ impl PlayPlan {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `EntityShootBowEvent` моба: стрела `shot` ещё не полетела.
     pub(super) fn shoot_bow_cancelled(
@@ -2023,6 +2013,7 @@ impl PlayPlan {
 /// (`EntityDropItemEvent`).
 pub(super) struct Dropper(i32);
 
+#[chunkwake_units::own_unit]
 impl Dropper {
     pub(super) fn of(id: i32, out: &Out) -> Self {
         let drops = matches!(

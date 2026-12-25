@@ -148,7 +148,7 @@ Folia делит мир на сетку фиксированного разме�
 
 ## Дополнительные этапы
 
-- **M4a** — FFM-мост и off-heap views вместо JNI MVP.
+- **M4a** — off-heap views поверх готового FFM-моста.
 - **M4b** — STM-тик: read/write-set, детерминированный коммит, откат; тесты
   гонок на синтетических плагинах.
 - **M6a** — анализ совместимости (ASM и shim-классы).
@@ -181,7 +181,7 @@ Folia делит мир на сетку фиксированного разме�
 - `crates/entity`, `crates/gameplay`, `crates/islands`, `crates/journal` —
   заготовки под ECS, механики, острова и журнал изменений; сейчас их код
   живёт в `crates/net`.
-- `crates/bridge` — JVM через JNI, загрузка плагинов, маршалинг событий и
+- `crates/bridge` — JVM и мост Panama FFM, загрузка плагинов, маршалинг событий и
   вызовов, handle-объекты на Rust-сущности.
 - `java/api-impl` — Gradle-модуль с реализацией `org.bukkit.*`, Paper и
   Folia API поверх официального `paper-api.jar` (compile-only).

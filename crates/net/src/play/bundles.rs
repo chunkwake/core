@@ -43,6 +43,7 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
     a.max(1)
 }
 
+#[chunkwake_units::own_unit]
 impl Frac {
     fn new(n: i64, d: i64) -> Option<Self> {
         if d == 0 {

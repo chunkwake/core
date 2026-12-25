@@ -19,51 +19,61 @@ fn class(size: usize) -> usize {
     (usize::BITS - size.max(1).leading_zeros()) as usize % CLASSES
 }
 
-/// Выборка мест выделения: класс размера из `CHUNKWAKE_ALLOC_TRACE`
-/// (например `13` — блоки 4–8 КиБ), каждый 64-й объект со стеком, пока жив.
-static TRACE_CLASS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(usize::MAX);
+/// Выборка мест выделения: `CHUNKWAKE_ALLOC_TRACE=1` запоминает стек каждого
+/// выделения, пересёкшего очередные [`STEP`] байт, пока блок жив. Вес места —
+/// его доля живой кучи, без перекоса в мелкие или крупные блоки.
+static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-type Traces = std::collections::HashMap<usize, String>;
+const STEP: usize = 32 * 1024;
+type Traces = std::collections::HashMap<usize, (String, usize)>;
 static LIVE: std::sync::Mutex<Option<Traces>> = std::sync::Mutex::new(None);
+/// Грубый фильтр адресов: освобождение невыбранного блока не берёт замок.
+static MAYBE: [std::sync::atomic::AtomicBool; 1 << 16] =
+    [const { std::sync::atomic::AtomicBool::new(false) }; 1 << 16];
 
 thread_local! {
     static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Включить выборку по классу размера из окружения.
+/// Включить выборку из окружения.
 pub fn init_trace() {
-    if let Some(c) = std::env::var("CHUNKWAKE_ALLOC_TRACE")
-        .ok()
-        .and_then(|v| v.parse().ok())
-    {
+    if std::env::var_os("CHUNKWAKE_ALLOC_TRACE").is_some() {
         *LIVE.lock().unwrap() = Some(Traces::new());
-        TRACE_CLASS.store(c, Ordering::Relaxed);
+        TRACE.store(true, Ordering::Relaxed);
     }
 }
 
 fn traced(ptr: *mut u8, size: usize, alloc: bool) {
-    if class(size) != TRACE_CLASS.load(Ordering::Relaxed) {
+    if !TRACE.load(Ordering::Relaxed) {
+        return;
+    }
+    let maybe = &MAYBE[(ptr as usize >> 4).wrapping_mul(0x9E37_79B1) >> 16 & 0xffff];
+    if alloc {
+        let before = SEEN.fetch_add(size, Ordering::Relaxed);
+        if before / STEP == (before + size) / STEP {
+            return;
+        }
+    } else if !maybe.load(Ordering::Relaxed) {
         return;
     }
     if INSIDE.with(|i| i.replace(true)) {
         return;
     }
     if alloc {
-        if SEEN.fetch_add(1, Ordering::Relaxed) % 1 == 0 {
-            let bt = std::backtrace::Backtrace::force_capture().to_string();
-            // Только кадры нашего кода: короче и группируется лучше.
-            let frames: Vec<&str> = bt
-                .lines()
-                .filter(|l| l.contains("chunkwake") && !l.contains("alloc_count"))
-                .take(6)
-                .map(str::trim)
-                .collect();
-            if let Ok(mut live) = LIVE.lock()
-                && let Some(map) = live.as_mut()
-            {
-                map.insert(ptr as usize, frames.join(" <- "));
-            }
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        // Только кадры нашего кода: короче и группируется лучше.
+        let frames: Vec<&str> = bt
+            .lines()
+            .filter(|l| l.contains("chunkwake") && !l.contains("rust_alloc"))
+            .filter(|l| !l.contains("alloc_count"))
+            .take(5)
+            .map(|l| l.trim().split_once(": ").map_or(l, |(_, name)| name))
+            .collect();
+        if let Ok(mut live) = LIVE.lock()
+            && let Some(map) = live.as_mut()
+        {
+            maybe.store(true, Ordering::Relaxed);
+            map.insert(ptr as usize, (frames.join(" <- "), size.max(STEP)));
         }
     } else if let Ok(mut live) = LIVE.lock()
         && let Some(map) = live.as_mut()
@@ -73,8 +83,16 @@ fn traced(ptr: *mut u8, size: usize, alloc: bool) {
     INSIDE.with(|i| i.set(false));
 }
 
-/// Самые частые живые места выделения из выборки.
+/// Самые тяжёлые живые места выделения, в мегабайтах.
 pub fn trace_report() -> String {
+    // Отчёт сам выделяет память под замком выборки.
+    INSIDE.with(|i| i.set(true));
+    let report = heaviest();
+    INSIDE.with(|i| i.set(false));
+    report
+}
+
+fn heaviest() -> String {
     let Ok(live) = LIVE.lock() else {
         return String::new();
     };
@@ -82,14 +100,14 @@ pub fn trace_report() -> String {
         return String::new();
     };
     let mut by: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for site in map.values() {
-        *by.entry(site.as_str()).or_default() += 1;
+    for (site, weight) in map.values() {
+        *by.entry(site.as_str()).or_default() += weight;
     }
     let mut v: Vec<_> = by.into_iter().collect();
     v.sort_by(|a, b| b.1.cmp(&a.1));
     v.iter()
-        .take(8)
-        .map(|(site, n)| format!("\n  x{} {site}", n * 64))
+        .take(60)
+        .map(|(site, n)| format!("\n  {:.1} MB {site}", *n as f64 / 1e6))
         .collect()
 }
 
@@ -159,4 +177,45 @@ pub fn report() -> String {
         }
     }
     format!("live {} MB; {}", total >> 20, parts.join(", "))
+}
+
+/// Где пустуют страницы mimalloc: по размеру блока — сколько страниц, занято и
+/// размещено КиБ. Только для замеров: обход идёт рядом с живыми выделениями.
+pub fn pages_report() -> String {
+    use libmimalloc_sys::{mi_heap_area_t, mi_heap_t, mi_heap_visit_blocks};
+    use std::collections::BTreeMap;
+    use std::ffi::c_void;
+    type Sizes = BTreeMap<usize, (usize, usize, usize)>;
+    unsafe extern "C" {
+        fn mi_heap_main() -> *mut mi_heap_t;
+    }
+    unsafe extern "C" fn visit(
+        _: *const mi_heap_t,
+        area: *const mi_heap_area_t,
+        block: *mut c_void,
+        _: usize,
+        out: *mut c_void,
+    ) -> bool {
+        if block.is_null() {
+            // SAFETY: `area` живёт на время вызова, `out` — карта из `pages_report`.
+            let (area, out) = unsafe { (&*area, &mut *out.cast::<Sizes>()) };
+            let row = out.entry(area.block_size.next_power_of_two()).or_default();
+            row.0 += 1;
+            row.1 += area.used * area.block_size;
+            row.2 += area.committed;
+        }
+        true
+    }
+    let mut sizes = Sizes::new();
+    // SAFETY: обходчик пишет только в `sizes`, она переживает вызов.
+    unsafe { mi_heap_visit_blocks(mi_heap_main(), false, Some(visit), (&raw mut sizes).cast()) };
+    let mut out = String::new();
+    for (size, (pages, used, committed)) in sizes {
+        out += &format!(
+            " ≤{size}: {pages} стр {}/{} КиБ;",
+            used >> 10,
+            committed >> 10
+        );
+    }
+    out
 }

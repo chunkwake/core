@@ -29,11 +29,9 @@ pub(super) fn ret(ctx: &super::Context<'_>, call: &Call<'_>) -> Outcome {
             }
             let outcome = match ctx.plan.run_command(call.source, line) {
                 Some(outcome) => outcome,
-                None => Outcome::Feedback(json!({
-                    "translate": "command.unknown.command",
-                    "with": [{"text": line}],
-                    "color": "red"
-                })),
+                None => {
+                    super::dispatch::syntax_error(line, 0, "command.unknown.command", Vec::new())
+                }
             };
             // Вложенный `/return` уже записал этот кадр: повтор не затирает его.
             let value = command_result(&outcome);

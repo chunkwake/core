@@ -145,52 +145,58 @@ public final class Registries implements RegistryAccess {
 
     private synchronized KeyedRegistry<org.bukkit.enchantments.Enchantment> enchantments() {
         if (enchantments == null) {
-            Map<NamespacedKey, String[]> all = new java.util.LinkedHashMap<>();
-            for (String line : world("enchantments").split("\n")) {
-                String[] f = line.trim().split(" ");
-                NamespacedKey k = f.length == 10 ? NamespacedKey.fromString(f[0]) : null;
-                if (k != null) {
-                    all.put(k, f);
-                }
-            }
-            // Legacy-имена (DAMAGE_ALL, PROTECTION_FIRE, ...) Paper находит
-            // через реестр; добавляем алиасы на современные ключи.
-            Map<NamespacedKey, NamespacedKey> legacy = new java.util.LinkedHashMap<>();
-            for (String line : world("enchantments").split("\n")) {
-                String modern = line.trim().split(" ")[0];
-                String shortName = modern.contains(":")
-                        ? modern.substring(modern.indexOf(':') + 1) : modern;
-                for (Map.Entry<String, String> alias : LEGACY_ENCHANTS.entrySet()) {
-                    if (alias.getValue().equals(shortName)) {
-                        legacy.put(NamespacedKey.minecraft(alias.getKey().toLowerCase(Locale.ROOT)),
-                                NamespacedKey.fromString(modern));
+            // Ответ ядра читается при первом обращении: в `bootstrap` его ещё нет,
+            // а `Registry.ENCHANTMENT` держит этот объект всегда.
+            RegistryValues.Lazy<Map<NamespacedKey, String[]>> all = new RegistryValues.Lazy<>(() -> {
+                Map<NamespacedKey, String[]> out = new java.util.LinkedHashMap<>();
+                for (String line : world("enchantments").split("\n")) {
+                    String[] f = line.trim().split(" ");
+                    NamespacedKey k = f.length == 10 ? NamespacedKey.fromString(f[0]) : null;
+                    if (k != null) {
+                        out.put(k, f);
                     }
                 }
-            }
+                return out;
+            });
             enchantments = new KeyedRegistry<>(
                     k -> {
-                        NamespacedKey target = legacy.getOrDefault(k, k);
-                        return all.containsKey(target)
-                                ? new EnchantmentImpl(target, all.get(target)) : null;
+                        String[] f = all.get().get(legacyEnchantment(k));
+                        return f == null ? null : new EnchantmentImpl(NamespacedKey.fromString(f[0]), f);
                     },
-                    () -> all.keySet().stream());
+                    () -> all.get().keySet().stream());
         }
         return enchantments;
+    }
+
+    /** Legacy-имена (DAMAGE_ALL, PROTECTION_FIRE, ...) Paper находит через реестр. */
+    private static NamespacedKey legacyEnchantment(NamespacedKey key) {
+        if (!key.getNamespace().equals(NamespacedKey.MINECRAFT)) {
+            return key;
+        }
+        for (Map.Entry<String, String> alias : LEGACY_ENCHANTS.entrySet()) {
+            if (alias.getKey().equalsIgnoreCase(key.getKey())) {
+                return NamespacedKey.minecraft(alias.getValue());
+            }
+        }
+        return key;
     }
 
     /** Эффекты сервера по порядку ID (запрос {@code effects} к Rust). */
     private synchronized KeyedRegistry<org.bukkit.potion.PotionEffectType> effects() {
         if (effects == null) {
-            List<NamespacedKey> keys = new java.util.ArrayList<>();
-            for (String line : world("effects").split("\n")) {
-                NamespacedKey k = NamespacedKey.fromString(line.trim());
-                if (k != null) {
-                    keys.add(k);
+            RegistryValues.Lazy<Map<NamespacedKey, Integer>> keys = new RegistryValues.Lazy<>(() -> {
+                Map<NamespacedKey, Integer> out = new java.util.LinkedHashMap<>();
+                for (String line : world("effects").split("\n")) {
+                    NamespacedKey k = NamespacedKey.fromString(line.trim());
+                    if (k != null) {
+                        out.put(k, out.size() + 1);
+                    }
                 }
-            }
+                return out;
+            });
             effects = new KeyedRegistry<>(
-                    k -> keys.contains(k) ? new EffectTypeImpl(k, keys.indexOf(k) + 1) : null,
-                    keys::stream);
+                    k -> keys.get().containsKey(k) ? new EffectTypeImpl(k, keys.get().get(k)) : null,
+                    () -> keys.get().keySet().stream());
         }
         return effects;
     }
@@ -220,7 +226,15 @@ public final class Registries implements RegistryAccess {
     private static volatile List<NamespacedKey> blockKeys;
 
     static boolean isBlock(NamespacedKey k) {
-        return IS_BLOCK.computeIfAbsent(k, key -> "1".equals(world("isblock " + key)));
+        Boolean known = IS_BLOCK.get(k);
+        if (known != null) {
+            return known;
+        }
+        String reply = world("isblock " + k);
+        if (!reply.isEmpty()) {
+            IS_BLOCK.put(k, "1".equals(reply));
+        }
+        return "1".equals(reply);
     }
 
     /** {@code Typed#isSolid}: флаг SOLID (бит 1) из реестра состояний Rust. */
@@ -259,6 +273,9 @@ public final class Registries implements RegistryAccess {
                         out.add(NamespacedKey.fromString(n));
                     }
                 }
+            }
+            if (out.isEmpty()) {
+                return List.of();
             }
             blockKeys = List.copyOf(out);
         }

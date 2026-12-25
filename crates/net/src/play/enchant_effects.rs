@@ -55,6 +55,7 @@ fn frost_disk(feet: [f64; 3], radius: i32) -> Vec<[i32; 3]> {
     out
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `EnchantmentHelper.modifyDamage`: прибавка чар предмета по виду цели.
     pub(super) fn weapon_bonus(&self, held: Slot, target: &str) -> f32 {
@@ -292,7 +293,30 @@ impl PlayPlan {
     }
 
     /// Износ вещи моба: сломанная пропадает.
-    fn wear_mob(&self, id: i32, slot: usize, amount: i32) {
+    fn wear_mob(&self, id: i32, slot: usize, mut amount: i32) {
+        // `EntityDamageItemEvent` мобов: отмена или новый урон.
+        if self.wants(Event::MobItemDamage) {
+            let worn = self
+                .sim()
+                .mobs
+                .lock()
+                .unwrap()
+                .get(&id)
+                .and_then(|e| e.mob.equipment[slot].map(|s| (e.mob.species, s)));
+            let Some((species, worn)) = worn else { return };
+            let reply = self.sync_event(Event::MobItemDamage, || {
+                format!(
+                    "{} {amount}\n{}",
+                    entity_events::mob_token(id, species),
+                    crate::stack_nbt::to_line(worn, self.item_name(worn.item))
+                )
+            });
+            match reply.as_deref() {
+                Some("c") => return,
+                Some(r) => amount = r.parse().unwrap_or(amount),
+                None => {}
+            }
+        }
         let broke = {
             let sim = self.sim();
             let mut mobs = sim.mobs.lock().unwrap();
@@ -952,11 +976,14 @@ impl PlayPlan {
         if gliding || wet {
             return false;
         }
-        let power = 0.458 * f64::from(level);
-        let (_, _, pitch) = self.player_at(uuid).unwrap_or_default();
-        let flat = f64::from(pitch).to_radians().cos() * power;
-        let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
-        self.push_control(uuid, Control::Velocity([-sin * flat, 0.0, cos * flat]));
+        // `EntityLungeEvent` отменяет только сам рывок: звук и расход остаются.
+        if let Some(strength) = self.lunge_power(uuid, level) {
+            let power = 0.458 * f64::from(strength);
+            let (_, _, pitch) = self.player_at(uuid).unwrap_or_default();
+            let flat = f64::from(pitch).to_radians().cos() * power;
+            let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
+            self.push_control(uuid, Control::Velocity([-sin * flat, 0.0, cos * flat]));
+        }
         let n = 1 + rand::random::<u32>() % 3;
         self.play_sound(
             None,

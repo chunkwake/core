@@ -249,7 +249,9 @@ final class EntityEventTable {
             for (int i = 0; i < c.lines(); i++) {
                 String[] f = c.line(i).split(" ");
                 if (f.length == 2 && c.entity(f[0]) instanceof Entity e) {
-                    c.call(new EntityRemoveEvent(e, EntityRemoveEvent.Cause.valueOf(f[1])));
+                    var cause = EntityRemoveEvent.Cause.valueOf(f[1]);
+                    PluginState.removed(e.getUniqueId(), cause);
+                    c.call(new EntityRemoveEvent(e, cause));
                 }
             }
             return "";
@@ -340,8 +342,14 @@ final class EntityEventTable {
             if (p == null || e == null) {
                 return "";
             }
-            return c.cancel(new PlayerBucketEntityEvent(p, e, c.stackOrAir(1), c.stackOrAir(2),
-                    c.of(EquipmentSlot.class, 2)));
+            // `callPlayerFishBucketEvent`: для рыбы — подкласс `PlayerBucketFishEvent`.
+            @SuppressWarnings("deprecation")
+            PlayerBucketEntityEvent event = e instanceof org.bukkit.entity.Fish fish
+                    ? new org.bukkit.event.player.PlayerBucketFishEvent(p, fish, c.stackOrAir(1),
+                            c.stackOrAir(2), c.of(EquipmentSlot.class, 2))
+                    : new PlayerBucketEntityEvent(p, e, c.stackOrAir(1), c.stackOrAir(2),
+                            c.of(EquipmentSlot.class, 2));
+            return c.cancel(event);
         }, PlayerBucketEntityEvent.getHandlerList());
         EventTable.on(SHEEP_DYE, c -> {
             if (!(c.entity(0) instanceof org.bukkit.entity.Sheep sheep)) {

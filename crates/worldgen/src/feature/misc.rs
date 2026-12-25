@@ -31,7 +31,7 @@ fn block(pal: &Palette, name: &str) -> Result<u32, String> {
 }
 
 /// `isSolidRender`, приближённо: твёрдый блок с полными гранями, не листва.
-fn solid_render(pal: &Palette, leaves: &[bool], s: u32) -> bool {
+fn solid_render(pal: &Palette, leaves: &super::StateSet, s: u32) -> bool {
     Palette::flag(&pal.solid, s)
         && pal.sturdy.get(s as usize) == Some(&63)
         && !Palette::flag(leaves, s)
@@ -86,7 +86,7 @@ pub(super) struct Spring {
     below: bool,
     rocks: i32,
     holes: i32,
-    valid: Arc<Vec<bool>>,
+    valid: Arc<super::StateSet>,
 }
 
 impl Spring {
@@ -396,8 +396,8 @@ impl Lake {
 /// под них тратятся как у ванили.
 #[derive(Debug)]
 pub(super) struct MonsterRoom {
-    blocked: Arc<Vec<bool>>,
-    leaves: Arc<Vec<bool>>,
+    blocked: Arc<super::StateSet>,
+    leaves: Arc<super::StateSet>,
 }
 
 impl MonsterRoom {
@@ -418,8 +418,8 @@ fn monster_room(
     level: &mut dyn Level,
     r: &mut Worldgen,
     o: Pos,
-    blocked: &[bool],
-    leaves: &[bool],
+    blocked: &super::StateSet,
+    leaves: &super::StateSet,
 ) {
     let solid = |level: &dyn Level, p: Pos| Palette::flag(&pal.solid, get(level, p));
     let air_at = |level: &dyn Level, p: Pos| pal.is_air(get(level, p));
@@ -529,7 +529,7 @@ fn monster_room(
 }
 
 /// `StructurePiece.reorient` для сундука.
-fn reorient(pal: &Palette, leaves: &[bool], level: &dyn Level, p: Pos, chest: u32) -> u32 {
+fn reorient(pal: &Palette, leaves: &super::StateSet, level: &dyn Level, p: Pos, chest: u32) -> u32 {
     let render = |d: usize| solid_render(pal, leaves, get(level, add(p, HORIZONTAL[d])));
     let mut solid = None;
     for (d, off) in HORIZONTAL.iter().enumerate() {
@@ -577,8 +577,8 @@ pub(super) struct Geode {
     middle: Provider,
     outer: Provider,
     placements: Vec<u32>,
-    cannot_replace: Arc<Vec<bool>>,
-    invalid: Arc<Vec<bool>>,
+    cannot_replace: Arc<super::StateSet>,
+    invalid: Arc<super::StateSet>,
     /// Слои: воздух, внутренний, средний, внешний.
     layers: [f64; 4],
     crack_chance: f32,
@@ -807,7 +807,7 @@ pub(super) struct RootSystem {
     level_test: i32,
     deviation: i32,
     root_radius: i32,
-    replaceable: Arc<Vec<bool>>,
+    replaceable: Arc<super::StateSet>,
     root: Provider,
     root_attempts: i32,
     column: i32,
@@ -966,9 +966,9 @@ pub(super) struct Multiface {
     ceiling: bool,
     wall: bool,
     spread: f32,
-    on: Arc<Vec<bool>>,
+    on: Arc<super::StateSet>,
     sculk_blocks: [u32; 3],
-    fire: Arc<Vec<bool>>,
+    fire: Arc<super::StateSet>,
 }
 
 impl Multiface {
@@ -1212,7 +1212,7 @@ impl Multiface {
 pub(super) struct SpeleoBlocks {
     base: u32,
     pointed: u32,
-    replaceable: Arc<Vec<bool>>,
+    replaceable: Arc<super::StateSet>,
     water: u32,
     lava: u32,
 }
@@ -1376,7 +1376,7 @@ pub(super) struct SpeleothemCluster {
     chance_at_max: f32,
     edge: i32,
     center: i32,
-    base_stone: Arc<Vec<bool>>,
+    base_stone: Arc<super::StateSet>,
 }
 
 impl SpeleothemCluster {
@@ -1635,7 +1635,7 @@ impl Large {
 /// `LargeDripstoneFeature`.
 #[derive(Debug)]
 pub(super) struct LargeDripstone {
-    replaceable: Arc<Vec<bool>>,
+    replaceable: Arc<super::StateSet>,
     search: i32,
     radius: (i32, i32),
     scale: FloatP,
@@ -1648,7 +1648,7 @@ pub(super) struct LargeDripstone {
     dripstone: u32,
     water: u32,
     lava: u32,
-    base_stone: Arc<Vec<bool>>,
+    base_stone: Arc<super::StateSet>,
 }
 
 impl LargeDripstone {
@@ -2587,10 +2587,10 @@ pub(super) struct SculkPatch {
     spread_rounds: i32,
     growth_rounds: i32,
     /// `sculk_replaceable_world_gen`: что жила обращает в скалк.
-    replaceable_wg: Arc<Vec<bool>>,
+    replaceable_wg: Arc<super::StateSet>,
     /// `sculk_replaceable`: доступ жилы к основе (`hasSubstrateAccess`).
-    replaceable: Arc<Vec<bool>>,
-    inhibitors: Arc<Vec<bool>>,
+    replaceable: Arc<super::StateSet>,
+    inhibitors: Arc<super::StateSet>,
     sculk: u32,
     vein: Multiface,
     shrieker: u32,
@@ -2658,7 +2658,7 @@ impl SculkPatch {
                 ceiling: true,
                 wall: true,
                 spread: 0.0,
-                on: Arc::new(Vec::new()),
+                on: Arc::default(),
                 sculk_blocks: [
                     block(pal, "minecraft:sculk")?,
                     block(pal, "minecraft:sculk_catalyst")?,

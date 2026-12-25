@@ -47,6 +47,10 @@ final class EventTable {
         EntityEventTable.register();
         WorldEventTable.register();
         DamageEvents.register();
+        MobEventTable.register();
+        SmallEventTable.register();
+        ConnectionEvents.register();
+        TrialEventTable.register();
     }
 
     /** @param lists событие нужно, если слушатели есть хотя бы в одном списке; пусто — нужно всегда. */

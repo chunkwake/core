@@ -2,9 +2,13 @@ package dev.chunkwake.via;
 
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.platform.PlatformTask;
+import com.viaversion.viaversion.configuration.AbstractViaConfig;
 import com.viaversion.viaversion.platform.UserConnectionViaVersionPlatform;
 import dev.chunkwake.bridge.ViaBridge;
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.List;
 import java.util.UUID;
 import java.util.logging.Logger;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
@@ -31,6 +35,36 @@ final class Platform extends UserConnectionViaVersionPlatform {
     @Override
     public Logger createLogger(String name) {
         return Logger.getLogger(name);
+    }
+
+    /**
+     * Как у Bukkit-платформы: {@code config.yml} со всеми её ключами. Базовый
+     * класс читает {@code viaversion.yml} и вычёркивает серверные настройки, так
+     * что {@code check-for-updates} и другие правки владельца не действовали.
+     */
+    @Override
+    protected AbstractViaConfig createConfig() {
+        File file = new File(getDataFolder(), "config.yml");
+        File old = new File(getDataFolder(), "viaversion.yml");
+        if (!file.exists() && old.exists()) {
+            try {
+                Files.copy(old.toPath(), file.toPath());
+            } catch (IOException e) {
+                getLogger().warning("Could not copy " + old + ": " + e.getMessage());
+            }
+        }
+        return new AbstractViaConfig(file, getLogger()) {
+            @Override
+            public List<String> getUnsupportedOptions() {
+                return VELOCITY_ONLY_OPTIONS;
+            }
+        };
+    }
+
+    /** Базовый класс писался для модов-прокси; здесь перевод делает сам сервер. */
+    @Override
+    public boolean isProxy() {
+        return false;
     }
 
     @Override

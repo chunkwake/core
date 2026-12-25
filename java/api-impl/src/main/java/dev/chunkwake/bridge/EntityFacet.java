@@ -448,6 +448,15 @@ final class EntityFacet extends Facet implements EntityExtras {
         return pose >= 0 && pose < Pose.values().length ? Pose.values()[pose] : Pose.STANDING;
     }
 
+    public boolean isSneaking() {
+        return (EntityExtras.number(c.world().request("entity posture " + c.id).trim()) & 2) != 0
+                || getPose() == Pose.SNEAKING;
+    }
+
+    public void setSneaking(boolean sneaking) {
+        c.world().request("entity posture " + c.id + " 2 " + (sneaking ? 1 : 0));
+    }
+
     public Component name() {
         Component custom = customName();
         return custom != null ? custom : Component.translatable(self().getType().translationKey());

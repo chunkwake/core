@@ -33,6 +33,7 @@ pub(crate) struct WitherSkull {
     life: i32,
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Тик боссов: босс-бары визера и дракона, черепа визера.
     pub(super) fn tick_bosses(&self) {

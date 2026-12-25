@@ -33,6 +33,7 @@ pub(super) struct PluginEntity {
     pub pitch: f32,
 }
 
+#[chunkwake_units::own_unit]
 impl PluginEntity {
     /// Строка `entity list`/`entity get`.
     fn line(&self, uuid: Uuid) -> String {
@@ -68,6 +69,7 @@ pub(super) fn nbt_uuid(tag: Option<&Tag>) -> Option<Uuid> {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `EntityType.create` для немобовых видов: плагины и `/summon`. `None` —
     /// такого вида здесь нет или сущность не встала.
@@ -938,6 +940,13 @@ macro_rules! mob_fields {
 mob_fields!(
     invulnerable,
     last_damage,
+    invulnerable_duration,
+    absorption,
+    no_physics,
+    bat_resting,
+    bat_target,
+    polar_bear_guard,
+    hive_wait,
     death_time,
     aggressive,
     target,
@@ -1116,6 +1125,7 @@ fn read_pos(t: Option<&Tag>) -> Option<[f64; 3]> {
     <[f64; 3]>::try_from(v).ok()
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Стек строкой `stack_nbt`; пустая строка — пусто.
     pub(super) fn line_tag(&self, stack: Option<Stack>) -> Tag {
@@ -1164,11 +1174,18 @@ impl PlayPlan {
             .carried_block
             .map_or_else(String::new, |s| self.state_name(s as u32).to_owned());
         insert(&mut c, "cw.carried", Tag::String(carried));
+        crate::play::mobs::write_mob_extra(m, &mut c);
         insert(&mut c, "cw.volume", Tag::Float(m.volume()));
         insert(&mut c, "cw.fox_trusted0", Field::tag(&m.fox_trusted[0]));
         insert(&mut c, "cw.fox_trusted1", Field::tag(&m.fox_trusted[1]));
         insert(&mut c, "cw.no_gravity", Tag::Byte(i8::from(m.no_gravity)));
         insert(&mut c, "Air", Tag::Int(e.environment.air));
+        insert(&mut c, "cw.max_air", Tag::Int(e.environment.max_air));
+        insert(
+            &mut c,
+            "cw.freeze_locked",
+            Tag::Byte(i8::from(e.environment.freeze_locked)),
+        );
         insert(&mut c, "TicksFrozen", Tag::Int(e.environment.frozen as i32));
         insert(&mut c, "Fire", Tag::Int(e.environment.burning as i32));
         insert(
@@ -1203,6 +1220,7 @@ impl PlayPlan {
             let changed = self.apply_mob_nbt(&mut e.mob, patch);
             let m = &mut e.mob;
             read_mob_fields(m, patch);
+            crate::play::mobs::read_mob_extra(m, patch);
             for (i, key) in ["cw.fox_trusted0", "cw.fox_trusted1"].iter().enumerate() {
                 if let Some(t) = patch.get(*key) {
                     m.fox_trusted[i].read(t);
@@ -1230,6 +1248,18 @@ impl PlayPlan {
                 e.environment.burning = v.max(0.0) as u32;
                 e.mob.on_fire = v > 0.0;
             }
+            if let Some(v) = patch.get("cw.max_air").and_then(tag_num) {
+                e.environment.max_air = v as i32;
+            }
+            if let Some(v) = patch.get("cw.freeze_locked").and_then(tag_num) {
+                e.environment.freeze_locked = v != 0.0;
+            }
+            // `LivingEntity.setKiller`: удар игрока «сейчас»; пустая строка — забыть.
+            if let Some(Tag::String(who)) = patch.get("cw.killer") {
+                let who = Uuid::parse_str(who).ok();
+                e.killer = who.map(|u| (u, -1));
+                e.mob.last_hurt_by = who.map(|u| (u.as_u128(), e.mob.tick_count));
+            }
             changed
         };
         if !changed.is_empty() {
@@ -1239,6 +1269,28 @@ impl PlayPlan {
             );
         }
         self.refresh_mob_meta(id);
+        // `Llama.joinCaravan` / `leaveCaravan`: ноль и меньше — выйти.
+        if let Some(head) = patch.get("cw.caravan_join").and_then(tag_num) {
+            let now = self
+                .sim()
+                .mobs
+                .lock()
+                .unwrap()
+                .get(&id)
+                .and_then(|e| e.mob.caravan_head);
+            if let Some(old) = now {
+                self.llama_leave_caravan(id, old);
+            }
+            if head > 0.0 {
+                self.llama_join_caravan(id, head as i32);
+            }
+        }
+        if let Some(pose) = patch.get("cw.pose").and_then(tag_num) {
+            self.hub.send_about(
+                id,
+                inv::set_entity_pose(self.ids.set_entity_data, id, pose as u8),
+            );
+        }
         self.mark_work();
         true
     }
@@ -1406,6 +1458,7 @@ impl PlayPlan {
             put("Pos", pos_tag(pos));
             put("Motion", pos_tag(cart.cart.vel));
             put("cw.max_speed", Tag::Double(cart.cart.max_speed_limit));
+            put("cw.damage", Tag::Float(cart.damage()));
             put("cw.on_ground", Tag::Byte(i8::from(cart.cart.on_ground)));
             if let Some(max) = cart.cart.max_speed {
                 put("cw.speed", Tag::Double(max));
@@ -1661,6 +1714,7 @@ impl PlayPlan {
         } else if let Some(cart) = self.sim().minecarts.lock().unwrap().get_mut(&id) {
             cart.cart.pos = pos.unwrap_or(cart.cart.pos);
             cart.cart.vel = motion.unwrap_or(cart.cart.vel);
+            cart.apply_plugin_fields(patch);
             cart.cart.max_speed_limit = num("cw.max_speed").unwrap_or(cart.cart.max_speed_limit);
             if let Some(x) = num("PushX") {
                 cart.cart.push[0] = x;
@@ -1800,6 +1854,29 @@ impl PlayPlan {
         let id = f.get(1).and_then(|v| v.parse::<i32>().ok())?;
         let other = || f.get(2).and_then(|v| v.parse::<i32>().ok());
         Some(match f[0] {
+            // `posture <id> [маска 0|1]`: присед, плавание и планирование в общем байте.
+            "posture" => {
+                if let (Some(mask), Some(on)) =
+                    (f.get(2).and_then(|v| v.parse::<u8>().ok()), f.get(3))
+                {
+                    self.edit_shared(id, |s| {
+                        s.posture = if *on == "1" {
+                            s.posture | mask
+                        } else {
+                            s.posture & !mask
+                        };
+                    });
+                }
+                self.shared_of(id).posture.to_string()
+            }
+            // `food <id> <предмет>`: `Animal.isFood`.
+            "food" => {
+                let item = f.get(2)?;
+                let mobs = self.sim().mobs.lock().unwrap();
+                mobs.get(&id)
+                    .is_some_and(|e| e.mob.species.is_food(item))
+                    .to_string()
+            }
             "nbt" => self
                 .entity_snapshot(id)
                 .map_or_else(String::new, |c| typed(&c)),

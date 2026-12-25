@@ -44,13 +44,19 @@ pub const MC_VERSION: &str = "26.3";
 
 /// Номера опций mimalloc v2/v3 (`mi_option_e`): освобождённые сегменты
 /// возвращаются ОС сразу, а не копятся в арене потока до следующей сборки.
+///
+/// Страницы размещаются по мере заполнения: у каждого потока на каждый класс
+/// размера своя страница до 512 КиБ, и целиком размещённые они занимали
+/// втрое больше самих данных.
 pub fn tune_allocator() {
     const MI_OPTION_PURGE_DECOMMITS: i32 = 5;
     const MI_OPTION_PURGE_DELAY: i32 = 15;
+    const MI_OPTION_PAGE_COMMIT_ON_DEMAND: i32 = 40;
     // SAFETY: функции настроек mimalloc безопасны до/после инициализации
     // и принимают только числа; потокобезопасность обеспечивает библиотека.
     unsafe {
         libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DECOMMITS, 1);
         libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, 0);
+        libmimalloc_sys::mi_option_set(MI_OPTION_PAGE_COMMIT_ON_DEMAND, 1);
     }
 }

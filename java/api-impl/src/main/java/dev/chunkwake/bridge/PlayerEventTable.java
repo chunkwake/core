@@ -135,10 +135,15 @@ final class PlayerEventTable {
         on(103, (c, p) -> {
             var names = new LinkedHashSet<String>(List.of(c.arg.split(" ")));
             var sent = new LinkedHashSet<>(names);
-            c.call(new PlayerCommandSendEvent(p, sent));
+            // `Commands.sendCommands`: дерево сперва у `AsyncPlayerSendCommandsEvent`.
+            ConnectionEvents.sendCommands(p, sent);
+            if (!sent.isEmpty()) {
+                c.call(new PlayerCommandSendEvent(p, sent));
+            }
             names.removeAll(sent);
             return String.join(" ", names);
-        }, PlayerCommandSendEvent.getHandlerList());
+        }, PlayerCommandSendEvent.getHandlerList(),
+                com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent.getHandlerList());
         EventTable.on(104, c -> {
             c.call(new WhitelistToggleEvent(c.b(0)));
             return "";
@@ -322,8 +327,18 @@ final class PlayerEventTable {
             if (c.call(e)) {
                 return "c";
             }
-            return e.getDamage() == c.i(0) ? "" : Integer.toString(e.getDamage());
-        }, PlayerItemDamageEvent.getHandlerList());
+            int damage = e.getDamage();
+            // `ItemStack.hurtAndBreak`: следом общее для всех живых `EntityDamageItemEvent`.
+            if (damage > 0) {
+                var general = new io.papermc.paper.event.entity.EntityDamageItemEvent(p, c.stackOrAir(1), damage);
+                if (c.call(general)) {
+                    return "c";
+                }
+                damage = general.getDamage();
+            }
+            return damage == c.i(0) ? "" : Integer.toString(damage);
+        }, PlayerItemDamageEvent.getHandlerList(),
+                io.papermc.paper.event.entity.EntityDamageItemEvent.getHandlerList());
         on(120, (c, p) -> {
             c.call(new PlayerItemBreakEvent(p, c.stackOrAir(1)));
             return "";
@@ -338,6 +353,11 @@ final class PlayerEventTable {
                 PlayerToggleFlightEvent.getHandlerList());
         on(327, (c, p) -> c.cancel(new org.bukkit.event.entity.EntityToggleSwimEvent(p, c.b(0))),
                 org.bukkit.event.entity.EntityToggleSwimEvent.getHandlerList());
+        // Ответ на `retrieveCookie`: `ключ hex|-`.
+        on(500, (c, p) -> {
+            PluginState.cookie(p.getUniqueId(), c.f(0), c.f(1));
+            return "";
+        });
         on(328, (c, p) -> {
             c.call(new org.bukkit.event.entity.EntityPoseChangeEvent(p,
                     org.bukkit.entity.Pose.values()[c.i(0)]));
@@ -455,8 +475,16 @@ final class PlayerEventTable {
             if (at != null) {
                 at.setYaw(c.fl(4));
             }
-            var e = new PlayerSetSpawnEvent(p, c.of(PlayerSetSpawnEvent.Cause.class, 0), at, c.b(5), c.b(6),
+            var cause = c.of(PlayerSetSpawnEvent.Cause.class, 0);
+            // `setRespawnPosition`: устаревшее событие идёт первым и передаёт итог новому.
+            var old = new org.bukkit.event.player.PlayerSpawnChangeEvent(p, at, c.b(5),
+                    cause == PlayerSetSpawnEvent.Cause.PLAYER_RESPAWN
+                            ? org.bukkit.event.player.PlayerSpawnChangeEvent.Cause.RESET
+                            : org.bukkit.event.player.PlayerSpawnChangeEvent.Cause.valueOf(cause.name()));
+            c.call(old);
+            var e = new PlayerSetSpawnEvent(p, cause, old.getNewSpawn(), old.isForced(), c.b(6),
                     c.b(6) ? Component.translatable("block.minecraft.set_spawn") : null);
+            e.setCancelled(old.isCancelled());
             if (c.call(e)) {
                 return "c";
             }
@@ -466,7 +494,7 @@ final class PlayerEventTable {
             }
             return now.getX() + " " + now.getY() + " " + now.getZ() + " " + now.getYaw() + " "
                     + (e.isForced() ? 1 : 0) + " " + (e.willNotifyPlayer() ? 1 : 0);
-        }, PlayerSetSpawnEvent.getHandlerList());
+        }, PlayerSetSpawnEvent.getHandlerList(), org.bukkit.event.player.PlayerSpawnChangeEvent.getHandlerList());
         // PlayerStatisticIncrementEvent: `тип значение было стало` → `c` или пусто.
         on(130, (c, p) -> {
             Statistic stat = statistic(c.f(0), c.f(1));
@@ -515,9 +543,23 @@ final class PlayerEventTable {
             if (c.call(e)) {
                 return "c";
             }
-            return e.getRecipe().equals(id) && e.isMakeAll() == c.b(1)
-                    ? "" : e.getRecipe() + " " + (e.isMakeAll() ? 1 : 0);
-        }, PlayerRecipeBookClickEvent.getHandlerList());
+            NamespacedKey chosen = e.getRecipe();
+            boolean all = e.isMakeAll();
+            // Затем устаревшее событие Bukkit: только при слушателях.
+            if (org.bukkit.event.player.PlayerRecipeBookClickEvent.getHandlerList()
+                    .getRegisteredListeners().length > 0) {
+                var recipe = org.bukkit.Bukkit.getRecipe(chosen);
+                if (recipe == null) {
+                    return "c";
+                }
+                var old = new org.bukkit.event.player.PlayerRecipeBookClickEvent(p, recipe, all);
+                c.call(old);
+                chosen = ((org.bukkit.Keyed) old.getRecipe()).getKey();
+                all = old.isShiftClick();
+            }
+            return chosen.equals(id) && all == c.b(1) ? "" : chosen + " " + (all ? 1 : 0);
+        }, PlayerRecipeBookClickEvent.getHandlerList(),
+                org.bukkit.event.player.PlayerRecipeBookClickEvent.getHandlerList());
         on(135, (c, p) -> {
             c.call(new PlayerRecipeBookSettingsChangeEvent(p,
                     c.of(PlayerRecipeBookSettingsChangeEvent.RecipeBookType.class, 0), c.b(1), c.b(2)));

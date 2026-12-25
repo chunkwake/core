@@ -150,7 +150,7 @@ macro_rules! world {
 #[test]
 fn time_and_seed_report_vanilla_text() {
     let plan = world!();
-    assert!(run(&plan, "time set day").contains("1000"));
+    assert!(run(&plan, "time set day").contains("commands.time.set.time_marker"));
     assert!(run(&plan, "time query daytime").contains("1000"));
     assert!(run(&plan, "time add 20").contains("1020"));
     assert!(run(&plan, "seed").contains("42"));
@@ -976,14 +976,14 @@ fn subcommand_literals_reach_the_right_handler() {
     let text = run(&plan, "gamemode creative @a");
     assert!(!text.contains("Incorrect argument"), "{text}");
     // `/tick` и `/whitelist` не требуют цели: проверяем реальный ответ.
-    assert!(run(&plan, "tick freeze").contains("commands.tick.freeze"));
-    assert!(run(&plan, "tick unfreeze").contains("commands.tick.unfreeze"));
-    assert!(run(&plan, "tick query").contains("TPS"));
+    assert!(run(&plan, "tick freeze").contains("commands.tick.status.frozen"));
+    assert!(run(&plan, "tick unfreeze").contains("commands.tick.status.running"));
+    assert!(run(&plan, "tick query").contains("commands.tick.query.rate"));
     assert!(run(&plan, "whitelist list").contains("commands.whitelist"));
     assert!(run(&plan, "debug start").contains("debug profiling"));
     run(&plan, "debug stop");
-    assert!(run(&plan, "banlist ips").contains("commands.banlist.ips"));
-    assert!(run(&plan, "banlist players").contains("commands.banlist.players"));
+    assert!(run(&plan, "banlist ips").contains("commands.banlist.none"));
+    assert!(run(&plan, "banlist players").contains("commands.banlist.none"));
 }
 
 /// `/data get block` и `/forceload add` разбирают подкоманду из пути.
@@ -1094,10 +1094,7 @@ fn clear_removes_one_stack_item() {
 fn list_uuids_prints_the_player_uuid() {
     let plan = world!();
     let empty = run(&plan, "list");
-    assert!(
-        empty.contains("There are 0 of a max of ") && !empty.contains("max of 0 players online"),
-        "{empty}"
-    );
+    assert!(empty.contains("commands.list.players 0 "), "{empty}");
     let uuid = chunkwake_net::Uuid::from_u128(7);
     plan.present_player(uuid, "Ada");
     let text = run(&plan, "list uuids");
@@ -1126,7 +1123,7 @@ fn execute_align_and_store_write_a_score() {
     assert!(stored.contains("1000"), "{stored}");
     assert_eq!(plan.score("Clock", "obj"), Some(1000));
     let modified = run(&plan, "scoreboard objectives modify obj rendertype hearts");
-    assert!(modified.contains("success"), "{modified}");
+    assert!(modified.contains("modify.rendertype"), "{modified}");
 }
 
 #[test]
@@ -1299,7 +1296,10 @@ fn locate_poi_finds_a_composter_and_mansion_is_missing() {
     // Ванила печатает Y точки интереса как «~» (`showLocateResult(.., false)`).
     assert!(found.contains("4 ~ 4"), "{found}");
     let missing = run(&plan, "locate structure minecraft:woodland_mansion");
-    assert!(missing.contains("commands.locate.failed"), "{missing}");
+    assert!(
+        missing.contains("commands.locate.structure.not_found"),
+        "{missing}"
+    );
     let villages = commands::suggestions(&plan, "locate structure village", 4);
     assert!(
         villages.iter().any(|s| s == "minecraft:village_plains"),
@@ -1346,7 +1346,7 @@ fn execute_slots_and_summon() {
         &format!("loot replace block 30 {y} 30 0 loot minecraft:blocks/stone"),
     );
     assert!(
-        placed.contains("commands.loot.replace.success"),
+        placed.contains("commands.drop.success"),
         "replace: {placed}"
     );
     // Без шёлкового касания `blocks/stone` даёт булыжник.
@@ -1491,7 +1491,7 @@ fn execute_conditions_height_and_numberformat() {
     );
 
     let formatted = run(&plan, "scoreboard objectives modify obj numberformat blank");
-    assert!(formatted.contains("success"), "{formatted}");
+    assert!(formatted.contains("objectiveFormat.set"), "{formatted}");
     assert!(
         format!("{:?}", plan.objective_format("obj")).contains("Blank"),
         "{:?}",
@@ -2442,7 +2442,7 @@ fn return_stops_the_current_function_and_stores_the_value() {
 
     assert!(run(&plan, "scoreboard objectives add obj dummy").contains("success"));
     let ran = run(&plan, "function minecraft:cw_ret7");
-    assert!(ran.contains("commands.function.success"), "{ran}");
+    assert!(ran.contains("commands.function.result"), "{ran}");
     assert_eq!(plan.score("Leak", "obj"), None);
 
     run(
@@ -2474,7 +2474,7 @@ fn return_stops_the_current_function_and_stores_the_value() {
         "{failed}"
     );
     assert!(
-        plain(&failed).contains("commands.function.failed"),
+        plain(&failed).contains("commands.function.result"),
         "{failed}"
     );
     run(
@@ -2621,7 +2621,7 @@ fn function_macro_substitutes_arguments_and_skips_without_them() {
 
     let substituted = run(&plan, "function minecraft:cw_macro {who:\"Ada\",n:7}");
     assert!(
-        substituted.contains("commands.function.success"),
+        substituted.contains("commands.function.scheduled.single"),
         "{substituted}"
     );
     assert_eq!(plan.score("Ada", "obj"), Some(7));
@@ -2642,7 +2642,10 @@ fn function_macro_substitutes_arguments_and_skips_without_them() {
         &plan,
         "function minecraft:cw_macro with storage minecraft:cw",
     );
-    assert!(stored.contains("commands.function.success"), "{stored}");
+    assert!(
+        stored.contains("commands.function.scheduled.single"),
+        "{stored}"
+    );
     assert_eq!(plan.score("Bea", "obj"), Some(4));
 }
 
@@ -2677,7 +2680,12 @@ fn item_replaces_slots_of_a_player_and_a_mob() {
         "{armor}"
     );
     let unknown = run(&plan, "item replace entity Ada saddle with minecraft:stone");
-    assert!(unknown.contains("unknown slot"), "{unknown}");
+    assert!(
+        unknown.contains("commands.item.target.failed.known_item"),
+        "{unknown}"
+    );
+    let typo = run(&plan, "item replace entity Ada pocket with minecraft:stone");
+    assert!(typo.contains("slot.unknown"), "{typo}");
     let bad_item = run(&plan, "item replace entity Ada weapon with minecraft:nope");
     assert!(bad_item.contains("argument.item.id.invalid"), "{bad_item}");
 
@@ -2696,7 +2704,7 @@ fn item_replaces_slots_of_a_player_and_a_mob() {
         "item replace block 0 0 0 container.0 with minecraft:stone",
     );
     assert!(
-        block.contains("commands.item.block.no_such_container"),
+        block.contains("commands.item.target.not_a_container"),
         "{block}"
     );
 
@@ -3969,7 +3977,7 @@ fn loot_rolls_block_entity_and_reports_unknown_tables() {
     plan.present_player(uuid, "Ada");
 
     let stone = run(&plan, "loot give Ada loot minecraft:blocks/stone");
-    assert!(stone.contains("commands.loot.give.single"), "{stone}");
+    assert!(stone.contains("commands.drop.success.single"), "{stone}");
     let short = run(&plan, "loot give players loot minecraft:blocks/stone");
     assert!(short.contains("argument.entity.notfound.player"), "{short}");
 
@@ -3979,7 +3987,7 @@ fn loot_rolls_block_entity_and_reports_unknown_tables() {
     for _ in 0..40 {
         let reply = run(&plan, "loot give Ada loot minecraft:entities/zombie");
         assert!(!reply.contains("argument.resource.not_found"), "{reply}");
-        if reply.contains("commands.loot.give.single") {
+        if reply.contains("commands.drop.success.single") {
             zombie_ok = true;
             break;
         }
@@ -3995,12 +4003,12 @@ fn loot_rolls_block_entity_and_reports_unknown_tables() {
         &plan,
         &format!("loot spawn 8 {y} 8 loot minecraft:blocks/stone"),
     );
-    assert!(spawned.contains("commands.loot.spawn"), "{spawned}");
+    assert!(spawned.contains("commands.drop.success"), "{spawned}");
     let chest = run(
         &plan,
         &format!("loot spawn 8 {y} 8 loot minecraft:chests/abandoned_mineshaft"),
     );
-    assert!(chest.contains("commands.loot.spawn"), "{chest}");
+    assert!(chest.contains("commands.drop.success"), "{chest}");
     assert!(
         run(&plan, &format!("setblock 20 {y} 20 minecraft:chest"))
             .contains("commands.setblock.success")
@@ -4009,10 +4017,7 @@ fn loot_rolls_block_entity_and_reports_unknown_tables() {
         &plan,
         &format!("loot insert 20 {y} 20 loot minecraft:blocks/stone"),
     );
-    assert!(
-        inserted.contains("commands.loot.insert.success"),
-        "{inserted}"
-    );
+    assert!(inserted.contains("commands.drop.success"), "{inserted}");
     // Предмет должен лежать в сундуке, а не только в ответе команды.
     let inside = run(&plan, &format!("data get block 20 {y} 20 Items"));
     assert!(inside.contains("stone"), "{inside}");
@@ -4020,10 +4025,7 @@ fn loot_rolls_block_entity_and_reports_unknown_tables() {
         &plan,
         &format!("loot replace block 20 {y} 20 0 loot minecraft:blocks/dirt"),
     );
-    assert!(
-        replaced.contains("commands.loot.replace.success"),
-        "{replaced}"
-    );
+    assert!(replaced.contains("commands.drop.success"), "{replaced}");
     let replaced_items = run(&plan, &format!("data get block 20 {y} 20 Items"));
     assert!(replaced_items.contains("dirt"), "{replaced_items}");
     let not_container = run(
@@ -4031,7 +4033,7 @@ fn loot_rolls_block_entity_and_reports_unknown_tables() {
         &format!("loot insert 8 {y} 8 loot minecraft:blocks/stone"),
     );
     assert!(
-        not_container.contains("commands.loot.replace.block.notAContainer")
+        not_container.contains("commands.item.target.not_a_container")
             || not_container.contains("argument.resource"),
         "{not_container}"
     );
@@ -4047,7 +4049,7 @@ fn loot_sources_cover_tables_kills_mining_and_fishing() {
     let y = plan.spawn_point()[1].floor() as i32;
 
     let stone = run(&plan, "loot give Ada loot minecraft:blocks/stone");
-    assert!(stone.contains("commands.loot.give.single"), "{stone}");
+    assert!(stone.contains("commands.drop.success.single"), "{stone}");
     assert!(
         run(
             &plan,
@@ -4059,7 +4061,10 @@ fn loot_sources_cover_tables_kills_mining_and_fishing() {
 
     for _ in 0..20 {
         let phantom = run(&plan, "loot give Ada loot minecraft:entities/phantom");
-        assert!(phantom.contains("commands.loot.failed"), "{phantom}");
+        assert!(
+            phantom.contains("commands.drop.success.multiple"),
+            "{phantom}"
+        );
     }
 
     assert!(
@@ -4072,7 +4077,7 @@ fn loot_sources_cover_tables_kills_mining_and_fishing() {
             "loot give Ada mine 4 {y} 4 minecraft:diamond_pickaxe[minecraft:enchantments={{\"minecraft:silk_touch\":1}}]"
         ),
     );
-    assert!(silk.contains("commands.loot.give.single"), "{silk}");
+    assert!(silk.contains("commands.drop.success.single"), "{silk}");
     assert!(
         run(
             &plan,
@@ -4098,7 +4103,7 @@ fn loot_sources_cover_tables_kills_mining_and_fishing() {
             "loot give Ada kill @e[type=minecraft:zombie,limit=1]",
         );
         assert!(!reply.contains("not supported"), "{reply}");
-        if reply.contains("commands.loot.give.single") {
+        if reply.contains("commands.drop.success.single") {
             flesh = true;
             break;
         }
@@ -4115,7 +4120,8 @@ fn loot_sources_cover_tables_kills_mining_and_fishing() {
             &format!("loot give Ada fish minecraft:gameplay/fishing/treasure 8 {y} 8"),
         );
         assert!(
-            reply.contains("commands.loot.give.single") || reply.contains("commands.loot.failed"),
+            reply.contains("commands.drop.success.single")
+                || reply.contains("commands.drop.success.multiple"),
             "{reply}"
         );
         let state = plan.player_state(uuid).expect("зеркало");
@@ -4139,7 +4145,7 @@ fn loot_sources_cover_tables_kills_mining_and_fishing() {
         "{filled}"
     );
     let mined = run(&plan, &format!("loot give Ada mine 6 {y} 6"));
-    assert!(mined.contains("commands.loot.give.single"), "{mined}");
+    assert!(mined.contains("commands.drop.success.single"), "{mined}");
     assert_eq!(
         plan.block_name_at([6, y, 6]).as_deref(),
         Some("minecraft:shulker_box"),
@@ -4168,7 +4174,7 @@ fn loot_mine_copies_a_chest_name() {
         .contains("commands.data.block.modified")
     );
     let mined = run(&plan, &format!("loot give Ada mine 12 {y} 12"));
-    assert!(mined.contains("commands.loot.give.single"), "{mined}");
+    assert!(mined.contains("commands.drop.success.single"), "{mined}");
     let state = plan.player_state(ada).expect("зеркало");
     assert!(state.contains("Bin"), "{state}");
     assert!(run(&plan, "give Ada minecraft:stone").contains("commands.give.success"));
@@ -4198,7 +4204,7 @@ fn loot_mine_copies_beehive_honey() {
             "loot give Ada mine 14 {y} 14 minecraft:diamond_pickaxe[minecraft:enchantments={{\"minecraft:silk_touch\":1}}]"
         ),
     );
-    assert!(mined.contains("commands.loot.give.single"), "{mined}");
+    assert!(mined.contains("commands.drop.success.single"), "{mined}");
     let state = plan.player_state(ada).expect("зеркало");
     assert!(state.contains("\"honey_level\":\"5\""), "{state}");
     assert!(run(&plan, "give Ada minecraft:stone").contains("commands.give.success"));
@@ -4244,7 +4250,7 @@ fn loot_mine_copies_hive_bees() {
             "loot give Ada mine 18 {y} 18 minecraft:diamond_pickaxe[minecraft:enchantments={{\"minecraft:silk_touch\":1}}]"
         ),
     );
-    assert!(mined.contains("commands.loot.give.single"), "{mined}");
+    assert!(mined.contains("commands.drop.success.single"), "{mined}");
     let inventory = run(&plan, "data get entity Ada Inventory");
     assert!(inventory.contains("minecraft:bee"), "{inventory}");
     assert!(inventory.contains("ticks_in_hive"), "{inventory}");
@@ -4302,10 +4308,7 @@ fn loot_replace_entity_puts_the_roll_in_a_player_slot() {
         &plan,
         "loot replace entity Ada hotbar.0 loot minecraft:blocks/stone",
     );
-    assert!(
-        placed.contains("commands.loot.replace.entity.success.single"),
-        "{placed}"
-    );
+    assert!(placed.contains("commands.drop.success"), "{placed}");
     assert!(
         run(
             &plan,
@@ -4326,10 +4329,7 @@ fn loot_replace_entity_puts_the_roll_in_a_player_slot() {
         &plan,
         "loot replace entity Ada hotbar.0 2 loot minecraft:blocks/stone",
     );
-    assert!(
-        counted.contains("commands.loot.replace.entity.success.single"),
-        "{counted}"
-    );
+    assert!(counted.contains("commands.drop.success"), "{counted}");
     assert!(
         run(
             &plan,
@@ -4357,10 +4357,7 @@ fn loot_replace_entity_puts_the_roll_in_a_player_slot() {
         &plan,
         "loot replace entity Ada hotbar.0 0 loot minecraft:blocks/stone",
     );
-    assert!(
-        zero.contains("commands.loot.replace.entity.success.single"),
-        "{zero}"
-    );
+    assert!(zero.contains("commands.drop.success"), "{zero}");
     assert!(
         run(
             &plan,
@@ -4381,24 +4378,21 @@ fn loot_replace_entity_puts_the_roll_in_a_player_slot() {
         &plan,
         "loot replace entity Ada hotbar.7 5 loot minecraft:blocks/stone",
     );
-    assert!(
-        overflow.contains("commands.loot.replace.entity.noSuchSlot"),
-        "{overflow}"
-    );
+    assert!(overflow.contains("commands.drop.success"), "{overflow}");
     assert!(
         run(
             &plan,
             "execute if items entity Ada hotbar.7 minecraft:diamond run say yes"
         )
-        .contains("yes"),
-        "короткий хвост слотов не перезаписывается"
+        .contains("commands.execute.conditional.fail"),
+        "лишние слоты ваниль пропускает, занятые переписывает"
     );
 
     let unknown = run(
         &plan,
         "loot replace entity Ada saddle loot minecraft:blocks/stone",
     );
-    assert!(unknown.contains("unknown slot"), "{unknown}");
+    assert!(unknown.contains("commands.drop.success"), "{unknown}");
     let missing = run(
         &plan,
         "loot replace entity Ada hotbar.0 loot minecraft:nope/table",
@@ -4422,19 +4416,13 @@ fn loot_replace_entity_puts_the_roll_in_a_player_slot() {
         &plan,
         "loot replace entity @e[type=minecraft:cow,limit=1] weapon.mainhand loot minecraft:blocks/stone",
     );
-    assert!(
-        cow.contains("commands.loot.replace.entity.noSuchSlot"),
-        "{cow}"
-    );
+    assert!(cow.contains("commands.drop.success"), "{cow}");
 
     let both = run(
         &plan,
         "loot replace entity @a inventory.0 loot minecraft:blocks/stone",
     );
-    assert!(
-        both.contains("commands.loot.replace.entity.success.multiple"),
-        "{both}"
-    );
+    assert!(both.contains("commands.drop.success.multiple"), "{both}");
     assert!(
         run(
             &plan,
@@ -5403,7 +5391,7 @@ fn command_limits_follow_the_gamerules() {
 
     run(&plan, "gamerule max_command_sequence_length 2");
     let ran = run(&plan, "function minecraft:cw_two");
-    assert!(ran.contains("commands.function.success"), "{ran}");
+    assert!(ran.contains("commands.function.scheduled.single"), "{ran}");
     assert_eq!(plan.score("A", "obj"), Some(1));
     assert_eq!(plan.score("B", "obj"), None);
 
@@ -5734,7 +5722,7 @@ fn projectiles_break_pots_only_when_the_rule_allows_it() {
 #[test]
 fn advance_time_freezes_the_day_but_not_the_game_clock() {
     let plan = world!();
-    assert!(run(&plan, "time set day").contains("1000"));
+    assert!(run(&plan, "time set day").contains("commands.time.set.time_marker"));
     assert!(run(&plan, "gamerule advance_time false").contains("commands.gamerule.set"));
     let day = run(&plan, "time query daytime");
     let game = run(&plan, "time query gametime");
@@ -6228,7 +6216,7 @@ fn command_success_is_told_to_other_operators() {
     assert!(run(&plan, "gamerule send_command_feedback true").contains("commands.gamerule.set"));
     plan.take_admin_notices();
     let server = Source::console();
-    plan.run_command(&server, "time set day");
+    plan.run_command(&server, "time set noon");
     let from_server = plan.take_admin_notices();
     assert!(from_server.iter().any(|(id, _)| *id == ada));
     assert!(from_server.iter().any(|(id, _)| *id == bea));

@@ -26,6 +26,7 @@ pub struct OpList {
     entries: Mutex<Vec<OpEntry>>,
 }
 
+#[chunkwake_units::own_unit]
 impl OpList {
     /// Пустой список без файла (тесты, сервер без каталога).
     pub fn empty() -> Self {

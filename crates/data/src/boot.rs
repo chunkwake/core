@@ -13,8 +13,8 @@ use crate::recipes::{CampfireCook, Cooking, Ingredient, Recipe, Recipes, Stonecu
 use crate::registries::{Builtin, Registry, RegistryData, RegistryTags};
 use crate::tools::{Tool, ToolRule};
 use crate::world::{
-    AttackRangeInfo, Blocks, BlocksAttacksInfo, DeathEffectInfo, DeathProtectionInfo, Drink, Food,
-    Fuel, ItemInfo, KineticCondition, KineticWeaponInfo, PiercingWeaponInfo, Properties,
+    AttackRangeInfo, BlockState, Blocks, BlocksAttacksInfo, DeathEffectInfo, DeathProtectionInfo,
+    Drink, Food, Fuel, ItemInfo, KineticCondition, KineticWeaponInfo, PiercingWeaponInfo,
     WeaponInfo,
 };
 use std::collections::{HashMap, HashSet};
@@ -1015,27 +1015,25 @@ fn r_blocks(r: &mut R<'_>) -> Result<Blocks, DataError> {
     let n = r.count()?;
     let mut pool = Vec::with_capacity(n);
     for _ in 0..n {
-        pool.push(r.str()?);
+        pool.push(crate::world::intern(&r.str()?));
     }
-    let get = |i: u32| -> Result<&str, DataError> {
+    let get = |i: u32| -> Result<&'static str, DataError> {
         pool.get(i as usize)
-            .map(String::as_str)
+            .copied()
             .ok_or_else(|| corrupt("block name out of range"))
     };
     let n = r.count()?;
-    let mut states: Vec<Option<(String, Properties)>> = Vec::with_capacity(n);
+    let mut states: Vec<Option<BlockState>> = Vec::with_capacity(n);
     for _ in 0..n {
         if r.u8()? == 0 {
             states.push(None);
             continue;
         }
-        let name = get(r.u32()?)?.to_owned();
+        let name = get(r.u32()?)?;
         let m = r.count()?;
         let mut props = Vec::with_capacity(m);
         for _ in 0..m {
-            let k = get(r.u32()?)?.to_owned();
-            let v = get(r.u32()?)?.to_owned();
-            props.push((k, v));
+            props.push((get(r.u32()?)?, get(r.u32()?)?));
         }
         states.push(Some((name, props)));
     }

@@ -33,6 +33,7 @@ pub(super) struct MapStore {
     last_sound: i64,
 }
 
+#[chunkwake_units::own_unit]
 impl MapStore {
     fn carries(&self, player: Uuid, id: i32) -> bool {
         self.carried.get(&player).is_some_and(|v| v.contains(&id))
@@ -45,6 +46,7 @@ impl MapStore {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `hasMapInvisibilityItemEquipped`: предмет на голове из тега данных.
     fn map_icon_hidden(&self, head: Slot) -> bool {
@@ -338,6 +340,7 @@ impl PlayPlan {
         let Some((feet, yaw, pitch)) = self.player_at(uuid) else {
             return Ok(());
         };
+        let held = inv.slots[slot];
         if !creative {
             inv.consume_at(slot);
         }
@@ -349,9 +352,20 @@ impl PlayPlan {
             true,
             false,
         );
-        let Some(map) = self.filled_map(id) else {
+        let Some(mut map) = self.filled_map(id) else {
             return Ok(());
         };
+        // `PlayerMapFilledEvent`: плагин может подменить созданную карту.
+        if let Some(reply) = self.sync_player_event(Event::MapFilled, uuid, || {
+            format!("\n{}\n{}", self.slot_line(held), self.slot_line(Some(map)))
+        }) && !reply.is_empty()
+            && let Some(made) = self.parse_line(&reply)
+        {
+            let Some(made) = made else {
+                return self.send_slots(conn, inv, &[slot]).await;
+            };
+            map = made;
+        }
         if inv.slots[slot].is_none() {
             inv.slots[slot] = Some(map);
             return self.send_slots(conn, inv, &[slot]).await;
@@ -748,6 +762,7 @@ impl PlayPlan {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `CartographyTableMenu.setupResultSlot`: увеличить (бумага), запереть
     /// (стекло), скопировать (пустая карта).

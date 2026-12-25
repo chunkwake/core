@@ -6,34 +6,67 @@
 
 use super::Context;
 use super::args;
-use super::dispatch::{Call, Outcome, text_component, translate};
+use super::dispatch::{Call, Outcome, failed, success, text_component, translate};
 use super::entity::usage;
+use crate::live::Event;
 use serde_json::{Value, json};
+
+/// Украшенный плагинами текст команды (`AsyncChatCommandDecorateEvent`);
+/// `None` — без изменений.
+fn decorated(ctx: &Context<'_>, source: Option<uuid::Uuid>, text: &str) -> Option<Value> {
+    let id = source.unwrap_or_else(uuid::Uuid::nil);
+    let reply = ctx
+        .plan
+        .sync_player_event(Event::CommandDecorate, id, || text.to_owned())?;
+    serde_json::from_str(&reply).ok()
+}
+
+/// Строка `начало + текст` всем: пакетом-строкой или, после украшения, JSON.
+fn announce(ctx: &Context<'_>, source: Option<uuid::Uuid>, head: &str, text: &str) -> Value {
+    let line = format!("{head}{text}");
+    tracing::info!("{line}");
+    if let Some(shown) = decorated(ctx, source, text) {
+        let component = json!({"text": "", "extra": [{"text": head}, shown]});
+        ctx.plan.broadcast_json(&component.to_string());
+        return component;
+    }
+    let packet = chunkwake_protocol::play::system_chat(ctx.plan.chat_packet_id(), &line, false);
+    ctx.plan.broadcast_packet(packet);
+    text_component(&line)
+}
+
+/// Тело личного и командного сообщения: серым курсивом, как в ванили.
+fn whisper(text: &str, shown: Option<&Value>) -> Value {
+    match shown {
+        Some(shown) => json!({"text": "", "color": "gray", "italic": true, "extra": [shown]}),
+        None => json!({"text": text, "color": "gray", "italic": true}),
+    }
+}
 
 /// `/say <message>`: сообщение от имени сервера или игрока.
 pub(super) fn say(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
-    let text = args::message(call.rest);
+    let text = match ctx.expand_message(call.source, &args::message(call.rest)) {
+        Ok(text) => text,
+        Err(error) => return Outcome::Feedback(error.component()),
+    };
     if text.is_empty() {
         return usage("/say <message>");
     }
-    let name = call.source.name.clone();
-    let line = format!("[{name}] {text}");
-    let packet = chunkwake_protocol::play::system_chat(ctx.plan.chat_packet_id(), &line, false);
-    ctx.plan.broadcast_packet(packet);
-    tracing::info!("{line}");
-    Outcome::Feedback(text_component(&line))
+    let head = format!("[{}] ", call.source.name);
+    Outcome::Feedback(announce(ctx, call.source.uuid, &head, &text))
 }
 
 /// `/me <action>`.
 pub(super) fn me(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
-    let text = args::message(call.rest);
+    let text = match ctx.expand_message(call.source, &args::message(call.rest)) {
+        Ok(text) => text,
+        Err(error) => return Outcome::Feedback(error.component()),
+    };
     if text.is_empty() {
         return usage("/me <action>");
     }
-    let line = format!("* {} {text}", call.source.name);
-    let packet = chunkwake_protocol::play::system_chat(ctx.plan.chat_packet_id(), &line, false);
-    ctx.plan.broadcast_packet(packet);
-    tracing::info!("{line}");
+    let head = format!("* {} ", call.source.name);
+    announce(ctx, call.source.uuid, &head, &text);
     Outcome::Silent
 }
 
@@ -47,25 +80,26 @@ pub(super) fn msg(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         Ok(list) => list,
         Err(e) => return Outcome::Feedback(e.component()),
     };
-    let text = args::message(input.rest());
+    let text = match ctx.expand_message(call.source, &args::message(input.rest())) {
+        Ok(text) => text,
+        Err(error) => return Outcome::Feedback(error.component()),
+    };
     if text.is_empty() {
         return usage("/msg <targets> <message>");
     }
     let from = call.source.name.clone();
+    let shown = decorated(ctx, call.source.uuid, &text);
     // Отправителю — «-> имя», получателям — «имя -> мне».
     let outgoing = translate(
         "commands.message.display.outgoing",
         vec![
             json!({"text": targets.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(", ")}),
-            json!({"text": text, "color": "gray", "italic": true}),
+            whisper(&text, shown.as_ref()),
         ],
     );
     let incoming = translate(
         "commands.message.display.incoming",
-        vec![
-            json!({"text": from}),
-            json!({"text": text, "color": "gray", "italic": true}),
-        ],
+        vec![json!({"text": from}), whisper(&text, shown.as_ref())],
     );
     for target in &targets {
         ctx.plan.send_json(target.uuid, &incoming.to_string());
@@ -76,15 +110,23 @@ pub(super) fn msg(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
 
 /// `/teammsg` и `/tm`.
 pub(super) fn teammsg(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
-    let text = args::message(call.rest);
+    let text = match ctx.expand_message(call.source, &args::message(call.rest)) {
+        Ok(text) => text,
+        Err(error) => return Outcome::Feedback(error.component()),
+    };
     if text.is_empty() {
         return usage("/teammsg <message>");
     }
     let Some(recipients) = ctx.plan.team_recipients(&call.source.name) else {
-        return Outcome::Feedback(translate("commands.teammsg.failed", Vec::new()));
+        return failed("commands.teammsg.failed.noteam", Vec::new());
     };
-    let line = format!("[{}] {text}", call.source.name);
-    let component = serde_json::json!({"text": line}).to_string();
+    let component = match decorated(ctx, call.source.uuid, &text) {
+        Some(shown) => {
+            json!({"text": "", "extra": [{"text": format!("[{}] ", call.source.name)}, shown]})
+        }
+        None => json!({"text": format!("[{}] {text}", call.source.name)}),
+    }
+    .to_string();
     for uuid in recipients {
         ctx.plan.send_json(uuid, &component);
     }
@@ -146,19 +188,14 @@ pub(super) fn title(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 ctx.plan
                     .send_title_animation(target.uuid, fade_in, stay, fade_out);
             }
-            Outcome::Feedback(translate(
-                "commands.title.times.success",
-                vec![name_of(&targets)],
-            ))
+            titled("times", &targets)
         }
         "clear" | "reset" => {
             for target in &targets {
                 ctx.plan.send_clear_titles(target.uuid, part == "reset");
             }
-            Outcome::Feedback(translate(
-                &format!("commands.title.{part}.success"),
-                vec![name_of(&targets)],
-            ))
+            let shape = if part == "clear" { "cleared" } else { "reset" };
+            titled(shape, &targets)
         }
         "title" | "subtitle" | "actionbar" => {
             let raw = args::message(input.rest());
@@ -171,10 +208,7 @@ pub(super) fn title(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
             for target in &targets {
                 ctx.plan.send_title(target.uuid, part, component.clone());
             }
-            Outcome::Feedback(translate(
-                &format!("commands.title.{part}.success"),
-                vec![name_of(&targets)],
-            ))
+            titled(&format!("show.{part}"), &targets)
         }
         _ => usage("/title <targets> <title|subtitle|actionbar|times|clear|reset> ..."),
     }
@@ -188,12 +222,22 @@ fn component_of(raw: &str) -> Option<Value> {
     (!raw.is_empty()).then(|| text_component(raw))
 }
 
-/// Имя цели или «N targets».
-fn name_of(targets: &[super::selector::Target]) -> Value {
+/// Имя одной цели или их число и хвост ключа `single`/`multiple`.
+fn name_of(targets: &[super::selector::Target]) -> (&'static str, Value) {
     match targets {
-        [one] => json!({"text": one.name}),
-        _ => json!({"text": format!("{} targets", targets.len())}),
+        [one] => ("single", one.shown()),
+        _ => ("multiple", json!(targets.len())),
     }
+}
+
+/// `commands.title.<shape>.single|multiple`; результат — число целей.
+fn titled(shape: &str, targets: &[super::selector::Target]) -> Outcome {
+    let (many, who) = name_of(targets);
+    success(
+        &format!("commands.title.{shape}.{many}"),
+        vec![who],
+        targets.len() as i32,
+    )
 }
 
 fn is_sound_source(token: &str) -> bool {
@@ -260,7 +304,10 @@ pub(super) fn playsound(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
                 Some(coords) => {
                     Some(args::Basis::from_rotation(yaw, pitch_look).resolve(coords, origin))
                 }
-                None => return Outcome::Feedback(translate("argument.pos.invalid", Vec::new())),
+                None => {
+                    let e = args::pos_error(&[x, y, z], 3, false);
+                    return failed(e.key, e.with);
+                }
             },
             _ => return usage("/playsound <sound> <source> <targets> [pos] [volume] [pitch]"),
         }
@@ -276,11 +323,9 @@ pub(super) fn playsound(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     let min_volume = input
         .word()
         .map_or(0.0, |t| args::float(t, 0.0, 1.0).unwrap_or(0.0));
+    // `SoundCommand`: идентификатор вне реестра не слышен никому.
     if !ctx.plan.survival.sounds.contains_key(&sound) {
-        return Outcome::Feedback(translate(
-            "argument.sound.unknown",
-            vec![Value::String(sound)],
-        ));
+        return failed("commands.playsound.failed", Vec::new());
     }
     let mut played = 0;
     for target in &targets {
@@ -306,15 +351,14 @@ pub(super) fn playsound(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         }
     }
     if played == 0 {
-        return Outcome::Feedback(translate(
-            "commands.playsound.failed",
-            vec![name_of(&targets)],
-        ));
+        return failed("commands.playsound.failed", Vec::new());
     }
-    Outcome::Feedback(translate(
-        "commands.playsound.success",
-        vec![Value::String(sound), name_of(&targets)],
-    ))
+    let (many, who) = name_of(&targets);
+    success(
+        &format!("commands.playsound.success.{many}"),
+        vec![Value::String(sound), who],
+        played,
+    )
 }
 
 /// `/stopsound <targets> [<source>] [<sound>]`.
@@ -339,16 +383,26 @@ pub(super) fn stopsound(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
     for target in &targets {
         ctx.plan.stop_sound(target.uuid, sound.as_deref(), source);
     }
-    match sound {
-        Some(sound) => Outcome::Feedback(translate(
-            "commands.stopsound.success.soundSource",
-            vec![Value::String(sound), name_of(&targets)],
-        )),
-        None => Outcome::Feedback(translate(
-            "commands.stopsound.success.all",
-            vec![name_of(&targets)],
-        )),
-    }
+    // Имя источника — как аргумент `%s` в ванильной строке.
+    let source_name = source.map(|id| {
+        [
+            "master", "music", "record", "weather", "block", "hostile", "neutral", "player",
+            "ambient", "voice", "ui",
+        ][id as usize]
+    });
+    let (key, with) = match (sound, source_name) {
+        (Some(sound), Some(source)) => (
+            "commands.stopsound.success.source.sound",
+            vec![json!(sound), json!(source)],
+        ),
+        (None, Some(source)) => ("commands.stopsound.success.source.any", vec![json!(source)]),
+        (Some(sound), None) => (
+            "commands.stopsound.success.sourceless.sound",
+            vec![json!(sound)],
+        ),
+        (None, None) => ("commands.stopsound.success.sourceless.any", Vec::new()),
+    };
+    success(key, with, targets.len() as i32)
 }
 
 fn sound_source_id(token: &str) -> Option<i32> {

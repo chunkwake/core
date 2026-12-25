@@ -1,0 +1,17 @@
+[package]
+name = "chunkwake-mobs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chunkwake-data = { path = "../data" }
+chunkwake-mechanics = { path = "../mechanics" }
+chunkwake-protocol = { path = "../protocol" }
+chunkwake-units = { path = "../units" }
+chunkwake-world = { path = "../world" }
+chunkwake-worldgen = { path = "../worldgen" }
+rand = "0.8"
+rustc-hash = "2"
+serde_json = "1"
+uuid = "1"

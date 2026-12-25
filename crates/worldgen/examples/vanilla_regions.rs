@@ -319,7 +319,7 @@ struct FileNames<'a> {
 }
 
 impl Names for FileNames<'_> {
-    fn block_name(&self, id: u32) -> Option<(&str, &[(String, String)])> {
+    fn block_name(&self, id: u32) -> Option<(&str, &[(&str, &str)])> {
         self.blocks.state(id)
     }
     fn block_id(&self, name: &str, props: &[(String, String)]) -> Option<u32> {
@@ -582,7 +582,10 @@ fn kind_name(
     let _ = blocks;
     // Фичи сажают в воду и воздух растения и наросты: для класса заполнения
     // они — то, что было под ними. Залитые водой блоки — вода.
-    if props.iter().any(|(k, v)| k == "waterlogged" && v == "true") {
+    if props
+        .iter()
+        .any(|(k, v)| *k == "waterlogged" && *v == "true")
+    {
         return "water";
     }
     let short = name.trim_start_matches("minecraft:");

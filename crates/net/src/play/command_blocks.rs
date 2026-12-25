@@ -34,6 +34,7 @@ pub(super) enum Mode {
     Redstone,
 }
 
+#[chunkwake_units::own_unit]
 impl Mode {
     fn of(name: &str) -> Option<Self> {
         match name {
@@ -84,6 +85,7 @@ struct CommandBlockData {
     auto: bool,
 }
 
+#[chunkwake_units::own_unit]
 impl CommandBlockData {
     fn nbt_bool(nbt: &Compound, key: &str, default: bool) -> bool {
         nbt.get(key)
@@ -238,6 +240,7 @@ pub(super) fn can_use_game_master_blocks(plan: &PlayPlan, uuid: Uuid, game_mode:
     game_mode == 1 && plan.op_level(uuid) >= 2
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `CommandBlockEntity.isConditional`: свойство состояния блока.
     fn is_conditional(&self, state: u32) -> bool {

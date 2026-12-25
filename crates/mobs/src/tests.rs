@@ -1,0 +1,5221 @@
+//! Тесты мобов.
+
+#[test]
+fn vex_limited_life_discards() {
+    let mut m = Mob::new(Species::Vex, [0.0; 3], 1);
+    m.limited_life = 2;
+    let mut rnd = || 0.5;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &sight,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    vex_ai_step(&mut m, &mut s);
+    assert!(!m.discard);
+    vex_ai_step(&mut m, &mut s);
+    assert!(m.discard);
+    assert!(m.no_gravity);
+}
+
+#[test]
+fn creaking_heart_state_matches_vanilla() {
+    assert_eq!(creaking_heart_state(false, false, true), "uprooted");
+    assert_eq!(creaking_heart_state(false, false, false), "uprooted");
+    assert_eq!(creaking_heart_state(false, true, true), "awake");
+    assert_eq!(creaking_heart_state(false, true, false), "dormant");
+    assert_eq!(creaking_heart_state(true, false, true), "awake");
+    assert_eq!(creaking_heart_state(true, false, false), "dormant");
+}
+
+#[test]
+fn new_passive_species_food_matches_vanilla() {
+    assert!(Species::Mooshroom.is_food("minecraft:wheat"));
+    assert!(Species::Rabbit.is_food("minecraft:carrot"));
+    assert!(Species::Rabbit.is_food("minecraft:golden_carrot"));
+    assert!(Species::Rabbit.is_food("minecraft:dandelion"));
+    assert!(!Species::Rabbit.is_food("minecraft:wheat"));
+    assert!(Species::PolarBear.is_food("minecraft:cod"));
+    assert!(Species::PolarBear.is_food("minecraft:salmon"));
+    assert!(!Species::PolarBear.is_food("minecraft:beef"));
+    // `#minecraft:ocelot_food`: только треска и лосось.
+    assert!(Species::Ocelot.is_food("minecraft:cod"));
+    assert!(Species::Ocelot.is_food("minecraft:salmon"));
+    assert!(!Species::Ocelot.is_food("minecraft:tropical_fish"));
+    assert!(Species::Fox.is_food("minecraft:sweet_berries"));
+    assert!(Species::Fox.is_food("minecraft:glow_berries"));
+    assert!(!Species::Fox.is_food("minecraft:cod"));
+    assert!(Species::Goat.is_food("minecraft:wheat"));
+    assert!(!Species::Goat.is_food("minecraft:sweet_berries"));
+    assert!(Species::Panda.is_food("minecraft:bamboo"));
+    assert!(!Species::Panda.is_food("minecraft:wheat"));
+    assert!(Species::Frog.is_food("minecraft:slime_ball"));
+    assert!(!Species::Frog.is_food("minecraft:bamboo"));
+    assert!(Species::Sniffer.is_food("minecraft:torchflower_seeds"));
+    assert!(!Species::Sniffer.is_food("minecraft:slime_ball"));
+    assert!(Species::Strider.is_food("minecraft:warped_fungus"));
+    assert!(!Species::Strider.is_food("minecraft:wheat"));
+    assert!(Species::Turtle.is_food("minecraft:seagrass"));
+    assert!(!Species::Turtle.is_food("minecraft:warped_fungus"));
+    assert!(Species::Tadpole.is_food("minecraft:slime_ball"));
+    assert!(!Species::Tadpole.is_food("minecraft:seagrass"));
+    assert!(Species::Camel.is_food("minecraft:cactus"));
+    assert!(!Species::Camel.is_food("minecraft:wheat"));
+    assert!(Species::Mule.is_food("minecraft:hay_block"));
+    assert!(Species::Donkey.is_food("minecraft:golden_apple"));
+    assert!(!Species::Mule.is_food("minecraft:cactus"));
+    assert!(Species::Mule.is_tempted("minecraft:golden_carrot"));
+    assert!(!Species::Mule.is_tempted("minecraft:wheat"));
+    assert!(Species::SkeletonHorse.is_food("minecraft:golden_apple"));
+    assert!(Species::Llama.is_food("minecraft:hay_block"));
+    assert!(Species::TraderLlama.is_food("minecraft:wheat"));
+    assert!(!Species::Llama.is_food("minecraft:golden_apple"));
+    assert!(Species::Llama.is_tempted("minecraft:hay_block"));
+    assert!(!Species::Llama.is_tempted("minecraft:wheat"));
+}
+
+#[test]
+fn horse_variant_is_inherited_like_vanilla() {
+    let (m, f) = ((3, 2), (6, 4));
+    assert_eq!(horse_inherit(m, f, [0, 0, 0, 0]), (3, 2));
+    assert_eq!(horse_inherit(m, f, [3, 1, 0, 0]), (3, 2));
+    assert_eq!(horse_inherit(m, f, [4, 2, 0, 0]), (6, 4));
+    assert_eq!(horse_inherit(m, f, [7, 3, 0, 0]), (6, 4));
+    assert_eq!(horse_inherit(m, f, [8, 4, 6, 4]), (6, 4));
+    assert_eq!(horse_inherit(m, f, [8, 4, 50, 50]), (1, 0));
+    // Некорректные значения родителей не выходят за диапазон.
+    assert_eq!(horse_inherit((99, 99), (99, 99), [0, 0, 0, 0]), (1, 4));
+}
+
+#[test]
+fn horse_riding_and_taming_rules() {
+    assert!(horse_can_be_ridden(Species::Horse, true, true, false));
+    assert!(!horse_can_be_ridden(Species::Horse, false, true, false));
+    assert!(!horse_can_be_ridden(Species::Horse, true, false, false));
+    assert!(!horse_can_be_ridden(Species::Horse, true, true, true));
+    assert!(horse_can_be_ridden(Species::Camel, false, true, false));
+    assert!(horse_can_be_ridden(Species::Strider, false, true, false));
+    assert!(!horse_can_be_ridden(Species::Strider, false, false, false));
+    assert!(!horse_can_be_ridden(Species::Strider, false, true, true));
+    assert!(horse_can_be_ridden(
+        Species::ZombieHorse,
+        false,
+        true,
+        false
+    ));
+    assert!(!horse_can_be_ridden(
+        Species::SkeletonHorse,
+        false,
+        true,
+        false
+    ));
+    assert!(!horse_can_be_ridden(Species::Pig, true, true, false));
+    assert!(horse_can_mount(Species::Horse, false, false, false));
+    assert!(horse_can_mount(Species::Camel, false, true, false));
+    assert!(horse_can_mount(Species::ZombieHorse, false, true, false));
+    assert!(!horse_can_mount(Species::Camel, false, false, false));
+    assert!(!horse_can_mount(Species::SkeletonHorse, false, true, false));
+    assert!(!horse_can_mount(Species::Horse, false, false, true));
+    assert!(!horse_can_mount(Species::Pig, false, true, false));
+    assert!(camel_dash_ready(false, 0));
+    assert!(!camel_dash_ready(true, 0));
+    assert!(!camel_dash_ready(false, 1));
+    assert_eq!(horse_max_temper(Species::Horse), 100);
+    assert_eq!(horse_max_temper(Species::Llama), 30);
+    assert_eq!(horse_tame_threshold(0, 100), 0);
+    assert_eq!(horse_tame_threshold(99, 100), 99);
+    assert_eq!(horse_tame_threshold(100, 100), 0);
+    assert_eq!(horse_tame_threshold(35, 30), 5);
+    assert!(!horse_tamed_by(0, 0));
+    assert!(horse_tamed_by(5, 0));
+    assert!(horse_tamed_by(10, 9));
+    assert!(!horse_tamed_by(9, 10));
+    assert_eq!(horse_buck_temper(0, 100), 5);
+    assert_eq!(horse_buck_temper(98, 100), 100);
+    assert_eq!(horse_buck_temper(28, 30), 30);
+    assert!(horse_tameable(Species::Horse));
+    assert!(horse_tameable(Species::Llama));
+    assert!(!horse_tameable(Species::SkeletonHorse));
+}
+
+#[test]
+fn frogspawn_hatch_delay_tadpoles_and_offset_match_vanilla() {
+    // `nextInt(3600, 12000)`.
+    assert_eq!(frogspawn_hatch_delay(0), 3600);
+    assert_eq!(frogspawn_hatch_delay(8399), 11999);
+    assert_eq!(frogspawn_hatch_delay(8400), 3600);
+    // `nextInt(2, 6)`.
+    assert_eq!(frogspawn_tadpole_count(0), 2);
+    assert_eq!(frogspawn_tadpole_count(3), 5);
+    assert_eq!(frogspawn_tadpole_count(4), 2);
+    // `clamp(nextDouble, 0.2, 0.8)`.
+    assert_eq!(frogspawn_offset(0.0), 0.2);
+    assert_eq!(frogspawn_offset(0.5), 0.5);
+    assert_eq!(frogspawn_offset(1.0), 0.8);
+}
+
+#[test]
+fn iron_golem_damage_is_half_plus_random() {
+    assert_eq!(iron_golem_attack_damage(15.0, 0), 7.5);
+    assert_eq!(iron_golem_attack_damage(15.0, 14), 21.5);
+    assert_eq!(iron_golem_attack_damage(15.0, 15), 7.5);
+    assert_eq!(iron_golem_attack_damage(0.0, 5), 0.0);
+}
+
+#[test]
+fn snow_golem_starts_with_pumpkin() {
+    let m = Mob::new(Species::SnowGolem, [0.5, 64.0, 0.5], 1);
+    assert!(m.has_pumpkin);
+    assert_eq!(m.snowball_time, -1);
+    assert_eq!(m.snowball_seen, 0);
+}
+
+#[test]
+fn snow_golem_trail_positions_use_quarter_offsets() {
+    let p = snow_golem_trail_positions([10.5, 64.0, 3.5]);
+    assert_eq!(p, [[10, 64, 3], [10, 64, 3], [10, 64, 3], [10, 64, 3]]);
+    // Дробная часть меняет floor при сдвиге на ±0.25.
+    let p = snow_golem_trail_positions([10.2, 64.9, 3.8]);
+    assert_eq!(p, [[9, 64, 3], [10, 64, 3], [9, 64, 4], [10, 64, 4]]);
+}
+
+#[test]
+fn snow_golem_melts_in_hot_or_wet_biomes() {
+    assert!(snow_golem_melts(1.01, false));
+    assert!(snow_golem_melts(0.0, true));
+    assert!(snow_golem_melts(2.0, true));
+    assert!(!snow_golem_melts(1.0, false));
+    assert!(!snow_golem_melts(0.0, false));
+}
+
+#[test]
+fn wolf_food_and_owner_protection() {
+    assert!(Species::Wolf.is_food("minecraft:beef"));
+    assert!(Species::Wolf.is_food("minecraft:cooked_cod"));
+    assert!(Species::Wolf.is_food("minecraft:rotten_flesh"));
+    assert!(!Species::Wolf.is_food("minecraft:bone"));
+    assert!(!Species::Wolf.is_food("minecraft:wheat"));
+    let mut wolf = Mob::new(Species::Wolf, [0.5, 64.0, 0.5], 1);
+    assert!(!wolf.protects_trusted(42));
+    wolf.tamed = true;
+    wolf.owner = Some(42);
+    assert!(wolf.protects_trusted(42));
+    assert!(!wolf.protects_trusted(7));
+}
+
+#[test]
+fn farm_animal_variants_and_sounds_match_vanilla() {
+    use crate::{
+        CHICKEN_SOUND_CLASSIC, CHICKEN_SOUND_PICKY, CHICKEN_VARIANT_COLD,
+        CHICKEN_VARIANT_TEMPERATE, COW_SOUND_CLASSIC, COW_SOUND_MOODY, COW_VARIANT_COLD,
+        COW_VARIANT_TEMPERATE, COW_VARIANT_WARM, PIG_SOUND_BIG, PIG_SOUND_CLASSIC, PIG_SOUND_MINI,
+        PIG_VARIANT_COLD, PIG_VARIANT_TEMPERATE, PIG_VARIANT_WARM,
+    };
+    assert_eq!(farm_variant_for_biome(true, true), COW_VARIANT_COLD);
+    assert_eq!(farm_variant_for_biome(false, true), COW_VARIANT_WARM);
+    assert_eq!(farm_variant_for_biome(false, false), COW_VARIANT_TEMPERATE);
+    assert_eq!(cow_variant_name(COW_VARIANT_COLD), "cold");
+    assert_eq!(cow_variant_name(COW_VARIANT_WARM), "warm");
+    assert_eq!(
+        cow_variant_from_name("minecraft:temperate"),
+        Some(COW_VARIANT_TEMPERATE)
+    );
+    assert_eq!(pig_variant_name(PIG_VARIANT_WARM), "warm");
+    assert_eq!(pig_variant_from_name("cold"), Some(PIG_VARIANT_COLD));
+    assert_eq!(chicken_variant_name(CHICKEN_VARIANT_COLD), "cold");
+    assert_eq!(
+        chicken_variant_from_name("minecraft:temperate"),
+        Some(CHICKEN_VARIANT_TEMPERATE)
+    );
+    assert_eq!(cow_sound_variant_from_name("moody"), Some(COW_SOUND_MOODY));
+    assert_eq!(pig_sound_variant_from_name("mini"), Some(PIG_SOUND_MINI));
+    assert_eq!(
+        chicken_sound_variant_from_name("picky"),
+        Some(CHICKEN_SOUND_PICKY)
+    );
+    assert_eq!(cow_random_sound_variant(1), COW_SOUND_MOODY);
+    assert_eq!(pig_random_sound_variant(5), PIG_SOUND_MINI);
+    assert_eq!(chicken_random_sound_variant(3), CHICKEN_SOUND_PICKY);
+
+    let mut cow = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+    assert_eq!(cow.cow_variant, COW_VARIANT_TEMPERATE);
+    assert_eq!(cow.cow_sound_variant, COW_SOUND_CLASSIC);
+    assert_eq!(cow.sound("ambient"), "minecraft:entity.cow.ambient");
+    assert_eq!(cow.sound("step"), "minecraft:entity.cow.step");
+    cow.cow_sound_variant = COW_SOUND_MOODY;
+    assert_eq!(cow.sound("hurt"), "minecraft:entity.cow_moody.hurt");
+    cow.age = BABY_AGE;
+    assert_eq!(cow.sound("death"), "minecraft:entity.cow_moody.death");
+
+    let mut pig = Mob::new(Species::Pig, [0.5, 64.0, 0.5], 1);
+    assert_eq!(pig.pig_variant, PIG_VARIANT_TEMPERATE);
+    assert_eq!(pig.pig_sound_variant, PIG_SOUND_CLASSIC);
+    assert_eq!(pig.sound("ambient"), "minecraft:entity.pig.ambient");
+    pig.pig_sound_variant = PIG_SOUND_BIG;
+    assert_eq!(pig.sound("eat"), "minecraft:entity.pig_big.eat");
+    assert_eq!(pig.sound("step"), "minecraft:entity.pig.step");
+    pig.pig_sound_variant = PIG_SOUND_MINI;
+    assert_eq!(pig.sound("hurt"), "minecraft:entity.pig_mini.hurt");
+    pig.age = BABY_AGE;
+    assert_eq!(pig.sound("ambient"), "minecraft:entity.baby_pig.ambient");
+    assert_eq!(pig.sound("eat"), "minecraft:entity.baby_pig.eat");
+
+    let mut chicken = Mob::new(Species::Chicken, [0.5, 64.0, 0.5], 1);
+    assert_eq!(chicken.chicken_variant, CHICKEN_VARIANT_TEMPERATE);
+    assert_eq!(chicken.chicken_sound_variant, CHICKEN_SOUND_CLASSIC);
+    assert_eq!(chicken.sound("ambient"), "minecraft:entity.chicken.ambient");
+    chicken.chicken_sound_variant = CHICKEN_SOUND_PICKY;
+    assert_eq!(
+        chicken.sound("death"),
+        "minecraft:entity.chicken_picky.death"
+    );
+    assert_eq!(chicken.sound("step"), "minecraft:entity.chicken.step");
+    chicken.age = BABY_AGE;
+    assert_eq!(chicken.sound("hurt"), "minecraft:entity.baby_chicken.hurt");
+}
+
+#[test]
+fn piglin_pickup_wants_gold_ingot_when_offhand_free() {
+    let mut m = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
+    assert!(m.piglin_wants_item("minecraft:gold_ingot"));
+    assert!(!m.piglin_wants_item("minecraft:bone"));
+    m.age = BABY_AGE;
+    assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
+    m.age = 0;
+    m.set_item(1, Some(Stack::new(1, 1)));
+    assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
+    m.set_item(1, None);
+    m.piglin_admiring = PIGLIN_ADMIRE_TICKS;
+    assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
+    m.piglin_admiring = 0;
+    m.piglin_admiring_disabled = PIGLIN_ADMIRE_DISABLED_TICKS;
+    assert!(m.piglin_wants_item("minecraft:gold_ingot"));
+    m.target = Some(7);
+    assert!(!m.piglin_wants_item("minecraft:gold_ingot"));
+    let zombie = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+    assert!(!zombie.piglin_wants_item("minecraft:gold_ingot"));
+}
+
+#[test]
+fn evoker_fang_layout_line_and_rings() {
+    let line = evoker_fang_layout([0.0, 64.0, 0.0], [10.0, 64.0, 0.0]);
+    assert_eq!(line.len(), 5);
+    for (i, (pos, warmup)) in line.iter().enumerate() {
+        let d = 1.25 * (i as f64 + 1.0);
+        assert!((pos[0] - d).abs() < 1e-9);
+        assert!((pos[2]).abs() < 1e-9);
+        assert_eq!(*warmup, 20 + i as u16 * 2);
+    }
+    let ring = evoker_fang_layout([0.0, 64.0, 0.0], [1.0, 64.0, 0.0]);
+    assert_eq!(ring.len(), 13);
+    for (pos, warmup) in ring.iter().take(5) {
+        let r = (pos[0] * pos[0] + pos[2] * pos[2]).sqrt();
+        assert!((r - 1.5).abs() < 1e-9);
+        assert_eq!(*warmup, 20);
+    }
+    for (pos, warmup) in ring.iter().skip(5) {
+        let r = (pos[0] * pos[0] + pos[2] * pos[2]).sqrt();
+        assert!((r - 2.5).abs() < 1e-9);
+        assert_eq!(*warmup, 30);
+    }
+}
+
+#[test]
+fn ravager_roar_and_timers_match_vanilla() {
+    let kb = ravager_strong_knockback([0.0, 64.0, 0.0], [1.0, 64.0, 0.0]);
+    assert!((kb[0] - 4.0).abs() < 1e-9);
+    assert!((kb[1] - 0.2).abs() < 1e-9);
+    assert!(kb[2].abs() < 1e-9);
+    let kb = ravager_strong_knockback([0.0, 64.0, 0.0], [2.0, 64.0, 0.0]);
+    assert!((kb[0] - 2.0).abs() < 1e-9);
+    let zero = ravager_strong_knockback([0.0, 64.0, 0.0], [0.0, 64.0, 0.0]);
+    assert_eq!(zero, [0.0, 0.2, 0.0]);
+    // Рамка раввагера 1.95×2.2, раздутая на 4: до 4.975 по XZ.
+    assert!(ravager_roar_hits(
+        [0.0, 64.0, 0.0],
+        (1.95, 2.2),
+        [4.9, 64.0, 0.0],
+        (0.6, 1.8)
+    ));
+    assert!(!ravager_roar_hits(
+        [0.0, 64.0, 0.0],
+        (1.95, 2.2),
+        [5.5, 64.0, 0.0],
+        (0.6, 1.8)
+    ));
+    assert!(ravager_is_illager(Species::Vindicator));
+    assert!(ravager_is_illager(Species::Pillager));
+    assert!(ravager_is_illager(Species::Evoker));
+    assert!(!ravager_is_illager(Species::Witch));
+    assert!(!ravager_is_illager(Species::Ravager));
+
+    let mut m = Mob::new(Species::Ravager, [0.5, 64.0, 0.5], 1);
+    m.ravager_stun_tick = 1;
+    m.out.clear();
+    ravager_tick(&mut m);
+    assert_eq!(m.ravager_stun_tick, 0);
+    assert_eq!(m.ravager_roar_tick, 20);
+    assert!(m.out.contains(&goals::Out::RavagerRoarStart));
+    let mut roared = false;
+    for _ in 0..10 {
+        m.out.clear();
+        ravager_tick(&mut m);
+        roared |= m.out.contains(&goals::Out::RavagerRoar);
+    }
+    assert!(roared, "рёв должен сработать на 10-м тике RoarTick");
+    assert_eq!(m.ravager_roar_tick, 10);
+}
+
+#[test]
+fn pet_variants_sounds_and_spawn_match_vanilla() {
+    for name in [
+        "all_black",
+        "black",
+        "british_shorthair",
+        "calico",
+        "jellie",
+        "persian",
+        "ragdoll",
+        "red",
+        "siamese",
+        "tabby",
+        "white",
+    ] {
+        let id = cat_variant_from_name(name).unwrap();
+        assert_eq!(cat_variant_name(id), name);
+        assert_eq!(
+            cat_variant_from_name(&format!("minecraft:{name}")),
+            Some(id)
+        );
+    }
+    assert_eq!(cat_variant_from_name("nope"), None);
+    assert_eq!(cat_variant_for_spawn(0, false, true), CAT_VARIANT_ALL_BLACK);
+    assert_eq!(cat_variant_for_spawn(0, false, false), CAT_VARIANT_BLACK);
+    assert_eq!(cat_variant_for_spawn(9, false, false), CAT_VARIANT_WHITE);
+    assert_eq!(cat_variant_for_spawn(10, false, false), CAT_VARIANT_BLACK);
+    assert_eq!(cat_variant_for_spawn(10, true, false), CAT_VARIANT_WHITE);
+    assert!(cat_moon_bright(0));
+    assert!(!cat_moon_bright(24000));
+    assert!(cat_moon_bright(24000 * 8));
+    assert_eq!(cat_sound_variant_from_name("royal"), Some(CAT_SOUND_ROYAL));
+    assert_eq!(
+        cat_sound_variant_from_name("classic"),
+        Some(CAT_SOUND_CLASSIC)
+    );
+    assert_eq!(cat_sound_variant_from_name("other"), None);
+    assert_eq!(
+        cat_sound_name(CAT_SOUND_CLASSIC, false, "hurt"),
+        "minecraft:entity.cat.hurt"
+    );
+    assert_eq!(
+        cat_sound_name(CAT_SOUND_ROYAL, false, "hurt"),
+        "minecraft:entity.cat_royal.hurt"
+    );
+    assert_eq!(
+        cat_sound_name(CAT_SOUND_ROYAL, true, "hurt"),
+        "minecraft:entity.baby_cat.hurt"
+    );
+    assert_eq!(cat_ambient_kind(false, false, 0), "stray_ambient");
+    assert_eq!(cat_ambient_kind(true, true, 1), "purr");
+    assert_eq!(cat_ambient_kind(true, false, 0), "purreow");
+    assert_eq!(cat_ambient_kind(true, false, 1), "ambient");
+
+    for name in [
+        "ashen", "black", "chestnut", "pale", "rusty", "snowy", "spotted", "striped", "woods",
+    ] {
+        let id = wolf_variant_from_name(name).unwrap();
+        assert_eq!(wolf_variant_name(id), name);
+        assert_eq!(
+            wolf_variant_from_name(&format!("minecraft:{name}")),
+            Some(id)
+        );
+    }
+    assert_eq!(wolf_variant_from_name("nope"), None);
+    assert_eq!(
+        wolf_variant_for_spawn(Some("minecraft:snowy_taiga"), false, false, false),
+        WOLF_VARIANT_ASHEN
+    );
+    assert_eq!(
+        wolf_variant_for_spawn(Some("old_growth_pine_taiga"), false, false, false),
+        WOLF_VARIANT_BLACK
+    );
+    assert_eq!(
+        wolf_variant_for_spawn(Some("old_growth_spruce_taiga"), false, false, false),
+        WOLF_VARIANT_CHESTNUT
+    );
+    assert_eq!(
+        wolf_variant_for_spawn(Some("grove"), false, false, false),
+        WOLF_VARIANT_SNOWY
+    );
+    assert_eq!(
+        wolf_variant_for_spawn(Some("forest"), false, false, false),
+        WOLF_VARIANT_WOODS
+    );
+    assert_eq!(
+        wolf_variant_for_spawn(Some("plains"), true, false, false),
+        WOLF_VARIANT_RUSTY
+    );
+    assert_eq!(
+        wolf_variant_for_spawn(None, false, true, false),
+        WOLF_VARIANT_SPOTTED
+    );
+    assert_eq!(
+        wolf_variant_for_spawn(None, false, false, true),
+        WOLF_VARIANT_STRIPED
+    );
+    assert_eq!(
+        wolf_variant_for_spawn(Some("minecraft:plains"), false, false, false),
+        WOLF_VARIANT_PALE
+    );
+    for name in ["angry", "big", "classic", "cute", "grumpy", "puglin", "sad"] {
+        let id = wolf_sound_variant_from_name(name).unwrap();
+        assert_eq!(wolf_sound_variant_name(id), name);
+        assert_eq!(
+            wolf_sound_variant_from_name(&format!("minecraft:{name}")),
+            Some(id)
+        );
+    }
+    assert_eq!(wolf_sound_variant_from_name("nope"), None);
+    assert_eq!(wolf_random_sound_variant(9), 2);
+    assert_eq!(
+        wolf_sound_name(WOLF_SOUND_CLASSIC, false, "ambient"),
+        "minecraft:entity.wolf.ambient"
+    );
+    assert_eq!(
+        wolf_sound_name(WOLF_SOUND_PUGLIN, false, "ambient"),
+        "minecraft:entity.wolf_puglin.ambient"
+    );
+    assert_eq!(
+        wolf_sound_name(WOLF_SOUND_PUGLIN, false, "step"),
+        "minecraft:entity.wolf.step"
+    );
+    assert_eq!(
+        wolf_sound_name(WOLF_SOUND_PUGLIN, true, "step"),
+        "minecraft:entity.baby_wolf.step"
+    );
+    assert_eq!(
+        wolf_sound_name(99, false, "hurt"),
+        "minecraft:entity.wolf.hurt"
+    );
+
+    assert_eq!(
+        parrot_variant_from_name("minecraft:yellow_blue"),
+        Some(PARROT_VARIANT_YELLOW_BLUE)
+    );
+    for (id, name) in [
+        (0, "red_blue"),
+        (1, "blue"),
+        (2, "green"),
+        (3, "yellow_blue"),
+        (4, "gray"),
+    ] {
+        assert_eq!(parrot_variant_name(id), name);
+    }
+    assert_eq!(parrot_variant_from_name("nope"), None);
+    assert_eq!(parrot_variant_by_id(-1), PARROT_VARIANT_RED_BLUE);
+    assert_eq!(parrot_variant_by_id(9), PARROT_VARIANT_GRAY);
+    assert_eq!(parrot_random_variant(6), 1);
+
+    assert_eq!(breed_collar_color(14, 11, 0), 10); // red + blue -> purple
+    assert_eq!(breed_collar_color(0, 15, 0), 7); // white + black -> gray
+    assert_eq!(breed_collar_color(0, 13, 0), 5); // white + green -> lime
+    assert_eq!(breed_collar_color(4, 14, 0), 1); // yellow + red -> orange
+    assert_eq!(breed_collar_color(3, 5, 0), 3); // нет рецепта -> 50/50
+    assert_eq!(breed_collar_color(3, 5, 1), 5);
+}
+
+#[test]
+fn witch_attack_potion_follows_vanilla_order() {
+    // Slowness (dist >= 8) проверяется раньше Poison и остальных.
+    assert_eq!(
+        witch_attack_potion(8.0, 20.0, false, false, false, 0.0),
+        "minecraft:slowness"
+    );
+    assert_eq!(
+        witch_attack_potion(12.0, 20.0, false, true, false, 0.0),
+        "minecraft:poison"
+    );
+    // Ниже 8 блоков и здоровье >= 8 без яда — Poison.
+    assert_eq!(
+        witch_attack_potion(4.0, 8.0, false, false, false, 0.9),
+        "minecraft:poison"
+    );
+    // Здоровье < 8: слабость в 3 блоках с шансом 25%, иначе Harming.
+    assert_eq!(
+        witch_attack_potion(2.0, 7.0, false, false, false, 0.2),
+        "minecraft:weakness"
+    );
+    assert_eq!(
+        witch_attack_potion(2.0, 7.0, false, false, false, 0.3),
+        "minecraft:harming"
+    );
+    assert_eq!(
+        witch_attack_potion(2.0, 7.0, false, false, true, 0.1),
+        "minecraft:harming"
+    );
+    assert_eq!(
+        witch_attack_potion(5.0, 7.0, false, false, false, 0.0),
+        "minecraft:harming"
+    );
+}
+
+#[test]
+fn parrot_tame_roll_is_one_in_ten() {
+    assert!(parrot_tame_roll(0));
+    assert!(!parrot_tame_roll(1));
+    assert!(parrot_tame_roll(10));
+    assert!(!parrot_tame_roll(19));
+    assert!(parrot_tame_roll(20));
+}
+
+#[test]
+fn parrot_imitation_and_cat_begging_match_vanilla() {
+    assert_eq!(PARROT_IMITATIONS.len(), 42);
+    assert_eq!(
+        parrot_imitation_sound(Species::Creeper),
+        Some("minecraft:entity.parrot.imitate.creeper")
+    );
+    assert_eq!(
+        parrot_imitation_sound(Species::CaveSpider),
+        Some("minecraft:entity.parrot.imitate.spider")
+    );
+    assert_eq!(
+        parrot_imitation_sound(Species::ZombieVillager),
+        Some("minecraft:entity.parrot.imitate.zombie_villager")
+    );
+    assert_eq!(
+        parrot_imitation_sound(Species::Zoglin),
+        Some("minecraft:entity.parrot.imitate.zoglin")
+    );
+    assert_eq!(parrot_imitation_sound(Species::Enderman), None);
+    assert_eq!(parrot_imitation_sound(Species::Parrot), None);
+
+    // `MOB_SOUND_MAP.values()`: happy_ghast намеренно пустой (индекс 13).
+    assert_eq!(
+        parrot_ambient_imitation(0),
+        Some("minecraft:entity.parrot.imitate.blaze")
+    );
+    assert_eq!(
+        parrot_ambient_imitation(42),
+        Some("minecraft:entity.parrot.imitate.blaze")
+    );
+    assert_eq!(parrot_ambient_imitation(13), None);
+    assert_eq!(
+        parrot_ambient_sound(false, 0, 0),
+        Some("minecraft:entity.parrot.imitate.blaze")
+    );
+    assert_eq!(
+        parrot_ambient_sound(false, 1, 0),
+        Some("minecraft:entity.parrot.ambient")
+    );
+    assert_eq!(
+        parrot_ambient_sound(true, 0, 0),
+        Some("minecraft:entity.parrot.ambient")
+    );
+    assert!(parrot_imitation_roll(400, 2));
+    assert!(!parrot_imitation_roll(400, 1));
+    assert!(!parrot_imitation_roll(399, 2));
+    assert_eq!(parrot_imitation_pitch(1.0, 0.0), 1.2);
+    assert!((parrot_imitation_pitch(0.0, 1.0) - 0.8).abs() < 1e-6);
+
+    // `AABB.inflate(20)`: 0.5 + 0.5 + 20 по X/Z, высоты рамок по Y.
+    let parrot_pos = [0.5, 64.0, 0.5];
+    let parrot_size = (0.5, 0.9);
+    let target_size = (0.6, 1.9);
+    assert!(parrot_target_in_range(
+        parrot_pos,
+        parrot_size,
+        [20.8, 64.0, 0.5],
+        target_size
+    ));
+    assert!(!parrot_target_in_range(
+        parrot_pos,
+        parrot_size,
+        [21.5, 64.0, 0.5],
+        target_size
+    ));
+    assert!(!parrot_target_in_range(
+        parrot_pos,
+        parrot_size,
+        [0.5, 85.0, 0.5],
+        target_size
+    ));
+
+    // `CatTemptGoal`: еда — только `#minecraft:cat_food`, цель — только
+    // неприрученная кошка; `Cat.mobTick` выпрашивает каждые 100 тиков.
+    assert!(Species::Cat.is_tempted("minecraft:cod"));
+    assert!(Species::Cat.is_tempted("minecraft:salmon"));
+    assert!(!Species::Cat.is_tempted("minecraft:wheat"));
+    assert_eq!(
+        cat_sound_name(CAT_SOUND_CLASSIC, false, "beg_for_food"),
+        "minecraft:entity.cat.beg_for_food"
+    );
+    assert_eq!(
+        cat_sound_name(CAT_SOUND_ROYAL, false, "beg_for_food"),
+        "minecraft:entity.cat_royal.beg_for_food"
+    );
+    assert_eq!(
+        cat_sound_name(CAT_SOUND_ROYAL, true, "beg_for_food"),
+        "minecraft:entity.baby_cat.beg_for_food"
+    );
+    assert!(cat_begs_for_food(Species::Cat, false, 100, true));
+    assert!(cat_begs_for_food(Species::Cat, false, 200, true));
+    assert!(!cat_begs_for_food(Species::Cat, false, 99, true));
+    assert!(!cat_begs_for_food(Species::Cat, true, 100, true));
+    assert!(!cat_begs_for_food(Species::Cat, false, 100, false));
+    assert!(!cat_begs_for_food(Species::Ocelot, false, 100, true));
+}
+
+#[test]
+fn cat_morning_gift_chance_matches_day_timeline() {
+    assert_eq!(cat_waking_up_gift_chance(0), 0.7);
+    assert_eq!(cat_waking_up_gift_chance(361), 0.7);
+    assert_eq!(cat_waking_up_gift_chance(362), 0.0);
+    assert_eq!(cat_waking_up_gift_chance(1000), 0.0);
+    assert_eq!(cat_waking_up_gift_chance(23_666), 0.0);
+    assert_eq!(cat_waking_up_gift_chance(23_667), 0.7);
+    assert_eq!(cat_waking_up_gift_chance(23_999), 0.7);
+    assert_eq!(cat_waking_up_gift_chance(24_000 + 361), 0.7);
+    assert_eq!(cat_waking_up_gift_chance(24_000 + 362), 0.0);
+}
+
+#[test]
+fn creaking_heart_interval_is_twenty_to_twenty_four_ticks() {
+    assert_eq!(creaking_heart_interval(0), 20);
+    assert_eq!(creaking_heart_interval(4), 24);
+    assert_eq!(creaking_heart_interval(5), 20);
+}
+
+#[test]
+fn mount_equipment_slots_follow_entity_tags() {
+    // `#minecraft:can_equip_saddle`.
+    assert!(mount_can_equip_saddle(Species::Horse));
+    assert!(mount_can_equip_saddle(Species::ZombieHorse));
+    assert!(mount_can_equip_saddle(Species::Camel));
+    assert!(mount_can_equip_saddle(Species::Strider));
+    assert!(!mount_can_equip_saddle(Species::Llama));
+    assert!(!mount_can_equip_saddle(Species::Cow));
+    // `#minecraft:can_wear_horse_armor` + ковёр ламы.
+    assert!(mount_supports_body_armor(Species::Horse));
+    assert!(mount_supports_body_armor(Species::ZombieHorse));
+    assert!(mount_supports_body_armor(Species::Llama));
+    assert!(!mount_supports_body_armor(Species::Camel));
+    assert!(!mount_supports_body_armor(Species::SkeletonHorse));
+    assert!(mount_armor_acceptable(
+        Species::Horse,
+        "minecraft:iron_horse_armor"
+    ));
+    assert!(!mount_armor_acceptable(
+        Species::Horse,
+        "minecraft:red_carpet"
+    ));
+    assert!(!mount_armor_acceptable(
+        Species::Camel,
+        "minecraft:iron_horse_armor"
+    ));
+    assert!(mount_armor_acceptable(
+        Species::Llama,
+        "minecraft:red_carpet"
+    ));
+    assert!(!mount_armor_acceptable(Species::Llama, "minecraft:saddle"));
+}
+
+#[test]
+fn golden_dandelion_age_lock_rules() {
+    assert!(Species::Cow.can_age_lock());
+    assert!(Species::Tadpole.can_age_lock());
+    assert!(Species::Sniffer.can_age_lock());
+    assert!(!Species::SkeletonHorse.can_age_lock());
+    assert!(!Species::ZombieHorse.can_age_lock());
+    assert_eq!(Species::Cow.baby_start_age(), BABY_AGE);
+    assert_eq!(Species::Tadpole.baby_start_age(), BABY_AGE);
+    assert_eq!(Species::Sniffer.baby_start_age(), -48000);
+}
+
+#[test]
+fn armadillo_state_reduces_damage_and_eats_spider_eye() {
+    assert!(Species::Armadillo.is_food("minecraft:spider_eye"));
+    assert!(!Species::Armadillo.is_food("minecraft:wheat"));
+    let mut m = Mob::new(Species::Armadillo, [0.5, 64.0, 0.5], 1);
+    m.health = 12.0;
+    m.armadillo_state = ARMADILLO_SCARED;
+    hurt(&mut m, 10.0, Source::default(), 0.0);
+    // `(10 − 1) / 2 = 4.5`.
+    assert!((m.health - 7.5).abs() < 1e-6, "{}", m.health);
+}
+
+#[test]
+fn goat_horn_drop_removes_one_horn() {
+    let mut m = Mob::new(Species::Goat, [0.5, 64.0, 0.5], 1);
+    m.goat_left_horn = true;
+    m.goat_right_horn = false;
+    assert!(goat_remove_horn(&mut m));
+    assert!(!m.goat_left_horn);
+    assert!(!m.goat_right_horn);
+    assert!(!goat_remove_horn(&mut m));
+    assert_eq!(REGULAR_GOAT_HORNS[0], "minecraft:ponder_goat_horn");
+    assert_eq!(SCREAMING_GOAT_HORNS[0], "minecraft:admire_goat_horn");
+}
+
+#[test]
+fn goat_screaming_sound_and_inheritance() {
+    let mut m = Mob::new(Species::Goat, [0.5, 64.0, 0.5], 1);
+    m.goat_screaming = true;
+    assert_eq!(
+        m.sound("ambient"),
+        "minecraft:entity.goat.screaming.ambient"
+    );
+    assert_eq!(m.sound("hurt"), "minecraft:entity.goat.screaming.hurt");
+    m.goat_screaming = false;
+    assert_eq!(m.sound("death"), "minecraft:entity.goat.death");
+    // `getBreedOffspring`: крик от случайного родителя или 2 %.
+    assert!(goat_inherit_screaming(true, false, || true, || 0.5));
+    assert!(!goat_inherit_screaming(false, false, || true, || 0.5));
+    assert!(goat_inherit_screaming(false, false, || true, || 0.01));
+}
+
+/// `Llama.getBreedOffspring`: `nextInt(max(сил)) + 1`, +1 с шансом 3 %,
+/// вариант от случайного родителя (не выше 3).
+#[test]
+fn llama_breed_offspring_inherits_strength_and_variant() {
+    let mut child = Mob::new(Species::Llama, [0.5, 64.0, 0.5], 1);
+    llama_inherit_with(&mut child, (2, 1), (4, 2), |_| 0, || 0.5, || true);
+    assert_eq!((child.llama_strength, child.llama_variant), (1, 1));
+
+    llama_inherit_with(&mut child, (2, 1), (4, 2), |_| 3, || 0.01, || false);
+    assert_eq!((child.llama_strength, child.llama_variant), (5, 2));
+
+    // `setStrength` зажимает силу в 1..=5.
+    llama_inherit_with(&mut child, (5, 0), (5, 4), |_| 4, || 0.0, || false);
+    assert_eq!(child.llama_strength, 5);
+    assert_eq!(child.llama_variant, 3);
+}
+
+#[test]
+fn panda_gene_attributes_and_sounds() {
+    let mut m = Mob::new(Species::Panda, [0.5, 64.0, 0.5], 1);
+    assert_eq!(m.max_health(), 20.0);
+    assert!((m.speed() - 0.15).abs() < 1e-9);
+    m.panda_main_gene = PANDA_WEAK;
+    assert_eq!(m.max_health(), 10.0);
+    m.panda_main_gene = PANDA_LAZY;
+    assert!((m.speed() - 0.07).abs() < 1e-9);
+    m.panda_main_gene = PANDA_AGGRESSIVE;
+    assert_eq!(
+        m.sound("ambient"),
+        "minecraft:entity.panda.aggressive_ambient"
+    );
+    m.panda_main_gene = PANDA_WORRIED;
+    assert_eq!(m.sound("ambient"), "minecraft:entity.panda.worried_ambient");
+    m.panda_main_gene = PANDA_NORMAL;
+    assert_eq!(m.sound("ambient"), "minecraft:entity.panda.ambient");
+}
+
+#[test]
+fn panda_genes_come_from_parents() {
+    let mut child = Mob::new(Species::Panda, [0.5, 64.0, 0.5], 1);
+    let mut bools = [true, false, true].into_iter();
+    let mut ints = [31u32, 15].into_iter();
+    panda_inherit_genes_with(
+        &mut child,
+        (PANDA_BROWN, PANDA_LAZY),
+        (PANDA_AGGRESSIVE, PANDA_WEAK),
+        || bools.next().unwrap(),
+        |n| ints.next().unwrap() % n,
+    );
+    // Главный — от матери (lazy), скрытый — от отца (aggressive),
+    // обе замены 1/32 не сработали.
+    assert_eq!(child.panda_main_gene, PANDA_LAZY);
+    assert_eq!(child.panda_hidden_gene, PANDA_AGGRESSIVE);
+}
+
+#[test]
+fn panda_sneeze_counter_emits_pre_and_after() {
+    let mut m = Mob::new(Species::Panda, [0.5, 64.0, 0.5], 1);
+    m.set_panda_flag(PANDA_SNEEZING, true);
+    panda_sneeze_tick(&mut m);
+    assert!(
+        m.out
+            .iter()
+            .any(|o| matches!(o, goals::Out::PandaPreSneeze)),
+        "нет pre_sneeze: {:?}",
+        m.out
+    );
+    m.panda_sneeze = 20;
+    m.out.clear();
+    panda_sneeze_tick(&mut m);
+    assert!(!m.panda_flag(PANDA_SNEEZING));
+    assert!(
+        m.out.iter().any(|o| matches!(o, goals::Out::PandaSneeze)),
+        "нет afterSneeze: {:?}",
+        m.out
+    );
+}
+
+#[test]
+fn armadillo_fears_undead_and_peeks() {
+    let mut rnd = || 0.5;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let kin = [Kin {
+        hunted_recently: false,
+        armadillo_scared: false,
+        id: 2,
+        species: Species::Zombie,
+        pos: [3.5, 64.0, 0.5],
+        age: 0,
+        in_love: false,
+        panicking: false,
+        tamed: false,
+        leashed: false,
+        caravan_head: None,
+        caravan_tail: false,
+    }];
+    let senses = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &kin,
+        sight: &sight,
+        difficulty: 1,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let mut m = Mob::new(Species::Armadillo, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    // `Armadillo.isScaredBy`: зомби в рамке 7/2/7 пугает без спринта.
+    assert!(armadillo_ai_step(&mut m, &senses));
+    assert_eq!(m.armadillo_state, ARMADILLO_ROLLING);
+    assert!(m.armadillo_next_peek > 0);
+
+    // `ArmadilloBallUp.tick`: в SCARED на земле с угрозой — событие 64.
+    m.armadillo_state = ARMADILLO_SCARED;
+    m.armadillo_state_time = 0;
+    m.armadillo_next_peek = 0;
+    m.armadillo_danger_was_around = true;
+    m.out.clear();
+    assert!(armadillo_ai_step(&mut m, &senses));
+    assert!(
+        m.out.iter().any(|o| matches!(o, goals::Out::ArmadilloPeek)),
+        "нет события выглядывания: {:?}",
+        m.out
+    );
+    assert!(m.armadillo_next_peek >= 50);
+}
+
+#[test]
+fn breeze_pose_matches_vanilla_slide_conditions() {
+    // `Slide.checkExtraStartConditions`: на земле и не в воде.
+    assert_eq!(breeze_pose(false, false, false), POSE_LONG_JUMPING);
+    assert_eq!(breeze_pose(true, false, false), POSE_SLIDING);
+    assert_eq!(breeze_pose(true, true, false), POSE_STANDING);
+    assert_eq!(breeze_pose(true, false, true), POSE_STANDING);
+}
+
+#[test]
+fn raider_species_match_tag() {
+    for species in [
+        Species::Pillager,
+        Species::Vindicator,
+        Species::Evoker,
+        Species::Illusioner,
+        Species::Witch,
+        Species::Ravager,
+    ] {
+        assert!(species.is_raider(), "{:?}", species);
+    }
+    assert!(!Species::Cow.is_raider());
+    assert!(!Species::Zombie.is_raider());
+}
+
+#[test]
+fn warden_species_matches_vanilla() {
+    assert_eq!(Species::Warden.name(), "minecraft:warden");
+    assert_eq!(Species::Warden.category(), Category::Monster);
+    assert_eq!(Species::Warden.max_health(), 500.0);
+    assert_eq!(Species::Warden.size(), (0.9, 2.9));
+    assert_eq!(Species::Warden.attack_damage(), 30.0);
+    assert_eq!(Species::Warden.follow_range(), 24.0);
+    assert_eq!(Species::Warden.volume(), 4.0);
+}
+
+#[test]
+fn warden_anger_matches_vanilla() {
+    assert_eq!(Mob::warden_anger_level(0), 0);
+    assert_eq!(Mob::warden_anger_level(39), 0);
+    assert_eq!(Mob::warden_anger_level(40), 1);
+    assert_eq!(Mob::warden_anger_level(79), 1);
+    assert_eq!(Mob::warden_anger_level(80), 2);
+    assert_eq!(Mob::warden_anger_level(150), 2);
+
+    let mut m = Mob::new(Species::Warden, [0.5, 64.0, 0.5], 1);
+    assert_eq!(m.sound("ambient"), "minecraft:entity.warden.ambient");
+    assert_eq!(m.warden_increase_anger(0xaaaa, 35), 35);
+    assert_eq!(m.sound("ambient"), "minecraft:entity.warden.ambient");
+    assert_eq!(m.warden_increase_anger(0xbbbb, 100), 100);
+    assert_eq!(m.sound("ambient"), "minecraft:entity.warden.angry");
+    assert_eq!(m.warden_increase_anger(0xbbbb, 100), 150);
+    m.target = Some(0xaaaa);
+    assert_eq!(m.warden_active_anger(), 35);
+    assert_eq!(m.warden_anger_level_now(), 0);
+    m.target = None;
+    assert_eq!(m.warden_active_anger(), 150);
+
+    // Сортировка: ANGRY раньше остальных, игрок при равной злости раньше моба.
+    let mut s = Mob::new(Species::Warden, [0.5, 64.0, 0.5], 1);
+    s.warden_increase_anger(0x1, 90);
+    s.warden_increase_anger(0x2, 120);
+    s.warden_increase_anger(0x3, 100);
+    s.warden_sort_anger(|u| u == 0x3);
+    assert_eq!(s.warden_anger[0], (0x3, 100));
+    assert_eq!(s.warden_top_target(|_| true).map(|(u, _)| u), Some(0x3));
+    assert_eq!(s.warden_top_target(|u| u != 0x3).map(|(u, _)| u), Some(0x2));
+
+    // Затухание: -1 каждые 20 тиков, 1 и 0 удаляются.
+    s.warden_clear_anger(0x2);
+    s.warden_clear_anger(0x3);
+    assert_eq!(s.warden_anger_for(0x1), 90);
+    for _ in 0..89 {
+        s.warden_decay_anger();
+    }
+    assert_eq!(s.warden_anger_for(0x1), 1);
+    s.warden_decay_anger();
+    assert!(s.warden_anger.is_empty());
+    assert_eq!(s.warden_highest_anger, 0);
+}
+
+#[test]
+fn warden_hurt_angers_and_targets_attacker() {
+    let mut w = Mob::new(Species::Warden, [0.5, 64.0, 0.5], 1);
+    let attacker = 0x1234_5678u128;
+    let r = hurt(
+        &mut w,
+        1.0,
+        Source::at([1.5, 64.0, 0.5], Some(attacker)),
+        0.0,
+    );
+    assert_eq!(r, Some(false));
+    assert_eq!(w.warden_anger_for(attacker), 100);
+    assert_eq!(w.target, Some(attacker));
+    assert_eq!(w.sonic_cooldown, 200);
+    assert!(!Mob::warden_can_listen("minecraft:flap"));
+    assert!(Mob::warden_can_listen("minecraft:step"));
+    assert!(Mob::warden_can_listen("minecraft:block_place"));
+}
+
+#[test]
+fn illusioner_species_matches_vanilla() {
+    assert_eq!(
+        Species::from_name("minecraft:illusioner"),
+        Some(Species::Illusioner)
+    );
+    assert_eq!(Species::Illusioner.name(), "minecraft:illusioner");
+    assert_eq!(Species::Illusioner.category(), Category::Monster);
+    assert_eq!(Species::Illusioner.max_health(), 32.0);
+    assert_eq!(Species::Illusioner.speed(), 0.5);
+    assert_eq!(Species::Illusioner.follow_range(), 18.0);
+    assert_eq!(Species::Illusioner.size(), (0.6, 1.95));
+    assert_eq!(Species::Illusioner.eye_height(), 1.6575);
+    assert_eq!(Species::Illusioner.loot(), "minecraft:entities/illusioner");
+    assert!(Species::Illusioner.is_raider());
+    assert!(ravager_is_illager(Species::Illusioner));
+    let mut m = Mob::new(Species::Illusioner, [0.5, 64.0, 0.5], 1);
+    assert_eq!(m.sound("celebrate"), "minecraft:entity.illusioner.ambient");
+    m.raider_celebrating = true;
+    assert!(m.raider_celebrating);
+}
+
+#[test]
+fn copper_golem_weathering_advances_stages() {
+    let mut m = Mob::new(Species::CopperGolem, [0.0; 3], 1);
+    // Первый тик назначает таймер в диапазоне ванили.
+    copper_golem_weathering(&mut m);
+    assert!(
+        (504_000..=552_000).contains(&m.next_weather_age),
+        "таймер вне диапазона: {}",
+        m.next_weather_age
+    );
+    // Досрочная смена стадии (в NBT пришло `next_weather_age`).
+    m.next_weather_age = 1;
+    m.ticks = 2;
+    copper_golem_weathering(&mut m);
+    assert_eq!(m.weather_state, WeatherState::Exposed);
+    m.next_weather_age = 1;
+    copper_golem_weathering(&mut m);
+    assert_eq!(m.weather_state, WeatherState::Weathered);
+    m.next_weather_age = 1;
+    copper_golem_weathering(&mut m);
+    assert_eq!(m.weather_state, WeatherState::Oxidized);
+    // Воск (`-2`) останавливает окисление.
+    m.next_weather_age = -2;
+    for _ in 0..5 {
+        copper_golem_weathering(&mut m);
+    }
+    assert_eq!(m.weather_state, WeatherState::Oxidized);
+    // Снятие воска (`-1`) снова включает таймер.
+    m.next_weather_age = -1;
+    copper_golem_weathering(&mut m);
+    assert!(m.next_weather_age >= 504_000);
+}
+
+#[test]
+fn wither_ignores_projectiles_in_second_phase() {
+    // `WitherBoss.hurtServer`: `isPowered` (здоровье <= max/2)
+    // отбрасывает урон стрел и ветряных зарядов.
+    let mut full = Mob::new(Species::Wither, [0.0; 3], 1);
+    assert_eq!(
+        hurt(&mut full, 10.0, Source::projectile([0.0; 3], None), 0.0),
+        Some(false)
+    );
+    let mut weak = Mob::new(Species::Wither, [0.0; 3], 1);
+    weak.health = weak.max_health() / 2.0;
+    assert_eq!(
+        hurt(&mut weak, 10.0, Source::projectile([0.0; 3], None), 0.0),
+        None
+    );
+    assert_eq!(
+        hurt(&mut weak, 10.0, Source::at([0.0; 3], None), 0.0),
+        Some(false)
+    );
+}
+
+/// `Enderman.hurtServer`: снаряд не ранит и запускает телепорт, удар
+/// живого существа ранит без телепорта.
+#[test]
+fn enderman_projectiles_teleport_and_melee_hurts() {
+    use EndermanHit::{Deflect, Plain, Teleport};
+    assert_eq!(enderman_hit(true, false, 0), Deflect);
+    assert_eq!(enderman_hit(true, true, 0), Deflect);
+    assert_eq!(enderman_hit(false, true, 0), Plain);
+    assert_eq!(enderman_hit(false, false, 0), Plain);
+    assert_eq!(enderman_hit(false, false, 1), Teleport);
+    assert_eq!(enderman_hit(false, false, 9), Teleport);
+
+    let mut m = Mob::new(Species::Enderman, [0.0; 3], 1);
+    let health = m.health;
+    assert_eq!(
+        hurt(&mut m, 5.0, Source::projectile([0.0; 3], Some(7)), 0.0),
+        None
+    );
+    assert_eq!(m.health, health);
+    assert!(m.enderman_teleport);
+    assert_eq!(m.enderman_teleport_attempts, 64);
+
+    m.enderman_teleport = false;
+    m.enderman_teleport_attempts = 0;
+    assert_eq!(
+        hurt(&mut m, 5.0, Source::at([0.0; 3], Some(7)), 0.0),
+        Some(false)
+    );
+    assert_eq!(m.health, health - 5.0);
+    assert!(!m.enderman_teleport);
+    assert_eq!(m.enderman_teleport_attempts, 0);
+}
+
+#[test]
+fn wither_shoots_faster_in_second_phase() {
+    assert_eq!(wither_period(300.0, 300.0), 40);
+    assert_eq!(wither_period(151.0, 300.0), 40);
+    assert_eq!(wither_period(150.0, 300.0), 20);
+    assert_eq!(wither_period(1.0, 300.0), 20);
+}
+
+#[test]
+fn dragon_flies_without_gravity() {
+    let mut m = Mob::new(Species::EnderDragon, [0.0; 3], 1);
+    m.dragon_phase = DRAGON_HOLDING;
+    let mut rnd = || 0.5;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &sight,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    dragon_ai_step(&mut m, &mut s);
+    assert!(m.no_gravity);
+    assert!(m.vel[1].abs() <= 0.3);
+}
+
+#[test]
+fn dragon_hovers_until_a_fight_starts() {
+    let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 1);
+    // `EnderDragonPhaseManager` в конструкторе выставляет `HOVERING`.
+    assert_eq!(m.dragon_phase, DRAGON_HOVERING);
+    let mut rnd = || 0.99;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = dragon_senses(&[], &mut rnd, &sight);
+    dragon_ai_step(&mut m, &mut s);
+    assert_eq!(m.dragon_phase, DRAGON_HOVERING);
+    assert_eq!(m.vel, [0.0; 3]);
+    assert_eq!(m.dragon_target, None);
+}
+
+#[test]
+fn dragon_lethal_blow_enters_dying_and_lands_at_podium() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 1);
+    m.dragon_phase = DRAGON_HOLDING;
+    let mut rnd = || 0.5;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = dragon_senses(&[], &mut rnd, &sight);
+    // `handleKillingBlow`: 1 HP и `DYING` вместо мгновенной смерти.
+    assert_eq!(
+        hurt(&mut m, 1000.0, Source::at([0.5, 80.0, 0.5], None), 0.0),
+        Some(false)
+    );
+    assert_eq!(m.dragon_phase, DRAGON_DYING);
+    assert_eq!(m.health, 1.0);
+    assert_eq!(
+        hurt(&mut m, 1000.0, Source::at([0.5, 80.0, 0.5], None), 0.0),
+        None
+    );
+    let start = m.pos[1];
+    let mut landed = false;
+    for _ in 0..600 {
+        assert!(!tick(&mut m, &w, &mut s));
+        if m.death_time > 0 {
+            landed = true;
+            break;
+        }
+    }
+    assert!(landed, "дракон не долетел до подиума");
+    assert!(m.pos[1] < start, "дракон должен снижаться");
+    assert!(m.pos[1] < 75.0, "погиб слишком далеко: {}", m.pos[1]);
+    // `EnderDragon.tickDeath`: 200 тиков до исчезновения.
+    let mut removed = false;
+    for _ in 0..250 {
+        if tick(&mut m, &w, &mut s) {
+            removed = true;
+            break;
+        }
+    }
+    assert!(removed, "дракон не исчез через 200 тиков");
+}
+
+#[test]
+fn wither_flies_without_gravity() {
+    let mut m = Mob::new(Species::Wither, [0.0; 3], 1);
+    let mut rnd = || 0.5;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &sight,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    wither_ai_step(&mut m, &mut s);
+    assert!(m.no_gravity);
+}
+
+#[test]
+fn dragon_phases_include_landing_and_flaming_breath() {
+    let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 3);
+    m.dragon_phase = DRAGON_HOLDING;
+    let players = [Prey {
+        kind: crate::PreyKind::Other,
+        uuid: 7,
+        pos: [0.5, 70.0, 5.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    }];
+    // Детерминированный `RandomSource` (LCG), чтобы расписание фаз
+    // охватило и посадку, и атаку.
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut rnd = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &players,
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &sight,
+        difficulty: 2,
+        entity_id: 3,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let mut seen = [false; 11];
+    let mut breaths = 0;
+    for _ in 0..4000 {
+        m.out.clear();
+        dragon_ai_step(&mut m, &mut s);
+        // Простая интеграция скорости: цель кольца должна быть достигнута.
+        for (p, v) in m.pos.iter_mut().zip(m.vel) {
+            *p += v;
+        }
+        seen[usize::from(m.dragon_phase)] = true;
+        breaths += m
+            .out
+            .iter()
+            .filter(|o| matches!(o, Out::DragonBreathAt(_)))
+            .count();
+    }
+    for phase in [
+        DRAGON_STRAFE,
+        DRAGON_LANDING_APPROACH,
+        DRAGON_LANDING,
+        DRAGON_SITTING_SCANNING,
+        DRAGON_SITTING_ATTACKING,
+        DRAGON_SITTING_FLAMING,
+        DRAGON_TAKEOFF,
+    ] {
+        assert!(seen[usize::from(phase)], "фаза {phase} не встретилась");
+    }
+    assert!(breaths >= 1, "дыхание не появилось в sitting flaming");
+}
+
+fn dragon_senses<'a>(
+    players: &'a [Prey],
+    rnd: &'a mut dyn FnMut() -> f64,
+    sight: &'a dyn Fn([f64; 3], [f64; 3]) -> bool,
+) -> Senses<'a> {
+    Senses {
+        nautilus_targets: &[],
+        team: None,
+        players,
+        rand: rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight,
+        difficulty: 2,
+        entity_id: 3,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    }
+}
+
+/// `DragonHoldingPatternPhase.findNewTarget`: бросок 0 при нуле кристаллов
+/// сразу уводит в посадку (`nextInt(0 + 3) == 0`).
+#[test]
+fn dragon_holding_lands_when_roll_is_zero() {
+    let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 3);
+    m.dragon_phase = DRAGON_HOLDING;
+    let mut rnd = || 0.0;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = dragon_senses(&[], &mut rnd, &sight);
+    dragon_ai_step(&mut m, &mut s);
+    assert_eq!(m.dragon_phase, DRAGON_LANDING_APPROACH);
+    assert_eq!(m.dragon_target, Some([0.5, 70.0, 0.5]));
+}
+
+/// Иначе выбирается соседний узел кольца радиуса 24 на высоте 80.
+#[test]
+fn dragon_holding_targets_next_ring_node() {
+    let mut m = Mob::new(Species::EnderDragon, [0.5, 80.0, 0.5], 3);
+    m.dragon_phase = DRAGON_HOLDING;
+    let mut rnd = || 0.99;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = dragon_senses(&[], &mut rnd, &sight);
+    dragon_ai_step(&mut m, &mut s);
+    assert_eq!(m.dragon_phase, DRAGON_HOLDING);
+    let t = m.dragon_target.expect("нет цели облёта");
+    let radius = ((t[0] - 0.5).powi(2) + (t[2] - 0.5).powi(2)).sqrt();
+    assert!((radius - 24.0).abs() < 1e-6, "{t:?}");
+    assert!((t[1] - 80.0).abs() < 1e-6, "{t:?}");
+    assert_eq!(m.dragon_node, 1);
+    // Долетели — выбирается следующий узел (2).
+    m.pos = t;
+    dragon_ai_step(&mut m, &mut s);
+    assert_eq!(m.dragon_node, 2);
+}
+
+#[test]
+fn weather_state_ids_match_vanilla() {
+    assert_eq!(WeatherState::Unaffected.id(), 0);
+    assert_eq!(WeatherState::Exposed.id(), 1);
+    assert_eq!(WeatherState::Weathered.id(), 2);
+    assert_eq!(WeatherState::Oxidized.id(), 3);
+    assert_eq!(
+        WeatherState::Unaffected.previous(),
+        WeatherState::Unaffected
+    );
+    assert_eq!(WeatherState::Exposed.previous(), WeatherState::Unaffected);
+    assert_eq!(WeatherState::Weathered.previous(), WeatherState::Exposed);
+    assert_eq!(WeatherState::Oxidized.previous(), WeatherState::Weathered);
+}
+
+#[test]
+fn leash_rules_match_vanilla() {
+    assert!(Species::Cow.can_be_leashed());
+    assert!(Species::Wolf.can_be_leashed());
+    assert!(Species::Camel.can_be_leashed());
+    assert!(!Species::Zombie.can_be_leashed());
+    assert!(!Species::Panda.can_be_leashed());
+    assert!(!Species::Turtle.can_be_leashed());
+}
+
+#[test]
+fn ambient_intervals_match_vanilla() {
+    assert_eq!(Species::Cow.ambient_interval(), 80);
+    assert_eq!(Species::Horse.ambient_interval(), 400);
+    assert_eq!(Species::Donkey.ambient_interval(), 400);
+    assert_eq!(Species::Mule.ambient_interval(), 400);
+    assert_eq!(Species::Llama.ambient_interval(), 400);
+    assert_eq!(Species::TraderLlama.ambient_interval(), 400);
+    assert_eq!(Species::Cat.ambient_interval(), 120);
+    assert_eq!(Species::Ocelot.ambient_interval(), 900);
+    assert_eq!(Species::Turtle.ambient_interval(), 200);
+    let mut m = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+    assert_eq!(m.ambient, 0);
+    m.ambient = -Species::Cow.ambient_interval();
+    assert_eq!(m.ambient, -80);
+}
+
+#[test]
+fn turtle_sounds_follow_age_and_land() {
+    let mut m = Mob::new(Species::Turtle, [0.5, 64.0, 0.5], 1);
+    assert_eq!(m.sound("hurt"), "minecraft:entity.turtle.hurt");
+    assert_eq!(m.sound("death"), "minecraft:entity.turtle.death");
+    assert_eq!(m.sound("step"), "minecraft:entity.turtle.shamble");
+    assert_eq!(m.sound("swim"), "minecraft:entity.turtle.swim");
+    assert_eq!(m.sound("ambient"), "minecraft:entity.turtle.ambient_land");
+    m.age = BABY_AGE;
+    assert_eq!(m.sound("hurt"), "minecraft:entity.turtle.hurt_baby");
+    assert_eq!(m.sound("death"), "minecraft:entity.turtle.death_baby");
+    assert_eq!(m.sound("step"), "minecraft:entity.turtle.shamble_baby");
+}
+
+#[test]
+fn eat_sounds_follow_species() {
+    let frog = Mob::new(Species::Frog, [0.5, 64.0, 0.5], 1);
+    let (sound, volume, pitch) = frog.eat_sound();
+    assert_eq!(sound, "minecraft:entity.frog.eat");
+    assert_eq!((volume, pitch), (2.0, 1.0));
+    let fox = Mob::new(Species::Fox, [0.5, 64.0, 0.5], 1);
+    assert_eq!(fox.eat_sound().0, "minecraft:entity.fox.eat");
+    let sniffer = Mob::new(Species::Sniffer, [0.5, 64.0, 0.5], 1);
+    assert_eq!(sniffer.eat_sound().0, "minecraft:entity.sniffer.eat");
+    let armadillo = Mob::new(Species::Armadillo, [0.5, 64.0, 0.5], 1);
+    assert_eq!(armadillo.eat_sound().0, "minecraft:entity.armadillo.eat");
+    let mut goat = Mob::new(Species::Goat, [0.5, 64.0, 0.5], 1);
+    assert_eq!(goat.eat_sound().0, "minecraft:entity.goat.eat");
+    goat.goat_screaming = true;
+    assert_eq!(goat.eat_sound().0, "minecraft:entity.goat.screaming.eat");
+    let cow = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+    assert_eq!(cow.eat_sound().0, "minecraft:entity.generic.eat");
+}
+
+#[test]
+fn turtle_grows_up_and_drops_scute_once() {
+    assert!(Species::age_crossed_adult(Species::Turtle, -1, 0));
+    assert!(!Species::age_crossed_adult(Species::Turtle, -2, -1));
+    assert!(!Species::age_crossed_adult(Species::Turtle, 0, -1));
+    assert!(!Species::age_crossed_adult(Species::Cow, -1, 0));
+}
+
+#[test]
+fn turtle_with_egg_cannot_fall_in_love() {
+    let mut t = Mob::new(Species::Turtle, [0.5, 64.0, 0.5], 1);
+    assert!(t.can_fall_in_love());
+    t.turtle_has_egg = true;
+    assert!(!t.can_fall_in_love());
+    t.turtle_has_egg = false;
+    t.love = 10;
+    assert!(!t.can_fall_in_love());
+    let cow = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+    assert!(cow.can_fall_in_love());
+}
+
+#[test]
+fn oxidized_golem_turns_into_statue_but_waxed_does_not() {
+    let mut m = Mob::new(Species::CopperGolem, [0.0; 3], 1);
+    m.weather_state = WeatherState::Oxidized;
+    m.next_weather_age = 0;
+    for _ in 0..20_000 {
+        copper_golem_weathering(&mut m);
+        if m.statue {
+            break;
+        }
+    }
+    assert!(m.statue, "окисленный голем не стал статуей");
+
+    let mut waxed = Mob::new(Species::CopperGolem, [0.0; 3], 2);
+    waxed.weather_state = WeatherState::Oxidized;
+    waxed.next_weather_age = -2;
+    for _ in 0..20_000 {
+        copper_golem_weathering(&mut waxed);
+    }
+    assert!(!waxed.statue, "вощёный голем стал статуей");
+}
+
+#[test]
+fn copper_golem_sounds_follow_oxidation() {
+    let mut m = Mob::new(Species::CopperGolem, [0.0; 3], 1);
+    assert_eq!(m.sound("hurt"), "minecraft:entity.copper_golem.hurt");
+    m.weather_state = WeatherState::Exposed;
+    assert_eq!(m.sound("death"), "minecraft:entity.copper_golem.death");
+    m.weather_state = WeatherState::Weathered;
+    assert_eq!(
+        m.sound("hurt"),
+        "minecraft:entity.copper_golem_weathered.hurt"
+    );
+    m.weather_state = WeatherState::Oxidized;
+    assert_eq!(
+        m.sound("death"),
+        "minecraft:entity.copper_golem_oxidized.death"
+    );
+}
+
+use super::*;
+
+#[test]
+fn equipment_population_matches_vanilla() {
+    // rng = 0: броня есть (0 < 0.15), все три апгрейда типа дают 3
+    // (кольчуга), после шлема `partial` стоп; оружие зомби — меч.
+    let mut zero = || 0.0f32;
+    let gear = random_equipment(Species::Zombie, 2, 1.0, &mut zero);
+    assert!(gear.contains(&(5, "minecraft:chainmail_helmet")));
+    assert!(!gear.iter().any(|(slot, _)| *slot == 4));
+    assert!(gear.contains(&(0, "minecraft:iron_sword")));
+
+    // rng = 0.99: ни брони, ни оружия; скелет всё равно с луком.
+    let mut high = || 0.99f32;
+    assert!(random_equipment(Species::Zombie, 2, 1.0, &mut high).is_empty());
+    assert_eq!(
+        random_equipment(Species::Skeleton, 0, 0.0, &mut high),
+        vec![(0, "minecraft:bow")]
+    );
+
+    // Тип 1 (медь) и полный комплект: броня не прерывается.
+    let seq = [0.1f32, 0.5, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9];
+    let mut i = 0;
+    let mut rng = || {
+        let v = seq[i % seq.len()];
+        i += 1;
+        v
+    };
+    let gear = random_equipment(Species::Zombie, 2, 1.0, &mut rng);
+    for (slot, piece) in [(5usize, 0usize), (4, 1), (3, 2), (2, 3)] {
+        assert!(gear.contains(&(slot, ARMOR_NAMES[piece][1])));
+    }
+    assert!(!gear.iter().any(|(slot, _)| *slot == 0));
+
+    // Броню катают только зомби и скелеты: корова, утопленник, визер-скелет
+    // и зомби-пиглин её не получают даже при rng = 0.
+    let mut zero = || 0.0f32;
+    assert!(random_equipment(Species::Cow, 3, 1.0, &mut zero).is_empty());
+    assert_eq!(
+        random_equipment(Species::WitherSkeleton, 3, 1.0, &mut zero),
+        vec![(0, "minecraft:stone_sword")]
+    );
+    assert_eq!(
+        random_equipment(Species::ZombifiedPiglin, 3, 1.0, &mut zero),
+        vec![(0, "minecraft:golden_spear")]
+    );
+    assert_eq!(
+        random_equipment(Species::ZombifiedPiglin, 3, 1.0, &mut high),
+        vec![(0, "minecraft:golden_sword")]
+    );
+    // Утопленник: > 0.9 — оружие, 0.99 × 16 = 15 ≥ 10 — удочка.
+    assert!(random_equipment(Species::Drowned, 3, 1.0, &mut zero).is_empty());
+    assert_eq!(
+        random_equipment(Species::Drowned, 3, 1.0, &mut high),
+        vec![(0, "minecraft:fishing_rod")]
+    );
+    assert!(
+        random_equipment(Species::Stray, 3, 1.0, &mut zero)
+            .contains(&(5, "minecraft:chainmail_helmet"))
+    );
+}
+
+/// Форма блока для тестового мира.
+type ShapeFn<'a> = Box<dyn Fn([i32; 3]) -> &'static [[f64; 6]] + 'a>;
+/// Вода в блоке для тестового мира.
+type WaterFn = Box<dyn Fn([i32; 3]) -> bool>;
+
+fn floor(p: [i32; 3]) -> bool {
+    p[1] < 64
+}
+
+/// Мир-пол без воды: пара владеемых замыканий под `World`.
+fn flat_world(f: &dyn Fn([i32; 3]) -> bool) -> (ShapeFn<'_>, WaterFn) {
+    let shape = move |p: [i32; 3]| if f(p) { FULL } else { &[] };
+    (Box::new(shape), Box::new(|_: [i32; 3]| false))
+}
+
+fn settle(m: &mut Mob, w: &World) {
+    for _ in 0..60 {
+        travel(m, 0.0, w);
+    }
+}
+
+/// Без целей, путь к `to` (`navigation.moveTo`): проверка ходьбы отдельно от ИИ.
+fn walk_to(m: &mut Mob, w: &World, to: [f64; 3], speed: f64) {
+    m.goals = Selector::default();
+    m.targets = Selector::default();
+    let walk = walker(m, w, 2, false);
+    let found = m.nav.path_to(w, &walk, to, 1, m.follow_range());
+    assert!(m.nav.move_to(w, &walk, found, speed), "нет пути к {to:?}");
+}
+
+/// Детерминированный ГСЧ (LCG) для целей со случайными точками.
+fn lcg(seed: u64) -> impl FnMut() -> f64 {
+    let mut s = seed;
+    move || {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (s >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// Скорость ходьбы закреплена на ванильном значении.
+///
+/// Сверено с байткодом 26.3. `travelInAir` передаёт в `moveRelative`
+/// `getFrictionInfluencedSpeed(f)`, а `input.zza` у моба равен его скорости
+/// (`Mob.setSpeed` вызывает `setZza(f)`). На обычном блоке
+/// `f = computeModifiedFriction(0.6, friction_modifier=1.0) = 0.6`, поэтому
+/// `getFrictionInfluencedSpeed = getSpeed() * 0.216 / f³ = getSpeed()`.
+/// Итоговое ускорение за тик — `speed²`, установившаяся скорость —
+/// `speed² / (1 - 0.6 * 0.91)`: для коровы (0.2) это 0.0881 блока за тик.
+#[test]
+fn slime_player_touch_hits_every_overlapping_player() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Slime, [8.5, 64.0, 8.5], 1);
+    m.set_size(4, true);
+    m.on_ground = true;
+    let prey = [
+        Prey {
+            kind: crate::PreyKind::Player,
+            uuid: 7,
+            pos: [8.5, 64.0, 8.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        },
+        Prey {
+            kind: crate::PreyKind::Player,
+            uuid: 8,
+            pos: [9.5, 64.0, 8.5],
+            swimming: false,
+            gold: false,
+            sprinting: false,
+        },
+    ];
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut rnd = || 0.5;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &prey,
+        rand: &mut rnd,
+        prey: &prey,
+        tempters: &[],
+        kin: &[],
+        sight: &sight,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    tick(&mut m, &w, &mut s);
+    assert_eq!(m.touch_strikes, vec![7, 8]);
+}
+
+#[test]
+fn lava_counts_as_liquid_for_cube_mobs() {
+    let shape = |_: [i32; 3]| FULL;
+    let water = |_: [i32; 3]| false;
+    let cell = |_: [i32; 3]| path::Cell {
+        kind: path::PathType::Lava,
+        flags: 0,
+    };
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: Some(&cell),
+        info: None,
+        min_y: -64,
+    };
+    let m = Mob::new(Species::Slime, [0.5, 64.0, 0.5], 1);
+    assert!(in_liquid(&m, &w));
+}
+
+#[test]
+fn walk_speed_matches_vanilla() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    // Путь не длиннее `follow_range` (16): цель в его пределах.
+    walk_to(&mut m, &w, [15.5, 64.0, 0.5], 1.0);
+    let mut rnd = || 0.5;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    // Первые тики — разгон от нуля (за 30 тиков скорость сходится до 1e-8).
+    for _ in 0..30 {
+        tick(&mut m, &w, &mut s);
+    }
+    let start = m.pos;
+    let ticks = 100u32;
+    for _ in 0..ticks {
+        tick(&mut m, &w, &mut s);
+    }
+    let per_tick = (m.pos[0] - start[0]) / ticks as f64;
+    let speed = Species::Cow.speed();
+    let expected = friction_speed(speed, 0.6) * speed / (1.0 - GROUND_FRICTION);
+    assert!(
+        (per_tick - expected).abs() < 1e-4,
+        "cow walks {per_tick:.5} blocks/tick, vanilla gives {expected:.5}"
+    );
+    // И это заметно медленнее прежней ошибочной формулы (speed/(1-slip)).
+    assert!(per_tick < 0.09, "cow still too fast: {per_tick:.5}");
+}
+
+#[test]
+fn falls_and_lands() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Cow, [0.5, 70.0, 0.5], 1);
+    settle(&mut m, &w);
+    assert!((m.pos[1] - 64.0).abs() < 1e-6, "{:?}", m.pos);
+    assert!(m.on_ground);
+}
+
+#[test]
+fn chicken_egg_timer_pauses_and_uses_current_variant() {
+    let mut hen = Mob::new(Species::Chicken, [0.5, 64.0, 0.5], 1);
+    assert!((6000..12000).contains(&hen.egg_time));
+    hen.egg_time = 2;
+    hen.age = BABY_AGE;
+    assert_eq!(hen.tick_chicken_egg(), None);
+    assert_eq!(hen.egg_time, 2);
+    hen.age = 0;
+    assert_eq!(hen.tick_chicken_egg(), None);
+    hen.chicken_jockey = true;
+    for _ in 0..20 {
+        assert_eq!(hen.tick_chicken_egg(), None);
+    }
+    assert_eq!(hen.egg_time, 1);
+    hen.chicken_variant = CHICKEN_VARIANT_COLD;
+    hen.chicken_jockey = false;
+    assert_eq!(hen.tick_chicken_egg(), Some("minecraft:blue_egg"));
+    assert!((6000..12000).contains(&hen.egg_time));
+    assert_eq!(hen.tick_chicken_egg(), None);
+    hen.egg_time = 0;
+    hen.chicken_variant = CHICKEN_VARIANT_WARM;
+    assert_eq!(hen.tick_chicken_egg(), Some("minecraft:brown_egg"));
+    hen.egg_time = 1;
+    hen.chicken_variant = CHICKEN_VARIANT_TEMPERATE;
+    assert_eq!(hen.tick_chicken_egg(), Some("minecraft:egg"));
+}
+
+#[test]
+fn chicken_glides() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut c = Mob::new(Species::Chicken, [0.5, 80.0, 0.5], 1);
+    let mut p = Mob::new(Species::Pig, [0.5, 80.0, 0.5], 2);
+    for _ in 0..10 {
+        travel(&mut c, 0.0, &w);
+        travel(&mut p, 0.0, &w);
+    }
+    assert!(c.pos[1] > p.pos[1] + 1.0, "{} {}", c.pos[1], p.pos[1]);
+}
+
+/// Пол y < 64 и неполный блок `top` в столбце x = 3 на y = 64.
+fn ledge(top: &'static [[f64; 6]]) -> impl Fn([i32; 3]) -> &'static [[f64; 6]] {
+    move |p| {
+        if p[1] < 64 {
+            FULL
+        } else if p[1] == 64 && p[0] == 3 {
+            top
+        } else {
+            &[]
+        }
+    }
+}
+
+const SLAB: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]];
+const PATH: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 0.9375, 1.0]];
+
+#[test]
+fn rests_on_partial_blocks() {
+    for (top, y) in [(SLAB, 64.5), (PATH, 64.9375)] {
+        let w = World {
+            shape: &ledge(top),
+            water: &|_| false,
+            cell: None,
+            info: None,
+            min_y: -64,
+        };
+        let mut m = Mob::new(Species::Cow, [3.5, 70.0, 0.5], 1);
+        settle(&mut m, &w);
+        assert!((m.pos[1] - y).abs() < 1e-9, "{:?} on {top:?}", m.pos);
+        assert!(m.on_ground);
+    }
+}
+
+#[test]
+fn steps_onto_slab_without_jump() {
+    let w = World {
+        shape: &ledge(SLAB),
+        water: &|_| false,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Pig, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    m.set_speed(0.25);
+    let mut highest: f64 = 64.0;
+    for _ in 0..60 {
+        m.yaw = -90.0;
+        travel(&mut m, 0.25, &w);
+        highest = highest.max(m.pos[1]);
+        if m.pos[0] > 3.6 {
+            break;
+        }
+    }
+    assert!(m.pos[0] > 3.0, "stuck at {:?}", m.pos);
+    assert!(
+        (highest - 64.5).abs() < 1e-9,
+        "climbed to {highest}, not a slab step"
+    );
+}
+
+#[test]
+fn walks_through_flowers() {
+    let w = World {
+        shape: &ledge(&[]),
+        water: &|_| false,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Cow, [3.5, 70.0, 0.5], 1);
+    settle(&mut m, &w);
+    assert!((m.pos[1] - 64.0).abs() < 1e-9, "{:?}", m.pos);
+}
+
+#[test]
+fn wall_stops_and_jumps() {
+    // Стена из одного блока на x = 3: моб упирается, прыгает и забирается.
+    let wall = |p: [i32; 3]| p[1] < 64 || (p[0] == 3 && p[1] == 64);
+    let (shape, water) = flat_world(&wall);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Pig, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    walk_to(&mut m, &w, [10.5, 64.0, 0.5], 1.0);
+    let mut rnd = || 0.9;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let mut max_x: f64 = 0.0;
+    for _ in 0..200 {
+        tick(&mut m, &w, &mut s);
+        max_x = max_x.max(m.pos[0]);
+        // Внутри стены не бывает.
+        assert!(
+            !(m.pos[0] + 0.45 > 3.0 + EPS && m.pos[0] - 0.45 < 4.0 && m.pos[1] < 65.0 - EPS),
+            "{:?}",
+            m.pos
+        );
+    }
+    assert!(max_x > 4.0, "{max_x}");
+}
+
+#[test]
+fn panics_away_from_attacker() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Cow, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    let hit = Source::at([-2.0, 64.0, 0.5], None);
+    assert_eq!(hurt(&mut m, 1.0, hit, KNOCKBACK), Some(false));
+    // Повторный такой же удар в неуязвимости не проходит.
+    assert_eq!(hurt(&mut m, 1.0, hit, KNOCKBACK), None);
+    // `PanicGoal` бежит в случайную точку `DefaultRandomPos.getPos(5, 4)`, не
+    // обязательно прочь от обидчика: важно, что бежит и с `panic_speed`.
+    let mut rnd = lcg(7);
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let start = m.pos;
+    let mut ran = false;
+    for _ in 0..40 {
+        tick(&mut m, &w, &mut s);
+        ran |= m.panicking() && m.nav.speed == Species::Cow.panic_speed();
+    }
+    assert!(ran, "не запаниковала");
+    assert!(dist2(m.pos, start) > 4.0, "{:?}", m.pos);
+    assert_eq!(m.health, 9.0);
+}
+
+#[test]
+fn dies_and_despawns() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Chicken, [0.5, 64.0, 0.5], 1);
+    assert_eq!(hurt(&mut m, 10.0, Source::default(), 0.0), Some(true));
+    let mut rnd = || 0.5;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let gone = (0..30).position(|_| tick(&mut m, &w, &mut s));
+    assert_eq!(gone, Some(19));
+}
+
+#[test]
+fn follows_food() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Sheep, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    let food = [Temper {
+        pos: [0.5, 64.0, 8.5],
+        yaw: 0.0,
+        pitch: 0.0,
+        kind: 0,
+    }];
+    let mut rnd = || 0.99;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &food,
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    for _ in 0..100 {
+        tick(&mut m, &w, &mut s);
+    }
+    assert!(m.pos[2] > 5.0 && m.pos[2] < 7.0, "{:?}", m.pos);
+}
+
+/// Строка выгрузки накрывает измеримое, поведение остаётся встроенным.
+#[test]
+fn vanilla_data_overrides_builtin() {
+    let row = |line: &str| {
+        let f: Vec<&str> = line.split(';').collect();
+        let num = |i: usize| f[i].parse::<f64>().ok();
+        chunkwake_data::world::EntityTypeInfo {
+            name: f[0].into(),
+            tracking_range: 8,
+            update_interval: 3,
+            width: f[3].parse().unwrap(),
+            height: f[4].parse().unwrap(),
+            category: f[5].into(),
+            fire_immune: false,
+            eye_height: f[7].parse().unwrap(),
+            attributes: Some(chunkwake_data::world::DefaultAttributes {
+                max_health: num(8).unwrap(),
+                movement_speed: num(9).unwrap(),
+                follow_range: num(10).unwrap(),
+                attack_damage: num(11),
+                armor: num(12).unwrap(),
+                knockback_resistance: num(13).unwrap(),
+                step_height: num(14).unwrap(),
+                safe_fall_distance: num(15).unwrap(),
+            }),
+        }
+    };
+    let types = [row(
+        "minecraft:zombie;8;3;0.6;1.95;monster;false;1.74;20.0;0.23000000417232513;35.0;3.0;2.0;0.0;0.6;3.0",
+    )];
+    let z = merge(&BUILTIN[Species::Zombie as usize], &types);
+    assert_eq!(z.speed, 0.23000000417232513);
+    assert_eq!((z.follow_range, z.attack_damage, z.armor), (35.0, 3.0, 2.0));
+    assert!(z.burns_in_sun && z.category == Category::Monster);
+    // Нет строки — встроенные значения как есть.
+    assert_eq!(merge(&BUILTIN[0], &types), BUILTIN[0]);
+    // Встроенные совпадают с ванилью до f32.
+    assert_eq!(
+        BUILTIN[Species::Zombie as usize].speed as f32,
+        z.speed as f32
+    );
+}
+
+#[test]
+fn effects_merge_tick_and_expire() {
+    use chunkwake_mechanics::survival::{Effect, EffectKinds};
+    let mut m = Mob::new(Species::Cow, [0.0; 3], 1);
+    m.add_effect(Effect::plain(1, 0, 100));
+    // Слабже и короче — не заменяет.
+    m.add_effect(Effect::plain(1, 0, 50));
+    assert_eq!(m.effects[0].duration, 100);
+    // Сильнее — заменяет целиком.
+    m.add_effect(Effect::plain(1, 1, 40));
+    assert_eq!((m.effects[0].amplifier, m.effects[0].duration), (1, 40));
+
+    let kinds = EffectKinds {
+        poison: Some(2),
+        ..EffectKinds::default()
+    };
+    m.add_effect(Effect::plain(2, 0, 25));
+    assert!(m.tick_effects(kinds).poison);
+    assert_eq!(m.effects[1].duration, 24);
+    for _ in 0..24 {
+        m.tick_effects(kinds);
+    }
+    assert!(!m.has_effect(2), "яд должен истечь: {:?}", m.effects);
+}
+
+#[test]
+fn effects_change_speed_and_damage() {
+    use chunkwake_mechanics::survival::{Effect, EffectKinds};
+    let mut m = Mob::new(Species::Zombie, [0.0; 3], 1);
+    let base = m.speed();
+    let damage = m.attack_damage();
+    assert_eq!(damage, 3.0);
+    m.add_effect(Effect::plain(10, 0, 100));
+    m.add_effect(Effect::plain(12, 0, 100));
+    let kinds = EffectKinds {
+        speed: Some(10),
+        weakness: Some(12),
+        ..EffectKinds::default()
+    };
+    m.tick_effects(kinds);
+    assert!((m.speed() - base * 1.2).abs() < 1e-9);
+    assert_eq!(m.attack_damage(), 0.0);
+    // Замедление складывается с ускорением: 1 + 0.2 − 0.15.
+    m.add_effect(Effect::plain(11, 0, 100));
+    let kinds = EffectKinds {
+        speed: Some(10),
+        slowness: Some(11),
+        weakness: Some(12),
+        ..EffectKinds::default()
+    };
+    m.tick_effects(kinds);
+    assert!((m.speed() - base * 1.05).abs() < 1e-9);
+}
+
+#[test]
+fn jump_boost_raises_jump_and_safe_fall() {
+    assert!((jump_power(None) - 0.42).abs() < 1e-9);
+    assert!((jump_power(Some(0)) - 0.52).abs() < 1e-9);
+    assert!((jump_power(Some(2)) - 0.72).abs() < 1e-9);
+    assert_eq!(safe_fall_distance(3.0, None), 3.0);
+    assert_eq!(safe_fall_distance(3.0, Some(0)), 4.0);
+    assert_eq!(safe_fall_distance(3.0, Some(4)), 8.0);
+    assert_eq!(fall_damage(10.0, safe_fall_distance(3.0, Some(3))), 3.0);
+}
+
+#[test]
+fn fall_damage_starts_above_safe_distance() {
+    assert_eq!(fall_damage(3.0, 3.0), 0.0);
+    assert_eq!(fall_damage(3.1, 3.0), 1.0);
+    assert_eq!(fall_damage(10.0, 3.0), 7.0);
+    assert_eq!(fall_damage(0.0, 3.0), 0.0);
+    // `Frog.calculateFallDamage`: −5 к базовому урону, не ниже нуля.
+    assert_eq!(fall_damage_for(Species::Frog, 10.0, 3.0), 2.0);
+    assert_eq!(fall_damage_for(Species::Frog, 8.0, 3.0), 0.0);
+    assert_eq!(fall_damage_for(Species::Frog, 6.0, 3.0), 0.0);
+    assert_eq!(fall_damage_for(Species::Cow, 10.0, 3.0), 7.0);
+    // Данные `DefaultAttributes` доходят до вида.
+    assert_eq!(Species::Cow.safe_fall(), 3.0);
+}
+
+#[test]
+fn species_names() {
+    assert_eq!(Species::from_name("minecraft:cow"), Some(Species::Cow));
+    assert_eq!(Species::from_name("sheep"), Some(Species::Sheep));
+    assert!(Species::Pig.is_food("minecraft:carrot"));
+}
+
+/// Зомби на полу y = 64 и игрок в `at`; `sight` — видимость.
+fn zombie_run(
+    at: [f64; 3],
+    sight: &dyn Fn([f64; 3], [f64; 3]) -> bool,
+    ticks: usize,
+) -> (Mob, Vec<usize>) {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    let prey = [Prey {
+        kind: crate::PreyKind::Other,
+        uuid: 7,
+        pos: at,
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    }];
+    let players = prey;
+    // 0.05: выбор цели (< 0.1) проходит, прогулка (< 1/120) — нет.
+    let mut rnd = || 0.05;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &players,
+        rand: &mut rnd,
+        prey: &prey,
+        tempters: &[],
+        kin: &[],
+        sight,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let mut strikes = Vec::new();
+    for t in 0..ticks {
+        tick(&mut m, &w, &mut s);
+        if m.strike == Some(7) {
+            strikes.push(t);
+        }
+    }
+    (m, strikes)
+}
+
+#[test]
+fn zombie_chases_and_strikes_every_second() {
+    let (m, strikes) = zombie_run([8.5, 64.0, 0.5], &always_visible, 200);
+    assert_eq!(m.target, Some(7));
+    assert!(m.pos[0] > 6.0 && m.pos[0] < 8.5, "{:?}", m.pos);
+    assert!(strikes.len() >= 4, "{strikes:?}");
+    // Дойдя до игрока, зомби завершает путь: `MeleeAttackGoal` встаёт
+    // (`canContinueToUse` — `!navigation.isDone()`) и через 20 тиков проверки
+    // `canUse` запускается снова, а `start` обнуляет `ticksUntilNextAttack`.
+    // Поэтому второй удар раньше (как в байткоде), дальше — ровно раз в 20.
+    assert!(
+        strikes[1] - strikes[0] <= ATTACK_INTERVAL as usize,
+        "{strikes:?}"
+    );
+    for pair in strikes[1..].windows(2) {
+        assert_eq!(pair[1] - pair[0], ATTACK_INTERVAL as usize, "{strikes:?}");
+    }
+}
+
+/// Стена в два блока между зомби и игроком: раньше зомби упирался в неё,
+/// теперь обходит по пути и бьёт.
+#[test]
+fn zombie_walks_around_wall() {
+    let wall = |p: [i32; 3]| p[1] < 64 || (p[0] == 3 && (-3..=3).contains(&p[2]) && p[1] < 66);
+    let (shape, water) = flat_world(&wall);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    let at = [6.5, 64.0, 0.5];
+    let prey = [Prey {
+        kind: crate::PreyKind::Other,
+        uuid: 7,
+        pos: at,
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    }];
+    let players = prey;
+    let mut rnd = || 0.05;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &players,
+        rand: &mut rnd,
+        prey: &prey,
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let mut hit = None;
+    for t in 0..400 {
+        tick(&mut m, &w, &mut s);
+        assert!(
+            !(m.pos[0] + 0.3 > 3.0 && m.pos[0] - 0.3 < 4.0 && m.pos[2].abs() < 3.6),
+            "inside the wall at {:?}",
+            m.pos
+        );
+        if m.strike == Some(7) {
+            hit = Some(t);
+            break;
+        }
+    }
+    assert!(hit.is_some(), "never reached the player: {:?}", m.pos);
+}
+
+/// Загон из `mob_path_probe`: забор-«П» (передняя стенка z−4, боковые x±3
+/// до z−8), зомби в нём, игрок снаружи. Ваниль 26.3 проходит клетки
+/// (0,−6) (1,−7) (2,−8) (2,−9) (3,−9) (4,−9) (4,−8)…(4,−3) (3,−2) (2,−1)
+/// (1,0) и подходит на 1.5 блока за 131 тик движения.
+#[test]
+fn zombie_leaves_fence_pen_like_vanilla() {
+    let pen =
+        |x: i32, z: i32| (z == -4 && x.abs() <= 3) || (x.abs() == 3 && (-8..=-5).contains(&z));
+    const POST: [f64; 6] = [0.375, 0.0, 0.375, 0.625, 1.5, 0.625];
+    let shapes: std::collections::HashMap<[i32; 3], Vec<[f64; 6]>> = (-3..=3)
+        .flat_map(|x| (-8..=-4).map(move |z| [x, 64, z]))
+        .filter(|p| pen(p[0], p[2]))
+        .map(|p| {
+            let mut v = vec![POST];
+            let arm = |dx: i32, dz: i32| pen(p[0] + dx, p[2] + dz);
+            if arm(1, 0) {
+                v.push([0.625, 0.0, 0.375, 1.0, 1.5, 0.625]);
+            }
+            if arm(-1, 0) {
+                v.push([0.0, 0.0, 0.375, 0.375, 1.5, 0.625]);
+            }
+            if arm(0, 1) {
+                v.push([0.375, 0.0, 0.625, 0.625, 1.5, 1.0]);
+            }
+            if arm(0, -1) {
+                v.push([0.375, 0.0, 0.0, 0.625, 1.5, 0.375]);
+            }
+            (p, v)
+        })
+        .collect();
+    let shape = |p: [i32; 3]| -> &[[f64; 6]] {
+        if p[1] < 64 {
+            FULL
+        } else {
+            shapes.get(&p).map_or(&[], |v| v.as_slice())
+        }
+    };
+    let cell = |p: [i32; 3]| {
+        if p[1] < 64 {
+            path::Cell {
+                kind: path::PathType::Blocked,
+                flags: path::Cell::SOLID,
+            }
+        } else if shapes.contains_key(&p) {
+            path::Cell {
+                kind: path::PathType::Fence,
+                flags: path::Cell::SOLID | path::Cell::FENCE,
+            }
+        } else {
+            path::Cell::AIR_CELL
+        }
+    };
+    let w = World {
+        shape: &shape,
+        water: &|_| false,
+        cell: Some(&cell),
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Zombie, [0.5, 64.0, -5.5], 1);
+    m.on_ground = true;
+    // После `/summon` зомби несколько тиков стоит: гравитация успевает
+    // прижать его к полу, и первый шаг идёт уже с земли.
+    settle(&mut m, &w);
+    let at = [0.5, 64.0, 0.5];
+    let prey = [Prey {
+        kind: crate::PreyKind::Other,
+        uuid: 7,
+        pos: at,
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    }];
+    let players = prey;
+    let mut rnd = || 0.05;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &players,
+        rand: &mut rnd,
+        prey: &prey,
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    // `mob_path_probe` на `server.jar`: (тик движения, x, z) относительно
+    // игрока по шаговым дельтам `move_entity` (трекер шлёт раз в 3 тика).
+    const VANILLA: &[(i32, f64, f64)] = &[
+        (1, 0.0530, -6.0000),
+        (3, 0.1895, -6.0984),
+        (5, 0.3396, -6.2493),
+        (6, 0.4158, -6.3323),
+        (9, 0.6453, -6.5906),
+        (12, 0.8833, -6.8455),
+        (15, 1.1255, -7.0974),
+        (18, 1.3687, -7.3486),
+        (21, 1.6118, -7.5996),
+        (24, 1.7520, -7.9087),
+        (27, 1.8391, -8.2444),
+        (30, 1.9143, -8.5854),
+        (33, 2.1584, -8.7749),
+        (36, 2.4810, -8.8806),
+        (39, 2.8218, -8.9421),
+        (42, 3.1697, -8.9663),
+        (45, 3.5186, -8.9792),
+        (48, 3.7771, -8.8542),
+        (51, 3.8918, -8.5503),
+        (54, 3.9492, -8.2114),
+        (57, 3.9707, -7.8640),
+        (60, 3.9792, -7.5149),
+        (63, 3.9829, -7.1655),
+        (66, 3.9854, -6.8159),
+        (69, 3.9885, -6.4666),
+        (72, 3.9905, -6.1169),
+        (75, 3.9919, -5.7676),
+        (78, 3.9939, -5.4180),
+        (81, 3.9946, -5.0684),
+        (84, 3.9954, -4.7188),
+        (87, 3.9966, -4.3694),
+        (90, 3.9971, -4.0198),
+        (93, 3.9976, -3.6702),
+        (96, 3.9678, -3.3301),
+        (99, 3.7988, -3.0359),
+        (102, 3.5925, -2.7563),
+        (105, 3.3784, -2.4805),
+        (108, 3.1536, -2.2134),
+        (111, 2.9153, -1.9578),
+        (114, 2.6743, -1.7046),
+        (117, 2.4326, -1.4519),
+        (120, 2.1895, -1.2009),
+        (123, 1.9438, -0.9521),
+        (126, 1.6980, -0.7039),
+        (129, 1.4519, -0.4556),
+    ];
+    let start = m.pos;
+    let mut moving = 0;
+    let mut arrived = None;
+    let mut worst = (0.0f64, 0);
+    for _ in 0..400 {
+        tick(&mut m, &w, &mut s);
+        if m.pos == start && moving == 0 {
+            continue;
+        }
+        moving += 1;
+        assert_eq!(m.pos[1], 64.0, "сошёл с пола на тике {moving}");
+        if let Some(&(_, x, z)) = VANILLA.iter().find(|v| v.0 == moving) {
+            let d = (m.pos[0] - 0.5 - x).hypot(m.pos[2] - 0.5 - z);
+            if d > worst.0 {
+                worst = (d, moving);
+            }
+        }
+        if (m.pos[0] - at[0]).hypot(m.pos[2] - at[2]) < 1.5 {
+            arrived = Some(moving);
+            break;
+        }
+    }
+    // Остаток в сотые доли блока набегает на повороте у узла (4,−9);
+    // его не видно по 3-тиковым пакетам ванили, а клетки и время те же.
+    assert!(
+        worst.0 < 0.02,
+        "отклонение {:.4} на тике {}",
+        worst.0,
+        worst.1
+    );
+    let t = arrived.expect("не дошёл");
+    assert!((t - 131).abs() <= 2, "{t} тиков против 131 в ванили");
+}
+
+#[test]
+fn zombie_needs_sight_and_range() {
+    let (m, strikes) = zombie_run([8.5, 64.0, 0.5], &|_, _| false, 100);
+    assert_eq!(m.target, None);
+    assert!(strikes.is_empty());
+    // Дальше 35 блоков не замечает.
+    let (m, _) = zombie_run([40.5, 64.0, 0.5], &always_visible, 100);
+    assert_eq!(m.target, None);
+    // Игрока ищут `getNearestPlayer` без рамки по высоте: на 8 блоков выше
+    // в дальности и на виду — цель (прежняя рамка ±4 была не из ванили).
+    let (m, _) = zombie_run([3.5, 72.0, 0.5], &always_visible, 20);
+    assert_eq!(m.target, Some(7));
+}
+
+#[test]
+fn zombie_forgets_unseen_target() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    let prey = [Prey {
+        kind: crate::PreyKind::Other,
+        uuid: 7,
+        pos: [20.5, 64.0, 0.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    }];
+    let visible = std::cell::Cell::new(true);
+    let sight = |_: [f64; 3], _: [f64; 3]| visible.get();
+    let mut rnd = || 0.05;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &prey,
+        rand: &mut rnd,
+        prey: &prey,
+        tempters: &[],
+        kin: &[],
+        sight: &sight,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    tick(&mut m, &w, &mut s);
+    assert_eq!(m.target, Some(7));
+    // `TargetGoal.canContinueToUse` считает невидимые полные проходы
+    // селектора (раз в 2 тика) до `reducedTickDelay(60)` = 30.
+    visible.set(false);
+    for _ in 0..UNSEEN_MEMORY {
+        tick(&mut m, &w, &mut s);
+    }
+    assert_eq!(m.target, Some(7));
+    for _ in 0..3 {
+        tick(&mut m, &w, &mut s);
+    }
+    assert_eq!(m.target, None);
+}
+
+/// `HurtByTargetGoal`: обидчика берёт целью без взгляда и дальности поиска,
+/// зовёт своих (`alertOthers`); творческого (нет в `prey`) — нет.
+#[test]
+fn zombie_targets_attacker_and_alerts() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let player = Prey {
+        kind: crate::PreyKind::Other,
+        uuid: 7,
+        pos: [10.5, 64.0, 0.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    };
+    for (prey, want) in [(vec![player], Some(7)), (vec![], None)] {
+        let mut m = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+        m.on_ground = true;
+        let mut rnd = || 0.9;
+        let mut s = Senses {
+            nautilus_targets: &[],
+            team: None,
+            players: &[player],
+            rand: &mut rnd,
+            prey: &prey,
+            tempters: &[],
+            kin: &[],
+            sight: &|_, _| false,
+            difficulty: 2,
+            entity_id: 1,
+            bright_outside: false,
+            mob_griefing: false,
+            jump_boost: None,
+            items: &[],
+            trusted_hurts: &[],
+        };
+        tick(&mut m, &w, &mut s);
+        assert_eq!(m.target, None);
+        hurt(&mut m, 1.0, Source::at(player.pos, Some(7)), KNOCKBACK);
+        tick(&mut m, &w, &mut s);
+        let mut alerted = m.out.contains(&Out::Alert(7));
+        tick(&mut m, &w, &mut s);
+        alerted |= m.out.contains(&Out::Alert(7));
+        assert_eq!(m.target, want);
+        assert_eq!(alerted, want.is_some());
+    }
+}
+
+#[test]
+fn monsters_do_not_panic_and_babies_stay_babies() {
+    let mut z = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+    z.age = -1;
+    hurt(&mut z, 1.0, Source::at([2.0, 64.0, 0.5], None), KNOCKBACK);
+    assert!(z.vel[0] < 0.0, "knockback {:?}", z.vel);
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut rnd = || 0.9;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    for _ in 0..10 {
+        tick(&mut z, &w, &mut s);
+    }
+    assert!(!z.panicking());
+    assert!(z.is_baby());
+    assert!((z.speed() - 0.345).abs() < 1e-9);
+    assert_eq!(Species::Zombie.xp(true, 0.0), 12);
+    assert_eq!(Species::Zombie.xp(false, 0.0), 5);
+    assert_eq!(Species::Cow.xp(false, 0.999), 3);
+}
+
+#[test]
+fn sky_darkens_at_night_and_in_rain() {
+    // Полдень и полночь.
+    assert_eq!(sky_darken(6000.0, 0.0, 0.0), 0);
+    assert_eq!(sky_darken(18000.0, 0.0, 0.0), 11);
+    // Рассвет нового мира (тик 0): таймлайн уже почти поднялся до 1.
+    assert_eq!(sky_darken(0.0, 0.0, 0.0), 0);
+    assert_eq!(sky_darken(3.0, 0.0, 0.0), 0);
+    // Середина заката: 15 × (1 − 0.733 × 1133 / 1803) = 8.09.
+    assert_eq!(sky_darken(13000.0, 0.0, 0.0), 6);
+    // Дождь и гроза днём.
+    assert_eq!(sky_darken(6000.0, 1.0, 0.0), 3);
+    assert_eq!(sky_darken(6000.0, 1.0, 1.0), 5);
+}
+
+#[test]
+fn zombies_burn_only_in_bright_sun() {
+    assert!(sun_burn_tick(15, 0, true, false, 0.0));
+    // Бросок: (1.0 − 0.4) × 2 / 30 = 4 % на тик.
+    assert!(!sun_burn_tick(15, 0, true, false, 0.05));
+    assert!(!sun_burn_tick(15, 4, true, false, 0.0));
+    assert!(!sun_burn_tick(15, 0, false, false, 0.0));
+    assert!(!sun_burn_tick(15, 0, true, true, 0.0));
+    // Яркость выше 0.5 — с уровня 12: во `float` 12/15 даёт 0.50000001,
+    // как и в ванили (`LightTexture.getBrightness`).
+    assert!(!sun_burn_tick(11, 0, true, false, 0.0));
+    assert!(sun_burn_tick(12, 0, true, false, 0.0));
+}
+
+#[test]
+fn monster_light_rules() {
+    let mut high = || 0.999;
+    let mut low = || 0.0;
+    // Днём под небом — нет: сырая яркость 15.
+    assert!(!dark_enough(
+        15,
+        0,
+        0,
+        false,
+        MonsterLight::OVERWORLD,
+        &mut high
+    ));
+    // Ночью под небом: 15 − 11 = 4 ≤ 7 при высоком броске.
+    assert!(dark_enough(
+        15,
+        0,
+        11,
+        false,
+        MonsterLight::OVERWORLD,
+        &mut high
+    ));
+    // Небесный свет 15 больше `nextInt(32)` = 0.
+    assert!(!dark_enough(
+        15,
+        0,
+        11,
+        false,
+        MonsterLight::OVERWORLD,
+        &mut low
+    ));
+    // В пещере темно; факел (блочный свет 1+) запрещает.
+    assert!(dark_enough(
+        0,
+        0,
+        0,
+        false,
+        MonsterLight::OVERWORLD,
+        &mut low
+    ));
+    assert!(!dark_enough(
+        0,
+        1,
+        0,
+        false,
+        MonsterLight::OVERWORLD,
+        &mut high
+    ));
+    // В Аду блочный свет до 7 не мешает.
+    assert!(dark_enough(0, 7, 0, false, MonsterLight::NETHER, &mut low));
+    assert!(!dark_enough(0, 8, 0, false, MonsterLight::NETHER, &mut low));
+    assert!(bright_enough(15, 0));
+    assert!(!bright_enough(0, 8));
+}
+
+#[test]
+fn despawn_rules() {
+    let none = DespawnCtx::default();
+    let mut z = Mob::new(Species::Zombie, [0.0; 3], 1);
+    assert!(check_despawn(&mut z, none, Some(129.0 * 129.0), false, 0.5));
+    assert!(!check_despawn(&mut z, none, None, false, 0.0));
+    z.no_action = 700;
+    assert!(check_despawn(&mut z, none, Some(40.0 * 40.0), false, 0.0));
+    assert!(!check_despawn(&mut z, none, Some(40.0 * 40.0), false, 0.5));
+    assert_eq!(z.no_action, 700, "дальше 32 блоков счётчик не сбрасывается");
+    assert!(!check_despawn(&mut z, none, Some(10.0 * 10.0), false, 0.0));
+    assert_eq!(z.no_action, 0);
+    assert!(check_despawn(&mut z, none, Some(1.0), true, 0.5));
+    // Имя без бирки моба не держит (`/summon` с `CustomName`), бирка — да.
+    let mut named = Mob::new(Species::Zombie, [0.0; 3], 1);
+    named.custom_name = Some("Боб".into());
+    assert!(check_despawn(&mut named, none, Some(1e9), false, 0.0));
+    named.persistent = true;
+    assert!(!check_despawn(&mut named, none, Some(1e9), false, 0.0));
+    // Рыбу с именем держит `AbstractFish.removeWhenFarAway`.
+    let mut fish = Mob::new(Species::Cod, [0.0; 3], 1);
+    assert!(check_despawn(&mut fish, none, Some(1e9), false, 0.0));
+    fish.custom_name = Some("Немо".into());
+    assert!(!check_despawn(&mut fish, none, Some(1e9), false, 0.0));
+    // Наездник и разбойник рейда держатся.
+    let rider = DespawnCtx {
+        passenger: true,
+        ..none
+    };
+    assert!(!check_despawn(&mut z, rider, Some(1e9), false, 0.0));
+    let mut pillager = Mob::new(Species::Pillager, [0.0; 3], 1);
+    let raid = DespawnCtx {
+        in_raid: true,
+        ..none
+    };
+    assert!(!check_despawn(&mut pillager, raid, Some(1e9), false, 0.0));
+    assert!(check_despawn(&mut pillager, none, Some(1e9), false, 0.0));
+    // Животные, големы и хранитель вдали не исчезают.
+    let mut cow = Mob::new(Species::Cow, [0.0; 3], 1);
+    assert!(!check_despawn(&mut cow, none, Some(1e9), true, 0.0));
+    for species in Species::ALL {
+        if species.stays_far() || species == Species::Allay {
+            let mut m = Mob::new(species, [0.0; 3], 1);
+            assert!(
+                !check_despawn(&mut m, none, Some(1e9), false, 0.0),
+                "{species:?}"
+            );
+        }
+    }
+    let mut warden = Mob::new(Species::Warden, [0.0; 3], 1);
+    assert!(!check_despawn(&mut warden, none, Some(1e9), false, 0.0));
+    // Мирная: шалкер, пиглин и дракон остаются, иссушитель — нет.
+    for kept in [Species::Shulker, Species::Piglin, Species::EnderDragon] {
+        let mut m = Mob::new(kept, [0.0; 3], 1);
+        m.persistent = true;
+        assert!(
+            !check_despawn(&mut m, none, Some(1.0), true, 0.0),
+            "{kept:?}"
+        );
+    }
+    let mut wither = Mob::new(Species::Wither, [0.0; 3], 1);
+    assert!(!check_despawn(&mut wither, none, Some(1e9), false, 0.0));
+    assert!(check_despawn(&mut wither, none, Some(1.0), true, 0.5));
+    // Бродячая кошка уходит только прожив 2400 тиков.
+    let mut cat = Mob::new(Species::Cat, [0.0; 3], 1);
+    assert!(!check_despawn(&mut cat, none, Some(1e9), false, 0.0));
+    cat.tick_count = 2401;
+    assert!(check_despawn(&mut cat, none, Some(1e9), false, 0.0));
+}
+
+/// Период — у животных 400 тиков; нулевой лимит гасит и общий предел.
+#[test]
+fn spawn_rule_defaults_follow_categories() {
+    assert_eq!(
+        SpawnRule::vanilla(Category::Creature),
+        SpawnRule {
+            limit: 10,
+            period: 400
+        }
+    );
+    assert_eq!(
+        SpawnRule::vanilla(Category::Monster),
+        SpawnRule {
+            limit: 70,
+            period: 1
+        }
+    );
+    assert_eq!(mob_cap(0, 289), 0);
+    assert_eq!(mob_cap(35, 578), 70);
+}
+
+#[test]
+fn spawn_packs_cap_and_unknown_species() {
+    let zombie = [SpawnEntry {
+        species: Some(Species::Zombie),
+        weight: 95,
+        min: 4,
+        max: 4,
+    }];
+    let mut rnd = || 0.99;
+    let got = spawn_packs(
+        [8, 64, 8],
+        &zombie,
+        &mut |_| None,
+        &mut |_| Some(1000.0),
+        &mut |_, _, _| true,
+        &mut rnd,
+    );
+    assert_eq!(got.len(), MAX_CLUSTER as usize);
+    assert!(
+        got.iter()
+            .all(|(s, p, _)| *s == Species::Zombie && p[1] == 64)
+    );
+    // Рядом с игроком (ближе 24) — никого.
+    let got = spawn_packs(
+        [8, 64, 8],
+        &zombie,
+        &mut |_| None,
+        &mut |_| Some(100.0),
+        &mut |_, _, _| true,
+        &mut rnd,
+    );
+    assert!(got.is_empty());
+    // Только неизвестный вид — никого, и место даже не проверяется.
+    let other = [SpawnEntry {
+        species: None,
+        weight: 100,
+        min: 4,
+        max: 4,
+    }];
+    let got = spawn_packs(
+        [8, 64, 8],
+        &other,
+        &mut |_| None,
+        &mut |_| Some(1000.0),
+        &mut |_, _, _| panic!("unknown species checked"),
+        &mut rnd,
+    );
+    assert!(got.is_empty());
+    // `spawn_overrides` структуры заменяют биомный список в точке.
+    let cow = [SpawnEntry {
+        species: Some(Species::Cow),
+        weight: 1,
+        min: 1,
+        max: 1,
+    }];
+    let witch = Some(vec![SpawnEntry {
+        species: Some(Species::Witch),
+        weight: 1,
+        min: 1,
+        max: 1,
+    }]);
+    let got = spawn_packs(
+        [8, 64, 8],
+        &cow,
+        &mut |_| witch.clone(),
+        &mut |_| Some(1000.0),
+        &mut |_, _, _| true,
+        &mut rnd,
+    );
+    assert!(!got.is_empty());
+    assert!(got.iter().all(|(s, _, _)| *s == Species::Witch));
+    assert_eq!(mob_cap(Category::Monster.max(), 289), 70);
+    assert_eq!(mob_cap(Category::Creature.max(), 578), 20);
+    assert_eq!(spawn_cap_chunks(&[(3, -2)]), 289);
+    assert_eq!(
+        mob_cap(Category::Monster.max(), spawn_cap_chunks(&[(3, -2)])),
+        70
+    );
+    // Категории из `MobCategory`, включая амбиент и воду.
+    assert_eq!(mob_cap(Category::Ambient.max(), 289), 15);
+    assert_eq!(mob_cap(Category::WaterCreature.max(), 289), 5);
+    assert_eq!(mob_cap(Category::WaterAmbient.max(), 289), 20);
+    assert!(Category::Ambient.despawns());
+    assert!(Category::WaterCreature.despawns());
+    assert!(!Category::Creature.despawns());
+    assert!(Category::WaterCreature.is_water());
+    assert_eq!(Category::WaterAmbient.despawn_distance(), 64.0);
+    assert_eq!(Category::WaterCreature.despawn_distance(), 128.0);
+    assert_eq!(Category::ALL.len(), 7);
+    assert_eq!(
+        Category::from_key("underground_water_creature"),
+        Some(Category::UndergroundWaterCreature)
+    );
+    assert_eq!(Species::Bat.category(), Category::Ambient);
+    assert_eq!(Species::Cod.category(), Category::WaterCreature);
+    assert_eq!(Species::Salmon.category(), Category::WaterAmbient);
+    assert_eq!(
+        Species::GlowSquid.category(),
+        Category::UndergroundWaterCreature
+    );
+    assert_eq!(Species::Squid.category(), Category::WaterCreature);
+    // Соседние игроки делят квадраты: 17 × 18, а не 2 × 289.
+    assert_eq!(spawn_cap_chunks(&[(0, 0), (1, 0)]), 306);
+    assert_eq!(spawn_cap_chunks(&[]), 0);
+}
+
+/// Спрут: данные вида, лут и водная навигация.
+#[test]
+fn blaze_charge_and_volley_follow_vanilla_steps() {
+    let mut m = Mob::new(Species::Blaze, [0.5, 64.0, 0.5], 1);
+    let far = 100.0;
+    assert!(!blaze_attack_tick(&mut m, true, far));
+    assert_eq!((m.blaze_step, m.blaze_time), (1, 60));
+    assert!(m.blaze_charged);
+    for step in 2..=4 {
+        m.blaze_time = 1;
+        assert!(blaze_attack_tick(&mut m, true, far));
+        assert_eq!(m.blaze_step, step);
+        assert_eq!(m.blaze_time, 6);
+    }
+    m.blaze_time = 1;
+    assert!(!blaze_attack_tick(&mut m, true, far));
+    assert_eq!((m.blaze_step, m.blaze_time), (0, 100));
+    assert!(!m.blaze_charged);
+    // Без линии видимости и в ближнем бою залп не идёт.
+    m.blaze_step = 1;
+    m.blaze_time = 1;
+    assert!(!blaze_attack_tick(&mut m, false, far));
+    m.blaze_time = 1;
+    assert!(!blaze_attack_tick(&mut m, true, 2.0));
+
+    // Ближний бой: BlazeAttackGoal бьёт в упор раз в 20 тиков и
+    // подлетает к цели, не выходя из `d² < 4`.
+    let target = Prey {
+        uuid: 7,
+        pos: [1.5, 64.0, 0.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+        kind: PreyKind::Player,
+    };
+    let prey = [target];
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut rnd = || 0.5;
+    let s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &prey,
+        tempters: &[],
+        kin: &[],
+        items: &[],
+        trusted_hurts: &[],
+        sight: &sight,
+        difficulty: 1,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+    };
+    m.target = Some(7);
+    m.blaze_time = 0;
+    m.strike = None;
+    blaze_ai_step(&mut m, &s);
+    assert_eq!(m.blaze_time, 20);
+    assert_eq!(m.strike, Some(7));
+    assert_eq!(m.move_ctl.wanted, [1.5, 64.0, 0.5]);
+    m.blaze_time = 5;
+    m.strike = None;
+    blaze_ai_step(&mut m, &s);
+    assert_eq!(m.blaze_time, 4);
+    assert_eq!(m.strike, None);
+}
+
+/// `Ghast`: 4×4, 10 HP, без гравитации, дальность цели 100.
+#[test]
+fn ghast_is_a_flying_nether_monster() {
+    let m = Mob::new(Species::Ghast, [0.5, 64.0, 0.5], 1);
+    assert_eq!(m.size(), (4.0, 4.0));
+    assert_eq!(m.max_health(), 10.0);
+    assert_eq!(m.species.eye_height(), 2.5);
+    assert_eq!(m.species.category(), Category::Monster);
+    assert_eq!(m.follow_range(), 100.0);
+    assert!(m.no_gravity);
+    assert!(m.species.info().fire_immune);
+
+    // `Ghast` — `FlyingMob`: MoveControl должен набирать и вертикальную
+    // скорость, а не только горизонтальную.
+    let shape = |_: [i32; 3]| FULL;
+    let water = |_: [i32; 3]| false;
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut ghast = Mob::new(Species::Ghast, [0.5, 64.0, 0.5], 1);
+    ghast.move_ctl.set_wanted([0.5, 70.0, 0.5], 1.0);
+    path::move_control(&mut ghast, &w, false);
+    assert!(ghast.yya > 0.0);
+
+    // `GhastLookGoal`: на цель в 64 блоках, иначе по вектору движения.
+    let prey = [Prey {
+        uuid: 7,
+        pos: [10.5, 64.0, 0.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+        kind: PreyKind::Player,
+    }];
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut rnd = || 0.5;
+    let s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &prey,
+        tempters: &[],
+        kin: &[],
+        items: &[],
+        trusted_hurts: &[],
+        sight: &sight,
+        difficulty: 1,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+    };
+    ghast.target = Some(7);
+    ghast.yaw = 0.0;
+    ghast.head_yaw = 0.0;
+    ghast_face_movement_direction(&mut ghast, &s);
+    assert!((ghast.yaw + 90.0).abs() < 0.01);
+    assert_eq!(ghast.head_yaw, ghast.yaw);
+    ghast.target = None;
+    ghast.vel = [0.0, 0.0, 1.0];
+    ghast_face_movement_direction(&mut ghast, &s);
+    assert!(ghast.yaw.abs() < 0.01);
+}
+
+/// `Shulker`: 30 HP, 1×1, без гравитации, цель в 16 блоках.
+#[test]
+fn shulker_is_a_fire_immune_turret() {
+    let m = Mob::new(Species::Shulker, [0.5, 64.0, 0.5], 1);
+    assert_eq!(m.size(), (1.0, 1.0));
+    assert_eq!(m.max_health(), 30.0);
+    assert_eq!(m.species.eye_height(), 0.5);
+    assert_eq!(m.species.category(), Category::Monster);
+    assert_eq!(m.follow_range(), 16.0);
+    assert!(m.no_gravity);
+    assert!(m.species.info().fire_immune);
+    assert_eq!(m.shulker_color, 16);
+}
+
+/// `Shulker.getDefaultDimensions`: при DOWN крышка растит рамку.
+#[test]
+fn shulker_peek_grows_bounding_box() {
+    let mut m = Mob::new(Species::Shulker, [0.5, 64.0, 0.5], 1);
+    assert_eq!(m.size().1, 1.0);
+    m.shulker_peek_amount = 1.0;
+    assert_eq!(m.size().1, 2.0);
+    m.shulker_attach = 1;
+    assert_eq!(m.size().1, 1.0);
+}
+
+#[test]
+fn shulker_attack_timing_range_peaceful_and_peek() {
+    let prey = [Prey {
+        uuid: 7,
+        pos: [5.5, 64.0, 0.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+        kind: PreyKind::Player,
+    }];
+    // ShulkerAttackGoal не проверяет прямую видимость перед выстрелом.
+    let sight = |_: [f64; 3], _: [f64; 3]| false;
+    let mut rnd = || 0.0;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &prey,
+        tempters: &[],
+        kin: &[],
+        items: &[],
+        trusted_hurts: &[],
+        sight: &sight,
+        difficulty: 1,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+    };
+    let mut m = Mob::new(Species::Shulker, [0.5, 64.0, 0.5], 1);
+    assert_eq!(m.shulker_attack_time, 20);
+    m.target = Some(7);
+    for tick in 0..19 {
+        m.out.clear();
+        shulker_ai_step(&mut m, &mut s);
+        assert!(
+            !m.out.iter().any(|o| matches!(o, Out::ShulkerBullet { .. })),
+            "преждевременный выстрел на тике {tick}"
+        );
+    }
+    m.out.clear();
+    shulker_ai_step(&mut m, &mut s);
+    assert!(
+        m.out
+            .iter()
+            .any(|o| matches!(o, Out::ShulkerBullet { target: 7 }))
+    );
+    assert_eq!(m.shulker_attack_time, 20);
+    assert_eq!(m.shulker_peek, 100);
+
+    // Дальше 20 блоков цель сбрасывается.
+    m.pos = [30.5, 64.0, 0.5];
+    m.target = Some(7);
+    m.out.clear();
+    shulker_ai_step(&mut m, &mut s);
+    assert_eq!(m.target, None);
+    assert!(m.out.is_empty());
+
+    // На мирной сложности цель снимается и выстрелов нет.
+    m.pos = [0.5, 64.0, 0.5];
+    m.target = Some(7);
+    s.difficulty = 0;
+    m.out.clear();
+    shulker_ai_step(&mut m, &mut s);
+    assert_eq!(m.target, None);
+    assert!(m.out.is_empty());
+
+    // Без цели ShulkerPeekGoal с шансом 1/40 поднимает крышку на 20–60 тиков.
+    m.shulker_peek = 0;
+    m.shulker_peek_time = 0;
+    let mut peek_rnd = || 0.0;
+    let mut peek_s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut peek_rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        items: &[],
+        trusted_hurts: &[],
+        sight: &sight,
+        difficulty: 1,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+    };
+    shulker_ai_step(&mut m, &mut peek_s);
+    assert_eq!(m.shulker_peek, 30);
+    assert_eq!(m.shulker_peek_time, 20);
+    for _ in 0..20 {
+        shulker_ai_step(&mut m, &mut peek_s);
+    }
+    assert_eq!(m.shulker_peek, 0);
+}
+
+/// Размеры, здоровье и солнечный ожог новых враждебных видов.
+#[test]
+fn new_hostile_variants_match_vanilla() {
+    for (species, size, health, burns) in [
+        (Species::Husk, (0.6, 1.95), 20.0, false),
+        (Species::Stray, (0.6, 1.99), 20.0, true),
+        (Species::CaveSpider, (0.7, 0.5), 12.0, false),
+        (Species::Silverfish, (0.4, 0.3), 8.0, false),
+        (Species::Endermite, (0.4, 0.3), 8.0, false),
+        (Species::ElderGuardian, (1.9975, 1.9975), 80.0, false),
+        (Species::Hoglin, (1.3964844, 1.4), 40.0, false),
+        (Species::Zoglin, (1.3964844, 1.4), 40.0, false),
+        (Species::PiglinBrute, (0.6, 1.95), 50.0, false),
+        (Species::Bogged, (0.6, 1.99), 16.0, true),
+        (Species::Breeze, (0.6, 1.77), 30.0, false),
+        (Species::Creaking, (0.9, 2.7), 1.0, false),
+        (Species::Giant, (3.6, 12.0), 100.0, false),
+        (Species::ZombieHorse, (1.396_484_4, 1.6), 25.0, false),
+    ] {
+        assert_eq!(species.size(), size, "{species:?}");
+        assert_eq!(species.max_health(), health, "{species:?}");
+        assert_eq!(species.burns_in_sun(), burns, "{species:?}");
+    }
+    assert_eq!(Species::ElderGuardian.xp(false, 0.0), 10);
+    assert!(Species::Zoglin.info().fire_immune);
+    assert!(!Species::Hoglin.info().fire_immune);
+    assert!(Species::Breeze.safe_fall() > 100.0);
+    assert_eq!(Species::Creaking.info().step_height, 1.0625);
+    // `Hoglin`: животное с категорией MONSTER, ест багровый гриб.
+    assert!(Species::Hoglin.is_animal());
+    assert!(Species::Hoglin.is_ageable());
+    assert!(Species::Hoglin.is_food("minecraft:crimson_fungus"));
+    assert!(!Species::Hoglin.is_food("minecraft:warped_fungus"));
+}
+
+#[test]
+fn zoglin_and_brute_targets_match_vanilla() {
+    assert!(zoglin_target(Species::Cow));
+    assert!(zoglin_target(Species::IronGolem));
+    assert!(!zoglin_target(Species::Zoglin));
+    assert!(!zoglin_target(Species::Creeper));
+    assert!(piglin_brute_target(Species::IronGolem));
+    assert!(piglin_brute_target(Species::WitherSkeleton));
+    assert!(!piglin_brute_target(Species::Cow));
+    assert!(!piglin_brute_target(Species::Zoglin));
+}
+
+/// `Silverfish.hurtServer`: удар запускает поиск заражённых блоков.
+#[test]
+fn silverfish_hurt_schedules_wake_up() {
+    let mut m = Mob::new(Species::Silverfish, [0.5, 64.0, 0.5], 1);
+    let _ = hurt(&mut m, 1.0, Source::at([0.0, 64.0, 0.0], None), 0.0);
+    assert_eq!(m.silverfish_wake, 20);
+    assert!(!m.silverfish_wake_ready);
+}
+
+/// `PiglinAi`: 119 тиков любования золотом заканчиваются бартером,
+/// а удар с обидчиком отключает любование на 400 тиков.
+#[test]
+fn piglin_admire_timer_barters_and_hurt_disables_admiring() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    m.piglin_admiring = 2;
+    let mut rnd = || 0.5;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    tick(&mut m, &w, &mut s);
+    assert_eq!(m.piglin_admiring, 1);
+    assert!(!m.out.iter().any(|o| matches!(o, Out::PiglinBarter)));
+    tick(&mut m, &w, &mut s);
+    assert_eq!(m.piglin_admiring, 0);
+    assert!(m.out.iter().any(|o| matches!(o, Out::PiglinBarter)));
+
+    let mut m = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
+    let _ = hurt(&mut m, 1.0, Source::at([0.0, 64.0, 0.0], Some(7)), 0.0);
+    assert_eq!(m.piglin_admiring_disabled, PIGLIN_ADMIRE_DISABLED_TICKS);
+    // Без удара счётчик остаётся 0, а не уходит в минус.
+    let mut fresh = Mob::new(Species::Piglin, [0.5, 64.0, 0.5], 1);
+    tick(&mut fresh, &w, &mut s);
+    tick(&mut fresh, &w, &mut s);
+    assert_eq!(fresh.piglin_admiring_disabled, 0);
+}
+
+#[test]
+fn guardian_beam_charges_and_fires() {
+    let mut m = Mob::new(Species::Guardian, [0.5, 64.0, 0.5], 1);
+    let target = 7;
+    let mut started = false;
+    for _ in 0..10 {
+        let (start, _, _) = guardian_attack_tick(&mut m, true, 100.0, target);
+        started |= start;
+    }
+    assert!(started);
+    assert!(m.guardian_beam);
+    assert_eq!(m.guardian_attack_time, 0);
+    let mut hits = 0;
+    for _ in 0..80 {
+        let (_, hit, stop) = guardian_attack_tick(&mut m, true, 100.0, target);
+        assert!(!stop);
+        hits += i32::from(hit);
+    }
+    assert_eq!(hits, 1);
+    assert!(!m.guardian_beam);
+    assert_eq!(m.guardian_attack_time, -10);
+    m.guardian_beam = true;
+    let (_, _, stop) = guardian_attack_tick(&mut m, true, 9.0, target);
+    assert!(stop, "ближе 3 блоков луч выключается");
+    assert!(!m.guardian_beam);
+}
+
+#[test]
+fn structure_mobs_data_matches_vanilla() {
+    let cases = [
+        (
+            Species::Blaze,
+            "minecraft:blaze",
+            (0.6, 1.8),
+            20.0,
+            true,
+            "minecraft:entities/blaze",
+        ),
+        (
+            Species::WitherSkeleton,
+            "minecraft:wither_skeleton",
+            (0.7, 2.4),
+            20.0,
+            true,
+            "minecraft:entities/wither_skeleton",
+        ),
+        (
+            Species::MagmaCube,
+            "minecraft:magma_cube",
+            (0.52, 0.52),
+            1.0,
+            true,
+            "minecraft:entities/magma_cube",
+        ),
+        (
+            Species::Guardian,
+            "minecraft:guardian",
+            (0.85, 0.85),
+            30.0,
+            false,
+            "minecraft:entities/guardian",
+        ),
+        (
+            Species::ZombifiedPiglin,
+            "minecraft:zombified_piglin",
+            (0.6, 1.95),
+            20.0,
+            true,
+            "minecraft:entities/zombified_piglin",
+        ),
+    ];
+    for (species, name, size, health, fire_immune, loot) in cases {
+        let info = species.info();
+        assert_eq!(Species::from_name(name), Some(species));
+        assert_eq!(info.name, name);
+        assert_eq!(info.size, size);
+        assert_eq!(info.max_health, health);
+        assert_eq!(info.fire_immune, fire_immune);
+        assert_eq!(info.category, Category::Monster);
+        assert_eq!(info.loot, loot);
+    }
+    assert_eq!(Species::Blaze.attack_damage(), 6.0);
+    assert_eq!(Species::Guardian.follow_range(), 16.0);
+    assert_eq!(Species::WitherSkeleton.eye_height(), 2.1);
+}
+
+#[test]
+fn magma_cube_uses_cube_stats_and_sounds() {
+    let mut m = Mob::new(Species::MagmaCube, [0.5, 64.0, 0.5], 1);
+    m.set_size(2, true);
+    assert_eq!(m.max_health(), 4.0);
+    assert_eq!(m.attack_damage(), 2.0);
+    assert_eq!(m.size(), (1.04, 1.04));
+    assert_eq!(m.volume(), 0.8);
+    assert_eq!(m.sound("hurt"), "minecraft:entity.magma_cube.hurt");
+    m.set_size(1, true);
+    assert_eq!(m.sound("hurt"), "minecraft:entity.magma_cube.hurt_small");
+    assert!(m.species.is_cube());
+    assert!(!Species::Guardian.is_cube());
+}
+
+#[test]
+fn structure_mob_goals_are_hostile() {
+    let has = |s: Species, f: fn(&goals::Goal) -> bool| {
+        goals::for_species(s).0.goals.iter().any(|g| f(&g.goal))
+    };
+    assert!(!has(Species::Blaze, |g| matches!(g, goals::Goal::Melee(_))));
+    assert!(has(Species::WitherSkeleton, |g| matches!(
+        g,
+        goals::Goal::Melee(_)
+    )));
+    assert!(has(Species::MagmaCube, |g| matches!(
+        g,
+        goals::Goal::CubeAttack { .. }
+    )));
+    // У стража нет ближнего боя: только луч и плавание.
+    assert!(!has(Species::Guardian, |g| matches!(
+        g,
+        goals::Goal::Melee(_)
+    )));
+    assert!(has(Species::Guardian, |g| matches!(
+        g,
+        goals::Goal::Stroll { swim: true, .. }
+    )));
+    // Зомбифицированный пиглин нейтрален: целится только после удара.
+    let (_, targets) = goals::for_species(Species::ZombifiedPiglin);
+    assert_eq!(targets.goals.len(), 1);
+    assert!(matches!(targets.goals[0].goal, goals::Goal::HurtBy { .. }));
+}
+
+#[test]
+fn squid_species_data_and_water_navigation() {
+    assert_eq!(Species::Squid.max_health(), 10.0);
+    assert_eq!(Species::Squid.size(), (0.8, 0.8));
+    assert_eq!(Species::Squid.speed(), 0.7);
+    assert_eq!(Species::Squid.info().loot, "minecraft:entities/squid");
+    let m = Mob::new(Species::Squid, [0.5, 64.0, 0.5], 1);
+    assert!(matches!(m.nav.kind, path::NavKind::Water { .. }));
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let walk = walker(&m, &w, 2, true);
+    assert_eq!(walk.malus(path::PathType::Water), 0.0);
+}
+
+/// Дельфин: данные вида, океанский спавн и `allowBreaching` в навигации.
+#[test]
+fn dolphin_species_data_and_breaching_navigation() {
+    assert_eq!(Species::Dolphin.category(), Category::WaterCreature);
+    assert_eq!(Species::Dolphin.max_health(), 10.0);
+    assert_eq!(Species::Dolphin.size(), (0.9, 0.6));
+    assert_eq!(Species::Dolphin.speed(), 1.2);
+    assert_eq!(Species::Dolphin.info().loot, "minecraft:entities/dolphin");
+    let m = Mob::new(Species::Dolphin, [0.5, 64.0, 0.5], 1);
+    assert!(matches!(
+        m.nav.kind,
+        path::NavKind::Water { breaching: true }
+    ));
+}
+
+/// Тропическая рыба: данные вида, водная навигация и имя для ведра/спавна.
+#[test]
+fn tropical_fish_species_data_and_water_navigation() {
+    assert_eq!(
+        Species::from_name("minecraft:tropical_fish"),
+        Some(Species::TropicalFish)
+    );
+    assert_eq!(Species::TropicalFish.category(), Category::WaterAmbient);
+    assert_eq!(Species::TropicalFish.max_health(), 3.0);
+    assert_eq!(Species::TropicalFish.size(), (0.5, 0.4));
+    assert_eq!(Species::TropicalFish.speed(), 0.7);
+    assert_eq!(
+        Species::TropicalFish.info().loot,
+        "minecraft:entities/tropical_fish"
+    );
+    let m = Mob::new(Species::TropicalFish, [0.5, 64.0, 0.5], 1);
+    assert!(matches!(
+        m.nav.kind,
+        path::NavKind::Water { breaching: false }
+    ));
+    assert_eq!(tropical_variant(3, 4, 5), 3 | (4 << 16) | (5 << 24));
+    assert_eq!(tropical_variant(0, 0, 0), 0);
+}
+
+/// Иглобрюх: данные вида, водная навигация и имя для ведра/спавна.
+#[test]
+fn pufferfish_species_data_and_water_navigation() {
+    assert_eq!(
+        Species::from_name("minecraft:pufferfish"),
+        Some(Species::Pufferfish)
+    );
+    assert_eq!(Species::Pufferfish.category(), Category::WaterAmbient);
+    assert_eq!(Species::Pufferfish.max_health(), 3.0);
+    assert_eq!(Species::Pufferfish.size(), (0.7, 0.7));
+    assert_eq!(Species::Pufferfish.speed(), 0.7);
+    assert_eq!(
+        Species::Pufferfish.info().loot,
+        "minecraft:entities/pufferfish"
+    );
+    let m = Mob::new(Species::Pufferfish, [0.5, 64.0, 0.5], 1);
+    assert!(matches!(
+        m.nav.kind,
+        path::NavKind::Water { breaching: false }
+    ));
+}
+
+/// Аксолотль: данные вида, категория `axolotls` и амфибийная навигация.
+#[test]
+fn axolotl_species_data_and_amphibious_navigation() {
+    assert_eq!(
+        Species::from_name("minecraft:axolotl"),
+        Some(Species::Axolotl)
+    );
+    assert_eq!(Species::Axolotl.category(), Category::Axolotls);
+    assert!(Species::Axolotl.category().is_water());
+    assert_eq!(Species::Axolotl.max_health(), 14.0);
+    assert_eq!(Species::Axolotl.size(), (0.75, 0.42));
+    assert_eq!(Species::Axolotl.speed(), 1.0);
+    assert_eq!(Species::Axolotl.info().loot, "minecraft:entities/axolotl");
+    let m = Mob::new(Species::Axolotl, [0.5, 64.0, 0.5], 1);
+    assert!(matches!(m.nav.kind, path::NavKind::Amphibious));
+}
+
+#[test]
+fn donkey_accepts_chest_only_when_tamed_and_bare() {
+    let mut m = Mob::new(Species::Donkey, [0.5, 64.0, 0.5], 1);
+    assert_eq!(
+        Species::from_name("minecraft:donkey"),
+        Some(Species::Donkey)
+    );
+    assert_eq!(Species::Donkey.size(), (1.396_484_4, 1.5));
+    assert!(!accepts_donkey_chest(&m), "дикий осёл не берёт сундук");
+    m.tamed = true;
+    assert!(accepts_donkey_chest(&m));
+    m.chested = true;
+    assert!(!accepts_donkey_chest(&m), "второй сундук не надевается");
+    m.chested = false;
+    m.age = -24000;
+    assert!(!accepts_donkey_chest(&m), "детёныш не берёт сундук");
+}
+
+#[test]
+fn axolotl_play_dead_roll_matches_vanilla() {
+    // 1/3 (nextInt(3) == 0), урон больше nextInt(3), удар не смертельный.
+    assert!(axolotl_plays_dead(0, 0, 1.0, 10.0));
+    assert!(axolotl_plays_dead(3, 1, 2.0, 10.0));
+    assert!(!axolotl_plays_dead(1, 0, 1.0, 10.0));
+    assert!(!axolotl_plays_dead(0, 2, 2.0, 10.0));
+    assert!(!axolotl_plays_dead(0, 0, 10.0, 10.0));
+}
+
+#[test]
+fn axolotl_dries_out_after_air_runs_out() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Axolotl, [0.5, 64.0, 0.5], 1);
+    m.axolotl_air = -19;
+    let before = m.health;
+    let mut rnd = || 0.5;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &sight,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    tick(&mut m, &w, &mut s);
+    assert_eq!(m.axolotl_air, 0);
+    assert_eq!(m.health, before - 2.0);
+}
+
+#[test]
+fn axolotl_stays_still_while_playing_dead() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Axolotl, [0.5, 64.0, 0.5], 1);
+    m.axolotl_play_dead = 2;
+    let mut rnd = || 0.5;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &sight,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let pos = m.pos;
+    tick(&mut m, &w, &mut s);
+    assert_eq!(m.axolotl_play_dead, 1);
+    assert_eq!(m.pos[0], pos[0]);
+    assert_eq!(m.pos[2], pos[2]);
+    tick(&mut m, &w, &mut s);
+    assert_eq!(m.axolotl_play_dead, 0);
+}
+
+/// Иглобрюх раздувается у игрока и на контакте выдаёт `1 + puff` урона
+/// и яд на `60 × puff` тиков.
+#[test]
+fn pufferfish_puffs_and_stings_nearby_player() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Pufferfish, [0.5, 64.5, 0.5], 1);
+    let prey = [Prey {
+        kind: crate::PreyKind::Other,
+        uuid: 7,
+        pos: [0.5, 64.5, 0.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    }];
+    let mut rnd = || 0.5;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &prey,
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    tick(&mut m, &w, &mut s);
+    assert_eq!(m.puff_state, 1);
+    assert!(m.out.iter().any(|o| matches!(
+        o,
+        goals::Out::PufferSting {
+            target: 7,
+            damage,
+            poison: 60
+        } if *damage == 2.0
+    )));
+    for _ in 0..45 {
+        tick(&mut m, &w, &mut s);
+    }
+    assert_eq!(m.puff_state, 2);
+    assert!(m.out.iter().any(|o| matches!(
+        o,
+        goals::Out::PufferSting {
+            target: 7,
+            damage,
+            poison: 120
+        } if *damage == 3.0
+    )));
+}
+
+/// Пчела собирает нектар у цветка и начинает цикл роста урожая.
+#[test]
+fn bee_collects_nectar_at_flower() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Bee, [0.5, 64.5, 0.5], 1);
+    m.flower_target = Some([0, 64, 0]);
+    let mut rnd = || 0.5;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    tick(&mut m, &w, &mut s);
+    assert!(m.has_nectar);
+    assert_eq!(m.crops_grown, 0);
+    assert!(m.flower_target.is_none());
+}
+
+/// Пчела с нектаром возвращается в свой улей и входит в него.
+#[test]
+fn bee_returns_and_enters_hive() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Bee, [0.5, 64.5, 0.5], 1);
+    m.has_nectar = true;
+    m.hive_pos = Some([0, 64, 0]);
+    let mut rnd = || 0.5;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    tick(&mut m, &w, &mut s);
+    assert_eq!(m.enter_hive, Some([0, 64, 0]));
+}
+
+/// `Bee.customServerAiStep`: без жала пчела умирает примерно через 1200 тиков.
+#[test]
+fn bee_dies_after_sting() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Bee, [0.5, 66.0, 0.5], 1);
+    m.has_stung = true;
+    m.time_since_sting = 1199;
+    let mut rnd = || 0.0;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    tick(&mut m, &w, &mut s);
+    assert!(!m.alive(), "bee survived the stinger death roll");
+}
+
+/// Дельфин плывёт к цели-предмету (`Dolphin.ItemGoal`).
+#[test]
+fn dolphin_swims_to_item_target() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Dolphin, [0.5, 64.5, 0.5], 1);
+    m.item_target = Some([5.0, 64.5, 0.5]);
+    m.item_target_id = Some(1);
+    let mut rnd = || 0.5;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    for _ in 0..40 {
+        tick(&mut m, &w, &mut s);
+    }
+    assert!(m.pos[0] > 2.0, "dolphin did not chase item: {:?}", m.pos);
+}
+
+/// Дельфин даёт `Dolphin's Grace` только плывущему игроку в 16 блоках.
+#[test]
+fn dolphin_grace_only_for_swimming_player() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Dolphin, [0.5, 64.0, 0.5], 1);
+    let swimmer = [Prey {
+        kind: crate::PreyKind::Other,
+        uuid: 7,
+        pos: [2.5, 64.0, 0.5],
+        swimming: true,
+        gold: false,
+        sprinting: false,
+    }];
+    let walker = [Prey {
+        kind: crate::PreyKind::Other,
+        uuid: 8,
+        pos: [2.5, 64.0, 0.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    }];
+    let mut rnd = || 0.5;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &swimmer,
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    tick(&mut m, &w, &mut s);
+    assert!(
+        m.out
+            .iter()
+            .any(|o| matches!(o, goals::Out::DolphinGrace { target: 7 }))
+    );
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &walker,
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    tick(&mut m, &w, &mut s);
+    assert!(
+        !m.out
+            .iter()
+            .any(|o| matches!(o, goals::Out::DolphinGrace { .. }))
+    );
+}
+
+/// `AgeableMob`-поле (16) шлётся только видам с детёнышем; иначе Bat
+/// получает Boolean в `DATA_ID_FLAGS` и клиент падает.
+#[test]
+fn ageable_metadata_only_for_ageable_mobs() {
+    assert!(!Species::Bat.is_ageable());
+    assert!(!Species::IronGolem.is_ageable());
+    assert!(Species::Bee.is_ageable());
+    assert!(Species::Dolphin.is_ageable());
+    assert!(Species::Squid.is_ageable());
+}
+
+/// `PotentialCalculator` и локальный лимит на игрока.
+#[test]
+fn spawn_potential_and_local_caps_match_vanilla() {
+    let mut potential = SpawnPotential::default();
+    assert_eq!(potential.energy([0, 0, 0], 1.0), 0.0);
+    potential.add([0, 0, 0], 2.0);
+    assert!(potential.energy([0, 0, 0], 1.0).is_infinite());
+    assert!((potential.energy([4, 0, 0], 1.0) - 0.5).abs() < 1e-9);
+    assert!((potential.energy([4, 0, 0], 2.0) - 1.0).abs() < 1e-9);
+
+    assert!(local_cap_allows(&[69, 70], 70));
+    assert!(!local_cap_allows(&[70, 70], 70));
+    assert!(!local_cap_allows(&[10], 10));
+
+    // Центр чанка (8, 8); 128 блоков — строго меньше.
+    let players = [[8.0, 0.0, 8.0], [136.0, 0.0, 8.0], [135.0, 64.0, 8.0]];
+    assert_eq!(players_near_chunk(&players, (0, 0)), vec![0, 2]);
+}
+
+#[test]
+fn pick_entry_keeps_weights() {
+    let e = [
+        SpawnEntry {
+            species: Some(Species::Zombie),
+            weight: 95,
+            min: 4,
+            max: 4,
+        },
+        SpawnEntry {
+            species: None,
+            weight: 100,
+            min: 4,
+            max: 4,
+        },
+    ];
+    assert_eq!(pick_entry(&e, 0.0).unwrap().species, Some(Species::Zombie));
+    assert_eq!(
+        pick_entry(&e, 94.0 / 195.0).unwrap().species,
+        Some(Species::Zombie)
+    );
+    assert_eq!(pick_entry(&e, 96.0 / 195.0).unwrap().species, None);
+    assert_eq!(pick_entry(&e, 0.99999).unwrap().species, None);
+}
+
+#[test]
+fn structure_spawn_lookup_takes_matching_category() {
+    let mut spawns = std::collections::HashMap::new();
+    let witch = StructureSpawn {
+        full_box: false,
+        entries: vec![SpawnEntry {
+            species: Some(Species::Witch),
+            weight: 1,
+            min: 1,
+            max: 1,
+        }],
+    };
+    spawns.insert(
+        "minecraft:swamp_hut".to_owned(),
+        std::collections::HashMap::from([("monster".to_owned(), witch)]),
+    );
+    let names = std::collections::HashSet::from(["minecraft:swamp_hut".to_owned()]);
+    let empty = std::collections::HashSet::new();
+    let found = structure_spawn_for(&names, &empty, &spawns, Category::Monster).unwrap();
+    assert_eq!(found.entries[0].species, Some(Species::Witch));
+    assert!(structure_spawn_for(&names, &empty, &spawns, Category::Creature).is_none());
+    assert!(
+        structure_spawn_for(
+            &std::collections::HashSet::from(["minecraft:plains".to_owned()]),
+            &empty,
+            &spawns,
+            Category::Monster
+        )
+        .is_none()
+    );
+    // `bounding_box: full` ищется по рамке старта, а не по кускам.
+    let pillager = StructureSpawn {
+        full_box: true,
+        entries: vec![SpawnEntry {
+            species: Some(Species::Pillager),
+            weight: 1,
+            min: 1,
+            max: 1,
+        }],
+    };
+    spawns.insert(
+        "minecraft:pillager_outpost".to_owned(),
+        std::collections::HashMap::from([("monster".to_owned(), pillager)]),
+    );
+    let outpost = std::collections::HashSet::from(["minecraft:pillager_outpost".to_owned()]);
+    assert!(
+        structure_spawn_for(&empty, &outpost, &spawns, Category::Monster).is_some(),
+        "точка между кусками внутри полной рамки"
+    );
+    assert!(
+        structure_spawn_for(&outpost, &empty, &spawns, Category::Monster).is_none(),
+        "кусок без полной рамки не подходит для full"
+    );
+}
+
+#[test]
+fn spawn_space_checks() {
+    let ground = |p: [i32; 3]| if p[1] < 64 { FULL } else { &[] as &[[f64; 6]] };
+    assert!(box_free([0.5, 64.0, 0.5], 0.6, 1.95, &ground));
+    assert!(!box_free([0.5, 63.5, 0.5], 0.6, 1.95, &ground));
+    let low_ceiling = |p: [i32; 3]| {
+        if p[1] < 64 || p[1] == 65 {
+            FULL
+        } else {
+            &[] as &[[f64; 6]]
+        }
+    };
+    assert!(!box_free([0.5, 64.0, 0.5], 0.6, 1.95, &low_ceiling));
+    assert!(sturdy_top(FULL));
+    assert!(!sturdy_top(&[[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]]));
+    assert!(full_block(FULL));
+    assert!(!full_block(&[[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]]));
+    assert!(spawn_floor_forbidden("minecraft:oak_leaves"));
+    assert!(spawn_floor_forbidden("minecraft:white_stained_glass"));
+    assert!(!spawn_floor_forbidden("minecraft:stone"));
+    assert!(spawn_cell_forbidden("minecraft:powered_rail"));
+    assert!(!spawn_cell_forbidden("minecraft:short_grass"));
+}
+
+#[test]
+fn zombie_name_round_trip() {
+    assert_eq!(
+        Species::from_name("minecraft:zombie"),
+        Some(Species::Zombie)
+    );
+    assert_eq!(Species::Zombie.short(), "zombie");
+    assert!(Species::Zombie.is_monster());
+}
+
+/// Прогон монстра `species` на мире `solid` против игрока в `at`.
+/// Возвращает моба и события тиков (`Out`) с номерами тиков.
+#[allow(clippy::too_many_arguments)]
+fn monster_run(
+    species: Species,
+    from: [f64; 3],
+    at: [f64; 3],
+    solid: &dyn Fn([i32; 3]) -> bool,
+    brightness: f32,
+    difficulty: u8,
+    rnd: &mut dyn FnMut() -> f64,
+    ticks: usize,
+) -> (Mob, Vec<(usize, Out)>) {
+    monster_run_armed(
+        species, from, at, solid, brightness, difficulty, rnd, ticks, None, false,
+    )
+}
+
+/// `monster_run` с предметом в главной руке.
+#[allow(clippy::too_many_arguments)]
+fn monster_run_armed(
+    species: Species,
+    from: [f64; 3],
+    at: [f64; 3],
+    solid: &dyn Fn([i32; 3]) -> bool,
+    brightness: f32,
+    difficulty: u8,
+    rnd: &mut dyn FnMut() -> f64,
+    ticks: usize,
+    hand: Option<Stack>,
+    gold: bool,
+) -> (Mob, Vec<(usize, Out)>) {
+    let (shape, water) = flat_world(solid);
+    let info = move |_: [i32; 3]| CellInfo {
+        brightness,
+        ..CellInfo::default()
+    };
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: Some(&info),
+        min_y: -64,
+    };
+    let mut m = Mob::new(species, from, 1);
+    m.on_ground = true;
+    m.equipment[0] = hand;
+    let prey = [Prey {
+        kind: crate::PreyKind::Player,
+        uuid: 7,
+        pos: at,
+        swimming: false,
+        gold,
+        sprinting: false,
+    }];
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &prey,
+        rand: rnd,
+        prey: &prey,
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let mut outs = Vec::new();
+    for t in 0..ticks {
+        let gone = tick(&mut m, &w, &mut s);
+        outs.extend(m.out.iter().map(|o| (t, *o)));
+        if gone {
+            break;
+        }
+    }
+    (m, outs)
+}
+
+/// `SwellGoal`: в двух блоках крипер встаёт, шипит один раз и через
+/// `maxSwell` = 30 тиков набухания взрывается с мощностью 3.
+#[test]
+fn creeper_swells_and_explodes() {
+    let mut rnd = || 0.05;
+    let (m, outs) = monster_run(
+        Species::Creeper,
+        [0.5, 64.0, 0.5],
+        [2.5, 64.0, 0.5],
+        &floor,
+        0.0,
+        2,
+        &mut rnd,
+        100,
+    );
+    let primed: Vec<usize> = outs
+        .iter()
+        .filter(|(_, o)| *o == Out::Primed)
+        .map(|(t, _)| *t)
+        .collect();
+    let boom: Vec<(usize, Out)> = outs
+        .iter()
+        .filter(|(_, o)| matches!(o, Out::Explode(_)))
+        .copied()
+        .collect();
+    assert_eq!(primed.len(), 1, "{outs:?}");
+    assert_eq!(boom.len(), 1, "{outs:?}");
+    // Набухание считается в `Creeper.tick` до ИИ: шипение на тике после
+    // `SwellGoal.tick`, взрыв ещё через 29.
+    assert_eq!(boom[0].0 - primed[0], 29, "{outs:?}");
+    assert_eq!(boom[0].1, Out::Explode(3.0));
+    assert_eq!(m.swell, 30);
+}
+
+/// Без цели крипер сдувается; заряженный бахает вдвое сильнее.
+#[test]
+fn creeper_deflates_and_powered_doubles() {
+    let mut m = Mob::new(Species::Creeper, [0.5, 64.0, 0.5], 1);
+    m.swell = 10;
+    let mut rnd = || 0.99;
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    for _ in 0..12 {
+        assert!(!tick(&mut m, &w, &mut s));
+    }
+    assert_eq!(m.swell, 0);
+    let mut c = Mob::new(Species::Creeper, [0.5, 64.0, 0.5], 1);
+    c.powered = true;
+    c.ignited = true;
+    c.swell = 29;
+    assert!(creeper_tick(&mut c));
+    assert_eq!(c.out, vec![Out::Explode(6.0)]);
+}
+
+/// `Creeper.causeFallDamage`: `swell += (int)(fall * 1.5)`, но не выше
+/// `maxSwell - 5`; не-криперы от падения не набухают.
+#[test]
+fn creeper_swells_from_fall_damage() {
+    let mut c = Mob::new(Species::Creeper, [0.5, 64.0, 0.5], 1);
+    creeper_fall_swell(&mut c, 10.0);
+    assert_eq!(c.swell, 15);
+    creeper_fall_swell(&mut c, 20.0);
+    assert_eq!(c.swell, 25, "cap is maxSwell - 5");
+    creeper_fall_swell(&mut c, 0.0);
+    assert_eq!(c.swell, 25);
+    let mut z = Mob::new(Species::Zombie, [0.5, 64.0, 0.5], 1);
+    creeper_fall_swell(&mut z, 10.0);
+    assert_eq!(z.swell, 0);
+}
+
+/// `charged_creeper/*`: головы только у этих пяти видов.
+#[test]
+fn charged_creeper_heads_match_loot_tables() {
+    assert_eq!(
+        charged_creeper_head(Species::Creeper),
+        Some("minecraft:creeper_head")
+    );
+    assert_eq!(
+        charged_creeper_head(Species::Zombie),
+        Some("minecraft:zombie_head")
+    );
+    assert_eq!(
+        charged_creeper_head(Species::Skeleton),
+        Some("minecraft:skeleton_skull")
+    );
+    assert_eq!(
+        charged_creeper_head(Species::WitherSkeleton),
+        Some("minecraft:wither_skeleton_skull")
+    );
+    assert_eq!(
+        charged_creeper_head(Species::Piglin),
+        Some("minecraft:piglin_head")
+    );
+    assert_eq!(charged_creeper_head(Species::Husk), None);
+    assert_eq!(charged_creeper_head(Species::Cow), None);
+}
+
+/// `RangedBowAttackGoal`: натяжение 20 тиков, затем пауза 40 (20 на сложной).
+#[test]
+fn skeleton_shoots_at_bow_interval() {
+    for (difficulty, period) in [(2u8, 60usize), (3, 40)] {
+        let mut rnd = lcg(5);
+        let (m, outs) = monster_run(
+            Species::Skeleton,
+            [0.5, 64.0, 0.5],
+            [8.5, 64.0, 0.5],
+            &floor,
+            0.0,
+            difficulty,
+            &mut rnd,
+            300,
+        );
+        let shots: Vec<usize> = outs
+            .iter()
+            .filter_map(|(t, o)| match o {
+                Out::Shoot { target: 7, power } => {
+                    assert_eq!(*power, 1.0);
+                    Some(*t)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(shots.len() >= 3, "{shots:?}");
+        for pair in shots.windows(2) {
+            assert_eq!(pair[1] - pair[0], period, "{difficulty}: {shots:?}");
+        }
+        assert!(m.aggressive);
+    }
+    assert_eq!(goals::bow_power(20), 1.0);
+    assert!((goals::bow_power(10) - 0.41666666).abs() < 1e-6);
+}
+
+/// `RangedCrossbowAttackGoal`: разбойник с арбалетом в 6 блоках стоит,
+/// заряжает 25 тиков, ждёт 20–39 и стреляет; без арбалета не стреляет.
+#[test]
+fn pillager_charges_and_fires_crossbow() {
+    set_crossbow_item(Some(1));
+    let mut rnd = lcg(3);
+    let (m, outs) = monster_run_armed(
+        Species::Pillager,
+        [0.5, 64.0, 0.5],
+        [6.5, 64.0, 0.5],
+        &floor,
+        0.0,
+        2,
+        &mut rnd,
+        300,
+        Some(Stack::new(1, 1)),
+        false,
+    );
+    let shots: Vec<usize> = outs
+        .iter()
+        .filter_map(|(t, o)| matches!(o, Out::ShootCrossbow { target: 7 }).then_some(*t))
+        .collect();
+    assert!(shots.len() >= 3, "{shots:?}");
+    for pair in shots.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!((45..=70).contains(&gap), "{shots:?}");
+    }
+    assert!(m.aggressive);
+    let mut rnd = lcg(3);
+    let (_, outs) = monster_run(
+        Species::Pillager,
+        [0.5, 64.0, 0.5],
+        [6.5, 64.0, 0.5],
+        &floor,
+        0.0,
+        2,
+        &mut rnd,
+        300,
+    );
+    assert!(
+        !outs
+            .iter()
+            .any(|(_, o)| matches!(o, Out::ShootCrossbow { .. }))
+    );
+}
+
+/// Пиглин с арбалетом стреляет в игрока без золота и не трогает игрока
+/// в золотой броне.
+#[test]
+fn piglin_spares_gold_wearers() {
+    set_crossbow_item(Some(1));
+    for (gold, shoots) in [(false, true), (true, false)] {
+        let mut rnd = lcg(4);
+        let (m, outs) = monster_run_armed(
+            Species::Piglin,
+            [0.5, 64.0, 0.5],
+            [6.5, 64.0, 0.5],
+            &floor,
+            0.0,
+            2,
+            &mut rnd,
+            200,
+            Some(Stack::new(1, 1)),
+            gold,
+        );
+        let fired = outs
+            .iter()
+            .any(|(_, o)| matches!(o, Out::ShootCrossbow { target: 7 }));
+        assert_eq!(fired, shoots, "gold {gold}");
+        assert_eq!(m.target.is_some(), shoots, "gold {gold}");
+    }
+}
+
+/// Видя цель 20 тиков в 15 блоках, скелет встаёт и кружит боком.
+#[test]
+fn skeleton_strafes_in_range() {
+    let mut rnd = lcg(9);
+    let (m, _) = monster_run(
+        Species::Skeleton,
+        [0.5, 64.0, 0.5],
+        [8.5, 64.0, 0.5],
+        &floor,
+        0.0,
+        2,
+        &mut rnd,
+        60,
+    );
+    assert!(m.nav.is_done());
+    assert!(m.xxa.abs() > 0.1, "xxa = {}", m.xxa);
+    assert_eq!(m.pos[1], 64.0);
+}
+
+/// Паук, упёршись в стену, лезет вверх (`onClimbable`: 0.2 вверх) и
+/// забирается на неё.
+#[test]
+fn spider_climbs_wall() {
+    let wall = |p: [i32; 3]| p[1] < 64 || (p[0] >= 3 && p[1] < 68);
+    let mut rnd = lcg(3);
+    let (m, _) = monster_run(
+        Species::Spider,
+        [0.5, 64.0, 0.5],
+        [6.5, 68.0, 0.5],
+        &wall,
+        0.0,
+        2,
+        &mut rnd,
+        200,
+    );
+    assert!(m.pos[1] >= 68.0, "{:?}", m.pos);
+    assert!(m.pos[0] > 3.0, "{:?}", m.pos);
+}
+
+/// Днём (яркость ≥ 0.5) паук не берёт цель, ночью — берёт.
+#[test]
+fn spider_neutral_in_light() {
+    for (light, hunts) in [(1.0, false), (0.0, true)] {
+        let mut rnd = || 0.05;
+        let (m, _) = monster_run(
+            Species::Spider,
+            [0.5, 64.0, 0.5],
+            [6.5, 64.0, 0.5],
+            &floor,
+            light,
+            2,
+            &mut rnd,
+            20,
+        );
+        assert_eq!(m.target.is_some(), hunts, "яркость {light}");
+    }
+}
+
+/// `LeapAtTargetGoal`: в 2–4 блоках от цели паук прыгает на 0.4 вверх и к ней.
+#[test]
+fn spider_leaps_at_target() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Spider, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    m.target = Some(7);
+    let prey = [Prey {
+        kind: crate::PreyKind::Other,
+        uuid: 7,
+        pos: [3.5, 64.0, 0.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    }];
+    let mut rnd = || 0.0;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &prey,
+        rand: &mut rnd,
+        prey: &prey,
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let y0 = m.pos[1];
+    tick(&mut m, &w, &mut s);
+    assert!(m.pos[1] > y0 + 0.3, "{:?}", m.pos);
+    assert!(m.vel[0] > 0.2, "{:?}", m.vel);
+}
+
+#[test]
+fn nautilus_water_path_and_attributes() {
+    let shape = |p: [i32; 3]| if p[1] < 64 { FULL } else { &[][..] };
+    let water = |p: [i32; 3]| (64..=70).contains(&p[1]);
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    for (kind, cat, speed) in [
+        (Species::Nautilus, Category::WaterCreature, 1.0),
+        (
+            Species::ZombieNautilus,
+            Category::Monster,
+            f64::from(1.1_f32),
+        ),
+    ] {
+        assert_eq!(Species::from_name(kind.name()), Some(kind));
+        assert_eq!(kind.category(), cat);
+        assert_eq!(kind.max_health(), 15.0);
+        assert_eq!(kind.attack_damage(), 3.0);
+        assert_eq!(kind.speed(), speed);
+        assert_eq!(kind.size(), (0.875, 0.95));
+        assert_eq!(kind.is_undead(), kind == Species::ZombieNautilus);
+        assert!(!kind.is_zombie_like());
+        let mut m = Mob::new(kind, [0.5, 65.0, 0.5], 1);
+        assert!(matches!(m.nav.kind, path::NavKind::Water { .. }));
+        let walk = walker(&m, &w, 2, true);
+        assert!(
+            m.nav
+                .path_to(&w, &walk, [5.0, 67.0, 0.5], 1, 16.0)
+                .is_some()
+        );
+        knockback(&mut m, 1.0, 1.0, 0.0);
+        assert!((m.vel[0] + 0.7).abs() < 1e-6);
+        m.vel = [0.0; 3];
+        travel(&mut m, 0.0, &w);
+        assert_eq!(m.vel[1], 0.0);
+    }
+}
+
+/// Треска (`WaterBoundPathNavigation`) плывёт по воде: путь строится,
+/// `MoveControl` ведёт её вперёд, из воды она не выходит.
+#[test]
+fn cod_swims_along_water_path() {
+    let shape = |p: [i32; 3]| if p[1] < 64 { FULL } else { &[][..] };
+    let water = |p: [i32; 3]| (64..=70).contains(&p[1]);
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Cod, [0.5, 65.0, 0.5], 1);
+    m.on_ground = false;
+    let walk = walker(&m, &w, 2, true);
+    let found = m.nav.path_to(&w, &walk, [6.0, 66.0, 0.5], 1, 16.0);
+    assert!(found.is_some(), "no water path");
+    assert!(m.nav.move_to(&w, &walk, found, 1.0));
+    let mut rnd = || 0.99;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    for _ in 0..200 {
+        tick(&mut m, &w, &mut s);
+        assert!(
+            (64..=70).contains(&(m.pos[1].floor() as i32)),
+            "left water: {:?}",
+            m.pos
+        );
+    }
+    assert!(m.pos[0] > 2.0, "did not swim: {:?}", m.pos);
+}
+
+/// `Allay.travel` — `travelFlying`: без активной цели аллей не падает.
+#[test]
+fn allay_flies_without_gravity_when_idle() {
+    let floor = |p: [i32; 3]| p[1] < 64;
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Allay, [0.5, 70.0, 0.5], 1);
+    m.no_gravity = false;
+    for _ in 0..60 {
+        travel(&mut m, 0.0, &w);
+    }
+    assert!(m.pos[1] > 69.0, "аллей упал без цели: {:?}", m.pos);
+}
+
+/// `PhantomMoveControl`: летит к `move_target` без гравитации
+/// (`travelFlying`), разгоняется и не падает; флаг `NoGravity` не ставится.
+#[test]
+fn phantom_move_control_flies_to_target() {
+    let shape = |p: [i32; 3]| if p[1] < 64 { FULL } else { &[][..] };
+    let water = |_: [i32; 3]| false;
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Phantom, [0.5, 68.5, 0.5], 1);
+    m.on_ground = false;
+    m.goals = Selector::default();
+    m.targets = Selector::default();
+    m.phantom_move_target = [12.5, 70.0, 0.5];
+    let mut rnd = || 0.99;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: false,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    for _ in 0..200 {
+        tick(&mut m, &w, &mut s);
+        assert!((64.0..=72.0).contains(&m.pos[1]), "{:?}", m.pos);
+    }
+    assert!(!m.no_gravity, "Phantom не выставляет NoGravity");
+    assert!(m.pos[0] > 10.0, "не долетел: {:?}", m.pos);
+    // `PhantomMoveControl.tick`: при `horizontalCollision` разворот на
+    // 180° и сброс `speed` к 0.1.
+    let mut hit = Mob::new(Species::Phantom, [0.5, 70.0, 0.5], 1);
+    hit.yaw = 10.0;
+    hit.horizontal_collision = true;
+    hit.phantom_speed = 1.8;
+    path::move_control(&mut hit, &w, false);
+    // Разворот на 180° (`10 + 180`), затем доворот к точке на 4°:
+    // `wrapDegrees(190 + 90) = -80` → `-76`, `yRot = -166`.
+    assert_eq!(hit.yaw, -166.0);
+    // Разница 4° ≥ 3° — скорость подтягивается к 0.2 на 0.025.
+    assert!((hit.phantom_speed - 0.125).abs() < 1e-6);
+}
+
+/// `Phantom.getDefaultDimensions`/`updatePhantomSizeInfo`: масштаб
+/// `1 + 0.15·size`, урон `6 + size`, размер ограничен 0..=64.
+#[test]
+fn phantom_size_scales_dimensions_and_damage() {
+    let mut m = Mob::new(Species::Phantom, [0.5, 64.0, 0.5], 1);
+    assert_eq!(m.species.size(), (0.9, 0.5));
+    assert!((m.attack_damage() - 6.0).abs() < 1e-6);
+    m.set_phantom_size(2);
+    let k = 1.3;
+    assert!((m.size().0 - 0.9 * k).abs() < 1e-9);
+    assert!((m.size().1 - 0.5 * k).abs() < 1e-9);
+    assert!((m.eye_height() - 0.175 * k).abs() < 1e-9);
+    assert!((m.attack_damage() - 8.0).abs() < 1e-6);
+    m.set_phantom_size(-5);
+    assert_eq!(m.phantom_size, 0);
+    m.set_phantom_size(100);
+    assert_eq!(m.phantom_size, 64);
+    assert!((m.size().0 - 0.9 * (1.0 + 0.15 * 64.0)).abs() < 1e-9);
+    assert!((m.attack_damage() - 70.0).abs() < 1e-6);
+    assert!(Species::Phantom.burns_in_sun());
+}
+
+/// `PhantomSpawner`: DifficultyInstance без inhabitedTime/луны и
+/// проверка клетки `NaturalSpawner.isValidEmptySpawnBlock` для фантома.
+#[test]
+fn phantom_spawner_difficulty_and_cell_rules() {
+    assert_eq!(phantom_effective_difficulty(0, 1_000), 0.0);
+    assert_eq!(phantom_effective_difficulty(1, 1_000), 0.75);
+    assert_eq!(phantom_effective_difficulty(2, 1_000), 1.5);
+    assert_eq!(phantom_effective_difficulty(3, 1_000), 2.25);
+    assert_eq!(phantom_effective_difficulty(2, 72_000 + 1_440_000), 2.0);
+    assert_eq!(phantom_effective_difficulty(3, 72_000 + 2_880_000), 3.0);
+    assert!(phantom_spawn_cell_ok(
+        "minecraft:air",
+        false,
+        false,
+        false,
+        false
+    ));
+    assert!(!phantom_spawn_cell_ok(
+        "minecraft:stone",
+        true,
+        false,
+        false,
+        false
+    ));
+    assert!(!phantom_spawn_cell_ok(
+        "minecraft:air",
+        false,
+        true,
+        false,
+        false
+    ));
+    assert!(!phantom_spawn_cell_ok(
+        "minecraft:air",
+        false,
+        false,
+        true,
+        false
+    ));
+    assert!(!phantom_spawn_cell_ok(
+        "minecraft:air",
+        false,
+        false,
+        false,
+        true
+    ));
+    assert!(!phantom_spawn_cell_ok(
+        "minecraft:lava",
+        false,
+        false,
+        false,
+        false
+    ));
+    assert!(!phantom_spawn_cell_ok(
+        "minecraft:sweet_berry_bush",
+        false,
+        false,
+        false,
+        false
+    ));
+    assert!(chunkwake_mechanics::redstone::is_signal_source(
+        "minecraft:redstone_block"
+    ));
+    assert!(chunkwake_mechanics::redstone::is_signal_source(
+        "minecraft:observer"
+    ));
+    assert!(!chunkwake_mechanics::redstone::is_signal_source(
+        "minecraft:stone"
+    ));
+}
+
+/// Утопленник ходит `AmphibiousPathNavigation`: вода дешевле суши,
+/// проходимый блок — дороже, граница воды — посередине.
+#[test]
+fn drowned_uses_amphibious_navigation() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let m = Mob::new(Species::Drowned, [0.5, 64.0, 0.5], 1);
+    assert!(matches!(m.nav.kind, path::NavKind::Amphibious));
+    let walk = walker(&m, &w, 2, false);
+    assert_eq!(walk.malus(path::PathType::Water), 0.0);
+    assert_eq!(walk.malus(path::PathType::Walkable), 6.0);
+    assert_eq!(walk.malus(path::PathType::WaterBorder), 4.0);
+}
+
+/// Пчела злится, летит к игроку и жалит (`strike`), после укуса злость
+/// сбрасывается.
+#[test]
+fn bee_stings_target_and_anger_expires() {
+    let (shape, water) = flat_world(&floor);
+    let w = World {
+        shape: &*shape,
+        water: &*water,
+        cell: None,
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Bee, [0.5, 66.0, 0.5], 1);
+    assert!(matches!(m.nav.kind, path::NavKind::Fly));
+    m.target = Some(7);
+    m.anger_time = 400;
+    let prey = [Prey {
+        kind: crate::PreyKind::Other,
+        uuid: 7,
+        pos: [3.5, 66.0, 0.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    }];
+    let mut rnd = || 0.5;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &prey,
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        sight: &always_visible,
+        difficulty: 2,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: false,
+        jump_boost: None,
+        items: &[],
+        trusted_hurts: &[],
+    };
+    let mut stung = false;
+    for _ in 0..100 {
+        tick(&mut m, &w, &mut s);
+        if m.strike == Some(7) {
+            stung = true;
+            break;
+        }
+    }
+    assert!(stung, "bee did not sting: {:?}", m.pos);
+    assert!(m.no_gravity);
+    assert!(m.pos[0] > 1.0, "bee did not fly: {:?}", m.pos);
+    assert_eq!(m.anger_time, 0);
+}
+
+#[test]
+fn strider_warm_blocks_prevent_suffocation() {
+    use crate::goals::CellInfo;
+    let shape = |_: [i32; 3]| &[] as &[[f64; 6]];
+    let water = |_: [i32; 3]| false;
+    let cell = |_: [i32; 3]| path::Cell {
+        kind: path::PathType::Open,
+        flags: path::Cell::AIR,
+    };
+    let m = Mob::new(Species::Strider, [0.5, 64.0, 0.5], 1);
+    let warm_info = |_: [i32; 3]| CellInfo {
+        warm: true,
+        ..CellInfo::default()
+    };
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: Some(&cell),
+        info: Some(&warm_info),
+        min_y: -64,
+    };
+    assert!(
+        !strider_suffocating(&m, &w),
+        "warm block must not suffocate"
+    );
+    let cold_info = |_: [i32; 3]| CellInfo::default();
+    let cold = World {
+        shape: &shape,
+        water: &water,
+        cell: Some(&cell),
+        info: Some(&cold_info),
+        min_y: -64,
+    };
+    assert!(strider_suffocating(&m, &cold));
+}
+
+#[test]
+fn strider_boost_roll_and_tick() {
+    assert_eq!(strider_boost_total(0), STRIDER_BOOST_MIN);
+    assert_eq!(strider_boost_total(840), STRIDER_BOOST_MAX);
+    assert_eq!(strider_boost_total(841), STRIDER_BOOST_MIN);
+    assert_eq!(strider_boost_step(false, 5, 140), (false, 5));
+    assert_eq!(strider_boost_step(true, 0, 140), (true, 1));
+    assert_eq!(strider_boost_step(true, 140, 140), (false, 141));
+}
+
+#[test]
+fn strider_wet_tick_ticks_to_damage() {
+    assert_eq!(strider_wet_tick(0, false), (0, false));
+    assert_eq!(strider_wet_tick(8, true), (9, false));
+    assert_eq!(strider_wet_tick(9, true), (0, true));
+    assert_eq!(strider_wet_tick(5, false), (0, false));
+}
+
+#[test]
+fn strider_walks_on_lava_and_floats() {
+    let shape = |_: [i32; 3]| &[] as &[[f64; 6]];
+    let water = |_: [i32; 3]| false;
+    let cell = |p: [i32; 3]| {
+        if p[1] <= 63 {
+            path::Cell {
+                kind: path::PathType::Lava,
+                flags: 0,
+            }
+        } else {
+            path::Cell {
+                kind: path::PathType::Open,
+                flags: path::Cell::AIR,
+            }
+        }
+    };
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: Some(&cell),
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Strider, [0.5, 63.2, 0.5], 1);
+    assert_eq!(
+        walker(&m, &w, 1, false).malus(path::PathType::Lava),
+        0.0,
+        "strider must path through lava"
+    );
+    strider_float(&mut m, &w);
+    assert!(m.on_ground);
+    assert!((m.pos[1] - 63.5).abs() < 1e-9, "pos={:?}", m.pos);
+}
+
+#[test]
+fn sniffer_remembers_up_to_twenty_positions() {
+    let mut m = Mob::new(Species::Sniffer, [0.5, 64.0, 0.5], 1);
+    for i in 0..25 {
+        remember_sniff(&mut m, [i, 63, 0]);
+    }
+    assert_eq!(m.sniffer_explored.len(), 20);
+    assert_eq!(m.sniffer_explored[0], [24, 63, 0]);
+    assert!(!m.sniffer_explored.contains(&[0, 63, 0]));
+    remember_sniff(&mut m, [24, 63, 0]);
+    assert_eq!(m.sniffer_explored.len(), 20);
+    assert_eq!(m.sniffer_explored[0], [24, 63, 0]);
+}
+
+#[test]
+fn strider_settles_on_lava_surface() {
+    let shape = |p: [i32; 3]| {
+        if p[1] < 99 { FULL } else { &[] as &[[f64; 6]] }
+    };
+    let water = |_: [i32; 3]| false;
+    let cell = |p: [i32; 3]| match p[1] {
+        99 => path::Cell {
+            kind: path::PathType::Lava,
+            flags: 0,
+        },
+        y if y < 99 => path::Cell {
+            kind: path::PathType::Blocked,
+            flags: path::Cell::SOLID,
+        },
+        _ => path::Cell {
+            kind: path::PathType::Open,
+            flags: path::Cell::AIR | path::Cell::LAND,
+        },
+    };
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: Some(&cell),
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Strider, [0.5, 100.0, 0.5], 1);
+    let mut rnd = || 0.5;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        items: &[],
+        trusted_hurts: &[],
+        sight: &sight,
+        difficulty: 1,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+    };
+    for _ in 0..40 {
+        tick(&mut m, &w, &mut s);
+    }
+    assert!(m.alive(), "strider died in lava");
+    assert!(
+        (m.pos[1] - 99.5).abs() < 0.1,
+        "strider did not settle on lava: {:?}",
+        m.pos
+    );
+}
+
+#[test]
+fn sniffer_digs_after_cooldown() {
+    use crate::goals::CellInfo;
+    let shape = |p: [i32; 3]| {
+        if p[1] < 64 { FULL } else { &[] as &[[f64; 6]] }
+    };
+    let water = |_: [i32; 3]| false;
+    let cell = |p: [i32; 3]| {
+        if p[1] < 64 {
+            path::Cell {
+                kind: path::PathType::Blocked,
+                flags: path::Cell::SOLID,
+            }
+        } else {
+            path::Cell {
+                kind: path::PathType::Open,
+                flags: path::Cell::AIR | path::Cell::LAND,
+            }
+        }
+    };
+    let info = |p: [i32; 3]| CellInfo {
+        sniffable: p[1] == 63,
+        ..CellInfo::default()
+    };
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: Some(&cell),
+        info: Some(&info),
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::Sniffer, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    let mut rnd = || 0.5;
+    let sight = |_: [f64; 3], _: [f64; 3]| true;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &[],
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        items: &[],
+        trusted_hurts: &[],
+        sight: &sight,
+        difficulty: 1,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+    };
+    let mut dug = false;
+    for _ in 0..600 {
+        tick(&mut m, &w, &mut s);
+        if m.out.iter().any(|o| matches!(o, Out::SnifferDig)) {
+            dug = true;
+            break;
+        }
+        m.out.clear();
+    }
+    assert!(dug, "sniffer did not dig: state={}", m.sniffer_state);
+    m.out.clear();
+    let mut happy = false;
+    for _ in 0..120 {
+        tick(&mut m, &w, &mut s);
+        if m.sniffer_state == SNIFFER_FEELING_HAPPY {
+            happy = true;
+            break;
+        }
+        m.out.clear();
+    }
+    assert!(happy, "sniffer never felt happy: {}", m.sniffer_state);
+    let mut dug_again = false;
+    for _ in 0..600 {
+        m.out.clear();
+        tick(&mut m, &w, &mut s);
+        if m.out.iter().any(|o| matches!(o, Out::SnifferDig)) {
+            dug_again = true;
+            break;
+        }
+    }
+    assert!(!dug_again, "sniffer dug again inside the 8-minute cooldown");
+}
+
+#[test]
+fn camel_sitting_dimensions_are_shorter() {
+    let mut m = Mob::new(Species::Camel, [0.5, 64.0, 0.5], 1);
+    m.camel_last_pose_tick = -1;
+    let (w, h) = m.size();
+    assert!(
+        (w - 1.7).abs() < 1e-9 && (h - 0.945).abs() < 1e-9,
+        "{w} {h}"
+    );
+    assert!((m.eye_height() - 0.845).abs() < 1e-9);
+    m.age = -1;
+    m.camel_last_pose_tick = 1;
+    let (w, h) = m.size();
+    assert!((w - 0.95).abs() < 1e-9 && (h - 1.4).abs() < 1e-9, "{w} {h}");
+    assert!((m.eye_height() - 1.38).abs() < 1e-9);
+    m.camel_last_pose_tick = -1;
+    let (w, h) = m.size();
+    assert!(
+        (w - 0.95).abs() < 1e-9 && (h - 0.425).abs() < 1e-9,
+        "{w} {h}"
+    );
+    assert!((m.eye_height() - 0.41).abs() < 1e-9);
+}
+
+#[test]
+fn skeleton_trap_triggers_near_a_player_and_becomes_persistent() {
+    let shape = |_: [i32; 3]| &[] as &[[f64; 6]];
+    let water = |_: [i32; 3]| false;
+    let cell = |_: [i32; 3]| path::Cell {
+        kind: path::PathType::Open,
+        flags: path::Cell::AIR | path::Cell::LAND,
+    };
+    let w = World {
+        shape: &shape,
+        water: &water,
+        cell: Some(&cell),
+        info: None,
+        min_y: -64,
+    };
+    let mut m = Mob::new(Species::SkeletonHorse, [0.5, 64.0, 0.5], 1);
+    m.skeleton_trap = true;
+    let players = [Prey {
+        kind: crate::PreyKind::Other,
+        uuid: 7,
+        pos: [4.5, 64.0, 0.5],
+        swimming: false,
+        gold: false,
+        sprinting: false,
+    }];
+    let mut rnd = || 0.0;
+    let mut s = Senses {
+        nautilus_targets: &[],
+        team: None,
+        players: &players,
+        rand: &mut rnd,
+        prey: &[],
+        tempters: &[],
+        kin: &[],
+        items: &[],
+        trusted_hurts: &[],
+        sight: &|_, _| true,
+        difficulty: 1,
+        entity_id: 1,
+        bright_outside: true,
+        mob_griefing: true,
+        jump_boost: None,
+    };
+    tick(&mut m, &w, &mut s);
+    assert!(!m.skeleton_trap);
+    assert!(m.tamed);
+    assert!(m.persistent);
+    assert!(m.out.iter().any(|o| matches!(o, Out::SkeletonTrap)));
+}
+
+#[test]
+fn camel_has_two_ride_seats() {
+    use crate::Species;
+    assert_eq!(ride_seat(Species::Camel, false, false), Some(0));
+    assert_eq!(ride_seat(Species::Camel, true, false), Some(1));
+    assert_eq!(ride_seat(Species::Camel, true, true), None);
+    // Второго места у остальных верховых мобов нет.
+    assert_eq!(ride_seat(Species::Horse, true, false), None);
+}
+
+#[test]
+fn camel_husk_species_rules() {
+    use crate::Species;
+    let s = Species::CamelHusk;
+    assert_eq!(s.category(), Category::Monster);
+    assert_eq!(s.size(), (1.7, 2.375));
+    assert_eq!(s.eye_height(), 2.275);
+    assert_eq!(s.max_health(), 32.0);
+    assert!((s.speed() - 0.09).abs() < 1e-9);
+    assert_eq!(s.follow_range(), 16.0);
+    assert!(s.is_animal() && s.is_undead() && s.is_monster());
+    assert!(s.is_food("minecraft:rabbit_foot"));
+    assert!(!s.is_food("minecraft:cactus"));
+    assert!(s.can_be_leashed());
+    assert!(s.is_ageable());
+    assert!(!s.can_age_lock());
+    assert!(mount_can_equip_saddle(s));
+    assert!(horse_can_be_ridden(s, false, false, false));
+    assert!(horse_can_be_ridden(s, false, true, false));
+    assert!(!horse_can_be_ridden(s, true, true, true));
+    assert!(horse_can_mount(s, false, false, false));
+    assert_eq!(ride_seat(s, false, false), Some(0));
+    assert_eq!(ride_seat(s, true, false), Some(1));
+    assert_eq!(ride_seat(s, true, true), None);
+    let mut m = Mob::new(s, [0.5, 64.0, 0.5], 1);
+    m.age = BABY_AGE;
+    assert!(!m.is_baby());
+    assert!(!m.can_fall_in_love());
+    m.camel_last_pose_tick = -1;
+    let (w, h) = m.size();
+    assert!((w - 1.7).abs() < 1e-9 && (h - 0.945).abs() < 1e-9);
+    assert!((m.eye_height() - 0.845).abs() < 1e-9);
+    m.camel_last_pose_tick = 5;
+    assert!((m.size().1 - 2.375).abs() < 1e-9);
+}
+
+#[test]
+fn fox_eats_food_from_mouth_after_wait() {
+    use crate::{FOX_SLEEPING, FoxEat, Mob, Species};
+    let mut m = Mob::new(Species::Fox, [0.5, 64.0, 0.5], 1);
+    m.on_ground = true;
+    m.fox_ticks_since_eaten = 600;
+    assert_eq!(m.fox_eat_tick(true, 0.5), FoxEat::Finish);
+    assert_eq!(m.fox_ticks_since_eaten, 0);
+
+    m.fox_ticks_since_eaten = 561;
+    assert_eq!(m.fox_eat_tick(true, 0.05), FoxEat::Sound);
+    assert_eq!(m.fox_eat_tick(true, 0.5), FoxEat::None);
+
+    m.fox_ticks_since_eaten = 600;
+    m.target = Some(1);
+    assert_eq!(m.fox_eat_tick(true, 0.5), FoxEat::None);
+    m.target = None;
+    m.on_ground = false;
+    assert_eq!(m.fox_eat_tick(true, 0.5), FoxEat::None);
+    m.on_ground = true;
+    m.set_fox_flag(FOX_SLEEPING, true);
+    assert_eq!(m.fox_eat_tick(true, 0.5), FoxEat::None);
+    m.set_fox_flag(FOX_SLEEPING, false);
+    assert_eq!(m.fox_eat_tick(false, 0.5), FoxEat::None);
+}

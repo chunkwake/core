@@ -6,6 +6,7 @@
 //! и воронкой (`AbstractMinecartContainer`, инвентарь — условная позиция
 //! [`cart_pos`]), печная (`MinecartFurnace`) и с ТНТ (`MinecartTNT`).
 
+use super::spawners::SpawnerState;
 use super::*;
 use crate::minecart::{Cart, Drag, Kind, Rail, Shape, Track};
 
@@ -34,17 +35,6 @@ const SPAWNER_EVENT: u8 = 1;
 /// `MinecartTNT.explode`: сила `4 + 1·rnd·1.5·min(√v², 5)`.
 const TNT_POWER: f32 = 4.0;
 const TNT_SPEED_FACTOR: f32 = 1.0;
-
-/// `SpawnData`: 26.3 хранит сущность под `entity`, старый формат — прямо в
-/// `SpawnData`/`data`; оба дают NBT с `id`.
-fn spawner_entity(data: &Compound) -> Option<(crate::mobs::Species, &Compound)> {
-    let entity = data
-        .get("entity")
-        .and_then(Tag::as_compound)
-        .unwrap_or(data);
-    let id = entity.get("id").and_then(Tag::as_str)?;
-    Some((crate::mobs::Species::from_name(id)?, entity))
-}
 
 fn command_ready(last_activated: i64, now: i64) -> bool {
     now.wrapping_sub(last_activated) >= COMMAND_ACTIVATION_DELAY
@@ -141,6 +131,7 @@ pub(crate) enum Variant {
     Spawner,
 }
 
+#[chunkwake_units::own_unit]
 impl Variant {
     /// `AbstractMinecart.getDefaultDisplayOffset` вида.
     fn display_offset(self) -> i32 {
@@ -209,129 +200,6 @@ pub(super) enum CartUse {
     Pass,
 }
 
-/// `BaseSpawner`: поля, которые пишутся в NBT и тикают вместе с вагонеткой.
-#[derive(Clone, Debug)]
-struct SpawnerState {
-    delay: i32,
-    min_delay: i32,
-    max_delay: i32,
-    spawn_count: i32,
-    max_nearby: i32,
-    required_player_range: i32,
-    spawn_range: i32,
-    spawn_data: Option<Compound>,
-    /// `SpawnPotentials`: вес и `data`.
-    potentials: Vec<(i32, Compound)>,
-}
-
-impl Default for SpawnerState {
-    fn default() -> Self {
-        Self {
-            delay: 20,
-            min_delay: 200,
-            max_delay: 800,
-            spawn_count: 4,
-            max_nearby: 6,
-            required_player_range: 16,
-            spawn_range: 4,
-            spawn_data: None,
-            potentials: Vec::new(),
-        }
-    }
-}
-
-impl SpawnerState {
-    fn load(c: &Compound) -> Self {
-        let mut s = Self::default();
-        let int = |k: &str| match c.get(k) {
-            Some(Tag::Short(v)) => Some(i32::from(*v)),
-            Some(Tag::Int(v)) => Some(*v),
-            Some(Tag::Byte(v)) => Some(i32::from(*v)),
-            _ => None,
-        };
-        s.delay = int("Delay").unwrap_or(s.delay);
-        s.min_delay = int("MinSpawnDelay").unwrap_or(s.min_delay);
-        s.max_delay = int("MaxSpawnDelay").unwrap_or(s.max_delay);
-        s.spawn_count = int("SpawnCount").unwrap_or(s.spawn_count);
-        s.max_nearby = int("MaxNearbyEntities").unwrap_or(s.max_nearby);
-        s.required_player_range = int("RequiredPlayerRange").unwrap_or(s.required_player_range);
-        s.spawn_range = int("SpawnRange").unwrap_or(s.spawn_range);
-        if let Some(Tag::Compound(data)) = c.get("SpawnData") {
-            s.spawn_data = Some(data.clone());
-        }
-        for t in c
-            .get("SpawnPotentials")
-            .and_then(Tag::as_list)
-            .unwrap_or(&[])
-        {
-            let Some(entry) = t.as_compound() else {
-                continue;
-            };
-            let weight = entry
-                .get("weight")
-                .and_then(Tag::as_i64)
-                .unwrap_or(1)
-                .max(1) as i32;
-            let data = entry
-                .get("data")
-                .and_then(Tag::as_compound)
-                .cloned()
-                .or_else(|| entry.get("entity").and_then(Tag::as_compound).cloned());
-            if let Some(data) = data {
-                s.potentials.push((weight, data));
-            }
-        }
-        s
-    }
-
-    fn save(&self, c: &mut Compound) {
-        c.insert("Delay".into(), Tag::Short(self.delay as i16));
-        c.insert("MinSpawnDelay".into(), Tag::Short(self.min_delay as i16));
-        c.insert("MaxSpawnDelay".into(), Tag::Short(self.max_delay as i16));
-        c.insert("SpawnCount".into(), Tag::Short(self.spawn_count as i16));
-        c.insert(
-            "MaxNearbyEntities".into(),
-            Tag::Short(self.max_nearby as i16),
-        );
-        c.insert(
-            "RequiredPlayerRange".into(),
-            Tag::Short(self.required_player_range as i16),
-        );
-        c.insert("SpawnRange".into(), Tag::Short(self.spawn_range as i16));
-        if let Some(data) = &self.spawn_data {
-            c.insert("SpawnData".into(), Tag::Compound(data.clone()));
-        }
-        if !self.potentials.is_empty() {
-            let list = self
-                .potentials
-                .iter()
-                .map(|(weight, data)| {
-                    Tag::Compound(Compound::from([
-                        ("weight".into(), Tag::Int(*weight)),
-                        ("data".into(), Tag::Compound(data.clone())),
-                    ]))
-                })
-                .collect();
-            c.insert("SpawnPotentials".into(), Tag::List(list));
-        }
-    }
-
-    /// `getOrCreateNextSpawnData`: взвешенный `SpawnPotentials` или `SpawnData`.
-    fn next_data(&self, r: f64) -> Option<Compound> {
-        let total: i32 = self.potentials.iter().map(|(w, _)| *w).sum();
-        if total > 0 {
-            let mut pick = ((r * f64::from(total)).floor() as i32).min(total - 1);
-            for (weight, data) in &self.potentials {
-                if pick < *weight {
-                    return Some(data.clone());
-                }
-                pick -= *weight;
-            }
-        }
-        self.spawn_data.clone()
-    }
-}
-
 pub(crate) struct MinecartEntry {
     pub cart: Cart,
     variant: Variant,
@@ -357,7 +225,7 @@ pub(crate) struct MinecartEntry {
     fuel: i32,
     lit: bool,
     /// `MinecartTNT.fuse`: −1 — не подожжена.
-    fuse: i32,
+    pub(super) fuse: i32,
     /// Пройденное падением (`fallDistance`) — для взрыва ТНТ при ударе о землю.
     fall: f64,
     /// `MinecartCommandBlock`: команда, вывод и задержка активации.
@@ -376,6 +244,31 @@ pub(crate) struct MinecartEntry {
     pub(super) display_offset: Option<i32>,
 }
 
+#[chunkwake_units::own_unit]
+impl MinecartEntry {
+    /// Поля вагонетки, которые правит API плагинов (`Fuel`, `Enabled`, `fuse`, `cw.damage`).
+    pub(super) fn apply_plugin_fields(&mut self, patch: &chunkwake_world::nbt::Compound) {
+        let num = |k: &str| patch.get(k).and_then(super::entities::tag_num);
+        if let Some(v) = num("Fuel") {
+            self.fuel = v as i32;
+        }
+        if let Some(v) = num("Enabled") {
+            self.enabled = v != 0.0;
+        }
+        if let Some(v) = num("fuse") {
+            self.fuse = v as i32;
+        }
+        if let Some(v) = num("cw.damage") {
+            self.damage = v as f32;
+        }
+    }
+
+    pub(super) fn damage(&self) -> f32 {
+        self.damage
+    }
+}
+
+#[chunkwake_units::own_unit]
 impl MinecartEntry {
     pub(super) fn display_offset_default(&self) -> i32 {
         self.variant.display_offset()
@@ -518,6 +411,7 @@ struct CartVetoes {
     pickup: std::collections::HashSet<(i32, i32)>,
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Предмет и коробка вагонетки для средней кнопки.
     pub(super) fn pick_minecart(&self, id: i32) -> Option<(i32, [[f64; 3]; 2])> {
@@ -1178,7 +1072,9 @@ impl PlayPlan {
                 let pos = e.cart.pos;
                 e.fuse = rand::random::<u32>() as i32 % 20 + rand::random::<u32>() as i32 % 20;
                 drop(carts);
-                self.announce_prime(target, pos);
+                if self.minecart_ignited(target) {
+                    self.announce_prime(target, pos);
+                }
             }
             return;
         }
@@ -1278,92 +1174,30 @@ impl PlayPlan {
     /// Тик вагонеток в симулируемых чанках: физика, толчки игроков,
     /// детекторные и активаторные рельсы, топливо печи, фитиль ТНТ,
     /// воронка, рассылка движения, позиция водителя.
-    fn spawner_nearby(&self, pos: [f64; 3], range: i32, species: crate::mobs::Species) -> usize {
-        let r = f64::from(range.max(0));
-        self.sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| {
-                e.mob.species == species && (0..3).all(|i| (e.mob.pos[i] - pos[i]).abs() <= r)
-            })
-            .count()
-    }
-
-    /// `MinecartSpawner.tick` → `BaseSpawner.serverTick`: задержка, игрок в
-    /// `RequiredPlayerRange`, до `SpawnCount` попыток в окне `SpawnRange`,
-    /// лимит `MaxNearbyEntities`, затем новая случайная задержка.
+    /// `MinecartSpawner.tick` → `BaseSpawner.serverTick` в клетке вагонетки.
     ///
     /// Зовётся без замка вагонеток: предспавн и спавн — события плагинов.
-    fn tick_spawner(&self, id: i32, players: &[(Uuid, [f64; 3], f32)]) {
-        let Some((pos, mut s)) = ({
-            let mut carts = self.sim().minecarts.lock().unwrap();
-            carts.get_mut(&id).and_then(|e| {
-                if e.spawner.delay > 0 {
-                    e.spawner.delay -= 1;
-                    return None;
-                }
-                Some((e.cart.pos, e.spawner.clone()))
-            })
+    fn tick_spawner_cart(&self, id: i32) {
+        let Some((cell, mut s)) = ({
+            let carts = self.sim().minecarts.lock().unwrap();
+            carts
+                .get(&id)
+                .map(|e| (e.cart.pos.map(|v| v.floor() as i32), e.spawner.clone()))
         }) else {
             return;
         };
-        if s.spawn_count <= 0 || s.max_nearby <= 0 {
-            return;
-        }
-        let range = f64::from(s.required_player_range.max(0));
-        if !players
-            .iter()
-            .any(|(_, p, _)| crate::mobs::dist2(*p, pos) <= range * range)
-        {
-            return;
-        }
-        let Some(data) = s.next_data(rand::random()) else {
+        let Some(reset) = self.run_spawner(&mut s, cell) else {
             return;
         };
-        let Some((species, entity)) = spawner_entity(&data) else {
-            return;
-        };
-        let spawn_range = f64::from(s.spawn_range.max(0));
-        let mut spawned = false;
-        for _ in 0..s.spawn_count.max(0) {
-            let x = pos[0] + (rand::random::<f64>() - rand::random::<f64>()) * spawn_range + 0.5;
-            let y = pos[1] + f64::from((rand::random::<u32>() % 3) as i32 - 1);
-            let z = pos[2] + (rand::random::<f64>() - rand::random::<f64>()) * spawn_range + 0.5;
-            let cell = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
-            if !self.spawner_fits(species, cell) {
-                continue;
-            }
-            if self.spawner_nearby(pos, s.spawn_range, species) >= s.max_nearby as usize {
-                break;
-            }
-            let yaw = rand::random::<f32>() * 360.0;
-            match self.pre_spawner_veto(species, [x, y, z], cell) {
-                Some(true) => break,
-                Some(false) => continue,
-                None => {}
-            }
-            if self
-                .spawn_mob_spawner(species, [x, y, z], yaw, entity)
-                .is_some_and(|mob| self.spawner_spawned(mob, cell))
-            {
-                spawned = true;
-            }
+        if let Some(e) = self.sim().minecarts.lock().unwrap().get_mut(&id) {
+            e.spawner = s;
         }
-        if spawned {
-            // `MinecartSpawner$1.broadcastEvent` → `broadcastEntityEvent`: у
-            // вагонетки событие 1, не блочное 2004.
+        if reset {
+            // `MinecartSpawner$1.broadcastEvent`: у вагонетки это событие сущности.
             self.hub.send_about(
                 id,
                 inv::entity_event(self.ids.entity_event, id, SPAWNER_EVENT),
             );
-        }
-        let span = s.max_delay.saturating_sub(s.min_delay).max(0) + 1;
-        let delay = s.min_delay + (rand::random::<f64>() * f64::from(span)) as i32;
-        s.delay = delay.max(1);
-        if let Some(e) = self.sim().minecarts.lock().unwrap().get_mut(&id) {
-            e.spawner = s;
         }
     }
 
@@ -1909,7 +1743,9 @@ impl PlayPlan {
             }
         }
         for (id, pos) in primed {
-            self.announce_prime(id, pos);
+            if self.minecart_ignited(id) {
+                self.announce_prime(id, pos);
+            }
         }
         let mut gone = Vec::new();
         for (id, seat, pos) in ejected {
@@ -1970,7 +1806,7 @@ impl PlayPlan {
             self.minecart_hopper(id, pos);
         }
         for id in spawners {
-            self.tick_spawner(id, &players);
+            self.tick_spawner_cart(id);
         }
         for (id, pos, speed, lit) in blasts {
             self.explode_minecart(id, pos, speed, lit);
@@ -2114,7 +1950,8 @@ impl PlayPlan {
             .and_then(Tag::as_i64)
             .map(|v| v as i32);
         if let Some(Tag::String(t)) = c.get("LootTable") {
-            e.loot_table = Some(t.clone());
+            // Пустая строка — плагин снял таблицу.
+            e.loot_table = (!t.is_empty()).then(|| t.clone());
             e.loot_seed = c.get("LootTableSeed").and_then(Tag::as_i64).unwrap_or(0);
         }
         // `Passengers`: сохраняем UUID, посадку восстановим после загрузки
@@ -2450,64 +2287,6 @@ mod tests {
         assert_eq!(Variant::Spawner.drop_name(), "minecraft:minecart");
         assert_eq!(Variant::Spawner.name(), "minecraft:spawner_minecart");
         assert_eq!(SPAWNER_EVENT, 1);
-    }
-
-    #[test]
-    fn spawner_state_reads_nbt_and_picks_weighted_data() {
-        let zombie = Compound::from([("id".into(), Tag::String("minecraft:zombie".into()))]);
-        let skeleton = Compound::from([(
-            "entity".into(),
-            Tag::Compound(Compound::from([(
-                "id".into(),
-                Tag::String("minecraft:skeleton".into()),
-            )])),
-        )]);
-        let c = Compound::from([
-            ("Delay".into(), Tag::Short(7)),
-            ("MinSpawnDelay".into(), Tag::Short(20)),
-            ("MaxSpawnDelay".into(), Tag::Short(40)),
-            ("SpawnCount".into(), Tag::Short(2)),
-            ("MaxNearbyEntities".into(), Tag::Short(3)),
-            ("RequiredPlayerRange".into(), Tag::Short(9)),
-            ("SpawnRange".into(), Tag::Short(2)),
-            ("SpawnData".into(), Tag::Compound(zombie)),
-            (
-                "SpawnPotentials".into(),
-                Tag::List(vec![
-                    Tag::Compound(Compound::from([
-                        ("weight".into(), Tag::Int(1)),
-                        ("data".into(), Tag::Compound(skeleton.clone())),
-                    ])),
-                    Tag::Compound(Compound::from([
-                        ("weight".into(), Tag::Int(3)),
-                        ("data".into(), Tag::Compound(skeleton)),
-                    ])),
-                ]),
-            ),
-        ]);
-        let s = SpawnerState::load(&c);
-        assert_eq!(
-            (
-                s.delay,
-                s.min_delay,
-                s.max_delay,
-                s.spawn_count,
-                s.max_nearby,
-                s.required_player_range,
-                s.spawn_range
-            ),
-            (7, 20, 40, 2, 3, 9, 2)
-        );
-        let picked = s.next_data(0.0).unwrap();
-        let (species, _) = spawner_entity(&picked).unwrap();
-        assert_eq!(species, crate::mobs::Species::Skeleton);
-        assert_eq!(
-            spawner_entity(&s.spawn_data.clone().unwrap()).unwrap().0,
-            crate::mobs::Species::Zombie
-        );
-        let mut back = Compound::new();
-        s.save(&mut back);
-        assert_eq!(SpawnerState::load(&back).spawn_count, 2);
     }
 
     #[test]

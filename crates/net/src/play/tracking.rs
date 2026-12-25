@@ -29,6 +29,7 @@ pub(super) struct Jockey {
     pub player: bool,
 }
 
+#[chunkwake_units::own_unit]
 impl Jockey {
     /// `Entity.addPassenger`: игрок вставляется перед мобами, места — по порядку.
     pub(super) fn order(&self) -> (bool, u8, i32) {
@@ -36,6 +37,7 @@ impl Jockey {
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// Дальность слежения типа в блоках (`clientTrackingRange` × 16).
     pub(super) fn tracking_range(&self, entity_type: i32) -> i32 {

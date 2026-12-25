@@ -40,7 +40,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitScheduler;
 
 /** {@link Server} поверх Rust-ядра. Всё вызывается в потоке плагинов. */
-final class ChunkwakeServer {
+final class ChunkwakeServer implements ServerExtras {
     static final String VERSION = "26.3";
 
     final Server api = new org.bukkit.craftbukkit.CraftServer(this);
@@ -325,6 +325,15 @@ final class ChunkwakeServer {
     /** {@code UnsafeValues}: только версии, их спрашивают ViaVersion и ProtocolLib. */
     @SuppressWarnings("deprecation")
     public static final class Unsafe {
+        public org.bukkit.inventory.ItemStack deserializeItemHover(
+                net.kyori.adventure.text.event.HoverEvent.ShowItem show) {
+            var material = org.bukkit.Material.matchMaterial(show.item().asString());
+            if (material == null) {
+                throw new IllegalArgumentException("Unknown item " + show.item());
+            }
+            return new org.bukkit.inventory.ItemStack(material, show.count());
+        }
+
         public int nextEntityId() { return Integer.parseInt(Bridge.world("srv nextid")); }
         public int nextEntityId(World world) { return nextEntityId(); }
         public boolean isSupportedApiVersion(String version) {
@@ -473,8 +482,8 @@ final class ChunkwakeServer {
         }
     }
 
-    /** Загружает jar из каталога и включает плагины. Возвращает число включённых. */
-    int loadAndEnable(File dir) {
+    /** Общая часть до создания плагинов: порядок, загрузчики, библиотеки. */
+    private Loaders prepare(File dir) {
         pluginsDir = dir;
         LegacyEnums.install();
         if (Bukkit.getServer() == null) {
@@ -489,7 +498,7 @@ final class ChunkwakeServer {
         dir.mkdirs();
         File[] jars = dir.listFiles((d, n) -> n.endsWith(".jar"));
         if (jars == null) {
-            return 0;
+            return null;
         }
         java.util.Arrays.sort(jars);
         // Via — библиотекой, до остальных: её загрузчик станет им родителем.
@@ -498,13 +507,10 @@ final class ChunkwakeServer {
         if (via.host != null) {
             commands.register("viaversion", via.command());
         }
-        registerBuiltins();
-        SpawnRules.load(new File(dir.getAbsoluteFile().getParentFile(), "bukkit.yml"));
         // Загрузка плагинов останавливает сервер на всё время `onEnable`: тик
         // ещё не пошёл, игроки ждут. Без сообщений это выглядело как зависание,
         // поэтому каждая фаза объявляется заранее — видно, на чём именно стоит.
         logger.info("plugins: " + jars.length + " jar(s) in " + dir + ", loading...");
-        long started = System.nanoTime();
         List<PluginOrder.Candidate> candidates = new ArrayList<>();
         for (File jar : jars) {
             try {
@@ -518,14 +524,12 @@ final class ChunkwakeServer {
         List<PluginOrder.Candidate> order = PluginOrder.sort(candidates, plugins.plugins.keySet(), logger);
         // Как на Paper: реестры ванили подняты до первого класса плагина.
         VanillaBootstrap.await();
-        List<JavaPlugin> loaded = new ArrayList<>();
         // Двухфазная загрузка, как в Paper/CraftBukkit: сначала создать и
         // зарегистрировать загрузчик каждого плагина в общей группе, затем
         // разрешить зависимости и создать главные классы в порядке зависимостей.
         // Без первой фазы плагин не видит классы плагина, который идёт позже
         // (CustomDiscs реализует интерфейс PacketEvents, а PacketEvents
         // загружается после него по алфавиту).
-        java.util.Set<String> loadedNames = new java.util.HashSet<>(plugins.plugins.keySet());
         List<PluginLoader> loaders = new ArrayList<>(order.size());
         int skipped = 0;
         List<PluginDescriptionFile> descriptions = new ArrayList<>(order.size());
@@ -561,6 +565,25 @@ final class ChunkwakeServer {
                 }
             }
         }
+        return new Loaders(loaders, descriptions, loaderJars, order.size(), skipped);
+    }
+
+    /** Загружает jar из каталога и включает плагины. Возвращает число включённых. */
+    int loadAndEnable(File dir) {
+        long started = System.nanoTime();
+        Loaders ready = prepared != null ? prepared : prepare(dir);
+        prepared = null;
+        registerBuiltins();
+        if (ready == null) {
+            return 0;
+        }
+        SpawnRules.load(new File(dir.getAbsoluteFile().getParentFile(), "bukkit.yml"));
+        List<PluginLoader> loaders = ready.loaders();
+        List<PluginDescriptionFile> descriptions = ready.descriptions();
+        List<File> loaderJars = ready.jars();
+        int skipped = ready.skipped();
+        List<JavaPlugin> loaded = new ArrayList<>(ready.count());
+        java.util.Set<String> loadedNames = new java.util.HashSet<>(plugins.plugins.keySet());
         for (int k = 0; k < loaders.size(); k++) {
             PluginLoader loader = loaders.get(k);
             PluginDescriptionFile desc = descriptions.get(k);
@@ -620,9 +643,16 @@ final class ChunkwakeServer {
         guarded("fallback commands", commands::setFallbackCommands);
         guarded("help topics", () -> help.rebuild(commands.getCommands()));
         publishCommands();
+        // Без своих плагинов (только ViaVersion) слушателей никто не добавлял,
+        // а часть запросов ядра идёт без них: команды RCON, список плагинов.
+        plugins.updateListenerMask();
         logger.info("plugins: " + enabled + " of " + loaded.size() + " enabled"
                 + (skipped > 0 ? ", " + skipped + " skipped (missing server internals)" : "")
                 + " in " + ms(started) + " ms");
+        // `MinecraftServer.runServer`: один раз за запуск, после включения плагинов.
+        if (loadType == org.bukkit.event.server.ServerLoadEvent.LoadType.STARTUP) {
+            plugins.callEvent(new io.papermc.paper.threadedregions.RegionizedServerInitEvent());
+        }
         plugins.callEvent(new org.bukkit.event.server.ServerLoadEvent(loadType));
         return enabled;
     }
@@ -1542,7 +1572,7 @@ final class ChunkwakeServer {
 
     public boolean isTickingWorlds() { return false; }
 
-    public boolean isPaused() { return false; }
+    public boolean isPaused() { return !Bridge.world("srv pause").isEmpty(); }
 
     public org.bukkit.GameMode getDefaultGameMode() {
         String mode = property("gamemode", "survival").toUpperCase(java.util.Locale.ROOT);
@@ -2176,8 +2206,23 @@ final class ChunkwakeServer {
     public String getResourcePackPrompt() { return property("resource-pack-prompt", ""); }
     public boolean isResourcePackRequired() { return property("require-resource-pack", "false").equals("true"); }
     public int getMaxChainedNeighborUpdates() { return intProperty("max-chained-neighbor-updates", 1000000); }
-    public int getPauseWhenEmptyTime() { return intProperty("pause-when-empty-seconds", 60); }
+    /** Paper по умолчанию пустой сервер не останавливает. */
+    private volatile Integer pauseSeconds;
+    private final java.util.Set<String> pauseHolds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    public int getPauseWhenEmptyTime() {
+        Integer own = pauseSeconds;
+        return own != null ? own : intProperty("pause-when-empty-seconds", -1);
+    }
+    public void setPauseWhenEmptyTime(int seconds) {
+        pauseSeconds = seconds;
+        Bridge.world("srv pause " + seconds + " " + pauseHolds.size());
+    }
+    public void allowPausing(org.bukkit.plugin.Plugin plugin, boolean allow) {
+        if (allow) pauseHolds.remove(plugin.getName()); else pauseHolds.add(plugin.getName());
+        Bridge.world("srv pause " + getPauseWhenEmptyTime() + " " + pauseHolds.size());
+    }
     public long getConnectionThrottle() { return -1; }
+    public org.bukkit.ServerLinks getServerLinks() { return Links.server(); }
     public org.bukkit.Warning.WarningState getWarningState() { return org.bukkit.Warning.WarningState.DEFAULT; }
     public boolean suggestPlayerNamesWhenNullTabCompletions() { return true; }
     public String getPermissionMessage() { return LEGACY_DENIED; }
@@ -2363,7 +2408,11 @@ final class ChunkwakeServer {
 
     /** {@code TAGS}: post/pre-flatten по реестру после загрузки тегов паков. */
     void runLifecycleTags(String owner, String phase, Object registry, LifecycleEventHandler<?> handler) {
-        pendingTags.add(() -> {
+        // Теги реестров, которые ядро читает из данных (чары, виды урона…),
+        // нужны до загрузки реестров: такие обработчики идут в проход bootstrap.
+        boolean early = bootstrapping && registry instanceof io.papermc.paper.registry.RegistryKey<?> key
+                && RegistryEdit.EDITABLE.contains(key.key().value());
+        (early ? earlyTags : pendingTags).add(() -> {
             try {
                 callHandler(handler, Tags.event(phase, registry));
             } catch (Throwable t) {
@@ -2372,6 +2421,59 @@ final class ChunkwakeServer {
                 }
             }
         });
+    }
+
+    /** Идёт проход {@code bootstrap} до загрузки реестров ядром. */
+    private boolean bootstrapping;
+    private final java.util.List<Runnable> earlyTags = new java.util.ArrayList<>();
+    /** Загрузчики, созданные проходом {@link #bootstrapRegistries}. */
+    private Loaders prepared;
+
+    private record Loaders(List<PluginLoader> loaders, List<PluginDescriptionFile> descriptions,
+            List<File> jars, int count, int skipped) {}
+
+    /**
+     * Paper: {@code bootstrap} всех плагинов и {@code RegistryEvents} идут до
+     * заморозки реестров. Плагины здесь не создаются — только загрузчики.
+     * Результат — JSON записей и тегов либо {@code null}, если менять нечего.
+     */
+    String bootstrapRegistries(File dir, java.nio.file.Path dataRoot) {
+        bootstrapping = true;
+        try {
+            prepared = prepare(dir);
+            if (prepared == null) {
+                return null;
+            }
+            for (int i = 0; i < prepared.loaders().size(); i++) {
+                PluginLoader loader = prepared.loaders().get(i);
+                try {
+                    loader.runPaperLoader(logger);
+                    withoutBukkitServer(loader);
+                } catch (Throwable t) {
+                    // Та же ошибка повторится при создании плагина и снимет его.
+                    logger.log(Level.SEVERE, "bootstrap of " + prepared.jars().get(i).getName() + " failed", t);
+                }
+            }
+            earlyTags.forEach(Runnable::run);
+            earlyTags.clear();
+            RegistryEdit.Result result = RegistryEdit.run(dataRoot, Tags.packValues(RegistryEdit.EDITABLE));
+            RegistryEdit.clear();
+            return result.isEmpty() ? null : result.json();
+        } finally {
+            bootstrapping = false;
+        }
+    }
+
+    private void withoutBukkitServer(PluginLoader loader) throws ReflectiveOperationException {
+        java.lang.reflect.Field bukkitServer = org.bukkit.Bukkit.class.getDeclaredField("server");
+        bukkitServer.setAccessible(true);
+        Object saved = bukkitServer.get(null);
+        try {
+            bukkitServer.set(null, null);
+            loader.runBootstrapper();
+        } finally {
+            bukkitServer.set(null, saved);
+        }
     }
 
     /** Выполняет отложенные TAGS-обработчики после включения всех плагинов. */
@@ -2520,7 +2622,7 @@ final class ChunkwakeServer {
             @Override
             public void sendMessage(net.md_5.bungee.api.chat.BaseComponent component) {
                 if (component != null) {
-                    server.logger.info(component.toPlainText());
+                    Console.this.sendMessage(component.toPlainText());
                 }
             }
 

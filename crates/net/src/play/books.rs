@@ -297,6 +297,7 @@ fn resolve_component(
     }
 }
 
+#[own_unit]
 impl PlayPlan {
     /// `handleEditBook`: `Some(слот окна)`, если слот надо переслать клиенту.
     /// Слишком большая книга или правка чаще раза в секунду — кик, как в Paper.

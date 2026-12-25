@@ -218,7 +218,7 @@ public final class ProfileImpl implements PlayerProfile {
         if (onlineMode && (!fromCache || (textures && !hasProperty("textures")))) {
             ProfileSession.Result result = null;
             if (id != null) {
-                result = ProfileSession.fetch(id);
+                result = ProfileSession.fetch(id, name);
             }
             if (result == null && name != null && !name.isBlank()) {
                 result = ProfileSession.fetchByName(name);
@@ -249,7 +249,7 @@ public final class ProfileImpl implements PlayerProfile {
             }
             ProfileSession.Result result = null;
             if (copy.id != null) {
-                result = ProfileSession.fetch(copy.id);
+                result = ProfileSession.fetch(copy.id, copy.name);
             }
             if (result == null && copy.name != null && !copy.name.isBlank()) {
                 result = ProfileSession.fetchByName(copy.name);

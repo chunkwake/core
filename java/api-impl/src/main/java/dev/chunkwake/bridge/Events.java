@@ -372,6 +372,9 @@ final class Events {
      */
     private static String portal(PluginManager plugins, PlayerImpl p, String[] f, Location from, Location to) {
         int search = f.length > 13 ? Integer.parseInt(f[13]) : 128;
+        if (f[0].equals("END_GATEWAY") && from.getWorld().equals(to.getWorld())) {
+            return endGateway(plugins, p, f, from, to);
+        }
         var e = new org.bukkit.event.player.PlayerPortalEvent(p.api, from, to.clone(),
                 org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.valueOf(f[0]), search, true, 16);
         plugins.callEvent(e);
@@ -384,6 +387,41 @@ final class Events {
         WorldImpl w = WorldImpl.of(e.getTo().getWorld() != null ? e.getTo().getWorld() : to.getWorld());
         return "p " + coords(e.getTo()) + " " + (w != null ? w.dim : f[12]) + " " + e.getSearchRadius()
                 + " " + (e.getCanCreatePortal() ? 1 : 0);
+    }
+
+    /**
+     * {@code ServerPlayer}: переход через шлюз Края — {@code PlayerTeleportEndGatewayEvent}
+     * (подкласс {@code PlayerTeleportEvent}); ответ как у портала.
+     */
+    private static String endGateway(PluginManager plugins, PlayerImpl p, String[] f, Location from, Location to) {
+        var gateway = endGatewayAt(from);
+        var e = gateway == null
+                ? new org.bukkit.event.player.PlayerTeleportEvent(p.api, from, to.clone(),
+                        org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.END_GATEWAY)
+                : new com.destroystokyo.paper.event.player.PlayerTeleportEndGatewayEvent(p.api, from, to.clone(),
+                        gateway);
+        plugins.callEvent(e);
+        if (e.isCancelled()) {
+            return "c";
+        }
+        if (e.getTo().equals(to)) {
+            return "";
+        }
+        WorldImpl w = WorldImpl.of(e.getTo().getWorld() != null ? e.getTo().getWorld() : to.getWorld());
+        String search = f.length > 13 ? f[13] : "0";
+        return "p " + coords(e.getTo()) + " " + (w != null ? w.dim : f[12]) + " " + search + " 1";
+    }
+
+    /** Шлюз, в котором стоит игрок: клетка ног или над ней. */
+    private static org.bukkit.block.EndGateway endGatewayAt(Location feet) {
+        for (int up = 0; up <= 1; up++) {
+            var block = feet.getWorld().getBlockAt(feet.getBlockX(), feet.getBlockY() + up, feet.getBlockZ());
+            if (block.getType() == org.bukkit.Material.END_GATEWAY
+                    && block.getState() instanceof org.bukkit.block.EndGateway gateway) {
+                return gateway;
+            }
+        }
+        return null;
     }
 
     private static World world(String key) {
@@ -451,7 +489,10 @@ final class Events {
             legacy.setFormat(old.getFormat());
             legacy.setCancelled(old.isCancelled());
         }
-        Component message = LegacyComponentSerializer.legacySection().deserialize(legacy.getMessage());
+        // `AsyncChatDecorateEvent`: правка слушателей старого события важнее украшения.
+        Component decorated = ConnectionEvents.decorate(p.api, false, Component.text(text));
+        Component message = legacy.getMessage().equals(text)
+                ? decorated : LegacyComponentSerializer.legacySection().deserialize(legacy.getMessage());
         ChatRenderer renderer = ChatRenderer.defaultRenderer();
         if (!legacy.getFormat().equals("<%1$s> %2$s")) {
             String formatted = String.format(legacy.getFormat(), p.api.getDisplayName(), legacy.getMessage());
@@ -460,8 +501,8 @@ final class Events {
         }
         Set<Audience> viewers = new HashSet<>(legacy.getRecipients());
         viewers.add(Bukkit.getConsoleSender());
-        AsyncChatEvent e = new AsyncChatEvent(false, p.api, viewers, renderer, message, message,
-                SignedMessage.system(text, message));
+        AsyncChatEvent e = new AsyncChatEvent(false, p.api, viewers, renderer, message, decorated,
+                SignedMessage.system(text, decorated));
         e.setCancelled(legacy.isCancelled());
         plugins.callEvent(e);
         if (e.isCancelled()) {
@@ -1067,6 +1108,13 @@ final class Events {
             // CraftBukkit: клик по результату кузницы — `SmithItemEvent`.
             e = new org.bukkit.event.inventory.SmithItemEvent(view.api, slotType, raw, click, action, key);
         }
+        if (raw == 2 && cur != null && !cur.isEmpty()
+                && type == org.bukkit.event.inventory.InventoryType.CARTOGRAPHY) {
+            // `handleContainerClick`: результат стола картографа — `CartographyItemEvent`.
+            e = key >= 0
+                    ? new io.papermc.paper.event.player.CartographyItemEvent(view.api, slotType, raw, click, action, key)
+                    : new io.papermc.paper.event.player.CartographyItemEvent(view.api, slotType, raw, click, action);
+        }
         plugins.callEvent(e);
         view.clickDone();
         StringBuilder out = new StringBuilder(e.isCancelled() ? "c" : "k");
@@ -1174,6 +1222,15 @@ final class Events {
                     org.bukkit.event.hanging.HangingBreakEvent.RemoveCause.ENTITY);
         }
         plugins.callEvent((org.bukkit.event.Event) e);
+        if (!place) {
+            // `BlockAttachedEntity.hurtServer`: следом `EntityBreakByEntityEvent` с той же отменой.
+            var broke = new io.papermc.paper.event.entity.EntityBreakByEntityEvent(h, p.api,
+                    Stub.of(org.bukkit.damage.DamageSource.class, new PlayerDamage(p.api)),
+                    io.papermc.paper.event.entity.EntityBreakEvent.RemoveCause.ENTITY);
+            broke.setCancelled(e.isCancelled());
+            plugins.callEvent(broke);
+            return broke.isCancelled() ? "c" : "";
+        }
         return e.isCancelled() ? "c" : "";
     }
 
