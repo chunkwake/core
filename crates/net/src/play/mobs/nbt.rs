@@ -835,22 +835,7 @@ pub(in crate::play) fn mob_to_nbt_with_blocks(
         c.insert("Brain".into(), Tag::Compound(brain));
     }
     if !m.effects.is_empty() {
-        let list = m
-            .effects
-            .iter()
-            .filter_map(|e| {
-                let name = effects.iter().find(|(_, id)| **id == e.id)?.0.clone();
-                let mut c = Compound::new();
-                c.insert("id".into(), Tag::String(name));
-                c.insert("amplifier".into(), Tag::Byte(e.amplifier as i8));
-                c.insert("duration".into(), Tag::Int(e.duration));
-                c.insert("ambient".into(), Tag::Byte(i8::from(e.ambient)));
-                c.insert("show_particles".into(), Tag::Byte(i8::from(e.particles)));
-                c.insert("show_icon".into(), Tag::Byte(i8::from(e.show_icon)));
-                Some(Tag::Compound(c))
-            })
-            .collect();
-        c.insert("active_effects".into(), Tag::List(list));
+        c.insert("active_effects".into(), effects_to_nbt(&m.effects, effects));
     }
     if let Some(tag) = equipment_to_nbt(m, item_names) {
         c.insert("equipment".into(), tag);
@@ -1454,36 +1439,8 @@ pub(in crate::play) fn mob_from_nbt_with_blocks(
     {
         m.vindicator_johnny = *johnny != 0;
     }
-    if let Some(Tag::List(list)) = c.get("active_effects") {
-        for tag in list {
-            let Tag::Compound(e) = tag else { continue };
-            let Some(Tag::String(name)) = e.get("id") else {
-                continue;
-            };
-            let Some(&id) = effects.get(name) else {
-                continue;
-            };
-            let amp = match e.get("amplifier") {
-                Some(Tag::Byte(v)) => *v as u8,
-                _ => 0,
-            };
-            let duration = match e.get("duration") {
-                Some(Tag::Int(v)) => *v,
-                _ => 0,
-            };
-            if duration == 0 {
-                continue;
-            }
-            m.add_effect(crate::survival::Effect {
-                id,
-                amplifier: amp,
-                duration,
-                ambient: matches!(e.get("ambient"), Some(Tag::Byte(v)) if *v != 0),
-                particles: !matches!(e.get("show_particles"), Some(Tag::Byte(v)) if *v == 0),
-                show_icon: !matches!(e.get("show_icon"), Some(Tag::Byte(v)) if *v == 0),
-                age: 0,
-            });
-        }
+    for effect in effects_from_nbt(c, effects) {
+        m.add_effect(effect);
     }
     // `Enderman.readAdditionalSaveData`.
     if species == Species::Enderman
@@ -1537,6 +1494,51 @@ pub(in crate::play) fn compound_uuid(c: &Compound) -> Option<u128> {
         }
         _ => None,
     }
+}
+
+/// `active_effects` сущности.
+pub(in crate::play) fn effects_to_nbt(
+    list: &[crate::survival::Effect],
+    names: &std::collections::HashMap<String, i32>,
+) -> Tag {
+    let one = |e: &crate::survival::Effect| {
+        let name = names.iter().find(|(_, id)| **id == e.id)?.0.clone();
+        let mut c = Compound::new();
+        c.insert("id".into(), Tag::String(name));
+        c.insert("amplifier".into(), Tag::Byte(e.amplifier as i8));
+        c.insert("duration".into(), Tag::Int(e.duration));
+        c.insert("ambient".into(), Tag::Byte(i8::from(e.ambient)));
+        c.insert("show_particles".into(), Tag::Byte(i8::from(e.particles)));
+        c.insert("show_icon".into(), Tag::Byte(i8::from(e.show_icon)));
+        Some(Tag::Compound(c))
+    };
+    Tag::List(list.iter().filter_map(one).collect())
+}
+
+/// Эффекты из `active_effects`; незнакомые и истёкшие пропускаются.
+pub(in crate::play) fn effects_from_nbt(
+    c: &Compound,
+    names: &std::collections::HashMap<String, i32>,
+) -> Vec<crate::survival::Effect> {
+    let on = |e: &Compound, key: &str, plain: bool| {
+        e.get(key).and_then(Tag::as_i64).map_or(plain, |v| v != 0)
+    };
+    let one = |tag: &Tag| {
+        let e = tag.as_compound()?;
+        let duration = e.get("duration").and_then(Tag::as_i64).unwrap_or(0) as i32;
+        let effect = crate::survival::Effect {
+            id: *names.get(e.get("id")?.as_str()?)?,
+            amplifier: e.get("amplifier").and_then(Tag::as_i64).unwrap_or(0) as u8,
+            duration,
+            ambient: on(e, "ambient", false),
+            particles: on(e, "show_particles", true),
+            show_icon: on(e, "show_icon", true),
+            age: 0,
+        };
+        (duration != 0).then_some(effect)
+    };
+    let list = c.get("active_effects").and_then(Tag::as_list);
+    list.unwrap_or(&[]).iter().filter_map(one).collect()
 }
 
 pub(super) fn note_uuids(c: &Compound, seen: &mut std::collections::HashSet<u128>) {

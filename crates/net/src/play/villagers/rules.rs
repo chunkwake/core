@@ -1108,13 +1108,6 @@ pub(super) fn bonemeal_ready(tick_count: i64, last_session: i64) -> bool {
     tick_count % 10 == 0 && (last_session == 0 || last_session + 160 <= tick_count)
 }
 
-/// Итог [`PlayPlan::fall_step`].
-#[derive(Default)]
-pub(super) struct Fell {
-    pub(super) moved: bool,
-    pub(super) damage: Option<f32>,
-}
-
 /// Ближе этого по горизонтали обычная ходьба считает цель достигнутой.
 pub(super) const ARRIVED: f64 = 0.8;
 
@@ -1144,6 +1137,12 @@ pub(super) fn walk_blocks(trader: TraderKind, modifier: f64) -> f64 {
     };
     let speed = attribute * modifier;
     speed * speed * 0.98 / (1.0 - 0.6 * 0.91)
+}
+
+/// `Mob.setSpeed`, при которой установившийся шаг — `blocks` за тик
+/// (обратное к [`walk_blocks`]).
+pub(super) fn drive_speed(blocks: f64) -> f64 {
+    (blocks * (1.0 - 0.6 * 0.91) / 0.98).sqrt()
 }
 
 /// `MoveToTargetSink.reachedTarget`: `distManhattan <= closeEnoughDist`.
@@ -1347,9 +1346,6 @@ pub(super) const FLUID_JUMP_THRESHOLD: f64 = 0.4;
 /// `Swim.create(0.8f)` в core-пакете жителей.
 pub(super) const SWIM_JUMP_CHANCE: f32 = 0.8;
 
-/// `LivingEntity.jumpInLiquid`: `setDeltaMovement(y + 0.04)`.
-pub(super) const JUMP_IN_LIQUID: f64 = 0.04;
-
 /// `Swim.checkExtraStartConditions`: жидкость глубже 0.4 блока или лава.
 pub(super) fn swim_gate(fluid_height: f64, in_lava: bool) -> bool {
     in_lava || fluid_height > FLUID_JUMP_THRESHOLD
@@ -1358,11 +1354,6 @@ pub(super) fn swim_gate(fluid_height: f64, in_lava: bool) -> bool {
 /// `Swim.tick`: `random.nextFloat() < 0.8` — `JumpControl.jump()`.
 pub(super) fn swim_should_jump(roll: f32) -> bool {
     roll < SWIM_JUMP_CHANCE
-}
-
-/// Импульс `jumpInLiquid` за тик, но не выше поверхности жидкости.
-pub(super) fn swim_impulse(y: f64, surface: f64) -> f64 {
-    (y + JUMP_IN_LIQUID).min(surface.max(y))
 }
 
 /// `Behavior.start` для `ShowTradesToPlayer(400, 1600)`:

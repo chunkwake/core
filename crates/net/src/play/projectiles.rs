@@ -181,7 +181,7 @@ impl PlayPlan {
         } else {
             FastSet::default()
         };
-        let mob_targets: Vec<_> = self
+        let mut mob_targets: Vec<villagers::Mark> = self
             .sim()
             .mobs
             .lock()
@@ -190,6 +190,7 @@ impl PlayPlan {
             .filter(|(_, entry)| entry.mob.alive())
             .map(|(&id, entry)| (entry.mob.uuid, entry.mob.pos, entry.mob.size(), id))
             .collect();
+        mob_targets.extend(self.villager_marks());
         let mob_boxes: Vec<_> = mob_targets
             .iter()
             .map(|(uuid, pos, size, _)| (*uuid, *pos, *size))
@@ -637,6 +638,31 @@ impl PlayPlan {
                                     gone.push(id);
                                     continue;
                                 }
+                                if a.thrown
+                                    && let Some(kind) = a.thrown_kind
+                                {
+                                    // `ThrowableItemProjectile.onHit`: разбивается
+                                    // и о моба.
+                                    broken.push((id, false, a.pos));
+                                    let hit = Uuid::from_u128(mob_targets[k].0);
+                                    impacts.push((
+                                        kind,
+                                        a.owner,
+                                        a.pos,
+                                        a.potion_extra,
+                                        Some(hit),
+                                        id,
+                                    ));
+                                    gone.push(id);
+                                    if matches!(
+                                        kind,
+                                        ar::ThrownKind::Potion
+                                            | ar::ThrownKind::Lingering
+                                            | ar::ThrownKind::Experience
+                                    ) {
+                                        continue;
+                                    }
+                                }
                                 // Обычные стрелы (`thrown == false`) тоже ранят
                                 // мобов; раньше ветка была только для брошенных.
                                 hurt_mobs.push((
@@ -858,6 +884,15 @@ impl PlayPlan {
                         Cause::Fireworks(attacker.as_deref().map(crate::survival::intern_name));
                     let blame = survival::Blame::owner(owner.map(|o| o.as_u128()));
                     self.push_control(uuid, Control::Hurt(damage, cause, Some(pos), 0.0, 0, blame));
+                }
+                BlastTarget::Mob(id) if self.is_villager(id) => {
+                    let blow = villagers::Blow {
+                        amount: damage,
+                        kind: Some("minecraft:fireworks"),
+                        from: Some(pos),
+                        ..self.blow_by(owner.map(|o| o.as_u128()))
+                    };
+                    self.strike_villager(id, blow);
                 }
                 BlastTarget::Mob(id) => self.firework_hurt_mob(id, damage, pos, owner),
             }
@@ -1086,6 +1121,18 @@ impl PlayPlan {
         }
         if !fang_mobs.is_empty() {
             let mut hits = Vec::new();
+            for &(id, at, owner) in &fang_mobs {
+                let blow = villagers::Blow {
+                    amount: 6.0,
+                    kind: Some(match owner {
+                        Some(_) => "minecraft:indirect_magic",
+                        None => "minecraft:magic",
+                    }),
+                    from: owner.map(|_| at),
+                    ..self.blow_by(owner.map(|o| o.as_u128()))
+                };
+                self.strike_villager(id, blow);
+            }
             {
                 let mut mobs = self.sim().mobs.lock().unwrap();
                 for (mob_id, at, owner) in fang_mobs {
@@ -1179,6 +1226,53 @@ impl PlayPlan {
                     command: false,
                 },
             );
+        }
+        for hit in hurt_mobs.extract_if(.., |h| self.is_villager(h.0)) {
+            let (id, damage, push, owner, trident, direct, _, arrow, ..) = hit;
+            let marked = self
+                .sim()
+                .villagers
+                .lock()
+                .unwrap()
+                .get(&id)
+                .map(|v| (v.pos, v.trader));
+            let Some((feet, trader)) = marked else {
+                continue;
+            };
+            let bonus = trident.map_or(0.0, |t| self.weapon_bonus(Some(t), trader.entity_name()));
+            let soft = matches!(
+                direct,
+                "minecraft:snowball" | "minecraft:egg" | "minecraft:ender_pearl"
+            );
+            let kind = match trident {
+                Some(_) => "minecraft:trident",
+                None if soft => "minecraft:thrown",
+                None => "minecraft:arrow",
+            };
+            let blow = villagers::Blow {
+                amount: damage + bonus,
+                kind: Some(kind),
+                from: Some([feet[0] - push[0], feet[1], feet[2] - push[2]]),
+                direct: Some((arrow, direct)),
+                ..self.blow_by(owner)
+            };
+            if blow.amount <= 0.0 && !soft || !self.strike_villager(id, blow) {
+                continue;
+            }
+            if burning_hits.contains(&arrow) {
+                self.ignite_villager(id, ar::HIT_FIRE_TICKS);
+            }
+            if trident.is_none() && !soft && !self.arrow_pierces(arrow) {
+                self.arrow_stuck(id);
+            }
+            if let Some(owner) = owner {
+                self.advancement_player_hurt_entity(
+                    Uuid::from_u128(owner),
+                    trader.entity_name(),
+                    direct,
+                    kind,
+                );
+            }
         }
         if !hurt_mobs.is_empty() {
             // Достижения и добивание стрелы применяем после того, как
@@ -1499,6 +1593,6 @@ impl PlayPlan {
             }
         }
         // Мобы в радиусе 4: те же эффекты, но `active_effects` вместо Vitals.
-        self.splash_mobs(&effects, pos, margin, picked.as_ref(), blame.by);
+        self.splash_mobs(&effects, pos, margin, picked.as_ref(), direct_hit, blame.by);
     }
 }

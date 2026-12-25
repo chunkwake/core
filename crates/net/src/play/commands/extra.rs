@@ -131,6 +131,7 @@ impl PlayPlan {
                 v.path_from = None;
                 v.path_to = None;
                 v.airborne = false;
+                v.body.settle();
                 v.sent_pos = chunkwake_protocol::play::quantize(pos);
                 (v.pos, v.yaw, 0.0)
             } else {

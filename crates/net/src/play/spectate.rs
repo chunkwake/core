@@ -41,7 +41,8 @@ impl PlayPlan {
         {
             let villagers = self.sim().villagers.lock().unwrap();
             if let Some(v) = villagers.get(&entity_id) {
-                return Some((v.pos, entity_box(v.pos, 0.6, 1.95)));
+                let (w, h) = v.size();
+                return Some((v.pos, entity_box(v.pos, w, h)));
             }
         }
         {

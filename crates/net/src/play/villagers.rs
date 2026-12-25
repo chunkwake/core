@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 mod tests;
 
+mod body;
 mod brain;
 mod breeding;
 mod children;
@@ -25,6 +26,7 @@ mod harm;
 mod job;
 mod movement;
 mod nbt;
+mod outside;
 mod raid;
 mod rest;
 mod rules;
@@ -34,7 +36,12 @@ mod trader;
 mod trades;
 mod village_poi;
 
+pub use body::Body;
+use body::*;
 pub use entry::*;
 pub use goals::*;
+pub(in crate::play) use harm::Blow;
 use nbt::*;
+pub(in crate::play) use outside::Mark;
 pub use rules::*;
+pub(in crate::play) use trades::Talk;

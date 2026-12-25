@@ -58,6 +58,8 @@ pub struct Mob {
     pub pitch: f32,
     pub health: f32,
     pub on_ground: bool,
+    /// Колонка блока опоры после последнего хода (`mainSupportingBlockPos`).
+    pub column: Option<[i32; 2]>,
     /// Остаток неуязвимости и последний прошедший урон.
     pub invulnerable: u8,
     pub last_damage: f32,
@@ -65,6 +67,8 @@ pub struct Mob {
     pub invulnerable_duration: u8,
     /// `LivingEntity.absorptionAmount`.
     pub absorption: f32,
+    /// Размер вместо видового: «оболочка» для тела жителя.
+    pub body_size: Option<(f32, f32)>,
     /// `Entity.noPhysics`: блоки не держат.
     pub no_physics: bool,
     /// `Bucketable.fromBucket` рыб, аксолотля и головастика.
@@ -759,9 +763,11 @@ impl Mob {
             pitch: 0.0,
             health,
             on_ground: false,
+            column: None,
             invulnerable: 0,
             invulnerable_duration: crate::rules::INVULNERABLE,
             absorption: 0.0,
+            body_size: None,
             no_physics: false,
             from_bucket: false,
             crystal_beam: None,
@@ -1617,6 +1623,9 @@ impl Mob {
     }
 
     pub(super) fn unscaled_size(&self) -> (f64, f64) {
+        if let Some((w, h)) = self.body_size {
+            return (f64::from(w), f64::from(h));
+        }
         let (w, h) = self.species.size();
         if self.species == Species::Phantom {
             let k = self.phantom_scale();
@@ -1766,31 +1775,7 @@ impl Mob {
         &mut self,
         kinds: chunkwake_mechanics::survival::EffectKinds,
     ) -> chunkwake_mechanics::survival::EffectTick {
-        use chunkwake_mechanics::survival::effect_due;
-        let mut out = chunkwake_mechanics::survival::EffectTick::default();
-        let mut gone = Vec::new();
-        for e in &mut self.effects {
-            if kinds.regeneration == Some(e.id) && effect_due(e.duration, e.age, 50, e.amplifier) {
-                out.heal += 1.0;
-            }
-            if kinds.poison == Some(e.id) && effect_due(e.duration, e.age, 25, e.amplifier) {
-                out.poison = true;
-            }
-            if kinds.wither == Some(e.id) && effect_due(e.duration, e.age, 40, e.amplifier) {
-                out.wither = true;
-            }
-            if e.duration < 0 {
-                e.age = e.age.wrapping_add(1);
-            } else if e.duration > 0 {
-                if e.duration == 1 {
-                    gone.push(*e);
-                }
-                e.duration -= 1;
-            }
-        }
-        if !gone.is_empty() {
-            self.effects.retain(|e| e.duration != 0);
-        }
+        let mut out = tick_effect_list(&mut self.effects, kinds);
         // `AbsorptionMobEffect.applyEffectTick`: без жёлтых сердец эффекта нет.
         if kinds.absorption.is_some() && self.absorption <= 0.0 {
             self.effects.retain(|e| Some(e.id) != kinds.absorption);
@@ -1805,34 +1790,11 @@ impl Mob {
                 out.wither &= veto & 4 == 0;
             }
         }
-        // Атрибуты движения и урона: `add_multiplied_total` +20%/−15%,
-        // `Weakness` — `add_value` −4 за уровень, `Strength` — +3.
-        let mut factor = 1.0;
-        let mut weak = 0.0f32;
-        self.levitation = None;
-        self.slow_falling = false;
-        for e in &self.effects {
-            if kinds.levitation == Some(e.id) {
-                self.levitation = Some(e.amplifier);
-            }
-            self.slow_falling |= kinds.slow_falling == Some(e.id);
-            let level = f64::from(e.amplifier) + 1.0;
-            if kinds.speed == Some(e.id) {
-                factor += 0.2 * level;
-            }
-            if kinds.slowness == Some(e.id) {
-                factor -= 0.15 * level;
-            }
-            if kinds.weakness == Some(e.id) {
-                weak += 4.0 * level as f32;
-            }
-            if kinds.strength == Some(e.id) {
-                weak -= 3.0 * level as f32;
-            }
-        }
-        self.effect_speed = factor.max(0.0);
-        self.effect_weakness = weak;
-        out.expired = gone;
+        let pull = EffectPull::of(&self.effects, kinds);
+        self.levitation = pull.levitation;
+        self.slow_falling = pull.slow_falling;
+        self.effect_speed = pull.speed;
+        self.effect_weakness = pull.weakness;
         out
     }
 
@@ -2111,4 +2073,83 @@ impl Mob {
 /// `AbstractNautilus.finalizeSpawn` → `NautilusAi.initMemories`.
 pub fn nautilus_init_memories(m: &mut Mob) {
     nautilus::init_memories(m);
+}
+
+/// Срок и действие эффектов за тик (`MobEffectInstance.tickServer`).
+pub fn tick_effect_list(
+    effects: &mut Vec<chunkwake_mechanics::survival::Effect>,
+    kinds: chunkwake_mechanics::survival::EffectKinds,
+) -> chunkwake_mechanics::survival::EffectTick {
+    use chunkwake_mechanics::survival::effect_due;
+    let mut out = chunkwake_mechanics::survival::EffectTick::default();
+    for e in effects.iter_mut() {
+        let due = |kind: Option<i32>, every| {
+            kind == Some(e.id) && effect_due(e.duration, e.age, every, e.amplifier)
+        };
+        if due(kinds.regeneration, 50) {
+            out.heal += 1.0;
+        }
+        out.poison |= due(kinds.poison, 25);
+        out.wither |= due(kinds.wither, 40);
+        if e.duration < 0 {
+            e.age = e.age.wrapping_add(1);
+        } else if e.duration > 0 {
+            if e.duration == 1 {
+                out.expired.push(*e);
+            }
+            e.duration -= 1;
+        }
+    }
+    if !out.expired.is_empty() {
+        effects.retain(|e| e.duration != 0);
+    }
+    out
+}
+
+/// Как действующие эффекты меняют движение и удар.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectPull {
+    pub levitation: Option<u8>,
+    pub slow_falling: bool,
+    /// Множитель скорости: `add_multiplied_total` +20%/−15% за уровень.
+    pub speed: f64,
+    /// `Weakness` — `add_value` −4 за уровень, `Strength` — +3.
+    pub weakness: f32,
+}
+
+#[chunkwake_units::own_unit]
+impl EffectPull {
+    pub fn of(
+        effects: &[chunkwake_mechanics::survival::Effect],
+        kinds: chunkwake_mechanics::survival::EffectKinds,
+    ) -> Self {
+        let mut out = Self {
+            levitation: None,
+            slow_falling: false,
+            speed: 1.0,
+            weakness: 0.0,
+        };
+        for e in effects {
+            let id = Some(e.id);
+            if kinds.levitation == id {
+                out.levitation = Some(e.amplifier);
+            }
+            out.slow_falling |= kinds.slow_falling == id;
+            let level = f64::from(e.amplifier) + 1.0;
+            if kinds.speed == id {
+                out.speed += 0.2 * level;
+            }
+            if kinds.slowness == id {
+                out.speed -= 0.15 * level;
+            }
+            if kinds.weakness == id {
+                out.weakness += 4.0 * level as f32;
+            }
+            if kinds.strength == id {
+                out.weakness -= 3.0 * level as f32;
+            }
+        }
+        out.speed = out.speed.max(0.0);
+        out
+    }
 }

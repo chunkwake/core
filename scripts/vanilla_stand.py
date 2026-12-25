@@ -188,12 +188,21 @@ def clean(nbt, skip):
     return nbt
 
 
+# Поля с игровым временем: у серверов оно к началу сценариев разное.
+CLOCKS = ('LastGossipDecay', 'LastRestock')
+
+
 class Entities(Regions):
+    start = 0
+
     def parse(self, nbt):
         out = []
 
         def add(e):
             out.append(clean({k: v for k, v in e.items() if k != 'Passengers'}, SKIP_ENTITY))
+            for k in CLOCKS:
+                if e.get(k):
+                    out[-1][k] = e[k] - self.start
             for p in e.get('Passengers', []):
                 add(p)
         for e in nbt.get('Entities', []):
@@ -278,6 +287,7 @@ class Server:
                 return {}, {}  # Ничего ещё не менялось: сохранять было нечего.
             self.blocks, self.entities = (
                 kind(self.world() / name, ROW * 3, self.rows * 3) for kind, name in ((Blocks, 'region'), (Entities, 'entities')))
+            self.entities.start = self.start
         return self.blocks.load(), self.entities.load()
 
     def stop(self):
@@ -512,6 +522,8 @@ def run(servers, scenarios, args):
                 out.append((i, c))
         return out
 
+    for server in servers:
+        server.start = server.time()
     replies = {}
 
     def issue(tick, late=False):

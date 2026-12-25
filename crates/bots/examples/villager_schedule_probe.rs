@@ -1890,7 +1890,9 @@ async fn main() {
         pz + 1.0
     ))
     .await;
-    p.cmd(&format!("tp @s {} {Y} {}", px + 1.5, pz)).await;
+    // Внутри комнаты: в стене героя не видно, и подарка не будет.
+    p.cmd("clear @s").await;
+    p.cmd(&format!("tp @s {} {Y} {}", px + 1.0, pz)).await;
     p.cmd("effect give @s minecraft:hero_of_the_village 6000 0")
         .await;
     let mut gift_v = None;
@@ -1910,7 +1912,7 @@ async fn main() {
     let cat_id = p.cat_id.expect("кошка для look-пакета не появилась");
     let cat_at = [px - 1.0, f64::from(Y), pz + 1.0];
     let mut looked_cat = false;
-    let player_at = [px + 1.5, f64::from(Y), pz];
+    let player_at = [px + 1.0, f64::from(Y), pz];
     let mut looked = false;
     let mut gift = false;
     let start = tokio::time::Instant::now();
@@ -1941,7 +1943,9 @@ async fn main() {
             "execute if entity @e[type=minecraft:item,x={px},y={Y},z={pz},distance=..6] run say GIFT_YES"
         ))
         .await;
-        if p.chat.contains("GIFT_YES") {
+        // Подарок падает к ногам: чаще всего герой уже подобрал его.
+        let bag = p.data("@s Inventory").await;
+        if p.chat.contains("GIFT_YES") || bag.contains("id:") {
             gift = true;
             break;
         }

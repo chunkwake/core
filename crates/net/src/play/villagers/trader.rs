@@ -138,7 +138,7 @@ impl PlayPlan {
             gossips: BTreeMap::new(),
             last_gossip_decay: 0,
             last_traded_player: None,
-            health: 20.0,
+            health: MAX_HEALTH,
             effects: Vec::new(),
             activity: Activity::Idle,
             home: None,
@@ -184,8 +184,7 @@ impl PlayPlan {
             jump_reach: 0,
             last_bed_check: 0,
             airborne: false,
-            fall_speed: 0.0,
-            fallen: 0.0,
+            body: Body::default(),
             farm_target: None,
             farm_cooldown: 0,
             last_bonemeal: 0,
@@ -236,7 +235,6 @@ impl PlayPlan {
             nav_repath: 0,
             cant_reach_target: None,
             cant_reach_since: 0,
-            last_zombie_hit: 0,
             bell_hide_until: 0,
             hide_counter: 0,
             celebrate_until: 0,
@@ -251,7 +249,14 @@ impl PlayPlan {
             persistent: false,
         };
         if let Some(nbt) = nbt {
-            apply_villager_nbt(&mut v, nbt, |n| self.item_id(n), |i| self.max_stack(i));
+            let names = &self.survival.effects;
+            apply_villager_nbt(
+                &mut v,
+                nbt,
+                names,
+                |n| self.item_id(n),
+                |i| self.max_stack(i),
+            );
         }
         if v.profession == "minecraft:none" {
             v.offers.clear();

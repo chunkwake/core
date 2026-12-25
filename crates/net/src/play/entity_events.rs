@@ -1458,10 +1458,19 @@ impl PlayPlan {
                 if !e.mob.alive() {
                     continue;
                 }
+                let hit = direct.is_some_and(|d| d.as_u128() == e.mob.uuid);
                 let reach = crate::potions::splash_reach(pos, margin, e.mob.pos, e.mob.size());
-                if let Some(d) = reach {
-                    let s = crate::potions::splash_strength(d, false);
+                if let Some(d) = reach.or(hit.then_some(0.0)) {
+                    let s = crate::potions::splash_strength(d, hit);
                     let _ = write!(targets, "{}={s};", mob_token(id, e.mob.species));
+                }
+            }
+            for (uuid, feet, size, id) in self.villager_marks() {
+                let hit = direct.is_some_and(|d| d.as_u128() == uuid);
+                let reach = crate::potions::splash_reach(pos, margin, feet, size);
+                if let Some(d) = reach.or(hit.then_some(0.0)) {
+                    let s = crate::potions::splash_strength(d, hit);
+                    let _ = write!(targets, "{}={s};", self.event_entity(id));
                 }
             }
         }

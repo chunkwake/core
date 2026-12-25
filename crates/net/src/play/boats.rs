@@ -121,6 +121,15 @@ impl Boat {
         if self.kind.contains("_chest_") { 1 } else { 2 }
     }
 
+    /// Сажает пассажира, если есть место.
+    pub(super) fn seat_rider(&mut self, uuid: Uuid, id: i32) -> bool {
+        let free = self.riders.len() < self.seats() && self.riders.iter().all(|r| r.0 != uuid);
+        if free {
+            self.riders.push((uuid, id));
+        }
+        free
+    }
+
     /// Урон сейчас: ваниль снимает по единице каждый тик (`AbstractBoat.tick`).
     fn damage_at(&self, now: i64) -> f32 {
         (self.damage - (now - self.hit_at).max(0) as f32).max(0.0)
@@ -333,9 +342,17 @@ impl PlayPlan {
     /// `ServerEntity.sendPairingData` для пассажира: клиент, впервые
     /// увидевший моба, получает и список пассажиров его лодки.
     pub(super) fn mob_vehicle_passengers(&self, id: i32) -> Option<Vec<u8>> {
+        let villager = {
+            let villagers = self.sim().villagers.lock().unwrap();
+            villagers.get(&id).and_then(|v| v.body.vehicle)
+        };
         // Порядок замков как в `tick_boats`: лодки, затем мобы.
         let boats = self.sim().boats.lock().unwrap();
-        let vehicle = self.sim().mobs.lock().unwrap().get(&id)?.vehicle?;
+        let mob = self.sim().mobs.lock().unwrap().get(&id).map(|e| e.vehicle);
+        let vehicle = match mob {
+            Some(vehicle) => vehicle?,
+            None => villager?,
+        };
         let b = boats.get(&vehicle)?;
         let ids: Vec<i32> = b.riders.iter().map(|r| r.1).collect();
         Some(play::set_passengers(self.ids.set_passengers, vehicle, &ids))
@@ -378,9 +395,13 @@ impl PlayPlan {
             }
             None => Boat::new(kind.to_owned(), pos, 0.0),
         };
+        let at = boat.pos;
         let id = self.add_boat(boat);
         if !self.vehicle_created(id) {
             return None;
+        }
+        if let Some(c) = nbt {
+            self.load_riders(id, at, c);
         }
         self.mark_entity_changed(pos);
         Some(id)
@@ -839,12 +860,17 @@ impl PlayPlan {
     pub(super) fn remove_boat(&self, id: i32, b: &Boat) {
         let mut spots = Vec::new();
         {
+            let mut villagers = self.sim().villagers.lock().unwrap();
             let mut mobs = self.sim().mobs.lock().unwrap();
+            let mut living = passengers::Living {
+                mobs: &mut mobs,
+                villagers: &mut villagers,
+            };
             for r in &b.riders {
-                if let Some(e) = mobs.get_mut(&r.1) {
+                if let Some(e) = living.get_mut(r.1) {
                     e.set_vehicle(None);
-                    let yaw = e.mob.yaw;
-                    let old = e.mob.pos;
+                    let yaw = e.yaw();
+                    let old = e.pos();
                     let spot = self.dismount_spot(b.pos, yaw);
                     e.ride_to(spot, yaw);
                     spots.push(old);
@@ -935,8 +961,9 @@ impl PlayPlan {
         if pos.len() != 3 || !pos.iter().all(|v| v.is_finite()) {
             return false;
         }
-        let b = self.boat_from_nbt(kind, [pos[0], pos[1], pos[2]], c);
-        self.add_boat(b);
+        let pos = [pos[0], pos[1], pos[2]];
+        let id = self.add_boat(self.boat_from_nbt(kind, pos, c));
+        self.load_riders(id, pos, c);
         true
     }
 
@@ -1029,11 +1056,15 @@ impl PlayPlan {
             Tag::List(vec![Tag::Float(b.yaw), Tag::Float(0.0)]),
         );
         c.insert("UUID".into(), uuid_tag(b.uuid));
+        c.insert("OnGround".into(), Tag::Byte(i8::from(b.on_ground)));
         if let Some(n) = &b.custom_name {
             c.insert("CustomName".into(), Tag::String(n.clone()));
         }
         if let Some(leash) = &b.leash {
             c.insert("leash".into(), crate::leash::to_nbt(leash));
+        }
+        if let Some(riders) = passengers::rider_links(b.riders.iter().map(|r| r.0)) {
+            c.insert("Passengers".into(), riders);
         }
         if !b.slots.is_empty() {
             c.insert("Items".into(), Tag::List(self.items_nbt(&b.slots)));
@@ -1085,8 +1116,13 @@ impl PlayPlan {
         // `ServerPlayer.push` шлёт себе `set_entity_motion`.
         let mut player_pushes: Vec<(Uuid, Vec<u8>)> = Vec::new();
         self.with_world(|w| {
+            let mut villagers = self.sim().villagers.lock().unwrap();
             let mut boats = self.sim().boats.lock().unwrap();
             let mut mobs = self.sim().mobs.lock().unwrap();
+            let mut living = passengers::Living {
+                mobs: &mut mobs,
+                villagers: &mut villagers,
+            };
             let ids: Vec<i32> = boats.keys().copied().collect();
             for id in ids {
                 let Some(b) = boats.get_mut(&id) else {
@@ -1116,7 +1152,7 @@ impl PlayPlan {
                         let spot = self.dismount_spot(b.pos, yaw);
                         if players.contains_key(&uuid) {
                             player_ejects.push((uuid, spot));
-                        } else if let Some(e) = mobs.get_mut(&rider) {
+                        } else if let Some(e) = living.get_mut(rider) {
                             e.set_vehicle(None);
                             e.ride_to(spot, yaw);
                             marks.push(spot);
@@ -1168,7 +1204,7 @@ impl PlayPlan {
                         ));
                     }
                 }
-                self.boat_riders(b, &players, &mut mobs, &mut packets, &mut marks);
+                self.boat_riders(b, &players, &mut living, &mut packets, &mut marks);
                 // `AbstractBoat.tick` в конце: посадка мобов и толчки.
                 if let Some(b) = boats.get_mut(&id) {
                     self.boat_contacts(
@@ -1176,7 +1212,7 @@ impl PlayPlan {
                         id,
                         &rules,
                         &players,
-                        &mut mobs,
+                        &mut living,
                         &mut packets,
                         &mut marks,
                         &mut player_pushes,
@@ -1213,9 +1249,9 @@ impl PlayPlan {
             for &id in &gone {
                 if let Some(b) = boats.remove(&id) {
                     for r in &b.riders {
-                        if let Some(e) = mobs.get_mut(&r.1) {
+                        if let Some(e) = living.get_mut(r.1) {
                             e.set_vehicle(None);
-                            let yaw = e.mob.yaw;
+                            let yaw = e.yaw();
                             let spot = self.dismount_spot(b.pos, yaw);
                             e.ride_to(spot, yaw);
                             marks.push(spot);
@@ -1267,7 +1303,7 @@ impl PlayPlan {
         &self,
         b: &mut Boat,
         players: &FastMap<Uuid, BoatPlayer>,
-        mobs: &mut FastMap<i32, mobs::MobEntry>,
+        living: &mut passengers::Living<'_>,
         packets: &mut Vec<(i32, Vec<u8>)>,
         marks: &mut Vec<[f64; 3]>,
     ) {
@@ -1278,15 +1314,14 @@ impl PlayPlan {
                 i += 1;
                 continue;
             }
-            let Some(e) = mobs.get_mut(&rider) else {
+            let Some(e) = living.get_mut(rider) else {
                 b.riders.remove(i);
                 self.unlink_rider(uuid);
                 continue;
             };
-            let animal = e.mob.species.is_animal();
-            let at = self.passenger_seat(b, i, animal);
-            let yaw = self.passenger_yaw(b, i, animal);
-            let old = e.mob.pos;
+            let at = self.passenger_seat(b, i, e);
+            let yaw = self.passenger_yaw(b, i, e.sideways());
+            let old = e.pos();
             if e.ride_to(at, yaw) {
                 packets.push((
                     rider,
@@ -1304,7 +1339,12 @@ impl PlayPlan {
     }
 
     /// Точка пассажира в лодке (`getPassengerAttachmentPoint`).
-    fn passenger_seat(&self, b: &Boat, index: usize, animal: bool) -> [f64; 3] {
+    fn passenger_seat(
+        &self,
+        b: &Boat,
+        index: usize,
+        rider: &dyn passengers::Passenger,
+    ) -> [f64; 3] {
         let mut offset = if b.kind.contains("_chest_") {
             0.15
         } else {
@@ -1312,7 +1352,7 @@ impl PlayPlan {
         };
         if b.riders.len() > 1 {
             offset = if index == 0 { 0.2 } else { -0.6 };
-            if animal {
+            if rider.sideways() {
                 offset += 0.2;
             }
         }
@@ -1320,7 +1360,7 @@ impl PlayPlan {
         let (sin, cos) = angle.sin_cos();
         [
             b.pos[0] + offset * sin,
-            b.pos[1] + HEIGHT / 3.0,
+            b.pos[1] + HEIGHT / 3.0 - rider.low(),
             b.pos[2] + offset * cos,
         ]
     }
@@ -1344,7 +1384,7 @@ impl PlayPlan {
         id: i32,
         rules: &crate::play::commands::team::Board,
         players: &FastMap<Uuid, BoatPlayer>,
-        mobs: &mut FastMap<i32, mobs::MobEntry>,
+        living: &mut passengers::Living<'_>,
         packets: &mut Vec<(i32, Vec<u8>)>,
         marks: &mut Vec<[f64; 3]>,
         pushes: &mut Vec<(Uuid, Vec<u8>)>,
@@ -1357,28 +1397,23 @@ impl PlayPlan {
             && !matches!(b.status, Status::UnderWater | Status::UnderFlowingWater)
             && b.out_of_control < 60.0
             && b.riders.len() < b.seats();
-        for (&rider, e) in mobs.iter_mut() {
-            if e.vehicle.is_some() || !e.mob.alive() {
+        for (rider, e) in living.iter_mut() {
+            if e.vehicle().is_some() || !e.alive() {
                 continue;
             }
-            let (w, h) = e.mob.size();
-            let mlo = [e.mob.pos[0] - w / 2.0, e.mob.pos[1], e.mob.pos[2] - w / 2.0];
-            let mhi = [
-                e.mob.pos[0] + w / 2.0,
-                e.mob.pos[1] + h,
-                e.mob.pos[2] + w / 2.0,
-            ];
+            let ((w, h), at) = (e.size(), e.pos());
+            let mlo = [at[0] - w / 2.0, at[1], at[2] - w / 2.0];
+            let mhi = [at[0] + w / 2.0, at[1] + h, at[2] + w / 2.0];
             if (0..3).any(|k| slo[k] >= mhi[k] || mlo[k] >= shi[k]) {
                 continue;
             }
-            if can_board && b.riders.len() < b.seats() && w < WIDTH && boardable(&e.mob) {
+            if can_board && b.riders.len() < b.seats() && w < WIDTH && e.boards() {
                 e.set_vehicle(Some(id));
-                b.riders.push((Uuid::from_u128(e.mob.uuid), rider));
-                self.link_rider(Uuid::from_u128(e.mob.uuid), b.uuid);
+                b.riders.push((e.uuid(), rider));
+                self.link_rider(e.uuid(), b.uuid);
                 let index = b.riders.len() - 1;
-                let animal = e.mob.species.is_animal();
-                let at = self.passenger_seat(b, index, animal);
-                let yaw = self.passenger_yaw(b, index, animal);
+                let at = self.passenger_seat(b, index, e);
+                let yaw = self.passenger_yaw(b, index, e.sideways());
                 e.ride_to(at, yaw);
                 packets.push((
                     rider,
@@ -1386,11 +1421,11 @@ impl PlayPlan {
                 ));
                 let ids: Vec<i32> = b.riders.iter().map(|r| r.1).collect();
                 packets.push((id, play::set_passengers(self.ids.set_passengers, id, &ids)));
-                marks.push(e.mob.pos);
+                marks.push(at);
                 continue;
             }
-            if rules.can_push(Some(&b.kind), Some(e.mob.species.name())) {
-                self.push_mob(b, &mut e.mob);
+            if rules.can_push(Some(&b.kind), Some(e.kind())) {
+                self.push_mob(b, e);
             }
         }
         // `Entity.push` для игроков: `ServerPlayer.push` шлёт импульс
@@ -1442,16 +1477,15 @@ impl PlayPlan {
     }
 
     /// `Entity.push(Entity)` для моба: взаимный импульс 0.05.
-    fn push_mob(&self, b: &mut Boat, m: &mut crate::mobs::Mob) {
-        let Some([ix, iz]) = push_impulse(b.pos, m.pos) else {
+    fn push_mob(&self, b: &mut Boat, m: &mut dyn passengers::Passenger) {
+        let Some([ix, iz]) = push_impulse(b.pos, m.pos()) else {
             return;
         };
         if b.riders.is_empty() {
             b.vel[0] -= ix;
             b.vel[2] -= iz;
         }
-        m.vel[0] += ix;
-        m.vel[2] += iz;
+        m.shove([ix, iz]);
     }
 
     /// `AbstractBoat.getStatus`: сверху вниз вода, трение земли, воздух.
@@ -1714,6 +1748,11 @@ impl PlayPlan {
         }
         // `verticalCollisionBelow` == упёрлись при движении вниз.
         b.on_ground = got[1] != mv[1] && mv[1] < 0.0;
+        for axis in 0..3 {
+            if (got[axis] - mv[axis]).abs() > 1.0e-7 {
+                b.vel[axis] = 0.0;
+            }
+        }
         got
     }
 
@@ -1788,7 +1827,7 @@ impl Boat {
 }
 
 /// `EntityTypeTags.CANNOT_BE_PUSHED_ONTO_BOATS`.
-fn boardable(m: &crate::mobs::Mob) -> bool {
+pub(super) fn boardable(m: &crate::mobs::Mob) -> bool {
     !matches!(
         m.species.short(),
         "elder_guardian"
@@ -1900,7 +1939,7 @@ fn collide_all(lo: [f64; 3], hi: [f64; 3], mv: [f64; 3], boxes: &[[f64; 6]]) -> 
 }
 
 /// UUID как `int[4]` (`UUIDUtil.uuidToIntArray`).
-fn uuid_tag(u: Uuid) -> Tag {
+pub(super) fn uuid_tag(u: Uuid) -> Tag {
     let u = u.as_u128();
     Tag::IntArray(
         (0..4)

@@ -126,6 +126,7 @@ mod mob_events;
 mod mobs;
 mod ominous_items;
 mod paintings;
+mod passengers;
 mod piston_moves;
 mod plan;
 mod player_actions;

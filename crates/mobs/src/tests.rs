@@ -5322,3 +5322,35 @@ fn enderman_leaves_target_in_daylight() {
     assert!(m.enderman_shuns_sun(true, 1.0, true, 0.03));
     assert_eq!(m.target, None);
 }
+
+#[test]
+fn support_is_the_block_nearest_to_the_feet() {
+    const BED: &[[f64; 6]] = &[[0.0, 0.1875, 0.0, 1.0, 0.5625, 1.0]];
+    // Пол под одной клеткой и кровать над соседней.
+    let shape = |c: [i32; 3]| match c {
+        [0, 63, 0] => FULL,
+        [2, 64, 0] => BED,
+        _ => &[],
+    };
+    let w = World {
+        shape: &shape,
+        water: &|_| false,
+        cell: None,
+        info: None,
+        surface: None,
+        min_y: 0,
+    };
+    // Центр уже над пустотой, но край ещё держится.
+    let edge = [1.2, 64.0, 0.5];
+    assert_eq!(support(edge, 0.6, &w), Some([0, 63, 0]));
+    assert_eq!(on_cell(edge, 0.6, 0.2, &w), [0, 63, 0]);
+    // Стоящий на границе клеток лежит на кровати, а не рядом с ней.
+    let bed = [2.0, 64.5625, 0.0];
+    assert_eq!(support(bed, 0.6, &w), Some([2, 64, 0]));
+    let border = [3.0, 64.5625, 1.0];
+    assert_eq!(on_cell(border, 0.6, 0.2, &w), [2, 64, 0]);
+    // В воздухе опоры нет: клетка под центром.
+    let air = [1.5, 70.0, 0.5];
+    assert_eq!(support(air, 0.6, &w), None);
+    assert_eq!(on_cell(air, 0.6, 0.2, &w), [1, 69, 0]);
+}

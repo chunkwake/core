@@ -19,9 +19,10 @@ impl PlayPlan {
     /// Формы берутся из отчёта `shapes.csv` (`BlockPhysics`), а без него —
     /// старый грубый вариант: всё твёрдое — полный куб, жидкости и
     /// заменяемое — ничего.
-    pub(in crate::play) fn shape_at(&self, s: Option<u32>, c: [i32; 3]) -> &[[f64; 6]] {
+    pub(in crate::play) fn shape_at(&self, s: Option<u32>, _: [i32; 3]) -> &[[f64; 6]] {
         let Some(s) = s else {
-            return if c[1] < self.min_y() { mb::FULL } else { &[] };
+            // Ниже дна мира пусто: туда падают и гибнут от пустоты.
+            return &[];
         };
         if let Some(p) = self.survival.physics.as_deref() {
             return p.boxes_of(s);
@@ -33,6 +34,26 @@ impl PlayPlan {
         } else {
             &[]
         }
+    }
+
+    /// Как смягчает падение блок, на который встало тело (`getOnPosLegacy`).
+    pub(in crate::play) fn landing(
+        &self,
+        w: &WorldView<'_>,
+        pos: [f64; 3],
+        width: f64,
+    ) -> mb::Landing {
+        let shape = |c: [i32; 3]| self.shape_at(w.block(c), c);
+        let world = mb::World {
+            shape: &shape,
+            water: &|_| false,
+            cell: None,
+            info: None,
+            surface: None,
+            min_y: self.min_y(),
+        };
+        let cell = mb::on_cell(pos, width, f64::from(0.2f32), &world);
+        self.surface(w.block(cell)).fall
     }
 
     /// Клетка поиска пути: из таблицы состояний, без неё — по форме и воде.

@@ -1461,7 +1461,7 @@ impl MobEntry {
     pub(in crate::play) fn ride_to(&mut self, pos: [f64; 3], yaw: f32) -> bool {
         self.mob.pos = pos;
         self.mob.vel = [0.0; 3];
-        self.mob.on_ground = true;
+        self.mob.on_ground = false;
         self.mob.yaw = yaw;
         self.mob.head_yaw = yaw;
         self.mob.pitch = 0.0;

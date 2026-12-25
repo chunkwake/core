@@ -2,8 +2,37 @@
 
 use super::*;
 
+/// Удар по жителю (`DamageSource` с величиной).
+#[derive(Clone, Copy, Default)]
+pub(in crate::play) struct Blow<'a> {
+    pub amount: f32,
+    /// Вид урона из `damage_type`; пусто — по виновнику.
+    pub kind: Option<&'a str>,
+    /// Виновник-игрок: слухи и свидетели.
+    pub player: Option<Uuid>,
+    /// Виновник-моб; вид известен, когда он бил сам.
+    pub mob: Option<(Uuid, Option<crate::mobs::Species>)>,
+    /// Откуда отталкивает; пусто — не отталкивает.
+    pub from: Option<[f64; 3]>,
+    /// Снаряд, которым попали.
+    pub direct: Option<(i32, &'static str)>,
+    /// Случился до того, как истёк тик неуязвимости (`baseTick`).
+    pub early: bool,
+}
+
 #[own_unit]
 impl PlayPlan {
+    /// Виновник `by` — игрок или моб.
+    pub(in crate::play) fn blow_by<'a>(&self, by: Option<u128>) -> Blow<'a> {
+        let by = by.map(Uuid::from_u128);
+        let player = by.filter(|u| self.live.lock().unwrap().contains_key(u));
+        Blow {
+            player,
+            mob: by.filter(|_| player.is_none()).map(|u| (u, None)),
+            ..Blow::default()
+        }
+    }
+
     /// `Villager.hurt`: урон жителю, слухи о нападавшем и смерть.
     pub(in crate::play) fn hurt_villager(
         &self,
@@ -11,7 +40,13 @@ impl PlayPlan {
         amount: f32,
         attacker: Option<Uuid>,
     ) -> bool {
-        self.hurt_villager_inner(id, amount, attacker, None, None)
+        let blow = Blow {
+            amount,
+            player: attacker,
+            from: attacker.and_then(|a| self.living_pos(a)),
+            ..Blow::default()
+        };
+        self.strike_villager(id, blow)
     }
 
     /// Удар зомби: при смерти с шансом сложности житель превращается в
@@ -24,25 +59,35 @@ impl PlayPlan {
         species: crate::mobs::Species,
         from: [f64; 3],
     ) -> bool {
-        self.hurt_villager_inner(id, amount, None, Some((attacker, species, from)), None)
+        let blow = Blow {
+            amount,
+            mob: Some((attacker, Some(species))),
+            from: Some(from),
+            ..Blow::default()
+        };
+        self.strike_villager(id, blow)
     }
 
-    pub(super) fn hurt_villager_inner(
-        &self,
-        id: i32,
-        amount: f32,
-        attacker: Option<Uuid>,
-        mob: Option<(Uuid, crate::mobs::Species, [f64; 3])>,
-        source: Option<&str>,
-    ) -> bool {
-        let mut amount = amount;
-        let blame = survival::Blame::owner(attacker.or(mob.map(|m| m.0)).map(|u| u.as_u128()));
-        let cause = match blame.by {
-            Some(_) if mob.is_some() => "ENTITY_ATTACK minecraft:mob_attack",
-            Some(_) => "ENTITY_ATTACK minecraft:player_attack",
-            None if amount == f32::MAX => "KILL minecraft:generic_kill",
-            None => source.unwrap_or("CUSTOM minecraft:generic"),
-        };
+    /// `LivingEntity.hurtServer` жителя; `true` — урон прошёл.
+    pub(in crate::play) fn strike_villager(&self, id: i32, blow: Blow<'_>) -> bool {
+        let Blow {
+            mut amount,
+            player: attacker,
+            mob,
+            from,
+            early,
+            ..
+        } = blow;
+        let mut blame = survival::Blame::owner(attacker.or(mob.map(|m| m.0)).map(|u| u.as_u128()));
+        if let Some((shot, name)) = blow.direct {
+            blame = blame.via(shot, name);
+        }
+        let kind = blow.kind.unwrap_or(match blame.by {
+            Some(_) if mob.is_some() => "minecraft:mob_attack",
+            Some(_) => "minecraft:player_attack",
+            None if amount == f32::MAX => "minecraft:generic_kill",
+            None => "minecraft:generic",
+        });
         // `Entity.isInvulnerableTo`: неуязвимого берут только `/kill` и игрок в
         // творческом.
         if amount != f32::MAX
@@ -54,7 +99,10 @@ impl PlayPlan {
         let reply = self.sync_event(crate::live::Event::MobDamage, || {
             entity_events::damage_arg(
                 &self.event_entity(id),
-                cause,
+                &format!(
+                    "{} {kind}",
+                    crate::cause::bukkit_cause(kind, blame.by.is_some())
+                ),
                 amount,
                 &format!("0\n{}", self.blame_tokens(blame)),
             )
@@ -68,7 +116,7 @@ impl PlayPlan {
             }
             None => {}
         }
-        let (pos, died, pitch, infected) = {
+        let (pos, died, pitch, infected, health, trader) = {
             let mut villagers = self.sim().villagers.lock().unwrap();
             let Some(v) = villagers.get_mut(&id) else {
                 return false;
@@ -76,12 +124,20 @@ impl PlayPlan {
             if v.health <= 0.0 {
                 return false;
             }
-            v.health = (v.health - amount.max(0.0)).max(0.0);
+            // `invulnerableTime`: сразу после удара проходит только разница.
+            let Some(dealt) = v.body.take_hit(amount, early) else {
+                return false;
+            };
+            v.health = (v.health - dealt.max(0.0)).max(0.0);
+            if let Some(from) = from {
+                let (dx, dz) = (from[0] - v.pos[0], from[2] - v.pos[2]);
+                v.body.knock(0.4, dx, dz);
+            }
             // `LivingEntity.hurt`: `hurtTime = hurtDuration` (10 тиков) и
             // `lastDamageStamp = gameTime` (для `HurtBySensor`, окно 40).
             if amount > 0.0 {
                 let now = self.game_time();
-                v.hurt_time = now + 10;
+                v.hurt_time = now + if early { 10 } else { 11 };
                 v.last_hurt_at = Some(now);
             }
             if let Some(player) = attacker {
@@ -90,9 +146,9 @@ impl PlayPlan {
                 v.last_hurt_entity = Some(player.as_u128());
             }
             // `HURT_BY_ENTITY` запишет скан `HurtBySensor`.
-            if let Some((uuid, _, from)) = mob {
+            if let Some((uuid, _)) = mob {
                 v.last_hurt_entity = Some(uuid.as_u128());
-                v.hurt_from = Some(from);
+                v.hurt_from = from.or(v.hurt_from);
             }
             // `Mob.playHurtSound` -> `resetAmbientSoundTime`.
             v.ambient_timer = -80;
@@ -100,36 +156,45 @@ impl PlayPlan {
             let chance = zombie_infection_chance(self.difficulty().id());
             let infect = died
                 && v.trader == TraderKind::Villager
-                && v.age >= 0
                 && chance > 0.0
-                && mob.is_some_and(|(_, species, _)| {
+                && mob.is_some_and(|(_, species)| {
                     matches!(
                         species,
-                        crate::mobs::Species::Zombie | crate::mobs::Species::Drowned
+                        Some(
+                            crate::mobs::Species::Zombie
+                                | crate::mobs::Species::Husk
+                                | crate::mobs::Species::Drowned
+                                | crate::mobs::Species::ZombieVillager
+                                | crate::mobs::Species::ZombifiedPiglin
+                        )
                     )
                 })
                 && (chance >= 1.0 || rand::random::<f64>() < chance);
             let infected = infect.then(|| v.clone());
-            (v.pos, died, villager_voice_pitch(v), infected)
+            if died {
+                // `tickDeath` идёт и в том же `baseTick`, что нанёс урон.
+                v.body.death_time = u8::from(early);
+                if early && v.age < 0 {
+                    // Умерший в `baseTick` до `AgeableMob.aiStep` не дошёл.
+                    v.age -= 1;
+                }
+                v.move_target = None;
+                v.body.drive = None;
+            }
+            let pitch = villager_voice_pitch(v);
+            (v.pos, died, pitch, infected, v.health, v.trader)
         };
         if attacker.is_some() {
             // `Villager.setLastHurtByMob`: event 13 (дым) при ударе игроком.
             self.hub
                 .send(None, inv::entity_event(self.ids.entity_event, id, 13));
         }
-        if let Some(player) = attacker {
-            let live = self.live.lock().unwrap().get(&player).map(|l| l.pos);
-            let pos = live.or_else(|| {
-                let mobs = self.sim().mobs.lock().unwrap();
-                mobs.values()
-                    .find(|e| e.mob.uuid == player.as_u128())
-                    .map(|e| e.mob.pos)
-            });
-            if let Some(pos) = pos {
-                let mut villagers = self.sim().villagers.lock().unwrap();
-                if let Some(v) = villagers.get_mut(&id) {
-                    v.hurt_from = Some(pos);
-                }
+        if attacker.is_some()
+            && let Some(pos) = from
+        {
+            let mut villagers = self.sim().villagers.lock().unwrap();
+            if let Some(v) = villagers.get_mut(&id) {
+                v.hurt_from = Some(pos);
             }
         }
         let infect = infected.is_some();
@@ -138,9 +203,15 @@ impl PlayPlan {
             if infect {
                 "minecraft:entity.zombie.infect"
             } else if died {
-                "minecraft:entity.villager.death"
+                match trader {
+                    TraderKind::Villager => "minecraft:entity.villager.death",
+                    TraderKind::Wandering => "minecraft:entity.wandering_trader.death",
+                }
             } else {
-                "minecraft:entity.villager.hurt"
+                match trader {
+                    TraderKind::Villager => "minecraft:entity.villager.hurt",
+                    TraderKind::Wandering => "minecraft:entity.wandering_trader.hurt",
+                }
             },
             crate::sounds::NEUTRAL,
             pos,
@@ -148,6 +219,10 @@ impl PlayPlan {
             pitch,
         );
         self.emit_vibration(pos, "minecraft:entity_damage");
+        self.hub.send_about(
+            id,
+            play::mob_data(self.ids.set_entity_data, id, Some(health), None, None, None),
+        );
         if !died {
             self.hub
                 .send_about(id, play::hurt_animation(self.ids.hurt_animation, id, 0.0));
@@ -163,17 +238,52 @@ impl PlayPlan {
                 }
             }
         }
-        if !infect {
+        self.villager_dies(id);
+        if let Some(v) = infected {
+            self.remove_entity(id);
+            self.infect_villager(&v);
+        } else {
+            // Упал и лежит: из мира его уберёт `tickDeath` через 20 тиков.
             self.hub
                 .send_about(id, inv::entity_event(self.ids.entity_event, id, 3));
         }
-        self.remove_entity(id);
-        self.hub
-            .send(None, play::remove_entities(self.ids.remove_entities, &[id]));
-        if let Some(v) = infected {
-            self.infect_villager(&v);
-        }
         true
+    }
+
+    /// Где игрок или моб `uuid` этого измерения.
+    fn living_pos(&self, uuid: Uuid) -> Option<[f64; 3]> {
+        let live = self.live.lock().unwrap().get(&uuid).map(|l| l.pos);
+        live.or_else(|| {
+            let mobs = self.sim().mobs.lock().unwrap();
+            mobs.values()
+                .find(|e| e.mob.uuid == uuid.as_u128())
+                .map(|e| e.mob.pos)
+        })
+    }
+
+    /// `Villager.die` → `releaseAllPois` и `LivingEntity.die` → `stopSleeping`:
+    /// точки и кровать свободны сразу, не дожидаясь исчезновения.
+    fn villager_dies(&self, id: i32) {
+        let (pois, bed) = {
+            let mut villagers = self.sim().villagers.lock().unwrap();
+            let Some(v) = villagers.get_mut(&id) else {
+                return;
+            };
+            let pois = [
+                v.home.take(),
+                v.job_site.take(),
+                v.potential_job_site.take(),
+                v.meeting_point.take(),
+            ];
+            v.pose = 0;
+            (pois, v.sleeping.take())
+        };
+        for poi in pois.into_iter().flatten() {
+            self.release_poi(poi);
+        }
+        if let Some(bed) = bed {
+            self.set_bed_occupied(bed, false);
+        }
     }
 
     /// `Villager.die` → `ConversionParams`: профессия/тип/уровень/опыт

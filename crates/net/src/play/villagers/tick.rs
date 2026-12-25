@@ -2,36 +2,19 @@
 
 use super::*;
 
+/// Сдвинулся или повернулся — сказать клиентам.
+fn note_move(moves: &mut Vec<VillagerMove>, id: i32, v: &mut Villager, yaw_before: f32) {
+    let at = play::quantize(v.pos);
+    if at != v.sent_pos || v.yaw != yaw_before {
+        moves.push((id, v.pos, v.yaw, v.sent_pos, !v.airborne));
+        v.sent_pos = at;
+    }
+}
+
 #[own_unit]
 impl PlayPlan {
-    /// `LivingEntity.tickEffects` для жителя: из торговли приходит только
-    /// `regeneration` на 200 тиков (лечит 1 HP раз в 50 тиков).
-    pub(super) fn tick_villager_effects(&self, v: &mut Villager) {
-        if v.effects.is_empty() {
-            return;
-        }
-        let regen = self.survival.effects.get("minecraft:regeneration").copied();
-        let mut heal = 0.0;
-        for e in &mut v.effects {
-            if regen == Some(e.id)
-                && crate::survival::effect_due(e.duration, e.age, 50, e.amplifier)
-            {
-                heal += 1.0;
-            }
-            if e.duration < 0 {
-                e.age = e.age.wrapping_add(1);
-            } else if e.duration > 0 {
-                e.duration -= 1;
-            }
-        }
-        v.effects.retain(|e| e.duration != 0);
-        if heal > 0.0 {
-            v.health = (v.health + heal).min(20.0);
-        }
-    }
-
-    pub(in crate::play) fn tick_villagers(&self) {
-        self.tick_wandering_trader_spawner();
+    /// Прочитанные с диска жители входят в мир.
+    pub(in crate::play) fn admit_villagers(&self) {
         let loaded = std::mem::take(&mut *self.sim().villagers_loaded.lock().unwrap());
         for v in loaded {
             let id = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
@@ -47,6 +30,11 @@ impl PlayPlan {
             self.note_spawned(id, uuid, named);
             self.mark_work();
         }
+    }
+
+    pub(in crate::play) fn tick_villagers(&self) {
+        self.tick_wandering_trader_spawner();
+        self.admit_villagers();
         if self.sim().villagers.lock().unwrap().is_empty() {
             return;
         }
@@ -57,6 +45,7 @@ impl PlayPlan {
         self.yield_potential_jobsites();
         let day = self.day_time.load(Ordering::Relaxed);
         let mut moves: Vec<VillagerMove> = Vec::new();
+        let newborn = self.newborn();
         let ids: Vec<i32> = self
             .sim()
             .villagers
@@ -64,6 +53,8 @@ impl PlayPlan {
             .unwrap()
             .keys()
             .copied()
+            // Появившийся в этой фазе (вылеченный зомби) ждёт следующего тика.
+            .filter(|&id| id < newborn)
             .collect();
         // Сенсор `NEAREST_VISIBLE_LIVING_ENTITIES` (упрощённо — без
         // проверки линии видимости): снимок жителей на этот тик.
@@ -118,30 +109,6 @@ impl PlayPlan {
         for (uuid, player) in self.live.lock().unwrap().iter() {
             entity_pos.insert(uuid.as_u128(), player.pos);
         }
-        let zombies: Vec<(Uuid, [f64; 3], crate::mobs::Species, f32)> = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| {
-                e.mob.alive()
-                    && matches!(
-                        e.mob.species,
-                        crate::mobs::Species::Zombie
-                            | crate::mobs::Species::Drowned
-                            | crate::mobs::Species::ZombieVillager
-                    )
-            })
-            .map(|e| {
-                (
-                    Uuid::from_u128(e.mob.uuid),
-                    e.mob.pos,
-                    e.mob.species,
-                    e.mob.species.attack_damage(),
-                )
-            })
-            .collect();
         let cats: Vec<[f64; 3]> = self
             .sim()
             .mobs
@@ -226,8 +193,10 @@ impl PlayPlan {
         };
         let mut gifts: Vec<([f64; 3], [f64; 3], String, bool)> = Vec::new();
         let mut golem_checks: Vec<(i32, usize)> = Vec::new();
-        let mut falls: Vec<(i32, f32)> = Vec::new();
-        let mut zombie_hits: Vec<(i32, f32, Uuid, crate::mobs::Species, [f64; 3])> = Vec::new();
+        let rules = self.body_rules();
+        let mut shell = body_shell();
+        let mut toll = Toll::default();
+        let mut dead: Vec<i32> = Vec::new();
         // `Villager.customServerAiStep`: event 14 после `broadcastEntityEvent`.
         let mut trade_events: Vec<i32> = Vec::new();
         for id in ids {
@@ -240,6 +209,23 @@ impl PlayPlan {
             };
             // `Entity.baseTick`: `tickCount++` (UseBonemeal-гейт `% 10`).
             v.tick_count += 1;
+            let yaw_before = v.yaw;
+            if self.body_base(id, v, &rules, &mut toll) {
+                dead.push(id);
+                continue;
+            }
+            if !v.alive() {
+                self.body_move(
+                    id,
+                    v,
+                    &mut shell,
+                    weightless.contains(&id),
+                    &rules,
+                    &mut toll,
+                );
+                note_move(&mut moves, id, v, yaw_before);
+                continue;
+            }
             // `HurtBySensor`/`VillagerHostilesSensor`: независимые сканы раз
             // в 20 тиков со случайным первым сдвигом 0..19.
             if !v.no_ai {
@@ -281,26 +267,6 @@ impl PlayPlan {
                     continue;
                 }
             }
-            // `Zombie` атакует ближайшего жителя раз в 20 тиков; удар может
-            // закончиться обращением (`Villager.die`).
-            if v.health > 0.0
-                && now >= v.last_zombie_hit + 20
-                && let Some((uuid, pos, species, attack)) = zombies
-                    .iter()
-                    .filter(|(_, pos, _, _)| {
-                        crate::mobs::dist2(v.pos, *pos) <= 1.5 * 1.5
-                            && self.has_line_of_sight(v.pos, *pos)
-                    })
-                    .min_by(|a, b| {
-                        crate::mobs::dist2(v.pos, a.1).total_cmp(&crate::mobs::dist2(v.pos, b.1))
-                    })
-            {
-                let damage = crate::survival::mob_damage_for(self.difficulty(), *attack);
-                if damage > 0.0 {
-                    v.last_zombie_hit = now;
-                    zombie_hits.push((id, damage, *uuid, *species, *pos));
-                }
-            }
             if v.trader == TraderKind::Villager && !v.no_ai {
                 if v.potential_job_site.is_some() {
                     // `GoToPotentialJobSite` и `AssignProfessionFromJobSite` — каждый тик.
@@ -317,15 +283,12 @@ impl PlayPlan {
                     }
                 }
             }
-            if v.health > 0.0 {
-                // `LivingEntity.tickEffects`.
-                self.tick_villager_effects(v);
-            }
             if v.health > 0.0 && self.vars.flag("mob_griefing") {
                 // `Mob.aiStep`: подбор предметов в `ITEM_PICKUP_REACH`.
                 self.auto_pickup(v);
             }
-            v.maybe_decay_gossip(now);
+            // Часы мира переводит конец тика, ваниль — начало.
+            v.maybe_decay_gossip(now + 1);
             // `Villager.customServerAiStep`: `lastTradedPlayer` -> TRADE (+2)
             // и `broadcastEntityEvent(14)`, затем сброс.
             if let Some(p) = v.last_traded_player.take() {
@@ -508,13 +471,7 @@ impl PlayPlan {
                 }
                 self.close_villager_doors(id, v, &others, &paths);
                 if v.sleeping.is_none() {
-                    // `Swim` (core-пакет): всплывание в воде/лаве каждый тик.
-                    let swam = self.swim_step(v);
-                    let fell = self.fall_step(v, weightless.contains(&id));
-                    if let Some(damage) = fell.damage {
-                        falls.push((id, damage));
-                    }
-                    if let Some((pos, yaw)) = self.villager_ai_step(
+                    let step = self.villager_ai_step(
                         id,
                         v,
                         &others,
@@ -525,20 +482,14 @@ impl PlayPlan {
                         &mut births,
                         &mut later,
                         &mut gossip,
-                    ) {
-                        moves.push((id, pos, yaw, v.sent_pos, !v.airborne));
-                        v.sent_pos = play::quantize(v.pos);
+                    );
+                    if let Some((_, yaw)) = step {
+                        v.yaw = yaw;
                     } else if let Some(yaw) = self
                         .look_at_customer(v, &players)
                         .or_else(|| self.look_step(v, &others, &players, &cats, &look_targets))
                     {
                         v.yaw = yaw;
-                        moves.push((id, v.pos, yaw, v.sent_pos, true));
-                        v.sent_pos = play::quantize(v.pos);
-                    } else if swam || fell.moved {
-                        // Житель всплыл или упал, но других целей в этом тике нет.
-                        moves.push((id, v.pos, v.yaw, v.sent_pos, !swam && !v.airborne));
-                        v.sent_pos = play::quantize(v.pos);
                     }
                 }
                 if trades_and_gifts_active(v.activity) {
@@ -551,18 +502,22 @@ impl PlayPlan {
                 }
                 self.sync_bonemeal_hand(id, v);
             }
-            if v.trader == TraderKind::Wandering && !v.no_ai && v.sleeping.is_none() {
-                let fell = self.fall_step(v, weightless.contains(&id));
-                if let Some(damage) = fell.damage {
-                    falls.push((id, damage));
-                }
-                let step = self.trader_ai_step(v);
-                if step.is_some() || fell.moved {
-                    let (pos, yaw) = step.unwrap_or((v.pos, v.yaw));
-                    moves.push((id, pos, yaw, v.sent_pos, !v.airborne));
-                    v.sent_pos = play::quantize(v.pos);
-                }
+            if v.trader == TraderKind::Wandering
+                && !v.no_ai
+                && v.sleeping.is_none()
+                && let Some((_, yaw)) = self.trader_ai_step(v)
+            {
+                v.yaw = yaw;
             }
+            self.body_move(
+                id,
+                v,
+                &mut shell,
+                weightless.contains(&id),
+                &rules,
+                &mut toll,
+            );
+            note_move(&mut moves, id, v, yaw_before);
             if v.trader == TraderKind::Villager
                 && !trades_and_gifts_active(v.activity)
                 && v.gift_wait.is_some()
@@ -654,11 +609,24 @@ impl PlayPlan {
             self.hub
                 .send(None, inv::entity_event(self.ids.entity_event, id, 14));
         }
-        for (id, damage) in falls {
-            self.hurt_villager_inner(id, damage, None, None, Some("FALL minecraft:fall"));
+        for id in toll.flags {
+            self.send_shared(id);
         }
-        for (id, damage, uuid, species, pos) in zombie_hits {
-            self.hurt_villager_by_mob(id, damage, uuid, species, pos);
+        for harm in toll.harms {
+            let blow = Blow {
+                amount: harm.amount,
+                kind: Some(harm.source),
+                early: harm.early,
+                ..Blow::default()
+            };
+            self.strike_villager(harm.id, blow);
+        }
+        for id in dead {
+            // `LivingEntity.tickDeath`: облачко и исчезновение на 20-м тике.
+            self.hub
+                .send_about(id, inv::entity_event(self.ids.entity_event, id, 60));
+            self.remove_entity(id);
+            self.mark_work();
         }
         for act in later {
             match act {

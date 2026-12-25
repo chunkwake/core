@@ -108,7 +108,7 @@ impl PlayPlan {
             }
             for (&id, v) in sim.villagers.lock().unwrap().iter() {
                 if v.health > 0.0 && v.sleeping.is_none() {
-                    add(id, v.pos, (0.6, 1.95));
+                    add(id, v.pos, v.size());
                 }
             }
             for (&id, d) in sim.dropped.lock().unwrap().iter() {

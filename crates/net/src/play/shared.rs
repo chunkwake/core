@@ -416,6 +416,9 @@ impl PlayPlan {
         if let Some(e) = sim.mobs.lock().unwrap().get(&id) {
             return u8::from(e.environment.burning > 0) * ON_FIRE;
         }
+        if let Some(v) = sim.villagers.lock().unwrap().get(&id) {
+            return u8::from(v.body.environment.burning > 0) * ON_FIRE;
+        }
         if let Some(e) = sim.armor_stands.lock().unwrap().get(&id) {
             return u8::from(e.invisible) * INVISIBLE;
         }
@@ -1051,6 +1054,13 @@ impl PlayPlan {
                 "translate": "entity.minecraft.falling_block_type",
                 "with": [{"translate": key("block", self.state_name(f.state))}],
             });
+        }
+        // `Villager.getTypeName`: житель называется по профессии.
+        if let Some(v) = self.sim().villagers.lock().unwrap().get(&id)
+            && v.trader == villagers::TraderKind::Villager
+        {
+            let job = v.profession.trim_start_matches("minecraft:");
+            return serde_json::json!({"translate": format!("{}.{job}", key("entity", kind))});
         }
         serde_json::json!({"translate": key("entity", kind)})
     }

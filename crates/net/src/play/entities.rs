@@ -861,7 +861,7 @@ impl PlayPlan {
         if let Some(villager) = self.sim().villagers.lock().unwrap().get(&id) {
             return Some(PluginEntity {
                 id,
-                kind: "minecraft:villager".into(),
+                kind: villager.trader.entity_name().into(),
                 pos: villager.pos,
                 yaw: villager.yaw,
                 pitch: 0.0,

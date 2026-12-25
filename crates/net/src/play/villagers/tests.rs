@@ -242,8 +242,7 @@ fn gossip_merge_decay_and_reputation() {
         jump_reach: 0,
         last_bed_check: 0,
         airborne: false,
-        fall_speed: 0.0,
-        fallen: 0.0,
+        body: Body::default(),
         farm_target: None,
         farm_cooldown: 0,
         last_bonemeal: 0,
@@ -294,7 +293,6 @@ fn gossip_merge_decay_and_reputation() {
         nav_repath: 0,
         cant_reach_target: None,
         cant_reach_since: 0,
-        last_zombie_hit: 0,
         bell_hide_until: 0,
         hide_counter: 0,
         celebrate_until: 0,
@@ -953,10 +951,6 @@ fn swim_uses_vanilla_gate_and_chance() {
     assert!(swim_should_jump(0.0));
     assert!(swim_should_jump(0.799));
     assert!(!swim_should_jump(0.8));
-    // `jumpInLiquid` даёт +0.04 по Y, но не выше поверхности.
-    assert!((swim_impulse(64.0, 66.0) - 64.04).abs() < 1e-9);
-    assert!((swim_impulse(65.98, 66.0) - 66.0).abs() < 1e-9);
-    assert!((swim_impulse(66.0, 66.0) - 66.0).abs() < 1e-9);
 }
 
 #[test]

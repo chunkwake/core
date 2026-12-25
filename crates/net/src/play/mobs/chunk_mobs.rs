@@ -134,7 +134,7 @@ impl PlayPlan {
 
     /// Одна сущность из `Entities` или из `parked_mobs`. `false` — дубль UUID
     /// или не разобрали.
-    pub(super) fn queue_saved_entity(
+    pub(in crate::play) fn queue_saved_entity(
         &self,
         c: &Compound,
         known: &mut std::collections::HashSet<u128>,
@@ -545,7 +545,16 @@ impl PlayPlan {
         for &pos in self.sim().entity_new.lock().unwrap().iter() {
             by_chunk.entry(pos).or_default();
         }
+        Self::nest_riders(&mut by_chunk);
         by_chunk.into_iter().collect()
+    }
+
+    /// UUID мобов мира и очереди загрузки.
+    pub(in crate::play) fn known_uuids(&self) -> std::collections::HashSet<u128> {
+        let mut known = std::collections::HashSet::new();
+        register_queued_mobs(&mut known, &self.sim().mobs_loaded.lock().unwrap());
+        known.extend(self.sim().mobs.lock().unwrap().values().map(|e| e.mob.uuid));
+        known
     }
 
     /// После записи: запомнить, где теперь лежат мобы.

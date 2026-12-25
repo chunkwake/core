@@ -15,6 +15,8 @@ const MAX_COLLISIONS: u8 = 8;
 enum Id {
     Player(Uuid),
     Mob(i32),
+    /// Житель или странствующий торговец.
+    Villager(i32),
     /// Лодка и вагонетка: в толпе занимают место, толкаются своим кодом.
     Vehicle(i32),
 }
@@ -146,6 +148,7 @@ impl PlayPlan {
                     .map(|(_, b)| b.clone())
                     .collect();
                 self.crowd_mobs(teams, &riding, &carrying, &mut bodies);
+                self.crowd_villagers(teams, &riding, &mut bodies);
                 self.crowd_vehicles(teams, &mut bodies);
                 self.shove(&board, teams, max, &mut bodies);
             });
@@ -243,6 +246,38 @@ impl PlayPlan {
         }
     }
 
+    fn crowd_villagers(&self, teams: bool, riding: &FastMap<Uuid, Uuid>, out: &mut Vec<Body>) {
+        let villagers = self.sim().villagers.lock().unwrap();
+        if villagers.is_empty() {
+            return;
+        }
+        let simulated = self.simulated_set();
+        for (&id, v) in villagers.iter() {
+            if !v.alive()
+                || !self.mob_is_simulated(&simulated, v.pos)
+                || self.bodies.passes_through(id)
+            {
+                continue;
+            }
+            let (width, height) = v.size();
+            let vehicle = v.body.vehicle.map(entity_uuid);
+            out.push(Body {
+                id: Id::Villager(id),
+                uuid: v.uuid,
+                pos: v.pos,
+                half: width / 2.0,
+                height,
+                team: teams.then(|| v.uuid.to_string()),
+                vehicle: riding.get(&v.uuid).copied().or(vehicle),
+                // `LivingEntity.push`: спящего не сдвинуть.
+                carries: v.sleeping.is_some(),
+                pushable: true,
+                pushes: true,
+                spares_players: false,
+            });
+        }
+    }
+
     fn crowd_vehicles(&self, teams: bool, out: &mut Vec<Body>) {
         let mut add = |id: i32, uuid: Uuid, pos: [f64; 3], size: (f64, f64)| {
             out.push(Body {
@@ -299,15 +334,23 @@ impl PlayPlan {
             shoves.retain(|&(by, whom)| {
                 let token = |b: &Body| match b.id {
                     Id::Player(uuid) => format!("P:{uuid}"),
-                    Id::Mob(id) | Id::Vehicle(id) => self.event_entity(id),
+                    Id::Mob(id) | Id::Villager(id) | Id::Vehicle(id) => self.event_entity(id),
                 };
                 !self.entity_cancelled(Event::EntityCollideWithEntity, || {
                     format!("{} {}", token(&bodies[whom]), token(&bodies[by]))
                 })
             });
         }
+        let mut villagers = self.sim().villagers.lock().unwrap();
         let mut mobs = self.sim().mobs.lock().unwrap();
         let mut kick = |b: &Body, [x, z]: [f64; 2], sign: f64| {
+            if let Id::Villager(id) = b.id
+                && !b.carries
+                && let Some(v) = villagers.get_mut(&id)
+            {
+                v.body.vel[0] += x * sign;
+                v.body.vel[2] += z * sign;
+            }
             if let Id::Mob(id) = b.id
                 && !b.carries
                 && let Some(e) = mobs.get_mut(&id)
@@ -336,6 +379,14 @@ impl PlayPlan {
                         let source = crate::mobs::Source::of("minecraft:cramming");
                         let _ = crate::mobs::hurt(&mut e.mob, 6.0, source, 0.0);
                     }
+                }
+                Id::Villager(id) => {
+                    let blow = villagers::Blow {
+                        amount: 6.0,
+                        kind: Some("minecraft:cramming"),
+                        ..Default::default()
+                    };
+                    self.strike_villager(id, blow);
                 }
                 Id::Vehicle(_) => {}
             }

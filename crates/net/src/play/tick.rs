@@ -262,6 +262,8 @@ impl PlayPlan {
         }
         lap(PH_PISTONS, watch);
         sim.handling_tick.store(false, Ordering::Relaxed);
+        // Жители с диска и из `/summon` тикают уже в этот тик.
+        self.admit_villagers();
         // Сущности тикают по старшинству: мобы стоят раньше своих снарядов и
         // выпавших вещей, а созданное в этой фазе ждёт следующего тика.
         sim.newborn.store(
@@ -272,6 +274,7 @@ impl PlayPlan {
         self.drain_wounds();
         self.drop_deaths();
         self.tick_mobs();
+        self.tick_villagers();
         lap(PH_MOBS, watch);
         self.tick_items();
         lap(PH_ITEMS, watch);
@@ -295,7 +298,6 @@ impl PlayPlan {
         self.vehicle_tick_events();
         self.tick_leashes();
         self.tick_fishing();
-        self.tick_villagers();
         self.tick_item_frames();
         self.tick_paintings();
         self.drain_lifecycle();

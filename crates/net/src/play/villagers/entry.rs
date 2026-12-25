@@ -305,9 +305,7 @@ pub struct Villager {
     pub last_bed_check: i64,
     /// `Entity.onGround`: false в прыжке.
     pub airborne: bool,
-    /// Скорость падения, блоков за тик, и сколько уже пролетел (`fallDistance`).
-    pub fall_speed: f64,
-    pub fallen: f64,
+    pub body: Body,
     /// `HarvestFarmland`: цель и пауза между действиями.
     pub farm_target: Option<[i32; 3]>,
     pub farm_cooldown: i64,
@@ -390,8 +388,6 @@ pub struct Villager {
     /// `CANT_REACH_WALK_TARGET_SINCE`: клетка цели и когда путь застрял.
     pub cant_reach_target: Option<[i32; 3]>,
     pub cant_reach_since: i64,
-    /// Последний удар зомби (`Zombie.attackInterval` ≈ 20 тиков).
-    pub last_zombie_hit: i64,
     /// `HEARD_BELL_TIME`: до какого тика житель прячется после звонка.
     pub bell_hide_until: i64,
     /// `SetHiddenState`: тики рядом с укрытием (до 4 — потом выход).

@@ -110,6 +110,16 @@ impl PlayPlan {
             && let Some((vpos, vyaw)) = self.villager_at(it.entity)
         {
             let _ = vyaw;
+            match self.villager_talk(it.entity) {
+                villagers::Talk::Trade => {}
+                villagers::Talk::Ignore => return Ok(Flow::Pass),
+                villagers::Talk::Refuse => {
+                    let stat = "minecraft:talked_to_villager";
+                    self.award_stat(uuid, "minecraft:custom", stat, 1);
+                    self.reset_after_use(me.entity_id, uuid, it.hand, state, &mut sess.swing);
+                    return Ok(Flow::Done);
+                }
+            }
             if let Some(w) = sess.window.as_ref() {
                 conn.send(&chunkwake_protocol::inventory::container_close(
                     ids.container_close,

@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Ответ жителя на щелчок.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::play) enum Talk {
+    Trade,
+    /// Покачал головой: щелчок потрачен.
+    Refuse,
+    Ignore,
+}
+
 #[own_unit]
 impl PlayPlan {
     /// Строки сделки для Java (см. `Trades.recipe`).
@@ -567,6 +576,52 @@ impl PlayPlan {
             .iter()
             .find(|e| e.id == id)
             .map(|e| e.amplifier)
+    }
+
+    /// `Villager.mobInteract`: станет ли житель торговать.
+    ///
+    /// Мёртвый, спящий и занятый другим игроком не отзываются, ребёнок и
+    /// житель без сделок качают головой.
+    pub(in crate::play) fn villager_talk(&self, id: i32) -> Talk {
+        if id < 0 {
+            return Talk::Trade;
+        }
+        let (pos, voice) = {
+            let villagers = self.sim().villagers.lock().unwrap();
+            let Some(v) = villagers.get(&id) else {
+                return Talk::Ignore;
+            };
+            let busy = v.trading_player;
+            if !v.alive()
+                || v.sleeping.is_some()
+                || busy.is_some_and(|p| self.live.lock().unwrap().contains_key(&p))
+            {
+                return Talk::Ignore;
+            }
+            let baby = v.age < 0;
+            if v.trader == TraderKind::Wandering {
+                return if baby { Talk::Ignore } else { Talk::Trade };
+            }
+            if !baby && !v.offers.is_empty() {
+                return Talk::Trade;
+            }
+            (v.pos, if baby { 1.5 } else { 1.0 })
+        };
+        // `setUnhappy`: счётчик качания головой и звук отказа.
+        let shake = [(18, play::Meta::Int(40))];
+        self.hub
+            .send_about(id, play::entity_meta(self.ids.set_entity_data, id, &shake));
+        let pitch = (rand::random::<f32>() - rand::random::<f32>()) * 0.2 + voice;
+        let source = crate::sounds::NEUTRAL;
+        self.play_sound(
+            None,
+            "minecraft:entity.villager.no",
+            source,
+            pos,
+            1.0,
+            pitch,
+        );
+        Talk::Refuse
     }
 
     /// `ClientboundMerchantOffersPacket` для окна.

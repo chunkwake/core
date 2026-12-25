@@ -38,3 +38,4 @@ use meta::*;
 use natural_spawn::*;
 pub(in crate::play) use nbt::*;
 use surroundings::*;
+pub(in crate::play) use tick::SNOW_CATCH;

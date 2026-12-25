@@ -502,13 +502,9 @@ impl PlayPlan {
         if !self.wants(crate::live::Event::AreaEffectCloudApply) {
             return allowed;
         }
-        let kinds: FxHashMap<i32, crate::mobs::Species> = self
-            .sim()
-            .mobs
-            .lock()
-            .unwrap()
+        let tokens: FxHashMap<i32, String> = mobs
             .iter()
-            .map(|(&id, e)| (id, e.mob.species))
+            .map(|&(id, ..)| (id, self.event_entity(id)))
             .collect();
         let mut asked = Vec::new();
         for (&id, cloud) in self.sim().clouds.lock().unwrap().iter() {
@@ -524,11 +520,8 @@ impl PlayPlan {
                 .collect();
             for &(mob, feet, size) in mobs {
                 let key = mob as u128 | 1 << 127;
-                if cloud.contains(feet, size)
-                    && free(key)
-                    && let Some(&species) = kinds.get(&mob)
-                {
-                    inside.push((key, super::entity_events::mob_token(mob, species)));
+                if cloud.contains(feet, size) && free(key) {
+                    inside.push((key, tokens[&mob].clone()));
                 }
             }
             if !inside.is_empty() {
@@ -571,7 +564,7 @@ impl PlayPlan {
             .filter(|p| p.collects)
             .map(|p| (p.entry.uuid, p.pos))
             .collect();
-        let mobs: Vec<(i32, [f64; 3], (f64, f64))> = self
+        let mut mobs: Vec<(i32, [f64; 3], (f64, f64))> = self
             .sim()
             .mobs
             .lock()
@@ -580,6 +573,8 @@ impl PlayPlan {
             .filter(|(_, e)| e.mob.alive())
             .map(|(&id, e)| (id, e.mob.pos, e.mob.size()))
             .collect();
+        let villagers = self.villager_marks().into_iter();
+        mobs.extend(villagers.map(|(_, feet, size, id)| (id, feet, size)));
         let allowed = self.cloud_apply_event(&players, &mobs);
         let mut meta = Vec::new();
         let mut gone = Vec::new();

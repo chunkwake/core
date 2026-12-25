@@ -210,7 +210,7 @@ impl PlayPlan {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, v)| touches(v.pos, (0.6, 1.95)))
+            .filter(|(_, v)| v.alive() && touches(v.pos, v.size()))
             .map(|(&id, v)| {
                 (
                     id,
@@ -222,7 +222,13 @@ impl PlayPlan {
             if convert {
                 self.lightning_villager(id);
             } else {
-                self.hurt_villager(id, 5.0, None);
+                let blow = crate::play::villagers::Blow {
+                    amount: 5.0,
+                    kind: Some("minecraft:lightning_bolt"),
+                    ..Default::default()
+                };
+                self.strike_villager(id, blow);
+                self.ignite_villager(id, 160);
             }
         }
     }
@@ -338,7 +344,7 @@ impl PlayPlan {
                 .unwrap()
                 .values()
                 .find(|v| v.uuid == target && v.health > 0.0)
-                .map(|v| (v.pos, 1.95));
+                .map(|v| (v.pos, v.size().1));
         }
         let Some((feet, height)) = target_body else {
             return;

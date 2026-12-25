@@ -47,30 +47,12 @@ fn detector_rail_priority(command: Option<i32>, container: Option<i32>) -> i32 {
     command.or(container).unwrap_or(0)
 }
 
-fn uuid_tag(u: Uuid) -> Tag {
-    let u = u.as_u128();
-    Tag::IntArray(
-        (0..4)
-            .rev()
-            .map(|i| (u >> (32 * i)) as u32 as i32)
-            .collect(),
-    )
-}
-
 fn uuid_from_tag(t: &Tag) -> Option<Uuid> {
     let Tag::IntArray(a) = t else {
         return None;
     };
     (a.len() == 4)
         .then(|| Uuid::from_u128(a.iter().fold(0u128, |acc, &w| acc << 32 | w as u32 as u128)))
-}
-
-/// `Passengers` в NBT: список компаундов с `UUID`.
-fn passengers_tag(uuid: Uuid) -> Tag {
-    Tag::List(vec![Tag::Compound(Compound::from([(
-        "UUID".into(),
-        uuid_tag(uuid),
-    )]))])
 }
 
 fn first_passenger(c: &Compound) -> Option<Uuid> {
@@ -602,7 +584,15 @@ impl PlayPlan {
             }
             None => MinecartEntry::new(Cart::new(pos, 0.0), variant),
         };
-        Some(self.add_minecart(e)).filter(|&id| self.vehicle_created(id))
+        let at = e.cart.pos;
+        let id = self.add_minecart(e);
+        if !self.vehicle_created(id) {
+            return None;
+        }
+        if let Some(c) = nbt {
+            self.load_riders(id, at, c);
+        }
+        Some(id)
     }
 
     fn add_minecart(&self, mut e: MinecartEntry) -> i32 {
@@ -613,7 +603,7 @@ impl PlayPlan {
         let (uuid, named) = (e.uuid, e.custom_name.is_some());
         self.sim().minecarts.lock().unwrap().insert(id, e);
         if !pending.is_empty() {
-            let mut wait = self.sim().pending_minecart_riders.lock().unwrap();
+            let mut wait = self.sim().pending_riders.lock().unwrap();
             wait.extend(pending.into_iter().map(|uuid| (id, uuid)));
         }
         self.mark_work();
@@ -1093,9 +1083,14 @@ impl PlayPlan {
             self.exit_notice(rider, "minecraft:minecart", id, e.cart.pos);
         }
         if let Some(mob) = e.mob_rider {
+            let mut villagers = self.sim().villagers.lock().unwrap();
             let mut mobs = self.sim().mobs.lock().unwrap();
-            if let Some(entry) = mobs.get_mut(&mob)
-                && entry.vehicle == Some(id)
+            let mut living = passengers::Living {
+                mobs: &mut mobs,
+                villagers: &mut villagers,
+            };
+            if let Some(entry) = living.get_mut(mob)
+                && entry.vehicle() == Some(id)
             {
                 entry.set_vehicle(None);
             }
@@ -1207,8 +1202,11 @@ impl PlayPlan {
 
     /// Восстановление `Passengers` из NBT: моб уже загружен в `mobs` или
     /// игрок вошёл на сервер.
-    fn resolve_minecart_riders(&self) {
-        let mut wait = self.sim().pending_minecart_riders.lock().unwrap();
+    pub(super) fn seat_waiting(&self) {
+        if !self.sim().pending_riders.lock().unwrap().is_empty() {
+            self.admit_villagers();
+        }
+        let mut wait = self.sim().pending_riders.lock().unwrap();
         if wait.is_empty() {
             return;
         }
@@ -1222,10 +1220,29 @@ impl PlayPlan {
             .collect();
         let mut attached = Vec::new();
         let mut linked = Vec::new();
+        let mut boarded = Vec::new();
         {
+            let mut villagers = self.sim().villagers.lock().unwrap();
             let mut carts = self.sim().minecarts.lock().unwrap();
+            let mut boats = self.sim().boats.lock().unwrap();
             let mut mobs = self.sim().mobs.lock().unwrap();
+            let mut living = passengers::Living {
+                mobs: &mut mobs,
+                villagers: &mut villagers,
+            };
             wait.retain(|(cart_id, uuid)| {
+                if let Some(boat) = boats.get_mut(cart_id) {
+                    let mut all = living.iter_mut();
+                    let Some((id, e)) = all.find(|(_, e)| e.uuid() == *uuid) else {
+                        return true;
+                    };
+                    if e.vehicle().is_none() && boat.seat_rider(*uuid, id) {
+                        e.set_vehicle(Some(*cart_id));
+                        linked.push((*uuid, boat.uuid));
+                        boarded.push((*cart_id, boat.rider_ids()));
+                    }
+                    return false;
+                }
                 let Some(cart) = carts.get_mut(cart_id) else {
                     return false;
                 };
@@ -1233,17 +1250,17 @@ impl PlayPlan {
                 {
                     return false;
                 }
-                if let Some((mob_id, e)) = mobs
+                if let Some((mob_id, e)) = living
                     .iter_mut()
-                    .find(|(_, e)| e.mob.alive() && e.mob.uuid == uuid.as_u128())
+                    .find(|(_, e)| e.alive() && e.uuid() == *uuid)
                 {
-                    if e.vehicle.is_some() {
+                    if e.vehicle().is_some() {
                         return false;
                     }
                     e.set_vehicle(Some(*cart_id));
-                    cart.mob_rider = Some(*mob_id);
+                    cart.mob_rider = Some(mob_id);
                     cart.mob_rider_uuid = Some(*uuid);
-                    attached.push((*cart_id, *mob_id));
+                    attached.push((*cart_id, mob_id));
                     return false;
                 }
                 if let Some((uuid, entity_id)) = players.iter().find(|(u, _)| u == uuid) {
@@ -1259,11 +1276,31 @@ impl PlayPlan {
         for (uuid, vehicle) in linked {
             self.link_rider(uuid, vehicle);
         }
+        for (boat, riders) in boarded {
+            self.hub.send_about(
+                boat,
+                play::set_passengers(self.ids.set_passengers, boat, &riders),
+            );
+        }
         for (cart, passenger) in attached {
             self.hub.send_about(
                 cart,
                 play::set_passengers(self.ids.set_passengers, cart, &[passenger]),
             );
+        }
+    }
+
+    /// `AbstractMinecart.LOWERED_PASSENGER_ATTACHMENT`: жители сидят на самой
+    /// точке вагонетки, а не на 0.1875 выше. Мобов ставит
+    /// их собственный тик.
+    fn carry_villagers(&self) {
+        let mut villagers = self.sim().villagers.lock().unwrap();
+        let carts = self.sim().minecarts.lock().unwrap();
+        for cart in carts.values() {
+            if let Some(v) = cart.mob_rider.and_then(|id| villagers.get_mut(&id)) {
+                let yaw = v.yaw;
+                passengers::Passenger::ride_to(v, cart.cart.pos, yaw);
+            }
         }
     }
 
@@ -1347,7 +1384,7 @@ impl PlayPlan {
     }
 
     pub(super) fn tick_minecarts(&self) {
-        self.resolve_minecart_riders();
+        self.seat_waiting();
         if self.sim().minecarts.lock().unwrap().is_empty() {
             return;
         }
@@ -1373,7 +1410,12 @@ impl PlayPlan {
         // `EntitySelector.pushableBy`: кого может подобрать движущаяся
         // вагонетка. Игроки, железные големы и другие вагонетки — нельзя.
         let mob_candidates: Vec<(i32, [f64; 3], f64, f64, Uuid)> = {
+            let villagers = self.sim().villagers.lock().unwrap();
             let mobs = self.sim().mobs.lock().unwrap();
+            let folk = villagers
+                .iter()
+                .filter(|(_, v)| v.alive() && v.body.vehicle.is_none())
+                .map(|(&id, v)| (id, v.pos, v.size().0, v.size().1, v.uuid));
             mobs.iter()
                 .filter(|(_, e)| {
                     e.mob.alive() && e.vehicle.is_none() && mob_pickable(e.mob.species)
@@ -1382,6 +1424,7 @@ impl PlayPlan {
                     let (w, h) = e.mob.size();
                     (id, e.mob.pos, w, h, Uuid::from_u128(e.mob.uuid))
                 })
+                .chain(folk)
                 .collect()
         };
         let mut picked: Vec<(i32, i32)> = Vec::new();
@@ -1389,8 +1432,9 @@ impl PlayPlan {
         // `VehicleBlockCollisionEvent`: вагонетка, скорость до удара.
         let mut bumps: Vec<(i32, [f64; 3], [f64; 3])> = Vec::new();
         let mut stale_riders = Vec::new();
-        let live_mobs: std::collections::HashSet<i32> =
+        let mut live_mobs: std::collections::HashSet<i32> =
             self.sim().mobs.lock().unwrap().keys().copied().collect();
+        live_mobs.extend(self.sim().villagers.lock().unwrap().keys());
         let track = PlanTrack(self);
         let mut packets = Vec::new();
         let mut riders = Vec::new();
@@ -1684,6 +1728,7 @@ impl PlayPlan {
                 }
             }
         }
+        self.carry_villagers();
         self.cart_bump_events(&bumps);
         for id in stale_riders {
             packets.push((id, play::set_passengers(self.ids.set_passengers, id, &[])));
@@ -1698,13 +1743,18 @@ impl PlayPlan {
                 .copied()
                 .collect();
             let attached: Vec<(i32, i32)> = {
+                let mut villagers = self.sim().villagers.lock().unwrap();
                 let mut mobs = self.sim().mobs.lock().unwrap();
+                let mut living = passengers::Living {
+                    mobs: &mut mobs,
+                    villagers: &mut villagers,
+                };
                 picked
                     .into_iter()
                     .filter(|(cart, _)| alive.contains(cart))
                     .filter(|(cart, mob)| {
-                        mobs.get_mut(mob).is_some_and(|e| {
-                            if e.vehicle.is_none() {
+                        living.get_mut(*mob).is_some_and(|e| {
+                            if e.vehicle().is_none() {
                                 e.set_vehicle(Some(*cart));
                                 true
                             } else {
@@ -1783,13 +1833,18 @@ impl PlayPlan {
             }
         }
         if !mob_ejected.is_empty() {
+            let mut villagers = self.sim().villagers.lock().unwrap();
             let mut mobs = self.sim().mobs.lock().unwrap();
+            let mut living = passengers::Living {
+                mobs: &mut mobs,
+                villagers: &mut villagers,
+            };
             for (cart, mob, pos) in mob_ejected {
-                if let Some(e) = mobs.get_mut(&mob)
-                    && e.vehicle == Some(cart)
+                if let Some(e) = living.get_mut(mob)
+                    && e.vehicle() == Some(cart)
                 {
                     e.set_vehicle(None);
-                    e.mob.pos = pos;
+                    e.ride_to(pos, e.yaw());
                 }
                 packets.push((
                     cart,
@@ -2044,8 +2099,9 @@ impl PlayPlan {
         if pos.len() != 3 || !pos.iter().all(|v| v.is_finite()) {
             return false;
         }
-        let e = self.minecart_from_nbt(variant, [pos[0], pos[1], pos[2]], c);
-        self.add_minecart(e);
+        let pos = [pos[0], pos[1], pos[2]];
+        let id = self.add_minecart(self.minecart_from_nbt(variant, pos, c));
+        self.load_riders(id, pos, c);
         true
     }
 
@@ -2227,8 +2283,9 @@ impl PlayPlan {
         );
         // `Passengers` хранится UUID-ом: моб/игрок может загрузиться
         // позже самой вагонетки.
-        if let Some(passenger) = e.rider.map(|(u, _)| u).or(e.mob_rider_uuid) {
-            c.insert("Passengers".into(), passengers_tag(passenger));
+        let passenger = e.rider.map(|(u, _)| u).or(e.mob_rider_uuid);
+        if let Some(riders) = passengers::rider_links(passenger) {
+            c.insert("Passengers".into(), riders);
         }
         if let Some(n) = &e.custom_name {
             c.insert("CustomName".into(), Tag::String(n.clone()));
@@ -2319,7 +2376,7 @@ mod tests {
     #[test]
     fn passengers_nbt_round_trip() {
         let uuid = Uuid::from_u128(0x1234_5678_9abc_def0_1122_3344_5566_7788);
-        let tag = passengers_tag(uuid);
+        let tag = passengers::rider_links([uuid]).unwrap();
         let c = Compound::from([("Passengers".into(), tag)]);
         assert_eq!(first_passenger(&c), Some(uuid));
         // Пустой/чужой список не ломает загрузку.

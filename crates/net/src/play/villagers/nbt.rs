@@ -18,7 +18,8 @@ impl PlayPlan {
             if nbt.contains_key("cw.reset_offers") {
                 v.offers = self.offers_for(&v.profession, v.level, &v.kind, v.pos);
             }
-            apply_villager_nbt(v, nbt, |n| self.item_id(n), |i| self.max_stack(i));
+            let names = &self.survival.effects;
+            apply_villager_nbt(v, nbt, names, |n| self.item_id(n), |i| self.max_stack(i));
             // `Villager.increaseLevel`: добавляются сделки только новых уровней.
             if let Some(n) = nbt.get("cw.increase_level").and_then(number) {
                 let next = (v.level + n as i32).clamp(1, 5);
@@ -65,9 +66,6 @@ impl PlayPlan {
                 if let Some(time) = nbt.get(key).and_then(number) {
                     *slot = time as i64;
                 }
-            }
-            if let Some(health) = nbt.get("Health").and_then(number) {
-                v.health = (health as f32).clamp(0.0, 20.0);
             }
             if let Some(pos) = list3(nbt.get("Pos")) {
                 v.pos = pos;
@@ -189,19 +187,15 @@ impl PlayPlan {
         let inventory: Vec<Tag> = v
             .inventory
             .iter()
-            .enumerate()
-            .filter_map(|(slot, stack)| {
-                let stack = (*stack)?;
+            .flatten()
+            .filter_map(|stack| {
                 let name = self.item_name(stack.item);
-                let mut e = crate::stack_nbt::to_nbt(stack, name)?;
-                e.insert("Slot".into(), Tag::Byte(slot as i8));
-                Some(Tag::Compound(e))
+                crate::stack_nbt::to_nbt(*stack, name).map(Tag::Compound)
             })
             .collect();
-        if !inventory.is_empty() {
-            c.insert("Inventory".into(), Tag::List(inventory));
-        }
-        if !v.gossips.is_empty() {
+        c.insert("Inventory".into(), Tag::List(inventory));
+        if v.trader == TraderKind::Villager {
+            c.insert("LastGossipDecay".into(), Tag::Long(v.last_gossip_decay));
             let list: Vec<Tag> = v
                 .gossips
                 .iter()
@@ -227,9 +221,22 @@ impl PlayPlan {
         if let Some(n) = &v.custom_name {
             c.insert("CustomName".into(), Tag::String(n.clone()));
         }
-        if v.persistent {
-            c.insert("PersistenceRequired".into(), Tag::Byte(1));
+        c.insert(
+            "PersistenceRequired".into(),
+            Tag::Byte(i8::from(v.persistent)),
+        );
+        if v.no_ai {
+            c.insert("NoAI".into(), Tag::Byte(1));
         }
+        c.insert(
+            "HurtTime".into(),
+            Tag::Short((v.hurt_time - self.game_time()).max(0) as i16),
+        );
+        if !v.effects.is_empty() {
+            let list = crate::play::mobs::effects_to_nbt(&v.effects, &self.survival.effects);
+            c.insert("active_effects".into(), list);
+        }
+        v.body.write_nbt(&mut c);
         c
     }
 
@@ -336,13 +343,7 @@ impl PlayPlan {
             gossips: BTreeMap::new(),
             last_gossip_decay: 0,
             last_traded_player: None,
-            health: match c
-                .get("Health")
-                .and_then(crate::play::commands::snbt::number)
-            {
-                Some(health) => (health as f32).clamp(0.0, 20.0),
-                None => 20.0,
-            },
+            health: MAX_HEALTH,
             effects: Vec::new(),
             activity: Activity::Idle,
             home: None,
@@ -388,8 +389,7 @@ impl PlayPlan {
             jump_reach: 0,
             last_bed_check: 0,
             airborne: false,
-            fall_speed: 0.0,
-            fallen: 0.0,
+            body: Body::default(),
             farm_target: None,
             farm_cooldown: 0,
             last_bonemeal: 0,
@@ -440,14 +440,14 @@ impl PlayPlan {
             nav_repath: 0,
             cant_reach_target: None,
             cant_reach_since: 0,
-            last_zombie_hit: 0,
             bell_hide_until: 0,
             hide_counter: 0,
             celebrate_until: 0,
             last_home_scan: 0,
             failed_homes: std::collections::HashMap::new(),
         };
-        apply_villager_nbt(&mut v, c, |n| self.item_id(n), |i| self.max_stack(i));
+        let names = &self.survival.effects;
+        apply_villager_nbt(&mut v, c, names, |n| self.item_id(n), |i| self.max_stack(i));
         if v.profession == "minecraft:none" {
             v.offers.clear();
         } else if v.offers.is_empty() {
@@ -461,11 +461,22 @@ impl PlayPlan {
 /// Число из NBT (Int/Float/Double/Long).
 pub(super) fn number(tag: &Tag) -> Option<f64> {
     match tag {
+        Tag::Byte(v) => Some(f64::from(*v)),
+        Tag::Short(v) => Some(f64::from(*v)),
         Tag::Int(v) => Some(f64::from(*v)),
         Tag::Float(v) => Some(f64::from(*v)),
         Tag::Double(v) => Some(*v),
         Tag::Long(v) => Some(*v as f64),
         _ => None,
+    }
+}
+
+/// Имя реестра с пространством: `farmer` → `minecraft:farmer`.
+fn full_name(name: &str) -> String {
+    if name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("minecraft:{name}")
     }
 }
 
@@ -521,6 +532,7 @@ pub(super) fn uuid_ints(uuid: Uuid) -> Vec<i32> {
 pub(super) fn apply_villager_nbt(
     v: &mut Villager,
     c: &Compound,
+    effects: &std::collections::HashMap<String, i32>,
     item: impl Fn(&str) -> Option<i32>,
     max_stack: impl Fn(i32) -> i32,
 ) {
@@ -531,10 +543,10 @@ pub(super) fn apply_villager_nbt(
     }
     if let Some(Tag::Compound(data)) = c.get("VillagerData") {
         if let Some(Tag::String(kind)) = data.get("type") {
-            v.kind.clone_from(kind);
+            v.kind = full_name(kind);
         }
         if let Some(Tag::String(profession)) = data.get("profession") {
-            v.profession.clone_from(profession);
+            v.profession = full_name(profession);
         }
         if let Some(level) = data.get("level").and_then(Tag::as_i64) {
             v.level = (level as i32).clamp(1, 5);
@@ -612,17 +624,12 @@ pub(super) fn apply_villager_nbt(
     if let Some(Tag::List(items)) = c.get("Inventory") {
         // `/data merge` заменяет список, а не дополняет его.
         v.inventory = [None; 8];
-        for entry in items {
-            let Tag::Compound(e) = entry else { continue };
-            let Some(slot) = e.get("Slot").and_then(Tag::as_i64) else {
-                continue;
-            };
-            if !(0..8).contains(&slot) {
-                continue;
-            }
-            if let Some(stack) = crate::stack_nbt::from_nbt(e, &item) {
-                v.inventory[slot as usize] = Some(stack);
-            }
+        // `SimpleContainer.fromItemList`: номеров мест нет, стопки идут подряд.
+        let stacks = items
+            .iter()
+            .filter_map(|e| crate::stack_nbt::from_nbt(e.as_compound()?, &item));
+        for (slot, stack) in v.inventory.iter_mut().zip(stacks) {
+            *slot = Some(stack);
         }
     }
     if let Some(Tag::List(gossips)) = c.get("Gossips") {
@@ -690,6 +697,20 @@ pub(super) fn apply_villager_nbt(
     if let Some(last) = c.get("LastWorkedAtPoi").and_then(Tag::as_i64) {
         v.last_worked_at = last;
     }
+    if let Some(last) = c.get("LastGossipDecay").and_then(Tag::as_i64) {
+        v.last_gossip_decay = last;
+    }
+    if let Some(health) = c.get("Health").and_then(number) {
+        v.health = (health as f32).clamp(0.0, MAX_HEALTH);
+    }
+    if c.contains_key("active_effects") {
+        v.effects = crate::play::mobs::effects_from_nbt(c, effects);
+    }
+    v.body.read_nbt(c);
+    if v.health <= 0.0 {
+        // Умиравший при сохранении доигрывает смерть.
+        v.body.death_time = v.body.death_time.max(1);
+    }
     if let Some(Tag::Byte(p)) = c.get("PersistenceRequired") {
         v.persistent = *p != 0;
     }
@@ -705,5 +726,32 @@ pub(super) fn apply_villager_nbt(
         && u.len() == 4
     {
         v.uuid = Uuid::from_u128(u.iter().fold(0u128, |acc, &w| acc << 32 | w as u32 as u128));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_names_get_the_namespace() {
+        assert_eq!(full_name("nitwit"), "minecraft:nitwit");
+        assert_eq!(full_name("mod:smith"), "mod:smith");
+    }
+
+    #[test]
+    fn effects_survive_saving() {
+        use crate::play::mobs::{effects_from_nbt, effects_to_nbt};
+        let names = std::collections::HashMap::from([("minecraft:poison".to_owned(), 7)]);
+        let mut poison = crate::survival::Effect::plain(7, 1, 120);
+        poison.particles = false;
+        let mut c = Compound::new();
+        c.insert("active_effects".into(), effects_to_nbt(&[poison], &names));
+        let back = effects_from_nbt(&c, &names);
+        assert_eq!(back.len(), 1);
+        assert_eq!((back[0].id, back[0].amplifier), (7, 1));
+        assert_eq!((back[0].duration, back[0].particles), (120, false));
+        // Незнакомые имена пропускаются.
+        assert!(effects_from_nbt(&c, &Default::default()).is_empty());
     }
 }

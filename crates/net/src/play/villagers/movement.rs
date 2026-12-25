@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// На столько вперёд житель смотрит под ноги: полтела и запас на прыжок.
+const REACH: f64 = 0.55;
+/// `maxUpStep` и высота прыжка с силой 0.42.
+const STEP_HEIGHT: f64 = 0.6;
+const MAX_JUMP: f64 = 1.25;
+
 #[own_unit]
 impl PlayPlan {
     /// `InsideBrownianWalk`: под крышей выбирает случайную точку в кубе 3×3×3,
@@ -215,6 +221,14 @@ impl PlayPlan {
         Some(f64::from(feet[1] + 1))
     }
 
+    /// Верх коробки блока над полом клетки; у пустой клетки — 0.
+    fn block_top(&self, p: [i32; 3]) -> f64 {
+        self.shape_at(self.block(p), p)
+            .iter()
+            .map(|b| b[4])
+            .fold(0.0, f64::max)
+    }
+
     /// `InteractWithDoor`: закрытую дверь/калитку можно открыть на пути.
     pub(super) fn nav_blocked(&self, p: [i32; 3]) -> bool {
         if !self.walk_blocked(p) {
@@ -236,7 +250,8 @@ impl PlayPlan {
             return false;
         }
         let below = [p[0], p[1] - 1, p[2]];
-        self.walk_blocked(below)
+        // На забор и стену не запрыгнуть (`BlockPathTypes.FENCE`).
+        self.walk_blocked(below) && self.block_top(below) <= 1.0
             || self.block(below).is_some_and(|s| self.water_at(Some(s)))
             || self.block(p).is_some_and(|s| self.water_at(Some(s)))
     }
@@ -277,111 +292,6 @@ impl PlayPlan {
             .map(|f| f.kind)
     }
 
-    /// `Entity.getFluidHeight`: высота жидкости над ногами до поверхности.
-    pub(super) fn fluid_height(&self, pos: [f64; 3], kind: crate::fluids::Kind) -> f64 {
-        let x = pos[0].floor() as i32;
-        let z = pos[2].floor() as i32;
-        let feet = pos[1].floor() as i32;
-        if self.fluid_kind([x, feet, z]) != Some(kind) {
-            return 0.0;
-        }
-        let mut top = feet + 1;
-        while self.fluid_kind([x, top, z]) == Some(kind) {
-            top += 1;
-        }
-        f64::from(top) - pos[1]
-    }
-
-    /// Поверхность жидкости, в которой (или на которой) стоят ноги: верх
-    /// колонки воды/лавы. `None` — ноги не касаются жидкости.
-    pub(super) fn fluid_surface(&self, pos: [f64; 3]) -> Option<f64> {
-        let x = pos[0].floor() as i32;
-        let z = pos[2].floor() as i32;
-        let feet = pos[1].floor() as i32;
-        let (kind, start) = match self.fluid_kind([x, feet, z]) {
-            Some(kind) => (kind, feet),
-            None => (self.fluid_kind([x, feet - 1, z])?, feet - 1),
-        };
-        let mut top = start + 1;
-        while self.fluid_kind([x, top, z]) == Some(kind) {
-            top += 1;
-        }
-        Some(f64::from(top))
-    }
-
-    /// `Swim` (core-пакет, приоритет 0): в воде глубже 0.4 блока или в лаве
-    /// с шансом 0.8 за тик — `JumpControl.jump()`, то есть +0.04 по Y
-    /// (`jumpInLiquid`), но не выше поверхности. Возвращает true, если
-    /// позиция изменилась.
-    pub(super) fn swim_step(&self, v: &mut Villager) -> bool {
-        let feet = [
-            v.pos[0].floor() as i32,
-            v.pos[1].floor() as i32,
-            v.pos[2].floor() as i32,
-        ];
-        let Some(kind) = self.fluid_kind(feet) else {
-            return false;
-        };
-        let in_lava = kind == crate::fluids::Kind::Lava;
-        if !swim_gate(self.fluid_height(v.pos, kind), in_lava) {
-            return false;
-        }
-        if !swim_should_jump(rand::random()) {
-            return false;
-        }
-        let Some(surface) = self.fluid_surface(v.pos) else {
-            return false;
-        };
-        let y = swim_impulse(v.pos[1], surface);
-        let moved = y > v.pos[1];
-        v.pos[1] = y;
-        moved
-    }
-
-    /// `LivingEntity.travel` по вертикали: без опоры под ногами житель падает.
-    ///
-    /// Опору даёт клетка под центром: ходьба считает ноги так же. В жидкости
-    /// высоту задаёт [`Self::swim_step`], в прыжке на кровати — сам прыжок.
-    pub(super) fn fall_step(&self, v: &mut Villager, weightless: bool) -> Fell {
-        let mut fell = Fell::default();
-        if weightless || v.jump_phase > 0 || self.fluid_surface(v.pos).is_some() {
-            (v.fall_speed, v.fallen) = (0.0, 0.0);
-            return fell;
-        }
-        let (x, z) = (v.pos[0].floor() as i32, v.pos[2].floor() as i32);
-        // Ноги ровно на грани стоят на клетке ниже неё. Невыданный чанк — опора.
-        let support = |y: f64| {
-            let cell = [x, (y - 1e-6).floor() as i32, z];
-            (self.block(cell).is_none() || self.walk_blocked(cell)).then_some(cell[1] + 1)
-        };
-        if support(v.pos[1]).is_none() {
-            v.fall_speed = (v.fall_speed + 0.08) * 0.98;
-            let to = v.pos[1] - v.fall_speed;
-            // Клетки по пути: за тик на большой скорости можно пролететь несколько.
-            let mut y = v.pos[1].ceil() - 1.0;
-            let mut land = None;
-            while y > to && land.is_none() {
-                land = support(y).map(f64::from);
-                y -= 1.0;
-            }
-            let land = land.or_else(|| support(to).map(f64::from).filter(|top| *top >= to));
-            let next = land.unwrap_or(to).min(v.pos[1]);
-            v.fallen += v.pos[1] - next;
-            v.pos[1] = next;
-            v.airborne = land.is_none();
-            fell.moved = true;
-            if land.is_none() {
-                return fell;
-            }
-        }
-        if v.fallen > 0.0 {
-            let damage = crate::mobs::fall_damage(v.fallen, 3.0, crate::mobs::Landing::HARD);
-            fell.damage = (damage > 0.0).then_some(damage);
-        }
-        (v.fall_speed, v.fallen) = (0.0, 0.0);
-        fell
-    }
-
     /// `PathNavigation`: строит A*-путь к цели и ведёт жителя по узлам.
     /// Прямой шаг остаётся запасным, если путь не найден.
     ///
@@ -410,6 +320,14 @@ impl PlayPlan {
             target[1].floor() as i32,
             target[2].floor() as i32,
         ];
+        // `GroundPathNavigation.canUpdatePath`: в воздухе путь не строят.
+        let wet = v
+            .body
+            .seen
+            .is_some_and(|(_, _, view)| view.water || view.lava);
+        if !v.body.on_ground && !wet && v.nav_path.is_empty() {
+            return None;
+        }
         let now = self.game_time();
         let from = [
             v.pos[0].floor() as i32,
@@ -484,12 +402,14 @@ impl PlayPlan {
             v.path_to = None;
             return None;
         }
-        let step = speed.min(dist);
-        let nx = v.pos[0] + dx / dist * step;
-        let nz = v.pos[2] + dz / dist * step;
-        let feet_y = v.pos[1].floor() as i32;
+        // Клетка под ногами и та, куда тело упрётся через полблока.
+        let ahead = [
+            v.pos[0] + dx / dist * REACH.min(dist),
+            v.pos[2] + dz / dist * REACH.min(dist),
+        ];
+        let feet_y = (v.pos[1] + 1.0e-6).floor() as i32;
         let here = [v.pos[0].floor() as i32, feet_y, v.pos[2].floor() as i32];
-        let feet = [nx.floor() as i32, feet_y, nz.floor() as i32];
+        let feet = [ahead[0].floor() as i32, feet_y, ahead[1].floor() as i32];
         v.path_from = Some(here);
         v.path_to = Some(feet);
         self.open_door_on_path(v, here);
@@ -503,20 +423,25 @@ impl PlayPlan {
         if self.dangerous_block(stand) || self.dangerous_block([stand[0], stand[1] - 1, stand[2]]) {
             return None;
         }
-        let yaw = look_yaw(v.pos, target);
-        v.pos[0] = nx;
-        v.pos[2] = nz;
-        if stepped_y > v.pos[1] {
-            // Подъём на блок: ноги сразу на его верхней грани.
-            v.pos[1] = stepped_y;
-        } else if let Some(surface) = self.fluid_surface(v.pos) {
-            // В жидкости вертикаль задаёт плавучесть (`Swim`), а не Y узла
-            // пути: иначе житель шёл бы по дну водоёма. На суше вниз ведёт
-            // только падение, см. [`Self::fall_step`].
-            v.pos[1] += (target[1].max(surface) - v.pos[1]).clamp(-0.2, 0.2);
+        // Высота преграды: до 0.6 тело шагает само, до блока — прыжком
+        // (`MoveControl` → `JumpControl`), забор и стена выше прыжка.
+        let rise = f64::from(feet_y) + self.block_top(feet) - v.pos[1];
+        if rise > MAX_JUMP {
+            return None;
         }
+        if stepped_y > f64::from(feet_y) && rise > STEP_HEIGHT && v.body.on_ground {
+            v.body.jump = true;
+        }
+        // `MoveControl.tick`: стоящий внутри формы блока (на дне компостера
+        // или котла) выпрыгивает; дверь и забор не в счёт.
+        if v.body.on_ground && v.pos[1] < f64::from(feet_y) + self.block_top(here) {
+            let name = self.block(here).map_or("", |s| self.state_name(s));
+            v.body.jump |= !name.ends_with("_door") && !name.ends_with("_fence");
+        }
+        let yaw = look_yaw(v.pos, target);
+        // У самой точки скорость падает, чтобы не проскочить её.
+        v.body.drive = Some((yaw, drive_speed(speed.min(dist))));
         v.yaw = yaw;
-        v.airborne = false;
         Some((v.pos, yaw))
     }
 }

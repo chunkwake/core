@@ -61,6 +61,60 @@ pub(super) fn colliders_into(lo: [f64; 3], hi: [f64; 3], w: &World, out: &mut Ve
     }
 }
 
+/// `Entity.checkSupportingBlock`: блок, на котором стоит тело `width` с
+/// ногами в `pos`. Из нескольких берётся ближайший к ногам.
+pub fn support(pos: [f64; 3], width: f64, w: &World) -> Option<[i32; 3]> {
+    let half = width / 2.0;
+    let cell = |v: f64| v.floor() as i32;
+    let (x, y, z) = (cell(pos[0]), cell(pos[1]), cell(pos[2]));
+    let (x0, x1) = (cell(pos[0] - half), cell(pos[0] + half));
+    let (z0, z1) = (cell(pos[2] - half), cell(pos[2] + half));
+    let holds = |c: [i32; 3]| {
+        (w.shape)(c).iter().any(|b| {
+            let at = |i: usize, axis: usize| b[i] + f64::from(c[axis]);
+            at(1, 1) < pos[1]
+                && at(4, 1) > pos[1] - 1.0e-6
+                && at(0, 0) < pos[0] + half
+                && at(3, 0) > pos[0] - half
+                && at(2, 2) < pos[2] + half
+                && at(5, 2) > pos[2] - half
+        })
+    };
+    // Колонка под центром всегда ближе соседних. Ровно на границе клеток
+    // блок своей клетки ноги держать не может.
+    if pos[1] - f64::from(y) >= 1.0e-6 && holds([x, y, z]) {
+        return Some([x, y, z]);
+    }
+    if holds([x, y - 1, z]) {
+        return Some([x, y - 1, z]);
+    }
+    let mut best: Option<(f64, [i32; 3])> = None;
+    for y in y - 2..=y {
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let c = [x, y, z];
+                let far: f64 = (0..3)
+                    .map(|i| (f64::from(c[i]) + 0.5 - pos[i]).powi(2))
+                    .sum();
+                // При равенстве ваниль оставляет больший `BlockPos`: Y, Z, X.
+                if best.is_none_or(|(d, _)| far <= d) && holds(c) {
+                    best = Some((far, c));
+                }
+            }
+        }
+    }
+    best.map(|(_, c)| c)
+}
+
+/// `Entity.getOnPos(down)`: клетка на `down` ниже ног в колонке опоры.
+pub fn on_cell(pos: [f64; 3], width: f64, down: f64, w: &World) -> [i32; 3] {
+    let plain = [pos[0], pos[1] - down, pos[2]].map(|v| v.floor() as i32);
+    match support(pos, width, w) {
+        Some(c) => [c[0], plain[1], c[2]],
+        None => plain,
+    }
+}
+
 /// Буферы `collide_move` (thread-local, переиспользуются).
 pub(super) type CollideScratch = (Vec<[f64; 6]>, Vec<[f64; 6]>, Vec<f32>);
 
@@ -401,12 +455,13 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     // `Phantom.travel` → `travelFlying(input, 0.2f)`: в воздухе 0.2,
     // в воде и лаве 0.02.
     // `getBlockPosBelowThatAffectsMyMovement`.
-    let under = |pos: [f64; 3], dy: f64| {
-        let p = [pos[0], pos[1] - dy, pos[2]].map(|v| v.floor() as i32);
-        w.surface.map_or(Surface::PLAIN, |f| f(p))
+    let under = |pos: [f64; 3], dy: f64, column: Option<[i32; 2]>| {
+        let [x, y, z] = [pos[0], pos[1] - dy, pos[2]].map(|v| v.floor() as i32);
+        let [x, z] = column.unwrap_or([x, z]);
+        w.surface.map_or(Surface::PLAIN, |f| f([x, y, z]))
     };
     let grip = if m.on_ground {
-        f64::from(under(m.pos, 0.500001).friction)
+        f64::from(under(m.pos, 0.500001, m.column).friction)
     } else {
         1.0
     };
@@ -485,12 +540,23 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
     };
     m.pos = [m.pos[0] + dx, m.pos[1] + dy, m.pos[2] + dz];
     m.on_ground = want[1] < 0.0 && dy != want[1];
+    // Стоящий остаётся на прежней опоре: искать её заново незачем.
+    if !m.on_ground {
+        m.column = None;
+    } else if w.surface.is_some() && (dx != 0.0 || dz != 0.0 || dy != 0.0 || m.column.is_none()) {
+        m.column = support(m.pos, wd, w).map(|c| [c[0], c[2]]);
+    }
     let blocked = (dx - want[0]).abs() > EPS || (dz - want[2]).abs() > EPS;
     if (dy - want[1]).abs() > EPS {
         // `restituteMovementAfterCollisions`: слизь и кровать подбрасывают.
-        let bounce = f64::from(under(m.pos, 0.2).bounce);
         let g = pull(m.vel[1]);
-        m.vel[1] = if m.on_ground && bounce > 0.0 && -want[1] > g {
+        // Стоящего прижимает только тяжесть тика: отскакивать нечему.
+        let bounce = if m.on_ground && -want[1] > g {
+            f64::from(under(m.pos, 0.2, m.column).bounce)
+        } else {
+            0.0
+        };
+        m.vel[1] = if bounce > 0.0 {
             let part = dy / want[1];
             (part * g - m.vel[1]) * (1.0 + part * (AIR_DRAG - 1.0)) * bounce
         } else {
@@ -508,9 +574,9 @@ pub fn travel(m: &mut Mob, forward: f64, w: &World) -> bool {
         m.vel[1] = 0.2;
     }
     // `getBlockSpeedFactor`: песок душ и мёд — под ногами или блоком ниже.
-    if !m.no_physics {
-        let k = match under(m.pos, 0.0).speed {
-            1.0 if !water => under(m.pos, 0.500001).speed,
+    if !m.no_physics && (m.vel[0] != 0.0 || m.vel[2] != 0.0) {
+        let k = match under(m.pos, 0.0, None).speed {
+            1.0 if !water => under(m.pos, 0.500001, m.column).speed,
             k => k,
         };
         if k != 1.0 {

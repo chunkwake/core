@@ -650,26 +650,58 @@ impl PlayPlan {
         duration: i32,
         particles: bool,
     ) -> bool {
+        let effect = crate::survival::Effect {
+            id,
+            amplifier,
+            duration,
+            ambient: false,
+            particles,
+            show_icon: true,
+            age: 0,
+        };
+        if let Some(e) = self.mob_by_uuid(uuid) {
+            let kind = self.effect_name(id).unwrap_or_default();
+            let instant = crate::survival::instant_effect(kind, amplifier);
+            return self.mob_potion_effect(e, effect, instant, 1.0, None, None);
+        }
         self.push_control(
             uuid,
             Control::Effect {
-                effect: crate::survival::Effect {
-                    id,
-                    amplifier,
-                    duration,
-                    ambient: false,
-                    particles,
-                    show_icon: true,
-                    age: 0,
-                },
+                effect,
                 force: false,
                 command: true,
             },
         )
     }
 
+    /// Номер моба или жителя по UUID.
+    fn mob_by_uuid(&self, uuid: Uuid) -> Option<i32> {
+        let mob = {
+            let mobs = self.sim().mobs.lock().unwrap();
+            let mut all = mobs.iter();
+            all.find(|(_, e)| e.mob.uuid == uuid.as_u128())
+                .map(|(&id, _)| id)
+        };
+        mob.or_else(|| self.villager_by_uuid(uuid.as_u128()))
+    }
+
     /// Снимает эффекты (`/effect clear`).
     pub(crate) fn clear_effects(&self, uuid: Uuid, id: Option<i32>, command: bool) -> bool {
+        if let Some(e) = self.mob_by_uuid(uuid) {
+            let keep = |e: &crate::survival::Effect| id.is_some_and(|id| id != e.id);
+            let mut cleared = false;
+            let mut wipe = |list: &mut Vec<crate::survival::Effect>| {
+                let before = list.len();
+                list.retain(keep);
+                cleared = list.len() < before;
+            };
+            if let Some(m) = self.sim().mobs.lock().unwrap().get_mut(&e) {
+                wipe(&mut m.mob.effects);
+            } else if let Some(v) = self.sim().villagers.lock().unwrap().get_mut(&e) {
+                wipe(&mut v.effects);
+            }
+            return cleared;
+        }
         self.push_control(uuid, Control::ClearEffect { id, command })
     }
 

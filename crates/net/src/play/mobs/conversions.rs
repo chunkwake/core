@@ -376,9 +376,7 @@ impl PlayPlan {
             ),
         ]);
         if m.is_baby() {
-            // Жители тикают после мобов в том же тике, а новая сущность ванили —
-            // только со следующего.
-            nbt.insert("Age".into(), Tag::Int(mb::BABY_AGE - 1));
+            nbt.insert("Age".into(), Tag::Int(mb::BABY_AGE));
         }
         if let Some(offers) = &m.villager_offers_nbt {
             nbt.insert("Offers".into(), offers.clone());

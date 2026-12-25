@@ -6,6 +6,10 @@ use super::*;
 impl PlayPlan {
     /// `SleepInBed.start`: лечь в кровать, занять её и включить позу сна.
     pub(super) fn start_villager_sleep(&self, id: i32, v: &mut Villager) {
+        // `SleepInBed.checkExtraStartConditions`: не из транспорта.
+        if v.body.vehicle.is_some() {
+            return;
+        }
         let Some(bed) = v.home else {
             return;
         };
@@ -37,6 +41,7 @@ impl PlayPlan {
         v.cant_reach_target = None;
         v.cant_reach_since = 0;
         v.sent_pos = play::quantize(v.pos);
+        v.body.settle();
         self.hub.send(
             None,
             play::entity_meta(self.ids.set_entity_data, id, &[(6, play::Meta::Pose(2))]),
@@ -71,6 +76,7 @@ impl PlayPlan {
         }
         v.pose = 0;
         v.sent_pos = play::quantize(v.pos);
+        v.body.settle();
         v.move_target = None;
         v.move_speed = 0.0;
         self.hub.send(

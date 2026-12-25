@@ -562,36 +562,10 @@ impl PlayPlan {
             }
         }
         // `active_effects` заменяет список целиком (`readAdditionalSaveData`).
-        if let Some(Tag::List(list)) = nbt.get("active_effects") {
+        if nbt.contains_key("active_effects") {
             m.effects.clear();
-            for tag in list {
-                let Tag::Compound(e) = tag else { continue };
-                let Some(Tag::String(name)) = e.get("id") else {
-                    continue;
-                };
-                let Some(&id) = self.survival.effects.get(name) else {
-                    continue;
-                };
-                let amplifier = match e.get("amplifier") {
-                    Some(Tag::Byte(v)) => *v as u8,
-                    _ => 0,
-                };
-                let duration = match e.get("duration") {
-                    Some(Tag::Int(v)) => *v,
-                    _ => 0,
-                };
-                if duration == 0 {
-                    continue;
-                }
-                m.add_effect(crate::survival::Effect {
-                    id,
-                    amplifier,
-                    duration,
-                    ambient: matches!(e.get("ambient"), Some(Tag::Byte(v)) if *v != 0),
-                    particles: !matches!(e.get("show_particles"), Some(Tag::Byte(v)) if *v == 0),
-                    show_icon: !matches!(e.get("show_icon"), Some(Tag::Byte(v)) if *v == 0),
-                    age: 0,
-                });
+            for effect in effects_from_nbt(nbt, &self.survival.effects) {
+                m.add_effect(effect);
             }
         }
         let mut changed = Vec::new();

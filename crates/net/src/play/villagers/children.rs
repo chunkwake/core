@@ -44,6 +44,7 @@ impl PlayPlan {
                 v.pos[1] = v.jump_base_y;
                 v.jump_phase = 0;
                 v.airborne = false;
+                v.body.settle();
             } else {
                 v.pos[1] = v.jump_base_y + bed_jump_offset(v.jump_phase);
                 v.airborne = true;
@@ -70,9 +71,11 @@ impl PlayPlan {
         let xz = ((v.pos[0] - center[0]).powi(2) + (v.pos[2] - center[2]).powi(2)).sqrt();
         // В нашей ходьбе кровать непроходима: у самой цели поднимаемся на
         // поверхность, как это делает pathfinder ванили.
-        if xz <= 0.85 {
+        let level = v.body.on_ground && (v.pos[1] - center[1]).abs() < 1.2;
+        if xz <= 0.85 && level {
             v.pos = [center[0], center[1] + 0.5625, center[2]];
             v.airborne = false;
+            v.body.settle();
             return Some((v.pos, v.yaw));
         }
         self.walk_step(v, [center[0], v.pos[1], center[2]], 0.5)
@@ -85,6 +88,7 @@ impl PlayPlan {
             v.pos[1] = v.jump_base_y;
             v.jump_phase = 0;
             v.airborne = false;
+            v.body.settle();
         }
         if self.on_or_over_bed(v.pos) {
             let feet = [

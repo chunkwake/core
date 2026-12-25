@@ -3,7 +3,7 @@
 use super::*;
 
 /// `PowderSnowBlock.FALLING_COLLISION_SHAPE`.
-const SNOW_CATCH: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 0.9f32 as f64, 1.0]];
+pub(in crate::play) const SNOW_CATCH: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 0.9f32 as f64, 1.0]];
 
 /// `Direction.values()`: низ, верх, север, юг, запад, восток.
 const SHULKER_FACES: [[i32; 3]; 6] = [
@@ -2346,31 +2346,9 @@ impl PlayPlan {
                             // `Entity.baseTick` и `LivingEntity.baseTick`: огонь, удушье,
                             // воздух, неуязвимость и эффекты идут до движения.
                             let look = |m: &Mob| {
-                                use crate::environment as env;
-                                let (width, height) = m.size();
-                                let feet = m.pos[1].floor() as i32;
-                                // `Entity.updateFluidOnEyes`: `getEyeY() - 0.11111111F`.
-                                let eye = m.eye_height() - f64::from(0.111_111_11_f32);
-                                let mut v = env::probe(m.pos, width, height, eye, |p| {
-                                    if inside_ignored.get(&id).is_some_and(|c| c.contains(&p)) {
-                                        return 0;
-                                    }
-                                    let kind = self.environment_kind(w.block(p));
-                                    // Над поверхностью мелкой воды моб сухой.
-                                    if p[1] == feet
-                                        && kind & (env::WATER | env::LAVA) != 0
-                                        && !self.wades(w, m.pos[1], p)
-                                    {
-                                        return kind & !(env::WATER | env::LAVA);
-                                    }
-                                    kind
-                                });
-                                if v.submerged {
-                                    let y = m.pos[1] + eye;
-                                    let cell = [m.pos[0], y, m.pos[2]].map(|v| v.floor() as i32);
-                                    v.submerged = self.wades(w, y, cell);
-                                }
-                                v
+                                self.look_around(w, m.pos, m.size(), m.eye_height(), |p| {
+                                    inside_ignored.get(&id).is_some_and(|c| c.contains(&p))
+                                })
                             };
                             let before = match e.seen {
                                 Some((at, seen, view)) if at == e.mob.pos && seen == edits => view,
@@ -2450,6 +2428,8 @@ impl PlayPlan {
                                 // `Guardian.aiStep` и `Dolphin.tick`.
                                 e.environment.air = species.max_air();
                             }
+                            let below = e.mob.pos[1] < f64::from(min_y - 64);
+                            let astray = border.outside_damage(now, e.mob.pos[0], e.mob.pos[2]);
                             let in_wall = before.walls
                                 && !matches!(species, Species::Vex | Species::EnderDragon)
                                 && crate::environment::in_wall(
@@ -2459,8 +2439,11 @@ impl PlayPlan {
                                     |c| self.suffocating(w.block(c), c),
                                 );
                             for (hit, amount, kind) in [
+                                // `Entity.checkBelowWorld`.
+                                (below, 4.0, "minecraft:out_of_world"),
                                 (pulse.burn && burns, 1.0, "minecraft:on_fire"),
                                 (in_wall, 1.0, "minecraft:in_wall"),
+                                (astray > 0.0 && !in_wall, astray, "minecraft:outside_border"),
                                 (
                                     (pulse.drown || gasps && !axolotl && !shell) && drowning_damage,
                                     2.0,
@@ -3121,13 +3104,7 @@ impl PlayPlan {
                                         species,
                                         fall,
                                         mb::safe_fall_distance(e.mob.safe_fall(), jump_boost),
-                                        self.surface(
-                                            w.block(
-                                                [e.mob.pos[0], e.mob.pos[1] - 0.2, e.mob.pos[2]]
-                                                    .map(|v| v.floor() as i32),
-                                            ),
-                                        )
-                                        .fall,
+                                        self.landing(w, e.mob.pos, e.mob.size().0),
                                     )
                                 };
                                 if damage > 0.0

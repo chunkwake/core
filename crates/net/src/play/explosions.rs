@@ -240,6 +240,26 @@ impl PlayPlan {
             .values()
             .find(|p| p.entry.uuid.as_u128() == target)
             .map(|p| p.entry.uuid);
+        if player.is_none()
+            && let Some(villager) = self.villager_by_uuid(target)
+        {
+            let feet = self
+                .sim()
+                .villagers
+                .lock()
+                .unwrap()
+                .get(&villager)
+                .map(|v| v.pos);
+            let at = from(feet.unwrap_or(pos));
+            self.villager_shot(villager, kind, owner, at, blame.direct);
+            match kind {
+                K::LargeFireball => self.explode_fireball(pos, blast),
+                K::WitherSkull => self.explode_skull(id, pos, blast),
+                K::WindCharge => self.wind_burst(pos),
+                _ => {}
+            }
+            return;
+        }
         match kind {
             K::ShulkerBullet => {
                 // `ShulkerBullet.onHitEntity`: 4 урона и левитация на 200 тиков.
@@ -486,6 +506,10 @@ impl PlayPlan {
             }
         }
         drop(mobs);
+        self.blast_villagers("minecraft:wind_charge", None, None, |feet, size, eye| {
+            let (_, push) = self.blast_hit(center, RADIUS, feet, size, eye)?;
+            Some((0.0, push.map(|v| v * PUSH)))
+        });
         if let Some(&particle) = self
             .particle_types
             .lock()
@@ -1002,6 +1026,12 @@ impl PlayPlan {
         for pos in damaged {
             self.emit_vibration(pos, "minecraft:entity_damage");
         }
+        self.blast_villagers(
+            cause.damage_type(),
+            attacker.or(blame.by),
+            blame.direct,
+            |feet, size, eye| self.blast_hit(center, power, feet, size, eye),
+        );
         self.blast_objects(
             center,
             power,

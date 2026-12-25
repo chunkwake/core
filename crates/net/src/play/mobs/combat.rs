@@ -925,14 +925,14 @@ impl PlayPlan {
             .lock()
             .unwrap()
             .get(&target)
-            .map(|v| v.pos);
-        if let Some(vpos) = villager_pos {
+            .map(|v| (v.pos, v.size()));
+        if let Some((vpos, vsize)) = villager_pos {
             if damage <= 0.0
                 || !hit.far
                     && !self.in_attack_range(
                         super::eye_of(pos),
                         vpos,
-                        (0.6, 1.95),
+                        vsize,
                         self.attack_range_for(held),
                         creative,
                         false,
@@ -1202,6 +1202,9 @@ impl PlayPlan {
         let mut healed = false;
         // Здоровье до лечения: прибавку подтверждает `EntityRegainHealthEvent`.
         let before;
+        if self.is_villager(id) {
+            return self.villager_potion(id, effect, instant, strength, owner, from);
+        }
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
             let Some(entry) = mobs.get_mut(&id) else {
@@ -1298,6 +1301,7 @@ impl PlayPlan {
         pos: [f64; 3],
         margin: f64,
         picked: Option<&entity_events::Splash>,
+        direct: Option<Uuid>,
         owner: Option<u128>,
     ) {
         let instant: Vec<(survival::Effect, survival::Instant)> = effects
@@ -1312,6 +1316,7 @@ impl PlayPlan {
                 )
             })
             .collect();
+        self.splash_villagers(&instant, pos, margin, picked, direct, owner);
         let mut hits = Vec::new();
         {
             let mut mobs = self.sim().mobs.lock().unwrap();
@@ -1320,12 +1325,12 @@ impl PlayPlan {
                     continue;
                 }
                 let feet = entry.mob.pos;
-                let Some(distance) =
-                    crate::potions::splash_reach(pos, margin, feet, entry.mob.size())
-                else {
+                let hit = direct.is_some_and(|d| d.as_u128() == entry.mob.uuid);
+                let reach = crate::potions::splash_reach(pos, margin, feet, entry.mob.size());
+                let Some(distance) = reach.or(hit.then_some(0.0)) else {
                     continue;
                 };
-                let mut strength = crate::potions::splash_strength(distance, false);
+                let mut strength = crate::potions::splash_strength(distance, hit);
                 if let Some(picked) = picked {
                     match picked.get(&entity_events::mob_token(id, entry.mob.species)) {
                         Some(&s) => strength = s,

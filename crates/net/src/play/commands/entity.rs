@@ -732,12 +732,19 @@ pub(super) fn damage(ctx: &Context<'_>, call: &Call<'_>) -> Outcome {
         crate::survival::Cause::Player(name) => ctx.plan.player_uuid_by_name(name),
         _ => None,
     };
+    let blow = crate::play::villagers::Blow {
+        amount,
+        kind: Some(damage_type.as_deref().unwrap_or("minecraft:generic")),
+        from: origin,
+        direct: blame.direct,
+        ..ctx.plan.blow_by(attacker.map(|a| a.as_u128()).or(blame.by))
+    };
     let hit_player = ctx.plan.push_control(
         first.uuid,
         Control::Hurt(amount, cause, origin, 0.0, 0, blame),
     );
     let hit = hit_player
-        || ctx.plan.hurt_villager(first.entity_id, amount, attacker)
+        || ctx.plan.strike_villager(first.entity_id, blow)
         || ctx.plan.hurt_mob_by(
             first.entity_id,
             amount,
